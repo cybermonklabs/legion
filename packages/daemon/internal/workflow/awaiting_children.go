@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -607,11 +606,14 @@ func (e *Engine) ReconcileChildrenWait(ctx context.Context, tx pgx.Tx, issue rec
 		if err != nil {
 			return false, err
 		}
-		hold, err := e.acceptanceHeld(ctx, tx, issue, ownerPlan(c.back.plan), pr)
-		if err != nil || hold.code != "" {
+		children, err := e.terminalChildren(ctx, tx, c.back, pr)
+		if err != nil {
 			return false, err
 		}
-		if err := e.releaseHeld(ctx, tx, c.back, startMarks{}, 0, time.Time{}); err != nil {
+		if len(children) > 0 {
+			return e.KeepWaitChildren(ctx, tx, issue, children)
+		}
+		if err := e.startTerminalChildWait(ctx, tx, c.back, c.held); err != nil {
 			return false, err
 		}
 		return true, nil

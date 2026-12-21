@@ -90,7 +90,7 @@ func groupMember(t Task, role string) int64 {
 // and the settle ends every member's run, as it ends a single held step's (CHECK's ruling of
 // 2026-12-20 03:21Z).
 func memberStanding(t Task, place int64) bool {
-	return (t.State == TaskRunning || t.State == TaskHeld) && t.Wait == "" && grouped(t) && slices.Contains(groupOf(t), place)
+	return t.State == TaskRunning && t.Wait == "" && grouped(t) && slices.Contains(groupOf(t), place)
 }
 
 // settleReport is the settle of attestations a report's handling ends with (settleAttestations). A

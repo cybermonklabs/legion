@@ -28,12 +28,12 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 		Wait: workflow.WaitAttestation}
 	running := atGate
 	running.Wait = ""
-	held := workflow.Task{ID: "h", Line: []workflow.LineStep{impl, merge}, At: 2, State: workflow.TaskHeldForChildren}
 	accepting := workflow.Task{ID: "s", Line: []workflow.LineStep{impl, accept, merge}, At: 2, State: workflow.TaskRunning}
 	signedOff := []workflow.Row{{Task: "s", Place: 2, Role: workflow.Architect, Completed: 100}}
 	acceptingFirst := workflow.Task{ID: "f", Line: []workflow.LineStep{accept, merge}, At: 1, State: workflow.TaskRunning}
 	signedOffFirst := []workflow.Row{{Task: "f", Place: 1, Role: workflow.Architect, Completed: 100}}
 	otherRole := []workflow.Row{{Task: "s", Place: 2, Role: workflow.Reviewer, Completed: 100}}
+	waiting := workflow.Task{ID: "h", Line: []workflow.LineStep{impl, merge}, At: 2, State: workflow.TaskAwaitingChildren}
 	for _, c := range []struct {
 		name  string
 		tasks []workflow.Task
@@ -42,12 +42,12 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 		ok    bool
 	}{
 		{name: "a task at its merge gate", tasks: []workflow.Task{done, atGate}, want: "m", ok: true},
-		{name: "a task held for its children", tasks: []workflow.Task{done, held}, want: "h", ok: true},
-		{name: "the task at its merge gate before a held task", tasks: []workflow.Task{held, atGate}, want: "m", ok: true},
+		{name: "a task with a terminal child input wait", tasks: []workflow.Task{done, waiting}, want: "", ok: false},
+		{name: "merge gate alongside a terminal child input wait", tasks: []workflow.Task{waiting, atGate}, want: "m", ok: true},
 		{name: "a task at its last step that waits for nothing", tasks: []workflow.Task{done, running}, want: "", ok: false},
 		{name: "a task signed off at its owner's acceptance", tasks: []workflow.Task{done, accepting}, rows: signedOff, want: "s", ok: true},
 		{name: "a task at its owner's acceptance with no sign-off", tasks: []workflow.Task{done, accepting}, want: "", ok: false},
-		{name: "a held task before a signed-off task", tasks: []workflow.Task{accepting, held}, rows: signedOff, want: "h", ok: true},
+		{name: "a terminal wait before a signed-off task", tasks: []workflow.Task{waiting, accepting}, rows: signedOff, want: "s", ok: true},
 		// The core's own reading of a sign-off (workflow.SignedOff), not a second one: an acceptance with no
 		// step before it is signed off too (signoff-joined-head's rule, carried into the core), and a
 		// completed row of another role is no sign-off.
@@ -66,8 +66,7 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 // The same decision on the record: a Settle of an issue whose task waits for attestation at its
 // owner's acceptance, the last step before its retro and merge, loads that task's own pull request
 // as the state's, merged to main, and the task reads it merged to main (not into another issue's
-// branch). Before the decision the Settle loaded a pull request only for a task held for its
-// children, so the state held none here.
+// branch).
 func TestASettleLoadsThePullRequestOfTheTaskWaitingAtItsMergeGate(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Accepting, nil)

@@ -443,13 +443,8 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason string, ended Notice, fresh bool) {
 	st.forgetRunningAgent(t.ID)
 	if st.holdsStart(t, movedBack, carried, reason, ended) {
-		st.rememberHeldRetroAgent(t.ID)
 		return
 	}
-	// holdsStart may reset the task (it empties RetroHeldTold as a new retro run begins); keep that
-	// result for the busy wait and the ready entry below, rather than the task the move passed in.
-	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	t = st.s.Tasks[ti]
 	if grouped(t) && isStepPlace(t, t.At) {
 		st.enterGroup(t, movedBack, carried, reason, ended, fresh)
 		return
@@ -691,21 +686,12 @@ func standing(t Task) Phase {
 			return step.Phase
 		}
 		return Admitted
-	case TaskHeldForChildren, TaskHeld:
-		return Held
 	case TaskAwaitingChildren:
 		return AwaitingChildren
 	case TaskVerifying:
 		return Verifying
 	}
 	return Done
-}
-
-func stoodAt(t Task) Phase {
-	if step, ok := stepAt(t, t.At); ok && t.State == TaskHeldForChildren {
-		return step.Phase
-	}
-	return standing(t)
 }
 
 // runsStep says t, running at step at place, runs that step: it does not wait for its agent (a
@@ -730,12 +716,11 @@ func runsAt(s State, p Phase, role string) bool {
 	return false
 }
 
-// workingRoles is the role of each running task's step standing at p, a parent's retro step held for
-// its children among them.
+// workingRoles lists the roles of running tasks at p.
 func workingRoles(tasks []Task, p Phase) []string {
 	var roles []string
 	for _, u := range tasks {
-		if step, ok := stepAt(u, u.At); ok && (u.State == TaskRunning || u.State == TaskHeldForChildren) && step.Phase == p {
+		if step, ok := stepAt(u, u.At); ok && u.State == TaskRunning && step.Phase == p {
 			roles = append(roles, step.Role)
 		}
 	}
@@ -828,7 +813,7 @@ func leftItsPhase(s State, t Task, row Row, entry Run, r Report) bool {
 		return r.Role == Reviewer && entry.Place == stepCount(t) && entry.Place+1 == t.At &&
 			ranUnreported(row, entry, r.Claim)
 	}
-	at := stoodAt(t)
+	at := standing(t)
 	if r.Role == Merger && at == Verifying && s.MergerOwed {
 		return ranUnreported(row, entry, r.Claim)
 	}
@@ -1055,10 +1040,8 @@ func supersedingEntry(owed []Owed, task string, place int64, role string, entry 
 
 // scopeTask is the task r is read on (the engine's completionScope): an issue with no plan rows is
 // its one task; else the task r names; for one that names none, the task of its claim's run of the
-// highest entry; with no claim, the first running task whose step is its role's; with a claim, the
-// first held task (held for its children too) whose step is its role's, else, for the role's own
-// claim, the task that merges.
-// "" where none is, which no task of a plan holds.
+// highest entry; with no claim, the first running task whose step is its role's; with its role's own
+// claim and no run, the task that merges. It returns "" where there is no such task.
 func scopeTask(s State, r Report) string {
 	if len(s.Tasks) == 1 && s.Tasks[0].ID == "" {
 		return ""
@@ -1082,11 +1065,6 @@ func scopeTask(s State, r Report) string {
 	}
 	if latest != nil {
 		return latest.Task
-	}
-	for _, t := range s.Tasks {
-		if step, ok := stepAt(t, t.At); ok && (t.State == TaskHeld || t.State == TaskHeldForChildren) && step.Role == r.Role {
-			return t.ID
-		}
 	}
 	if r.OwnClaim {
 		for _, t := range s.Tasks {

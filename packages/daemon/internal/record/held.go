@@ -54,18 +54,8 @@ const (
 	// HeldAcceptedAncestor is an issue beneath an ancestor the daemon has already accepted:
 	// nothing of it starts while that ancestor stands in retro or merging (HeldUnderAccepted).
 	HeldAcceptedAncestor HeldReason = "accepted_ancestor"
-	// HeldChildrenBeforeRetro is a parent whose task's last step is not the owner's acceptance,
-	// held before its retro while a hold on its acceptance holds it (HoldForChildren,
-	// HeldForChildren): issues beneath it whose work has still to happen (WorkBeneath), roots that
-	// rest on its approval still in the workflow, or open Dispatch children of it. heldBy names
-	// each issue of the first of them that holds it, in R8's order (retroHeldBy), as the retro-held
-	// notice and the refusal of a retry name them. Once none of them holds it in a tree that runs,
-	// the hold ends and the daemon starts the retro itself (workflow's StartHeldRetro). It stands
-	// below every word that speaks of the issue's tree, a Dispatch link or an ancestor, because each
-	// of those holds the issue whatever its own hold is, and above at_work and unclassified, which
-	// it read before it had a word of its own: at_work's sentence, that the issue's workers run, is
-	// false of an issue its hold stopped, and unclassified says that no rule names what the issue
-	// waits for, where this word names it.
+	// HeldChildrenBeforeRetro is the historical state contract word. Current child waits use
+	// HeldAwaitingChildren.
 	HeldChildrenBeforeRetro HeldReason = "children_before_retro"
 	// HeldTaskStopped is an issue whose task was stopped, by its owner or by a failed step with no
 	// step to return to (HoldTaskStopped), and that keeps no slot where it stands: for example,
@@ -130,7 +120,6 @@ var HeldReasons = []HeldReason{
 	HeldDispatchBlocker,
 	HeldChildrenFirst,
 	HeldAcceptedAncestor,
-	HeldChildrenBeforeRetro,
 	HeldTaskStopped,
 	HeldCloseWaits,
 	HeldAtWork,
@@ -244,82 +233,6 @@ func openChildren(wait ChildWait) []string {
 	return children
 }
 
-// openBeneathIn is the issues beneath a parent held before its retro whose work has still to
-// happen (WorkBeneath), the issues the release of its hold waits for, and nothing where none is.
-// It is the rule the workflow's acceptanceHeld reads, so the pass's facts name what the workflow
-// waits for: a child whose close waits in verifying has merged its work and holds the parent's
-// acceptance no longer (D10), though the parent's own close still waits for it (OpenBeneath).
-// They are read over the members of its tree among the records the pass walks its chains over
-// (chainOf): the pass's own records and the done ones above them, so a grandchild under a child
-// already done is beneath the parent here as it is in the workflow's read of the whole tree, and
-// the word names what the hold waits for.
-func openBeneathIn(issue Issue, chain map[string]Issue) []string {
-	members := make([]Issue, 0, len(chain))
-	for _, member := range chain {
-		if member.Tree == issue.Tree {
-			members = append(members, member)
-		}
-	}
-	if open := WorkBeneath(issue, members); len(open) > 0 {
-		return open
-	}
-	return nil
-}
-
-// RetroHolds is what a pass's facts show of the three holds on the acceptance of a parent held
-// before its retro (HoldForChildren), each by key: the issues beneath it whose work has still to
-// happen (Beneath, openBeneathIn), the roots still in the workflow that rest on its approval (Resting,
-// RestingRootsOn), and its open Dispatch children (Open, readChildWaits), the same three the
-// workflow reads to hold the parent and to release it (workflow's acceptanceHeld). ReadLineFacts
-// puts them together once for each such parent (LineFacts.RetroHolds, retroHoldsOf).
-type RetroHolds struct {
-	Beneath, Resting, Open []string
-}
-
-// None says none of the three holds the parent.
-func (h RetroHolds) None() bool {
-	return len(h.Beneath) == 0 && len(h.Resting) == 0 && len(h.Open) == 0
-}
-
-// retroHoldsOf is the RetroHolds of each parent of held, the parents among the pass's own records
-// held before their retro (RetroHeldParents), by key: the issues beneath each, read over the
-// records the pass walks its chains over (pass, passChain: the pass's own records and the records
-// above them its read leaves out, LineFacts.Parents), the roots that rest on each (resting,
-// RestingRootsOn) and its open Dispatch children (children, readChildWaits). It builds nothing
-// where no parent is held so.
-func retroHoldsOf(pass *passChain, held []string, children map[string]ChildWait, resting map[string][]RestingRoot) map[string]RetroHolds {
-	if len(held) == 0 {
-		return nil
-	}
-	own, chain := pass.own(), pass.chain()
-	holds := make(map[string]RetroHolds, len(held))
-	for _, key := range held {
-		roots := make([]string, len(resting[key]))
-		for i, root := range resting[key] {
-			roots[i] = root.Key
-		}
-		holds[key] = RetroHolds{Beneath: openBeneathIn(own[key], chain), Resting: roots, Open: openChildren(children[key])}
-	}
-	return holds
-}
-
-// retroHeldBy is what holds issue, a parent held before its retro (HoldForChildren), as heldBy
-// names it: the first of the three holds on its acceptance that holds it (LineFacts.RetroHolds),
-// in R8's order, as the workflow reads them (acceptanceHeld) — the issues beneath it, then the
-// roots that rest on its approval, then its open Dispatch children — each by key, and nothing
-// where none holds it, as in a tree that runs nothing yet.
-func retroHeldBy(issue Issue, facts LineFacts) []string {
-	switch holds := facts.RetroHolds[issue.Key]; {
-	case len(holds.Beneath) > 0:
-		return holds.Beneath
-	case len(holds.Resting) > 0:
-		return holds.Resting
-	case len(holds.Open) > 0:
-		return holds.Open
-	}
-	return nil
-}
-
 // HeldReasonOf is the ladder of C1: the words read in one order, the first that is true of
 // the issue being its word, with the issues that clause names beside it and nothing where the
 // clause names none. The order is the whole of the rule — a member of a closed tree is
@@ -401,8 +314,6 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	// one that holds no slot row there is the gap unclassified reports. Whether it keeps one is
 	// asked of the rule the facts carry (LineFacts.KeepsSlot), as at_work's clause below asks it.
 	switch {
-	case HeldForChildren(issue):
-		return HeldChildrenBeforeRetro, retroHeldBy(issue, facts.Facts)
 	case HeldFor(issue, HoldTaskStopped) && !facts.Facts.KeepsSlot(issue):
 		return HeldTaskStopped, nil
 	}

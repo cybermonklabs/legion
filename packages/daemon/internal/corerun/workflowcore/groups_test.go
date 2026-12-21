@@ -86,43 +86,52 @@ func TestAMoveAnOpenChildHoldsWaitsOnTheChildren(t *testing.T) {
 	}
 }
 
-// A task held for its children before its retro loads back held at its retro, with the holds its
-// owner was told for the retro's latest run.
-func TestARetroHeldForItsChildrenLoadsBackHeldWithItsHoldsTold(t *testing.T) {
+func TestMigratedTerminalChildWaitLoadsTheRunningTasksExactPlace(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Accepting, nil)
-	r.carry("hold", func(s *workflow.State) {
-		s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].RetroHeldTold = 6, workflow.TaskHeldForChildren, []string{"SIGNOFF_CHILD_OPEN"}
-	})
-	task := r.load(workflow.Event{}).Tasks[0]
-	if task.At != 6 || task.State != workflow.TaskHeldForChildren || !reflect.DeepEqual(task.RetroHeldTold, []string{"SIGNOFF_CHILD_OPEN"}) {
-		t.Fatalf("the task loads back as %+v, want held for its children at its retro, place 6, its open-child hold told", task)
-	}
-	if n := r.count(`select count(*) from processed_events where source = 'retro-held-entered' and event_id = 'LEGION-208:7:default:0'`); n != 1 {
-		t.Errorf("marks of the retro's hold entered = %d, want 1", n)
-	}
-}
-
-// A retro hold entered by a move back out of merging keeps that move across facts, as the engine's
-// mark retro-held-moved-back of the retro's run kept it (workflow/retro_hold.go:100-124): saved, the
-// task marks the run, and loaded again it reads the move, so a later settle's tell of a new hold for
-// that run says "moved back from merging" (Task.RetroHeldMovedBack, LEGION's shape of 2026-12-18,
-// INFRA-3570 S6). A hold the pass of the last step entered marks nothing and loads back with no move.
-func TestARetroHoldByAMoveBackLoadsBackWithItsMove(t *testing.T) {
-	t.Parallel()
-	for _, movedBack := range []bool{true, false} {
-		r := newRig(t, phase.Accepting, nil)
-		r.carry("hold", func(s *workflow.State) {
-			s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].RetroHeldMovedBack = 6, workflow.TaskHeldForChildren, movedBack
-			s.Tasks[0].RetroHeldTold = []string{"SIGNOFF_CHILD_OPEN"}
+	for _, tc := range []struct {
+		start phase.Phase
+		place record.TaskPlace
+	}{
+		{start: phase.Retro, place: record.TaskPlace{Kind: record.PlaceRetro}},
+		{start: phase.Merging, place: record.TaskPlace{Kind: record.PlaceMerge}},
+	} {
+		t.Run(string(tc.start), func(t *testing.T) {
+			r := newRig(t, phase.Accepting, nil)
+			r.openChild("LEGION-209", "todo")
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				issue, err := records.Issue(ctx, tx, issueKey)
+				if err != nil {
+					return err
+				}
+				task, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "default")
+				if err != nil {
+					return err
+				}
+				if err := records.MoveTask(ctx, tx, task, tc.place, record.TaskRunning); err != nil {
+					return err
+				}
+				issue.SetChildrenWait(&record.ChildrenWait{Owner: task, Start: tc.start, Since: epoch,
+					Children: []string{"LEGION-209"}})
+				return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.AwaitingChildren})
+			})
+			event := workflow.NewSettle(ms(epoch))
+			s := r.load(event)
+			if len(s.Tasks) != 1 {
+				t.Fatalf("wait fixture loads %d tasks; want the one current task", len(s.Tasks))
+			}
+			task := s.Tasks[0]
+			if task.ID != "default" || task.State != workflow.TaskAwaitingChildren || task.At < 1 || task.At > int64(len(task.Line)) ||
+				task.Line[task.At-1].Phase != workflow.Phase(tc.start) || s.ChildrenWait.Owner != task.ID ||
+				s.ChildrenWait.Start != workflow.Phase(tc.start) || s.ChildrenWait.Since != ms(epoch) ||
+				!reflect.DeepEqual(s.ChildrenWait.Children, []string{"LEGION-209"}) {
+				t.Fatalf("loaded task %+v and wait %+v; want the default task waiting at %s for LEGION-209", task, s.ChildrenWait, tc.start)
+			}
+			r.apply("settle", event)
+			if starts := r.starts(); len(starts) != 0 {
+				t.Fatalf("settle queued work while the current child input is still open: %+v", starts)
+			}
 		})
-		if task := r.load(workflow.Event{}).Tasks[0]; task.State != workflow.TaskHeldForChildren || task.RetroHeldMovedBack != movedBack {
-			t.Errorf("the hold entered with movedBack %t loads back as %+v, want held with RetroHeldMovedBack %t", movedBack, task, movedBack)
-		}
-		marks := r.count(`select count(*) from processed_events where source = 'retro-held-moved-back' and event_id = 'LEGION-208:7:default:0'`)
-		if want := map[bool]int{true: 1, false: 0}[movedBack]; marks != want {
-			t.Errorf("marks of the run's move back after a hold with movedBack %t = %d, want %d", movedBack, marks, want)
-		}
 	}
 }
 

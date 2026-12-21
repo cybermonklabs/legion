@@ -116,8 +116,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// a phase change, a start and a recorded handoff are consequences several different facts
 	// reach. So each site sits at the write it is about. Eight are in this package: this one, the
 	// Dispatch event of the issue; the pull request's row (Engine.putPullRequest); the phase
-	// write (Engine.transition and Engine.retryPhase); the hold a failed claim writes
-	// (Engine.claimFailed); the wait on a person a root enters (enterAwaiting); the resume of a root
+	// write (Engine.transition); the wait on a person a root enters (enterAwaiting); the resume of a root
 	// a person answered, which starts its architect again (ResumeAwaitedRoot, for the promotion
 	// that answers the wait and for the root told in place alike); and the start (StartOrOwe). The
 	// handoff's phase row and the completion that records it are the workflow core's
@@ -297,14 +296,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	// A todo written on a held root whose tree does not linger releases the hold
-	// (releaseHeldRoot). Its test is the complement of admission's own, by construction and not
-	// by a reader's care: both ask record.Issue.Readmittable, so the two can never both fire. A
-	// root that lingers or stands done is re-admitted there at a new generation, and a root held
-	// from a phase stands at neither, which keeps the park and un-park of a lingering root on
-	// its new generation. A held child is untouched, and comes back through ReenterChild below.
-	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Held && issue.Hold != nil && !issue.Readmittable() {
-		return intake.Result{}, e.releaseHeldRoot(ctx, tx, *issue, fact)
+	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && record.HeldFor(*issue, record.HoldTaskStopped) && !issue.Readmittable() {
+		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)
 	}
 	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
@@ -494,8 +487,7 @@ func (e *Engine) architectOwns(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 // observedIssue is issue with everything an observation of fact records on it: its title, rank,
 // priority, parent, label, sequence, the status Dispatch showed and the Dispatch chain its
-// preparation read (Ancestry), with the recorded status kept. It writes nothing, so a caller that
-// gives the issue a phase of its own puts the two in one row (releaseHeldRoot).
+// preparation read (Ancestry), with the recorded status kept.
 func (e *Engine) observedIssue(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (record.Issue, error) {
 	ancestry, err := e.Ancestry(ctx, tx, issue, fact.Ancestry)
 	if err != nil {

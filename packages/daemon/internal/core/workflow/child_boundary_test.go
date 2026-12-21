@@ -61,6 +61,8 @@ func TestOnlyDefaultIntegrationWaitsForUnboundChildren(t *testing.T) {
 					}) {
 						t.Errorf("%s: no persisted child wait is owed at %s", b.name, start)
 					}
+				} else if slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectAwaitChildren && e.Owe.Task == "a" }) {
+					t.Errorf("%s: task a owes a child wait for a start that should proceed: %+v", b.name, effects)
 				}
 			}
 		})

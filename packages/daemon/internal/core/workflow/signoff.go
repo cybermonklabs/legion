@@ -154,7 +154,7 @@ func taskStandingOf(s State, t Task) Phase {
 		base = Done
 	case TaskVerifying:
 		base = Verifying
-	case TaskHeld, TaskHeldForChildren:
+	case TaskStopped:
 		base = Held
 	case TaskAwaitingChildren:
 		base = AwaitingChildren
@@ -200,7 +200,7 @@ func tasksPhaseBesides(tasks []Task, besides int) (Phase, bool) {
 			if r := orderRank(step.Phase); !runs || r < rank {
 				running, rank, runs = step.Phase, r, true
 			}
-		case t.State == TaskHeld || t.State == TaskHeldForChildren:
+		case t.State == TaskStopped:
 			holding = true
 		default:
 			waits = true

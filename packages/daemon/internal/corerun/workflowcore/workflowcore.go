@@ -131,18 +131,9 @@ type Engine interface {
 	// (workflow.Owe.FromAgentWait). place tells the start of each step of a join handed together.
 	StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, role claim.Role,
 		owed record.ObligationRef, obligationGeneration uint64) error
-	// ReleaseHeldStep makes the rest of the release of task, held before its retro for its children,
-	// that the core decided and Save wrote running again: the phase's status, the issue, the slot it
-	// may owe, its movement and the start of its retro, or of its merge beside it, naming owed with
-	// agentWaitSince as StartStep does.
-	ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, owed record.ObligationRef, obligationGeneration uint64,
-		agentWaitSince time.Time) error
 	// EndRun ends run, an open run of issue the core's settle found over, with the end the fact
 	// named for it, else stopped.
 	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error
-	// TreeWaits says whether the issue's tree runs nothing yet for a cause other than its linger:
-	// its root waits in the line for the promotion that opens its tree, or the record holds no root.
-	TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
 	// MergeCannotLand says whether the issue's own merge can no longer land in its tree's linger
 	// (the engine's mergeCanLand false, from the fact the settle follows): the core reads it only
 	// for a merge run while the tree lingers (State.MergeCannotLand).
@@ -221,12 +212,8 @@ func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 // (Applied gains the key). The events the engine's settle of a fact hands the core (Events.Settle,
 // Events.AgentAvailable and Events.Start: settle, agent_available and await_agent) spend none:
 // each decides from the record as it stands, which keeps what it decided (an ended run is open no
-// more, a released retro is held no more, a queued join is queued, a wait for an agent is the
-// core's), so the same event again decides nothing more, and a later one under the same key
-// decides what the record holds then. The owner's sign-off (sign_off) spends none either: a refused
-// one leaves its fact unspent, so the fact again judges the record as it stands then, and a taken
-// one is in the record (the acceptance's sign-off, and the move it made), which a sign-off again
-// finds. Every other event always spends its key.
+// more, a join is queued, and an agent wait is kept). The owner's sign-off also spends no key:
+// a repeat reads its refusal or the sign-off already recorded on the task.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	switch e.Kind {
 	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent, workflow.EventSignOff:

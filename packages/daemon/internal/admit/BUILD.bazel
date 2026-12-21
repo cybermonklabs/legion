@@ -37,6 +37,7 @@ go_library(
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/intake",

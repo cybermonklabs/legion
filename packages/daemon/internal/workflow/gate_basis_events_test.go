@@ -95,12 +95,10 @@ func currentRead(act intake.DispatchArtifact) intake.PendingBasisRead {
 var theSeed = record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: gateDoc, BasisArtifactID: basisDoc, BasisVersion: 4, Ask: "ask-100",
 	Generation: 1, RegisteredAt: basisEngineNow}
 
-// basisTold is how many notices tell of LEGION-208's step on the ancestor's approval: the root's
-// design-approved, basis-ended and basis-changes-requested notices, and the ancestor's
-// resting-root notices.
+// basisTold counts design and basis notices for the root that registered the step.
 func basisTold(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
-	told := len(noticesOfKind(t, pool, basisAncestor, "resting-root"))
+	told := 0
 	for _, kind := range []record.NoticeKind{"design-approved", "basis-ended", "basis-changes-requested"} {
 		told += len(noticesOfKind(t, pool, gatedRoot, kind))
 	}
@@ -168,7 +166,7 @@ func ancestorStandsIn(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
 // reads that approval as the latest review of the latest version: the step stands open at the
 // version registered on the approval, rests on the ancestor, and the root's issue gets the message
 // that records the basis, its architect a design-approved notice naming the ancestor's version as
-// the basis, the ancestor's architect the root's first rest, and the gate seed is queued. The same
+// the basis. The gate seed is queued. The same
 // approval delivered again tells nobody anything new, and admission's pass then starts the tree.
 func TestAPendingBasisOpensOnThePersonsApprovalOfTheAncestorsVersion(t *testing.T) {
 	t.Parallel()
@@ -192,9 +190,8 @@ func TestAPendingBasisOpensOnThePersonsApprovalOfTheAncestorsVersion(t *testing.
 	if bodies := messageBodies(t, pool); len(bodies) != 1 || !strings.HasPrefix(bodies[0], basisOpenedLine+"\n") || !strings.Contains(bodies[0], "A person's approval of this document stands for its version 4.") {
 		t.Fatalf("Dispatch messages = %q, want the one that records the basis of version 4", bodies)
 	}
-	resting := noticesOfKind(t, pool, basisAncestor, "resting-root")
-	if len(resting) != 2 || !strings.Contains(resting[1].Reason, "An ancestor's approval opened the spec step of LEGION-208") {
-		t.Fatalf("resting-root notices = %#v, want the pending registration's and the opening's", resting)
+	if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 0 {
+		t.Fatalf("obsolete resting-root notices = %#v, want none", got)
 	}
 	if got := outboxKindCount(t, pool, gatedRoot, record.OutboxKindGateSeed); got != 2 {
 		t.Fatalf("gate seeds = %d, want the registration's and the opening's", got)
@@ -227,11 +224,8 @@ func TestAPendingBasisOpensOnThePersonsApprovalOfTheAncestorsVersion(t *testing.
 // id, so the end of a close names whoever closed it, as the end's actor too, and, where the
 // ancestor has left R1's first condition, that leave first. The step stays closed, registered on
 // the root's own document with no basis and resting on nothing, the root's architect gets a
-// basis-ended notice that names the act and who made it, and the ancestor's architect a
-// resting-root notice of the end: also where the ancestor is the root of its own tree, set done,
-// whose tree lingers once the seed reads. An ancestor the daemon records no tree of is told
-// nothing, of the registration or of the end. The ancestor's retro row applies its event with no
-// copy of Dispatch before the engine (cueThenRead), so the event ends nothing itself and the seed's
+// basis-ended notice that names the act and who made it. The ancestor's retro row applies its
+// event with no copy of Dispatch before the engine (cueThenRead), so the event ends nothing itself and the seed's
 // read ends the wait: it holds the seed's verdict on that read, the path of a retro the copy does
 // not show. A person's retro that the copy shows ends the wait at its own event, with the same act
 // (TestACueQueuesThePendingBasisSeedAndChangesNothing); a done, which nothing writes back over,
@@ -341,13 +335,6 @@ func TestEachActOnAPendingBasisEndsItWithABasisEndedNotice(t *testing.T) {
 				!strings.Contains(ended[0].Reason, "no longer waits on approval request ask-100 of version 4") {
 				t.Fatalf("basis-ended notices = %#v, want one naming %q, made by %q, and the end of the wait on ask-100", ended, tc.act, tc.actor)
 			}
-			resting := noticesOfKind(t, pool, basisAncestor, "resting-root")
-			switch {
-			case tc.unrecorded && len(resting) != 0:
-				t.Fatalf("resting-root notices = %#v, want none: the daemon records no tree of the ancestor", resting)
-			case !tc.unrecorded && (len(resting) != 2 || !strings.Contains(resting[1].Reason, tc.act)):
-				t.Fatalf("resting-root notices = %#v, want the pending registration's and its end naming %q", resting, tc.act)
-			}
 			if got := noticesOfKind(t, pool, gatedRoot, "design-changes-requested"); len(got) != tc.changes {
 				t.Fatalf("design-changes-requested notices = %#v, want %d", got, tc.changes)
 			}
@@ -390,9 +377,6 @@ func TestAPendingBasisOfAStepTheDeploymentDoesNotGateTakesNoEvent(t *testing.T) 
 			}
 			if got := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(got) != 0 {
 				t.Fatalf("basis-ended notices = %#v, want none for a step the deployment does not gate", got)
-			}
-			if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 1 {
-				t.Fatalf("resting-root notices = %#v, want the pending registration's alone", got)
 			}
 			if seeds := pendingSeeds(t, pool, gatedRoot); len(seeds) != 1 {
 				t.Fatalf("pending-basis seeds = %#v, want the registration's alone", seeds)
@@ -437,9 +421,8 @@ func TestTheAncestorsMoveIntoMergingEndsAPendingBasis(t *testing.T) {
 // write, which reaches Dispatch before its fact (the API's acceptStatus) and is written back when
 // the fact is refused. So it is no cue for a step's wait on the ancestor's request while the record
 // does not hold the ancestor accepted (signOffWriteAhead): it queues no pending-basis seed, whose
-// read in the window before the write back would end the wait on an ancestor nobody accepted. Here
-// a registration pending on the ancestor's request came between the sign-off's judgement and its
-// fact, and the fact is refused for that resting root, whose wait still stands. A fact the workflow
+// read in the window before the write back would end the wait on an ancestor nobody accepted.
+// A real open child arrives before the sign-off fact, so the fact is refused. A fact the workflow
 // takes moves the ancestor into retro, which ends the wait itself
 // (TestTheAncestorsMoveIntoMergingEndsAPendingBasis's transition). The same retro written by a
 // person, or by a session, is a cue, and the seed it queues ends the wait.
@@ -461,9 +444,10 @@ func TestTheDaemonsOwnRetroOnAnAncestorItHasNotAcceptedEndsNoPendingBasis(t *tes
 		t.Fatalf("basis-ended notices = %#v, want none before the daemon records the acceptance", got)
 	}
 
+	seedMirrorChild(t, pool, "LEGION-301", "todo", basisAncestor)
 	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "signoff", rootsSignOff(t, pool, engine, basisAncestor), engine, admissionStub{})
-	if err != nil || result.Refusal == nil || result.Refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" {
-		t.Fatalf("the sign-off of %s = %+v, %v; want SIGNOFF_RESTING_ROOT_IN_WORKFLOW for %s", basisAncestor, result.Refusal, err, gatedRoot)
+	if err != nil || result.Refusal == nil || result.Refusal.Code != signOffChildOpen || !strings.Contains(result.Refusal.Message, "LEGION-301") {
+		t.Fatalf("the sign-off of %s = %+v, %v; want %s for LEGION-301", basisAncestor, result.Refusal, err, signOffChildOpen)
 	}
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() || gate.Basis.Pending.Ask != "ask-100" {
 		t.Fatalf("the spec step after the refused sign-off = %#v, want it still pending on ask-100: the acceptance is written back", gate)
@@ -573,8 +557,7 @@ func TestAPersonsApprovalOfTheRootsOwnDocumentEndsAPendingBasisWithBothNotices(t
 // ancestor's approval, as the pending-basis seed its event queues reads it, answers the root's wait
 // as an approval does, and the end of the step's wait answers it as a changes request does, with
 // no notice beside either; the end's answer names what ended the wait for the resume. A person's
-// approval of the root's own document answers it too, and sends neither notice. The ancestor's
-// architect is told the end as ever.
+// approval of the root's own document answers it too, and sends neither notice.
 func TestAPendingBasisAnswersARootAwaitingAPersonWithNoNotice(t *testing.T) {
 	t.Parallel()
 	for _, wait := range []struct {
@@ -640,9 +623,6 @@ func TestAPendingBasisAnswersARootAwaitingAPersonWithNoNotice(t *testing.T) {
 					if got := noticesOfKind(t, pool, gatedRoot, kind); len(got) != 0 {
 						t.Fatalf("%s notices = %#v, want none: a waiting root is told by its resume", kind, got)
 					}
-				}
-				if resting := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(resting) != 2 {
-					t.Fatalf("resting-root notices = %#v, want the pending registration's and the end or opening", resting)
 				}
 			})
 		}

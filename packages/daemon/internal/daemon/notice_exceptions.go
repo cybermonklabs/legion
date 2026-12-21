@@ -706,10 +706,9 @@ type reportedNotice struct {
 // dedupe key names a row) to the role topic of an architect of this project, in either form of
 // the lane's name (the role alone, or this daemon's Dispatch project and then the role), whose
 // summary is the executor's own "<kind> on <issue>" for an issue of this project and whose payload
-// is that notice. The lane's token is an architect's where the agent it ends in is the architect
-// (claim.Token.Cut), never by its last word: a role of an owner's plan may be named `x-architect`,
-// and its token ends as an architect's does. ok is false for a report about anything else, a lane
-// of another project among them.
+// is a notice the current outbox can still queue. The lane's token is an architect's where the
+// agent it ends in is the architect (claim.Token.Cut), never by its last word: a role of an owner's
+// plan may be named `x-architect`. A report about another lane or a retired notice changes nothing.
 func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, bool) {
 	row, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
@@ -726,14 +725,15 @@ func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, b
 	if (!legacy && project != r.dispatchProject) || ours != r.project || agent != claim.Agent(claim.RoleArchitect) {
 		return reportedNotice{}, false
 	}
-	var notice record.Notice
-	decoder := json.NewDecoder(strings.NewReader(exception.Payload))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&notice); err != nil {
+	kind, issue, found := parseNoticeSummary(exception.PayloadSummary)
+	if !found || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
 		return reportedNotice{}, false
 	}
-	kind, issue, found := parseNoticeSummary(exception.PayloadSummary)
-	if !found || kind != notice.Kind || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
+	payload, err := record.DecodeOutboxPayload(record.OutboxRow{
+		ID: row, Kind: record.OutboxKindNotice, Issue: issue, Payload: []byte(exception.Payload),
+	})
+	notice, ok := payload.(record.Notice)
+	if err != nil || !ok || kind != notice.Kind {
 		return reportedNotice{}, false
 	}
 	return reportedNotice{issue: issue, notice: notice, row: row, architect: architect}, true

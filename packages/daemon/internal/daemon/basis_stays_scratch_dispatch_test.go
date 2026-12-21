@@ -299,23 +299,16 @@ func (r *personHandoverRig) readmit(key string) (storedTask, api.State) {
 	return r.heldStartTask(key), state
 }
 
-// restsOn fails unless root alone rests on ancestor's approval and is still in the workflow, with
-// its spec step resting and standing in standing, as the record holds the roots that rest on it
-// (record.RestingRoots): the record the start task of ancestor's architect names them from
-// (workflow's restingRootsTask, through ArchitectStartOf).
+// restsOn checks the open approval on the root's own spec record.
 func (r *personHandoverRig) restsOn(ancestor, root string, standing phase.Phase) {
 	t := r.t
 	t.Helper()
-	var resting []record.RestingRoot
-	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		resting, err = record.RestingRoots(ctx, tx, record.NewStore(), ancestor)
-		return err
-	}); err != nil {
-		t.Fatalf("read the roots resting on %s: %v", ancestor, err)
+	gate := r.gates(root)[record.DesignStepSpec]
+	if !gate.OnBasis() || !record.GateOpen(gate) || gate.Basis.Issue != ancestor {
+		t.Fatalf("the spec gate of %s = %+v, want it open on %s's approval", root, gate, ancestor)
 	}
-	if len(resting) != 1 || resting[0].Key != root || resting[0].Phase != standing || !slices.Equal(resting[0].Steps, []record.DesignStep{record.DesignStepSpec}) {
-		t.Fatalf("the roots resting on the approval of %s = %+v, want %s alone, its spec step resting, in %s", ancestor, resting, root, standing)
+	if got := r.record(root); got.Phase != standing || !record.InWorkflow(got) {
+		t.Fatalf("%s stands in %s with status %s, want it still at work in %s", root, got.Phase, got.Status, standing)
 	}
 }
 
@@ -1052,14 +1045,9 @@ func (r *personHandoverRig) registerOn(run basisRun) {
 // pendingRegistered is what k11's negative control reads after a pending registration of run's
 // root: its step is closed, the state and the row read it as pending on P's document, the version
 // and the request ask, its catch-up names that request, it keeps its phase (standing) and its
-// slot, or holds none where it waits on its open children in awaiting_children, and its
-// architect is told nothing of a basis; P's architect is told the pending registration (the
-// daemon's mark of that resting-root notice, restingTold, and a resting-root notice written on the
-// version the root waits on) wherever the daemon records P in a live tree (told), and no
-// resting-root notice at all elsewhere. The notices are read as they were written (writtenNotices),
-// whatever the outbox did with their rows since, so a notice wrongly queued and then finished
-// undelivered is read as well.
-func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, told bool, standing phase.Phase) {
+// slot, or holds none while in awaiting_children. A pending registration opens nothing and
+// sends no notice to the root's architect.
+func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, standing phase.Phase) {
 	t := r.t
 	t.Helper()
 	state, body := settled(t, r.d, run.root.Key+" to wait on "+ask, func(s api.State) bool {
@@ -1089,30 +1077,14 @@ func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, told boo
 	if caught := r.catchUpNow(run.root.Key); !caught.Pending || caught.Open || caught.Basis == nil || caught.Basis.Ask != ask || caught.Basis.Version != run.basisVersion {
 		t.Fatalf("the catch-up of %s's architect states its spec step %+v (basis %+v), want it pending on %s", run.root.Key, caught, caught.Basis, ask)
 	}
-	resting := writtenNotices(t, r.pool, run.parent.Key, "resting-root")
-	onVersion := slices.ContainsFunc(resting, restingOn(run))
-	if marked := r.restingTold(run.root.Key, run.parent.Key, "pending:"+ask); marked != told || told && !onVersion || !told && len(resting) != 0 {
-		t.Fatalf("the resting-root notices written for %s = %+v, one on version %d = %t, the pending registration of %s on %s told = %t; want told = %t, and no notice at all where the daemon records %s in no live tree",
-			run.parent.Key, resting, run.basisVersion, onVersion, run.root.Key, ask, marked, told, run.parent.Key)
-	}
-	t.Logf("%s waits on %s's request %s at version %d, at %s in its slot; resting-root written for %s: %t", run.root.Key, run.parent.Key, ask,
-		run.basisVersion, standing, run.parent.Key, told)
-}
-
-// restingOn says whether a notice is a resting-root notice to the architect of run's P on the
-// version of P's document run's root registers on: the notice's reference and version.
-func restingOn(run basisRun) func(record.Notice) bool {
-	return func(n record.Notice) bool {
-		return n.Ref == "dispatch://"+run.parent.Key+"/spec" && n.Version == run.basisVersion
-	}
+	t.Logf("%s waits on %s's request %s at version %d, at %s", run.root.Key, run.parent.Key, ask, run.basisVersion, standing)
 }
 
 // pendingEnded is what k11's negative control reads after an act that ends run's root's wait
 // without opening its step: the step is closed and registered on the root's own document with no
 // basis in the state, the row and the catch-up, the root stands where it stood, nothing opened,
-// and the end is told (basisEndedTold) to the root's architect, the act's maker named as actor,
-// and to P's architect wherever the daemon records P in a live tree (told).
-func (r *personHandoverRig) pendingEnded(run basisRun, ask, actor string, told bool, standing phase.Phase) {
+// and the end is told to the root's architect, with the act's maker named as actor.
+func (r *personHandoverRig) pendingEnded(run basisRun, ask, actor string, standing phase.Phase) {
 	t := r.t
 	t.Helper()
 	state, body := settled(t, r.d, "end the wait of "+run.root.Key+" on "+ask, func(s api.State) bool {
@@ -1132,35 +1104,21 @@ func (r *personHandoverRig) pendingEnded(run basisRun, ask, actor string, told b
 	if opened := writtenNotices(t, r.pool, run.root.Key, "design-approved"); len(opened) != 0 {
 		t.Fatalf("%s was written design-approved notices %+v, want none: nothing opened its step", run.root.Key, opened)
 	}
-	r.basisEndedTold(run, ask, actor, told)
+	r.basisEndedTold(run, ask, actor)
 	if caught := r.catchUpNow(run.root.Key); caught.Pending || caught.Open || caught.Basis != nil || caught.Artifact != run.root.PrimaryArtifactID {
 		t.Fatalf("the catch-up of %s's architect states its spec step %+v (basis %+v), want it closed on its own document with no basis", run.root.Key, caught, caught.Basis)
 	}
 	t.Logf("the wait of %s ended, its step %s; the end was told with actor %q", run.root.Key, step.Status, actor)
 }
 
-// basisEndedTold is how the end of run's root's wait on P's request ask is told (workflow's
-// tellPendingEnded): one basis-ended notice to the root's architect on P's document and the version
-// the root waited on, naming actor, the maker of the act that ended it; and, wherever the daemon
-// records P in a live tree (told), the daemon's marks that it told P's architect both the pending
-// registration and its end (restingTold), with no resting-root notice at all elsewhere. The
-// notices are read as they were written (writtenNotices), whatever the outbox did with their rows
-// since: an act that takes P out of a live tree (P set done, its label taken off) lets the outbox
-// finish every notice keyed by P undelivered as it next runs it, as it does for an architect that
-// has ended, so the end's row may be gone while the registration's still waits out its publish
-// backoff.
-func (r *personHandoverRig) basisEndedTold(run basisRun, ask, actor string, told bool) {
+// basisEndedTold checks the root architect's recorded notice, even after delivery.
+func (r *personHandoverRig) basisEndedTold(run basisRun, ask, actor string) {
 	t := r.t
 	t.Helper()
 	ended := writtenNotices(t, r.pool, run.root.Key, "basis-ended")
-	if len(ended) != 1 || ended[0].Ref != "dispatch://"+run.parent.Key+"/spec" || ended[0].Version != run.basisVersion || ended[0].Actor != actor {
+	if len(ended) != 1 || ended[0].Ref != "dispatch://"+run.parent.Key+"/spec" || ended[0].Version != run.basisVersion ||
+		ended[0].Actor != actor || !strings.Contains(ended[0].Reason, ask) {
 		t.Fatalf("the basis-ended notices of %s = %+v, want one on version %d of dispatch://%s/spec naming %q", run.root.Key, ended, run.basisVersion, run.parent.Key, actor)
-	}
-	registered, end := r.restingTold(run.root.Key, run.parent.Key, "pending:"+ask), r.restingTold(run.root.Key, run.parent.Key, "ended:"+ask)
-	resting := writtenNotices(t, r.pool, run.parent.Key, "resting-root")
-	if told && (!registered || !end) || !told && len(resting) != 0 {
-		t.Fatalf("the daemon told the architect of %s the pending registration of %s = %t and its end = %t, resting-root notices %+v; want both where it records %s in a live tree (told = %t), and no notice at all elsewhere",
-			run.parent.Key, run.root.Key, registered, end, resting, run.parent.Key, told)
 	}
 }
 
@@ -1241,7 +1199,7 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, asked scratchReview, 
 // starts from P approved at v3, v4 of P's primary document adding the requirement block p4, the
 // person's approval request of v4 open, and R, a root that ran, under P with its one check serving
 // p4 (pendingWorld); R registers with P's v4 as a pending basis, and the proof reads R's record,
-// the state, R's phase and slot, R's catch-up and the notices for R's and P's architects
+// the state, R's phase and slot, R's catch-up and the notices for R's architect
 // (pendingRegistered). The cap is 80, so that every run's roots hold slots of their own.
 //
 //   - The person approves v4: R's step opens as a registration on that approval would, with the
@@ -1249,9 +1207,8 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, asked scratchReview, 
 //     on the same request; P's record reads treeRuns true.
 //   - Each other act ends R's wait (pendingEnded): the person's changes request on v4; v5; a
 //     session's close of the request; the person's close of it with no review; P set done; a new
-//     version of R's own document; P losing legion; P in Dispatch's retro, after the daemon refused
-//     P's sign-off, which the pending row holds (so the daemon never records P in retro while R
-//     waits on it); the daemon's move of P into merging; and a person's changes request on R's own
+//     version of R's own document; P losing legion; P in Dispatch's retro after its sign-off was
+//     refused on a real child; the daemon's own move into merging; and a person's changes request on R's own
 //     document, told as design-changes-requested beside basis-ended.
 //   - The person's approval of R's own document opens the step on that approval with no basis,
 //     and sends both design-approved and basis-ended.
@@ -1301,9 +1258,9 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	approved := r.pendingWorld([]string{"Canal lock sequencer", "Inland waterway modernisation"},
 		pendingOptions{place: ancestorLive, sibling: "Towpath lantern relay"})
 	r.registerOn(approved.basisRun)
-	r.pendingRegistered(approved.basisRun, approved.ask, true, phase.Admitted)
+	r.pendingRegistered(approved.basisRun, approved.ask, phase.Admitted)
 	r.registerOn(*approved.sibling)
-	r.pendingRegistered(*approved.sibling, approved.ask, true, phase.Admitted)
+	r.pendingRegistered(*approved.sibling, approved.ask, phase.Admitted)
 	state, _ := settled(t, r.d, "answer its state", func(api.State) bool { return true })
 	if runs := state.Issues[approved.parent.Key].TreeRuns; runs == nil || !*runs {
 		t.Fatalf("the state serves %s's treeRuns = %v while its tree runs, want true", approved.parent.Key, runs)
@@ -1311,9 +1268,6 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	r.approve(approved.parent.PrimaryArtifactID)
 	_, message := r.openedOnBasis(approved.root, approved.parent, 1, approved.basisVersion)
 	r.openedOnBasis(approved.sibling.root, approved.parent, 1, approved.basisVersion)
-	for _, root := range []string{approved.root.Key, approved.sibling.root.Key} {
-		r.toldResting(root, approved.parent.Key, "opened")
-	}
 	t.Logf("the person's approval of version %d of %s opened %s and %s; the message on %s:\n%s", approved.basisVersion, approved.parent.Key,
 		approved.root.Key, approved.sibling.root.Key, approved.root.Key, message)
 
@@ -1375,7 +1329,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	} {
 		run := r.pendingWorld(tc.names, pendingOptions{place: ancestorLive})
 		r.registerOn(run.basisRun)
-		r.pendingRegistered(run.basisRun, run.ask, true, phase.Admitted)
+		r.pendingRegistered(run.basisRun, run.ask, phase.Admitted)
 		// The registration's own rows that read or write Dispatch for R run before the act, its
 		// pending-basis seed among them: the seed reads the daemon's store beside Dispatch
 		// (judgeBasisRead), and the settle of the fact it applies runs an admission pass, so a seed
@@ -1384,7 +1338,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		// into merging.
 		r.dispatchRowsDone(run.root.Key)
 		tc.act(run)
-		r.pendingEnded(run.basisRun, run.ask, tc.actor, true, phase.Admitted)
+		r.pendingEnded(run.basisRun, run.ask, tc.actor, phase.Admitted)
 		if tc.name == "the person's changes request on R's own document" {
 			if changes := r.notices(run.root.Key, "design-changes-requested"); len(changes) != 1 || changes[0].Reason != "Name the fallback." {
 				t.Fatalf("the design-changes-requested notices of %s = %+v, want the person's request beside basis-ended", run.root.Key, changes)
@@ -1396,7 +1350,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	// The person's approval of R's own document while the step waits: both notices.
 	own := r.pendingWorld([]string{"Chimney sweep roster", "Historic district upkeep"}, pendingOptions{place: ancestorLive})
 	r.registerOn(own.basisRun)
-	r.pendingRegistered(own.basisRun, own.ask, true, phase.Admitted)
+	r.pendingRegistered(own.basisRun, own.ask, phase.Admitted)
 	r.approve(own.root.PrimaryArtifactID)
 	state, body := settled(t, r.d, "open the spec step of "+own.root.Key+" on the person's approval of its own document", func(s api.State) bool {
 		return stepOf(s, own.root.Key).Status == api.GatedStepApproved && s.Issues[own.root.Key].Phase == phase.Planning
@@ -1408,13 +1362,13 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	if len(opened) != 1 || opened[0].Ref != "dispatch://"+own.root.Key+"/spec" || opened[0].Version != own.rootVersion || opened[0].Actor != "user:smoke" {
 		t.Fatalf("the design-approved notices of %s = %+v, want one naming its own document at version %d", own.root.Key, opened, own.rootVersion)
 	}
-	r.basisEndedTold(own.basisRun, own.ask, "user:smoke", true)
+	r.basisEndedTold(own.basisRun, own.ask, "user:smoke")
 	t.Logf("the person's approval of %s's own document opened its step and sent design-approved and basis-ended", own.root.Key)
 
 	// R's step opened before on P's v3, R implementing.
 	before := r.pendingWorld([]string{"Bridge cable tensioner", "Estuary crossing works"}, pendingOptions{place: ancestorLive, openedBefore: true})
 	r.registerOn(before.basisRun)
-	r.pendingRegistered(before.basisRun, before.ask, true, phase.Implementing)
+	r.pendingRegistered(before.basisRun, before.ask, phase.Implementing)
 	r.approve(before.parent.PrimaryArtifactID)
 	r.reopenedOnPending(before.basisRun, phase.Implementing)
 	t.Logf("%s, implementing, opened again at its version %d on %s's version %d", before.root.Key, before.rootVersion, before.parent.Key, before.basisVersion)
@@ -1422,7 +1376,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	// A member of R's tree in its first phase.
 	member := r.pendingWorld([]string{"Ski lift ticketing", "Mountain resort upgrade"}, pendingOptions{place: ancestorLive, member: "Gondola cabin heater"})
 	r.registerOn(member.basisRun)
-	r.pendingRegistered(member.basisRun, member.ask, true, phase.AwaitingChildren)
+	r.pendingRegistered(member.basisRun, member.ask, phase.AwaitingChildren)
 	mark := r.markOpening(member.root.Key, member.member.Key, record.AudienceHolder, claim.Agent(claim.RolePlanner))
 	r.approve(member.parent.PrimaryArtifactID)
 	r.reopenedOnPending(member.basisRun, phase.AwaitingChildren)
@@ -1440,14 +1394,14 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	// P a member issue of another live tree.
 	nested := r.pendingWorld([]string{"Weather balloon tracker", "Atmospheric sampling", "National forecasting overhaul"}, pendingOptions{place: ancestorMember})
 	r.registerOn(nested.basisRun)
-	r.pendingRegistered(nested.basisRun, nested.ask, true, phase.Admitted)
+	r.pendingRegistered(nested.basisRun, nested.ask, phase.Admitted)
 	r.approve(nested.parent.PrimaryArtifactID)
 	r.openedOnBasis(nested.root, nested.parent, 1, nested.basisVersion)
 
 	// P a Legion root on the backlog the daemon has not recorded.
 	onBacklog := r.pendingWorld([]string{"Seed vault humidity", "Agricultural heritage archive"}, pendingOptions{place: ancestorOnBacklog})
 	r.registerOn(onBacklog.basisRun)
-	r.pendingRegistered(onBacklog.basisRun, onBacklog.ask, false, phase.Admitted)
+	r.pendingRegistered(onBacklog.basisRun, onBacklog.ask, phase.Admitted)
 	r.handovers.hold(onBacklog.parent.Key, 1)
 	r.approve(onBacklog.parent.PrimaryArtifactID)
 	started := r.launchedArchitect(onBacklog.parent.Key)
@@ -1460,12 +1414,12 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	// dropped when it starts again.
 	restarted := r.pendingWorld([]string{"Tidal turbine monitor", "Offshore energy pilot"}, pendingOptions{place: ancestorLive})
 	r.registerOn(restarted.basisRun)
-	r.pendingRegistered(restarted.basisRun, restarted.ask, true, phase.Admitted)
+	r.pendingRegistered(restarted.basisRun, restarted.ask, phase.Admitted)
 	testwait.Eventually(t, "the pending-basis seed of "+restarted.root.Key+" to run", func() bool {
 		return r.outboxCount(restarted.root.Key, record.OutboxKindPendingBasisSeed) == 0
 	})
 	r.dispatchRowsDone(restarted.root.Key)
-	r.pendingRegistered(restarted.basisRun, restarted.ask, true, phase.Admitted)
+	r.pendingRegistered(restarted.basisRun, restarted.ask, phase.Admitted)
 	r.d.stop()
 	downApproval := r.approve(restarted.parent.PrimaryArtifactID)
 	dropped := drop.count()
@@ -1495,7 +1449,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	if answer := releasedAnswer(t, answered); answer.err != nil || answer.status != http.StatusOK {
 		t.Fatalf("the held registration of %s = %d %s (%v), want 200", window.root.Key, answer.status, answer.body, answer.err)
 	}
-	r.pendingRegistered(window.basisRun, window.ask, true, phase.Admitted)
+	r.pendingRegistered(window.basisRun, window.ask, phase.Admitted)
 	held.release(window.root.Key)
 	r.openedOnBasis(window.root, window.parent, 1, window.basisVersion)
 	t.Logf("the approval inside the registration's window reached %s only through its pending seed", window.root.Key)
@@ -1511,7 +1465,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	} {
 		header := r.pendingWorld(tc.names, pendingOptions{place: tc.place})
 		r.registerOn(header.basisRun)
-		r.pendingRegistered(header.basisRun, header.ask, tc.place.recorded(), phase.Admitted)
+		r.pendingRegistered(header.basisRun, header.ask, phase.Admitted)
 		r.approve(header.parent.PrimaryArtifactID)
 		r.openedOnBasis(header.root, header.parent, 1, header.basisVersion)
 		r.dispatchRowsDone(header.root.Key)

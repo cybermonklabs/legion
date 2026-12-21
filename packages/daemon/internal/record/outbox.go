@@ -519,12 +519,10 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // another delivery in the claim's row — and says what the architect and the controller do. No
 // earlier release decodes it, so a rollback deletes its unsent rows first.
 //
-// The three basis notices (basisNoticeKinds) are of a root's design-gate step on an ancestor's
-// approval: `basis-ended` tells a root's architect that its step's wait on
-// the ancestor's approval request has ended, and what ended it; `basis-changes-requested` tells a
-// root's architect, and the ancestor's, of a person's changes request on the ancestor's version
-// an open step rests on; and `resting-root` tells the ancestor's architect that a root's step
-// rests on it.
+// Basis notices are for a design-gate step that uses an ancestor's approval:
+// `basis-ended` tells the dependent root's architect that its wait ended and why;
+// `basis-changes-requested` tells both architects that a person requested changes
+// on the ancestor's version.
 //
 // `awaiting-children` tells a parent's architect that the parent entered awaiting_children in place
 // of a phase start, because a Dispatch child of it is open (workflow's awaitChildren):
@@ -540,15 +538,6 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // stopped on a move onto it, at the daemon's boot or kept stopped at a person's todo (workflow's
 // lostStop), whose notice names that role. The task's owner reads which task, and which step,
 // which architect or which role, in its reason.
-//
-// `retro-held` is a parent whose task's last step is not the owner's acceptance, held before its
-// retro because it passed its last step, or moved back out of merging, while a hold on its
-// acceptance holds it: issues beneath it whose work has still to happen (WorkBeneath), roots that
-// rest on its approval still in the workflow, or its open Dispatch children (workflow's retroHeld,
-// retroHeldNotice; HoldForChildren). Its reason names the move that entered the hold, each issue
-// of the first of them that holds it and what starts the retro: none of them holding it any longer
-// (workflow's StartHeldRetro). It is told once for each of the three holds and each run of the
-// retro (workflow's tellRetroHeld).
 //
 // `plan-not-taken` is a plan its issue's first step did not take, the first step telling the
 // issue's architect once, whatever number of versions it passed over, after it deleted their
@@ -700,13 +689,13 @@ var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
 	"design-approved", "design-changes-requested", "carried-gate-opened",
-	"basis-ended", "basis-changes-requested", "resting-root",
+	"basis-ended", "basis-changes-requested",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
 	AgentDecisionNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
-	"task-stopped", "plan-not-taken", "retro-held",
+	"task-stopped", "plan-not-taken",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace", "worker-restarts-stopped",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
@@ -726,7 +715,7 @@ var validNoticeKinds = []NoticeKind{
 // registers). basis-changes-requested carries the review's mark and document as well
 // (Notice.Review, Notice.Artifact), as the person's changes request the outbox asks again
 // (ChangesRequest).
-var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "resting-root"}
+var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 
 // controllerNoticeClasses is the class of each kind a controller notice can carry, one row per
 // kind, and the one list of what a controller notice may be: a ControllerNotice of a kind no row

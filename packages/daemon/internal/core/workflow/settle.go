@@ -25,18 +25,12 @@ type OpenRun struct {
 	RetroOpen  bool
 }
 
-// settle is the settle pass over the issue's own state once a fact of the engine decided it
-// (EventSettle), in order: the attestation settle, whose rounds end with the owner's sign-offs
-// (settleAttestations), the end of the issue's own runs that are over, the release of its own retro
-// held for its children, the join of its own tasks whose join wait a re-admission carried, and the
-// return of each task whose own head's read lacks an input (returnLacking). The engine's settle of a
-// fact (SettleFact) reads the other issues of the tree too; what it decides of them stays the
-// engine's.
+// settle reconciles attestations and sign-offs, ends over runs, rejoins tasks whose join wait a
+// re-admission carried, and returns tasks whose head lacks a needed input.
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.settleAttestations()
 	st.endOverRuns(nil)
-	st.releaseHeldRetro()
 	st.joinCarried()
 	st.returnLacking()
 	return st.s, st.effects
@@ -274,12 +268,10 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 	return s.Lingers && (t.Line[r.Place-1].Phase != Merging || s.MergeCannotLand)
 }
 
-// stepStanding is the place of the step t stands in (the engine's standingStep): its place where it
-// runs, or is held for a cause other than its children, and its step waits for nothing. A task
-// whose step waits for its join, its agent or its attestation, one held for its children or
-// waiting on them, and one past its steps stand in none.
+// stepStanding gives the place of a running task with no wait. A task whose start has not been
+// entered, or whose steps are done, does not stand in a step.
 func stepStanding(t Task) (int64, bool) {
-	if t.State != TaskRunning && t.State != TaskHeld || t.Wait != "" {
+	if t.State != TaskRunning || t.Wait != "" {
 		return 0, false
 	}
 	if _, ok := stepAt(t, t.At); !ok {
@@ -297,59 +289,6 @@ func (st *stepping) endedInStep(r OpenRun, settled int) bool {
 	})
 }
 
-// releaseHeldRetro releases the issue's own task held before its retro for its children (the
-// engine's StartHeldRetro, of the loaded issue alone; the release of the other held parents of the
-// tree stays the engine's), where the issue is in the workflow and its tree runs (neither Lingers nor
-// TreeWaits). Where one of the three holds on the acceptance still holds the task, the owner is told
-// that hold where no notice of the retro's run named it (holdRetro). Where none does, the task runs
-// again where it stands, MovedAt is the settle's time, and its retro, or on the line of the retro
-// beside the merge its merge, is entered as the pass of its last step would have entered it,
-// carrying that step's report (lastReport); the release tells no notice of its own, since the hold's
-// notice told the owner what its release starts.
-//
-// Obligations (C5): an entry opens the step obligation of the task it owes at that place, or, where
-// that place's agent is busy, the start obligation of the start it holds; it withdraws, as entry
-// superseded, a task still owed at that place and role and the task's earlier held start. A hold it
-// tells opens none. It closes none.
-func (st *stepping) releaseHeldRetro() {
-	if st.s.OutOfWorkflow || st.s.Lingers || st.s.TreeWaits {
-		return
-	}
-	for ti := range st.s.Tasks {
-		t := st.s.Tasks[ti]
-		if _, ok := stepAt(t, t.At); !ok || t.State != TaskHeldForChildren {
-			continue
-		}
-		if _, at := heldBefore(t); !at {
-			continue
-		}
-		if hold, holds := retroHoldOf(st.s, t); holds {
-			st.holdRetro(ti, t, hold, Notice{})
-			continue
-		}
-		t.State, t.RetroHeldMovedBack = TaskRunning, false
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.s.MovedAt = st.at
-		st.enter(t, false, lastReport(st.s, t), "", Notice{})
-	}
-}
-
-// lastReport is the report of t's last step, which the pass of that step carries into the place
-// after it: its row's handoff, named by its phase's word where the step's role writes that record.
-func lastReport(s State, t Task) Handoff {
-	place := stepCount(t)
-	step, ok := stepAt(t, place)
-	if !ok {
-		return Handoff{}
-	}
-	row := rowAt(s.Rows, t.ID, place, step.Role)
-	word, writer := handoffOf(step.Phase)
-	if writer != step.Role {
-		word = ""
-	}
-	return Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit, Verdict: row.Verdict,
-		Summary: row.Summary, Body: row.Report}
-}
 
 // joinCarried makes the join of the issue's own running tasks whose join wait a re-admission carried
 // from a generation the issue has left (the engine's joinAgain, of the loaded issue alone): each

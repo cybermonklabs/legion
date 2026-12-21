@@ -62,13 +62,16 @@ func TestAHoldOfAPlanIsNoWaitByDesign(t *testing.T) {
 	seedClaim(t, records, control, control, claim.RoleArchitect, supervise.StateIdle)
 	blockedChild(control, controlChild, "A1", "LEGION-609")
 	const heldParent, heldChild = "LEGION-610", "LEGION-611"
-	treeOf(heldParent, "B", &record.Hold{From: phase.Retro, Reason: record.HoldForChildren})
+	seedTerminalRetroWait(t, pool, heldParent, heldChild)
+	seedGate(t, pool, record.DesignGate{Issue: heldParent, ArtifactID: "artifact-" + heldParent, LatestVersion: 1,
+		ApprovedVersion: &approved, EverOpened: true})
+	seedMirror(t, pool, heldParent, "in_progress")
+	seedClaim(t, records, heldParent, heldParent, claim.RoleArchitect, supervise.StateIdle)
 	blockedChild(heldParent, heldChild, "B1", "LEGION-619")
 	const stopped = "LEGION-620"
 	treeOf(stopped, "C", &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped})
 
-	// This case distinguishes waits from stops in a project that can still move.
-	// The two holds and the person waiting above do not make a working project by themselves.
+	// The terminal child wait, owner stop and person wait do not make a working project.
 	const working = "LEGION-630"
 	seedQuietRoot(t, pool, working, "D", phase.Implementing)
 	seedClaim(t, records, working, working, claim.RoleImplementer, supervise.StateWorking)
@@ -79,7 +82,7 @@ func TestAHoldOfAPlanIsNoWaitByDesign(t *testing.T) {
 	facts, slots := passFacts(t, pool)
 	words := passWords(t, pool, facts, slots)
 	for key, want := range map[string]record.HeldReason{
-		heldParent: record.HeldChildrenBeforeRetro, stopped: record.HeldTaskStopped,
+		heldParent: record.HeldAwaitingChildren, stopped: record.HeldTaskStopped,
 		heldChild: record.HeldDispatchBlocker, controlChild: record.HeldRootAwaitingPerson,
 	} {
 		if got := words[key]; got != want {
@@ -91,7 +94,7 @@ func TestAHoldOfAPlanIsNoWaitByDesign(t *testing.T) {
 	admission.now = func() time.Time { return settled.Add(bound + time.Hour) }
 	tick(t, pool, admission, "holds of a plan")
 
-	if got, want := stalledRoots(t, pool), []string{heldParent, stopped}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the controller was told of %v, want %v: a held parent and a stopped task are no wait by design, and a tree whose root waits on a person is", got, want)
+	if got, want := stalledRoots(t, pool), []string{stopped}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the controller was told of %v, want %v: the default integration task has a real child wait, not an obsolete hold", got, want)
 	}
 }

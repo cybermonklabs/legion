@@ -30,10 +30,8 @@ import (
 // than the sign-off's hold, which a child in verifying no longer holds (WorkBeneath), because the
 // sign-off accepts work and this ends the tree. A root at admitted with children running is
 // exactly the shape children-first creates, so this is the common case rather than a corner of
-// it. Past that, it is refused as the sign-off is, in the same order (acceptanceHeld,
-// dispatch://INFRA-3320 R8), while a root whose step rests on the root's approval is still in the
-// workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), and then while a Dispatch child of the root is open
-// (SIGNOFF_CHILD_OPEN). A child filed and never released is open, so a root at admitted with only
+// it. The close is also refused while a Dispatch child of the root is open (SIGNOFF_CHILD_OPEN).
+// A child filed and never released is open, so a root at admitted with only
 // such children closes once each of them is closed or in icebox, which the refusal says. The
 // judgement is CloseRootRefusal's, which the route asks first in a read-only transaction of its
 // own, before it writes done in Dispatch.
@@ -139,16 +137,19 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 		return nil, err
 	}
 	if beneath := record.OpenBeneath(root, members); len(beneath) > 0 {
-		hold := acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(beneath, ", ")}
-		refusal, _ := hold.refusal(root.Key)
-		return refusal.Refusal, nil
+		return refused(signOffChildInWorkflow, fmt.Sprintf("%s is not closed while these issues beneath it are still in the workflow: %s. "+
+			"Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. %s",
+			root.Key, strings.Join(beneath, ", "), endChildrenFirst("close"))).Refusal, nil
 	}
-	held, err := e.acceptanceHeldOver(ctx, tx, root, members, true)
+	open, err := e.childrenOpen(ctx, tx, root, members)
 	if err != nil {
 		return nil, err
 	}
-	if refusal, refuses := held.refusal(root.Key); refuses {
-		return refusal.Refusal, nil
+	if len(open) != 0 {
+		return refused(signOffChildOpen, fmt.Sprintf("%s is not closed while these Dispatch children of it are open: %s. "+
+			"A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. "+
+			"%s A child that runs as a tree of its own is moved by its own architect or a person. %s",
+			root.Key, openChildNames(open), otherProjectChild, endChildrenFirst("close"))).Refusal, nil
 	}
 	return unread, nil
 }

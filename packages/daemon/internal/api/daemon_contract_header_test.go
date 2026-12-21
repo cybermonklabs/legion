@@ -87,14 +87,13 @@ func init() {
 	}
 }
 
-// routeAnswerProblems is every pair this run made that the table does not name: a door writing
-// an id whose Routes do not name that door. It is what the registration case above cannot say,
-// and it is the census that catches the operator compaction door's AnswerCompact.
+// routeAnswerProblems holds live writes to the declared answers. RemovedRoutes overrides
+// historical success declarations: a removed route may write only AnswerRefusal.
 //
-// Three kinds of pair are no finding. A write with no pattern is a handler a test called
-// directly rather than through the mux, which names no route to hold. AnswerRefusal has no
-// route of its own: every door refuses, and the table says so with an empty Routes. And
-// answerUnparsed is no row of the table at all, being the bodies no plugin parses.
+// A write with no pattern comes from a handler a test called directly rather than through the
+// mux and names no route to check. AnswerRefusal has no route of its own: every route may
+// refuse. For routes still served, answerUnparsed is no row of the table because no plugin
+// parses that body.
 //
 // AnswerObservedState is no row of the table either, since no plugin parses it, and it has one
 // door, the state route it is a view of (observedStateDoor): a write of it from any other door is
@@ -102,13 +101,25 @@ func init() {
 func routeAnswerProblems() []string {
 	answersWritten.mu.Lock()
 	defer answersWritten.mu.Unlock()
+	return routeAnswerProblemsOf(answersWritten.pairs)
+}
+
+func routeAnswerProblemsOf(pairs map[routeAnswer]bool) []string {
 	routes := map[AnswerID][]string{}
 	for _, answer := range Answers() {
 		routes[answer.ID] = answer.Routes
 	}
 	problems := []string{}
-	for pair := range answersWritten.pairs {
-		if pair.pattern == "" || pair.id == AnswerRefusal || pair.id == answerUnparsed {
+	removed := RemovedRoutes()
+	for pair := range pairs {
+		if pair.pattern == "" || pair.id == AnswerRefusal {
+			continue
+		}
+		if _, retired := removed[pair.pattern]; retired {
+			problems = append(problems, fmt.Sprintf("%s wrote the answer %s, but a removed route may write only a refusal", pair.pattern, pair.id))
+			continue
+		}
+		if pair.id == answerUnparsed {
 			continue
 		}
 		if pair.id == AnswerObservedState {
@@ -132,6 +143,18 @@ func routeAnswerProblems() []string {
 	}
 	slices.Sort(problems)
 	return problems
+}
+
+func TestTheAnswerCensusRejectsASuccessOnARemovedRoute(t *testing.T) {
+	const route, signoff = "POST /legion/v1/phase/retry", "POST /legion/v1/signoff"
+	problems := routeAnswerProblemsOf(map[routeAnswer]bool{
+		{pattern: route, id: AnswerEmptyObject}:   true,
+		{pattern: route, id: AnswerRefusal}:       true,
+		{pattern: signoff, id: AnswerEmptyObject}: true,
+	})
+	if len(problems) != 1 || !strings.Contains(problems[0], route) || !strings.Contains(problems[0], string(AnswerEmptyObject)) {
+		t.Fatalf("answer census problems = %v, want only the success on %s", problems, route)
+	}
 }
 
 // observedStateDoor is the one route that writes the observed view (AnswerObservedState): the

@@ -2,8 +2,12 @@ package admit
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -12,6 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // convergeGeneration is the generation every tree of this file runs at. One is enough: what the
@@ -384,4 +390,339 @@ func TestTheEntrySweepConvergesEveryRoleBehindItsEntryWithNoFactArriving(t *test
 	written := startsNow(t, pool, cases)
 	applySweep(t, pool, admission, "converge-sweep-2")
 	assertNoSecondStart(t, pool, cases, written)
+}
+
+func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		given int64
+		send  bool
+	}{
+		{name: "already-given", given: 1, send: true},
+		{name: "behind", given: 0, send: true},
+		{name: "queued", given: 1},
+		{name: "queued-level-resume", given: 1},
+		{name: "pending", given: 1},
+		{name: "pending-level-resume", given: 1},
+		{name: "stale-assignment", given: 1, send: true},
+		{name: "other-pending-task", given: 1, send: true},
+		{name: "live", given: 1},
+		{name: "retired", given: 1},
+		{name: "declared-wait", given: 1},
+		{name: "reported", given: 1},
+		{name: "ended", given: 1},
+		{name: "old-generation", given: 1},
+		{name: "other-claim", given: 1},
+		{name: "superseded-entry", given: 1},
+		{name: "closed-episode", given: 1},
+		{name: "paused", given: 1},
+		{name: "backlog", given: 1},
+		{name: "closed-tree", given: 1},
+		{name: "removed-label", given: 1},
+		{name: "loss-limit-before-delivery", given: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			const key, task = "LEGION-884", "default"
+			const generation, entry, episode = 1, 1, 17
+			const role = claim.RoleTester
+			const subject = key + "/default/3/tester/1"
+			ctx := t.Context()
+			seedSlottedInPhase(t, pool, testProject, key, "U", phase.Testing, nil)
+			state := supervise.StateFailed
+			switch tc.name {
+			case "live":
+				state = supervise.StateIdle
+			case "retired":
+				state = supervise.StateRetired
+			}
+			token := putWorkerClaim(t, pool, key, key, role, generation, state, "")
+			if _, err := pool.Exec(ctx, `update claims set given_entry = $2, served_entry = $2 where token = $1`, token, tc.given); err != nil {
+				t.Fatal(err)
+			}
+			seedEntryRun(t, pool, key, role, record.RunEntry{Entry: entry}, fixedNow)
+			run := entryRun(t, pool, key, role)
+			if run.Ref.Generation() != generation || run.Ref.Task().String() != task || run.Ref.Position() != 3 ||
+				run.Claim != token || run.Mark != record.RunOpen || run.Entry != (record.RunEntry{Entry: entry}) {
+				t.Fatalf("seeded run = %+v; want the open, textless tester step 3 at entry 1 on %s", run, token)
+			}
+			if tc.name != "loss-limit-before-delivery" {
+				seedOpenStepObligation(t, pool, run, subject, episode)
+			}
+			switch tc.name {
+			case "queued", "queued-level-resume":
+				start := record.SuperviseRequest{Op: "start", Tree: key, Role: role, Generation: generation,
+					Phase: phase.Testing, PlanTask: task, Entry: entry, Task: "Testing work already on its way.", ResendEntry: true,
+					OwedEffect: episode, ObligationGeneration: generation, Obligation: &record.ObligationRef{Kind: "step", Subject: subject, Episode: episode}}
+				if tc.name == "queued-level-resume" {
+					start.ResumeTask = true
+					start.OwedEffect, start.ObligationGeneration, start.Obligation = 0, 0, nil
+				}
+				inTx(t, pool, func(tx pgx.Tx) {
+					if err := workflow.StartOrOwe(ctx, tx, record.NewStore(), key, start, fixedNow); err != nil {
+						t.Fatal(err)
+					}
+				})
+			case "pending":
+				putWorkerTask(t, pool, token, generation, phase.Testing, false)
+				execSweepFixture(t, pool, `update pending_task_deliveries set plan_task = 'default', entry = 1 where claim_token = $1`, token)
+			case "pending-level-resume":
+				putWorkerTask(t, pool, token, generation, phase.Testing, false)
+				execSweepFixture(t, pool, `update pending_task_deliveries set plan_task = 'default',
+					phase_assignment_id = 'outbox:11', phase_assignment_entry = 1 where claim_token = $1`, token)
+			case "stale-assignment":
+				putWorkerTask(t, pool, token, generation, phase.Testing, false)
+				execSweepFixture(t, pool, `update pending_task_deliveries set plan_task = 'default',
+					phase_assignment_id = 'outbox:10', phase_assignment_entry = 1 where claim_token = $1`, token)
+			case "other-pending-task":
+				putWorkerTask(t, pool, token, generation, phase.Testing, false)
+				execSweepFixture(t, pool, `update pending_task_deliveries set plan_task = 'other', entry = 1 where claim_token = $1`, token)
+			case "declared-wait":
+				inTx(t, pool, func(tx pgx.Tx) {
+					if err := record.NewStore().PutRunWait(ctx, tx, run.Ref, token, record.RunWait{
+						ID: "wait-1", Session: "ses_worker", WaitingOn: "external test", DeclaredAt: fixedNow, WakeAt: fixedNow.Add(time.Hour), TakenEntry: entry,
+					}); err != nil {
+						t.Fatal(err)
+					}
+				})
+			case "reported":
+				spSeedPhase(t, pool, record.PhaseRow{Issue: key, Role: role, Claim: token, StepTask: task, StepPlace: 3,
+					HandoffRecord: "tester-report"})
+			case "ended":
+				inTx(t, pool, func(tx pgx.Tx) {
+					if _, _, err := record.NewStore().EndRun(ctx, tx, run.Ref, ""); err != nil {
+						t.Fatal(err)
+					}
+				})
+			case "old-generation":
+				execSweepFixture(t, pool, `update core_live_obligations set generation = 0 where issue = $1`, key)
+			case "other-claim":
+				execSweepFixture(t, pool, `update core_effects set effect = jsonb_set(effect, '{Workflow,Owe,Claim}', to_jsonb($2::text))
+					where core = 'workflow' and subject = $1`, key, "legion-legion-legion-884-tester-2")
+			case "superseded-entry":
+				seedEntryRun(t, pool, key, role, record.RunEntry{Entry: 2}, fixedNow.Add(time.Second))
+				execSweepFixture(t, pool, `update claims set given_entry = 2, served_entry = 2 where token = $1`, token)
+			case "closed-episode":
+				execSweepFixture(t, pool, `update core_obligation_tables set state = jsonb_set(state, '{Table,Entries}', '[]')
+					where core = 'workflow' and project = $1`, testProject)
+			case "paused":
+				pauseTestProject(t, pool, fixedNow)
+			case "backlog":
+				execSweepFixture(t, pool, `update issues set status = 'backlog', dispatch_status = 'backlog' where key = $1`, key)
+			case "closed-tree":
+				execSweepFixture(t, pool, `update tree_lifecycles set cleanup_started = true where project = 'legion' and tree = $1`, key)
+			case "removed-label":
+				execSweepFixture(t, pool, `update issues set handed_over = false where key = $1`, key)
+			}
+			before := convergeStarts(t, pool, key)
+			wantBefore := 0
+			if tc.name == "queued" || tc.name == "queued-level-resume" {
+				wantBefore = 1
+			}
+			if len(before) != wantBefore {
+				t.Fatalf("start rows before repair = %+v; want %d", before, wantBefore)
+			}
+
+			records := record.NewStore()
+			lastMove := movedAt(t, pool, key)
+			sweepAt := lastMove.Add(time.Minute)
+			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, LaunchFailureLimit: 1,
+				Clock: func() time.Time { return sweepAt }}, nil, workflowtest.Core)
+			if tc.name == "loss-limit-before-delivery" {
+				applyUnsettled(t, pool, "supervise", "last-worker-loss", intake.ClaimFailed{
+					Issue: key, Role: role, Claim: token, Reason: "the launch budget ran out", StartRow: 19,
+				}, engine)
+				if notices := gateNotices(t, pool, key, "worker-restarts-stopped"); len(notices) != 1 {
+					t.Fatalf("at the loss limit, got %+v; want one diagnostic before admission reads the run", notices)
+				}
+			}
+			admission := New(records, engine, 1, testProject, nil)
+			admission.now = func() time.Time { return sweepAt }
+			gate := entrySweepGateOpens(t, pool, admission)
+			applyUnsettled(t, pool, "entry-sweep", "textless-owe", intake.EntrySweep{}, engine, admission)
+			rows := convergeStarts(t, pool, key)
+			if !tc.send {
+				if gate || !slices.Equal(rows, before) {
+					t.Fatalf("sweep gate open: %t, starts changed from %+v to %+v; want no replay", gate, before, rows)
+				}
+				if tc.name == "loss-limit-before-delivery" && len(gateNotices(t, pool, key, "worker-restarts-stopped")) != 1 {
+					t.Fatal("the sweep disturbed the loss-limit diagnostic")
+				}
+				return
+			}
+			if len(rows) != 1 {
+				t.Fatalf("ordinary entry sweep queued %d starts (gate open: %t); want one for the exact open step obligation %s/%d", len(rows), gate, subject, episode)
+			}
+			var start record.SuperviseRequest
+			if err := pool.QueryRow(ctx, `select payload from outbox where id = $1`, rows[0].id).Scan(&start); err != nil {
+				t.Fatal(err)
+			}
+			gotClaim, err := start.ClaimOf("legion", key)
+			want := record.ObligationRef{Kind: "step", Subject: subject, Episode: episode}
+			if !gate || err != nil || gotClaim != token || start.Generation != generation || start.PlanTask != task ||
+				start.Role != role || start.Entry != entry || start.Phase != phase.Testing ||
+				start.OwedEffect != episode || start.ObligationGeneration != generation || start.Obligation == nil || *start.Obligation != want ||
+				!start.ResendEntry || start.ResumeTask || start.FreshSession || !strings.Contains(start.Task, "Resume the existing phase work.") {
+				t.Fatalf("ordinary entry sweep queued %+v on %s (%v), gate open: %t; want rendered same-entry work on %s carrying %+v", start, gotClaim, err, gate, token, want)
+			}
+			if entrySweepGateOpens(t, pool, admission) {
+				t.Fatal("the sweep gate still sees work after the start was queued")
+			}
+			applyUnsettled(t, pool, "entry-sweep", "textless-owe-again", intake.EntrySweep{}, engine, admission)
+			if got := convergeStarts(t, pool, key); len(got) != 1 || got[0] != rows[0] {
+				t.Fatalf("second sweep queued or replaced the deliverable start: before %+v, after %+v", rows, got)
+			}
+			var given, served int64
+			if err := pool.QueryRow(ctx, `select given_entry, served_entry from claims where token = $1`, token).Scan(&given, &served); err != nil {
+				t.Fatal(err)
+			}
+			if after := entryRun(t, pool, key, role); after.Ref != run.Ref || after.Entry != run.Entry || after.Mark != run.Mark ||
+				given != tc.given || served != tc.given {
+				t.Fatalf("repair changed the original run or claim counters: before %+v, after %+v, given/served %d/%d", run, after, given, served)
+			}
+			if got := movedAt(t, pool, key); !got.Equal(lastMove) {
+				t.Fatalf("repair moved the issue at %s; want its previous move at %s", got, lastMove)
+			}
+			var minted int64
+			if err := pool.QueryRow(ctx, `select minted from core_subjects where core = 'workflow' and subject = $1`, key).Scan(&minted); err != nil {
+				t.Fatal(err)
+			}
+			if minted != episode+1 {
+				t.Fatalf("repair minted a new effect: subject counter is %d; want %d", minted, episode+1)
+			}
+		})
+	}
+}
+
+// Seed the durable state the hold conversion leaves before the first sweep. The
+// old writer and upgrade tests own producing that state from historical rows.
+func seedOpenStepObligation(t *testing.T, pool *pgxpool.Pool, run record.Run, subject string, episode int64) {
+	t.Helper()
+	ctx := t.Context()
+	key, generation := run.Ref.Issue(), int64(run.Ref.Generation())
+	atPhase, ok := run.Phase()
+	if !ok {
+		t.Fatalf("seed owe for run without a phase: %+v", run)
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		at := fixedNow.UnixMilli()
+		if _, err := tx.Exec(ctx, `insert into core_obligation_tables(core, project, now, state)
+			select 'workflow', $1, $4, jsonb_build_object('Table', jsonb_build_object(
+				'Entries', jsonb_build_array(jsonb_build_object('ID', ref, 'Created', $4::bigint,
+					'WorkPoint', $4 + 120000, 'AlertPoint', $4 + 2000000, 'OutagePoint', $4 + 2010000, 'Deadline', $4 + 2020000)),
+				'Highest', jsonb_build_array(ref), 'LastEffect', 3))
+			from (select jsonb_build_object('Kind', 'step', 'Subject', $2::text, 'Episode', $3::bigint) as ref) id`,
+			testProject, subject, episode, at); err != nil {
+			t.Fatalf("seed the project's open obligation table: %v", err)
+		}
+		if _, err := tx.Exec(ctx, `insert into core_subjects(core, subject, now, minted) values ('workflow', $1, $2, $3)`,
+			key, at, episode+1); err != nil {
+			t.Fatalf("seed the workflow runner's subject: %v", err)
+		}
+		if _, err := tx.Exec(ctx, `insert into core_effects(core, subject, id, kind, effect)
+			values ('workflow', $1, $2, 'owe_entry', jsonb_build_object('Part', 'workflow', 'Issue', $1::text,
+				'Workflow', jsonb_build_object('ID', $2::bigint, 'Kind', 'owe_entry',
+					'Owe', jsonb_build_object('Task', $4::text, 'Claim', $3::text, 'Place', $5::int,
+						'Role', $6::text, 'Phase', $7::text, 'Entry', $8::bigint))))`,
+			key, episode, run.Claim, run.Ref.Task().String(), run.Ref.Position(), run.Role, atPhase, run.Entry.Entry); err != nil {
+			t.Fatalf("seed the workflow runner's kept owed entry: %v", err)
+		}
+		if _, err := tx.Exec(ctx, `insert into core_live_obligations(core, project, issue, generation, kind, subject, episode)
+			values ('workflow', $1, $2, $5, 'step', $3, $4)`, testProject, key, subject, episode, generation); err != nil {
+			t.Fatalf("seed the workflow runner's live obligation projection: %v", err)
+		}
+	})
+}
+
+func execSweepFixture(t *testing.T, pool *pgxpool.Pool, query string, args ...any) {
+	t.Helper()
+	result, err := pool.Exec(t.Context(), query, args...)
+	if err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("change sweep fixture: %v, %d rows changed; want one", err, result.RowsAffected())
+	}
+}
+
+func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
+	t.Parallel()
+	for _, reported := range []bool{false, true} {
+		name := "missing-reviewer"
+		if reported {
+			name = "reported-reviewer"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := migratedPool(t)
+			const key, task, episode = "LEGION-885", "default", 18
+			const subject = key + "/default/4/reviewer/4"
+			records := record.NewStore()
+			seedSlottedInPhase(t, pool, testProject, key, "U", phase.Testing, nil)
+			tester := putWorkerClaim(t, pool, key, key, claim.RoleTester, 1, supervise.StateIdle, "")
+			reviewer := putWorkerClaim(t, pool, key, key, claim.RoleReviewer, 1, supervise.StateFailed, "")
+			markGivenEntry(t, pool, reviewer, 4)
+			execSweepFixture(t, pool, `update plan_steps set together = true
+				where issue = $1 and generation = 1 and task = 'default' and position = 4`, key)
+			seedEntryRun(t, pool, key, claim.RoleTester, record.RunEntry{Entry: 3, Task: "Run the existing checks."}, fixedNow)
+			inTx(t, pool, func(tx pgx.Tx) {
+				startStepRun(t, tx, records, key, 1, task, record.TaskPlace{Kind: record.PlaceStep, Position: 4},
+					reviewer, record.RunEntry{Entry: 4, Task: "Review the current joined work."}, fixedNow)
+				live := record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleTester, Generation: 1,
+					Phase: phase.Testing, PlanTask: task, Entry: 3, Task: "Run the existing checks."}
+				if err := workflow.StartOrOwe(ctx, tx, records, key, live, fixedNow); err != nil {
+					t.Fatal(err)
+				}
+			})
+			run := entryRun(t, pool, key, claim.RoleReviewer)
+			if run.Ref.Position() != 4 || run.Role != claim.RoleReviewer || run.Claim != reviewer || run.Mark != record.RunOpen {
+				t.Fatalf("seeded reviewer run = %+v; want the open later member at step 4", run)
+			}
+			seedOpenStepObligation(t, pool, run, subject, episode)
+			if reported {
+				inTx(t, pool, func(tx pgx.Tx) {
+					if err := records.ReportJoinedStep(ctx, tx, key, 1, task, 4, 0); err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+			current := issue(t, pool, key)
+			wantRunning := 2
+			if reported {
+				wantRunning = 1
+			}
+			before := convergeStarts(t, pool, key)
+			if current.Phase != phase.Testing || len(current.Running) != wantRunning ||
+				len(before) != 1 || before[0].role != claim.RoleTester || before[0].entry != 3 {
+				t.Fatalf("joined fixture phase %s, running %+v, starts %+v; want %d running and only tester queued on entry 3", current.Phase, current.Running, before, wantRunning)
+			}
+			if !reported && !slices.ContainsFunc(current.Running, func(step record.RunningStep) bool {
+				return step.Role == claim.RoleReviewer && step.Place.Position == 3 && step.At.Position == 4
+			}) {
+				t.Fatalf("reviewer did not stand at member step 4 of tester's group: %+v", current.Running)
+			}
+
+			engine := twoStepsEngine()
+			admission := New(records, engine, 1, testProject, nil)
+			applyUnsettled(t, pool, "entry-sweep", "joined-entry-owe", intake.EntrySweep{}, engine, admission)
+			starts := convergeStarts(t, pool, key)
+			if reported {
+				if !slices.Equal(starts, before) {
+					t.Fatalf("reported joined member changed the starts: before %+v, after %+v", before, starts)
+				}
+				return
+			}
+			if len(starts) != 2 || starts[0] != before[0] {
+				t.Fatalf("joined sweep starts = %+v; want original tester %+v and one reviewer resend", starts, before[0])
+			}
+			var start record.SuperviseRequest
+			if err := pool.QueryRow(ctx, `select payload from outbox where id = $1`, starts[1].id).Scan(&start); err != nil {
+				t.Fatal(err)
+			}
+			token, err := start.ClaimOf("legion", key)
+			if err != nil || token != reviewer || token == tester || start.Entry != 4 || start.PlanTask != task ||
+				start.Phase != phase.Testing || start.Role != claim.RoleReviewer || start.OwedEffect != episode || start.Obligation == nil ||
+				start.Obligation.Subject != subject || !start.ResendEntry || !strings.Contains(start.Task, "Review the current joined work.") {
+				t.Fatalf("joined sweep queued %+v for %s (%v); want the exact reviewer obligation %s", start, token, err, subject)
+			}
+		})
+	}
 }

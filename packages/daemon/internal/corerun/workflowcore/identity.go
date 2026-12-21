@@ -1,15 +1,20 @@
 package workflowcore
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -175,4 +180,252 @@ func (c composedCore) keepAcceptedRows(ctx context.Context, tx pgx.Tx, subject s
 		q.accepted[f.Owe.Task] = recordRowOf(phases, issue.Key, l, f.Owe.Accepted, l.role(f.Owe.Accepted))
 	}
 	return nil
+}
+
+// StepEntryCandidate is an open run admission has selected. CheckLoss asks
+// whether the core already owns restart of a failed run that legacy repair
+// would send because its claim is behind.
+type StepEntryCandidate struct {
+	Run       *record.Run
+	Tree      string
+	Phase     phase.Phase
+	CheckLoss bool
+}
+
+// StepEntryRepair names an undelivered obligation of the exact run, or says
+// that the run's report or the core's loss policy leaves nothing to resend.
+type StepEntryRepair struct {
+	Ref          record.ObligationRef
+	Fresh        bool
+	Reason       string
+	Pending      bool
+	NoLegacySend bool
+}
+
+type stepEntryKey struct {
+	issue, task, role, claim string
+	place, entry             int64
+}
+
+// StepEntryRepairs reads only the selected generations' open-step projection
+// and its kept detail, then checks the matching episodes in the project's
+// canonical table once. It neither opens nor delivers an obligation.
+func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, project string,
+	candidates []StepEntryCandidate,
+) (map[record.StepRef]StepEntryRepair, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	var issues []string
+	var generations []int64
+	seen := make(map[string]struct{})
+	for _, c := range candidates {
+		issue := c.Run.Ref.Issue()
+		if _, ok := seen[issue]; !ok {
+			seen[issue] = struct{}{}
+			issues = append(issues, issue)
+			generations = append(generations, int64(c.Run.Ref.Generation()))
+		}
+	}
+	rows, err := tx.Query(ctx, `select o.issue, o.subject, o.episode, k.kind, k.effect,
+		coalesce(p.phase, ''), coalesce(p.plan_task, ''), coalesce(p.branch, ''), coalesce(c.tree, '')
+		from unnest($2::text[], $3::bigint[]) s(issue, generation)
+		join core_live_obligations o on o.project = $1 and o.issue = s.issue and o.generation = s.generation
+		join core_effects k on k.core = o.core and k.subject = o.issue and k.id = o.episode
+		left join claims c on c.token = k.effect#>>'{Workflow,Owe,Claim}'
+		left join pending_task_deliveries p on p.claim_token = c.token and p.generation = o.generation
+			and p.task <> '' and not p.news_only and (p.confirmed_at is null or c.state = 'working')
+			and coalesce(nullif(p.role, ''), c.role) = k.effect#>>'{Workflow,Owe,Role}'
+			and (to_jsonb(p.entry) = k.effect#>'{Workflow,Owe,Entry}' or p.phase_assignment_id = p.delivery_id
+				and to_jsonb(p.phase_assignment_entry) = k.effect#>'{Workflow,Owe,Entry}')
+		where o.core = $4 and o.kind = $5 and k.kind in ('owe_entry', 'owe_task')
+		and not exists (select 1 from core_events d where d.core = o.core and d.subject = o.issue
+			and d.key = 'delivered:' || o.episode::text)`, project, issues, generations, Name, workflow.ObligationStep)
+	if err != nil {
+		return nil, fmt.Errorf("read open step obligations of %s: %w", project, err)
+	}
+	type detail struct {
+		id                               composed.ID
+		effect                           workflow.Effect
+		issue, heldTask, heldBranch, tree string
+		heldPhase                        phase.Phase
+	}
+	var plansNeeded map[string]struct{}
+	details, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (detail, error) {
+		var raw []byte
+		var kind string
+		var d detail
+		d.id.Kind = workflow.ObligationStep
+		if err := row.Scan(&d.issue, &d.id.Subject, &d.id.Episode, &kind, &raw, &d.heldPhase, &d.heldTask, &d.heldBranch, &d.tree); err != nil {
+			return d, err
+		}
+		var kept composed.WorkflowEffect
+		if err := json.Unmarshal(raw, &kept); err != nil {
+			return d, fmt.Errorf("decode kept step effect %s/%d: %w", d.issue, d.id.Episode, err)
+		}
+		f := kept.Workflow
+		o := f.Owe
+		if kept.Part == composed.PartWorkflow && kept.Issue == d.issue && int64(f.ID) == d.id.Episode &&
+			string(f.Kind) == kind && !o.Resent && o.Place > 0 && o.Entry > 0 &&
+			d.id.Subject == fmt.Sprintf("%s/%s/%d/%s/%d", d.issue, o.Task, o.Place, o.Role, o.Entry) {
+			d.effect = f
+			if o.Task == "" {
+				if plansNeeded == nil {
+					plansNeeded = make(map[string]struct{})
+				}
+				plansNeeded[d.issue] = struct{}{}
+			}
+		}
+		return d, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read kept step effects of %s: %w", project, err)
+	}
+	for _, c := range candidates {
+		if c.Run.Ref.Kind() != record.PlaceStep && (len(details) != 0 || c.CheckLoss) ||
+			c.CheckLoss && c.Run.Ref.Task().String() == plan.DefaultTask {
+			if plansNeeded == nil {
+				plansNeeded = make(map[string]struct{})
+			}
+			plansNeeded[c.Run.Ref.Issue()] = struct{}{}
+		}
+	}
+	var lines map[string][]line
+	if len(plansNeeded) != 0 {
+		keys := make([]string, 0, len(plansNeeded))
+		for key := range plansNeeded {
+			keys = append(keys, key)
+		}
+		plans, err := records.PlansOf(ctx, tx, keys)
+		if err != nil {
+			return nil, err
+		}
+		lines = make(map[string][]line, len(keys))
+		for _, key := range keys {
+			lines[key] = linesOf(plans[key])
+		}
+	}
+	byKey := make(map[stepEntryKey]StepEntryCandidate, len(candidates))
+	lossKeys := make(map[string]map[string]record.StepRef)
+	for _, c := range candidates {
+		run := c.Run
+		issue, task := run.Ref.Issue(), run.Ref.Task().String()
+		place := int64(run.Ref.Position())
+		if ls, read := lines[issue]; read {
+			l, ok := lineOfRun(ls, task)
+			if !ok {
+				continue
+			}
+			task = l.task.Task
+			place = l.place(run.Ref.Place().TaskPlace())
+		}
+		if place == 0 {
+			continue
+		}
+		byKey[stepEntryKey{issue, task, string(run.Role), string(run.Claim), place, run.Entry.Entry}] = c
+		if c.CheckLoss {
+			prefix := fmt.Sprintf("%s:%d:%s:%d:%d:", issue, run.Ref.Generation(), run.Claim, place, run.Entry.Entry)
+			if lossKeys[prefix] == nil {
+				lossKeys[prefix] = make(map[string]record.StepRef)
+			}
+			lossKeys[prefix][task] = run.Ref
+		}
+	}
+	type match struct {
+		run    record.StepRef
+		role   claim.Role
+		claim  claim.Token
+		noPlan bool
+		repair StepEntryRepair
+	}
+	var matching map[composed.ID]match
+	for _, d := range details {
+		o := d.effect.Owe
+		c, ok := byKey[stepEntryKey{d.issue, o.Task, o.Role, o.Claim, o.Place, o.Entry}]
+		if !ok || d.effect.ID == 0 {
+			continue
+		}
+		if matching == nil {
+			matching = make(map[composed.ID]match)
+		}
+		task := c.Run.Ref.Task().String()
+		pending := d.heldPhase != "" && d.heldPhase == c.Phase && d.tree == c.Tree &&
+			(d.heldTask == task || d.heldTask == "" && task == plan.DefaultTask) &&
+			cmp.Or(d.heldBranch, claim.IssueBranch(d.issue)) == c.Run.Branch
+		next := match{run: c.Run.Ref, role: claim.Role(o.Role), claim: claim.Token(o.Claim), noPlan: o.Task == "", repair: StepEntryRepair{
+			Ref: record.ObligationRef{Kind: d.id.Kind, Subject: d.id.Subject, Episode: d.id.Episode}, Fresh: o.Fresh, Pending: pending,
+		}}
+		if d.effect.Kind == workflow.EffectOweEntry {
+			next.repair.Reason = o.Reason
+		}
+		matching[d.id] = next
+	}
+	out := make(map[record.StepRef]StepEntryRepair)
+	if len(matching) != 0 {
+		state, err := (composedCore{}).readProject(ctx, tx, project)
+		if err != nil {
+			return nil, err
+		}
+		var open []match
+		var keys []string
+		clear(seen)
+		for _, entry := range state.Table.Entries {
+			if m, ok := matching[entry.ID]; ok {
+				open = append(open, m)
+				if _, ok := seen[m.run.Issue()]; !ok {
+					seen[m.run.Issue()] = struct{}{}
+					keys = append(keys, m.run.Issue())
+				}
+			}
+		}
+		reports, err := records.PhasesOf(ctx, tx, keys)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range open {
+			if _, found := out[m.run]; found {
+				return nil, fmt.Errorf("multiple open obligations of %s task %s place %d", m.run.Issue(), m.run.Task(), m.run.Position())
+			}
+			row, found := record.StepRowOf(reports[m.run.Issue()], m.role, m.run.Task().String(), m.run.Position())
+			if row.Completed() && (row.Claim == "" || row.Claim == m.claim) && (found == record.RowOfTheStep || m.noPlan) {
+				out[m.run] = StepEntryRepair{NoLegacySend: true}
+			} else {
+				out[m.run] = m.repair
+			}
+		}
+	}
+	if len(lossKeys) != 0 {
+		if err := fenceLostEntryRepairs(ctx, tx, issues, lossKeys, out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// A loss point for this run means the core, not the legacy behind-entry test,
+// governs the restart. A genuine open obligation still takes precedence.
+func fenceLostEntryRepairs(ctx context.Context, tx pgx.Tx, issues []string, lossKeys map[string]map[string]record.StepRef,
+	repairs map[record.StepRef]StepEntryRepair,
+) error {
+	rows, err := tx.Query(ctx, `select event_id from processed_events
+		where source = $1 and split_part(event_id, ':', 1) = any($2)`, lostWorkerKind, issues)
+	if err != nil {
+		return fmt.Errorf("read worker loss marks for entry repair: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("read a worker loss mark for entry repair: %w", err)
+		}
+		parts := strings.SplitN(id, ":", 8)
+		if len(parts) != 8 {
+			return fmt.Errorf("invalid worker loss mark %q", id)
+		}
+		prefix := id[:len(id)-len(parts[5])-len(parts[6])-len(parts[7])-2]
+		if ref, ok := lossKeys[prefix][parts[7]]; ok && repairs[ref].Ref.Episode == 0 {
+			repairs[ref] = StepEntryRepair{NoLegacySend: true}
+		}
+	}
+	return rows.Err()
 }

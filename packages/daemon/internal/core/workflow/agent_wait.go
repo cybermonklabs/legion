@@ -55,17 +55,11 @@ func agentRunning(s State, except string, identity agentIdentity) bool {
 		return false
 	}
 	for _, task := range s.Tasks {
-		place := task.At
-		step, ok := stepAt(task, place)
-		if ok && task.State == TaskHeldForChildren && step.Phase == Merging && !task.OwnersRetro {
-			place = lastImplementation(task)
-			step, ok = stepAt(task, place)
-		}
-		if !ok || task.ID == except || (task.State != TaskRunning && task.State != TaskHeld && task.State != TaskHeldForChildren) ||
-			task.Wait != "" || step.Owner || step.Phase == Merging {
+		step, ok := stepAt(task, task.At)
+		if !ok || task.ID == except || task.State != TaskRunning || task.Wait != "" || step.Owner || step.Phase == Merging {
 			continue
 		}
-		if agentsMatch(identity, agentOfStep(step, claimOf(s, task, place))) {
+		if agentsMatch(identity, agentOfStep(step, claimOf(s, task, task.At))) {
 			return true
 		}
 	}
@@ -100,27 +94,6 @@ func (st *stepping) rememberRunningAgent(t Task, step LineStep, claim string) {
 			return cmp.Or(cmp.Compare(a.Task, b.Task), cmp.Compare(a.Place, b.Place))
 		})
 }
-
-// A parent held before its retro is read as occupying its last implementation agent even when the
-// retro is beside the merge; a start held by the issue's children wait occupies no agent.
-func (st *stepping) rememberHeldRetroAgent(task string) {
-	if !st.s.RunningAgentsKnown {
-		return
-	}
-	i, ok := taskIndex(st.s.Tasks, task)
-	if !ok {
-		return
-	}
-	t := st.s.Tasks[i]
-	if t.State != TaskHeldForChildren || t.OwnersRetro {
-		return
-	}
-	place := lastImplementation(t)
-	if step, ok := stepAt(t, place); ok {
-		st.rememberRunningAgent(t, step, claimOf(st.s, t, place))
-	}
-}
-
 func agentWaitSubject(issue string, w AgentWaiter) string {
 	return fmt.Sprintf("%s/%s/%d/%s/agent-wait", issue, w.Task, w.Place, w.Role)
 }
@@ -174,7 +147,7 @@ func invalidAgentWait(s State, w AgentWaiter) core.Withdrawal {
 	if !memberStanding(t, w.Place) && (t.Wait != WaitAgent || t.At != w.Place) {
 		return core.EntrySuperseded
 	}
-	if t.State != TaskRunning && t.State != TaskAwaitingChildren && t.State != TaskHeldForChildren && t.State != TaskHeld {
+	if t.State != TaskRunning && t.State != TaskAwaitingChildren {
 		return core.EntrySuperseded
 	}
 	step, ok := stepAt(t, w.Place)
@@ -284,7 +257,6 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 		// The re-entry runs the same entry checks as a direct entry: a child that opened while the
 		// start waited for its agent holds the retro and tells the owner, rather than entering it.
 		if st.holdsStart(t, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}) {
-			st.rememberHeldRetroAgent(t.ID)
 			continue
 		}
 		t = st.s.Tasks[ti]

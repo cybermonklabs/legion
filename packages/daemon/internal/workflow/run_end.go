@@ -55,9 +55,8 @@ type runAt struct {
 }
 
 // factRuns is what one fact names of the runs it ends that the record does not hold: the end each
-// move of the table names for the run it leaves, and the trees whose linger it closed. unrested is
-// each ancestor a root stopped resting on in the fact (restEnded), which writes no record of the
-// ancestor's tree. handOffs are the starts the fact's settle hands the workflow core (handOff), and
+// move of the table names for the run it leaves, and the trees whose linger it closed.
+// handOffs are the starts the fact's settle hands the workflow core (handOff), and
 // after the parts of moves that read the start a move made, which wait for the issue's handed starts
 // (afterStarts). settled says the fact's runs are settled already: an engine and the admission that
 // holds it share one fact. endedRuns is each issue a run of which the workflow core's settle ended
@@ -68,7 +67,6 @@ type runAt struct {
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
-	unrested      []string
 	handOffs      []handOff
 	after         []afterStart
 	settled       bool
@@ -182,7 +180,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 				own = append(own, key)
 			}
 		}
-		if len(own) == 0 && len(runs.unrested) == 0 && !runs.closedUnread(lingered) {
+		if len(own) == 0 && !runs.closedUnread(lingered) {
 			return e.giveStarts(ctx, tx, runs, "")
 		}
 		if err := e.settleBeside(ctx, tx, runs, own, settled, lingered); err != nil {
@@ -226,11 +224,6 @@ func (runs *factRuns) closedUnread(lingered map[string]bool) bool {
 // core settles in this turn of the fact's settle, which the engine keeps because no core decides it
 // yet (the tree's, p-pure-tree): it acts on no object of an issue among own or settled that the
 // record holds, whose runs, retro, joins and agent waits are the core's.
-//   - Each parent held before its retro of each tree that holds an issue among own, or an ancestor a
-//     root stopped resting on in the fact (restEnded), has its retro started where nothing holds it
-//     any longer, or is told the hold that holds it (StartHeldRetro), where it is no issue the core
-//     settles in this fact: the core releases its own held retro (its settle's releaseHeldRetro).
-//     The parent it releases is written, so the core settles its runs, agents and joins next.
 //   - Each run of a member of a tree whose root among own lingers, or whose linger the fact closed,
 //     ends where the end rule holds it over (settleRuns, the whole rule), where the member is no
 //     issue the core settles in this fact. The runs of an issue among own, the linger clause among
@@ -239,26 +232,6 @@ func (runs *factRuns) closedUnread(lingered map[string]bool) bool {
 //     loads no state of such an issue, so it settles none of its runs.
 func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, own []string, settled, lingered map[string]bool) error {
 	isOwn := func(key string) bool { return settled[key] || slices.Contains(own, key) }
-	unrested := runs.unrested
-	runs.unrested = nil
-	trees, err := e.treesOf(ctx, tx, slices.Concat(own, unrested))
-	if err != nil {
-		return err
-	}
-	for _, tree := range trees {
-		members, err := e.store.TreeIssues(ctx, tx, tree)
-		if err != nil {
-			return err
-		}
-		for _, member := range members {
-			if isOwn(member.Key) {
-				continue
-			}
-			if _, err := e.StartHeldRetro(ctx, tx, member); err != nil {
-				return err
-			}
-		}
-	}
 	var lingering, gone []string
 	for _, key := range own {
 		issue, err := e.store.Issue(ctx, tx, key)
@@ -292,21 +265,6 @@ func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, ow
 		}
 	}
 	return e.settleRuns(ctx, tx, runs, beside)
-}
-
-// treesOf is the tree of each issue of keys the record holds, once each, in the order of keys.
-func (e *Engine) treesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
-	var trees []string
-	for _, key := range keys {
-		issue, err := e.store.Issue(ctx, tx, key)
-		if err != nil {
-			return nil, err
-		}
-		if issue != nil && !slices.Contains(trees, issue.Tree) {
-			trees = append(trees, issue.Tree)
-		}
-	}
-	return trees, nil
 }
 
 // handedOffIssues is the issue of each start runs holds for the core, once each, in order.
@@ -515,20 +473,6 @@ func (e *Engine) closeLinger(ctx context.Context, tree string) error {
 	}
 	runs.closed[tree] = true
 	return nil
-}
-
-// restEnded names ancestor as one a root stopped resting on in this fact (dispatch://INFRA-3320
-// R8): the root left the workflow (tellRestingLeft), or its step's wait on ancestor's approval
-// request ended (tellPendingEnded). A parent held before its retro waits for each root still in
-// the workflow that rests on it (StartHeldRetro), and neither end writes a record of the parent's
-// tree, so the fact's settle reads ancestor's tree as it reads a tree the fact wrote
-// (settleBeside). A transaction no fact opened has no settle to read it in, and names
-// nothing: the next admission pass of the held parent's project reads it again (admit's
-// childrenWaits).
-func (e *Engine) restEnded(ctx context.Context, ancestor string) {
-	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok && !slices.Contains(runs.unrested, ancestor) {
-		runs.unrested = append(runs.unrested, ancestor)
-	}
 }
 
 // settleStart has the workflow core end, before a start of task's step at place on issue, each of

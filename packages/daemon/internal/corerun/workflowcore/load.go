@@ -26,18 +26,11 @@ import (
 // the deployment hold of it, the plan of its generation with each task's line, standing, counts,
 // attestation and pull request, its phases rows, the runs whose start raised each place's latest
 // entry and each run of no entry that is the latest of its task's own place, the evidence and the
-// marks of what the attestation told, the open children, the work
-// beneath and the resting roots that hold its retro, and, for the task the event names, its pull
-// request, the issue's linked pull requests, its implementer and a merger's receipt; the issue's
-// open runs of every generation (OpenRuns), whether its tree runs nothing yet for a cause other
-// than its linger (TreeWaits, read from the tree's root at each Load, never kept), its waits for an
-// agent (AgentWaiters), and, for a settle, the pull request of its task at its merge's gate, else of
-// its task held before its retro (settleSubject); and,
-// from what the runner keeps, the tasks still owed and the last effect id minted. Applied is left
-// empty: the runner
-// answers every spent key before the step, so the key of the event it loads for is never one the
-// issue applied. A task that breaks the core's contract on the tasks that merge is refused, naming
-// it (mergeContract).
+// marks of what the attestation told, the current child inputs, and the pull request, linked pull
+// requests, implementer and merger receipt for the task the event names. A settle loads the pull
+// request of the task at its merge's attestation gate. The state includes open runs of every
+// generation, owned agent waits, outstanding tasks, and the latest minted effect ID. The runner
+// answers spent keys before stepping, so Applied starts empty.
 //
 // State has one generation and its tasks have no generation field. The plan
 // read below must therefore contain only plan_tasks of issue.Generation:
@@ -142,9 +135,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.OpenRuns, err = c.openRuns(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
-	if s.TreeWaits, err = c.flow.TreeWaits(ctx, tx, *issue); err != nil {
-		return workflow.State{}, err
-	}
 	if s.MergeCannotLand, err = c.flow.MergeCannotLand(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
@@ -226,14 +216,10 @@ func mergeContract(tasks []workflow.Task) error {
 
 // settleSubject is the task whose pull request a Settle loads as the state's (State.PullRequest): a
 // task that waits at its merge's gate (workflow.WaitsAtMergeGate), so that the move into its merge
-// takes a merge already made and owes no merger start (the copy's MergedGate.GatePullLoaded); else
-// a task held for its children; else a task signed off at its owner's acceptance
-// (workflow.SignedOff, the core's own reading), whose move enters the step after the acceptance.
+// takes a merge already made and owes no merger start, or else a task signed off at its owner's
+// acceptance, whose move enters the step after the acceptance.
 func settleSubject(s workflow.State) (string, bool) {
 	if i := slices.IndexFunc(s.Tasks, workflow.WaitsAtMergeGate); i >= 0 {
-		return s.Tasks[i].ID, true
-	}
-	if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
 		return s.Tasks[i].ID, true
 	}
 	if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return workflow.SignedOff(s, t) }); i >= 0 {
@@ -286,12 +272,8 @@ func reportTask(s workflow.State, r workflow.Report) string {
 	return ""
 }
 
-// task is l's task as the core reads it: its line, place and standing, its counts of returns, the
-// owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
-// waits for, whether a running task's join wait has no task_branch row of the issue's generation and
-// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head
-// of its own pull request, and whether it merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge).
+// task loads l's line, place and standing, its return count, owner retro, joins, waits and its own
+// pull request. An explicit child input wait is already reflected in the task's standing.
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
@@ -328,84 +310,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
 	}
-	held := t.State == workflow.TaskHeldForChildren
-	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, held); err != nil {
-		return workflow.Task{}, err
-	}
-	if t.RetroHeldMovedBack, err = c.retroHeldMovedBack(ctx, tx, issue, l, held); err != nil {
-		return workflow.Task{}, err
-	}
 	return t, nil
-}
-
-// retroHeldMovedBack says whether the hold before l's retro, which its task stands in (held), was
-// entered by a move back out of merging: the retro-held-moved-back mark of the retro's latest run,
-// as the engine's tellRetroHeld reads it (workflow/retro_hold.go:120-124). A task not held reads
-// false, so a later hold of it takes its own move (Task.RetroHeldMovedBack).
-func (c Core) retroHeldMovedBack(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, held bool) (bool, error) {
-	if !held {
-		return false, nil
-	}
-	run, err := c.retroRun(ctx, tx, issue, l)
-	if err != nil || run == "" {
-		return false, err
-	}
-	return c.store.Processed(ctx, tx, "retro-held-moved-back", run)
-}
-
-// retroHeldCodes are the holds of a retro (the engine's acceptance holds), whose telling the
-// retro-held-told marks keep for each run of the retro.
-var retroHeldCodes = []string{"SIGNOFF_CHILD_IN_WORKFLOW", "SIGNOFF_RESTING_ROOT_IN_WORKFLOW", "SIGNOFF_CHILD_OPEN"}
-
-// retroRun is the key the marks of the hold before l's retro are kept under, "" where l holds
-// neither a retro nor a merge: the latest run of the place after l's steps, its retro, else on the
-// line of the retro beside the merge its merge (the engine's tellRetroHeld, Walk.afterSteps).
-func (c Core) retroRun(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (string, error) {
-	retro := record.TaskPlace{Kind: record.PlaceRetro}
-	if l.place(retro) == 0 {
-		retro = record.TaskPlace{Kind: record.PlaceMerge}
-	}
-	if l.place(retro) == 0 {
-		return "", nil
-	}
-	latest, _, err := c.store.LatestRun(ctx, tx, issue.Key, retro.StepPlace(l.task.Task))
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%s:%d:%s:%d", issue.Key, issue.Generation, l.task.Task, latest.Ref.Starts()), nil
-}
-
-// retroHeldTold is each hold of l's retro its owner was told for the retro's latest run, sorted.
-// Where the task already stands held before its retro (held) and no release of this kind entered
-// that run's hold (no retro-held-entered mark), the hold of the issues beneath it counts as told:
-// a release before this one held the parent for them alone and told its owner then, so a later read
-// tells it nothing again, as the engine's tellRetroHeld reads the mark.
-func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, held bool) ([]string, error) {
-	run, err := c.retroRun(ctx, tx, issue, l)
-	if err != nil || run == "" {
-		return nil, err
-	}
-	var told []string
-	for _, code := range retroHeldCodes {
-		marked, err := c.store.Processed(ctx, tx, "retro-held-told", run+":"+code)
-		if err != nil {
-			return nil, err
-		}
-		if marked {
-			told = append(told, code)
-		}
-	}
-	if held && !slices.Contains(told, retroHeldCodes[0]) {
-		entered, err := c.store.Processed(ctx, tx, "retro-held-entered", run)
-		if err != nil {
-			return nil, err
-		}
-		if !entered {
-			told = append(told, retroHeldCodes[0])
-		}
-	}
-	slices.Sort(told)
-	return told, nil
 }
 
 // subjectOf reads what the core reads of task, the task the event names: its pull request, the
@@ -433,8 +338,7 @@ func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 	return err
 }
 
-// tree reads what the issue's tree holds of it: the open Dispatch children that hold a start, the
-// work beneath it still to happen, and the roots that rest on it.
+// tree reads open Dispatch children and the work beneath the issue for its child input boundary.
 func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workflow.State) error {
 	open, err := c.flow.ChildrenOpen(ctx, tx, issue)
 	if err != nil {
@@ -451,14 +355,6 @@ func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workfl
 	if beneath := record.WorkBeneath(issue, members); len(beneath) > 0 {
 		s.Beneath = slices.Sorted(slices.Values(beneath))
 	}
-	resting, err := record.RestingRoots(ctx, tx, c.store, issue.Key)
-	if err != nil {
-		return err
-	}
-	for _, root := range resting {
-		s.Resting = append(s.Resting, workflow.RestingRoot{Key: root.Key, Steps: record.StepNames(root.Steps), Phase: workflow.Phase(root.Phase)})
-	}
-	slices.SortFunc(s.Resting, func(x, y workflow.RestingRoot) int { return cmp.Compare(x.Key, y.Key) })
 	return nil
 }
 

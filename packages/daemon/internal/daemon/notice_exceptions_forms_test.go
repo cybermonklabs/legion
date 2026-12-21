@@ -55,6 +55,35 @@ func TestARoleLaneExceptionInTheNewFormQueuesTheNoticeAgain(t *testing.T) {
 	}
 }
 
+func TestAnExceptionForAnUnsupportedNoticeDoesNotRehold(t *testing.T) {
+	t.Parallel()
+	runner := outbox{dispatchProject: "LEGION", project: "legion"}
+	for _, tc := range []struct {
+		kind string
+		want bool
+	}{
+		{"pull-request-missing", true},
+		{"resting-root", false},
+		{"retro-held", false},
+		{"unsupported-notice", false},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			notice, ok := runner.exceptionNotice(roleLaneException{
+				OriginalTopic:  "notifications.role.LEGION.legion-legion-legion-1-architect",
+				DedupeKey:      "legion-outbox:9",
+				PayloadSummary: tc.kind + " on LEGION-1",
+				Payload:        `{"kind":"` + tc.kind + `","reason":"no pull request"}`,
+			})
+			if ok != tc.want {
+				t.Fatalf("accepted notice %q for re-hold = %t, want %t", tc.kind, ok, tc.want)
+			}
+			if ok && (notice.row != 9 || notice.issue != "LEGION-1" || string(notice.notice.Kind) != tc.kind) {
+				t.Fatalf("read notice %+v, want %s for LEGION-1 at row 9", notice, tc.kind)
+			}
+		})
+	}
+}
+
 // A report on an architect's lane in the new form is this daemon's only under its own Dispatch
 // project: the same role token under another project, or under no project, is another lane's, and
 // changes nothing, as a report of another project's architect in the old form changes nothing.

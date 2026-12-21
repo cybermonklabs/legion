@@ -29,16 +29,13 @@
 //     (Engine.CommentReviews); the open linked pull requests
 //     (Engine.LinkedPullRequests), whose changed decisions Save writes (Engine.PutLinkedDecision);
 //     the task's implementer (Engine.TaskWorker).
-//   - OpenChildren (Engine.ChildrenOpen), Beneath (record.WorkBeneath), Resting
-//     (record.RestingRoots).
+//   - OpenChildren (Engine.ChildrenOpen) and Beneath (record.WorkBeneath) are current child inputs.
 //   - Tasks: plan_tasks and plan_steps of the issue's generation. A task's line is its steps, then
 //     the retro and the merge for the task that merges, each with its role, the claim its start runs
 //     under, its type, whether it implements, attests (record.AttestingStep) or is the owner's; its
-//     place, its state (held for its children, awaiting them), counts, needs, heads, joins, wait and
-//     own pull request, and the retro holds told for its retro's latest run. Save writes a move, a
-//     stop or a hold for children, the counts, the heads, the wait (a join at the core's attempt),
-//     and the retro marks. A move past a task's last step starts, at the apply's settle, each task
-//     of the plan that waits and whose needs it made done (Engine.StartReady), as the engine's move
+//     place, state, counts, needs, heads, joins, wait and own pull request. Save writes the move,
+//     counts, heads and wait. A move past a task's last step starts, at the apply's settle, each task
+//     of the plan whose needs it made done (Engine.StartReady), as the engine's move
 //     past a task's last step does. An issue with no plan rows is its one task "" on today's line at
 //     the phase the issue stands in, which has no task row to write.
 //   - Runs: the run that raised each role's latest entry at each place (record.Store.EntryRuns), and

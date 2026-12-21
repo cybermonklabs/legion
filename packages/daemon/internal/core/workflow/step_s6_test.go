@@ -519,27 +519,26 @@ func TestStepRetryRefusals(t *testing.T) {
 	}
 }
 
-// A parent held before its retro for its children (TaskHeldForChildren) is retried as the engine
-// read it on either line (held_for_children_lines_test.go's TestAParentHeldForItsChildrenIsReadAsOnTheOldLine):
-// it runs the implementer's step of its retro, whether it stands at its retro or, on the line of the
-// retro beside the merge, at its merge. So the implementer's retry is refused HELD_FOR_CHILDREN and
-// the merger's PHASE_NOT_RESTARTED on both lines.
-func TestStepRetryOfAParentHeldForItsChildrenIsTheImplementersOnEitherLine(t *testing.T) {
+func TestRetryDoesNotBypassATerminalChildInputWait(t *testing.T) {
 	t.Parallel()
-	besideMerge := []LineStep{s6Line()[1], s6Line()[3], s6Line()[5]}
-	for _, c := range []struct {
-		name string
-		line []LineStep
-		at   int64
-	}{{"held at its retro", s6Line(), 5}, {"held at its merge, the retro beside it", besideMerge, 3}} {
-		held := s6At(4)
-		held.Tasks[0].Line, held.Tasks[0].At, held.Tasks[0].State = c.line, c.at, TaskHeldForChildren
-		held.Beneath = []string{"L-9"}
-		for role, want := range map[string]string{Implementer: "HELD_FOR_CHILDREN", Merger: "PHASE_NOT_RESTARTED"} {
-			if _, effects := retryAt(held, Retry{Role: role, Reason: "again"}); !slices.Equal(refusalCodes(effects), []string{want}) {
-				t.Errorf("%s: the %s's retry answered %v, want %s", c.name, role, refusalCodes(effects), want)
+	for _, target := range []Phase{Retro, Merging} {
+		t.Run(string(target), func(t *testing.T) {
+			s := s6At(4)
+			place := slices.IndexFunc(s.Tasks[0].Line, func(step LineStep) bool { return step.Phase == target })
+			if place < 0 {
+				t.Fatalf("test line has no %s place", target)
 			}
-		}
+			s.Tasks[0].At, s.Tasks[0].State = int64(place+1), TaskAwaitingChildren
+			s.ChildrenWait = ChildrenWait{Owner: s.Tasks[0].ID, Start: target, Since: 200, Children: []string{"L-9"}}
+			role := s.Tasks[0].Line[place].Role
+			next, effects := retryAt(s, Retry{Task: s.Tasks[0].ID, Role: role, Reason: "again"})
+			if next.Tasks[0].At != int64(place+1) || next.Tasks[0].State != TaskAwaitingChildren ||
+				next.ChildrenWait.Owner != s.ChildrenWait.Owner || next.ChildrenWait.Start != target ||
+				len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "PHASE_NOT_RESTARTED" {
+				t.Fatalf("retry must leave the task's %s input wait intact and start nothing: task %+v, wait %+v, effects %+v",
+					target, next.Tasks[0], next.ChildrenWait, effects)
+			}
+		})
 	}
 }
 

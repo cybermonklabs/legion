@@ -2516,16 +2516,16 @@ func StrandedMoves() []StrandedMove {
 //   - StrandedRetry, a failed architect: the operator's retry (`legion claims retry`), which
 //     relaunches its session with fresh budgets, or a new one once supervise's
 //     Machine.forgetSession has dropped it, and a catch-up follows.
-//   - StrandedWorkflowStart, a failed phase worker: the retry of its held phase — its architect's
-//     retry_or_escalate, or the operator's retry (`legion claims retry`, which applies the same
-//     retry) — since a failed claim ignores resume and deliver.
+//   - StrandedWorkflowStart, a failed phase worker: restart its phase with the operator's
+//     `legion claims retry` or the controller's retry or fresh session. A failed claim ignores
+//     resume and deliver.
 //   - StrandedWorkflowStart, a retired claim, whatever its role: its machine ignores resume and
 //     deliver, and the operator's retry (`legion claims retry`) reaches its agent as it reaches a
 //     failed one (supervise's askedRetry), but the move named is a workflow start. A start of
 //     its phase sends it the retry the daemon's own start executor makes of a retired claim, so
-//     the move is the act that queues such a start: the architect's retry_or_escalate of a held
-//     phase, a transition into the phase, or the tree's close and re-admission for an architect,
-//     whose tree's admission is the only workflow start of it.
+//     the move is the act that queues such a start: a claim retry, a transition into the phase,
+//     or the tree's close and re-admission for an architect, whose admission is its only
+//     workflow start.
 //
 // The retired case is read before every other, because a claim released and then retired keeps
 // `suspendedBy: released` on its row and SuspendersOfOperatorClaims copies that value whatever the

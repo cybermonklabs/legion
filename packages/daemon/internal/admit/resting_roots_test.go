@@ -16,14 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// An ancestor the daemon records in no live tree when a root comes to rest on its approval gets
-// no resting-root notice, so its architect's start at its admission is how it learns of that root
-// (dispatch://INFRA-3320, R8): the start's task names each root that rests on its approval and is
-// still in the workflow, apart from the decisions kept for it, which it names none of here, and
-// before the first act of the shape the record gives the ancestor (workflow.ArchitectStartTask). A
-// resting root that has left the workflow is not named. The ancestor may be one the daemon never
-// recorded, or one a person moved to the backlog and then moves back to todo.
-func TestAnAncestorsStartTaskAtItsAdmissionNamesTheRootsRestingOnIt(t *testing.T) {
+// Admission gives an ancestor its own work even while another root runs on its approval.
+func TestAnAncestorsStartTaskAtAdmissionDoesNotWaitForASeparateRoot(t *testing.T) {
 	t.Parallel()
 	const (
 		ancestor = "LEGION-ROOT"
@@ -71,19 +65,27 @@ func TestAnAncestorsStartTaskAtItsAdmissionNamesTheRootsRestingOnIt(t *testing.T
 					started = append(started, start)
 				}
 			}
-			restingText := "These roots rest on the approval of LEGION-ROOT and are still in the workflow: LEGION-RESTS (its spec step, in implementing). " +
-				"The daemon refuses the sign-off and the close of LEGION-ROOT, and holds its retro where its task has no acceptance step, while any of them is in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). " +
-				"Each root's own architect, or a person, moves it."
 			if len(started) != 1 || started[0].Kept != nil {
 				t.Fatalf("the ancestor's architect starts = %#v, want one, which names no decision", started)
 			}
 			task := started[0].Task
-			if want := architectStart(t, pool, admission, ancestor, ""); task != want || !strings.HasPrefix(task, restingText+"\n\n") {
-				t.Fatalf("the ancestor's start task = %q, want %q, the derivation over its record, which names the resting root %q first", task, want, restingText)
+			if want := architectStart(t, pool, admission, ancestor, ""); task != want {
+				t.Fatalf("the ancestor's start task = %q, want %q", task, want)
 			}
-			if !strings.Contains(task, workflow.ArchitectFreshTreeLabel) || strings.Contains(task, left) {
-				t.Fatalf("the ancestor's start task = %q, want the first act of a tree nobody has architected and no word of %s, which has left the workflow", task, left)
+			if !strings.Contains(task, workflow.ArchitectFreshTreeLabel) || strings.Contains(task, left) || strings.Contains(task, resting) {
+				t.Fatalf("the ancestor's start task = %q, want the first act of its own tree, with no separate roots", task)
 			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				gates, err := record.NewStore().GatesOf(t.Context(), tx, resting)
+				if err != nil {
+					t.Fatal(err)
+				}
+				gate := gates[record.DesignStepSpec]
+				if !gate.OnBasis() || !record.GateOpen(gate) || gate.Basis.Issue != ancestor ||
+					gate.Basis.Approval.Seq != basis.Approval.Seq || !gate.Basis.Approval.At.Equal(basis.Approval.At) {
+					t.Fatalf("the separate root's gate = %+v, want it still open on the same approval", gate)
+				}
+			})
 		})
 	}
 }

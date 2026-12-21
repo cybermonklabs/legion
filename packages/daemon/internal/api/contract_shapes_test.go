@@ -719,12 +719,10 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		// object: READY and the daemon's merge went, and the `note` that reported them with
 		// them, so the body this route writes carries no key at any contract from 86 on.
 		AnswerHandoffComplete: {roots: typesOf(HandoffCompleteResponse{}), bodies: []any{HandoffCompleteResponse{}}},
-		// The empty object the fact routes answer. Six Go types write it, and none of them
-		// declares a field, so the record of this answer is an empty set of key paths over a
-		// body that exists.
+		// The empty object the fact routes answer.
 		AnswerEmptyObject: {
 			roots: typesOf(EmptyResponse{}, IssueStatusResponse{}, GateRegisterResponse{},
-				PhaseBackwardResponse{}, PhaseRetryResponse{}, SignOffResponse{}),
+				PhaseBackwardResponse{}, SignOffResponse{}),
 			bodies: []any{EmptyResponse{}},
 		},
 		// Richer than the golden, which is the answer of a fresh session that restarted the
@@ -1744,7 +1742,7 @@ const (
 )
 
 // censusRetiredRoute is the route a plugin calls that the first pair's revert retires.
-const censusRetiredRoute = "POST /legion/v1/phase/retry"
+const censusRetiredRoute = "POST /legion/v1/waves/release"
 
 // censusAnswer is the answer the second pair adds and then removes.
 const censusAnswer AnswerID = "census-answer"

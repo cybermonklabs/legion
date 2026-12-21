@@ -188,15 +188,9 @@
 //     childrenOpen, record.OpenChildWaits over Store.DispatchChildren and Store.TreeIssues.
 //   - Beneath: the keys of the issues beneath it whose work has still to happen (record.WorkBeneath
 //     over Store.TreeIssues), in key order.
-//   - Resting, by Key: each root still in the workflow whose design-gate step rests on the issue's
-//     approval (record.RestingRoots): its Steps that rest, by name (record.StepNames), and its Phase.
-//     A root that names no step still rests, and its hold's words name it by its Phase alone.
-//   - Of each task: State "held_for_children", held before its retro at its retro's place
-//     (plan_tasks held with hold reason children, record.HoldForChildren), or "awaiting_children",
-//     the owner of ChildrenWait at its start's place (record.Issue.WaitHolds); OwnersRetro, no step
-//     of the task implements, so its owner does its retro (record.OwnersRetro of a stored walk's
-//     steps); RetroHeldTold, the codes of the holds told its owner in its retro's latest run
-//     (retro-held-told), sorted; and RetroHeldMovedBack, a move back out of merging entered its hold.
+//   - A task is awaiting_children where it owns ChildrenWait at that wait's start place
+//     (record.Issue.WaitHolds). OwnersRetro means no step of the task implements, so its owner
+//     does its retro (record.OwnersRetro).
 //   - Of each run: BeforeWait, it started before ChildrenWaitedAt (step_starts.started_at before
 //     issues.children_waited_at), which the runner derives at each load and writes nowhere.
 //
@@ -211,9 +205,6 @@
 //     start raised one), and RetroOpen, that it is its generation's retro and that retro of no
 //     phase, after the close or beside the merge, is open (record.RunRetro.Open). The runner may
 //     load it only for a Settle or a SettleStart: Step reads it nowhere else.
-//   - TreeWaits: the tree runs nothing yet for a cause other than its linger (record.TreeRunning
-//     false while Lingers is false): its lifecycle is not open under the workflow, or its root
-//     waits in the line for the promotion that opens it (record.QueuedRoot).
 //   - MergeCannotLand: the issue's merge, awaiting its landing in the tree its root lingers in, can
 //     no longer land there (the engine's mergeCanLand false): the linger has run out at the
 //     event's time (record.Lingering) or a fact closed it, the pull request of the task that merges
@@ -431,16 +422,12 @@
 // adds (r.Key, r.Body) to Applied, so the same report again is already recorded; an unspent one does
 // not, so the same report is judged again. T is the task of r's scope, the engine's completionScope:
 // on an issue with no plan rows its one task, whatever r names; else the task r.Task names; for an r
-// that names none, the task of r.Claim's run of the highest entry; where r.Claim is "", the first
-// running task whose step is r.Role's; else the first held task (held for its children too) whose
-// step is r.Role's, and else, where OwnClaim, the first task whose line holds the merge.
-// Otherwise r's scope is no task.
+// that names none, the task of r.Claim's latest run; where r.Claim is "", the first running task of
+// r.Role; for the role's own claim with no run, the task that merges. Otherwise no task is in scope.
 //
 // Where a task stands: phase(T) is admitted at place 0, the phase of its place while it runs or
-// waits for attestation, awaiting_children while the wait holds it, held while held (for its
-// children or another cause), verifying, or done. stoodAt(T) is the phase of its place while held
-// for its children, and phase(T) otherwise, so no role works where a task held for another cause
-// stands. runsAt(p, role) says some running task stands at p with role on its place and runs that
+// waits for attestation, awaiting_children at the child input wait, verifying, or done. runsAt(p,
+// role) says some running task stands at p with role on its place and runs that
 // step (runsStep): it does not wait for its agent (a held start raises no run while its agent is
 // busy), and no start of it there is owed above the run of the highest entry Runs holds there (a
 // refused start, whose run the record does not hold; a task with no run and nothing owed still runs
@@ -498,10 +485,9 @@
 //     phase its start recorded, else the phase of its place on its task's line; phase(T) where
 //     r.Claim is "", no run is found, or it records no phase and its place is off the line. current
 //     says reported is phase(T). 9a: not Placed (below): refuse 409 HANDOFF_NOT_CURRENT_STEP; unspent.
-//  10. Not current: the report left its phase where (stoodAt(T) is at') the merger reports at
-//     verifying while MergerOwed, or else at' is not admitted, some role works at' (a running
-//     task's step there, or a step held for its children there) and r.Role is none of them; and in
-//     both cases r ran unreported: r.Claim named, row not completed, entry given and not
+//  10. Not current: the report left its phase where (phase(T) is at') the merger reports at
+//     verifying while MergerOwed, or at' is not admitted, a running task works at' and r.Role does
+//     not. In both cases r ran unreported: r.Claim named, row not completed, entry given and not
 //     BeforeWait. Otherwise refuse 409 HANDOFF_NOT_CURRENT_PHASE; spent. So a late report of a run
 //     whose fail moved its task is a retry the runner answers (rule 1) or refused here: no fail
 //     leaves its task where it stands.
@@ -695,7 +681,7 @@
 // it); a reviewer's start drops every linked pull request's decision; every task still owed for that
 // place and role is mooted as entry superseded; owe_task owes the step's task, carrying the report
 // row now holds and the move's reason, with its open, and Owed keeps it; the move's phase-finished
-// notice follows; and at its retro, T's RetroHeldTold empties, since a new run of the retro begins. An
+// notice follows. An
 // accepting place is the owner's acceptance: it keeps a run of its role and claim with no entry,
 // not given, touches no row, raises no entry and owes no task; the phase-finished notice of the move
 // hands the architect the acceptance. A merging place takes a merge already made where T's own pull
@@ -713,20 +699,10 @@
 // its completion,
 // a task still owed there is mooted, T stands running at its merge with no entry raised and no task
 // owed, and the move's phase-finished notice follows.
-// A move holds the start of the place it reaches, entering nothing, in two cases, where from is the
-// phase T stood at:
-//   - The place is T's retro, or its merge on the line of the retro beside the merge, which holds
-//     no retro place (the engine's retroHeld at Walk.afterSteps), and one of the three holds on the
-//     issue's acceptance holds it, the first in this order: Beneath (SIGNOFF_CHILD_IN_WORKFLOW),
-//     Resting (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), OpenChildren (SIGNOFF_CHILD_OPEN). T is
-//     held_for_children for the resting root, with RetroHeldMovedBack holding the move's movedBack.
-//     For a child hold, the owner hears the completed phase and the terminal start waits in
-//     awaiting_children on the current children still open or in the workflow. The sign-off
-//     pass and event read the same holds before moving an owner's acceptance.
-//   - From and the destination are child-wait start phases, the plan is the default, the pull
-//     request has not merged as the issue's own, and a child has opened before the new start.
-//     The task keeps the start and its reports in awaiting_children. Only a nonterminal wait
-//     marks earlier runs as BeforeWait.
+// A move does not start work whose own child input still waits. The default integration task may
+// wait before its next step or its retro or merge. The wait names the exact task, the phase of the
+// start, the time and the keys of the current child inputs. This task waits at that place;
+// await_children records the wait rather than owing the start. An unrelated task remains eligible.
 //
 // To settle the attestations, where Attests and the tree does not linger: each task whose
 // attestation is complete is made done; then each task whose join is ready (each input it joins
@@ -795,22 +771,13 @@
 //     another generation than Generation, where its Task is no task of the state, where that task
 //     stands in no step at its Place, or, where it stands in that step, while Lingers, unless that
 //     step is the task's merge and MergeCannotLand is false; and never where RetroOpen. A task
-//     stands in a step at At where it is running, or held for a cause other than its children, its
-//     Wait is "" and At is a place of its line. A run a move of the same step already
+//     stands in a step at At where it is running, Wait is "" and At is a place of its line. A run a
+//     move of the same step already
 //     ended (an end_step of its Task and Place) is not ended again. For every other run that is
 //     over, each task Owed still holds for it (its Task, Role and Entry, where Entry is above 0) is
 //     mooted as run end, then end_step names the run (its Task, Place, Role, Claim, Entry and
 //     Generation) with Result stopped. Every run that is over leaves OpenRuns. The end of the runs
 //     of the tree's other members at its linger stays the engine's.
-//   - Where OutOfWorkflow, Lingers and TreeWaits are false, each task held_for_children at its
-//     retro, or at its merge on the line of the retro beside the merge, is released. Where one of
-//     the three holds on the acceptance still holds it, the first in their order, that hold is told
-//     as a move tells it, in the words of the move RetroHeldMovedBack keeps, with no phase-finished
-//     notice before it. Where none holds it, the task runs again where it stands, its
-//     RetroHeldMovedBack false, MovedAt is t, and its place is entered as a move enters it, not
-//     moved back, with no reason and no notice of the move, carrying the report of its last step:
-//     that step's row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as
-//     Body, under its phase's handoff word where the step's role writes that record.
 //   - Where Lingers is false, each running task whose Wait is join and JoinUnqueued is joined
 //     again at its JoinAttempt, with the Role, Place and Phase of its step at At.
 //     JoinUnqueued becomes false.
