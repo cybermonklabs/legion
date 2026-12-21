@@ -19,10 +19,12 @@
 -- record.Attestation.ReturnedFor), which the settle reads to tell a rejection that returned an
 -- input from fail evidence a request for changes on GitHub wrote beside a report that returned
 -- nothing (core/workflow's returnedFailure). It carries the identity of the fail it answers, the
--- row's entry and join attempt as they stood, and the answer itself (record.Receipt,
--- "<entry>:<attempt>:returned" or "<entry>:<attempt>:none"). Both answers carry that identity,
--- since a daemon of the release before writes another entry, attempt and report over the row and
--- keeps the receipt: a reader takes a receipt whose identity is not the row's as no record, as it
+-- row's entry and join attempt as they stood, the answer itself, and the count of returns of the
+-- input the fail names as the writer left it (plan_tasks.pass; record.Receipt,
+-- "<entry>:<attempt>:returned:<pass>" or "<entry>:<attempt>:none:<pass>"). A daemon of the release
+-- before writes another entry, attempt and report over the row and keeps the receipt, and its
+-- return of the input through the row leaves the row as it stands and raises the count: a reader
+-- takes a receipt whose identity is not the row's and the input's count now as no record, as it
 -- takes the null on every row the release before wrote, and reads such a row by the rule of that
 -- release, where the fail evidence alone counts. The release before names no returned_for: its
 -- insert leaves it null, and its update leaves it as it stands.

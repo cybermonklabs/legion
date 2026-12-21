@@ -10,21 +10,26 @@ import (
 // and join attempt, which the core wrote where the request made the report fail. a's work is on
 // main (its own pull request merged) and a stands passed at the head the read named. The fail keeps
 // the receipt of what the return of it did (Attestation.ReturnedFor), under the identity of the
-// fail it answers: the row's entry and join attempt, and whether a return was made.
+// fail it answers: the row's entry and join attempt, whether a return was made, and a's count of
+// returns as the receipt's writer left it, read against a's count now.
 //
-//   - The receipt answers this fail, a return was made: the request joins c again for a fresh read
-//     of a's merged head (TestLateMergedFailureStillRejoins).
-//   - The receipt answers this fail, no return was made: the evidence is GitHub's own, and the
-//     explicit pass stands — no rejoin (LEGION 2026-12-21).
+//   - The receipt answers this fail and a's count, a return was made: the request joins c again for
+//     a fresh read of a's merged head (TestLateMergedFailureStillRejoins).
+//   - The receipt answers this fail and a's count, no return was made: the evidence is GitHub's own,
+//     and the explicit pass stands — no rejoin (LEGION 2026-12-21).
+//   - The receipt says no return was made, but a's count has risen since: a daemon of the release
+//     before returned a through this same row, which it never rewrites (8ce98428
+//     workflow/attestation.go:325, counted at 8ce98428 workflow/review.go:2229). Nothing is known
+//     of this fail, so it reads by the rule of that release and joins c again.
 //   - The receipt answers another fail, either way: a daemon of the release before wrote its own
 //     entry, attempt and report over the row and kept the receipt, which answers the fail it was
-//     of. Nothing is known of this fail, so it reads by the rule of that release and joins c again,
-//     since that replacement fail may be one that returned the input.
+//     of. It reads by the rule of that release too.
 //   - The row keeps no record of a return (a release before wrote it, whose real returns left no
 //     receipt): it reads by the rule of that release too.
 //
 // The fault it catches is a request for changes read as a rejection on fail evidence alone, on the
-// input's lifetime Pass, or on an answer that a rollback left behind, whose fail is not this one.
+// input's lifetime Pass, or on an answer that a rollback left behind, whose fail or return is not
+// this one.
 func TestARequestJoinsTheAttesterAgainOnlyWhereItsFailedInputWentBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -34,10 +39,12 @@ func TestARequestJoinsTheAttesterAgainOnlyWhereItsFailedInputWentBack(t *testing
 		pass  int64
 		want  bool
 	}{
-		{name: "the receipt answers this fail, a return was made", for_: receiptKey(1, 1, true), known: true, want: true},
-		{name: "control: the receipt answers this fail, no return was made", for_: receiptKey(1, 1, false), known: true},
-		{name: "a receipt of another fail a rollback left behind, no return", for_: receiptKey(1, 0, false), known: true, pass: 1, want: true},
-		{name: "a receipt of another fail a rollback left behind, a return", for_: receiptKey(1, 0, true), known: true, pass: 1, want: true},
+		{name: "the receipt answers this fail and a's count, a return was made", for_: receiptKey(1, 1, true, 1), known: true, pass: 1, want: true},
+		{name: "control: the receipt answers this fail and a's count, no return was made", for_: receiptKey(1, 1, false, 0), known: true},
+		{name: "no return was made, but a return of the release before raised a's count since", for_: receiptKey(1, 1, false, 0), known: true,
+			pass: 1, want: true},
+		{name: "a receipt of another fail a rollback left behind, no return", for_: receiptKey(1, 0, false, 1), known: true, pass: 1, want: true},
+		{name: "a receipt of another fail a rollback left behind, a return", for_: receiptKey(1, 0, true, 1), known: true, pass: 1, want: true},
 		{name: "a row of no record, written by the release before", want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

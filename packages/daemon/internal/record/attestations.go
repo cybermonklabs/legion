@@ -204,25 +204,31 @@ type Attestation struct {
 	Verdict    string
 	Report     string
 	// ReturnedFor is the receipt of what the return of this fail did, under the identity of the fail
-	// it answers: the row's entry and join attempt as they stood then, and whether a return was made
-	// (Receipt, "<entry>:<attempt>:returned" or "<entry>:<attempt>:none"). Both answers carry that
-	// identity, since a daemon of the release before writes another entry, attempt and report over a
-	// row and keeps the receipt as it stands: a reader takes a receipt whose identity is not the
-	// row's as no record, the reading of a row that keeps none (ReturnedKnown false, a row a release
-	// before 20261221115904 wrote), which is the rule of that release (core/workflow's
-	// returnedFailure).
+	// it answers: the row's entry and join attempt as they stood then, the count of returns of the
+	// input the fail names as it stood when the receipt was written, and whether a return was made
+	// (Receipt, "<entry>:<attempt>:returned:<pass>" or "<entry>:<attempt>:none:<pass>"). A reader
+	// takes a receipt whose identity is not the row's and the input's now as no record, the reading
+	// of a row that keeps none (ReturnedKnown false, a row a release before 20261221115904 wrote),
+	// which is the rule of that release (core/workflow's returnedFailure). Two writers leave a
+	// receipt answering another fail: a daemon of the release before writes another entry, attempt
+	// and report over a row and keeps the receipt as it stands; and its rejection returns the input
+	// through that same row, which it never rewrites, raising the input's count of returns
+	// (8ce98428 workflow/attestation.go:325, counted at 8ce98428 workflow/review.go:2229). A row
+	// this release writes with no receipt of its own keeps none.
 	ReturnedFor   string
 	ReturnedKnown bool
 }
 
 // Receipt is what an attestation's row keeps of the return of its fail: the entry and join attempt
-// the fail was of, and whether that fail returned the work it names.
-func Receipt(entry int64, attempt int, returned bool) string {
+// the fail was of, whether that fail returned the work it names, and the count of returns of that
+// work as it stood then (PlanTask.Counts.Pass), which every return raises, this release's and the
+// release before's alike.
+func Receipt(entry int64, attempt int, returned bool, pass int) string {
 	answer := "none"
 	if returned {
 		answer = "returned"
 	}
-	return fmt.Sprintf("%d:%d:%s", entry, attempt, answer)
+	return fmt.Sprintf("%d:%d:%s:%d", entry, attempt, answer, pass)
 }
 
 // NeededAttestationHeads is the second ancestry fence: the needing task's own head must hold
@@ -364,21 +370,17 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 	if a.SourceHead == "" || a.ReadHead == "" || a.Position < 1 || (a.Verdict != "pass" && a.Verdict != "fail" && a.Verdict != "read") {
 		return fmt.Errorf("record attestation of task %s by %s: missing head, step or verdict", a.Task, a.Attester)
 	}
-	// Every row this release writes carries a receipt under the identity of the fail it answers, so
-	// a row whose entry and attempt a daemon of the release before wrote over keeps a receipt its
-	// reader takes as no record (Receipt, Attestation.ReturnedFor). A row written with none takes
-	// the answer that its fail returned nothing.
-	receipt := a.ReturnedFor
-	if receipt == "" {
-		receipt = Receipt(a.Entry, a.Attempt, false)
-	}
+	// The receipt is the writer's own: whoever decides what a fail's return did says so (Receipt,
+	// Attestation.ReturnedFor), since only that writer knows the count of returns of the work the
+	// fail names. A row written with no receipt keeps none (null, ReturnedKnown false), and a reader
+	// takes it as the release before 20261221115904 did, where the fail evidence alone counts.
 	_, err := tx.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report, returned_for)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,nullif($12, ''))
 		on conflict (issue, generation, task, attester, position) do update set entry = excluded.entry,
 		attempt = excluded.attempt, source_head = excluded.source_head, read_head = excluded.read_head,
 		verdict = excluded.verdict, report = excluded.report, returned_for = excluded.returned_for
 		where (excluded.attempt, excluded.entry) >= (task_attestations.attempt, task_attestations.entry)`,
-		a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict, a.Report, receipt)
+		a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict, a.Report, a.ReturnedFor)
 	if err != nil {
 		return fmt.Errorf("record attestation of task %s by %s step %d: %w", a.Task, a.Attester, a.Position, err)
 	}

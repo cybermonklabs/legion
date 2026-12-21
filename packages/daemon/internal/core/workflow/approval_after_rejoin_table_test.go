@@ -131,7 +131,7 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 			row.Decision = tc.decision
 			s.Rows = putRow(s.Rows, row)
 			s.Evidence = putAttestation(s.Evidence, Attestation{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 2,
-				SourceHead: "a1", ReadHead: "c1", Verdict: VerdictFail})
+				SourceHead: "a1", ReadHead: "c1", Verdict: VerdictFail}, s.Tasks[0].Pass)
 			s.Tasks[0].State = TaskPassed
 			out, effects := Step(s, NewSettle(300))
 			c := out.Tasks[1]

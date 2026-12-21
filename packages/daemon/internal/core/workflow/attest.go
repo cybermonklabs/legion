@@ -12,11 +12,12 @@ import (
 // Attestation is one step's evidence about one implementation input, as task_attestations holds
 // it: the input Task, the Attester task and the Position of its step, the Entry and join Attempt it
 // was read on, the input's SourceHead, the ReadHead the step read, its Verdict and its Report, and
-// the receipt of the return this fail made (returnAttested): ReturnedFor names the fail that return
-// was of, the row's entry and join attempt as they stood then (returnKey), and is empty on a pass,
-// a read and a fail that returned nothing. ReturnedKnown is false for a row that keeps no record of
-// a return, one a release before 20261221115904 wrote, which reads by the rule of that release
-// (returnedFailure).
+// the receipt of what the return of this fail did (returnAttested, putAttestation): ReturnedFor
+// names the fail it answers, the row's entry and join attempt as they stood then, whether a return
+// was made, and the input's count of returns as its writer left it (receiptKey). ReturnedKnown is
+// false for a row that keeps no record of a return, one a release before 20261221115904 wrote,
+// which reads by the rule of that release (returnedFailure), as does a receipt that answers another
+// fail or another count (returnedReceipt).
 type Attestation struct {
 	Task          string
 	Attester      string
@@ -567,29 +568,34 @@ func failedInputs(s State, t Task, place, entry int64) []string {
 }
 
 // receiptKey is what an attestation's row keeps of the return of its fail: the entry and join
-// attempt the fail was of, and whether that fail returned the work it names (record.Receipt writes
-// the same value).
-func receiptKey(entry, attempt int64, returned bool) string {
+// attempt the fail was of, whether that fail returned the work it names, and the count of returns of
+// that work as it stood then (Task.Pass), which every return raises (record.Receipt writes the same
+// value).
+func receiptKey(entry, attempt int64, returned bool, pass int64) string {
 	answer := "none"
 	if returned {
 		answer = "returned"
 	}
-	return fmt.Sprintf("%d:%d:%s", entry, attempt, answer)
+	return fmt.Sprintf("%d:%d:%s:%d", entry, attempt, answer, pass)
 }
 
-// returnedReceipt reads a's receipt (Attestation.ReturnedFor): whether the fail returned the work
-// it names, and whether the row keeps a record of that at all. Both answers are kept under the
-// identity of the fail they answer, the row's entry and join attempt, since a daemon of the release
-// before writes another entry, attempt and report over a row and keeps the receipt as it stands: a
-// receipt whose identity is not the row's answers another fail, and is taken as no record, the
-// reading of a row that keeps none.
-func returnedReceipt(a Attestation) (returned, known bool) {
+// returnedReceipt reads a's receipt (Attestation.ReturnedFor) against pass, the count of returns of
+// the work its fail names as it stands now: whether the fail returned that work, and whether the row
+// keeps a record of that at all. Both answers are kept under the identity of the fail they answer,
+// the row's entry and join attempt and the count the return left: a receipt whose identity is not
+// the row's and the count's now answers another fail or another return, and is taken as no record,
+// the reading of a row that keeps none. Two writers leave one: a daemon of the release before
+// 20261221115904 writes another entry, attempt and report over a row and keeps the receipt as it
+// stands; and its rejection returns the input through that same row, which it never rewrites,
+// raising the count (8ce98428 workflow/attestation.go:325, counted at 8ce98428
+// workflow/review.go:2229).
+func returnedReceipt(a Attestation, pass int64) (returned, known bool) {
 	switch {
 	case !a.ReturnedKnown:
 		return false, false
-	case a.ReturnedFor == receiptKey(a.Entry, a.Attempt, true):
+	case a.ReturnedFor == receiptKey(a.Entry, a.Attempt, true, pass):
 		return true, true
-	case a.ReturnedFor == receiptKey(a.Entry, a.Attempt, false):
+	case a.ReturnedFor == receiptKey(a.Entry, a.Attempt, false, pass):
 		return false, true
 	}
 	return false, false
@@ -597,22 +603,24 @@ func returnedReceipt(a Attestation) (returned, known bool) {
 
 // returnedFailure says whether an input the step at place of t failed on this attempt (failedInputs
 // of entry) went back for that failure. A fail keeps the receipt of what the return of it did
-// (returnedReceipt, written by returnAttested here and by the engine's returnAttested). The receipt
-// alone ties a return to this failure: an input that went back for an earlier review of the same
-// task stands passed again by the time this one reads it, at the head this one read, and carries no
-// other mark of it. A request for changes on GitHub beside fail evidence of a round that returned
-// nothing therefore joins no attester again: the evidence is GitHub's own, and the report that
-// decided the step stands (LEGION 2026-12-21). A fail whose row keeps no record of its return reads
-// by the rule of the release before 20261221115904, where the fail evidence of this attempt alone
-// joins the task again: a row that release wrote, and a row whose receipt answers another fail,
-// which its upsert left behind.
+// (returnedReceipt, written by returnAttested here and by the engine's returnAttested), read
+// against the input's count of returns as it stands now. The receipt alone ties a return to this
+// failure: an input that went back for an earlier review of the same task stands passed again by the
+// time this one reads it, at the head this one read, and carries no other mark of it. A request for
+// changes on GitHub beside fail evidence of a round that returned nothing therefore joins no
+// attester again: the evidence is GitHub's own, and the report that decided the step stands (LEGION
+// 2026-12-21). A fail whose row keeps no record of its return reads by the rule of the release
+// before 20261221115904, where the fail evidence of this attempt alone joins the task again: a row
+// that release wrote, a row whose receipt answers another fail, which its upsert left behind, and a
+// row whose receipt answers a count no longer the input's, which its rejection's return raised.
 func returnedFailure(s State, t Task, place, entry int64) bool {
 	for _, id := range failedInputs(s, t, place, entry) {
 		a, ok := evidenceOf(s.Evidence, id, t.ID, place)
 		if !ok {
 			continue
 		}
-		if returned, known := returnedReceipt(a); returned || !known {
+		input, _ := taskOf(s.Tasks, id)
+		if returned, known := returnedReceipt(a, input.Pass); returned || !known {
 			return true
 		}
 	}
@@ -620,15 +628,19 @@ func returnedFailure(s State, t Task, place, entry int64) bool {
 }
 
 // putAttestation keeps a, unless the evidence of its step is of a later join attempt or entry,
-// which a read of an earlier one does not replace.
-func putAttestation(evidence []Attestation, a Attestation) []Attestation {
+// which a read of an earlier one does not replace. pass is the count of returns of the work a
+// names: a fail written with no receipt of its own keeps the answer that it returned nothing, under
+// the identity of that fail and that count (receiptKey), since the writer of a fail is the one that
+// knows what the return of it did. Without it the row would read as one of no record, which joins
+// the task again where a request for changes stands beside it (returnedFailure), the reading that
+// takes nothing back wrongly. A pass and a read return nothing and keep no receipt.
+func putAttestation(evidence []Attestation, a Attestation, pass int64) []Attestation {
 	if old, ok := evidenceOf(evidence, a.Task, a.Attester, a.Position); ok && cmp.Or(cmp.Compare(a.Attempt, old.Attempt), cmp.Compare(a.Entry, old.Entry)) < 0 {
 		return evidence
 	}
-	// Evidence this fact writes keeps no receipt of its own: the record stamps the answer that its
-	// fail returned nothing when it writes the row (record.Postgres.PutAttestation), and until then
-	// the row reads as one of no record, which joins the task again where a request for changes
-	// stands beside it (returnedFailure), the reading that takes nothing back wrongly.
+	if a.Verdict == VerdictFail && a.ReturnedFor == "" {
+		a.ReturnedFor, a.ReturnedKnown = receiptKey(a.Entry, a.Attempt, false, pass), true
+	}
 	return put(evidence, a, func(x, y Attestation) int {
 		return cmp.Or(cmp.Compare(x.Task, y.Task), cmp.Compare(x.Attester, y.Attester), cmp.Compare(x.Position, y.Position))
 	})
@@ -901,7 +913,8 @@ func lateReviewReport(s State, t Task, row Row, entry Run, r Report) bool {
 // heads its ancestry read proved joined at its commit, the task's own head left out.
 func (st *stepping) keepAttestations(ti int, r Report, kept []Attestation) {
 	for _, a := range kept {
-		st.s.Evidence = putAttestation(st.s.Evidence, a)
+		input, _ := taskOf(st.s.Tasks, a.Task)
+		st.s.Evidence = putAttestation(st.s.Evidence, a, input.Pass)
 	}
 	if r.Read.Head == "" {
 		return
@@ -1128,12 +1141,14 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 }
 
 // markReturned keeps on the evidence of input by attester at place the receipt of the return made
-// for it (Attestation.ReturnedFor, the row's entry and join attempt as they stand, returnKey),
-// leaving every other field of it as it stands.
+// for it (Attestation.ReturnedFor, the row's entry and join attempt as they stand and the input's
+// count of returns as this one left it, receiptKey), leaving every other field of it as it stands.
+// returnInput raised that count before this runs, so the receipt answers the return it names.
 func (st *stepping) markReturned(input, attester string, place int64) {
+	returned, _ := taskOf(st.s.Tasks, input)
 	for i, a := range st.s.Evidence {
 		if a.Task == input && a.Attester == attester && a.Position == place {
-			a.ReturnedFor, a.ReturnedKnown = receiptKey(a.Entry, a.Attempt, true), true
+			a.ReturnedFor, a.ReturnedKnown = receiptKey(a.Entry, a.Attempt, true, returned.Pass), true
 			st.s.Evidence[i] = a
 			return
 		}

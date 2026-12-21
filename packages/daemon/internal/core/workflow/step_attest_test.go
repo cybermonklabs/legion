@@ -125,7 +125,7 @@ func evidenceOfC(task, source, verdict string) Attestation {
 // returnedEvidence is a, the fail of an input a return sent back, keeping the receipt of that
 // return (Attestation.ReturnedFor, receiptKey of the fail it answers).
 func returnedEvidence(a Attestation) Attestation {
-	a.ReturnedFor, a.ReturnedKnown = receiptKey(a.Entry, a.Attempt, true), true
+	a.ReturnedFor, a.ReturnedKnown = receiptKey(a.Entry, a.Attempt, true, 1), true
 	return a
 }
 
@@ -225,7 +225,7 @@ func attestSequences() []sequence {
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "c1", Number: 12, Task: "c"},
 		MovedAt:     150,
 		Evidence: []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1",
-			Verdict: VerdictFail, ReturnedFor: receiptKey(1, 1, true), ReturnedKnown: true}},
+			Verdict: VerdictFail, ReturnedFor: receiptKey(1, 1, true, 1), ReturnedKnown: true}},
 		Tasks: []Task{
 			{ID: "a", Line: implementing(cImplA), At: 1, State: TaskRunning, Pass: 1, PassedHead: "a1", JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}},
 			{ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1, State: TaskRunning, Wait: WaitAttestation,
@@ -281,7 +281,7 @@ func attestSequences() []sequence {
 			s.MovedAt = 200
 			s.Evidence = []Attestation{
 				{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: VerdictFail,
-					ReturnedFor: receiptKey(1, 1, true), ReturnedKnown: true},
+					ReturnedFor: receiptKey(1, 1, true, 1), ReturnedKnown: true},
 				{Task: "b", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "b1", ReadHead: "c1", Verdict: VerdictPass},
 			}
 			s.Tasks[0].State, s.Tasks[0].Pass = TaskRunning, 1

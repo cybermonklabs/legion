@@ -51,11 +51,11 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 		}
 		got, err := records.Attestations(ctx, tx, planIssue, gen+1)
 		must(t, err)
-		// The row was written with no receipt of its own, so it keeps the answer that its fail
-		// returned nothing, under the identity of that fail, and the carry takes it as it stands.
+		// The row was written with no receipt of its own, so it keeps none, and the carry takes it as
+		// it stands: the writer of a fail says what the return of it did (Receipt), and this row's
+		// writer said nothing.
 		want := a
 		want.Generation++
-		want.ReturnedFor, want.ReturnedKnown = Receipt(a.Entry, a.Attempt, false), true
 		if !reflect.DeepEqual(got, []Attestation{want}) {
 			t.Fatalf("carried evidence = %+v, want %+v", got, want)
 		}
@@ -73,7 +73,6 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 		got, err = records.Attestations(ctx, tx, planIssue, gen)
 		must(t, err)
 		kept := a
-		kept.ReturnedFor, kept.ReturnedKnown = Receipt(a.Entry, a.Attempt, false), true
 		if !reflect.DeepEqual(got, []Attestation{kept}) {
 			t.Fatalf("old attempt replaced passing evidence: %+v", got)
 		}
