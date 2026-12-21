@@ -752,6 +752,9 @@ def engineSettleReview (st : Stepping) (ti : Nat) (row : Row) (before : Round) (
     Option Stepping := do
   let t := st.s.tasks.getD ti default
   let r := engineReviewRound st.s t row st.«at»
+  if (row.commit != "" || row.record != "") && reviewRoundOpen t && engineStanding t != Held && t.wait == "" &&
+      !engineGithubDecides st.s t then
+    return (← engineSettleByReport st ti row r)
   if r.outcome == .roundRejected then
     let mut st := st
     if st.s.attests || onMain t then
