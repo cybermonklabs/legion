@@ -124,12 +124,12 @@ func (f mentionFixture) v2Threads(t *testing.T, login, state string) []displaymo
 func (f mentionFixture) inbox(t *testing.T, login, state string) inbox.Page {
 	t.Helper()
 	actor := model.BrowserActor(login)
-	viewer, err := access.Resolve(t.Context(), f.database.Pool, actor)
+	credential, err := access.CredentialArgument(actor)
 	if err != nil {
-		t.Fatalf("resolve %s's project access: %v", login, err)
+		t.Fatalf("bind %s's browser credential: %v", login, err)
 	}
 	page, err := inbox.Read(t.Context(), f.database.Pool, inbox.Request{
-		Reader: login, Who: actor, Viewer: access.VisibilityArgument(viewer), State: state,
+		Reader: login, Who: actor, Credential: credential, State: state,
 		WaitingOn: inbox.WaitingOnMe, RewriteBound: askRewriteBound(),
 	})
 	if err != nil {
