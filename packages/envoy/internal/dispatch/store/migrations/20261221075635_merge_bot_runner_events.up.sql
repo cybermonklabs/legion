@@ -40,6 +40,6 @@ create table merge_bot_runner_event_failures (
     durable text primary key,
     stream_id text not null,
     stream_sequence bigint not null,
-    failures integer not null,
+    failures bigint not null,
     constraint merge_bot_runner_event_failures_count check (failures > 0)
 );
