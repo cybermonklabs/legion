@@ -120,7 +120,7 @@ def awaitingChildrenWords (parent : String) (t : Task) (cause : String) (Â«openÂ
   return words ++
     s!" The wait ends when no child under {parent} is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under {parent} to an issue outside its tree or to no parent." ++
     s!" Then {parent} goes back to the start it held by itself{back}, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of {parent} runs on its head merged with the tip of the pull request's base branch." ++
-    s!" It holds no admission slot while it waits. Legion refuses request_backward_move and sign_off ({waitingOnChildren}). The owner can use stop_task to discard the saved default start." ++
+    s!" It holds no admission slot while it waits. Legion refuses request_backward_move, sign_off and stop_task ({waitingOnChildren})." ++
     s!" {childrenLeave}"
 
 /-! ## Holds on a start -/

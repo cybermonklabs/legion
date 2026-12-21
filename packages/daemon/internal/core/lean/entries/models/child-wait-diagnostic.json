@@ -9,7 +9,8 @@
       "Cores.Workflow.Faults.HoldLinger",
       "Cores.Workflow.HoldCutoverAxiomAudit",
       "Cores.Workflow.GroupedIntakeWitnessAudit",
-      "Cores.Workflow.Faults.SignOffStaleVisit"
+      "Cores.Workflow.Faults.SignOffStaleVisit",
+      "Cores.Workflow.StagedProgressWitnessAudit"
     ]
   }
 }

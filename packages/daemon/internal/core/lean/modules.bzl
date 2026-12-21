@@ -1845,6 +1845,10 @@ MODULES = {
     "Cores.Workflow.StagedLinger": [
         "Cores.Workflow.Step",
     ],
+    "Cores.Workflow.StagedProgressWitnessAudit": [
+        "Cores.Workflow.Fact",
+        "Cores.Workflow.StagedLinger",
+    ],
     "Cores.Workflow.StartAgentExclusive": [
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.Fact",
@@ -2264,6 +2268,7 @@ MODELS = {
         "Cores.Workflow.HoldCutoverAxiomAudit",
         "Cores.Workflow.MigratedTerminal",
         "Cores.Workflow.NoObsoleteHold",
+        "Cores.Workflow.StagedProgressWitnessAudit",
     ],
     "tree": [
         "Cores.Tree",
