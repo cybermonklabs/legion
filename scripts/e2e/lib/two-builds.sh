@@ -152,14 +152,16 @@ call() { call_as bearer "$@"; }
 # call_person METHOD PATH [BODY] is call as the person sign_in signed in: their session cookie
 # and, as every cookie write needs (enforceCookieOrigin, internal/dispatch/routes/router.go), the
 # build's own origin as Origin, with no bearer, so Dispatch takes the write as that person's
-# (an actor of kind user) and the body names no actor.
+# (an actor of kind user) and the body names no actor. cookie_jar, set for one call, names the
+# cookie jar it sends in place of the one sign_in keeps, so a proof that keeps several people's
+# jars calls as each of them.
 call_person() { call_as person "$@"; }
 
 call_as() {
   local as=$1 method=$2 path=$3 body=${4:-} out status header=''
   local -a credential data=()
   if [ "$as" = person ]; then
-    credential=(-b "$work/person-cookies" -H "Origin: $target_url")
+    credential=(-b "${cookie_jar:-$work/person-cookies}" -H "Origin: $target_url")
   else
     # The agent's bearer reaches curl on standard input, in no command line.
     credential=(-H @-)
