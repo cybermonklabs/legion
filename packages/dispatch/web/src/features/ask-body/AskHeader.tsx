@@ -1,6 +1,7 @@
 import { type ReactNode, useContext, useState } from "react";
 
 import type { Ask, AskResolution, AskUrgency } from "../../api/types";
+import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
 import { Dot } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
@@ -28,10 +29,11 @@ import { RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { ReadingViewSlotsContext, StripMark } from "../inbox/reading-view-slots";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
-import { CLAMPED_SESSION_NAME, CUT_LINE_INK_MUTED_STRONG } from "../refs/byline-classes";
+import { CUT_LINE_INK_MUTED_STRONG } from "../refs/byline-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { CutByline } from "../refs/CutByline";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
+import type { SessionNameBox } from "../refs/SessionName";
 import { Timestamp } from "../refs/Timestamp";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskAgent } from "./ask-agent";
@@ -692,24 +694,28 @@ function CardAskHeader({
   // text floor (`min-w-4`), where `truncate` would ask for the whole name, so the name gives up
   // width first without making the whole name its minimum. Inside it no title gives back what
   // a clamp cut, so the name is a value that breaks anywhere and wraps inside its own element.
-  // Inside an Inbox result a session's name is a box of its own, one atomic piece of the clamped
-  // line that the clamp cannot cut, so the box takes the clamp itself, beside the state mark
-  // (`CLAMPED_SESSION_NAME`).
-  const clampsBox = useInboxOpenElementTiming() !== undefined && session !== undefined;
+  // Inside an Inbox result a live session's clamp is its name's text box (`box`), so Chromium
+  // times the clamp's own paint and the name keeps the clamp, title and ellipsis it has elsewhere.
   const askerPart = `max-w-max ${lines.asker[slot]}`;
-  const askerName = (name: ReactNode, part = "") => (
-    <span
-      className={
-        tooltips
-          ? `min-w-4 line-clamp-1 whitespace-normal text-start [overflow-wrap:anywhere] ${LINE_WORDS} ${part}${clampsBox ? ` ${CLAMPED_SESSION_NAME}` : ""}`
-          : `min-w-0 text-start [overflow-wrap:anywhere] ${LINE_WORDS}`
-      }
-      data-ask-asker-name=""
-      title={tooltips ? (asker?.title ?? ASK_LINE_WORDS.asked) : undefined}
-    >
-      {name}
-    </span>
-  );
+  const askerName = (name: ReactNode, part = "", box?: SessionNameBox) => {
+    const className = tooltips
+      ? `min-w-4 line-clamp-1 whitespace-normal text-start [overflow-wrap:anywhere] ${LINE_WORDS} ${part}`
+      : `min-w-0 text-start [overflow-wrap:anywhere] ${LINE_WORDS}`;
+    const title = tooltips ? (asker?.title ?? ASK_LINE_WORDS.asked) : undefined;
+    return box === undefined ? (
+      <span className={className} data-ask-asker-name="" title={title}>
+        {name}
+      </span>
+    ) : (
+      <InboxOpenTextBox
+        attributes={{ "data-ask-asker-name": "", title }}
+        className={className}
+        {...box}
+      >
+        {name}
+      </InboxOpenTextBox>
+    );
+  };
   // Outside `NoTooltips` a session's name stands in a box of its own, the copy control's height,
   // which gives live and cached controls the same flex sizing and sizes a live session's own
   // parts (`AgentName`'s root's children), so that root keeps the classes every form of it
@@ -747,7 +753,7 @@ function CardAskHeader({
               <AgentName
                 actor={session}
                 className={`flex min-h-(--copy-box) min-w-0 items-center ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap"}`}
-                control={(name) => control(askerName(name))}
+                control={(name, box) => control(askerName(name, "", box))}
                 kind="control"
               />
             )

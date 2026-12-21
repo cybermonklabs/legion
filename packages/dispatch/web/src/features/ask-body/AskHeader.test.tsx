@@ -16,6 +16,7 @@ import { CUT_LINE_INK_MUTED_STRONG } from "../refs/byline-classes";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { AskCompletionCard } from "./AskCompletionCard";
 import { AskHeader, askStateLabel } from "./AskHeader";
+import { Body } from "./ask-body-fixture";
 import { ASK_LINE_WORDS } from "./ask-body-words";
 
 /** Every header here names a session, which reads the registry; no test turns on a live one. */
@@ -302,22 +303,35 @@ const longAsker = {
   origin: { session_title: "Architect for CORE-1 reviewing every decision block of the rollout" },
 } as const;
 
-/** A block's header as an Inbox result draws it, under `generation`, or as any other surface
- *  does where `generation` is undefined. */
-function blockHeader(queryClient: QueryClient, generation: string | undefined): ReactNode {
-  const header = <AskHeader ask={{ ...ask, author: longAsker }} place="block" />;
+/** `node` as an Inbox result draws it, under `generation`, or as any other surface does where
+ *  `generation` is undefined. */
+function inResult(
+  node: ReactNode,
+  queryClient: QueryClient,
+  generation: string | undefined
+): ReactNode {
   return (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         {generation === undefined ? (
-          header
+          node
         ) : (
           <InboxOpenGenerationContext value={generation}>
-            <InboxOpenPaintScope threadId="ask-1">{header}</InboxOpenPaintScope>
+            <InboxOpenPaintScope threadId="ask-1">{node}</InboxOpenPaintScope>
           </InboxOpenGenerationContext>
         )}
       </QueryClientProvider>
     </MemoryRouter>
+  );
+}
+
+/** A block's header as an Inbox result draws it, under `generation`, or as any other surface
+ *  does where `generation` is undefined. */
+function blockHeader(queryClient: QueryClient, generation: string | undefined): ReactNode {
+  return inResult(
+    <AskHeader ask={{ ...ask, author: longAsker }} place="block" />,
+    queryClient,
+    generation
   );
 }
 
@@ -354,5 +368,78 @@ test("inside an Inbox result a block's long \"Asked by\" name is cut in a box of
     base.unmount();
     view.unmount();
     queryClient.clear();
+  }
+});
+
+/** The ask body's card asked by `longAsker`, drawn outside any Inbox result (`base`) and inside
+ *  one under generation "1" (`view`), with each one's one asker clamp (`clampOf`). */
+function drawnCards() {
+  listAgents.mockResolvedValue([]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const card = (generation: string | undefined) =>
+    inResult(<Body ask={{ ...ask, author: longAsker }} />, queryClient, generation);
+  const base = render(card(undefined));
+  const view = render(card("1"));
+  const clampOf = (root: HTMLElement) => {
+    const found = header(root).querySelectorAll<HTMLElement>("[data-ask-asker-name]");
+    expect(found).toHaveLength(1);
+    return found[0] as HTMLElement;
+  };
+  const unmount = () => {
+    base.unmount();
+    view.unmount();
+    queryClient.clear();
+  };
+  return { base, card, clampOf, unmount, view };
+}
+
+// The card's asker is one line its clamp cuts, with the whole name as the clamp's title. Inside an
+// Inbox result the clamp is the name's text box itself, so the box Chromium times keeps the
+// clamp, the title and the words drawn outside.
+test("inside an Inbox result a card's asker clamp keeps the classes it has outside, and holds the session's name as words, as outside", () => {
+  const { base, clampOf, unmount, view } = drawnCards();
+  try {
+    const outside = clampOf(base.container);
+    const clamp = clampOf(view.container);
+    expect(clamp.className).toBe(outside.className);
+    expect(clamp.querySelector("*")).toBeNull();
+    expect(clamp.textContent).toBe(longAsker.origin.session_title);
+  } finally {
+    unmount();
+  }
+});
+
+test("inside an Inbox result the session name's text box is the card's asker clamp, titled with the whole name, and it is built again inside the control the reader holds for a new generation", () => {
+  const { base, card, clampOf, unmount, view } = drawnCards();
+  try {
+    const outside = clampOf(base.container);
+    expect(outside.hasAttribute(INBOX_OPEN_TEXT_BOX_ATTRIBUTE)).toBe(false);
+    expect(outside.title).toBe(
+      `${longAsker.origin.session_title} (for ${longAsker.owner}) · ${longAsker.id}`
+    );
+    const words = within(header(view.container)).getByText(longAsker.origin.session_title, {
+      exact: true,
+    });
+    expect(words.title).toBe(outside.title);
+    const clamp = clampOf(view.container);
+    expect(words === clamp).toBe(true);
+    expect(clamp.hasAttribute(INBOX_OPEN_TEXT_BOX_ATTRIBUTE)).toBe(true);
+    expect(clamp.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("1", "ask-1"));
+    const untagged = clamp.cloneNode(true) as HTMLElement;
+    untagged.removeAttribute(INBOX_OPEN_TEXT_BOX_ATTRIBUTE);
+    untagged.removeAttribute("elementtiming");
+    expect(untagged.outerHTML).toBe(outside.outerHTML);
+
+    const control = clamp.closest("button");
+    if (control === null) throw new Error("the asker's name is in no control");
+    act(() => control.focus());
+    view.rerender(card("2"));
+    const rebuilt = clampOf(view.container);
+    expect(rebuilt === clamp).toBe(false);
+    expect(rebuilt.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("2", "ask-1"));
+    expect(rebuilt.closest("button") === control).toBe(true);
+    expect(document.activeElement === control).toBe(true);
+  } finally {
+    unmount();
   }
 });
