@@ -235,6 +235,45 @@ func TestTheWindowsAndTheBotsOwnRunsKeepNoRunOfAnotherApp(t *testing.T) {
 	}
 }
 
+func TestSameNamedForeignRunsKeepTheirApp(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		app   string
+		label string
+		opts  []Option
+	}{
+		{contracts.MergeBotCheck, appsOther, "bot configured", []Option{WithMergeBotApp(appsOther)}},
+		{contracts.MergeWindowCheck, windowApp, "window configured", []Option{WithMergeWindowApp(windowApp)}},
+		{contracts.MergeBotCheck, appsOther, "bot not configured", nil},
+		{contracts.MergeWindowCheck, windowApp, "window not configured", nil},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			s := openStore(t, conn, tc.opts...)
+			foreign := recordRunsCheck(tc.name, 250, "completed", "failure", "2026-12-20T00:04:00Z")
+			foreign.AppID = appsActions
+			newer := recordRunsCheck(tc.name, 300, "completed", "success", "2026-12-20T00:05:00Z")
+			newer.AppID = tc.app
+			recordAll(t, s, foreign)
+			before, _ := recordRunsStored(t, s)
+			recordAll(t, s, newer)
+			after, _ := recordRunsStored(t, s)
+			want := []CheckRunRef{
+				{Name: tc.name, ID: 250, Conclusion: "failure", AppID: 15368},
+				{Name: tc.name, ID: 300, Conclusion: "success", AppID: appIDNumber(tc.app)},
+			}
+			if got := settledRunsByApp(t, after); !slices.Equal(got, want) {
+				t.Errorf("settlement App runs = %+v, want %+v", got, want)
+			}
+			delete(after.ChecksByApp, tc.name)
+			if got := settledRunsByApp(t, MergeStates(before, after)); !slices.Equal(got, want) {
+				t.Errorf("merged records' App runs = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 // Records of one commit fold into the same runs by App in any order (MergeStates). One record
 // keeps App 5341240's run 200 of ci-ok as its own and Actions' run 100 beside it; another, last
 // written by a writer that dropped the run's App, holds run 100 as its own with no App; a third
