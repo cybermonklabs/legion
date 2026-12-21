@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+    The daemon decodes the messages of cipher's GitHub Event Streams subscriber, on
+    `notifications.github.<owner>.<repo>.stream.<number>.<type>`, and gives none of them up: GitHub's
+    `merge_conflict`, `head_changed`, `state_changed`, `review_submitted` and
+    `check_suite_status_changed` with the envelope source `github`, and cipher's `read` and
+    `unwatched` with the source `envoy`. A daemon of an earlier release gives up every `read` and
+    `unwatched`, since its GitHub subjects took only the source `github`, so this release must run
+    on every project before cipher's subscriber publishes. The repository and the pull request come
+    from the subject. A `merge_conflict`, a `read` and an `unwatched` each decode to a fact of their
+    own, which nothing acts on yet; the four other types are acknowledged with no fact. A stream
+    message of a type cipher does not publish, of another source than its type's, under a subject
+    prefix two heard repositories share, or whose `read` or `unwatched` payload breaks its contract
+    is given up as `undecodable`.
+time: 2026-12-20T13:14:44Z
+custom:
+    Issue: INFRA-3663
