@@ -41,9 +41,9 @@ export function CommentBox({
   /** The issue is closed, which takes a comment all the same; the composer says so itself. */
   readonly closed: boolean;
   readonly issueKey: string;
-  /** The reader ends the reply with Cancel reply or Escape. The box at the foot takes none: it is
-   *  the record's standing reply. */
-  readonly onLeave?: () => void;
+  /** The box goes: the reader ended the reply with Cancel reply or Escape (`byReader`), or a send
+   *  of theirs landed. The box at the foot takes none: it is the record's standing reply. */
+  readonly onLeave?: (byReader: boolean) => void;
   readonly parent: AnsweredPost;
   readonly parentKind: "ask" | "comment";
   readonly sendKey: MutationKey;
@@ -61,7 +61,7 @@ export function CommentBox({
       closed={closed}
       inline
       mutationKey={sendKey}
-      onCancelReply={onLeave}
+      onCancelReply={() => onLeave?.(true)}
       onClose={noClose}
       onSent={() => {
         // Threads' pages stand under these prefixes, so the record draws the
@@ -70,7 +70,7 @@ export function CommentBox({
         if (parentKind === "ask" || (parent.ask_id ?? null) !== null)
           void queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
         void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-        onLeave?.();
+        onLeave?.(false);
       }}
       owner={owner}
       palette="page"
@@ -102,8 +102,8 @@ export function CommentEditBox({
   /** Whether the comment stands inside an ask thread, whose pages are under `["asks", issueKey]`. */
   readonly inAsk?: boolean;
   readonly issueKey: string;
-  /** The box goes: the save landed, or the reader closed it. */
-  readonly onLeave: () => void;
+  /** The box goes: the reader closed it (`byReader`), or the save landed. */
+  readonly onLeave: (byReader: boolean) => void;
 }): ReactNode {
   const queryClient = useQueryClient();
   const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
@@ -115,8 +115,8 @@ export function CommentEditBox({
       edit={edit}
       kind="comment"
       mutationKey={mutationKey}
-      onClose={onLeave}
-      onSent={onLeave}
+      onClose={() => onLeave(true)}
+      onSent={() => onLeave(false)}
       owner={owner}
       palette="page"
       saveEdit={async (comment, save) => {

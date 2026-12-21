@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useMemo } from "react";
+import { type ReactNode, useCallback, useMemo, useRef } from "react";
 
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -102,7 +102,9 @@ export function MarginComposerSlot({
   composer: MarginComposer;
   hidden: boolean;
   isClosed: boolean;
-  onClose: (composer: MarginComposer) => void;
+  /** The compose ends: by the reader's own Close, Escape or Discard (`byReader`), or as its send
+   *  lands. */
+  onClose: (composer: MarginComposer, byReader: boolean) => void;
   onKindChange: (artifact: string, kind: ComposerKind) => string | undefined;
   /** The reader can see it: the margin's tabs are not covered, the compact sheet is open, and the
    *  Comments tab shows. */
@@ -139,6 +141,9 @@ export function MarginComposerSlot({
       take: (at) => store.carryInto(keptKey, sendKey, { owner, replyTo: null }, at),
     };
   }, [keptAside, keptKey, owner, sendKey, store]);
+  // `MentionComposer` calls `onSent` and then `onClose` as a send lands, whose landing hands the
+  // focus on itself (its held Send).
+  const sentJustNow = useRef(false);
   return (
     // The margin scrolls this into its scrollport when it opens: a composer the reader started
     // from the document renders at the top of the margin's scroll content, which can be thousands
@@ -158,8 +163,13 @@ export function MarginComposerSlot({
         frame="pt-3"
         kind={composer.kind}
         mutationKey={sendKey}
-        onClose={() => onClose(composer)}
-        onSent={() => {}}
+        onClose={() => {
+          onClose(composer, !sentJustNow.current);
+          sentJustNow.current = false;
+        }}
+        onSent={() => {
+          sentJustNow.current = true;
+        }}
         owner={composer.owner}
         replyTo={null}
         stoppedAside={stoppedAside}

@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
+import { useFocusHandOff } from "../../../hooks/useFocusHandOff";
 import { useSending } from "../../../hooks/useSending";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
@@ -28,6 +29,18 @@ import { useRowNames } from "./ThreadList";
 import { KindWords } from "./ThreadRow";
 import { nodeLink, type ThreadRecord } from "./thread-records";
 import { nameOf, threadRow } from "./thread-row";
+
+/** The control of entry `id` in `record` that reads `label`, as the record draws it now: the
+ *  entry's Reply or its Edit. */
+function entryControl(
+  record: HTMLElement | null,
+  id: string | undefined,
+  label: string
+): HTMLElement | undefined {
+  const controls =
+    record?.querySelectorAll<HTMLElement>(`[data-thread-entry="${id}"] > p > button`) ?? [];
+  return [...controls].find((control) => control.textContent === label);
+}
 
 /** A comment or a message of a record. */
 type Post = CommentWithTrees | MessageWithTrees;
@@ -163,6 +176,31 @@ export function OpenedRecord({
     threadId: record.thread,
   });
   const leave = () => setOpen(undefined);
+  // A reply box's own close - Cancel reply, Escape - takes it from under the entry it answers: the
+  // focus goes back to that entry's Reply, an entry's or the ask's. A send that lands hands the
+  // focus on itself (its held Send), so only the reader's own close is noted.
+  const replyClosed = useRef(false);
+  const replyBoxLeft = useFocusHandOff(
+    (left) => entryControl(article.current, left.dataset.threadBox, CONTROL_LABELS.reply),
+    replyClosed
+  );
+  const leaveReply = (byReader: boolean) => {
+    replyClosed.current = byReader;
+    leave();
+  };
+  // The edit box's own close - Escape, Discard - draws the entry again with its Edit, which takes
+  // the focus. A save that lands hands the focus on itself, and the post deleted in another session
+  // takes the box away too, which no press of the reader's did, so only the reader's own close is
+  // noted.
+  const editClosed = useRef(false);
+  const editBoxLeft = useFocusHandOff(
+    (left) => entryControl(article.current, left.dataset.threadEdit, CONTROL_LABELS.edit),
+    editClosed
+  );
+  const leaveEdit = (byReader: boolean) => {
+    editClosed.current = byReader;
+    leave();
+  };
   const askOpen = record.kind === "ask" && record.root.state === "open";
   const messageTarget = record.kind === "message" ? messageThread(record, thread) : undefined;
   const link = nodeLink(record, issue.key);
@@ -200,6 +238,7 @@ export function OpenedRecord({
       className={`min-w-0 ${ENTRY_INDENT}`}
       data-thread-box={post.id}
       key={`box-${post.id}`}
+      ref={record.kind === "message" ? undefined : replyBoxLeft}
       style={depthStyle(depth + 1)}
       {...(record.kind === "message" ? {} : authorText)}
     >
@@ -217,7 +256,7 @@ export function OpenedRecord({
         <CommentBox
           closed={closed}
           issueKey={issue.key}
-          onLeave={leave}
+          onLeave={leaveReply}
           parent={post}
           parentKind="comment"
           sendKey={["threads-reply", record.id, post.id]}
@@ -240,13 +279,13 @@ export function OpenedRecord({
         {...(editing
           ? {
               edit: (
-                <div {...authorText}>
+                <div {...authorText} data-thread-edit={post.id} ref={editBoxLeft}>
                   <CommentEditBox
                     body={post.body}
                     id={post.id}
                     inAsk={record.kind === "ask" || ("ask_id" in post && post.ask_id !== null)}
                     issueKey={issue.key}
-                    onLeave={leave}
+                    onLeave={leaveEdit}
                   />
                 </div>
               ),
@@ -294,10 +333,19 @@ export function OpenedRecord({
         // page's keys never hear it: the record takes the caret out here, and marks the press
         // handled so the page's Escape does not close the record on it as well. A field holds
         // the caret where it takes typed text as the page's keys read it (`takesText`), so
-        // Escape on a checkbox or a button is the page's.
+        // Escape on a checkbox or a button is the page's. A reply box's Escape ends the reply and
+        // takes the box away, whose close hands the caret on to the entry's Reply
+        // (`replyBoxLeft`), so the caret stays in the box for that.
         if (event.key !== "Escape" || inputMethodKey(event)) return;
         if (!(event.target instanceof HTMLElement) || !takesText(event.target)) return;
         event.preventDefault();
+        if (
+          open?.kind === "reply" &&
+          record.kind !== "message" &&
+          event.target.closest(`[data-thread-box="${open.id}"]`) !== null
+        ) {
+          return;
+        }
         event.target.blur();
       }}
       ref={article}
@@ -355,13 +403,14 @@ export function OpenedRecord({
           <li
             className={`min-w-0 ${ENTRY_INDENT}`}
             data-thread-box={record.root.id}
+            ref={replyBoxLeft}
             style={depthStyle(1)}
             {...authorText}
           >
             <CommentBox
               closed={closed}
               issueKey={issue.key}
-              onLeave={leave}
+              onLeave={leaveReply}
               parent={record.root}
               parentKind="ask"
               sendKey={["threads-reply", record.id, record.root.id]}

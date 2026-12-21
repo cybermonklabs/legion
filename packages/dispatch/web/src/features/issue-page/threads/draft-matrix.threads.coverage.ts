@@ -65,7 +65,7 @@ export const coverage: readonly CoverageEntry[] = [
     goesFor("comment")
   ),
   ...answers("OpenedRecord | CommentBox | address prop | issueKey={issue.key}", oneIssue),
-  ...answers("OpenedRecord | CommentBox | address prop | onLeave={leave}", leaves),
+  ...answers("OpenedRecord | CommentBox | address prop | onLeave={leaveReply}", leaves),
   ...answers("OpenedRecord | CommentBox | address prop | parent={post}", goesFor("comment")),
   ...answers('OpenedRecord | CommentBox | address prop | parentKind="comment"', oneKind),
   ...answers(

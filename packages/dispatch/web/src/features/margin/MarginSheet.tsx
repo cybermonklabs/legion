@@ -1,7 +1,8 @@
-import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import {
   activeTabIndicatorBorder,
@@ -257,6 +258,30 @@ export function MarginSheet({
     open: reviewOpen,
     restoreFocusTo: restoreReview,
   });
+  // The compose's own close - Close, Escape, Discard - hands the focus to the control that opened
+  // it while that control is on the page, else to the Comments tab. A send that lands hands the
+  // focus on itself (its held Send), and its issue closing ends a compose too, which no press of the
+  // reader's did, so only the reader's own close is noted. The opener is where the focus first came
+  // into the compose from.
+  const composeClosed = useRef(false);
+  const composeOpener = useRef<HTMLElement | null>(null);
+  const commentsTab = useRef<HTMLButtonElement>(null);
+  const composeLeft = useFocusHandOff(
+    () =>
+      composeOpener.current?.isConnected === true ? composeOpener.current : commentsTab.current,
+    composeClosed
+  );
+  // Each compose starts with no opener and no close noted.
+  const composeRef = useCallback(
+    (element: HTMLElement | null) => {
+      if (element !== null) {
+        composeOpener.current = null;
+        composeClosed.current = false;
+      }
+      return composeLeft(element);
+    },
+    [composeLeft]
+  );
 
   const reviewToggleLabel = `${sheet.expanded ? "Close" : "Open"} review panel (${openAskCount} open ${
     openAskCount === 1 ? "ask" : "asks"
@@ -423,6 +448,7 @@ export function MarginSheet({
                       }
                       key={name}
                       onClick={() => tab.set(name)}
+                      ref={name === "comments" ? commentsTab : undefined}
                       role="tab"
                       type="button"
                     >
@@ -477,22 +503,41 @@ export function MarginSheet({
           )}
           {/* Keyed by its document and its compose: a newer compose on the document is the host's
               move for the one before it, so it draws a composer of its own, which takes nothing
-              of that compose's draft, while Send, a kind switch and a re-written mark keep the
-              one the reader is writing in. */}
+              of that compose's draft, and notes the opener it came from, while Send, a kind
+              switch and a re-written mark keep the one the reader is writing in. */}
           {composer === undefined ? null : (
-            <MarginComposerSlot
-              composer={composer}
-              hidden={tab.value !== "comments"}
-              isClosed={isClosed}
+            // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes where the focus first came into the compose from, for the compose's hand-off as it closes (`useFocusHandOff`), so the box needs no role of its own.
+            <div
+              className="contents"
               key={`${composer.anchor.artifact}:${composer.seq ?? ""}`}
-              onClose={actions.closeComposer}
-              onKindChange={actions.onComposerKindChange}
-              onScreen={
-                !covered &&
-                tab.value === "comments" &&
-                (drawer ? drawerOpen : sheet.expanded || !isCompactViewport)
-              }
-            />
+              onFocus={(event) => {
+                const from = event.relatedTarget;
+                if (
+                  from instanceof HTMLElement &&
+                  from !== document.body &&
+                  !event.currentTarget.contains(from)
+                ) {
+                  composeOpener.current ??= from;
+                }
+              }}
+              ref={composeRef}
+            >
+              <MarginComposerSlot
+                composer={composer}
+                hidden={tab.value !== "comments"}
+                isClosed={isClosed}
+                onClose={(closed, byReader) => {
+                  composeClosed.current = byReader;
+                  actions.closeComposer(closed);
+                }}
+                onKindChange={actions.onComposerKindChange}
+                onScreen={
+                  !covered &&
+                  tab.value === "comments" &&
+                  (drawer ? drawerOpen : sheet.expanded || !isCompactViewport)
+                }
+              />
+            </div>
           )}
           {/* With no compose open on the document, what the margin's compose kept for its words
               is drawn here: the compose that held it ended with nothing the reader pressed - a

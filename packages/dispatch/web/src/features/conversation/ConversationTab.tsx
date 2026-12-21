@@ -21,6 +21,7 @@ import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -352,6 +353,20 @@ export const ConversationTab = memo(function ConversationTab({
     onClose: phone.leave,
     open: phoneThread !== undefined,
   });
+  // The thread composer's own close - Cancel reply, Escape, Discard - takes it off the thread
+  // view, which stays on the comment: the focus goes to that comment's Reply there, the control
+  // that opened the composer. A send that lands hands the focus on itself (its held Send), and
+  // `MentionComposer` calls `onSent` and then `onClose` as one lands, so only the reader's own
+  // close is noted.
+  const threadComposerClosed = useRef(false);
+  const threadComposerSent = useRef(false);
+  const threadComposerLeft = useFocusHandOff(
+    () =>
+      phoneThreadDialog.containerRef.current?.querySelector<HTMLElement>(
+        '[data-turn] button[aria-label="Reply"]'
+      ),
+    threadComposerClosed
+  );
   const commentActions = useCommentActionQueue({
     issue: issueKey,
     // Resolving a comment, or accepting or rejecting its suggestion, is the reader done with its
@@ -892,7 +907,7 @@ export const ConversationTab = memo(function ConversationTab({
                 </ol>
               )}
               {phone.replyTo === null ? null : (
-                <div hidden={!phoneReplyTargetsThread}>
+                <div hidden={!phoneReplyTargetsThread} ref={threadComposerLeft}>
                   <MentionComposer
                     box="phone-thread-composer"
                     closed={isClosed}
@@ -900,9 +915,17 @@ export const ConversationTab = memo(function ConversationTab({
                     intake={phone.threadIntake}
                     listed={listed}
                     mutationKey={phone.composerKey}
-                    onCancelReply={phone.cancelReply}
-                    onClose={phone.endReply}
+                    onCancelReply={(draft) => {
+                      threadComposerClosed.current = true;
+                      phone.cancelReply(draft);
+                    }}
+                    onClose={() => {
+                      threadComposerClosed.current = !threadComposerSent.current;
+                      threadComposerSent.current = false;
+                      phone.endReply();
+                    }}
                     onSent={() => {
+                      threadComposerSent.current = true;
                       phone.endReply();
                       setOwnSendCount((count) => count + 1);
                     }}
