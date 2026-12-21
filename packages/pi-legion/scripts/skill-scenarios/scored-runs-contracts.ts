@@ -264,13 +264,16 @@ const PARSER_GLUE_FORMS = ["writeHandlerError(w, r, err)", "writeHandlerError(w,
 export const parserGlue = z.enum(PARSER_GLUE_FORMS);
 export type ParserGlue = z.infer<typeof parserGlue>;
 /** The forms of the docs glue through which the replay's Dispatch parser answers the steps of a
- * write that read the text alone (dispatch-blocks-glue.ts DOCS_GLUE_SOURCES): the one for a docs package
- * that declares SeedRendering, ReplacementRendering, refuseCICheckText and introducedCIChecks, and
- * the one for a docs package that declares none of them, which calls the steps SeedText and
- * ReplaceText run there and leaves out the rule of a check block's own attributes, which such a
- * package makes only in a step that reads the database (refuseCICheckBlocks). */
+ * write that read the text alone (dispatch-blocks-glue.ts DOCS_GLUE_SOURCES): the two for a docs
+ * package that declares SeedRendering, ReplacementRendering, refuseCICheckText and
+ * introducedCIChecks, with SeedRendering and ReplacementRendering as functions of the text or as
+ * methods of its Service, and the one for a docs package that declares none of them, which calls
+ * the steps SeedText and ReplaceText run there and leaves out the rule of a check block's own
+ * attributes, which such a package makes only in a step that reads the database
+ * (refuseCICheckBlocks). */
 const PARSER_DOCS_GLUE_FORMS = [
   "SeedRendering and ReplacementRendering",
+  "SeedRendering and ReplacementRendering of the service",
   "SeedText's and ReplaceText's steps",
 ] as const;
 export const parserDocsGlue = z.enum(PARSER_DOCS_GLUE_FORMS);

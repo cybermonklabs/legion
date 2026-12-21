@@ -223,7 +223,7 @@ export function glueForm(
 /** Where the docs glue's form goes in an envoy module, beside dispatch-blocks-docs.go. */
 const DOCS_GLUE_PLACED = "internal/dispatch/docs/skill_scenarios_glue.go";
 
-/** The functions of Dispatch's docs package that one form of the docs glue calls, the form for a
+/** The functions of Dispatch's docs package that two forms of the docs glue call, the forms for a
  *  commit whose docs package declares them: the steps of a new document's seed and of the most
  *  permissive replacement that read the text alone, and the rule of a check block's own attributes
  *  apart from the database. */
@@ -234,26 +234,43 @@ const DOCS_NAMES = [
   "introducedCIChecks",
 ] as const;
 
+/** The names of DOCS_NAMES that a docs package declares either as functions of the text alone or
+ *  as methods of its Service that take a context, whose spelling searches run within a place the
+ *  service holds. */
+const SERVICE_RENDERINGS: readonly (typeof DOCS_NAMES)[number][] = [
+  "SeedRendering",
+  "ReplacementRendering",
+];
+
 /** Each form of the docs glue (scored-runs-contracts.ts PARSER_DOCS_GLUE_FORMS), the program's
  *  calls of the steps of a write that read the text alone, which a commit's docs package declares
- *  in one of two ways: its source, which holds those calls alone (SkillScenariosSeed,
+ *  in one of three ways: its source, which holds those calls alone (SkillScenariosSeed,
  *  SkillScenariosReplacement, skillScenariosReplaceRefusal and skillScenariosCheckText, which
- *  dispatch-blocks-docs.go calls), and whether it is the form for a docs package that declares
- *  DOCS_NAMES, every one of them, or for one that declares none of them. A build takes the form
- *  that matches what the module's docs package declares (docsGlueForm). Only the form that calls
- *  refuseCICheckText holds a write to the rule of a check block's own attributes: in a docs package
- *  that declares none of DOCS_NAMES that rule sits inside refuseCICheckBlocks, which reads the
- *  database (dispatch-blocks.ts DispatchBlocks checksCheckBlocks). */
+ *  dispatch-blocks-docs.go calls), whether it is a form for a docs package that declares
+ *  DOCS_NAMES, every one of them, or for one that declares none of them, and, for one that
+ *  declares them, whether it declares SERVICE_RENDERINGS as methods of its Service (`methods`)
+ *  rather than as functions. A build takes the form that matches what the module's docs package
+ *  declares (docsGlueForm). Only a form that calls refuseCICheckText holds a write to the rule of
+ *  a check block's own attributes: in a docs package that declares none of DOCS_NAMES that rule
+ *  sits inside refuseCICheckBlocks, which reads the database (dispatch-blocks.ts DispatchBlocks
+ *  checksCheckBlocks). */
 export const DOCS_GLUE_SOURCES: Readonly<
-  Record<ParserDocsGlue, { source: string; declares: boolean }>
+  Record<ParserDocsGlue, { source: string; declares: boolean; methods: boolean }>
 > = {
   "SeedRendering and ReplacementRendering": {
     source: "dispatch-blocks-docs-with-renderings.go",
     declares: true,
+    methods: false,
+  },
+  "SeedRendering and ReplacementRendering of the service": {
+    source: "dispatch-blocks-docs-with-service-renderings.go",
+    declares: true,
+    methods: true,
   },
   "SeedText's and ReplaceText's steps": {
     source: "dispatch-blocks-docs-without-renderings.go",
     declares: false,
+    methods: false,
   },
 };
 
@@ -435,20 +452,31 @@ export const WRITTEN_ASK_GLUE = {
   refusal: namedRefusal("written-ask glue"),
 } as const satisfies Glue;
 
+/** The declaration of refuseCICheckBlocks, in either of the two signatures it was declared with. */
+const REFUSE_CI_CHECK_BLOCKS =
+  /^func refuseCICheckBlocks\(\w+ context\.Context, \w+ pgx\.Tx, \w+ string, (?:\w+, \w+ \*pmdoc\.Node|\w+ \[\]introducedCICheck)\) error/;
+
+/** The declaration of adviseRemovedPreconditionBlock every commit that declares it holds. */
+const ADVISE_REMOVED_PRECONDITION_BLOCK =
+  /^func adviseRemovedPreconditionBlock\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ error\) error/;
+
 /** The layout glue, a commit's docs package's render of the text an upload stores, its refusal of
  *  an edit's precondition, and whether its writes hold a check block's own attributes to a rule
  *  at all (refuseCICheckBlocks, in either of the two signatures it was declared with):
  *  dispatch-blocks-docs-with-layout.go calls renderTreeWithLayout and
  *  adviseRemovedPreconditionBlock and says the rule is held;
- *  dispatch-blocks-docs-without-layout.go, for a package that declares none of the three, calls
- *  renderTree and leaves out the advice on a precondition's block the document no longer holds
- *  and the rule, which such a package neither gives nor makes (dispatch-blocks.ts DispatchParser
- *  holdsCheckBlockRule). */
+ *  dispatch-blocks-docs-with-searched-layout.go does the same for a package that declares
+ *  renderTreeWithLayout as a method of writeSearches, whose spelling searches run within a place
+ *  the document service holds; dispatch-blocks-docs-without-layout.go, for a package that declares
+ *  none of them, calls renderTree and leaves out the advice on a precondition's block the document
+ *  no longer holds and the rule, which such a package neither gives nor makes (dispatch-blocks.ts
+ *  DispatchParser holdsCheckBlockRule). */
 export const LAYOUT_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_layout.go",
   declarations: {
     renderTreeWithLayout: declaredFunction("renderTreeWithLayout"),
+    "writeSearches.renderTreeWithLayout": declaredFunction("writeSearches.renderTreeWithLayout"),
     adviseRemovedPreconditionBlock: declaredFunction("adviseRemovedPreconditionBlock"),
     refuseCICheckBlocks: declaredFunction("refuseCICheckBlocks"),
   },
@@ -458,10 +486,17 @@ export const LAYOUT_GLUE = {
       declares: {
         renderTreeWithLayout:
           /^func renderTreeWithLayout\(\w+ \*pmdoc\.Node\) \(string, \[\]pmdoc\.BlockOffset, \*pmdoc\.Layout, error\)/,
-        adviseRemovedPreconditionBlock:
-          /^func adviseRemovedPreconditionBlock\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ error\) error/,
-        refuseCICheckBlocks:
-          /^func refuseCICheckBlocks\(\w+ context\.Context, \w+ pgx\.Tx, \w+ string, (?:\w+, \w+ \*pmdoc\.Node|\w+ \[\]introducedCICheck)\) error/,
+        adviseRemovedPreconditionBlock: ADVISE_REMOVED_PRECONDITION_BLOCK,
+        refuseCICheckBlocks: REFUSE_CI_CHECK_BLOCKS,
+      },
+    },
+    searched: {
+      source: "dispatch-blocks-docs-with-searched-layout.go",
+      declares: {
+        "writeSearches.renderTreeWithLayout":
+          /^func \(\w+ writeSearches\) renderTreeWithLayout\(\w+ \*pmdoc\.Node\) \(string, \[\]pmdoc\.BlockOffset, \*pmdoc\.Layout, error\)/,
+        adviseRemovedPreconditionBlock: ADVISE_REMOVED_PRECONDITION_BLOCK,
+        refuseCICheckBlocks: REFUSE_CI_CHECK_BLOCKS,
       },
     },
     undeclared: { source: "dispatch-blocks-docs-without-layout.go", declares: {} },
@@ -469,15 +504,22 @@ export const LAYOUT_GLUE = {
   refusal: namedRefusal("layout glue"),
 } as const satisfies Glue;
 
+/** The declaration of editBatch.readBack that takes the written node and its rendering. */
+const RENDERED_READ_BACK =
+  /^func \(\w+ editBatch\) readBack\(\w+ \*pmdoc\.Node, \w+ string, \w+ \[\]pmdoc\.BlockOffset\) string/;
+
 /** The read-back glue delegates to the docs package's declared readBack API: either a valid
- * document, or its node with the exact rendering and offsets finishBatch supplies.
- * A package with neither readBack nor Written omits the read-back, as its edit route does. */
+ * document, or its node with the exact rendering and offsets finishBatch supplies, rendered by
+ * documentRenderingValidWithLayout or, where the package declares it, through the write's searches
+ * (writeSearches.documentRendering). A package with neither readBack nor Written omits the
+ * read-back, as its edit route does. */
 export const READ_BACK_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_read_back.go",
   declarations: {
     "editBatch.readBack": declaredFunction("editBatch.readBack"),
     "EditOutcome.Written": declaredMember("EditOutcome", "Written"),
+    "writeSearches.documentRendering": declaredFunction("writeSearches.documentRendering"),
   },
   forms: {
     declared: {
@@ -491,9 +533,17 @@ export const READ_BACK_GLUE = {
     rendered: {
       source: "dispatch-blocks-docs-with-rendered-read-back.go",
       declares: {
-        "editBatch.readBack":
-          /^func \(\w+ editBatch\) readBack\(\w+ \*pmdoc\.Node, \w+ string, \w+ \[\]pmdoc\.BlockOffset\) string/,
+        "editBatch.readBack": RENDERED_READ_BACK,
         "EditOutcome.Written": /^Written\s+string\b/,
+      },
+    },
+    searched: {
+      source: "dispatch-blocks-docs-with-searched-read-back.go",
+      declares: {
+        "editBatch.readBack": RENDERED_READ_BACK,
+        "EditOutcome.Written": /^Written\s+string\b/,
+        "writeSearches.documentRendering":
+          /^func \(\w+ writeSearches\) documentRendering\(\w+ pmdoc\.ValidDocument\) \(string, \[\]pmdoc\.BlockOffset, \*pmdoc\.Layout, error\)/,
       },
     },
     undeclared: { source: "dispatch-blocks-docs-without-read-back.go", declares: {} },
@@ -694,9 +744,12 @@ export const FORK_COPY_GLUE = {
  *  skillScenariosEdit calls): dispatch-blocks-docs-with-unguarded-blocks.go, for a package whose
  *  requirePreconditionCoverage answers those blocks beside its refusal and whose EditOutcome
  *  holds them (UnguardedBlocks), puts what it answers on the outcome, as that commit's ApplyOps
- *  does; dispatch-blocks-docs-without-unguarded-blocks.go, for one whose batch-tree call
- *  answers its refusal alone, and dispatch-blocks-docs-with-node-coverage.go, for the older
- *  three-argument node-tree call, leave the outcome unchanged and answer no unguarded member. */
+ *  does, and dispatch-blocks-docs-with-searched-coverage.go does the same for a package whose
+ *  requirePreconditionCoverage first takes the write's searches (writeSearches), which run within
+ *  a place the document service holds; dispatch-blocks-docs-without-unguarded-blocks.go, for one
+ *  whose batch-tree call answers its refusal alone, and dispatch-blocks-docs-with-node-coverage.go,
+ *  for the older three-argument node-tree call, leave the outcome unchanged and answer no
+ *  unguarded member. */
 export const COVERAGE_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_coverage.go",
@@ -710,6 +763,14 @@ export const COVERAGE_GLUE = {
       declares: {
         requirePreconditionCoverage:
           /^func requirePreconditionCoverage\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ model\.EditPrecondition, \w+ string\) \(\w+ \[\]model\.EditBlockPrecondition, \w+ error\)/,
+        "EditOutcome.UnguardedBlocks": /^UnguardedBlocks\s+\[\]model\.EditBlockPrecondition\b/,
+      },
+    },
+    searched: {
+      source: "dispatch-blocks-docs-with-searched-coverage.go",
+      declares: {
+        requirePreconditionCoverage:
+          /^func requirePreconditionCoverage\(\w+ writeSearches, \w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ model\.EditPrecondition, \w+ string\) \(\w+ \[\]model\.EditBlockPrecondition, \w+ error\)/,
         "EditOutcome.UnguardedBlocks": /^UnguardedBlocks\s+\[\]model\.EditBlockPrecondition\b/,
       },
     },
@@ -731,6 +792,31 @@ export const COVERAGE_GLUE = {
   refusal: namedRefusal("coverage glue"),
 } as const satisfies Glue;
 
+/** The searches glue, a commit's docs package's render of a tree, its parse of an upload's text over
+ *  the live document, its stamp of an edit's ask blocks and its apply of an edit's batch, which
+ *  dispatch-blocks-docs.go calls (skillScenariosRenderTree, skillScenariosParseWrittenReplacing,
+ *  skillScenariosStampAskBlockIDs and skillScenariosApplyBatch):
+ *  dispatch-blocks-docs-with-searches.go, for a package that declares renderTree as a method of
+ *  writeSearches, whose spelling searches run within a place the document service holds, calls
+ *  each through a service's searches; dispatch-blocks-docs-without-searches.go, for one that
+ *  declares none, calls each as a function of its inputs alone. */
+export const SEARCHES_GLUE = {
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_searches.go",
+  declarations: { "writeSearches.renderTree": declaredFunction("writeSearches.renderTree") },
+  forms: {
+    searched: {
+      source: "dispatch-blocks-docs-with-searches.go",
+      declares: {
+        "writeSearches.renderTree":
+          /^func \(\w+ writeSearches\) renderTree\(\w+ \*pmdoc\.Node\) \(string, error\)/,
+      },
+    },
+    unsearched: { source: "dispatch-blocks-docs-without-searches.go", declares: {} },
+  },
+  refusal: namedRefusal("searches glue"),
+} as const satisfies Glue;
+
 /** The source of a form of each declared glue. */
 type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
@@ -743,6 +829,7 @@ type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
+type SearchesGlue = SourceOf<typeof SEARCHES_GLUE>;
 
 /** The form of the written-ask glue (WRITTEN_ASK_GLUE) `module` at `commit` takes, whose docs
  *  package's code is `docs`. */
@@ -854,6 +941,16 @@ export function coverageGlue(
   return formSource(COVERAGE_GLUE, module, commit, docs);
 }
 
+/** The form of the searches glue (SEARCHES_GLUE) `module` at `commit` takes, whose docs package's
+ *  code is `docs`. */
+export function searchesGlue(
+  module: string,
+  commit: string,
+  docs: readonly GoCode[] = goSources(docsPackage(module))
+): SearchesGlue {
+  return formSource(SEARCHES_GLUE, module, commit, docs);
+}
+
 /** Every glue the one chooser holds (chosenForm), each of whose forms a build may add where its
  *  `placed` says. */
 const CHOSEN_GLUES: readonly Glue[] = [
@@ -871,6 +968,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   BLOCK_ID_GLUE,
   FORK_COPY_GLUE,
   COVERAGE_GLUE,
+  SEARCHES_GLUE,
 ];
 
 /** The form of each of the parser's glues a checkout's declarations choose (selectParserBuild):
@@ -894,6 +992,7 @@ export type ParserBuildForms = {
   blockIdGlue: BlockIdGlue;
   forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
+  searchesGlue: SearchesGlue;
 };
 
 /** What a build of the parser in one checkout takes (selectParserBuild): the form of each glue,
@@ -940,6 +1039,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
+      searchesGlue: searchesGlue(module, commit, code.docs),
     },
     declares,
   };
@@ -972,6 +1072,7 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
+    placed(SEARCHES_GLUE.placed, forms.searchesGlue),
   ]);
 }
 
@@ -1043,27 +1144,48 @@ function declaresFunction(sources: readonly GoCode[], name: string): boolean {
   return sources.some(({ code }) => new RegExp(`^func ${name}\\(`, "m").test(code));
 }
 
+/** Whether one of `sources`, Go files of one package, declares `name` as a method of `owner`. */
+function declaresMethod(sources: readonly GoCode[], owner: string, name: string): boolean {
+  return sources.some(({ code }) =>
+    new RegExp(`^func \\(\\w+ \\*?${owner}\\) ${name}\\(`, "m").test(code)
+  );
+}
+
 /**
  * The form of the docs glue (DOCS_GLUE_SOURCES) that `module`, a checkout's envoy module at
- * `commit`, whose docs package's code (goSources) is `docs`, takes: the one for a docs package
- * that declares every one of DOCS_NAMES where the Go files of its docs package declare them all,
- * and the one for a docs package that declares none where they declare none. A module that
- * declares some of them and not the others matches no form and throws NoGlueForm, naming what it
- * declares: a rig error, as a build that fails is, never a form chosen otherwise.
+ * `commit`, whose docs package's code (goSources) is `docs`, takes: for a docs package whose Go
+ * files declare every one of DOCS_NAMES, the form that calls SERVICE_RENDERINGS as they declare
+ * them, as functions or as methods of its Service, and the one for a docs package that declares
+ * none where they declare none. A module that declares some of them and not the others, or one of
+ * SERVICE_RENDERINGS as a function and the other as a method, matches no form and throws
+ * NoGlueForm, naming what it declares: a rig error, as a build that fails is, never a form chosen
+ * otherwise.
  */
 export function docsGlueForm(
   module: string,
   commit: string,
   docs: readonly GoCode[] = goSources(docsPackage(module))
 ): ParserDocsGlue {
-  const declared = DOCS_NAMES.filter((name) => declaresFunction(docs, name));
-  const forms = parserDocsGlue.options.filter(
-    (form) => declared.length === (DOCS_GLUE_SOURCES[form].declares ? DOCS_NAMES.length : 0)
-  );
+  const functions = DOCS_NAMES.filter((name) => declaresFunction(docs, name));
+  const methods = SERVICE_RENDERINGS.filter((name) => declaresMethod(docs, "Service", name));
+  const forms = parserDocsGlue.options.filter((form) => {
+    const { declares, methods: called } = DOCS_GLUE_SOURCES[form];
+    const asMethods = called ? SERVICE_RENDERINGS : [];
+    const asFunctions = declares ? DOCS_NAMES.filter((name) => !asMethods.includes(name)) : [];
+    return (
+      functions.length === asFunctions.length &&
+      asFunctions.every((name) => functions.includes(name)) &&
+      methods.length === asMethods.length
+    );
+  });
   const [form] = forms;
   if (form === undefined || forms.length > 1) {
+    const declared = [...functions, ...methods.map((name) => `Service.${name}`)];
+    const missing = DOCS_NAMES.filter(
+      (name) => !functions.includes(name) && !methods.includes(name)
+    );
     throw new NoGlueForm(
-      `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its docs glue (${parserDocsGlue.options.join(", ")}) matches what ${docsPackage(module)} declares of ${DOCS_NAMES.join(", ")}: ${declared.join(", ")}, and not ${DOCS_NAMES.filter((name) => !declared.includes(name)).join(", ")}`
+      `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its docs glue (${parserDocsGlue.options.join(", ")}) matches what ${docsPackage(module)} declares of ${DOCS_NAMES.join(", ")}: ${declared.join(", ")}${missing.length === 0 ? "" : `, and not ${missing.join(", ")}`}`
     );
   }
   return form;

@@ -29,6 +29,8 @@ import {
   parserDeclarations,
   READ_BACK_GLUE,
   readBackGlue,
+  SEARCHES_GLUE,
+  searchesGlue,
   UPLOAD_PRECONDITION_GLUE_SOURCES,
   uploadPreconditionGlue,
   VERSION_BLOCKS_GLUE,
@@ -123,7 +125,8 @@ const WITH_REQUEST =
 // The module declares what the ask-state, coverage and block-id glues read, which have no form for
 // a package that declares none of it, so the selector chooses a form of each and Go runs. The
 // control is this repository's envoy module, which the tests' parser is built from and which
-// declares writeHandlerError with the request and the four names DOCS_NAMES lists: built by the
+// declares writeHandlerError with the request and the four names DOCS_NAMES lists, SeedRendering
+// and ReplacementRendering as methods of its document service: built by the
 // test, it names this repository's commit; built by Bazel (:repository_parsers), Git's null id
 // (REPOSITORY_BUILD), which that build is stamped with.
 test(
@@ -156,7 +159,7 @@ test(
     expect([built.commit, built.glue, built.docsGlue]).toEqual([
       stamp,
       "writeHandlerError(w, r, err)",
-      "SeedRendering and ReplacementRendering",
+      "SeedRendering and ReplacementRendering of the service",
     ]);
   }, PARSER_BUILD)
 );
@@ -188,30 +191,44 @@ const DOCS_NAMES = [
   "introducedCIChecks",
 ];
 
-/** A module of Dispatch's name whose docs package declares each of `names`, a function each, in
- *  one Go file. */
+/** A module of Dispatch's name whose docs package declares each of `names` in one Go file: a
+ *  function each, or, for `Owner.name`, a method of Owner. */
 function docsModule(...names: string[]): string {
   const module = fresh();
   const docs = path.join(module, "internal", "dispatch", "docs");
   mkdirSync(docs, { recursive: true });
-  writeFileSync(
-    path.join(docs, "mutation.go"),
-    ["package docs", "", ...names.map((name) => `func ${name}() {}`), ""].join("\n")
-  );
+  const declared = names.map((name) => {
+    const [owner, method] = name.split(".");
+    return method === undefined ? `func ${name}() {}` : `func (s *${owner}) ${method}() {}`;
+  });
+  writeFileSync(path.join(docs, "mutation.go"), ["package docs", "", ...declared, ""].join("\n"));
   return module;
 }
 
 // Catches: a docs glue's form chosen by anything but what the module's docs package declares of
-// the four names DOCS_NAMES lists, so a module that declares none of them gets the form that calls
+// the four names DOCS_NAMES lists, so a module that declares none of them gets a form that calls
 // them, which it does not build with, or a module that declares them all the form that leaves out
-// the rule of a check block's own attributes; a test file's declaration taken for the package's; or
-// a module that declares some of the four and not the others given a form anyway rather than
-// refused naming its commit and what it declares.
+// the rule of a check block's own attributes; a module that declares SeedRendering and
+// ReplacementRendering as methods of its Service given the form that calls them as functions, or
+// the reverse; a test file's declaration taken for the package's; or a module that declares some
+// of the four and not the others, or one of the two as a function and the other as a method, given
+// a form anyway rather than refused naming its commit and what it declares.
 test("the docs glue's form is the one whose names the module's docs package declares, and a module that declares some of them is a rig error", () => {
   const commit = "d".repeat(40);
   expect(docsGlueForm(docsModule(...DOCS_NAMES), commit)).toBe(
     "SeedRendering and ReplacementRendering"
   );
+  expect(
+    docsGlueForm(
+      docsModule(
+        "Service.SeedRendering",
+        "Service.ReplacementRendering",
+        "refuseCICheckText",
+        "introducedCIChecks"
+      ),
+      commit
+    )
+  ).toBe("SeedRendering and ReplacementRendering of the service");
   expect(docsGlueForm(docsModule("SeedText", "ReplaceText"), commit)).toBe(
     "SeedText's and ReplaceText's steps"
   );
@@ -222,9 +239,20 @@ test("the docs glue's form is the one whose names the module's docs package decl
     ["package docs", "", ...DOCS_NAMES.map((name) => `func ${name}() {}`), ""].join("\n")
   );
   expect(docsGlueForm(testOnly, commit)).toBe("SeedText's and ReplaceText's steps");
+  const forms =
+    "SeedRendering and ReplacementRendering, SeedRendering and ReplacementRendering of the service, SeedText's and ReplaceText's steps";
   const some = docsModule("SeedRendering", "refuseCICheckText");
   expect(() => docsGlueForm(some, commit)).toThrow(
-    `dispatch-blocks.go does not build against ${some} at ${commit}: no one form of its docs glue (SeedRendering and ReplacementRendering, SeedText's and ReplaceText's steps) matches what ${path.join(some, "internal", "dispatch", "docs")} declares of SeedRendering, ReplacementRendering, refuseCICheckText, introducedCIChecks: SeedRendering, refuseCICheckText, and not ReplacementRendering, introducedCIChecks`
+    `dispatch-blocks.go does not build against ${some} at ${commit}: no one form of its docs glue (${forms}) matches what ${path.join(some, "internal", "dispatch", "docs")} declares of SeedRendering, ReplacementRendering, refuseCICheckText, introducedCIChecks: SeedRendering, refuseCICheckText, and not ReplacementRendering, introducedCIChecks`
+  );
+  const mixed = docsModule(
+    "SeedRendering",
+    "Service.ReplacementRendering",
+    "refuseCICheckText",
+    "introducedCIChecks"
+  );
+  expect(() => docsGlueForm(mixed, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${mixed} at ${commit}: no one form of its docs glue (${forms}) matches what ${path.join(mixed, "internal", "dispatch", "docs")} declares of SeedRendering, ReplacementRendering, refuseCICheckText, introducedCIChecks: SeedRendering, refuseCICheckText, introducedCIChecks, Service.ReplacementRendering`
   );
 });
 
@@ -771,6 +799,8 @@ const LAYOUT_DECLARATIONS = {
     "func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node) error { return nil }",
   refuseIntroducedCIChecks:
     "func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, introduced []introducedCICheck) error { return nil }",
+  searchedRenderTreeWithLayout:
+    'func (w writeSearches) renderTreeWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) { return "searched " + tree.Type, nil, nil, nil }',
 } as const;
 
 /** A planted module whose docs package declares renderTree, as every commit does, and each of
@@ -813,10 +843,12 @@ function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
 }
 
 // Both refuseCICheckBlocks signatures select the layout render, precondition advice and check
-// rule; the undeclared form uses the plain render and refusal and answers no check rule.
+// rule; a renderTreeWithLayout of writeSearches selects the form that renders through a
+// service's searches, never the one that calls the function; the undeclared form uses the plain
+// render and refusal and answers no check rule.
 test("the layout glue selects buildable forms and refuses a mix", () => {
   const commit = "b".repeat(40);
-  const { declared, undeclared } = LAYOUT_GLUE.forms;
+  const { declared, searched, undeclared } = LAYOUT_GLUE.forms;
   const withTrees = layoutModule(
     "renderTreeWithLayout",
     "adviseRemovedPreconditionBlock",
@@ -827,15 +859,18 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
     "adviseRemovedPreconditionBlock",
     "refuseIntroducedCIChecks"
   );
+  const withSearches = layoutModule(
+    "searchedRenderTreeWithLayout",
+    "adviseRemovedPreconditionBlock",
+    "refuseIntroducedCIChecks"
+  );
   const none = layoutModule();
-  expect([withTrees, withIntroduced, none].map((module) => layoutGlue(module, commit))).toEqual([
-    declared.source,
-    declared.source,
-    undeclared.source,
-  ]);
+  expect(
+    [withTrees, withIntroduced, withSearches, none].map((module) => layoutGlue(module, commit))
+  ).toEqual([declared.source, declared.source, searched.source, undeclared.source]);
   const mix = layoutModule("renderTreeWithLayout", "adviseRemovedPreconditionBlock");
   expect(() => layoutGlue(mix, commit)).toThrow(
-    `dispatch-blocks.go does not build against ${mix} at ${commit}: no one form of its layout glue matches what ${path.join(mix, "internal", "dispatch", "docs")} declares of renderTreeWithLayout, adviseRemovedPreconditionBlock, refuseCICheckBlocks: ${LAYOUT_DECLARATIONS.renderTreeWithLayout}; ${LAYOUT_DECLARATIONS.adviseRemovedPreconditionBlock}`
+    `dispatch-blocks.go does not build against ${mix} at ${commit}: no one form of its layout glue matches what ${path.join(mix, "internal", "dispatch", "docs")} declares of renderTreeWithLayout, writeSearches.renderTreeWithLayout, adviseRemovedPreconditionBlock, refuseCICheckBlocks: ${LAYOUT_DECLARATIONS.renderTreeWithLayout}; ${LAYOUT_DECLARATIONS.adviseRemovedPreconditionBlock}`
   );
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[LAYOUT_GLUE.placed, source]], "docs"));
@@ -925,10 +960,12 @@ function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): stri
 }
 
 // Every selected API builds and delegates its output. Unknown, missing and mixed declarations
-// are refused, and a native rendering failure reaches the caller without a fabricated Written.
+// are refused, a native rendering failure reaches the caller without a fabricated Written, and a
+// package that renders through the write's searches takes the form that calls them, never the one
+// that calls documentRenderingValidWithLayout.
 test("the read-back glue selects buildable forms and refuses a mix", () => {
   const commit = "c".repeat(40);
-  const { declared, rendered, undeclared } = READ_BACK_GLUE.forms;
+  const { declared, rendered, searched, undeclared } = READ_BACK_GLUE.forms;
   const both = readBackModule("editBatch.readBack", "EditOutcome.Written");
   const native = readBackModule("editBatch.readBackOffsets", "EditOutcome.Written");
   const none = readBackModule();
@@ -937,6 +974,20 @@ test("the read-back glue selects buildable forms and refuses a mix", () => {
     rendered.source,
     undeclared.source,
   ]);
+  const withSearches = readBackModule("editBatch.readBackOffsets", "EditOutcome.Written");
+  writeFileSync(
+    path.join(withSearches, "internal", "dispatch", "docs", "searches.go"),
+    [
+      "package docs",
+      "",
+      "type writeSearches struct{}",
+      "",
+      "func (w writeSearches) documentRendering(valid pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {",
+      '\treturn "", nil, nil, nil',
+      "}",
+    ].join("\n")
+  );
+  expect(readBackGlue(withSearches, commit)).toBe(searched.source);
   const unrelated = readBackModule();
   for (const declaration of [
     "func (other) readBack() {}",
@@ -953,11 +1004,11 @@ test("the read-back glue selects buildable forms and refuses a mix", () => {
   const docs = (module: string) => path.join(module, "internal", "dispatch", "docs");
   const methodOnly = readBackModule("editBatch.readBack");
   expect(() => readBackGlue(methodOnly, commit)).toThrow(
-    `dispatch-blocks.go does not build against ${methodOnly} at ${commit}: no one form of its read-back glue matches what ${docs(methodOnly)} declares of editBatch.readBack, EditOutcome.Written: ${READ_BACK_DECLARATIONS["editBatch.readBack"]}`
+    `dispatch-blocks.go does not build against ${methodOnly} at ${commit}: no one form of its read-back glue matches what ${docs(methodOnly)} declares of editBatch.readBack, EditOutcome.Written, writeSearches.documentRendering: ${READ_BACK_DECLARATIONS["editBatch.readBack"]}`
   );
   const memberOnly = readBackModule("EditOutcome.Written");
   expect(() => readBackGlue(memberOnly, commit)).toThrow(
-    `dispatch-blocks.go does not build against ${memberOnly} at ${commit}: no one form of its read-back glue matches what ${docs(memberOnly)} declares of editBatch.readBack, EditOutcome.Written: Written string`
+    `dispatch-blocks.go does not build against ${memberOnly} at ${commit}: no one form of its read-back glue matches what ${docs(memberOnly)} declares of editBatch.readBack, EditOutcome.Written, writeSearches.documentRendering: Written string`
   );
   const mixed = readBackModule(
     "editBatch.readBack",
@@ -1134,8 +1185,9 @@ test("a quote in a plan task that holds a stored size is anchored, not refused",
  *  EditOutcome and a requirePreconditionCoverage that answers its refusal alone; an EditOutcome
  *  that holds UnguardedBlocks and a requirePreconditionCoverage that answers them beside its
  *  refusal; each refuses the guard "refused" naming the op it was given, and the second answers,
- *  for any other guard, that op as an unguarded block whose token names the guard; and a
- *  requirePreconditionCoverage of another signature, which no form calls. */
+ *  for any other guard, that op as an unguarded block whose token names the guard; the second's
+ *  declarations with the write's searches first; and a requirePreconditionCoverage of another
+ *  signature, which no form calls. */
 const COVERAGE_DECLARATIONS = {
   refusalOnly: [
     "type EditOutcome struct {",
@@ -1160,6 +1212,18 @@ const COVERAGE_DECLARATIONS = {
     '\t\treturn nil, errors.New("requirePreconditionCoverage refused " + ops[0].Op)',
     "\t}",
     '\treturn []model.EditBlockPrecondition{{ID: ops[0].Op, Token: "read " + precondition.Document}}, nil',
+    "}",
+  ],
+  searched: [
+    "type EditOutcome struct {",
+    "\tApplied         int",
+    "\tUnguardedBlocks []model.EditBlockPrecondition",
+    "}",
+    "",
+    "type writeSearches struct{}",
+    "",
+    "func requirePreconditionCoverage(w writeSearches, tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) (unguarded []model.EditBlockPrecondition, err error) {",
+    "\treturn nil, nil",
     "}",
   ],
   nodeTree: [
@@ -1243,4 +1307,37 @@ test("node-tree coverage is selected only for its exact declaration without an u
     )
   );
   expect(() => coverageGlue(module, commit)).toThrow(/no one form of its coverage glue matches/);
+});
+
+// Catches: a requirePreconditionCoverage that first takes the write's searches given the
+// batch-tree form, whose call Go refuses, or the batch-tree declaration given the searched form.
+test("searched coverage is selected only for the declaration that takes the write's searches", () => {
+  const commit = "8".repeat(40);
+  expect(coverageGlue(coverageModule("searched"), commit)).toBe(
+    COVERAGE_GLUE.forms.searched.source
+  );
+  expect(coverageGlue(coverageModule("unguarded"), commit)).toBe(
+    COVERAGE_GLUE.forms.unguarded.source
+  );
+});
+
+// Catches: a package whose renderTree is a method of writeSearches given the form that calls it as
+// a function, whose build Go refuses, or one that declares no writeSearches given the form that
+// calls through them; and a renderTree of writeSearches in another signature given a form anyway.
+test("the searches glue is the one whose renderTree the docs package declares", () => {
+  const commit = "9".repeat(40);
+  const { searched, unsearched } = SEARCHES_GLUE.forms;
+  const withSearches = docsModule("renderTree");
+  const docs = path.join(withSearches, "internal", "dispatch", "docs");
+  writeFileSync(
+    path.join(docs, "searches.go"),
+    "package docs\n\nfunc (w writeSearches) renderTree(tree *pmdoc.Node) (string, error) {}\n"
+  );
+  expect(searchesGlue(withSearches, commit)).toBe(searched.source);
+  expect(searchesGlue(docsModule("renderTree"), commit)).toBe(unsearched.source);
+  writeFileSync(
+    path.join(docs, "searches.go"),
+    "package docs\n\nfunc (w writeSearches) renderTree(tree *pmdoc.Node) string {}\n"
+  );
+  expect(() => searchesGlue(withSearches, commit)).toThrow(/no one form of its searches glue/);
 });

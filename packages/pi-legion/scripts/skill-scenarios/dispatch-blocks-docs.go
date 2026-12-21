@@ -10,14 +10,16 @@
 // margin and the live state's decode bound. The rig's stand-in refuses none of those either.
 //
 // The steps of a write that read the text alone, which a commit's docs package declares in one of
-// two ways, are the form's of the docs glue that dispatch-blocks.ts adds beside this file, the one
-// whose names the checkout's docs package declares: dispatch-blocks-docs-with-renderings.go, for a
-// docs package that declares SeedRendering, ReplacementRendering, refuseCICheckText and
-// introducedCIChecks, which it calls, or dispatch-blocks-docs-without-renderings.go, for one that
-// declares none of them, which calls the steps SeedText and ReplaceText run there. Each defines
-// SkillScenariosDocsGlue, SkillScenariosSeed, SkillScenariosReplacement,
+// three ways, are the form's of the docs glue that dispatch-blocks.ts adds beside this file, the
+// one whose names the checkout's docs package declares: dispatch-blocks-docs-with-renderings.go,
+// for a docs package that declares SeedRendering, ReplacementRendering, refuseCICheckText and
+// introducedCIChecks as functions, which it calls,
+// dispatch-blocks-docs-with-service-renderings.go, for one that declares SeedRendering and
+// ReplacementRendering as methods of its Service, or dispatch-blocks-docs-without-renderings.go,
+// for one that declares none of them, which calls the steps SeedText and ReplaceText run there.
+// Each defines SkillScenariosDocsGlue, SkillScenariosSeed, SkillScenariosReplacement,
 // skillScenariosReplaceRefusal and skillScenariosCheckText; the functions here call the last
-// two. A step both forms run alike, refuseGrowth's weigh of a changed rendering, is here
+// two. A step every form runs alike, refuseGrowth's weigh of a changed rendering, is here
 // (refuseWrittenText).
 //
 // How a commit's docs package keeps an ask's state is the ask-state glue's, the form
@@ -29,7 +31,7 @@
 // SkillScenariosCapturedAsks calls, skillScenariosServedAskTree, which SkillScenariosServedBlocks
 // calls, and SkillScenariosSeparateAsks, whether the text routes answer that asks member.
 //
-// Four steps a commit's docs package declares in more than one way are each a glue of its own,
+// Five steps a commit's docs package declares in more than one way are each a glue of its own,
 // whose form dispatch-blocks.ts adds beside this file as the checkout's declarations choose
 // (dispatch-blocks-glue.ts). The written-ask glue holds the ask rules of a written text:
 // dispatch-blocks-docs-with-written-ask-reads.go (readWrittenAskBlockStrictly,
@@ -39,22 +41,32 @@
 // calls, and skillScenariosSeedAsks and skillScenariosAskRefusalInstead, which the docs glue's form
 // without renderings calls. The layout glue holds ReplaceText's render and ApplyOps' refusal of a
 // precondition: dispatch-blocks-docs-with-layout.go (renderTreeWithLayout,
-// adviseRemovedPreconditionBlock) or dispatch-blocks-docs-without-layout.go (renderTree, and no
-// advice); each defines skillScenariosReplaceRender and skillScenariosPreconditionRefusal. The
+// adviseRemovedPreconditionBlock), dispatch-blocks-docs-with-searched-layout.go (the same, with
+// renderTreeWithLayout a method of writeSearches) or dispatch-blocks-docs-without-layout.go
+// (renderTree, and no advice); each defines skillScenariosReplaceRender and
+// skillScenariosPreconditionRefusal. The
 // read-back glue holds what finishBatch reads back of a batch that changed the document:
 // dispatch-blocks-docs-with-read-back.go (editBatch.readBack of a valid document),
-// dispatch-blocks-docs-with-rendered-read-back.go (readBack of the node, rendering and offsets)
-// or dispatch-blocks-docs-without-read-back.go (nothing read back); each defines
+// dispatch-blocks-docs-with-rendered-read-back.go (readBack of the node, rendering and offsets),
+// dispatch-blocks-docs-with-searched-read-back.go (the same, rendered through the write's
+// searches) or dispatch-blocks-docs-without-read-back.go (nothing read back); each defines
 // skillScenariosReadBack, which skillScenariosEdit calls, and SkillScenariosWritten, the edit's
 // `written` where the route answers one. The coverage glue holds ApplyOps' hold of a block guard to
 // the blocks its batch requires: dispatch-blocks-docs-with-unguarded-blocks.go
 // (requirePreconditionCoverage, which also answers the typed blocks a replace rewrote that the
 // guard left unnamed, and EditOutcome.UnguardedBlocks),
+// dispatch-blocks-docs-with-searched-coverage.go (the same, with the write's searches first),
 // dispatch-blocks-docs-without-unguarded-blocks.go (the batch-tree call answering its refusal
 // alone), or dispatch-blocks-docs-with-node-coverage.go (the older three-argument node-tree
 // call); each defines skillScenariosCoverage and skillScenariosUnguarded, which skillScenariosEdit
 // calls. Selecting the node-tree coverage call does not adapt the rest of this file to commits
-// without batchTree: Go's compiler still judges those other calls.
+// without batchTree: Go's compiler still judges those other calls. The searches glue holds the
+// render of a tree, the parse of an upload's text over the live document, the stamp of an edit's
+// ask blocks and the apply of its batch: dispatch-blocks-docs-with-searches.go, for a docs package
+// whose renderTree is a method of writeSearches, calls each through a service's searches, and
+// dispatch-blocks-docs-without-searches.go calls each as a function; each defines
+// skillScenariosRenderTree, skillScenariosParseWrittenReplacing, skillScenariosStampAskBlockIDs and
+// skillScenariosApplyBatch, which skillScenariosReplace and skillScenariosEdit call.
 //
 // A node's block id is read and written through the block-id glue's form in the pmdoc package,
 // pmdoc.SkillScenariosBlockID, as the checkout's pmdoc package declares its attributes
@@ -156,11 +168,11 @@ func SkillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, stri
 }
 
 func skillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, string, error) {
-	before, err := renderTree(live)
+	before, err := skillScenariosRenderTree(live)
 	if err != nil {
 		return nil, "", err
 	}
-	target, _, err := parseWrittenReplacing(live, markdown)
+	target, err := skillScenariosParseWrittenReplacing(live, markdown)
 	if err != nil {
 		return nil, "", err
 	}
@@ -221,7 +233,7 @@ func SkillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 }
 
 func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *model.EditPrecondition, tokens SkillScenariosTokens) (EditOutcome, *pmdoc.Node, error) {
-	before, err := renderTree(live)
+	before, err := skillScenariosRenderTree(live)
 	if err != nil {
 		return EditOutcome{}, nil, err
 	}
@@ -231,8 +243,8 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 			return EditOutcome{}, nil, skillScenariosPreconditionRefusal(start, ops, err)
 		}
 	}
-	stampAskBlockIDs(start.node)
-	batch, err := applyBatch(start, ops, nil, "")
+	skillScenariosStampAskBlockIDs(start.node)
+	batch, err := skillScenariosApplyBatch(start, ops)
 	if err != nil {
 		return EditOutcome{}, nil, err
 	}
@@ -257,7 +269,7 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 		}
 	}
 	outcome = skillScenariosUnguarded(outcome, unguarded)
-	after, err := renderTree(written.Node())
+	after, err := skillScenariosRenderTree(written.Node())
 	if err != nil {
 		return EditOutcome{}, nil, joinedSchemaError(err, func() error { return nil })
 	}
