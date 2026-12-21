@@ -45,6 +45,7 @@ go_test(
         "subject_not_deployed_test.go",
         "suite_request_test.go",
         "verdict_suite_filter_test.go",
+        "verification_config_test.go",
         "webhook_test.go",
     ],
     data = glob(["testdata/**"]) + [

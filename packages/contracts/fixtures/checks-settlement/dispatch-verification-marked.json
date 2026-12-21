@@ -1,0 +1,27 @@
+{
+  "verdictAppId": "271000",
+  "verificationAppIds": ["5341305"],
+  "checkRuns": [
+    { "id": 1, "name": "ci-ok", "status": "completed", "conclusion": "success", "app": { "id": 15368 } },
+    { "id": 2, "name": "Dispatch verification", "status": "completed", "conclusion": "failure", "app": { "id": 5341305 } }
+  ],
+  "payload": {
+    "kind": "checks",
+    "repo": "example-org/example-repo",
+    "number": "44",
+    "sha": "1234567890abcdef1234567890abcdef12345678",
+    "check_runs": [
+      { "name": "Dispatch verification", "id": 2, "conclusion": "failure", "app_id": 5341305 },
+      { "name": "ci-ok", "id": 1, "conclusion": "success", "app_id": 15368 }
+    ],
+    "generation": 0,
+    "snapshot": "1327e1d370c6ab98bafa8860f7372602ba0b04aaec17747540b6479aae44fe63",
+    "failed": { "count": 0, "checks": [] },
+    "running": { "count": 0, "checks": [] },
+    "passed": { "count": 1, "checks": ["ci-ok"] },
+    "queued": { "count": 0, "checks": [] },
+    "cancelled": { "count": 0, "checks": [] },
+    "skipped": { "count": 0, "checks": [] },
+    "failing_checks": []
+  }
+}

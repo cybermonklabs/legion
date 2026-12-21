@@ -104,6 +104,9 @@ func waitsOnAnEnd(st State) bool {
 		return false
 	}
 	for _, check := range st.Checks {
+		if check.outsideCIGroups() {
+			continue
+		}
 		switch classify(check) {
 		case catRunning, catQueued:
 			return true

@@ -55,7 +55,8 @@ type bootConfig struct {
 	// Configure the same App as the listener's ENVOY_VERDICT_APP_ID to keep its suites out of CI.
 	// Set or empty, the CI reconcile pass records only the suites whose App can hold a head
 	// (contracts.GithubSuiteCanHold).
-	VerdictAppID string
+	VerdictAppID       string
+	VerificationAppIDs []string
 	// RedeliveryHook is DISPATCH_REDELIVERY_HOOK, the hook whose state the webhook redelivery
 	// sweep keeps (redeliver.Sweeper.Hook, redeliveryHook); empty keeps the bucket's unprefixed
 	// keys, the state of whichever App's sweep ran with no hook before.

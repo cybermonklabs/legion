@@ -226,6 +226,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("the pass's VerdictAppID = %q, want %q", reconciler.VerdictAppID, "5341240")
 		}
 	},
+	"ENVOY_VERIFICATION_APP_ID": func(t *testing.T) {
+		if boot := resolveWith(t, nil); len(boot.VerificationAppIDs) != 0 {
+			t.Fatalf("unset: verification App IDs = %v, want none", boot.VerificationAppIDs)
+		}
+		boot := resolveWith(t, map[string]string{"ENVOY_VERIFICATION_APP_ID": " 5341305,5341240 "})
+		if got := strings.Join(boot.VerificationAppIDs, ","); got != "5341305,5341240" {
+			t.Fatalf("verification App IDs = %q, want both cutover Apps", got)
+		}
+		refusedWith(t, map[string]string{"ENVOY_VERIFICATION_APP_ID": "5341305,05341240"}, "ENVOY_VERIFICATION_APP_ID")
+	},
 	"DISPATCH_APP_SLUG": func(t *testing.T) {
 		app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_SLUG": "table-slug"}), t.TempDir())
 		if err != nil || app.Slug != "table-slug" {

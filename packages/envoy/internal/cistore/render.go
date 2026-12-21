@@ -186,6 +186,10 @@ func statusFailed(state string) bool {
 	return state == "failure" || state == "error"
 }
 
+func (c Check) outsideCIGroups() bool {
+	return c.Verification || (c.MergeWindow && c.Name == contracts.MergeOrderCheck)
+}
+
 // SummaryOf derives the stable checks payload of a record: the settlement the listener publishes
 // of it once it settles. Names within each group are sorted; publication owns the settlement
 // timestamp and JSON encoding. A consumer that reads a record rather than a settlement, Dispatch's
@@ -203,6 +207,9 @@ func SummaryOf(s State) Summary {
 		}
 		if check.CheckRunID > 0 {
 			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion, AppID: checkAppID(check)})
+		}
+		if check.outsideCIGroups() {
+			continue
 		}
 		category := classify(check)
 		groups[category] = append(groups[category], name)

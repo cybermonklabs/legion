@@ -1,0 +1,5 @@
+kind: Added
+body: Keep Dispatch verification runs visible to the merger without counting them as CI checks or failures.
+time: 2026-12-21T03:48:53.448892605Z
+custom:
+    Issue: pr11426

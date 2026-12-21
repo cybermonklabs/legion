@@ -97,7 +97,7 @@ func (r *registeredInstance) get() string {
 // After its heads, each pass reads the CI-results runs an event missed with a reader of CI-results
 // runs (delivery.NewCIResults) built here on the pass's own App client.
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
-	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
+	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch, writerOptions ...cistore.WriterOption) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -118,7 +118,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		// the context together when it reconnects a closed connection, which reading either field
 		// here would race. Every pass binds through this, so a pass after such a reconnect writes
 		// through the connection the client now holds.
-		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests)
+		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests, writerOptions...)
 		if err != nil {
 			return nil, err
 		}

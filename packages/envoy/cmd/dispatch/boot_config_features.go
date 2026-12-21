@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -29,6 +30,9 @@ import (
 func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error) {
 	var err error
 	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.VerificationAppIDs, err = contracts.ParseVerificationApps(env.get(contracts.VerificationAppEnvVar)); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.RedeliveryHook, err = redeliveryHook(env); err != nil {

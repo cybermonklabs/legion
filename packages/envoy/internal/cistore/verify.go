@@ -28,23 +28,16 @@ import (
 // that revision as the record's VerifiedRev (Writer.MarkVerified). The loop publishes once the
 // record shows a VerifiedRev at or past the episode's request, the record is still ready to settle
 // on the merged runs, and its claim is still exactly the one it holds (ClaimStillHeld, the
-// authorization point). A run GitHub held before the episode's request is then in the record,
-// whichever listener or webhook lost it: Dispatch read the request's revision before it read
-// GitHub, so an answer at or past it read GitHub after a request written after the episode's claim
-// was taken, and anything that read brought that changed the record, but a run of the merge
-// window's or the merge bot's own, took the claim away.
+// authorization point). Dispatch reads the check runs after the claim's request; an answer for
+// that request therefore captures the CI runs the listener missed. A change to that CI snapshot
+// takes the claim away.
 //
-// The merge window's own run (Check.MergeWindow, applyCheckRun) and the merge bot's
-// (Check.MergeBot) are the changes that leave a waiting claim in place. The window posts its run
-// about the head's CI, never as part of it, and posts a new one each time its verdict on the head
-// changes, faster than Dispatch may answer, so a run that took the claim away would hold such a
-// head unsettled. The bot's run passes only after the head's group passed, which needs the review
-// a settlement wakes. The snapshot leaves both out, so they move no Generation and the claim's
-// request stands, and the settlement the answer publishes is built from the record as it then
-// stands, which names the newest such runs. On a head already settled, a new run of the window
-// settles the head again with no request (resettles): the CI runs the earlier answer verified
-// have not changed, and that is the one settlement published with no answer of its own. A new run
-// of the bot settles nothing again.
+// The snapshot excludes the stored marks for the merge window, the merge bot and Dispatch
+// verification: a check that depends on CI cannot hold the claim that lets CI finish. The
+// answer publishes the newest runs in the record, including those checks. If one of the
+// window's runs or a new verification conclusion comes after a verified settlement, the
+// listener settles again without another request (resettles). The merge bot's run does not
+// need to wake a waiting merger because it comes after the group passes.
 //
 // An episode has that one request, however long Dispatch takes to answer it: the loop never writes
 // it again, so no answer is left below a newer request of the same episode. The listener adds no

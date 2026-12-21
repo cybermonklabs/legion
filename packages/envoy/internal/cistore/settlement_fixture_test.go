@@ -1,6 +1,7 @@
 package cistore_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -90,10 +91,12 @@ type fixtureConcludedRun struct {
 // listener-rules.json leaves it out; an absent failed, cancelled or skipped group is an empty one,
 // and absent concluded_runs are none.
 type settlementFixture struct {
-	VerdictAppID string                       `json:"verdictAppId"`
-	CheckRuns    []map[string]json.RawMessage `json:"checkRuns"`
-	Statuses     []fixtureCommitStatus        `json:"statuses"`
-	Settlement   struct {
+	VerdictAppID       string                       `json:"verdictAppId"`
+	VerificationAppIDs []string                     `json:"verificationAppIds"`
+	Payload            json.RawMessage              `json:"payload"`
+	CheckRuns          []map[string]json.RawMessage `json:"checkRuns"`
+	Statuses           []fixtureCommitStatus        `json:"statuses"`
+	Settlement         struct {
 		CheckRuns     []fixtureRun          `json:"check_runs"`
 		Failed        []fixtureName         `json:"failed"`
 		Cancelled     []fixtureName         `json:"cancelled"`
@@ -177,6 +180,14 @@ func TestTheListenerSettlesAFailedRunUnderASkippedRunAsItsFixtureSays(t *testing
 	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "example-org", repo: "example-repo", number: "43", sha: "1234567890abcdef1234567890abcdef12345678"}, nil)
 }
 
+func TestTheMarkedVerificationSettlementMatchesItsFixture(t *testing.T) {
+	fixture := readSettlementFixture(t, "dispatch-verification-marked.json")
+	if len(fixture.Payload) == 0 || len(fixture.VerificationAppIDs) == 0 {
+		t.Fatal("the marked verification fixture needs a settlement payload and an App")
+	}
+	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "example-org", repo: "example-repo", number: "44", sha: "1234567890abcdef1234567890abcdef12345678"}, nil)
+}
+
 // settlesAsTheFixtureSays delivers a fixture's check runs and statuses on head and fails unless
 // the listener settles them as the fixture says. Each run is delivered as its check_run webhook
 // through the real handler, configured with the fixture's verdict App, into the real CI store;
@@ -216,7 +227,11 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	}
 	defer client.Close()
 	c := newLoopClock()
-	store := openListener(t, client.Conn, c.options()...)
+	options := c.options()
+	if len(fixture.VerificationAppIDs) != 0 {
+		options = append(options, cistore.WithVerificationApps(fixture.VerificationAppIDs))
+	}
+	store := openListener(t, client.Conn, options...)
 	// The reconcile's writer, which records the statuses Dispatch reads of GitHub into the same
 	// bucket the listener's store settles from, and stamps them on the same clock.
 	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("reconcile"), cistore.NewVerifyWatch(logging.New("reconcile")), cistore.WithWriterClock(c.fake))
@@ -292,6 +307,16 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	var env contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &env); err != nil {
 		t.Fatalf("checks envelope not JSON: %v", err)
+	}
+	if len(fixture.Payload) != 0 {
+		var want bytes.Buffer
+		if err := json.Compact(&want, fixture.Payload); err != nil {
+			t.Fatal(err)
+		}
+		if env.Payload != want.String() {
+			t.Fatalf("settlement bytes:\n%s\nwant:\n%s", env.Payload, want.String())
+		}
+		return
 	}
 	var last cistore.Summary
 	if err := json.Unmarshal([]byte(env.Payload), &last); err != nil {
