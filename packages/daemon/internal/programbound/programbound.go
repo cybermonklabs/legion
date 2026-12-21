@@ -28,7 +28,7 @@ const Margin = 30 * time.Second
 // linkedDeadline is the deadline of the test binary that built this binary, in RFC 3339 with
 // nanoseconds, linked in by the tests that build `legion` alone (`-ldflags "-X
 // github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=<t>"`): cmd/legion's
-// (legionLinkFlags) and the push step's harness in internal/leakguard (buildKit); empty in every
+// (legionLinkFlags); empty in every
 // other build, release and image builds included.
 var linkedDeadline string
 

@@ -519,3 +519,11 @@ go_binary(
         "main.leakguardLsRemoteOrigin": "file:///nonexistent/legion-test-names-no-github",
     },
 )
+
+# keep
+alias(
+    name = "legion_prepush_fixture",
+    testonly = True,
+    actual = ":legion_test_inner",
+    visibility = ["//packages/daemon/internal/leakguard:__pkg__"],
+)
