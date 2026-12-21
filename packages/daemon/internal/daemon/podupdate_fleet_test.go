@@ -522,7 +522,7 @@ func (d *fleetHandoffs) PutStepExperiment(context.Context, string, string, dispa
 func (d *fleetHandoffs) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (*fleetHandoffs) PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) error {
+func (*fleetHandoffs) PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) (bool, error) {
 	panic("unexpected task-state write")
 }
 func (d *fleetHandoffs) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {

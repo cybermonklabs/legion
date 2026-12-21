@@ -647,7 +647,8 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	// (gatewayClass): a finish here would find nothing, or, where that run's own finish did not
 	// commit, would end the row without the row its answer queues, which the row's next run after
 	// its lease lapses writes instead.
-	if record.LaneOf(row.Kind) == record.LaneState || row.Kind == record.OutboxKindGatewayClass {
+	// A task-state write, likewise, records its acknowledgement with its finish.
+	if record.LaneOf(row.Kind) == record.LaneState || row.Kind == record.OutboxKindGatewayClass || row.Kind == record.OutboxKindTaskStates {
 		return
 	}
 	if err := r.finish(ctx, row); err != nil {
@@ -2724,7 +2725,15 @@ func (r *outbox) publishTaskStates(ctx context.Context, row record.OutboxRow, pa
 	if r.dispatch == nil {
 		return errors.New("task-state executor has no Dispatch writer")
 	}
-	return r.dispatch.PutTaskStates(ctx, row.Issue, payload.Generation, row.ID, payload.Tasks)
+	exact, err := r.dispatch.PutTaskStates(ctx, row.Issue, payload.Generation, row.ID, payload.Tasks)
+	if err != nil {
+		return err
+	}
+	settling, cancel := settleContext(ctx)
+	defer cancel()
+	return store.Transact(settling, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.FinishTaskStateDelivery(ctx, tx, row, payload.Generation, exact)
+	})
 }
 
 // recordRefused is whether Dispatch refused a step record, a rating, a record's commits, a variant

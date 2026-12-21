@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,15 +39,37 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 	rig := newDispatchBrokerRig(t, 15*time.Minute)
 	ctx := t.Context()
 	issue := rig.pDaemon
+	closedIssue := rig.pIssue
+	const primaryPlanID = "6569c6db-c4c0-54f8-a2a5-b8e4054ba539"
+	const closedPlanID = "13525248-011f-5891-ab3c-e4a4dd11516b"
 	subject, _ := rig.daemonSubject()
 	client, transport := rig.daemonClient(subject)
+	var openWrites, closedWrites atomic.Int32
+	counted := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodPut {
+			switch req.URL.Path {
+			case "/api/v2/issues/" + issue + "/task-state-set":
+				openWrites.Add(1)
+			case "/api/v2/issues/" + closedIssue + "/task-state-set":
+				closedWrites.Add(1)
+			}
+		}
+		return transport.RoundTrip(req)
+	})
 	pool := isolatedOutboxPool(t)
 	oldRecords := record.NewStore()
 	rig.call(http.MethodPatch, "/api/v1/issues/"+issue, true, map[string]any{"labels_add": []string{"legion"}}, http.StatusOK, nil)
-	if err := client.PutPlan(ctx, issue, "6569c6db-c4c0-54f8-a2a5-b8e4054ba539", dispatch.PlanWrite{
+	if err := client.PutPlan(ctx, issue, primaryPlanID, dispatch.PlanWrite{
 		Generation: 1, Source: "default", Tasks: []dispatch.PlanTask{
 			{ID: "default", Steps: []string{"implementer"}}, {ID: "side", Steps: []string{"reviewer"}},
 		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rig.call(http.MethodPatch, "/api/v1/issues/"+closedIssue, true,
+		map[string]any{"labels_add": []string{"legion"}, "status": "done"}, http.StatusOK, nil)
+	if err := client.PutPlan(ctx, closedIssue, closedPlanID, dispatch.PlanWrite{
+		Generation: 1, Source: "default", Tasks: []dispatch.PlanTask{{ID: "default", Steps: []string{"implementer"}}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -54,13 +78,13 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 	if cli == "" {
 		cli = filepath.Join(rig.root, "packages", "envoy-client", "bin", "dispatch.ts")
 	}
-	readItem := func(id, want string, revision int) {
+	readItem := func(key, planID, id, want string, revision int) {
 		t.Helper()
-		command := exec.CommandContext(ctx, rig.bun, cli, "items", "--issue", issue)
+		command := exec.CommandContext(ctx, rig.bun, cli, "items", "--issue", key)
 		command.Dir, command.Env = reader.home, rig.environment(reader, "")
 		output, err := command.CombinedOutput()
 		if err != nil {
-			t.Fatalf("dispatch items --issue %s: %v\n%s", issue, err, output)
+			t.Fatalf("dispatch items --issue %s: %v\n%s", key, err, output)
 		}
 		var view struct {
 			Items []struct {
@@ -73,14 +97,14 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 		if err := json.Unmarshal(output, &view); err != nil {
 			t.Fatalf("decode dispatch items: %v\n%s", err, output)
 		}
-		itemID := "6569c6db-c4c0-54f8-a2a5-b8e4054ba539/" + id
+		itemID := planID + "/" + id
 		for _, item := range view.Items {
 			if item.ID == itemID && item.Kind == "legion" && item.State == want && item.Revision == revision {
-				t.Logf("dispatch items --issue %s: task %s state=%s revision=%d", issue, id, item.State, item.Revision)
+				t.Logf("dispatch items --issue %s: task %s state=%s revision=%d", key, id, item.State, item.Revision)
 				return
 			}
 		}
-		t.Fatalf("dispatch items --issue %s: want %s with state=%s revision=%d, got %s", issue, itemID, want, revision, output)
+		t.Fatalf("dispatch items --issue %s: want %s with state=%s revision=%d, got %s", key, itemID, want, revision, output)
 	}
 	readRevision := func(key string, want int, await bool) {
 		t.Helper()
@@ -110,8 +134,21 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 		readRevision(issue, want, true)
 	}
 	readRevision(issue, 0, false)
+	readRevision(closedIssue, 0, false)
+	seedLegacy := func(ctx context.Context, tx pgx.Tx, key string, ph phase.Phase, observed string, state record.TaskState) error {
+		root := runningRoot(key, ph)
+		root.DispatchStatus = observed
+		if err := oldRecords.PutStanding(ctx, tx, root, record.PhaseCopy{Phase: root.Phase}); err != nil {
+			return err
+		}
+		return oldRecords.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now()},
+			[]record.PlanTask{{Issue: key, Generation: 1, Task: "default", State: state}}, nil)
+	}
 	var main, side record.TaskID
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := seedLegacy(ctx, tx, closedIssue, phase.Done, "done", record.TaskDone); err != nil {
+			return err
+		}
 		root := runningRoot(issue, phase.Implementing)
 		if err := oldRecords.PutStanding(ctx, tx, root, record.PhaseCopy{Phase: root.Phase}); err != nil {
 			return err
@@ -156,12 +193,18 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 			t.Logf("daemon boot and outbox log:\n%s", logs.String())
 		}
 	})
-	w, err := openWorkflow(ctx, cfg, st, project, transport, nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-		appauth.NewInstalled(), logger, tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{})
-	if err != nil {
-		t.Fatal(err)
+	boot := func() *workflowRuntime {
+		t.Helper()
+		w, err := openWorkflow(ctx, cfg, st, project, counted, nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
+			appauth.NewInstalled(), logger, tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
 	}
-	t.Cleanup(w.stop)
+	w := boot()
+	stopWorkflow := sync.OnceFunc(w.stop)
+	t.Cleanup(stopWorkflow)
 	var pending int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'task_states' and issue = $1`, issue).Scan(&pending); err != nil || pending != 1 {
 		t.Fatalf("boot queued %d task-state snapshots for %s, want 1: %v", pending, issue, err)
@@ -177,9 +220,12 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 		defer close(done)
 		runner.Run(pg.Worker(runCtx, pg.ClassSupervise))
 	}()
-	t.Cleanup(func() { cancel(); <-done })
+	stopRunner := sync.OnceFunc(func() { cancel(); <-done })
+	t.Cleanup(stopRunner)
 	readRevision(issue, 1, true)
-	readItem("default", "waiting", 1)
+	readItem(issue, primaryPlanID, "default", "waiting", 1)
+	readRevision(closedIssue, 1, true)
+	readItem(closedIssue, closedPlanID, "default", "done", 1)
 	place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	worker, err := claim.NewToken(project, issue, claim.RoleImplementer)
 	if err != nil {
@@ -201,7 +247,7 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 		})
 		return err
 	}, 2)
-	readItem("default", "running", 2)
+	readItem(issue, primaryPlanID, "default", "running", 2)
 	head := strings.Repeat("a", 40)
 	write(func(ctx context.Context, tx pgx.Tx) error {
 		if _, _, err := w.records.EndRun(ctx, tx, run.Ref, head); err != nil {
@@ -215,7 +261,7 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 		}
 		return w.records.MoveTask(ctx, tx, main, place, record.TaskPassed)
 	}, 3)
-	readItem("default", "passed", 3)
+	readItem(issue, primaryPlanID, "default", "passed", 3)
 	stepCount := func() int {
 		t.Helper()
 		var count int
@@ -238,21 +284,21 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 		t.Fatalf("apply the stored run's attestation: %+v, %v", result.Refusal, err)
 	}
 	readRevision(issue, 4, true)
-	readItem("default", "done", 4)
+	readItem(issue, primaryPlanID, "default", "done", 4)
 	if count := stepCount(); count != 1 {
 		t.Fatalf("durable step runs after attestation = %d, want 1", count)
 	}
 	write(func(ctx context.Context, tx pgx.Tx) error {
 		return w.records.StopTask(ctx, tx, side, "work stopped by its owner")
 	}, 5)
-	readItem("side", "stopped", 5)
+	readItem(issue, primaryPlanID, "side", "stopped", 5)
 	old := json.RawMessage(`[{"task_id":"default","state":"running"}]`)
-	if err := client.PutTaskStates(ctx, issue, 1, 1, old); err != nil {
-		t.Fatalf("replay an older snapshot: %v", err)
+	if exact, err := client.PutTaskStates(ctx, issue, 1, 1, old); err != nil || exact {
+		t.Fatalf("replay an older snapshot: exact=%t, %v", exact, err)
 	}
 	readRevision(issue, 5, false)
-	readItem("default", "done", 5)
-	readItem("side", "stopped", 5)
+	readItem(issue, primaryPlanID, "default", "done", 5)
+	readItem(issue, primaryPlanID, "side", "stopped", 5)
 	readRevision(rig.qIssue, 0, false)
 	architect := rig.registeredRole("cross-project-architect")
 	token, err := claim.NewToken(project, rig.qIssue, claim.RoleArchitect)
@@ -262,8 +308,8 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 	if err := client.PutRoleHolders(ctx, rig.qIssue, []dispatch.RoleHolder{{Role: "architect", Session: architect.session, Claim: string(token)}}); err != nil {
 		t.Fatalf("record the other project's claim: %v", err)
 	}
-	if err := client.PutTaskStates(ctx, rig.qIssue, 1, 1, old); err != nil {
-		t.Fatalf("publish to a different project's issue: %v", err)
+	if exact, err := client.PutTaskStates(ctx, rig.qIssue, 1, 1, old); err != nil || !exact {
+		t.Fatalf("publish to a different project's issue: exact=%t, %v", exact, err)
 	}
 	readRevision(rig.qIssue, 1, false)
 	source, err := cipherclient.MachineIdentity(getenvOf(map[string]string{
@@ -280,11 +326,45 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	roleClient := dispatch.New(rig.url, cipherclient.NewTokenTransport(roleCredential, http.DefaultTransport))
-	err = roleClient.PutTaskStates(ctx, issue, 1, 100, old)
+	_, err = roleClient.PutTaskStates(ctx, issue, 1, 100, old)
 	var refusal *dispatch.Error
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusForbidden || refusal.Code != "STEP_WRITER" {
 		t.Fatalf("architect task-state write = %v, want 403 STEP_WRITER", err)
 	}
 	t.Logf("architect task-state write: %d %s", refusal.Status, refusal.Code)
-	readItem("default", "done", 5)
+	readItem(issue, primaryPlanID, "default", "done", 5)
+
+	testwait.WithinPolling(t, 10*time.Second, 100*time.Millisecond, "open and closed snapshots settled", func() bool {
+		var pending int
+		if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'task_states' and issue = any($1)`,
+			[]string{issue, closedIssue}).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		return pending == 0
+	})
+	if got := closedWrites.Load(); got != 1 {
+		t.Fatalf("the first boot sent %d snapshots for the historical closed issue, want one", got)
+	}
+	stopRunner()
+	stopWorkflow()
+	coldIssue := rig.createIssue(rigP, "An unsent open snapshot", "")
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return seedLegacy(ctx, tx, coldIssue, phase.Implementing, "in_progress", record.TaskWaiting)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	readRevision(coldIssue, 0, false)
+	previousOpenWrites := openWrites.Load()
+	rebooted := boot()
+	t.Cleanup(rebooted.stop)
+	if err := rebooted.newOutbox(nil, nil, nil, rebooted.gatedSteps, false).RunOnce(pg.Worker(ctx, pg.ClassSupervise)); err != nil {
+		t.Fatal(err)
+	}
+	readRevision(coldIssue, 1, false)
+	readRevision(closedIssue, 1, false)
+	readRevision(issue, 5, false)
+	if c, o := closedWrites.Load(), openWrites.Load(); c != 1 || o != previousOpenWrites {
+		t.Fatalf("the second boot sent %d closed and %d unchanged open snapshots, want neither", c-1, o-previousOpenWrites)
+	}
+	t.Log("the first boot published the historical closed issue; the second published only the unsent open issue")
 }

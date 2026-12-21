@@ -125,8 +125,12 @@ func TestTaskStatesUseOnlyTheProvenDaemonAndAcknowledgeOldWrites(t *testing.T) {
 	invalid := rig.serve(caller.presenting(t, http.MethodPut, path(own), daemon, write(1, 3, "invented")))
 	requireRefused(t, invalid, http.StatusBadRequest, "INVALID_BODY")
 	assertPassed()
+	assertWrite(own, 1, 3, "passed", ack{1, 3, false})
+	assertPassed()
+	assertWrite(own, 1, 2, "running", ack{1, 3, true})
+	assertPassed()
 	cleared := rig.serve(caller.presenting(t, http.MethodPut, path(own), daemon, map[string]any{
-		"plan_generation": 1, "seq": 3, "tasks": []any{},
+		"plan_generation": 1, "seq": 4, "tasks": []any{},
 	}))
 	requireTaken(t, "clear task states", cleared, http.StatusOK)
 	assertRevision(own, 3)

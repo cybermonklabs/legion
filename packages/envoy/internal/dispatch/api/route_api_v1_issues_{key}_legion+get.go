@@ -15,7 +15,7 @@ var _ = declareRoute(routeDecl{
 		"also null when the stored object does not decode or has no kind. In those cases of invalid input, " +
 		"Dispatch logs the issue key. The successor is GET /api/v2/issues/{key}?include=legion. Its legion " +
 		"member is this body. The body also has plans_revision, the count of recorded plan tuples. " +
-		"task_state_revision increases with each accepted snapshot, and is zero before the first. The successor returns 404 " +
+		"task_state_revision increases when the snapshot's generation or states change, and is zero before the first. The successor returns 404 " +
 		"ISSUE_NOT_FOUND for an unknown issue.",
 	Handler:   (*server).getLegionIssue,
 	Successor: deletedFor(http.MethodGet, "/issues/{key}?include=legion"),

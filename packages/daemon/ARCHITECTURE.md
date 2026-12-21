@@ -97,6 +97,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The task state sent to Dispatch comes from the committed task rows, not from step runs: an attestation can finish a task without a new run of that task.
   The same transaction queues the snapshot, and the board lane sends it with a revision that does not depend on the plan document's version.
   If Dispatch does not serve the route yet, the board lane keeps retrying the newest pending snapshot rather than discarding the task's last change.
+  When Dispatch acknowledges the exact snapshot, the daemon saves it as it removes the outbox row.
+  On boot, the daemon sends current states that have not been acknowledged, including states of issues closed before the upgrade.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits after its task is stopped and removed from the plan, so a generation never gives one name twice.

@@ -86,7 +86,7 @@ func (d *stepRecordDispatch) putStep(ctx context.Context, put stepPut) error {
 	return recordPutAnswer(ctx, n, answer, hold)
 }
 
-func (*stepRecordDispatch) PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) error {
+func (*stepRecordDispatch) PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) (bool, error) {
 	panic("unexpected task-state write")
 }
 

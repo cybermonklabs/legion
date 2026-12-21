@@ -73,7 +73,7 @@ func (d *gatePublishDispatch) PutStepExperiment(context.Context, string, string,
 func (d *gatePublishDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
-func (*gatePublishDispatch) PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) error {
+func (*gatePublishDispatch) PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) (bool, error) {
 	panic("unexpected task-state write")
 }
 

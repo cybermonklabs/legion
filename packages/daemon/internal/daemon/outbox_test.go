@@ -342,7 +342,7 @@ func (d *outboxDispatch) PutStepExperiment(context.Context, string, string, disp
 func (d *outboxDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return d.recordErr
 }
-func (*outboxDispatch) PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) error {
+func (*outboxDispatch) PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) (bool, error) {
 	panic("unexpected task-state write")
 }
 func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {

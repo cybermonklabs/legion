@@ -61,14 +61,14 @@ const previousTaskState = `with previous as materialized (
 // QueueCurrentTaskStates runs at each project's boot before its outbox
 // starts. A database migration would sample projects still running an older
 // daemon, which could then change a task without ever publishing that change.
-// The boot does not replay closed issues; it leaves pending writes to the outbox.
+// A closed issue with no acknowledgement still needs its upgrade snapshot.
 func (s *Postgres) QueueCurrentTaskStates(ctx context.Context, tx pgx.Tx, project string, at time.Time) error {
 	_, err := tx.Exec(ctx, `with snapshots as (
 		select task.issue, task.generation,
 			jsonb_build_object('plan_generation', task.generation, 'tasks',
 				jsonb_agg(jsonb_build_object('task_id', task.task, 'state', task.state) order by task.task)) as payload
 		from plan_tasks task join issues issue on issue.key = task.issue and issue.generation = task.generation
-		where issue.project = $1 and issue.dispatch_status <> 'done' and task.generation > 0
+		where issue.project = $1 and task.generation > 0
 		group by task.issue, task.generation
 	), replacements as materialized (
 		select snapshot.* from snapshots snapshot
@@ -76,7 +76,9 @@ func (s *Postgres) QueueCurrentTaskStates(ctx context.Context, tx pgx.Tx, projec
 			select payload, (payload->>'plan_generation')::bigint as generation
 			from outbox where issue = snapshot.issue and kind = $2 order by generation desc, id desc limit 1
 		) pending on true
-		where pending.payload is distinct from snapshot.payload and coalesce(pending.generation, 0) <= snapshot.generation
+		left join task_state_acknowledgements confirmed on confirmed.issue = snapshot.issue
+		where confirmed.snapshot is distinct from snapshot.payload
+			and pending.payload is distinct from snapshot.payload and coalesce(pending.generation, 0) <= snapshot.generation
 	), superseded as (
 		delete from outbox using replacements
 		where outbox.issue = replacements.issue and kind = $2
@@ -84,5 +86,21 @@ func (s *Postgres) QueueCurrentTaskStates(ctx context.Context, tx pgx.Tx, projec
 			and (lease_until is null or lease_until <= $3)
 	) insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 	select $2, issue, payload, 0, $3, '' from replacements`, project, string(OutboxKindTaskStates), at)
+	return err
+}
+
+// FinishTaskStateDelivery records only the payload Dispatch accepted, in the
+// transaction that retires the delivery. A lease lost or a superseded reply
+// tells us nothing about the contents Dispatch kept.
+func FinishTaskStateDelivery(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64, exact bool) error {
+	finished, err := finishLease(ctx, tx, row.ID, row.LeaseToken)
+	if err != nil || !finished || !exact {
+		return err
+	}
+	_, err = tx.Exec(ctx, `insert into task_state_acknowledgements (issue, generation, seq, snapshot)
+		values ($1, $2, $3, $4)
+		on conflict (issue) do update set generation = excluded.generation, seq = excluded.seq, snapshot = excluded.snapshot
+		where (task_state_acknowledgements.generation, task_state_acknowledgements.seq) < (excluded.generation, excluded.seq)`,
+		row.Issue, int64(generation), row.ID, row.Payload)
 	return err
 }

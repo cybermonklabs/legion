@@ -116,7 +116,7 @@ func TestTaskStateOutboxFollowsCommittedTaskChanges(t *testing.T) {
 	check(st.Pool().QueryRow, "2/", 2, false)
 }
 
-func TestTaskStateBootReadsOnlyTheStartingProjectsCurrentTasks(t *testing.T) {
+func TestTaskStateBootReadsOnlyTheStartingProjectsUnacknowledgedTasks(t *testing.T) {
 	st := migratedStore(t)
 	ctx := t.Context()
 	records := NewStore()
@@ -137,8 +137,8 @@ func TestTaskStateBootReadsOnlyTheStartingProjectsCurrentTasks(t *testing.T) {
 		must(t, records.QueueCurrentTaskStates(ctx, tx, "LEGION", planGivenAt))
 		var issues []string
 		must(t, tx.QueryRow(ctx, `select array_agg(issue order by issue) from outbox where kind = 'task_states'`).Scan(&issues))
-		if !slices.Equal(issues, []string{planIssue}) {
-			t.Fatalf("boot of LEGION queued snapshots for %v, want just %s", issues, planIssue)
+		if !slices.Equal(issues, []string{planIssue, closed.Key}) {
+			t.Fatalf("boot of LEGION queued snapshots for %v, want %s and %s", issues, planIssue, closed.Key)
 		}
 		must(t, records.QueueCurrentTaskStates(ctx, tx, "OTHER", planGivenAt))
 		var before int64
@@ -165,7 +165,7 @@ func TestTaskStateBootReadsOnlyTheStartingProjectsCurrentTasks(t *testing.T) {
 		got = append(got, issue+"/"+generation+"/"+id+"/"+state)
 	}
 	must(t, rows.Err())
-	want := []string{planIssue + "/3/current/waiting", otherIssue + "/3/current/done"}
+	want := []string{planIssue + "/3/current/waiting", "LEGION-210/3/archived/waiting", otherIssue + "/3/current/done"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("boot snapshots = %q, want %q", got, want)
 	}

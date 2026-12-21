@@ -189,8 +189,9 @@ type Client interface {
 	// the version Dispatch holds replaces all four, and one at or below it changes nothing (a
 	// version left out, the source default, counts as 0), so a plan sent again or late changes nothing.
 	PutPlan(ctx context.Context, key, id string, plan PlanWrite) error
-	// PutTaskStates succeeds only when Dispatch acknowledges this or a later snapshot.
-	PutTaskStates(ctx context.Context, issue string, generation uint64, seq int64, tasks json.RawMessage) error
+	// PutTaskStates returns true only when Dispatch acknowledges this exact
+	// snapshot. A superseded reply is false without an error.
+	PutTaskStates(ctx context.Context, issue string, generation uint64, seq int64, tasks json.RawMessage) (exact bool, err error)
 	// WebhookAppInstalled is whether Dispatch's GitHub App, the one GitHub sends a repository's
 	// webhook events through, is installed on repo (owner/name).
 	WebhookAppInstalled(ctx context.Context, repo string) (bool, error)

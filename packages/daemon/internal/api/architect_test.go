@@ -707,7 +707,7 @@ func (r *statusRecorder) PutPlan(_ context.Context, key, _ string, _ dispatch.Pl
 	r.taken = append(r.taken, "PutPlan "+key)
 	return nil
 }
-func (*statusRecorder) PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) error {
+func (*statusRecorder) PutTaskStates(context.Context, string, uint64, int64, json.RawMessage) (bool, error) {
 	panic("unexpected task-state write")
 }
 func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispatch.DesignGateDocument, _ *bool) error {

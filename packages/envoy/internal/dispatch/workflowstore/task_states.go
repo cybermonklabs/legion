@@ -43,8 +43,8 @@ type TaskStatesAck struct {
 
 var ErrTaskStatesInput = errors.New("invalid task state snapshot")
 
-// PutTaskStates replaces the snapshot only at a newer generation or sequence.
-// A replay does not wake readers. PostgreSQL sends a wake only on commit.
+// PutTaskStates accepts a newer generation or sequence. Only a change to the
+// generation or states advances the revision and wakes readers after commit.
 func PutTaskStates(ctx context.Context, tx pgx.Tx, issue string, write TaskStatesWrite) (TaskStatesAck, error) {
 	if write.Generation < 1 || write.Seq < 1 || write.Tasks == nil {
 		return TaskStatesAck{}, fmt.Errorf("%w: plan_generation and seq must be positive and tasks must be an array", ErrTaskStatesInput)
@@ -59,18 +59,23 @@ func PutTaskStates(ctx context.Context, tx pgx.Tx, issue string, write TaskState
 		}
 		states[task.ID] = task.State
 	}
-	tag, err := tx.Exec(ctx, `insert into legion_task_states (issue_key, plan_generation, seq, states)
+	var changed bool
+	err := tx.QueryRow(ctx, `insert into legion_task_states (issue_key, plan_generation, seq, states)
 		values ($1, $2, $3, $4)
 		on conflict (issue_key) do update set plan_generation = excluded.plan_generation, seq = excluded.seq,
-			states = excluded.states, revision = legion_task_states.revision + 1
-		where (legion_task_states.plan_generation, legion_task_states.seq) < (excluded.plan_generation, excluded.seq)`,
-		issue, write.Generation, write.Seq, states)
-	if err != nil {
-		return TaskStatesAck{}, err
-	}
-	if tag.RowsAffected() != 0 {
-		_, err := tx.Exec(ctx, `select pg_notify($1, $2)`, TaskStatesChannel, issue)
+			states = excluded.states, revision = legion_task_states.revision + case when
+				(legion_task_states.plan_generation, legion_task_states.states) is distinct from
+				(excluded.plan_generation, excluded.states) then 1 else 0 end
+		where (legion_task_states.plan_generation, legion_task_states.seq) < (excluded.plan_generation, excluded.seq)
+		returning old.revision is distinct from new.revision`, issue, write.Generation, write.Seq, states).Scan(&changed)
+	if err == nil {
+		if changed {
+			_, err = tx.Exec(ctx, `select pg_notify($1, $2)`, TaskStatesChannel, issue)
+		}
 		return TaskStatesAck{Generation: write.Generation, Seq: write.Seq}, err
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return TaskStatesAck{}, err
 	}
 	var ack TaskStatesAck
 	if err := tx.QueryRow(ctx, `select plan_generation, seq from legion_task_states where issue_key = $1`, issue).

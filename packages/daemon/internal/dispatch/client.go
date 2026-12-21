@@ -95,9 +95,9 @@ func New(baseURL string, transport http.RoundTripper, options ...Option) *HTTPCl
 	return c
 }
 
-// PutTaskStates requires an acknowledgement that covers this revision; a
-// successful HTTP response alone does not establish that Dispatch kept it.
-func (c *HTTPClient) PutTaskStates(ctx context.Context, issue string, generation uint64, seq int64, tasks json.RawMessage) error {
+// PutTaskStates distinguishes an exact acknowledgement from a superseded
+// delivery, which does not establish that Dispatch kept this payload.
+func (c *HTTPClient) PutTaskStates(ctx context.Context, issue string, generation uint64, seq int64, tasks json.RawMessage) (exact bool, err error) {
 	body := struct {
 		Generation uint64          `json:"plan_generation"`
 		Seq        int64           `json:"seq"`
@@ -109,18 +109,18 @@ func (c *HTTPClient) PutTaskStates(ctx context.Context, issue string, generation
 		Superseded *bool  `json:"superseded"`
 	}
 	if err := c.request(ctx, http.MethodPut, "/api/v2/issues/"+url.PathEscape(issue)+"/task-state-set", body, &ack); err != nil {
-		return err
+		return false, err
 	}
 	if ack.Superseded != nil && ack.Seq > 0 {
 		if *ack.Superseded {
 			if ack.Generation > generation || ack.Generation == generation && ack.Seq > seq {
-				return nil
+				return false, nil
 			}
 		} else if ack.Generation == generation && ack.Seq == seq {
-			return nil
+			return true, nil
 		}
 	}
-	return fmt.Errorf("Dispatch did not acknowledge task-state revision %d/%d for %s", generation, seq, issue)
+	return false, fmt.Errorf("Dispatch did not acknowledge task-state revision %d/%d for %s", generation, seq, issue)
 }
 
 // BearerTransport is a RoundTripper that sends each request through base (http.DefaultTransport
