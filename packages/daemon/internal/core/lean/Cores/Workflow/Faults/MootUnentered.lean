@@ -276,7 +276,7 @@ theorem settlement_entry_coverage :
 
 theorem settlement_waiting_candidate :
     C5Frames.WaitingAttestationPlaceCandidate settleState "b" 2 := by
-  refine ⟨by decide, by decide, settleWaiting, by decide, by decide, by decide, by decide, by decide⟩
+  refine ⟨by decide, by decide, settleWaiting, by decide, by decide, by decide, Or.inl (by decide), by decide⟩
 
 /-- info: 'Workflow.Faults.MootUnentered.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes

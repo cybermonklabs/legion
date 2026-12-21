@@ -1,8 +1,8 @@
 //go:build twobuild
 
-// The pairs of builds only this suite's rows start: newTwoBuilds and the first-rollout and
-// rank-first pairs on the lane's database, and the pair on a database the previous build alone
-// migrated (newTwoBuildsOnThePreviousSchema). They carry the suite's tag, unlike the harness they
+// The pairs of builds only this suite's rows start: newTwoBuilds and the rank-first pair on the
+// lane's database, and the pair on a database the previous build alone migrated
+// (newTwoBuildsOnThePreviousSchema). They carry the suite's tag, unlike the harness they
 // start from (twobuild_harness_test.go), which the taskprogressroll rows start their pair from too:
 // an untagged build of the package's tests then compiles none of them without a caller.
 
@@ -15,16 +15,10 @@ import (
 )
 
 // newTwoBuilds opens the previous build, the database and the NATS server, and starts nothing.
-// newFirstRolloutBuilds is the same with the first-rollout build as the earlier one, and
-// newRankFirstBuilds with the rank-first build.
+// newRankFirstBuilds is the same with the rank-first build as the earlier one.
 func newTwoBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
 	return newTwoBuildsOf(t, openPreviousBuild(t))
-}
-
-func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
-	t.Helper()
-	return newTwoBuildsOf(t, openFirstRolloutBuild(t))
 }
 
 func newRankFirstBuilds(t *testing.T) *twoBuilds {
