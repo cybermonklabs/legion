@@ -283,6 +283,10 @@ type identifierWToBFixture struct {
 	// answer's request, with the role's claim when the request was sent, which WB-1's kept-role and
 	// pending-role patterns are built from.
 	RoleRoutes map[string]identifierWToBRoleRoute
+	// EnvoyRefused is, by answer name, each answer sent on a stack whose Envoy URL refused a
+	// connection when the stack started (r4NativeEnvoyRefuses), which WB-1's unknown audience
+	// where Envoy refused is built from.
+	EnvoyRefused map[string]bool
 }
 
 // identifierWToBRoleRoute is an issue whose route the case's setup set to role:<Role>, and the
