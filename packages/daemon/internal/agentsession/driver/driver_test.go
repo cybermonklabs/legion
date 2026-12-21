@@ -86,6 +86,40 @@ func (l *wakeTestLog) Wake(ctx context.Context) (<-chan sessionlog.Notice, error
 	return out, nil
 }
 
+// immediateResults models tools that finish before the driver's Run receives its reply.
+type immediateResults struct {
+	executor.Commander
+	log  sessionlog.Log
+	left int
+	from int64
+}
+
+func (e *immediateResults) Run(ctx context.Context, run executor.Run) error {
+	if err := e.Commander.Run(ctx, run); err != nil || e.left == 0 {
+		return err
+	}
+	e.left--
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		evs, err := e.log.Range(ctx, run.Session, e.from, 1<<63-1)
+		if err != nil {
+			return err
+		}
+		for _, ev := range evs {
+			e.from = ev.Seq + 1
+			if ev.Kind == event.KindToolResult {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
 func TestTheDriverReadsNoEmptyRangeForItsOwnCommits(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	r.agent("coder", "You code.")
@@ -107,27 +141,36 @@ func TestTheDriverReadsNoEmptyRangeForItsOwnCommits(t *testing.T) {
 		case 31:
 			return say("done"), nil
 		}
-		// The chunk and result advance the log by two; at step ten only the joined input
-		// can advance it before the test releases the tool.
-		return calls(toolCall{fmt.Sprintf("c%d", step), "bash", `{"command":"printf x"}`}), nil
+		return calls(toolCall{fmt.Sprintf("c%d", step), "bash", `{"command":"true"}`}), nil
 	}
 	l := &wakeTestLog{Log: r.log}
 	fed := make(chan int64, 32)
+	stepTen := make(chan int64, 1)
 	d, _ := r.start("driver", func(c *Config) {
 		c.Log = l
+		// Before step ten the driver's Run read-back sees the result. At step ten only the
+		// joined input can advance the log until the test releases the tool.
+		ex := &immediateResults{Commander: r.exec, log: r.log, left: 9, from: 1}
+		c.Executor = func(context.Context, string) (executor.Commander, error) { return ex, nil }
 		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
-			if in, ok := e.(core.Input); ok {
-				fed <- in.Seq
+			switch v := e.(type) {
+			case core.Input:
+				fed <- v.Seq
+			case core.ToolStarted:
+				if strings.HasSuffix(string(v.Call), "_c10") {
+					stepTen <- v.Seq
+				}
 			}
 		}
 	})
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "start", "go")
 	testwait.Receive(t, "the starting input to be fed", fed)
-	r.await(sid, "step ten's tool to start", func(ev event.Event) bool {
-		return ev.Kind == event.KindToolStarted && strings.HasSuffix(decode[event.ToolStarted](t, ev).CallID, "_c10")
-	})
+	started := testwait.ReceiveWithin(t, 20*time.Second, "step ten's tool_started", "the driver must feed the start before the input commits", stepTen)
 	seq := r.send(sid, "join", joined)
+	if seq != started+1 {
+		t.Fatalf("joined input seq %d; want exactly one past the tool start at %d", seq, started)
+	}
 	deadline := time.NewTimer(2 * time.Second)
 	defer deadline.Stop()
 	select {
