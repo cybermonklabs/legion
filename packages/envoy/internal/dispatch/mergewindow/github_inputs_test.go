@@ -92,7 +92,8 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 			s := capped(tc.cap, inQueue(1), p1, p2, p3)
 			s.Producer = mergewindow.AdmissionProducer{App: ownApp}
 			e := evaluate(s)
-			want := map[int]mergewindow.VerdictKind{1: mergewindow.Free, 2: tc.high, 3: mergewindow.WaitsForCap}
+			requireKind(t, e.Heads, 1, mergewindow.Queued, queuedTitle(1))
+			want := map[int]mergewindow.VerdictKind{2: tc.high, 3: mergewindow.WaitsForCap}
 			for _, a := range e.Admissions {
 				if expected, ok := want[a.Number]; !ok || a.Kind != expected {
 					t.Errorf("#%d admission = %v, want %v", a.Number, a.Kind, expected)
@@ -104,6 +105,7 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 			}
 		})
 	}
+	testLegionWindowIgnoresStaleVerification(t)
 }
 
 func TestWindowReadinessClockUsesOnlyCompleteSweeps(t *testing.T) {

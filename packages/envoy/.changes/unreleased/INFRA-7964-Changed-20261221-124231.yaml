@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The merge bot and merge window use GitHub's review decision, effective required checks,
+  and conflict result at the current head and target base. Admission omits only the active
+  route's own check from its own App. GitHub still requires that check to enqueue or merge.
+  The bot keeps direct issue results, acceptance, and the Legion design gate. It waits for
+  observations on the new base before posting success for the next landing unit. The approval
+  check settings are no longer used. Only a complete GitHub readiness sweep renews the window's
+  outage clock.
+time: 2026-12-21T12:42:31Z
+custom:
+    Issue: INFRA-7964

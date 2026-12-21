@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -189,6 +190,71 @@ func (r *verdictRig) requireFree(t *testing.T, step string, n int) {
 	t.Helper()
 	if v, ok := r.verdict(t, n); !ok || v.Kind != mergewindow.Free {
 		t.Fatalf("%s: #%d's verdict is %+v (judged %t); want free", step, n, v, ok)
+	}
+}
+
+func testLegionWindowIgnoresStaleVerification(t *testing.T) {
+	for _, name := range []string{"required_verification_stale_design_gate", "required_verification_stale_acceptance", "required_verification_stale_result"} {
+		t.Run(name, func(t *testing.T) {
+			r := newVerdictRig(t)
+			r.issue("ACME-1", "ACME", 1, "A")
+			r.issue("ACME-2", "ACME", 2, "M")
+			head := r.h.Commit(r.base, "#1 edits s.txt", map[string]string{"s.txt": "holder\n"})
+			r.h.Open(1, "ACME-1", head, "legion/ACME-1", "main")
+			r.h.Settle(1, head)
+			r.h.Approve(1, head)
+			lower := r.open(2, "ACME-2", true, "s.txt")
+			r.h.Reconcile()
+
+			// Keep the GitHub observation and the writer's passing check fixed throughout.
+			// The test changes only the direct fact that the bot reads for the window.
+			for i, sha := range []string{head, lower} {
+				p := mergewindow.PullRequest{Number: i + 1, Head: sha, BaseRef: "main"}
+				mergewindowtest.SetGitHubInputs(&p, r.base)
+				o := p.GitHubReadiness
+				o.Rules.Required = append(o.Rules.Required, "Dispatch verification")
+				o.Rules.Checks.CheckApps["Dispatch verification"] = []int64{5341305}
+				o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+					Name: "Dispatch verification", App: 5341305, Run: 2, State: "COMPLETED", Conclusion: "SUCCESS",
+				})
+				raw, err := json.Marshal(o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tag, err := r.h.Store.Pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness=$3
+					where repo=$1 and number=$2 and head_sha=$4`, mergewindowtest.Repo, p.Number, raw, sha)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("writing the observation for #%d at %s: %s, %v", p.Number, sha, tag, err)
+				}
+			}
+			r.h.Exec(`update merge_window_repositories set github_readiness_complete_at=$2,
+				required_checks=array_append(required_checks, 'Dispatch verification') where repo=$1`,
+				mergewindowtest.Repo, r.h.Clock.Now())
+			r.pass(false)
+			r.requireHeld(t, "all direct facts pass", 2, 1)
+
+			change := func(fails bool) {
+				switch name {
+				case "required_verification_stale_design_gate":
+					r.h.Exec(`update design_gate_publications set open=$1, published_at=clock_timestamp() where issue='ACME-1'`, !fails)
+				default:
+					r.results.mu.Lock()
+					if name == "required_verification_stale_acceptance" {
+						r.results.rejected["ACME-1"] = fails
+					} else {
+						r.results.failing["ACME-1"] = fails
+					}
+					r.results.mu.Unlock()
+					appendIssueEvent(t, r, "ACME-1", "result.recorded")
+				}
+			}
+			change(true)
+			r.pass(false)
+			r.requireFree(t, "direct fact revoked at the same head", 2)
+			change(false)
+			r.pass(false)
+			r.requireHeld(t, "direct fact restored at the same head", 2, 1)
+		})
 	}
 }
 
