@@ -29,4 +29,17 @@ def reviewedHead (s : State) (row : Row) (entry : Run) (r : Report) : Row :=
   else { row with reviews := putReviewRead row.reviews { claim := entry.claim, head := r.commit, entry := entry.entry },
                   reviewedHead := r.commit }
 
+/-- Go's `reportReviewed` (`techread.go` at infra-6532/t-g1-wom-p2-go ab3771a5): `row` keeping the commit a reviewer's
+report read where the report alone decides its review step, as the engine's `recordReview` keeps the builtin reviewer's:
+the report's commit becomes the row's reviewed commit and is filed in its reviews under the claim and entry of the run
+the report is of. Only the entry that stands moves it, from a given run of the report's role, and a report that names
+no commit moves nothing; a run with no claim keeps the commit alone. -/
+def reportReviewed (row : Row) (entry : Run) (r : Report) : Row :=
+  if r.commit == "" || entry.role != r.role || !entry.given || r.entry != entry.entry then row
+  else
+    let row := if entry.claim != "" then
+        { row with reviews := putReviewRead row.reviews { claim := entry.claim, head := r.commit, entry := entry.entry } }
+      else row
+    { row with reviewedHead := r.commit }
+
 end Workflow
