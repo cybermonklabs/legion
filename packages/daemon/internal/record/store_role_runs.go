@@ -11,19 +11,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// RoleRun reads one claim and its queued supervise rows. RoleRuns shares the read with
-// callers that batch claims.
+// RoleRun reads the claim and its queued supervise rows for the requested role.
 func (s *Postgres) RoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue Issue, role claim.Role) (RoleRun, error) {
-	runs, err := s.RoleRuns(ctx, tx, []RoleRunKey{RunKey(token, issue, role)})
+	return s.roleRun(ctx, tx, RunKey(token, issue, role), false)
+}
+
+// NoticeRoleRun also reads starts for other roles that explicitly name the claim.
+// A notice waits for its recipient's session, regardless of which role that start brings work for.
+func (s *Postgres) NoticeRoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue Issue, role claim.Role) (RoleRun, error) {
+	return s.roleRun(ctx, tx, RunKey(token, issue, role), true)
+}
+
+func (s *Postgres) roleRun(ctx context.Context, tx pgx.Tx, key RoleRunKey, includeOtherRoleStarts bool) (RoleRun, error) {
+	runs, err := s.roleRuns(ctx, tx, []RoleRunKey{key}, includeOtherRoleStarts)
 	if err != nil {
 		return RoleRun{}, err
 	}
-	return runs[token], nil
+	return runs[key.token], nil
 }
 
-// roleRunIdentity finds candidates before decoding. Named starts leave role and generation
-// out of the index because the same claim can start different roles. Other rows are indexed by
-// the payload's role and generation as Postgres renders them.
+// roleRunIdentity finds candidates before decoding. Only a notice's claim-wide lookup
+// leaves role and generation out of the index for an explicitly named start.
 type roleRunIdentity struct {
 	issue      string
 	role       string
@@ -33,14 +41,14 @@ type roleRunIdentity struct {
 }
 
 // RoleRuns reads the queued supervise rows and claims of keys in two queries. It keeps every
-// matching row in id order, including rows of multiple roles held by one claim. The outbox query
-// uses the outbox_issue index, with age and live lease state measured at the same now().
+// matching row in id order. If the same claim is requested for multiple roles, the result holds
+// rows for each requested role. The outbox query uses the outbox_issue index, with age and live
+// lease state measured at the same now().
 //
-// A named start must match the exact claim and the current start generation of the decoded row's
-// role, even if the claim's slot has a different name. An unnamed start belongs to the role's own
-// claim. Other operations still match the requested role at the issue's generation, with the
-// claim spelled as SuperviseClaimNamed requires. The project comes from the issue key because
-// that is how the outbox scopes a daemon's rows (dueRowsSQL).
+// A start matches its role's current start generation; other operations match the issue's
+// generation. The claim is spelled as SuperviseClaimNamed requires. NoticeRoleRun also matches
+// an explicitly named start under another role, at the current start generation of that role.
+// The project comes from the issue key because that scopes a daemon's outbox rows (dueRowsSQL).
 //
 // The projected payload fields only select candidates, so an unrelated undecodable row does not
 // fail the read. A matching candidate must pass strict decoding.
@@ -62,6 +70,10 @@ type roleRunIdentity struct {
 // (workflow.StartFor, for admit's resumeSlottedWorkers and startMidPhaseMembers; RoleClaims
 // says what the same order means for a caller that reads the claims alone).
 func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (map[claim.Token]RoleRun, error) {
+	return s.roleRuns(ctx, tx, keys, false)
+}
+
+func (s *Postgres) roleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey, includeOtherRoleStarts bool) (map[claim.Token]RoleRun, error) {
 	runs := make(map[claim.Token]RoleRun, len(keys))
 	if len(keys) == 0 {
 		return runs, nil
@@ -80,11 +92,12 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 		if err != nil {
 			return nil, fmt.Errorf("read the run of %s's %s claim %s: %w", key.issue, key.role, key.token, err)
 		}
-		if key.token != "" {
+		if includeOtherRoleStarts && key.token != "" {
 			candidates[roleRunIdentity{issue: key.issue, start: true, named: key.token}] = i
 		}
-		if named == "" {
-			candidates[roleRunIdentity{issue: key.issue, role: string(key.role), generation: strconv.FormatUint(key.startGeneration(key.role), 10), start: true}] = i
+		if !includeOtherRoleStarts || named == "" {
+			candidates[roleRunIdentity{issue: key.issue, role: string(key.role), generation: strconv.FormatUint(key.startGeneration(key.role), 10),
+				start: true, named: named}] = i
 		}
 		candidates[roleRunIdentity{issue: key.issue, role: string(key.role), generation: strconv.FormatUint(key.generation, 10), named: named}] = i
 		if _, seen := seenIssues[key.issue]; !seen {
@@ -117,8 +130,8 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 			return nil, fmt.Errorf("read the queued role runs of %d issues: %w", len(issues), err)
 		}
 		identity := roleRunIdentity{issue: row.Issue, start: start, named: named}
-		namedStart := start && named != ""
-		if !namedStart {
+		claimWideStart := includeOtherRoleStarts && start && named != ""
+		if !claimWideStart {
 			identity.role, identity.generation = role, generation
 		}
 		i, wanted := candidates[identity]
@@ -126,7 +139,7 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 			continue
 		}
 		key := &keys[i]
-		if namedStart && generation != strconv.FormatUint(key.startGeneration(claim.Role(role)), 10) {
+		if claimWideStart && generation != strconv.FormatUint(key.startGeneration(claim.Role(role)), 10) {
 			continue
 		}
 		decoded, err := DecodeOutboxPayload(row)
@@ -140,7 +153,7 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
 		}
 		if start && (request.Op != "start" || request.Claim != named ||
-			request.Generation != key.startGeneration(request.Role) || named == "" && request.Role != key.role) {
+			request.Generation != key.startGeneration(request.Role) || !claimWideStart && request.Role != key.role) {
 			continue
 		}
 		token := key.token

@@ -55,7 +55,7 @@ type architectStartDuringRead struct {
 	consumed bool
 }
 
-func (s *architectStartDuringRead) RoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue record.Issue, role claim.Role) (record.RoleRun, error) {
+func (s *architectStartDuringRead) NoticeRoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue record.Issue, role claim.Role) (record.RoleRun, error) {
 	if !s.consumed && role == claim.RoleArchitect {
 		tag, err := tx.Exec(ctx, `delete from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, issue.Key)
 		if err != nil {
@@ -64,5 +64,5 @@ func (s *architectStartDuringRead) RoleRun(ctx context.Context, tx pgx.Tx, token
 		s.consumed = tag.RowsAffected() == 1
 		s.start()
 	}
-	return s.Store.RoleRun(ctx, tx, token, issue, role)
+	return s.Store.NoticeRoleRun(ctx, tx, token, issue, role)
 }

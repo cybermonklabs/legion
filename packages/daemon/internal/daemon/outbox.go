@@ -2889,9 +2889,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		stale = err.Error()
 	case errors.Is(err, errNoticeUnroutable):
-		// Even if the record cannot name an architect, the issue still owns the notice.
+		// With no architect, the notice core chooses fallback for the original row.
 		if !raised {
-			r.log.Warn("outbox notice raised to no role: it has no architect, so it is written on its issue",
+			r.log.Warn("outbox notice raised to no role: it has no architect",
 				"row", row.ID, "kind", payload.Kind, "issue", row.Issue)
 		}
 	case err != nil:

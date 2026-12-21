@@ -46,8 +46,8 @@ func TestANoticeWrittenOnItsIssueStaysUnderDispatchsBlockLimit(t *testing.T) {
 	}
 }
 
-// A missing issue cannot take a fallback post. Its original notice remains responsible for the
-// retry, with an outage contribution and no message-refused notice to the architect.
+// A permanent refusal ends the issue post and leaves one alert, with no
+// message-refused notice to the architect.
 func TestAMovedNoticesIssuePostDispatchRefusesForGoodQueuesNoMessageRefusedNotice(t *testing.T) {
 	t.Parallel()
 	refusal := &dispatch.Error{Status: http.StatusNotFound, Code: "ISSUE_NOT_FOUND", Message: "no such issue"}
@@ -70,15 +70,17 @@ func TestAMovedNoticesIssuePostDispatchRefusesForGoodQueuesNoMessageRefusedNotic
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.ControllerNotice{
 					Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect, Reason: "A report nobody can take."}, now))
 			}
+			id := noticeRowID(t, pool)
 			logged := &syncBuffer{}
 			runner := &outbox{
-				dispatchProject: "LEGION", log: slog.New(slog.NewTextHandler(logged, nil)),
+				dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logged, nil)),
 				pool: pool, records: records, dispatch: &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "in_progress"}, postErr: refusal},
 				now:           func() time.Time { return now },
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 			}
 			runner.project, runner.notices = "legion", &holderPublisher{}
-			runner.alerts = alertRouteTo(t, logged, &pubsubStandin{})
+			alertSink := &pubsubStandin{}
+			runner.alerts = alertRouteTo(t, logged, alertSink)
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatalf("run the outbox: %v", err)
 			}
@@ -95,8 +97,13 @@ func TestAMovedNoticesIssuePostDispatchRefusesForGoodQueuesNoMessageRefusedNotic
 			if notices != 0 {
 				t.Fatalf("%d notices queued for the refused issue post of a moved notice, want none: its architect's notice would be written on the same issue", notices)
 			}
-			if text := logged.String(); !strings.Contains(text, "level=ERROR") || !strings.Contains(text, "ISSUE_NOT_FOUND") {
-				t.Fatalf("the log holds no ERROR line naming Dispatch's answer:\n%s", text)
+			lines := loggedLines(t, logged.String(), "outbox notice issue post refused for good; no further post")
+			if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["row"] != float64(id) ||
+				lines[0]["issue"] != "LEGION-208" || lines[0]["code"] != refusal.Code || lines[0]["status"] != float64(refusal.Status) {
+				t.Fatalf("refusal lines = %+v, want one warning for row %d with Dispatch's %s result", lines, id, refusal.Code)
+			}
+			if rows, alerts := outboxRows(t, pool), alertsKeyed(alertSink, id); rows != 0 || alerts != 1 {
+				t.Fatalf("%d rows and %d alerts for row %d, want the refused row finished with one alert", rows, alerts, id)
 			}
 		})
 	}

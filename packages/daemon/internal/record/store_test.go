@@ -3402,7 +3402,7 @@ func TestRoleRunReadsOnlyTheNamedClaimsCurrentStarts(t *testing.T) {
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		run, err := records.RoleRun(ctx, tx, token, issue, slot)
+		run, err := records.NoticeRoleRun(ctx, tx, token, issue, slot)
 		must(t, err)
 		got := make([]SuperviseRequest, 0, len(run.Queued))
 		for _, row := range run.Queued {
@@ -3412,13 +3412,22 @@ func TestRoleRunReadsOnlyTheNamedClaimsCurrentStarts(t *testing.T) {
 			t.Fatalf("queued requests = %+v, want %+v", got, want)
 		}
 
+		ordinary, err := records.RoleRun(ctx, tx, token, issue, slot)
+		must(t, err)
+		if len(ordinary.Queued) != 1 || ordinary.Queued[0].Request != ownStop {
+			t.Fatalf("queued requests of %s = %+v, want only its own suspend", slot, ordinary.Queued)
+		}
+
 		// The same malformed architect start must fail the read once it names the current run.
 		_, err = tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{generation}', '3')
 			where issue = $1 and kind = 'supervise' and payload->>'claim' = $2 and not (payload ? 'tree')`,
 			issueKey, token)
 		must(t, err)
-		if _, err := records.RoleRun(ctx, tx, token, issue, slot); err == nil || !strings.Contains(err.Error(), "supervise start requires tree") {
-			t.Fatalf("reading the named claim's current malformed start returned %v, want a decode error", err)
+		if _, err := records.RoleRun(ctx, tx, token, issue, slot); err != nil {
+			t.Fatalf("the role-scoped read decoded another role's start: %v", err)
+		}
+		if _, err := records.NoticeRoleRun(ctx, tx, token, issue, slot); err == nil || !strings.Contains(err.Error(), "supervise start requires tree") {
+			t.Fatalf("the notice read of the named claim's current malformed start returned %v, want a decode error", err)
 		}
 	})
 }

@@ -965,9 +965,8 @@ func TestANoticeOfAChildReparentedUnderAnotherTreeStaysWithItsOwnTree(t *testing
 // A notice whose architect cannot be resolved from the record (here an issue whose key makes no
 // claim token) holds back no later notice of its tree.
 //
-// Under the core such a row is raised to no role, so it is written on its issue page with one alert
-// on its own attempt, with one WARN line naming its issue; the root's notice before it is delivered
-// and ends at Envoy's receipt.
+// The unroutable row has no issue page, so its first attempt sends one alert without
+// calling Dispatch. The root's notice still goes to its architect and ends at Envoy's receipt.
 func TestAnUnroutableNoticeHoldsNothingBackAndFinishesOnItsOwnAttempt(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -989,10 +988,10 @@ func TestAnUnroutableNoticeHoldsNothingBackAndFinishesOnItsOwnAttempt(t *testing
 	logged := &syncBuffer{}
 	log := slog.New(slog.NewTextHandler(logged, nil))
 	publisher := &holderPublisher{}
-	dispatch := &noticeDispatch{}
+	board := &issueOnlyNoticeBoard{refusingNoticeBoard: refusingNoticeBoard{postingDispatch: postingDispatch{t: t}}}
 	alertSink := &pubsubStandin{}
 	runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-		dispatch: dispatch, project: "legion", now: func() time.Time { return clock }, alerts: alertRouteTo(t, logged, alertSink), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+		dispatch: board, project: "legion", now: func() time.Time { return clock }, alerts: alertRouteTo(t, logged, alertSink), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("first run: %v", err)
 	}
@@ -1006,13 +1005,17 @@ func TestAnUnroutableNoticeHoldsNothingBackAndFinishesOnItsOwnAttempt(t *testing
 		if err := runner.RunOnce(context.Background()); err != nil {
 			t.Fatalf("run %d after the unroutable row fell due: %v", run, err)
 		}
+		if rows := outboxRows(t, pool); rows != 0 {
+			t.Fatalf("run %d after the unroutable row fell due: %d rows left, want none", run, rows)
+		}
 	}
-	posts := dispatch.postsOn("LEGION-4x")
-	if outboxRows(t, pool) != 0 || len(posts) != 1 || !strings.Contains(posts[0], "phase-finished: ") ||
-		strings.Count(logged.String(), `msg="outbox notice raised to no role: it has no architect, so it is written on its issue"`) != 1 ||
-		!strings.Contains(logged.String(), "issue=LEGION-4x") {
-		t.Fatalf("%d rows left, messages on LEGION-4x %q, log %q; want the unroutable notice written on its issue once with one line naming its issue",
-			outboxRows(t, pool), posts, logged.String())
+	text := logged.String()
+	if board.projectCalls != 0 || board.postsTo(root) != 0 ||
+		strings.Count(text, `level=WARN msg="outbox notice raised to no role: it has no architect"`) != 1 ||
+		!strings.Contains(text, "issue=LEGION-4x") ||
+		strings.Count(text, `msg="outbox notice of the project has no issue page; its alert is its one record"`) != 1 {
+		t.Fatalf("%d calls to the malformed key and %d posts to the root, log %q; want only one alert for LEGION-4x",
+			board.projectCalls, board.postsTo(root), text)
 	}
 	if alerts := alertsKeyed(alertSink, unroutable); alerts != 1 {
 		t.Fatalf("%d alerts keyed outbox/%d, want one\nlog:\n%s", alerts, unroutable, logged.String())
@@ -1077,7 +1080,7 @@ func TestANoticeOfATreeWhoseRootIsNotRecordedFinishesUndelivered(t *testing.T) {
 	}
 	posts := dispatch.postsOn("LEGION-2")
 	if _, delivered := publisher.snapshot(); len(delivered) != 0 || outboxRows(t, pool) != 0 || len(posts) != 1 || !strings.Contains(posts[0], "phase-finished: ") ||
-		strings.Count(logged.String(), `level=WARN msg="outbox notice raised to no role: it has no architect, so it is written on its issue"`) != 1 {
+		strings.Count(logged.String(), `level=WARN msg="outbox notice raised to no role: it has no architect"`) != 1 {
 		t.Fatalf("delivered %+v with %d rows left, messages on LEGION-2 %q, log %q; want the notice written on its issue once with one WARN line",
 			delivered, outboxRows(t, pool), posts, logged.String())
 	}

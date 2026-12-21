@@ -229,6 +229,44 @@ func TestAQueuedStartOfThePhaseCoversASecondReadyOfItsWorker(t *testing.T) {
 	}
 }
 
+func TestAQueuedStartForAnotherRoleDoesNotCoverAReadyWorker(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	const issue = "LEGION-209"
+	seedAt(t, pool, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: issue, Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
+	seedSlot(t, pool, record.Slot{Issue: issue, Index: 0})
+	token := seedPhaseWorker(t, pool, issue, claim.RoleTester, "")
+	// The same claim is named, but this start brings review work, not the tester's task.
+	seedOutboxRow(t, pool, issue, record.SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleReviewer,
+		Claim: token, Generation: 1, Phase: phase.Testing, Task: "review the branch"})
+	engine, logged := loggingEngine()
+	ready := func(id string) {
+		t.Helper()
+		if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", id,
+			intake.ClaimReady{Issue: issue, Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
+			t.Fatalf("apply %s: %v", id, err)
+		}
+	}
+	want := map[string]int{issue + "/reviewer": 1, issue + "/tester": 1}
+
+	ready("supervise:tester:2:ready")
+	if got := superviseRequests(t, pool, "start"); !sameCounts(got, want) {
+		t.Fatalf("starts after the tester's ready = %v (no-task reasons %q), want %v: the reviewer start cannot bring the tester's task",
+			got, noTaskReasons(t, logged), want)
+	}
+	starts := superviseRowsOf(t, pool, issue, "start")
+	if len(starts) != 2 || starts[0].Claim != token || starts[0].Task != "review the branch" ||
+		!starts[1].ResumeTask || starts[1].Task != phaseResumeTask(t, pool, engine, issue) {
+		t.Fatalf("starts %+v, want the original named reviewer start and the tester's resume task", starts)
+	}
+	ready("supervise:tester:2:ready-again")
+	if got, reasons := superviseRequests(t, pool, "start"), noTaskReasons(t, logged); !sameCounts(got, want) ||
+		!slices.Equal(reasons, []string{ReadyNoTaskQueuedRow}) {
+		t.Fatalf("a second ready gave starts %v and no-task reasons %q, want only the original starts and one queued-row reason", got, reasons)
+	}
+}
+
 // A tester whose claim becomes ready holding only the daemon's own delivery of a relaunch's record
 // (supervise.Delivery.Relaunch) holds no task: that delivery carries no run, phase or entry, only
 // the sentence of what the relaunch ended. So it is queued its phase's resume task, as a claim

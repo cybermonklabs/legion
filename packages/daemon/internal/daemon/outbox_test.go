@@ -1517,12 +1517,10 @@ func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 	outputs.requireCount(t, row.Issue, 0)
 }
 
-// A role whose holder does not advertise the message's delivery mode (403 capability) refuses it,
-// and the listener's own NATS grant denies every forward (403 with no reason) until an operator
-// changes it. A holder that did not confirm the message in time (504 receipt_timeout or
-// delivery_failed) is retried. The core takes a refusal as a recipient that cannot take the notice,
-// so it writes the message on its issue at once with one alert. A 504 leaves the message held, and
-// the run answers a wait for the row's retry.
+// A 403 for unsupported delivery mode or denied publish writes the message on its
+// issue at once with one alert. A 504 leaves the original row due for retry without
+// a fallback. A receipt timeout is a wait; a confirmed delivery failure is an
+// operation failure, not a wait for the holder.
 func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	t.Parallel()
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_impl"`
@@ -1547,8 +1545,31 @@ func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 			runner, row := roleMessageRunner(t, &outboxPublisher{err: fmt.Errorf("publish notice to notifications.role.implementer: listener returned 504 Gateway Timeout: %w",
 				notify.ErrNotDelivered{Reason: reason, Holder: "ses_impl"})})
 			outputs := captureNoticeOutputs(t, runner)
-			if err := runner.execute(context.Background(), row); !errors.Is(err, wait.ErrWaiting) {
-				t.Fatalf("a role message answered %s = %v, want the row waiting for its retry", reason, err)
+			ctx := t.Context()
+			now := runner.now().UTC().Truncate(time.Microsecond)
+			runner.now = func() time.Time { return now }
+			err := runner.execute(ctx, row)
+			if reason == notify.ReasonDeliveryFailed {
+				var failed noticeOperationFailure
+				var undelivered notify.ErrNotDelivered
+				if !errors.As(err, &failed) || !errors.As(err, &undelivered) ||
+					undelivered.Reason != reason || errors.Is(err, wait.ErrWaiting) {
+					t.Fatalf("delivery_failed = %v, want a retryable publish failure, not a holder wait", err)
+				}
+			} else if !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("receipt_timeout = %v, want a receipt wait", err)
+			}
+
+			runner.settle(ctx, row, err)
+			var due time.Time
+			var attempts int
+			if err := runner.pool.QueryRow(ctx, `select next_at, attempts from outbox
+				where id = $1 and lease_token = '' and lease_until is null`, row.ID).Scan(&due, &attempts); err != nil {
+				t.Fatalf("read the original unleased row %d after %s: %v", row.ID, reason, err)
+			}
+			if wantDue := now.Add(time.Second); attempts != 1 || !due.Equal(wantDue) {
+				t.Fatalf("retry on row %d after %s is due at %v with %d attempts, want %v and one attempt",
+					row.ID, reason, due, attempts, wantDue)
 			}
 			outputs.requireCount(t, row.Issue, 0)
 		})

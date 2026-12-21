@@ -117,13 +117,14 @@ func runsNoticeSession(claim supervise.ClaimView) bool {
 	return !claim.Stopping && supervise.SaidReady(claim.State)
 }
 
-// startQueued reads the start rows and then the durable claim from the same RoleRun read.
+// startQueued reads queued starts of this claim before its durable state. A start of any role
+// can give this exact notice recipient a session.
 func (r *outbox) startQueued(ctx context.Context, tx pgx.Tx, token claim.Token, issue record.Issue) (bool, *record.RoleClaim, error) {
 	_, agent, ok := token.Cut()
 	if !ok {
 		return false, nil, nil
 	}
-	run, err := r.records.RoleRun(ctx, tx, token, issue, claim.Role(agent))
+	run, err := r.records.NoticeRoleRun(ctx, tx, token, issue, claim.Role(agent))
 	if err != nil {
 		return false, nil, fmt.Errorf("read the starts of %s: %w", token, err)
 	}

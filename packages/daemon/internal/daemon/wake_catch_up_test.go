@@ -555,8 +555,9 @@ func TestARetriedPacedCatchUpWritesOneWakeLineWithTheWaitItsReservationGave(t *t
 	// The listener's first answer is a bus that did not answer, a publish the notice core reads as
 	// failed and publishes again on the row's backoff.
 	publisher := &hookPublisher{answer: errors.New(`publish notice: listener returned 503 Service Unavailable: {"error":"the bus did not answer"}`)}
+	board := &refusingNoticeBoard{postingDispatch: postingDispatch{t: t}}
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-		notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+		notices: publisher, supervisor: sup, dispatch: board, project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 	held := 3 * testWakeInterval
 	reserved := now.Add(held)
@@ -589,9 +590,35 @@ func TestARetriedPacedCatchUpWritesOneWakeLineWithTheWaitItsReservationGave(t *t
 		t.Fatalf("the wake line waited for %v, want %v, the wait the reservation gave rather than the backoff's",
 			waitedFor, float64(held))
 	}
-	sessionsTakeDelivered(t, runner, publisher.published(), now)
+
+	// The failed publish queued a Dispatch join. The successful retry queued the end,
+	// which was not in that pass's list of due rows and does not need Envoy's take.
+	if len(board.joins) != 1 || len(board.ends) != 0 {
+		t.Fatalf("after the retry Dispatch got joins %+v and ends %v, want one join with its end still due", board.joins, board.ends)
+	}
+	join := board.joins[0]
+	if join.Project != "LEGION" || join.Kind != "notice-publish" || join.Subject != "LEGION-1" || join.Episode != id || join.Item <= 0 {
+		t.Fatalf("Dispatch got outage join %+v, want the failed publish of catch-up row %d on LEGION-1", join, id)
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the outage end due after the successful retry: %v", err)
+	}
+	if len(board.joins) != 1 || len(board.ends) != 1 || board.ends[0] != join.Item {
+		t.Fatalf("Dispatch got joins %+v and ends %v, want the single join and one end of item %d", board.joins, board.ends, join.Item)
+	}
+	if _, held := outboxRowOf(t, pool, id); !held {
+		t.Fatalf("catch-up row %d ended before Envoy's take", id)
+	}
+	published := publisher.published()
+	if len(published) != 1 || published[0].key != record.OutboxKey(id) || published[0].topic != architectTopic(t, "LEGION-1") {
+		t.Fatalf("published %+v, want only catch-up row %d to the LEGION-1 architect", published, id)
+	}
+	sessionsTakeDelivered(t, runner, published, now)
 	if rows := outboxRows(t, pool); rows != 0 {
-		t.Fatalf("%d outbox rows left after Envoy's take, want none", rows)
+		t.Fatalf("%d outbox rows left after Dispatch's outage end and Envoy's take, want none: %v", rows, standingRows(t, pool))
+	}
+	if lines := wakeLines(t, logged.String()); len(lines) != 1 {
+		t.Fatalf("wake lines after Dispatch's outage end and Envoy's take = %d, want the original one: %s", len(lines), logged.String())
 	}
 }
 
