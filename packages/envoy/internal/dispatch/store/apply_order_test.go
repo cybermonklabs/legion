@@ -643,12 +643,17 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"handoffs.phase": {meets: "handoffs_phase_check", literal: "'implement'"},
-	// The seed has no value for xid8 (seedTypeValue), and these two columns carry no default, so
-	// each needs its own. Every other xid8 column of the schema defaults to pg_current_xact_id(),
-	// which the seed leaves to the table. A constant, not pg_current_xact_id(): the two apply
-	// orders are compared on the rows they hold, and a value that moved between them would differ
-	// for that reason alone. index_upkeep_wants takes one literal in both its rows, since its key
-	// (table_name, wanted_xid) already differs in table_name, which the seed writes per row.
+	// The seed has no value for xid8 or oid (seedTypeValue), and these four columns carry no
+	// default, so each needs its own. Every other xid8 column of the schema defaults to
+	// pg_current_xact_id(), which the seed leaves to the table, and these two are its only oid
+	// columns. A constant, not pg_current_xact_id() or a catalog read: the two apply orders are
+	// compared on the rows they hold, and a value that moved between them would differ for that
+	// reason alone. The oids name nothing in pg_class, and the upkeep reads its own from the
+	// catalog; the seed's rows are never read as a catalog reference. index_upkeep_wants takes one
+	// literal in both its rows, since its key (table_name, wanted_xid) already differs in
+	// table_name, which the seed writes per row.
+	"index_upkeep.index_oid":        {meets: "the type oid", literal: "'1'::oid"},
+	"index_upkeep.rebuild_filenode": {meets: "the type oid", literal: "'2'::oid"},
 	"index_upkeep.rebuild_horizon":  {meets: "the type xid8", literal: "'1'::xid8"},
 	"index_upkeep_wants.wanted_xid": {meets: "the type xid8", literal: "'1'::xid8"},
 	"issue_components.mode":         {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
