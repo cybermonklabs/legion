@@ -37,6 +37,26 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// A listener built without the refill rig's -X flags (this test's binary, and every release build)
+// gives its session registry zero read waits, which keeps the production 10 s scan idle timeout and
+// 5 s wait before a timed-out read is read again
+// (session's TestTheSessionRegistryKeepsTheProductionReadWaitsUnlessATestBuildSetsThem). Only
+// listener_test_quick_reread, the build e2e-refill.sh's interrupt(stop) phase starts, sets them.
+// The two flag values parse to the waits that build is meant to have.
+func TestAReleaseBuildKeepsTheSessionRegistrysProductionReadWaits(t *testing.T) {
+	t.Parallel()
+	if sessionScanIdleBuild != "" || sessionRereadDelayBuild != "" || listenerSessionScanIdle != 0 || listenerSessionRereadDelay != 0 {
+		t.Fatalf("build variables %q and %q, waits %v and %v; want both unset and zero",
+			sessionScanIdleBuild, sessionRereadDelayBuild, listenerSessionScanIdle, listenerSessionRereadDelay)
+	}
+	if got := listenerBuildDuration("sessionScanIdleBuild", "2s", 0); got != 2*time.Second {
+		t.Fatalf("sessionScanIdleBuild=2s is %v, want 2s", got)
+	}
+	if got := listenerBuildDuration("sessionRereadDelayBuild", "500ms", 0); got != 500*time.Millisecond {
+		t.Fatalf("sessionRereadDelayBuild=500ms is %v, want 500ms", got)
+	}
+}
+
 func TestStartingGate_Closed_Returns503(t *testing.T) {
 	t.Parallel()
 	handler := newStartingGate("v1", logging.NewWithWriter("test", io.Discard))
