@@ -240,12 +240,14 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if err != nil {
 		return givenVersion{}, nil, err
 	}
+	generatedOwnerAlone := false
 	if issue != nil && !given.unread {
 		group, err := e.groupOf(ctx, tx, issue.Key)
 		if err != nil {
 			return givenVersion{}, nil, err
 		}
-		if takesNoPlan(group) {
+		generatedOwnerAlone = ownerAlone(group) && given.stored != nil && given.stored.Version.Source == record.PlanSourceDefault
+		if takesNoPlan(group) || generatedOwnerAlone {
 			if refusal != nil || !(given.retextsAlone() || given.retakesDefault()) {
 				return givenVersion{}, intake.PlanNotTaken(issue.Key, group), nil
 			}
@@ -272,6 +274,11 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return given, nil, nil
 	}
 	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
+	if !generatedOwnerAlone {
+		if refused := versionAttestationRefusals(fact.Plan.Tasks, given.steps, given.stored); len(refused) != 0 {
+			return givenVersion{}, intake.PlanRefused(refused), nil
+		}
+	}
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
 		return givenVersion{}, nil, err
@@ -972,6 +979,49 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 		steps = append(steps, planSteps(roles, fact.Issue, fact.Generation, task.ID, plan.StepsOf(task, defaults))...)
 	}
 	return version, tasks, steps
+}
+
+// Judge the rows before naming agents: a task that keeps its steps may hold types or keys that
+// differ from the ones today's configuration would assign.
+func versionAttestationRefusals(tasks []plan.Task, steps []record.PlanStep, stored *record.StoredPlan) []plan.Refusal {
+	done := map[string]bool{}
+	if stored != nil {
+		for _, task := range stored.Tasks {
+			if task.State == record.TaskDone {
+				done[task.Task] = true
+			}
+		}
+	}
+	if len(done) == 0 && !slices.ContainsFunc(steps, func(step record.PlanStep) bool {
+		return step.Type == plan.TypeImplementation && step.AgentKey != ""
+	}) {
+		return nil
+	}
+	var heldRoles map[string][]string
+	if len(done) != 0 {
+		heldRoles = make(map[string][]string, len(stored.Steps))
+		for id, old := range stored.Steps {
+			roles := make([]string, len(old))
+			for i, step := range old {
+				roles[i] = step.Role
+			}
+			heldRoles[id] = roles
+		}
+	}
+	// givenRows appends each task's entire line before the next task's.
+	typed := make([]plan.AttestationStep, len(steps))
+	effective := make(map[string][]plan.AttestationStep, len(tasks))
+	for start := 0; start < len(steps); {
+		id := steps[start].Task
+		end := start
+		for ; end < len(steps) && steps[end].Task == id; end++ {
+			step := steps[end]
+			typed[end] = plan.AttestationStep{Step: plan.Step{Role: step.Role, Key: step.AgentKey}, Type: step.Type}
+		}
+		effective[id] = typed[start:end]
+		start = end
+	}
+	return plan.AttestationRefusals(tasks, effective, heldRoles, done)
 }
 
 // addedTasks is the id of each task of next that stored, the plan in force, does not hold, in

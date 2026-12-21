@@ -40,11 +40,8 @@ func joinKeyReasons(t Task, found *reasons) {
 
 // StepAttests is whether step, whose role has the type typ, attests the work it reads: a step of
 // the type testing or review, but acceptance and a step of the key owner (Agent.Owner), since the
-// owner's sign-off does not attest the work it signs off. It is the one rule of both readers of a
-// step's attestation, so the two never disagree on which step attests: the engine judges a stored
-// step by it at the type stored with the step (record.AttestingStep), and Unattested a step of a
-// plan at the type roles (RolesOf) gives its role, none for a role nobody defines
-// (unattestedTasks).
+// owner's sign-off does not attest the work it signs off. The engine and version refusals use the
+// effective step type; the coverage check uses the type declared by the plan or deployment.
 func StepAttests(step Step, typ Type) bool {
 	return step.Role != "acceptance" && !(Agent{Key: step.Key}).Owner() && (typ == TypeTesting || typ == TypeReview)
 }
@@ -80,11 +77,9 @@ func (u unattestedTask) add(p Plan, found *reasons) {
 // squared.
 func unattestedTasks(p Plan, roles map[string]RoleDef) []unattestedTask {
 	attesting := func(step Step) bool { return StepAttests(step, roles[step.Role].Type) }
-	at := make(map[string]int, len(p.Tasks))
 	lastAt := make([]int, len(p.Tasks)) // each task's last step of the type implementation, -1 for none
 	implements := make([]bool, len(p.Tasks))
 	for i, task := range p.Tasks {
-		at[task.ID] = i
 		lastAt[i] = -1
 		for n, step := range task.Steps {
 			if roles[step.Role].Type == TypeImplementation {
@@ -93,32 +88,18 @@ func unattestedTasks(p Plan, roles map[string]RoleDef) []unattestedTask {
 		}
 		implements[i] = lastAt[i] >= 0 || !task.NamesSteps() && task.Owner == ""
 	}
-	reached := make([]bool, len(p.Tasks)) // each task the search read: an implementing task read is attested
-	var reading []int
+	var roots []int
 	for i, task := range p.Tasks {
 		if !implements[i] && slices.ContainsFunc(task.Steps, attesting) {
-			reached[i] = true
-			reading = append(reading, i)
+			roots = append(roots, i)
 		}
 	}
-	for len(reading) > 0 {
-		task := p.Tasks[reading[len(reading)-1]]
-		reading = reading[:len(reading)-1]
-		for _, need := range task.Needs {
-			needed, ok := at[need]
-			if !ok || reached[needed] {
-				continue
-			}
-			reached[needed] = true
-			if !implements[needed] {
-				reading = append(reading, needed)
-			}
-		}
-	}
+	walk := newAttestationWalk(attestationEdges(p.Tasks, implements, false))
+	walk.from(roots)
 	var found []unattestedTask
 	for i, task := range p.Tasks {
 		last := lastAt[i]
-		if last < 0 || reached[i] || slices.ContainsFunc(task.Steps[last+1:], attesting) {
+		if last < 0 || walk.reached(i) || slices.ContainsFunc(task.Steps[last+1:], attesting) {
 			continue
 		}
 		found = append(found, unattestedTask{at: i, last: last})

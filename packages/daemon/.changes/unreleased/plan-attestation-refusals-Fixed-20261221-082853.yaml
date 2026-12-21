@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  Legion refuses a plan when a testing or review step uses the same agent key as an
+  implementation step of a task it attests. Legion also refuses a later plan version that
+  adds a step to attest a task that is already done. A refused version leaves the plan in
+  force unchanged and starts no steps.
+time: 2026-12-21T08:28:53Z
+custom:
+    Issue: plan-attestation-refusals

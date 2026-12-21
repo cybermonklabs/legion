@@ -94,6 +94,10 @@ func takesNoPlan(group record.Assignment) bool {
 	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
 }
 
+func ownerAlone(group record.Assignment) bool {
+	return config.PlanGroup(group.Plan) == config.PlanGroupOwnerAlone
+}
+
 // planFirstStep settles the plan the first step of issue's run walks, in the transaction that
 // starts it (gateOpened) and before the start reads it, so each run that starts its work in this
 // release has plan rows. A plan an earlier owner gave is passed over first

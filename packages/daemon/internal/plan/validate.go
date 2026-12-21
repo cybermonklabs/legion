@@ -133,6 +133,8 @@ const (
 	joinKey
 	needsItself
 	unattested
+	attesterKey
+	attesterOfDone
 	causes // how many kinds there are
 )
 
@@ -171,6 +173,8 @@ var causeWords = [causes]string{
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
 	unattested:             "tasks with a step of the type implementation that no step attests",
+	attesterKey:            "steps whose key is used by an implementation step they attest",
+	attesterOfDone:         "new steps that attest tasks that are done",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each

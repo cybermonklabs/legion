@@ -257,6 +257,12 @@ A plan can name several tasks and their `needs`. A task starts after the tasks i
 steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
 and review, and its attestation of their joined work gates the merge.
 
+A testing or review step cannot use the same agent key as an implementation step of a task it attests.
+Give the attester a different key or leave its key empty.
+A later plan version cannot add a step that attests a task that is already done.
+It can keep an existing attester or add one for a task that is not done.
+A refusal keeps the plan in force and starts no steps.
+
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
