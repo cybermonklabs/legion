@@ -365,6 +365,15 @@ def UnbackedApprovalCleared (discard : Stepping → Task → Bool × Stepping) :
   let (discarded, st) := discard (stepping s) (s.tasks.getD 0 default)
   discarded = true ∧ st.s.pullRequest.approval.yes = false
 
+/-- Checking approval can queue a review before the merger is told. The sender alone only writes its mark. -/
+theorem tell_merger_can_queue_review :
+    let s := atMerge { yes := true, head := "h2" }
+    let st := stepping s
+    (tellMergerApproval st 0).s.tasks = s.tasks ∧
+      (tellMerger st 0).s.tasks ≠ s.tasks ∧
+      ((tellMerger st 0).s.tasks.getD 0 default).reruns = [2] := by
+  decide +kernel
+
 theorem unbacked_approval_cleared : UnbackedApprovalCleared discardUnbackedApproval := by
   unfold UnbackedApprovalCleared
   decide +kernel

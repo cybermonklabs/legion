@@ -16,9 +16,8 @@ identifies both sources of a new yes and the head bound to it. `step_merge_of_ma
 keeps the whole approval unless that recovery applies; `step_base_change_keeps` keeps it
 unconditionally when the head stays the same. GitHub review events leave state and effects unchanged.
 
-The proofs use the exact approval frame `Ak` from `ApprovalKept`. The old `reviewOn` helper
-is not on the live event path; its local frame still describes the helper itself.
-The review-completion path is framed separately from the snapshot's commit change.
+The proofs use the exact approval frame `Ak` from `ApprovalKept`. Review completion and changes
+to the pull request snapshot have separate approval rules. GitHub reviews write neither.
 
 `Faults/ApprovalBool.lean` plants five faults, each refuted with a control; `Witnesses/ApprovalBool.lean` holds the
 table of `resetBy`.
@@ -165,55 +164,6 @@ theorem resetOn_frame (st : Stepping) (ti : Nat) (x : OwnEvent) {m0 : String}
   · rename_i hx
     exact ⟨_, ⟨rfl, fun _ => hm⟩, fun h => (by rw [hx] at h; cases h), fun _ => rfl⟩
 
-/-- `startApproval` sets yes only where its decision approves the head; it sets no or keeps the approval otherwise. -/
-theorem startApproval_frame (st : Stepping) (d : ReviewDecision) (rv : Review) {m0 : String}
-    (hm : MergerMark m0 st.s.pullRequest.mergerTold) :
-    ∃ A', Ak ⟨A', m0⟩ (startApproval st d rv) ∧
-      (A'.yes = true → st.s.pullRequest.approval.yes = true ∨
-        d.state = DecisionApproved ∧ d.head ≠ "" ∧ d.head = st.s.pullRequest.head) ∧
-      (d.state ≠ DecisionApproved → (resetBy (.review rv)).isSome = true → A'.yes = false) := by
-  unfold startApproval
-  dsimp only
-  by_cases hd : d.state = DecisionApproved
-  · simp only [hd, beq_self_eq_true, ↓reduceIte]
-    by_cases hh : (d.head == "" || d.head != st.s.pullRequest.head) = true
-    · simp only [hh, ↓reduceIte]
-      exact ⟨_, ⟨rfl, fun _ => hm⟩, fun h => Or.inl h, fun h => by simp_all⟩
-    · simp only [hh, Bool.false_eq_true, ↓reduceIte]
-      simp only [Bool.or_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hh
-      exact ⟨{ yes := true }, ⟨rfl, fun h => (by cases h)⟩, fun _ => Or.inr ⟨by simp [hd], hh.1, hh.2⟩,
-        fun h => by simp_all⟩
-  · have hd' : (d.state == DecisionApproved) = false := by simpa using hd
-    simp only [hd', Bool.false_eq_true, ↓reduceIte]
-    by_cases hr : (st.s.pullRequest.approval.yes && (resetBy (.review rv)).isSome) = true
-    · simp only [hr, ↓reduceIte]
-      exact ⟨{ yes := false }, ⟨rfl, fun _ => hm⟩, fun h => (by cases h), fun _ _ => rfl⟩
-    · simp only [hr, Bool.false_eq_true, ↓reduceIte]
-      refine ⟨_, ⟨rfl, fun _ => hm⟩, fun h => Or.inl h, fun _ hs => ?_⟩
-      simp only [Bool.and_eq_true, hs, and_true] at hr
-      simpa using hr
-
-/-! ## The pull request through the review's own writes
-
-`reviewOn` writes the pull request only through its consumption of the review (`seenBy`, which writes the reviews
-consumed) and its writers; the dismissal's loop and `decideEach` write the rows and the linked pull requests. -/
-
-theorem seenBy_approval (pr : PullRequest) (rv : Review) : (seenBy pr rv).approval = pr.approval := by
-  unfold seenBy
-  split <;> rfl
-
-theorem seenBy_mergerTold (pr : PullRequest) (rv : Review) : (seenBy pr rv).mergerTold = pr.mergerTold := by
-  unfold seenBy
-  split <;> rfl
-
-theorem seenBy_head (pr : PullRequest) (rv : Review) : (seenBy pr rv).head = pr.head := by
-  unfold seenBy
-  split <;> rfl
-
-theorem seenBy_state (pr : PullRequest) (rv : Review) : (seenBy pr rv).state = pr.state := by
-  unfold seenBy
-  split <;> rfl
-
 /-- A loop of a review's writes over the linked pull requests that keeps the pull request at every pass keeps it. -/
 theorem forIn_keeps_pr {α : Type} (l : List α) (init : Stepping × Nat)
     (f : α → Stepping × Nat → Id (ForInStep (Stepping × Nat))) (P : PullRequest) (h0 : init.1.s.pullRequest = P)
@@ -236,55 +186,6 @@ theorem decideEach_pr (st : Stepping) (t : Task) (rv : Review) (d : ReviewDecisi
     dsimp only
     split <;> exact hb
 
-/-- What a review event may leave of the approval of `st`, a stepping whose mark is `m0`: an approval `A'` of the frame
-of `m0`, which reads yes only where `st`'s did, or the review approves the head of the task's pull request. -/
-def RvOk (st : Stepping) (rv : Review) (m0 : String) (x : Stepping) : Prop :=
-  ∃ A', Ak ⟨A', m0⟩ x ∧ (A'.yes = true → st.s.pullRequest.approval.yes = true ∨
-    rv.state = DecisionApproved ∧ rv.head ≠ "" ∧ rv.head = st.s.pullRequest.head)
-
-theorem rvOk_ite {st : Stepping} {rv : Review} {m0 : String} {c : Prop} [Decidable c] {a b : Stepping}
-    (ha : c → RvOk st rv m0 a) (hb : ¬ c → RvOk st rv m0 b) : RvOk st rv m0 (if c then a else b) := by
-  by_cases h : c
-  · simp only [h, ↓reduceIte]
-    exact ha h
-  · simp only [h, ↓reduceIte]
-    exact hb h
-
-theorem rvOk_mono {st : Stepping} {rv : Review} {m0 : String} {x y : Stepping} (h : RvOk st rv m0 x)
-    (hk : ∀ A, Ak A x → Ak A y) : RvOk st rv m0 y := by
-  obtain ⟨A', hA, himp⟩ := h
-  exact ⟨A', hk _ hA, himp⟩
-
-theorem rvOk_keep {st : Stepping} {rv : Review} {m0 : String} {x : Stepping}
-    (ha : x.s.pullRequest.approval = st.s.pullRequest.approval) (hm : x.s.pullRequest.mergerTold = m0) :
-    RvOk st rv m0 x :=
-  ⟨_, ak_exact ha hm, fun h => Or.inl (ha ▸ h)⟩
-
-theorem rvOk_resetOn {st : Stepping} {rv : Review} {m0 : String} (X : Stepping) (ti : Nat) (x : OwnEvent)
-    (ha : X.s.pullRequest.approval = st.s.pullRequest.approval) (hm : X.s.pullRequest.mergerTold = m0) :
-    RvOk st rv m0 (resetOn X ti x) := by
-  obtain ⟨A', hA, hs, hn⟩ := resetOn_frame X ti x (m0 := m0) (Or.inl hm)
-  refine ⟨A', hA, fun h => ?_⟩
-  cases hx : (resetBy x).isSome
-  · rw [hn hx, ha] at h
-    exact Or.inl h
-  · rw [hs hx] at h
-    cases h
-
-theorem rvOk_startApproval {st : Stepping} {rv : Review} {m0 : String} (X : Stepping) (d : ReviewDecision)
-    (ha : X.s.pullRequest.approval = st.s.pullRequest.approval) (hm : X.s.pullRequest.mergerTold = m0)
-    (hh : X.s.pullRequest.head = st.s.pullRequest.head)
-    (hd : d.state = DecisionApproved → rv.state = DecisionApproved ∧ d.head = rv.head) :
-    RvOk st rv m0 (startApproval X d rv) := by
-  obtain ⟨A', hA, himp, -⟩ := startApproval_frame X d rv (m0 := m0) (Or.inl hm)
-  refine ⟨A', hA, fun h => ?_⟩
-  rcases himp h with h1 | ⟨h1, h2, h3⟩
-  · rw [ha] at h1
-    exact Or.inl h1
-  · obtain ⟨hs, hhd⟩ := hd h1
-    rw [← hhd]
-    exact Or.inr ⟨hs, h2, h3.trans hh⟩
-
 /-- The dismissal's loop over the linked pull requests keeps the task's own pull request. -/
 theorem dismissal_loop_pr (st : Stepping) (rv : Review) (init : Stepping × Nat)
     (h0 : init.1.s.pullRequest = st.s.pullRequest) :
@@ -294,77 +195,6 @@ theorem dismissal_loop_pr (st : Stepping) (rv : Review) (init : Stepping × Nat)
           r.2 + 1)
       else ForInStep.yield (r.1, r.2 + 1)).1.s.pullRequest = st.s.pullRequest :=
   forIn_keeps_pr _ _ _ _ h0 (fun _ b hb => by dsimp only; split <;> exact hb)
-
-/-- What the review event leaves of the approval: the approval it read, or a write of `resetOn` or `startApproval`. It
-reads yes only where it read yes, or the review approves the head of the task's pull request. The proof splits on
-whether the review is of the task's own pull request, so the review's consumption is one write, and closes each exit of
-`reviewOn` with the one lemma of its writer. -/
-theorem reviewOn_frame (st : Stepping) (ti : Nat) (rv : Review) {m0 : String}
-    (hm : st.s.pullRequest.mergerTold = m0) : RvOk st rv m0 (reviewOn st ti rv) := by
-  have hsb := seenBy_approval st.s.pullRequest rv
-  have hsm : (seenBy st.s.pullRequest rv).mergerTold = m0 := (seenBy_mergerTold _ _).trans hm
-  have hsh := seenBy_head st.s.pullRequest rv
-  unfold reviewOn
-  by_cases ho : (st.s.pullRequest.state != "" && rv.repo == st.s.pullRequest.repo &&
-      rv.number == st.s.pullRequest.number) = true
-  · simp only [ho, Id.run, id_pure, id_bind, id_run, Bool.not_true, Bool.false_and, Bool.false_eq_true,
-      ↓reduceIte]
-    repeat' (with_reducible apply rvOk_ite <;> intro _)
-    all_goals first
-      | with_reducible exact rvOk_keep rfl hm
-      | with_reducible exact rvOk_keep hsb hsm
-      | with_reducible exact (rvOk_resetOn _ ti _ (congrArg PullRequest.approval
-          (dismissal_loop_pr st rv _ rfl)) ((congrArg PullRequest.mergerTold (dismissal_loop_pr st rv _ rfl)).trans hm))
-      | with_reducible exact rvOk_resetOn _ ti _ hsb hsm
-      | with_reducible exact (rvOk_mono (rvOk_startApproval _ _ hsb hsm hsh
-          (fun h => absurd h (by with_unfolding_all decide))) (fun A h => Ak.tellRejection h))
-      | with_reducible exact (rvOk_mono (rvOk_startApproval _ _ hsb hsm hsh
-          (fun h => absurd h (by with_unfolding_all decide))) (fun A h => Ak.returnWork (Ak.clearReruns h)))
-      | with_reducible exact (rvOk_startApproval _ _
-          ((congrArg PullRequest.approval (decideEach_pr _ _ _ _ _ _ _ _)).trans hsb)
-          ((congrArg PullRequest.mergerTold (decideEach_pr _ _ _ _ _ _ _ _)).trans hsm)
-          ((congrArg PullRequest.head (decideEach_pr _ _ _ _ _ _ _ _)).trans hsh)
-          (fun h => by with_unfolding_all exact ⟨h, rfl⟩))
-      | with_reducible exact (rvOk_keep ((congrArg PullRequest.approval (decideEach_pr _ _ _ _ _ _ _ _)).trans hsb)
-          ((congrArg PullRequest.mergerTold (decideEach_pr _ _ _ _ _ _ _ _)).trans hsm))
-  · have hf : (st.s.pullRequest.state != "" && rv.repo == st.s.pullRequest.repo &&
-        rv.number == st.s.pullRequest.number) = false := by simpa using ho
-    simp only [hf, Id.run, id_pure, id_bind, id_run, Bool.not_false, Bool.true_and, Bool.false_and,
-      Bool.false_eq_true, ↓reduceIte]
-    repeat' (with_reducible apply rvOk_ite <;> intro _)
-    all_goals first
-      | with_reducible exact rvOk_keep rfl hm
-      | with_reducible exact (rvOk_keep (congrArg PullRequest.approval (dismissal_loop_pr st rv _ rfl))
-          ((congrArg PullRequest.mergerTold (dismissal_loop_pr st rv _ rfl)).trans hm))
-      | with_reducible exact (rvOk_startApproval _ _ (congrArg PullRequest.approval (decideEach_pr _ _ _ _ _ _ _ _))
-          ((congrArg PullRequest.mergerTold (decideEach_pr _ _ _ _ _ _ _ _)).trans hm)
-          (congrArg PullRequest.head (decideEach_pr _ _ _ _ _ _ _ _))
-          (fun h => by with_unfolding_all exact ⟨h, rfl⟩))
-      | with_reducible exact (rvOk_keep (congrArg PullRequest.approval (decideEach_pr _ _ _ _ _ _ _ _))
-          ((congrArg PullRequest.mergerTold (decideEach_pr _ _ _ _ _ _ _ _)).trans hm))
-
-/-! ## The review event's resets -/
-
-/-- R27, "Who decides" and "A review of an earlier run" (INFRA-3570 spec v109), of the review `rv` for the task at
-`ti` in `s`: it is not consumed while the review step waits for its agent, it is no review of an earlier run of the
-review step (a person's review with no submission time is of this run), it is newer than the reviews the task's pull
-request consumed, and it is the review App's for the reviewer's claim at the pull request's head, or a person's with
-write access; and under `review_on_github: comment` it is no review of the review App (Go 3b21d9cd, `reviewOn`).
-Restated for Go 3b21d9cd (old form: without the last conjunct). -/
-def Decides (s : State) (ti : Nat) (rv : Review) : Prop :=
-  let t := s.tasks.getD ti default
-  let run := entryRun s.runs t.id (rolePlace t Reviewer) Reviewer
-  ¬ (rv.byApp = true ∧ t.wait = WaitAgent) ∧
-  ¬ (rv.byApp = true ∧ rv.entry ≠ 0 ∧ run.2 = true ∧ rv.entry ≠ run.1.entry) ∧
-  ¬ (rv.byApp = false ∧ rv.submitted ≠ 0 ∧ run.1.raisedAt ≠ 0 ∧ rv.submitted + answerSkew < run.1.raisedAt) ∧
-  reviewFresh s.pullRequest rv = true ∧
-  (rv.byApp = true → reviewerClaim s t ≠ "" ∧ rv.claim = reviewerClaim s t ∧ rv.head = s.pullRequest.head) ∧
-  (rv.byApp = false → rv.canWrite = true) ∧
-  ¬ (rv.byApp = true ∧ s.pullRequest.commentReviews = true)
-
-/-- A review of the task's own pull request: it is held, and the review names its repository and number. -/
-def OwnReview (s : State) (rv : Review) : Prop :=
-  s.pullRequest.state ≠ "" ∧ rv.repo = s.pullRequest.repo ∧ rv.number = s.pullRequest.number
 
 /-- An expiry can send a notice but does not consume a pull request snapshot. -/
 def snapshotSkips (s : State) (p : PullRequestEvent) : Bool :=
@@ -376,90 +206,6 @@ def ResetEvent (s : State) (e : Event) : Prop :=
   e.pullRequest.cause ≠ CauseReview ∧ State.ownsPullRequest s e.pullRequest.pullRequest = true ∧
     (resetBy (.change s.pullRequest e.pullRequest.pullRequest e.pullRequest.newWork)).isSome = true ∧
     snapshotSkips s e.pullRequest = false
-
-/-- The approval of `x` reads no. -/
-def NoOk (x : Stepping) : Prop := x.s.pullRequest.approval.yes = false
-
-theorem noOk_ite {c : Prop} [Decidable c] {a b : Stepping} (ha : c → NoOk a) (hb : ¬ c → NoOk b) :
-    NoOk (if c then a else b) := by
-  by_cases h : c
-  · simp only [h, ↓reduceIte]
-    exact ha h
-  · simp only [h, ↓reduceIte]
-    exact hb h
-
-/-- A function the frame walks keeps the approval. -/
-theorem approval_kept {x y : Stepping} (hk : ∀ A, Ak A x → Ak A y) : y.s.pullRequest.approval = x.s.pullRequest.approval :=
-  (hk ⟨x.s.pullRequest.approval, x.s.pullRequest.mergerTold⟩ (ak_exact rfl rfl)).1
-
-/-- A reset review event of the task's own pull request leaves the approval reading no: a dismissal, or a request for
-changes that decides (R27). -/
-theorem reviewOn_reset (s : State) (t : Core.Time) (ti : Nat) (rv : Review) (ho : OwnReview s rv)
-    (hr : rv.state = "dismissed" ∧ rv.id ≠ 0 ∨ rv.state = DecisionChangesRequested ∧ Decides s ti rv) :
-    (reviewOn { s, effects := [], «at» := t } ti rv).s.pullRequest.approval.yes = false := by
-  obtain ⟨hs0, hrepo, hnum⟩ := ho
-  have hown : (s.pullRequest.state != "" && rv.repo == s.pullRequest.repo &&
-      rv.number == s.pullRequest.number) = true := by
-    simp [hs0, hrepo, hnum]
-  have hsome : (resetBy (.review rv)).isSome = true := by
-    rw [resetBy_review_isSome]
-    rcases hr with ⟨h, -⟩ | ⟨h, -⟩ <;> simp [h, DecisionChangesRequested]
-  have hno : ∀ X : Stepping, NoOk (resetOn X ti (.review rv)) := fun X => by
-    obtain ⟨A', hA, hs, -⟩ := resetOn_frame X ti (.review rv) (m0 := X.s.pullRequest.mergerTold) (Or.inl rfl)
-    unfold NoOk
-    rw [hA.1]
-    exact hs hsome
-  have hstart : ∀ (X : Stepping) (d : ReviewDecision), d.state ≠ DecisionApproved →
-      NoOk (startApproval X d rv) := fun X d hd => by
-    obtain ⟨A', hA, -, h3⟩ := startApproval_frame X d rv (m0 := X.s.pullRequest.mergerTold) (Or.inl rfl)
-    unfold NoOk
-    rw [hA.1]
-    exact h3 hd hsome
-  have hdef : (default : ReviewDecision).state ≠ DecisionApproved := by with_unfolding_all decide
-  show NoOk _
-  unfold reviewOn
-  simp only [hown, Id.run, id_pure, id_bind, id_run, Bool.not_true, Bool.false_and, Bool.false_eq_true,
-    ↓reduceIte, Bool.true_and, Bool.true_or]
-  rcases hr with ⟨hd, hid⟩ | ⟨hc, hD1, hD2, hD3, hD4, hD5, hD6, hD7⟩
-  · have hd' : (rv.state == "dismissed") = true := by simp [hd]
-    have hid' : (rv.id == 0) = false := by simpa using hid
-    simp only [hd', hid', ↓reduceIte, Bool.false_eq_true]
-    apply noOk_ite <;> intro _ <;> exact hno _
-  · have hd' : (rv.state == "dismissed") = false := by rw [hc]; decide
-    have hc' : (rv.state != DecisionApproved && rv.state != DecisionChangesRequested) = false := by
-      rw [hc]; decide
-    have hc'' : (rv.state == DecisionChangesRequested) = true := by rw [hc]; decide
-    simp only [hd', hc', hc'', Bool.false_eq_true, ↓reduceIte, Bool.true_and]
-    repeat' (with_reducible apply noOk_ite <;> intro h)
-    all_goals first
-      | with_reducible exact hno _
-      | with_reducible exact hstart _ _ (by rw [hc]; with_unfolding_all decide)
-      | with_reducible exact hstart _ _ (by simp [hc, DecisionChangesRequested, DecisionApproved])
-      | (unfold NoOk
-         rw [approval_kept (fun A h => Ak.tellRejection h)]
-         exact hstart _ _ hdef)
-      | (unfold NoOk
-         rw [approval_kept (fun A h => Ak.returnWork (Ak.clearReruns h))]
-         exact hstart _ _ hdef)
-      | (unfold NoOk
-         simpa using h)
-      | exact absurd (by simpa using h) hD1
-      | exact absurd (by simpa using h) hD2
-      -- Go 3b21d9cd: under `review_on_github: comment` a review of the review App decides nothing (`Decides`'s last
-      -- conjunct).
-      | exact absurd ⟨by assumption, by assumption⟩ hD7
-      | (exfalso
-         revert h
-         simp only [Bool.and_eq_true, decide_eq_true_eq]
-         intro ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
-         exact hD3 ⟨by simpa using h1, by simpa using h2, by simpa using h3, h4⟩)
-      | (unfold NoOk
-         simp only [seenBy_approval]
-         simp_all [and_assoc]
-         done)
-      | (exfalso
-         simp_all [and_assoc, reviewerClaim]
-         done)
 
 /-! ## The step -/
 

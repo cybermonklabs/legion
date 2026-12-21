@@ -565,20 +565,20 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     | exact (pr_facts hc ‹_› ‹_› ‹_›).2.2.2
     | exact onMain_false_of_guard ‹_›
 
-/-- S3's widened `pull_request` event, from a state whose tasks meet the rows' contract: nothing at a fact only the round
-reads where no round stands or is held (`roundOnly`); at implementing the gate's own event; elsewhere the review event or
-the change, then the round after it, which skips a passed task on main (`roundEvent`'s guard, LEGION 2026-12-17
-22:52Z), so the round reads the reference's `Low` of its task. -/
+/-- A raw review preserves the entire input and emits nothing. Other pull-request facts may apply a snapshot change
+then settle the round. The passed-on-main guard ensures that a settled task is `Low` in the reference. -/
 theorem mout_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :
     MOut s (roundEvent s t p) := by
   have hN := hc.1
+  by_cases hr : (p.cause == CauseReview) = true
+  · simpa only [roundEvent, hr, ↓reduceIte, Id.run_pure] using mout_same hN []
   have hk : KeepsMerged { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsMerged.refl _ hN
   unfold roundEvent
   rcases hT : taskIndex s.tasks p.task with ⟨ti, found⟩
   have hfound : found = true → ti < s.tasks.length := fun hf => by
     have := (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by rw [hT]; exact hf)).1
     rwa [hT] at this
-  simp only [Id.run_pure, Id.run_bind]
+  simp only [hr, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
   cases found
   · simp only [Bool.not_false, ↓reduceIte]
     exact mout_same hN []
@@ -596,10 +596,7 @@ theorem mout_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc :
     split
     · exact hX
     · exact KeepsMerged.roundAfter hX (KeepsMerged.lt hk hX hti) (low_of_merged_guard ‹_›) hc.2.2
-  refine mout_keeps (t := t) (hE _ ?_ _)
-  split
-  · exact KeepsMerged.reviewOn hk hti
-  · exact KeepsMerged.changeOn hk
+  exact mout_keeps (t := t) (hE _ (KeepsMerged.changeOn hk) _)
 
 /-- Go's `Step` at a `pull_request` event: the implementing gate's own event, or the widened one (S3). -/
 theorem mout_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :

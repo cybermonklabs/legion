@@ -768,15 +768,22 @@ theorem taskIndex_ids {l l' : List Task} (h : l.map (·.id) = l'.map (·.id)) (i
     rfl
   rw [taskIndex_eq, taskIndex_eq, e l, e l', h]
 
-/-- S3: telling the merger moves no task. -/
-theorem same_tellMerger (st : Stepping) (ti : Nat) : Same st (tellMerger st ti) := by
-  unfold tellMerger
+/-- Sending the checked result writes neither tasks nor report history. -/
+theorem same_tellMergerApproval (st : Stepping) (ti : Nat) : Same st (tellMergerApproval st ti) := by
+  unfold tellMergerApproval
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
   all_goals first
     | exact Same.refl _
     | exact Same.trans ⟨rfl, rfl, rfl, [], by simp⟩ (same_emit _ _)
     | exact ⟨rfl, rfl, rfl, [], by simp⟩
+
+/-- When approval checking leaves everything as it was, sending the result keeps the task table. -/
+theorem same_tellMerger (st : Stepping) (ti : Nat) (checked : (checkMergerApproval st ti).2 = st) :
+    Same st (tellMerger st ti) := by
+  unfold tellMerger
+  rw [checked]
+  exact same_tellMergerApproval st ti
 
 /-- S3: the held start of a stale step moves at most the task it views. -/
 theorem frame_holdRerun (st : Stepping) (view : Task) (step : LineStep) (claim reason : String) (j : Nat)

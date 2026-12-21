@@ -229,8 +229,22 @@ theorem roundStands_iff (T : Task) : roundStands T = true ↔ RoundStands T := b
   unfold roundStands reviewRerun RoundStands
   simp [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq]
 
+/-- A decision for a rerun is not evidence until it belongs to the active rerun entry. -/
+def CurrentRerunDecision (s : State) (T : Task) (row : Row) : Prop :=
+  reviewRerun T = true →
+    let run := entryRun s.runs T.id row.place row.role
+    run.2 = true ∧ row.decision.entry = run.1.entry
+
+instance (s : State) (T : Task) (row : Row) : Decidable (CurrentRerunDecision s T row) := by
+  unfold CurrentRerunDecision
+  infer_instance
+
+theorem reviewRerunDecisionCurrent_iff (s : State) (T : Task) (row : Row) :
+    reviewRerunDecisionCurrent s T row = true ↔ CurrentRerunDecision s T row := by
+  cases h : reviewRerun T <;> simp [reviewRerunDecisionCurrent, CurrentRerunDecision, h]
+
 def roundRule (s : State) (T : Task) (row : Row) (t : Core.Time) : Judged :=
-  if ¬ RoundStands T then (.roundOpen, .stuckNone, 0)
+  if ¬ (RoundStands T ∧ CurrentRerunDecision s T row) then (.roundOpen, .stuckNone, 0)
   else
     let own := pullRule t row row.decision (if s.pullRequest.state ≠ "" then some s.pullRequest else none) true
     (own.1, own.2, 0)
@@ -260,13 +274,14 @@ theorem pullRule_settled (t : Core.Time) (row : Row) (d : ReviewDecision) (pr? :
 theorem reviewRound_rule (s : State) (T : Task) (row : Row) (t : Core.Time) :
     judged (reviewRound s T row t) = roundRule s T row t := by
   unfold reviewRound roundRule
-  by_cases hs : roundStands T = true
-  · have hr := (roundStands_iff T).mp hs
-    simpa only [hs, hr, bne_iff_ne, ↓reduceIte, not_true_eq_false] using
+  have h := show (roundStands T && reviewRerunDecisionCurrent s T row) = true ↔
+      (RoundStands T ∧ CurrentRerunDecision s T row) by
+    simp only [Bool.and_eq_true, roundStands_iff, reviewRerunDecisionCurrent_iff]
+  by_cases hs : RoundStands T ∧ CurrentRerunDecision s T row
+  · simpa only [h.mpr hs, hs, bne_iff_ne, ↓reduceIte, not_true_eq_false] using
       judged_pull t row row.decision (if s.pullRequest.state ≠ "" then some s.pullRequest else none) true
-  · have hsf := Bool.eq_false_iff.mpr hs
-    have hr : ¬ RoundStands T := fun hr => hs ((roundStands_iff T).mpr hr)
-    simp [hsf, hr] <;> rfl
+  · have hfalse := Bool.eq_false_iff.mpr (fun ht => hs (h.mp ht))
+    simp [hs, hfalse] <;> rfl
 
 theorem roundRule_outcome (s : State) (T : Task) (row : Row) (t : Core.Time) :
     (roundRule s T row t).1 = (reviewRound s T row t).outcome := by

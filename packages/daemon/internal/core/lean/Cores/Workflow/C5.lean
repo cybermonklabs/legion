@@ -4130,28 +4130,27 @@ theorem ok_changeOn {t : Core.Time} {ti : Nat} (he : e.kind = EventPullRequest)
       | exact h0
       | exact ok_write h0 h0.lines id
 
-theorem carryLegacyApproval_ids (st : Stepping) (ti : Nat) (head : String) :
-    (carryLegacyApproval st ti head).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
-  unfold carryLegacyApproval
-  dsimp only [Id.run, pure, bind]
-  split
-  · rfl
-  · split
-    · rfl
-    · rw [Rows.rerunAgain_tasks]
-      exact C5Reach.ids_put rfl (by first | rfl | simp only [C5Reach.ids])
+theorem carryLegacyApproval_ids (st : Stepping) (ti : Nat) (head : String) (discarded : Bool := false) :
+    (carryLegacyApproval st ti head discarded).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+  rcases Rows.carryLegacyApproval_tasks st ti head discarded with h | h
+  · rw [h]
+  · rw [h]
+    exact C5Reach.ids_put rfl (by first | rfl | simp only [C5Reach.ids])
 
 theorem changeOn_ids (st : Stepping) (ti : Nat) (p : PullRequestEvent) :
     (changeOn st ti p).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
   unfold changeOn
   dsimp only [Id.run, pure, bind]
   split
-  · rw [Rows.tellMerger_tasks]
-    split
-    · exact resetOn_ids _ _ _
-    · split
-      · exact carryLegacyApproval_ids _ _ _
-      · rfl
+  · rw [Rows.tellMergerApproval_tasks]
+    have hd (x : Stepping) : (discardUnbackedApproval x (x.s.tasks.getD ti default)).2.s.tasks = x.s.tasks :=
+      Rows.discardUnbackedApproval_tasks _ _
+    simp only [apply_ite (fun x : Bool × Stepping => x.2), Rows.ite_s_tasks, hd, ite_self]
+    repeat' split <;> first
+      | rfl
+      | exact carryLegacyApproval_ids _ _ _ _
+      | exact resetOn_ids _ _ _
+      | rw [carryLegacyApproval_ids, resetOn_ids]
   · repeat' split <;> rfl
 
 theorem reviewOn_ids (st : Stepping) (ti : Nat) (rv : Review) (hN : (st.s.tasks.map (·.id)).Nodup)

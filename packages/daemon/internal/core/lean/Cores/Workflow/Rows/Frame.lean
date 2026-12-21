@@ -364,9 +364,9 @@ theorem awaitChildren_tasks (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   tasks_kept
 
-/-- S3: telling the merger writes no task. -/
-theorem tellMerger_tasks (st : Stepping) (ti : Nat) : (tellMerger st ti).s.tasks = st.s.tasks := by
-  unfold tellMerger
+/-- Sending a merge or hold message does not write the task table. -/
+theorem tellMergerApproval_tasks (st : Stepping) (ti : Nat) : (tellMergerApproval st ti).s.tasks = st.s.tasks := by
+  unfold tellMergerApproval
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   repeat' split
   all_goals rfl
@@ -378,14 +378,6 @@ theorem oweRerun_tasks (st : Stepping) (ti : Nat) (why : String) : (oweRerun st 
   split
   · rfl
   · split <;> rfl
-
-/-- S3: what follows an entry writes no task. -/
-theorem afterEntry_tasks (st : Stepping) (t : Task) (step : LineStep) :
-    (afterEntry st t step).s.tasks = st.s.tasks := by
-  unfold afterEntry
-  split
-  · rw [tellMerger_tasks, oweRerun_tasks]
-  · rfl
 
 /-- S3: the withdrawal of a reset's unrun rerun starts writes no task. -/
 theorem supersedeReruns_tasks (st : Stepping) (t : Task) : (supersedeReruns st t).s.tasks = st.s.tasks := by
@@ -404,8 +396,58 @@ theorem rerunAgain_tasks (st : Stepping) (ti : Nat) (why : String) (stale : List
       putTask st.s.tasks ti { st.s.tasks.getD ti default with
         reruns := joinReruns (st.s.tasks.getD ti default) stale } := by
   unfold rerunAgain
-  simp only [tellMerger_tasks, ite_s_tasks, oweRerun_tasks, ite_self]
+  simp only [ite_s_tasks, oweRerun_tasks, ite_self]
   exact congrArg (putTask · ti _) (supersedeReruns_tasks _ _)
+
+/-- Approval recovery either keeps the task table or queues the selected reviewer in line order. -/
+theorem carryLegacyApproval_tasks (st : Stepping) (ti : Nat) (head : String) (discarded : Bool) :
+    let task := st.s.tasks.getD ti default
+    let out := (carryLegacyApproval st ti head discarded).s.tasks
+    out = st.s.tasks ∨ out = putTask st.s.tasks ti { task with reruns := joinReruns task [rolePlace task Reviewer] } := by
+  unfold carryLegacyApproval
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals first | exact Or.inl rfl | exact Or.inr rfl | (rw [rerunAgain_tasks]; exact Or.inr rfl)
+
+theorem checkMergerApproval_tasks (st : Stepping) (ti : Nat) :
+    let task := st.s.tasks.getD ti default
+    let out := (checkMergerApproval st ti).2.s.tasks
+    out = st.s.tasks ∨ out = putTask st.s.tasks ti { task with reruns := joinReruns task [rolePlace task Reviewer] } := by
+  unfold checkMergerApproval discardUnbackedApproval
+  dsimp only
+  repeat' split
+  all_goals first | exact Or.inl rfl | exact carryLegacyApproval_tasks _ _ _ _
+
+/-- The merger notification may also queue an unbacked approval's review; no other task field changes. -/
+theorem tellMerger_tasks (st : Stepping) (ti : Nat) :
+    let task := st.s.tasks.getD ti default
+    let out := (tellMerger st ti).s.tasks
+    out = st.s.tasks ∨ out = putTask st.s.tasks ti { task with reruns := joinReruns task [rolePlace task Reviewer] } := by
+  unfold tellMerger
+  rw [tellMergerApproval_tasks]
+  exact checkMergerApproval_tasks st ti
+
+theorem discardUnbackedApproval_tasks (st : Stepping) (task : Task) :
+    (discardUnbackedApproval st task).2.s.tasks = st.s.tasks := by
+  unfold discardUnbackedApproval
+  split <;> rfl
+
+/-- Entering a merge can queue its reviewer but does not change any other task field. -/
+theorem afterEntry_tasks (st : Stepping) (t : Task) (step : LineStep) :
+    let ti := (taskIndex st.s.tasks t.id).1
+    let task := st.s.tasks.getD ti default
+    let out := (afterEntry st t step).s.tasks
+    out = st.s.tasks ∨ out = putTask st.s.tasks ti { task with reruns := joinReruns task [rolePlace task Reviewer] } := by
+  unfold afterEntry
+  dsimp only
+  split
+  · exact Or.inl rfl
+  · split
+    · simpa only [oweRerun_tasks] using tellMerger_tasks (oweRerun st _ st.s.pullRequest.resetWhy) _
+    · split
+      · rw [tellMergerApproval_tasks]
+        exact checkMergerApproval_tasks st _
+      · exact Or.inl rfl
 
 /-- S3: a reset writes the reruns of the task at `ti` alone, where the approval read yes and the task stood at its merge
 (Go 095e77b9); anywhere else it writes no task. -/
