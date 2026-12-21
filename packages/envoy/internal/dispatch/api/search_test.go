@@ -734,6 +734,52 @@ func TestSearchLeadsWithEveryIssueTheQueryNamesByKey(t *testing.T) {
 	})
 }
 
+// A query that writes an operator holds a named issue to it on the vector the other keyword arms
+// test, the issue's row in search_items (searchNamedKeyMeets), and not on issues.search: the two
+// can differ, as where search_items holds each word of a slash-joined token that issues.search
+// holds whole. So for each query the named issue is on the page, in either mode, exactly when its
+// search_items vector matches the query's websearch_to_tsquery, read from search_items itself. The
+// excluded word of the first query is a part of the title's Dispatch/Legion/Envoy; the second
+// excludes a word the title holds alone, which leaves the issue out whichever vector is tested, and
+// the third one the title lacks, which keeps it in, so the check meets both outcomes.
+func TestANamedIssueMeetsTheQueryOnItsSearchItemsVector(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
+	named := createInteractionIssue(t, handler, "SRCH", "Dispatch/Legion/Envoy rollout", "").Key
+	ctx := context.Background()
+	for _, row := range []struct {
+		query string
+		// matches is what the issue's search_items vector must answer, or nil where that depends
+		// on how search_items reads a slash-joined token.
+		matches *bool
+	}{
+		{named + " -legion", nil},
+		{named + " -rollout", new(false)},
+		{named + " -harbour", new(true)},
+	} {
+		for _, mode := range []struct{ name, suffix string }{{"full search", ""}, {"keywords_only", "&keywords_only=true"}} {
+			t.Run(row.query+", "+mode.name, func(t *testing.T) {
+				body := searchResponse(t, handler, url.Values{"q": {row.query}}.Encode()+mode.suffix)
+				if body.Degraded != "" {
+					t.Fatalf("answered degraded %q; want the %s statement, not its fallback", body.Degraded, mode.name)
+				}
+				var matches bool
+				if err := database.Pool.QueryRow(ctx, `select search @@ websearch_to_tsquery('english', $1) from search_items
+					where kind = 'issue' and id = $2`, row.query, named).Scan(&matches); err != nil {
+					t.Fatalf("read %s's search_items vector against %q: %v", named, row.query, err)
+				}
+				if row.matches != nil && matches != *row.matches {
+					t.Fatalf("%s's search_items vector answers %t to %q, want %t", named, matches, row.query, *row.matches)
+				}
+				if listed := searchResultOf(body, "issue", named) != nil; listed != matches {
+					t.Fatalf("%s listed = %t, and its search_items vector answers %t to %q: results %v",
+						named, listed, matches, row.query, searchRowsOf(body))
+				}
+			})
+		}
+	}
+}
+
 // The keys a longer query names are the hyphen-form keys its plain words hold, wherever each
 // stands in its word, spelled as a whole-query key is spelled (searchKeyForms), in the query's
 // order, each once and at most contracts.SearchKindDepth of them. An excluded word or phrase
