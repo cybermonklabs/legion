@@ -87,6 +87,7 @@ var Unmodelled = map[string]map[string]string{
 		"Delegation":          "the one text answer operation a delegated token may call on it, and on its successor",
 		"DelegationState":     "the one state of a successor with several that a delegated token may send",
 		"DelegationRead":      "that a delegated token may call this computation, which stores nothing",
+		"BrokerRelay":         "that a refusal its handler relays is the secrets broker's, which a repeat replays under the broker's rule",
 	},
 	"routeRow": {
 		"Auth":                    "who may call the route, which its handler checks",
@@ -123,6 +124,7 @@ var Unmodelled = map[string]map[string]string{
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
+		"BrokerRelay":             "that a refusal its handler relays is the secrets broker's, which a repeat replays under the broker's rule",
 	},
 }
 
