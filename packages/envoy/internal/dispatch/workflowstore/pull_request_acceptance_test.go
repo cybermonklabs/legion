@@ -147,16 +147,80 @@ func TestIsLegionPRCountsAnyProjectsDaemon(t *testing.T) {
 }
 
 func TestAcceptanceForPRTakesTheDaemonsRunOnALegionPR(t *testing.T) {
-	pool := storetest.Open(t).Pool
-	acceptancePlan(t, pool, "LEG-1", 1)
-	latest := daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 4, commitOf("b"))
-	daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 2, commitOf("a"))
-	requirePRAcceptance(t, pool, 12, latest)
+	t.Run("newest daemon run", func(t *testing.T) {
+		pool := storetest.Open(t).Pool
+		acceptancePlan(t, pool, "LEG-1", 1)
+		latest := daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 4, commitOf("b"))
+		daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 2, commitOf("a"))
+		requirePRAcceptance(t, pool, 12, latest)
+	})
+
+	for _, fixture := range []struct {
+		name   string
+		proven bool
+	}{
+		{"proven acceptance", true},
+		{"unproven acceptance", false},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			pool := storetest.Open(t).Pool
+			acceptancePlan(t, pool, "LEG-1", 1)
+			start := startOf(implementer(uuid.NewString()), minute(1))
+			start.PullRequest = &StepPullRequest{Repo: acceptanceRepo, Number: 12}
+			putProvenDaemonRun(t, pool, start, minute(1))
+			requireLegionPR(t, pool, acceptanceRepo, 12, true)
+
+			maker := daemon
+			maker.Proven = fixture.proven
+			run := putAcceptanceRun(t, pool, daemonAcceptanceWrite("LEG-1", "default", 12, 1, 2, commitOf("a")), maker, minute(3))
+			if fixture.proven {
+				requirePRAcceptance(t, pool, 12, run)
+			} else {
+				assigneeAcceptance(t, pool, 12, 4, commitOf("a"))
+				requirePRAcceptance(t, pool, 12, Step{})
+			}
+		})
+	}
+
+	t.Run("no older fallback; fresh proof counts", func(t *testing.T) {
+		pool := storetest.Open(t).Pool
+		acceptancePlan(t, pool, "LEG-1", 1)
+		old := daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 1, commitOf("a"))
+		requirePRAcceptance(t, pool, 12, old)
+
+		unproven := daemon
+		unproven.Proven = false
+		putAcceptanceRun(t, pool, daemonAcceptanceWrite("LEG-1", "default", 12, 1, 3, commitOf("b")), unproven, minute(4))
+		requireLegionPR(t, pool, acceptanceRepo, 12, true)
+		requirePRAcceptance(t, pool, 12, Step{})
+
+		fresh := daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 5, commitOf("b"))
+		got, found, err := AcceptanceForPR(t.Context(), pool, "LEG-1", acceptanceRepo, 12)
+		head, accepted := AcceptedCommit(got)
+		if err != nil || !found || got.ID != fresh.ID || !accepted || head != commitOf("b") {
+			t.Fatalf("fresh acceptance of #12 = %q at %q (found %t, accepted %t), %v; want %q at bbbb…",
+				got.ID, head, found, accepted, err, fresh.ID)
+		}
+	})
+
+	t.Run("retro cannot accept", func(t *testing.T) {
+		pool := storetest.Open(t).Pool
+		acceptancePlan(t, pool, "LEG-1", 1)
+		retro := daemonAcceptanceWrite("LEG-1", "default", 12, 1, 1, commitOf("a"))
+		retro.Kind, retro.Place = new(StepKindRetro), new(0)
+		putProvenDaemonRun(t, pool, retro, minute(2))
+		requireLegionPR(t, pool, acceptanceRepo, 12, true)
+		requirePRAcceptance(t, pool, 12, Step{})
+	})
 }
 
 func TestAcceptanceForPRTakesTheAssigneesRecordOffLegion(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	want := assigneeAcceptance(t, pool, 12, 1, commitOf("a"))
+	unproven := daemon
+	unproven.Proven = false
+	putAcceptanceRun(t, pool, daemonAcceptanceWrite("LEG-1", "default", 12, 1, 2, commitOf("b")), unproven, minute(3))
+	requireLegionPR(t, pool, acceptanceRepo, 12, false)
 	requirePRAcceptance(t, pool, 12, want)
 }
 
@@ -266,38 +330,6 @@ func TestAcceptanceForPRSkipsALaterTesterRun(t *testing.T) {
 	tester.Role, tester.Type = new("tester"), new("testing")
 	putProvenDaemonRun(t, pool, tester, minute(4))
 	requirePRAcceptance(t, pool, 12, want)
-}
-
-func TestAcceptanceForPRRequiresProvenDaemonWriters(t *testing.T) {
-	pool := storetest.Open(t).Pool
-	acceptancePlan(t, pool, "LEG-1", 1)
-	person := assigneeAcceptance(t, pool, 12, 1, commitOf("a"))
-	unproven := daemon
-	unproven.Proven = false
-	putAcceptanceRun(t, pool, daemonAcceptanceWrite("LEG-1", "default", 12, 1, 2, commitOf("b")), unproven, minute(3))
-	requireLegionPR(t, pool, acceptanceRepo, 12, false)
-	requirePRAcceptance(t, pool, 12, person)
-
-	proven := daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 4, commitOf("c"))
-	requireLegionPR(t, pool, acceptanceRepo, 12, true)
-	requirePRAcceptance(t, pool, 12, proven)
-
-	putAcceptanceRun(t, pool, daemonAcceptanceWrite("LEG-1", "default", 12, 1, 6, commitOf("d")), unproven, minute(7))
-	requireLegionPR(t, pool, acceptanceRepo, 12, true)
-	requirePRAcceptance(t, pool, 12, Step{})
-}
-
-func TestAcceptanceForPRSkipsARetroWithAcceptanceRole(t *testing.T) {
-	pool := storetest.Open(t).Pool
-	acceptancePlan(t, pool, "LEG-1", 1)
-	retro := daemonAcceptanceWrite("LEG-1", "default", 12, 1, 1, commitOf("a"))
-	retro.Kind, retro.Place = new(StepKindRetro), new(0)
-	putProvenDaemonRun(t, pool, retro, minute(2))
-	requireLegionPR(t, pool, acceptanceRepo, 12, true)
-	requirePRAcceptance(t, pool, 12, Step{})
-
-	step := daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 3, commitOf("b"))
-	requirePRAcceptance(t, pool, 12, step)
 }
 
 func TestAcceptedCommitJudgesTheResultAndTheCommit(t *testing.T) {

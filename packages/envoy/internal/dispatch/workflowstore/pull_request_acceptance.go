@@ -10,14 +10,15 @@ import (
 
 // MadeByDaemon requires proof from the credential that first wrote the run.
 func (s Step) MadeByDaemon() bool {
-	return s.MadeBy.Proven && s.hasDaemonMaker()
+	return s.MadeBy.Proven && s.MadeByDaemonSession()
 }
 
-func (s Step) hasDaemonMaker() bool {
+// MadeByDaemonSession matches the stored maker's daemon session name without checking proof.
+func (s Step) MadeByDaemonSession() bool {
 	return s.MadeBy.Kind == "session" && contracts.IsLegionDaemonSession(s.MadeBy.ID)
 }
 
-// IsLegionPR reports whether a daemon run of the issue has ever named the pull request.
+// IsLegionPR reports whether a proven daemon run of the issue has ever named the pull request.
 func IsLegionPR(ctx context.Context, q store.Queryer, issueKey, repo string, number int) (bool, error) {
 	runs, err := IssueSteps(ctx, q, issueKey)
 	if err != nil {
@@ -63,7 +64,7 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 		}
 		if legion {
 			// IssueSteps already orders daemon runs by generation, start and ID.
-			if run.Generation == plan.Generation && run.hasDaemonMaker() {
+			if run.Generation == plan.Generation && run.MadeByDaemonSession() {
 				newest = &run.Step
 			}
 		} else if run.MadeBy.Kind == "user" && (newest == nil || laterAssigneeAcceptance(&run.Step, newest)) {
