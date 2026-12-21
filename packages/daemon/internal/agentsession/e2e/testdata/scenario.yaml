@@ -1,0 +1,108 @@
+# The mock model's answers for the harness's end-to-end tests (mockmodel's Scenario). A rule
+# answers each prompt that contains its match; the first rule that matches wins, so a rule whose
+# match contains another rule's match comes first.
+rules:
+  # A turn with bash, read, edit and a subagent.
+  - name: tools
+    match: e2e-tools
+    steps:
+      - text: I will write the file.
+        calls:
+          - name: bash
+            input: {command: "printf 'alpha\\nbeta\\n' > e2e-tools.txt && echo wrote-e2e-tools"}
+      - calls:
+          - name: read
+            input: {path: e2e-tools.txt}
+      - calls:
+          - name: edit
+            input: {path: e2e-tools.txt, old_string: beta, new_string: gamma}
+      - calls:
+          - name: task
+            input: {agent: worker, task: "e2e-child: write the child's file and report."}
+      - text: The parent's turn is done; the child reports when it ends.
+  - name: child-end
+    match: e2e-child-end
+    steps:
+      - text: The parent read the child's end.
+  - name: child
+    match: "e2e-child:"
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo child-ran > e2e-child.txt && echo child-ran"}
+      - text: "e2e-child-end: the child wrote its file."
+
+  # A duplicate delivery while its turn runs.
+  - name: dup
+    match: e2e-dup
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo start >> e2e-dup.marks; sleep 8; echo dup-finished"}
+      - text: e2e-dup done
+
+  # Recovery: a tool still running, one that exited, and one whose record is lost.
+  - name: long
+    match: e2e-long
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo start >> e2e-long.marks; sleep 15; echo long-finished"}
+      - text: e2e-long done
+  - name: exited
+    match: e2e-exited
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo start >> e2e-exited.marks; sleep 2; echo exited-finished"}
+      - text: e2e-exited done
+  - name: lost
+    match: e2e-lost
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo start >> e2e-lost.marks; sleep 300"}
+      - text: e2e-lost done
+
+  # Footprint: an idle session's turn leaves 64 KiB of tool output behind; a busy turn holds a
+  # model call (the mock holds its answer) or a tool for seconds; a resume answers at once; a long
+  # turn makes many quick steps.
+  - name: idle
+    match: e2e-idle
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "head -c 65536 /dev/zero | tr '\\0' x"}
+      - text: e2e-idle done
+  - name: busy-model
+    match: e2e-busy-model
+    steps:
+      - text: e2e-busy-model done
+        delay_ms: 10000
+  - name: busy
+    match: e2e-busy
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "sleep 8"}
+      - text: e2e-busy done
+  - name: resume
+    match: e2e-resume
+    steps:
+      - text: e2e-resume done
+  - name: steps
+    match: e2e-steps
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "true step {{step}}"}
+        repeat: 999
+      - text: e2e-steps done
+  - name: short-steps
+    match: e2e-short-steps
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "true step {{step}}"}
+        repeat: 49
+      - text: e2e-short-steps done

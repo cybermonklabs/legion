@@ -6,21 +6,24 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// Delayed is dsn reached through a TCP proxy on 127.0.0.1 that holds each chunk the client sends
-// for delay before passing it to the server, and passes the server's answers back at once: the
-// network between a daemon and a Postgres that is not on its machine. A client that waits for each
-// answer before it writes again - every statement outside a pipeline - pays delay once per round
-// trip, as many times as the statements it sends one after another. A chunk is held from the
-// moment the proxy reads it, not queued behind the hold of the chunk before, so a client that
-// writes without waiting is delayed once, not once per chunk. The proxy and every connection
-// through it close when the test ends, before the database is dropped (Database's cleanup is
-// registered first, so it runs after this one).
+// Delayed is dsn reached through a TCP proxy on a loopback address of its own (testport.LoopbackIP)
+// that holds each chunk the client sends for delay before passing it to the server, and passes the
+// server's answers back at once: the network between a daemon and a Postgres that is not on its
+// machine. A client that waits for each answer before it writes again - every statement outside a
+// pipeline - pays delay once per round trip, as many times as the statements it sends one after
+// another. A chunk is held from the moment the proxy reads it, not queued behind the hold of the
+// chunk before, so a client that writes without waiting is delayed once, not once per chunk. The
+// proxy and every connection through it close when the test ends, before the database is dropped
+// (Database's cleanup is registered first, so it runs after this one).
 //
 // The server the proxy dials is the one pgconn.ParseConfig reads from dsn, and the URL it answers
 // is rewriteDSN's, which reads that URL back with the same parser: this helper moves the host of
@@ -37,10 +40,41 @@ func Delayed(t testing.TB, dsn string, delay time.Duration) string {
 	return through
 }
 
-// listenProxy is a listener on 127.0.0.1 for a proxy to the server pgconn.ParseConfig reads from
-// dsn, that server's address, which the proxy dials, and dsn rewritten by rewriteDSN to reach the
-// listener, with TLS off where plain is set. proxy names the proxy in the refusal of a listen that
-// fails. Delayed, Outage and CommitFaults take their URLs from it.
+// Counted is dsn reached through a TCP proxy on a loopback address of its own (testport.LoopbackIP)
+// that passes bytes both ways as they come and counts the bytes the server sends: what the clients
+// that connect through it read from Postgres, protocol framing included. The proxy and every
+// connection through it close when the test ends, as Delayed's do; the URL it answers is
+// listenProxy's, as Delayed's is.
+func Counted(t testing.TB, dsn string) (string, *atomic.Int64) {
+	t.Helper()
+	listener, upstream, through := listenProxy(t, dsn, "the counting Postgres proxy", false)
+	p := startProxy(t, listener, upstream)
+	sent := new(atomic.Int64)
+	p.serve(func(client net.Conn) {
+		p.forward(client, copyToServer, func(client, server net.Conn) {
+			_, _ = io.Copy(countingWriter{client, sent}, server)
+		})
+	})
+	return through, sent
+}
+
+// countingWriter adds the bytes each write passes on to n.
+type countingWriter struct {
+	w io.Writer
+	n *atomic.Int64
+}
+
+func (c countingWriter) Write(b []byte) (int, error) {
+	n, err := c.w.Write(b)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+// listenProxy is a listener on a loopback address of its own (testport.LoopbackIP) for a proxy to
+// the server pgconn.ParseConfig reads from dsn, that server's address, which the proxy dials, and
+// dsn rewritten by rewriteDSN to reach the listener, with TLS off where plain is set. proxy names
+// the proxy in the refusal of a listen that fails. Delayed, Counted, Outage and CommitFaults take
+// their URLs from it.
 func listenProxy(t testing.TB, dsn, proxy string, plain bool) (net.Listener, string, string) {
 	t.Helper()
 	const named = "the database URL to proxy"
@@ -48,7 +82,7 @@ func listenProxy(t testing.TB, dsn, proxy string, plain bool) (net.Listener, str
 	if err != nil {
 		t.Fatalf("pgx refuses %s", named)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for %s: %v", proxy, err)
 	}
@@ -61,10 +95,11 @@ func listenProxy(t testing.TB, dsn, proxy string, plain bool) (net.Listener, str
 	return listener, net.JoinHostPort(target.Host, strconv.Itoa(int(target.Port))), through
 }
 
-// proxy is a TCP proxy on 127.0.0.1 to a Postgres: its listener, the server it dials, the
-// connections open through it and the goroutines that serve them. It closes, with every
-// connection through it, when the test ends, and a connection it takes after that is closed at
-// once. Delayed and Outage are proxies that differ in what they do with each connection.
+// proxy is a TCP proxy on a loopback address of its own (testport.LoopbackIP) to a Postgres: its
+// listener, the server it dials, the connections open through it and the goroutines that serve
+// them. It closes, with every connection through it, when the test ends, and a connection it takes
+// after that is closed at once. Delayed, Counted and Outage are proxies that differ in what they do
+// with each connection.
 type proxy struct {
 	listener net.Listener
 	upstream string
