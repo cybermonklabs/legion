@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -1744,7 +1745,11 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 					t.Fatalf("read lock_timeout before the progress read: %v", err)
 				}
 
-				if filled := served.embeddingProjectKeysFilled(caller.readCtx, tx); filled != read.want {
+				filled, err := served.embeddingProjectKeysFilled(caller.readCtx, tx)
+				if err != nil {
+					t.Fatalf("embeddingProjectKeysFilled: %v", err)
+				}
+				if filled != read.want {
 					t.Fatalf("embeddingProjectKeysFilled = %v, want %v", filled, read.want)
 				}
 
@@ -1768,4 +1773,115 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A statement that ends the progress read's savepoint and fails hands its error to the read's
+// caller, and the caller reads it as the bound ending a search statement. The bound can end the
+// ROLLBACK TO or the RELEASE as it ends any statement of the transaction, and either leaves the
+// transaction aborted: a read that answered over it, false or the done it read, would send the
+// caller on to a meaning statement that fails with SQLSTATE 25P02, which no caller reads as the
+// bound (embeddingProjectKeysFilled).
+//
+// Each row answers one statement of the end with the bound's error (boundEndsTheEndTx): the list
+// of ROLLBACK TO and RELEASE that a transaction of the present sends, or one of the two that a
+// transaction at a cut sends alone. The stand-in wraps the cut transaction itself, so it is the
+// cut's own refusal of the list (asof.Bind) that sends the end down its two statements. The fill
+// is recorded done, so a read whose end's error was lost answers true.
+//
+// The last row holds the read behind a lock too, so the read fails with 55P03 before its end
+// fails. The read hands back both errors, and the search classifies them as its bound ending the
+// statement (searchFailed): the 55P03 the read met first must not turn the search's timeout into
+// a failure.
+func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *testing.T) {
+	t.Parallel()
+	_, database, deps := newTestServer(t, testServerOptions{})
+	served := directServer(deps)
+	present := testwait.Context(t)
+	cut := databaseCut(t, database)
+	atCut := asof.WithCut(present, cut)
+	list := embeddingProjectKeysFilledUndo + "; " + embeddingProjectKeysFilledRelease
+	recordEmbeddingProjectKeyFill(t, database, true)
+	for _, row := range []struct {
+		name     string
+		ctx      context.Context
+		versions *store.TextVersions
+		ended    string
+		refused  []string
+		locked   bool
+	}{
+		{"a present transaction whose list of ROLLBACK TO and RELEASE the bound ends", present, nil, list, nil, false},
+		{"a cut transaction whose ROLLBACK TO the bound ends", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledUndo, []string{list}, false},
+		{"a cut transaction whose RELEASE the bound ends", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledRelease, []string{list}, false},
+		{"a present transaction whose read fails behind a lock and whose list the bound ends", present, nil, list, nil, true},
+	} {
+		// Not parallel: the last row locks the one progress row every row reads.
+		t.Run(row.name, func(t *testing.T) {
+			if row.locked {
+				defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
+			}
+			bound, _ := served.searchBounds(row.ctx)
+			read, err := served.beginMeaningRead(row.ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
+				versions: row.versions}, bound)
+			if err != nil {
+				t.Fatalf("begin the search's transaction: %v", err)
+			}
+			defer func() { _ = read.Rollback(present) }()
+			tx := &boundEndsTheEndTx{Tx: read, statement: row.ended}
+
+			filled, err := served.embeddingProjectKeysFilled(row.ctx, tx)
+			if !slices.Equal(tx.refused, row.refused) {
+				t.Errorf("the transaction refused %q, want %q: a cut transaction refuses the list of ROLLBACK TO and RELEASE, which is what sends the end down its two statements",
+					tx.refused, row.refused)
+			}
+			if filled || err == nil {
+				t.Fatalf("embeddingProjectKeysFilled = %v, %v with the bound ending %q, want false and that statement's error: a savepoint the end did not end leaves the transaction aborted, and its caller must end its search with the end's error",
+					filled, err, row.ended)
+			}
+			if !errors.Is(searchFailed(row.ctx, searchEndedAt(err, bound)), errSearchTimedOut) {
+				t.Errorf("the search classified %v as a failure, want its bound ending the statement (errSearchTimedOut): the error of the savepoint's end must reach the search as the bound's, ahead of any error of the read in the join",
+					err)
+			}
+			if !row.locked {
+				return
+			}
+			joined, ok := err.(interface{ Unwrap() []error })
+			if !ok {
+				t.Fatalf("embeddingProjectKeysFilled answered %v, want the end's error joined with the read's", err)
+			}
+			var codes []string
+			for _, each := range joined.Unwrap() {
+				var failure *pgconn.PgError
+				if errors.As(each, &failure) {
+					codes = append(codes, failure.Code)
+				}
+			}
+			slices.Sort(codes)
+			if !slices.Equal(codes, []string{"55P03", "57014"}) {
+				t.Errorf("embeddingProjectKeysFilled answered SQLSTATEs %q, want the read's lock bound (55P03) and the end's bound (57014) both", codes)
+			}
+		})
+	}
+}
+
+// boundEndsTheEndTx answers statement, one statement that ends the progress read's savepoint
+// (endEmbeddingProjectKeysFilledRead), with the error Postgres raises for a statement its bound
+// ended, SQLSTATE 57014, without sending it, and sends every other statement on the transaction
+// it wraps. A test cannot make the server end that one statement on cue. refused holds each
+// statement the wrapped transaction refused at its cut (asof.Bind).
+type boundEndsTheEndTx struct {
+	pgx.Tx
+	statement string
+	refused   []string
+}
+
+func (tx *boundEndsTheEndTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	if sql == tx.statement {
+		return pgconn.CommandTag{}, &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}
+	}
+	tag, err := tx.Tx.Exec(ctx, sql, arguments...)
+	var refusal *asof.RefusedError
+	if errors.As(err, &refusal) {
+		tx.refused = append(tx.refused, sql)
+	}
+	return tag, err
 }
