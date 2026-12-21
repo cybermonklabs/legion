@@ -317,18 +317,11 @@ func (r *Registry) NewFloatGaugeFunc(name, help string, fn func() float64) {
 // Gauge set
 // ---------------------------------------------------------------------------
 
-// GaugeSample is one series of a gauge set: the labels that name it, as Counter.Inc takes them,
-// and the value it reads.
+// GaugeSample is one named gauge series. A nonzero FloatValue overrides Value.
 type GaugeSample struct {
 	Labels     [][2]string
 	Value      int64
-	floatValue float64
-}
-
-// NewFloatGaugeSample supplies a fractional or non-finite value without changing the integer
-// representation of other samples in the same group.
-func NewFloatGaugeSample(labels [][2]string, value float64) GaugeSample {
-	return GaugeSample{Labels: labels, floatValue: value}
+	FloatValue float64
 }
 
 // gaugeSet is a labelled gauge whose series fn computes on each scrape.
@@ -518,8 +511,8 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 func writeSamples(w *bytes.Buffer, name string, samples []GaugeSample) {
 	lines := make([]string, len(samples))
 	for i, s := range samples {
-		if s.floatValue != 0 {
-			lines[i] = name + labelFormat(s.Labels) + " " + strconv.FormatFloat(s.floatValue, 'g', -1, 64) + "\n"
+		if s.FloatValue != 0 {
+			lines[i] = name + labelFormat(s.Labels) + " " + strconv.FormatFloat(s.FloatValue, 'g', -1, 64) + "\n"
 			continue
 		}
 		lines[i] = fmt.Sprintf("%s%s %d\n", name, labelFormat(s.Labels), s.Value)

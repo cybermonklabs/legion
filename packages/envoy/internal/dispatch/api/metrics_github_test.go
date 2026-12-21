@@ -304,6 +304,7 @@ func TestGitHubQuotaDispatchAtomicScrape(t *testing.T) {
 }
 
 func TestGitHubQuotaDispatchRefusals(t *testing.T) {
+	// Not parallel: changes the process-wide default logger.
 	var log bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
