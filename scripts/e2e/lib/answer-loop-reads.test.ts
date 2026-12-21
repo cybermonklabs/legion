@@ -4380,14 +4380,13 @@ host.describe("the controlled tmux broker fixture", () => {
     const registrars = {
       message: "pod-session registrars",
       entries: 3,
-      registration_audience: true,
+      registration_audience: false,
     };
     const rows = [
       { entries: [], want: 1 },
       { entries: [exchange], want: 1 },
       { entries: [exchange, { ...registrars, entries: 2 }], want: 1 },
       { entries: [{ ...exchange, kubernetes: false }, registrars], want: 1 },
-      { entries: [exchange, { ...registrars, registration_audience: false }], want: 1 },
       {
         entries: [exchange, registrars, { message: "pod-session registrar cannot log in" }],
         want: 1,

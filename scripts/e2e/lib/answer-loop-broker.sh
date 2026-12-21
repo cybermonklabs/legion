@@ -31,10 +31,11 @@ answer_broker_overlay() {
 }
 
 answer_broker_ready() {
+  # The fixture registers with the primary broker audience, not a second audience.
   jq -Rse --argjson pairs "$2" '
     (split("\n") | map(fromjson?)) as $lines
     | any($lines[]; .message == "token exchange" and .state == "on" and .kubernetes == true)
-      and any($lines[]; .message == "pod-session registrars" and .entries == $pairs and .registration_audience == true)
+      and any($lines[]; .message == "pod-session registrars" and .entries == $pairs)
       and all($lines[]; .message != "pod-session registrar cannot log in")
   ' "$1" >/dev/null
 }
