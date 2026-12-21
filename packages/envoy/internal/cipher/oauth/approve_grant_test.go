@@ -68,8 +68,12 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	release, _ := body[oauthwire.ExtraProxy].(map[string]any)
 	names, _ := release["names"].(map[string]any)
 	name, _ := names["DISPATCH_APPROVE_TOKEN"].(map[string]any)
-	if release["proxy_password"] != held || name["value"] != held || release["proxy_url"] != "http://proxy.test:3128" {
-		t.Errorf("the proxy release = %v; want the placeholder as the proxy password and DISPATCH_APPROVE_TOKEN's value", release)
+	password, _ := release["proxy_password"].(string)
+	if password != "airlock-"+strings.TrimPrefix(held, "agent-secrets-placeholder-approve-")+"-a-" || len("agent-secrets:"+password) > 57 {
+		t.Fatal("want an approval proxy password small enough for one Basic line")
+	}
+	if name["value"] != held || release["proxy_url"] != "http://proxy.test:3128" {
+		t.Error("want the unchanged approval placeholder as DISPATCH_APPROVE_TOKEN's value")
 	}
 	if _, named := name["variables"]; named {
 		t.Errorf("DISPATCH_APPROVE_TOKEN's entry = %v; want no variables member, since a capability's name keeps its own variable alone", name)
@@ -87,8 +91,8 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the grant %s: %v", grantID, err)
 	}
-	if byHash, err := grants.MintedByPlaceholder(context.Background(), grant.PlaceholderSHA256); err != nil || byHash.ID != grant.ID {
-		t.Fatalf("the grant by its placeholder's hash = %+v, %v", byHash, err)
+	if byHash, err := grants.MintedByPlaceholder(context.Background(), placeholder.Hash(password)); err != nil || byHash.ID != grant.ID {
+		t.Fatalf("the grant by its proxy password's hash = %+v, %v", byHash, err)
 	}
 	if len(grant.Scopes) != 1 || grant.Scopes[0] != "approve" || grant.Session != "ada-box-1" || grant.Extra[oauth.ClaimPerson] != person ||
 		grant.EntryDigest != approveSettings().EntryDigest {

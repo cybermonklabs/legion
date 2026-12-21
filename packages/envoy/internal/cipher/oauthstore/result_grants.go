@@ -48,6 +48,12 @@ func (g ResultGrants) MintedByPlaceholder(ctx context.Context, sha256Hex string)
 	return g.live(ctx, `placeholder_sha256 = $1`, sha256Hex)
 }
 
+// MintedByApplicationHashes attributes a refused application placeholder to
+// its live grant, which can have either historical or compact password hash.
+func (g ResultGrants) MintedByApplicationHashes(ctx context.Context, historical, compact string) (MintedGrant, error) {
+	return g.live(ctx, `placeholder_sha256 in ($1, $2)`, historical, compact)
+}
+
 // MintedByID is the live result grant id names, or ErrMintedGrantNotLive, an id that is no uuid
 // included. The database's clock decides whether it is live, in the query.
 func (g ResultGrants) MintedByID(ctx context.Context, id string) (MintedGrant, error) {
@@ -58,11 +64,11 @@ func (g ResultGrants) MintedByID(ctx context.Context, id string) (MintedGrant, e
 }
 
 // live reads the one result grant where names, if its end is after the database's now().
-func (g ResultGrants) live(ctx context.Context, where string, arg string) (MintedGrant, error) {
+func (g ResultGrants) live(ctx context.Context, where string, args ...any) (MintedGrant, error) {
 	var grant MintedGrant
 	var extra []byte
 	err := g.store.db(ctx).QueryRow(ctx, `select id::text, placeholder_sha256, subject, session, principal, scopes, extra, entry_digest, expires_at
-		from result_grants where `+where+` and expires_at > now()`, arg).
+		from result_grants where `+where+` and expires_at > now()`, args...).
 		Scan(&grant.ID, &grant.PlaceholderSHA256, &grant.Subject, &grant.Session, &grant.Principal, &grant.Scopes, &extra, &grant.EntryDigest, &grant.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return MintedGrant{}, ErrMintedGrantNotLive
