@@ -265,8 +265,9 @@ func (c *Client) Dismiss(ctx context.Context, recordID, approver string) (json.R
 
 // MachineLogins lists the machine logins the named person may revoke that can still reach a
 // secret: their own machines', the logins of their own pods (pods whose Kubernetes account the
-// broker's BROKER_POD_OPERATORS maps to them), and every service's whoever approved it, unexpired
-// or expired with a session still running.
+// broker's BROKER_POD_OPERATORS maps to them, and pods of a role namespace whose owner label named
+// them at their login), and every service's whoever approved it, unexpired or expired with a
+// session still running.
 func (c *Client) MachineLogins(ctx context.Context, approver string) (json.RawMessage, error) {
 	query := url.Values{"approver": {approver}}
 	return c.do(ctx, http.MethodGet, "/v1/launcher-credentials?"+query.Encode(), nil)
@@ -274,8 +275,9 @@ func (c *Client) MachineLogins(ctx context.Context, approver string) (json.RawMe
 
 // RevokeMachineLogin relays a person's revoke of a machine login; the broker allows anyone signed
 // in for a service's login, only the person who approved it for a person's machine login, and only
-// the person BROKER_POD_OPERATORS maps the pod's account to for a person's pod login, although
-// such a login carries a service.
+// the login's person for a person's pod login, although such a login carries a service: the person
+// BROKER_POD_OPERATORS maps the pod's account to, or, for a pod of a role namespace, the person its
+// owner label named at its login.
 func (c *Client) RevokeMachineLogin(ctx context.Context, credentialID, approver string) (json.RawMessage, error) {
 	body, err := Decision{Approver: approver}.body()
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -546,12 +547,39 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 	case intake.DispatchArtifactChangesRequested:
 		fact.ChangesRequestedVersion, fact.ChangesReason, fact.ChangesRequestedMark = read.Version, read.Reason, read.Mark
 	}
+	// Dispatch's review list of the document, read at most once for the call, and only by what
+	// needs it: what this read found of the person's review of a version below the latest
+	// (olderReview) and the basis check (registrationBasis) both take its one answer, and a failed
+	// read answers the one readFailure either refuses the call with. Both decide on who approved,
+	// so the read logs its newest review where that is an approval Dispatch does not record as a
+	// person's (intake.NotAPersonsApprovalLine), once, right after the read, with read `reviews`,
+	// whatever the approval read showed, since the two reads share no review id.
+	reviews := sync.OnceValues(func() ([]dispatch.Review, error) {
+		list, err := s.dispatch.Reviews(r.Context(), artifactID)
+		if err != nil {
+			return nil, &readFailure{what: "the reviews of " + artifactID, err: err}
+		}
+		if len(list) > 0 {
+			intake.LogRefusedReview(s.log, root.Key, artifactID, list[0], "read", "reviews")
+		}
+		return list, nil
+	})
+	// The person's review of an older version travels with every version-mode registration,
+	// with a basis or with none. Hash-mode reads already carry Dispatch's approval and verdict
+	// through ReadApproval and registeredVerdict.
+	if len(s.steps) > 0 && approval.DigestOwed == nil {
+		var err error
+		if fact.OlderApproval, fact.OlderChanges, err = olderReview(approval, reviews); err != nil {
+			s.refuseFailedRead(w, r, err)
+			return
+		}
+	}
 	// A basis is checked against everything Dispatch shows of it and of the root, and recorded with
 	// the registration, or the call is refused and records nothing. Every registration of the spec
 	// step records the view fact (R4): on a basis, the ancestor it rests on, which the basis check
 	// read the root as a view on; otherwise whatever viewFact reads.
 	if req.basisNamed() {
-		if fact.Basis, ok = s.registrationBasis(w, r, grant, req, step, root, artifactID, approval); !ok {
+		if fact.Basis, ok = s.registrationBasis(w, r, grant, req, step, root, artifactID, approval, reviews); !ok {
 			return
 		}
 	}
@@ -603,6 +631,42 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 		s.gateRead(r.Context(), req.Issue)
 	}
 	s.applyFact(w, r, id, fact, GateRegisterResponse{})
+}
+
+// olderReview is what the approval read shows of a person's newest review of a version below
+// the document's latest: an approval the step keeps, or the mark of a changes request that
+// answers an approval the step holds. It carries at most one, and neither for any other review.
+// A late event below the registered version changes nothing (workflow's artifactIgnored), so
+// the registration's read is that review's only carrier then, with a basis or with none.
+//
+// Dispatch shows stale only for an older approval and changes_requested for a changes request.
+// Awaiting hides which kind of review it names, so the call's one review-list read settles it:
+// only the newest review, a person's (dispatch.Review.ByPerson) and of the same version, may be
+// carried. A review made between the reads names the latest version or the open request's, not
+// that older version. A failed list read answers that read's error, and the call is refused.
+func olderReview(approval dispatch.Approval, reviews func() ([]dispatch.Review, error)) (*record.PersonApproval, *record.EventMark, error) {
+	if approval.Version == nil || *approval.Version >= approval.LatestVersion || !approval.ByPerson() {
+		return nil, nil, nil
+	}
+	version, mark := *approval.Version, record.EventMark{Seq: approval.Seq, At: approval.At}
+	state := approval.State
+	if state == "awaiting" {
+		list, err := reviews()
+		if err != nil {
+			return nil, nil, err
+		}
+		state = ""
+		if len(list) > 0 && list[0].Version == version && list[0].ByPerson() {
+			state = list[0].State
+		}
+	}
+	switch state {
+	case "stale", "approved":
+		return &record.PersonApproval{Version: version, Mark: mark}, nil, nil
+	case "changes_requested":
+		return nil, &mark, nil
+	}
+	return nil, nil, nil
 }
 
 // stepBasisMoves is how many times the basis of step of issue has moved in its generation, as
@@ -705,11 +769,11 @@ func (s *server) gateIssue(w http.ResponseWriter, r *http.Request, issue string)
 // refusal names, retries. It returns the approval it read.
 //
 // For register_gate this is the one read of the root's document's approval, which
-// intake.ReadApproval and registrationBasis both take, so it logs here, once, right after the read
-// and before any check refuses the call, an approval it shows that Dispatch does not record as a
-// person's (intake.RefusedApproval), with read `approval`. A document Dispatch does not have shows
-// no review and logs nothing. register_plan decides nothing on who approved, so its read logs
-// nothing.
+// intake.ReadApproval, olderReview and registrationBasis take, so it logs here, once, right after
+// the read and before any check refuses the call, an approval it shows that Dispatch does not
+// record as a person's (intake.RefusedApproval), with read `approval`. A document Dispatch does not
+// have shows no review and logs nothing. register_plan decides nothing on who approved, so its read
+// logs nothing.
 func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifactID, issue, operation string) (dispatch.Approval, bool) {
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
@@ -1897,9 +1961,12 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 		route: "signoff", fact: fact, response: SignOffResponse{}})
 }
 
-// closeRoot ends the architect's tree while its root has started no phase — admitted, or waiting
-// on a person (workflow's closeRoot): the root's own architect only, with a reason Dispatch takes
-// as a message. It writes done in Dispatch before the daemon records the close (acceptStatus), as
+// closeRoot ends the architect's tree before any of its work ran — its root admitted, waiting on a
+// person, or held with no worker's turn, commit or open pull request (workflow's closeRoot): the
+// root's own architect only, with a reason Dispatch takes as a message. For a held root it first
+// answers what the record alone refuses (refusedBeforeRead), then reads the root's branches on
+// GitHub (heldRootRead), which the fact carries to the workflow's judgement. It writes done in
+// Dispatch before the daemon records the close (acceptStatus), as
 // signOff writes retro, so Dispatch refuses it while a child of another project is open.
 func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	var req RootCloseRequest
@@ -1920,7 +1987,9 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	// reader is the server's own, so the daemon refuses exactly what Dispatch refuses
 	// (dispatchbody.Check). That one read answers the ask block too: the post's marker is an
 	// HTML comment, which the document parser refuses, and the server reads a refused body for the
-	// card its reader would draw all the same (pmdoc.FindDecisionCard).
+	// card its reader would draw all the same (pmdoc.FindDecisionCard). The fact carries no read
+	// of a held root yet, so this measures the longer of the close's two posts
+	// (intake.CloseRoot.Message).
 	if over := dispatchbody.Check(record.LongestPost(fact.Message())); over != nil {
 		// What the reason is refused for decides what the architect does about it. An ask block
 		// is refused however short the reason is, since a question in a message is one nobody can
@@ -1940,6 +2009,14 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fact.By, fact.Generation = grant.Claim, recorded.Generation
+	if recorded.Phase == phase.Held {
+		if s.refusedBeforeRead(w, r, fact) {
+			return
+		}
+		if fact.Held, ok = s.heldRootRead(w, r, recorded); !ok {
+			return
+		}
+	}
 	var judge acceptJudge
 	if s.acceptance != nil {
 		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, bool, error) {
@@ -2032,8 +2109,8 @@ type acceptAct struct {
 //     over nothing written after it (writeBack), and the refusal is answered, or 500
 //     FACT_APPLY_FAILED for the failure, each naming a write back that could not be made or that
 //     Dispatch did not settle, which may have landed. That read is the one to write back, not the
-//     status of the phase the issue stands in (workflow.PhaseStatus), which is none for admitted
-//     and awaiting_person, the two phases close_root takes.
+//     status of the phase the issue stands in (workflow.PhaseStatus), which is none for admitted,
+//     awaiting_person and held, the phases close_root takes.
 //
 // So the acceptance or the close that sign_off or close_root makes is in Dispatch before the
 // daemon records it, and every other project's daemon reads it so. The judgement of step 2 can

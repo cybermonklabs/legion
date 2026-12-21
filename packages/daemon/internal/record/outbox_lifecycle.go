@@ -440,9 +440,10 @@ func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
 
 // IsCommitID says whether id is a full commit id as GitHub writes one: 40 lower-case hex digits
 // of a SHA-1 repository, or 64 of a SHA-256 one. It is the rule the decoder holds each of
-// TaskBranch.Heads to, so a writer of those heads refuses what it refuses. leakguard's isObjectID
-// is the same check, kept twice: an import either way would pull the other package's dependencies
-// into this one for one line.
+// TaskBranch.Heads to, so a writer of those heads refuses what it refuses, and the rule intake
+// holds the head of Dispatch's check.state_changed to. leakguard's isObjectID is the same check,
+// kept twice: an import either way would pull the other package's dependencies into this one for
+// one line.
 func IsCommitID(id string) bool {
 	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == ""
 }

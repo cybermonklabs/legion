@@ -153,8 +153,8 @@ that the App is installed.
 
 Legion uses three GitHub Apps, each installed on the owner of every repository Legion works: an
 implement App, a review App and an Envoy App. With App keys, the daemon mints each agent's token
-on one owner's installation, narrowed to its role's set. A token reaches every repository that
-installation holds, which the account chooses when it installs the App. The role token sets are:
+on an owner's installation at its role's permission set. The token reaches every repository the
+account selected when it installed the App. The role token sets are:
 
 | App for role | Write | Read |
 | --- | --- | --- |
@@ -215,6 +215,21 @@ commit statuses of each open head from GitHub where the Envoy App's token holds 
 permission, and the settlement names each one with its state.
 Whether the merge happens is GitHub's to decide, under the rules that repository sets.
 
+The daemon's GitHub consumer also hears the messages of cipher's GitHub Event Streams subscriber,
+on `notifications.github.<owner>.<repo>.stream.<number>.<type>` under each repository it hears:
+GitHub's `merge_conflict`, `head_changed`, `state_changed`, `review_submitted` and
+`check_suite_status_changed`, with the envelope source `github` and GitHub's CloudEvent as the
+payload, and cipher's own `read` of the pull request and `unwatched` notice, with the source
+`envoy`. The subject names the pull request: the repository is the heard one whose subject prefix
+is the subject's, and the number is the token after `stream`. A `merge_conflict`, a `read` and an
+`unwatched` each decode to a fact and the four other types to none, and nothing acts on them yet:
+this release takes them without giving them up, so it can run before cipher publishes any. The
+daemon gives up, as `undecodable`
+([A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)), a
+stream message of a type cipher does not publish or of another source than its type's, one whose
+subject prefix two heard repositories share, and a `read` or `unwatched` whose payload breaks its
+contract: a `read` names `head_sha` and an RFC 3339 `read_at`, and an `unwatched` its `reason`.
+
 The read as the workflow runtime starts and the read after a handoff can bring the record up
 to date when a GitHub webhook is still waiting behind the daemon's GitHub consumer or never
 arrives — GitHub can fail to deliver one, and Dispatch's redelivery sweep asks GitHub for it again
@@ -250,9 +265,17 @@ webhook or a separate read:
   A merged answer ends that reader without a head follow, mergeability fact or review read.
   The merge-queue read and the read of linked pull requests also record merges.
   The task's start and handoff reads apply a close without merging as its webhook would.
-  A merge into a non-default branch that the daemon records as the head of another Legion
-  issue's pull request in the same project and repository closes nothing and tells the
-  architect above a child, or the root's own architect, `pr-merged-into-base`. A merge into
+  A merge into another Legion issue's branch closes nothing and tells the architect above a
+  child, or the root's own architect, `pr-merged-into-base`. Such a branch is a non-default
+  branch that the daemon records as the head of another Legion issue's pull request in the same
+  project and repository, or whose name is another issue's Legion branch (`legion/<KEY>`, a
+  task's branch of it, or the join branch of either), whether or not that issue has a pull
+  request yet, and whether or not this daemon's project holds that issue. A change merged into
+  another issue's join branch, directly or through another base, does not reach its task's branch
+  on its own: nothing Legion records merges the join into that branch again unless the task's join
+  row runs again (a retry, a repair or a later join). Legion opens no production check, records no
+  wait and closes no other task's pull request for this path, including when such a run carries
+  the change on. The notice names the pull request that merged into the join branch. A merge into
   any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
   request of the issue holds its close, where its close waits for its checks and for the issues
   beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
@@ -264,12 +287,14 @@ webhook or a separate read:
   the task's branch on GitHub again, judges the wait of the merge again, and tells
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
   moves the issue on.
-  The merge of the pull request of the task that merges closes each other task's open pull
-  request, with the comment `Merged in #<n>.`, written once: a close that runs again after an
-  answer that was lost reads the pull request's comments for the comment's hidden key before it
-  writes again.
-  A close of such a pull request after that merge tells the architect nothing and reads no
-  branch, since the work it holds merged.
+  The merge of the pull request of the task that merges, into a branch that is not another
+  issue's, closes each other task's open pull request, with the comment `Merged in #<n>.`. Its
+  merge into another issue's branch closes them, with the same comment, once a later merge carries
+  it to a branch that is not another issue's (the base's merge into the default branch), whether
+  the issue is done by then or not; a path through another issue's join branch closes none. A
+  close of such a pull request after that merge, or after the merge that carried it on, tells the
+  architect nothing and reads no branch, since the work it holds merged.
+  The comment is written once: after a lost answer, the retry looks for the comment's hidden key before it writes again.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
@@ -337,12 +362,8 @@ stretch of starts shows that the start read recovers nothing only where both `re
 `failed` stay 0.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
-lists for each App the daemon holds a key for (`GET /app/installations`) on an owner one of the
-project's repositories is on. An installation on any other owner gets an INFO line instead
-(`github rate reading: the project names no repository of the installation's owner, so this daemon
-does not read it`): the reading's token names one of the project's repositories on the owner, so
-this daemon mints none there, and a daemon of a project with repositories there reads it. Two
-roles of one App read it once, using whichever role holds a key. A pass runs
+lists for each App the daemon holds a key for (`GET /app/installations`). Two roles of one App
+read it once, using whichever role holds a key. A pass runs
 as the workflow runtime starts, and each next one ten minutes after the last, or earlier, 45
 seconds before the earliest counter reset the reading knows of that no pass has read in its last
 minute. A reset already in its last minute when a pass ends, because the pass began outside it,
@@ -421,10 +442,11 @@ where it read the core counter before it failed, so the pass before them still r
 installation the list no longer holds is forgotten with them. A reading that fails in a counter's
 last minute still counts as that minute's reading, so a failing installation is read once there
 rather than pass after pass. An installation that a secondary limit holds, because GitHub
-answered one of the daemon's calls with that installation's token with one, is sent nothing until
-the end GitHub asked for (its `Retry-After`, else a minute, at most an hour), and its line carries
-the hold as its `error`; a primary limit holds no reading, since its refusal still names the spent
-counter. A line's `error` holds at most 1,024 bytes: a longer one, such as a refusal carrying
+answered one of the daemon's calls with that installation's token with one, is sent nothing for
+the full wait GitHub names: `Retry-After`, else until `x-ratelimit-reset` when the answer has no
+requests remaining, else one minute.
+Its line carries the hold as its `error`. A primary limit holds no reading, since its refusal still
+names the spent counter. A line's `error` holds at most 1,024 bytes: a longer one, such as a refusal carrying
 GitHub's whole body, is cut at a whole character and ends with the length it was cut from. Each
 pass lists every App before it reads any installation, then reads the installations of every App
 in a counter's last minute first, the soonest reset first, then the rest. When the daemon holds an
@@ -497,24 +519,27 @@ account can install them.
 An install of the Envoy App sends that account's repository events to your listener and adds an
 installation that Dispatch searches.
 An install of a role App counts as every other installation of it does, because the daemon
-keeps no list of owners.
+keeps no list of owners, but it gives a role a directory only where a repository of the role's
+claim is of the account.
 An account that installs the implement App gets a directory with that App's write token in the
-gh bundle of every role that acts as that App, from the next bundle the daemon builds: the
-implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the
-issue's plan does not define, and each role of an issue's plan of the type implementation.
-An install of the review App gives every other role that App's token the same way, and the
-controller its read-only one.
-The account's name joins the owners that each later launch of that App's roles is told in the
-`Legion addressing` line of its prompt.
+gh bundle of each role that acts as that App and whose claim names a repository of the account,
+from the next bundle the daemon builds: the implementer, the merger, each role of `roles` whose
+`github_app` is `implement` and that the issue's plan does not define, and each role of an issue's
+plan of the type implementation.
+An install of the review App gives each other such role that App's token the same way, and the
+controller its read-only one where a live issue of the project is on a repository of the account.
+Once a live issue of the project is on a repository of the account, the account's name joins the
+owners that each later launch of that App's roles is told in the `Legion addressing` line of its
+prompt.
 Under the tmux runtime a running pane holds the new directory within a minute, at the daemon's
 next refresh.
-Under `runtime: kubernetes` the bundle is each role's Secret, and a pod projects the directories
-of its creation, an issue pod only those that both role Apps' bundles hold.
-So once both role Apps are installed on the account, each live issue pod keeps running without
-that directory: an owner the pod lacks is drift that drains, which opens no update round, and the
-issue's next pod, made after the pod's idle release, projects the new directory.
+Under `runtime: kubernetes` the bundle is each role's Secret, and each role of a pod projects the
+directories of its own bundle as they were at the pod's creation.
+So each live issue pod keeps running without that directory: an owner the pod lacks opens no
+update round, and the issue's next pod, made after the pod's idle release, projects the new
+directory.
 The controller's pod runs the review App alone and no round covers it: after the review App's
-install it is replaced at its next launch.
+install on an account a live issue's repository is of, it is replaced at its next launch.
 An uninstall opens no round and replaces no pod: the next bundle holds no directory for the
 account, a pane loses its directory at the next refresh, and a running pod keeps one that the
 daemon refreshes no more.
@@ -759,6 +784,15 @@ What each part is for:
   accepted and read for nothing: the loader warns once per project that sets it, `legion start`
   logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
+- **`projects.<KEY>.review_on_github`** (optional) is the review the project's reviewer submits on
+  GitHub: `approve`, the default, or `comment`. With `approve`, the reviewer's own `APPROVE` or
+  `REQUEST_CHANGES` decides its review round, and the merger asks the reviewer to approve a base
+  merge where a repository rule requires a fresh approval. With `comment`, the reviewer submits a
+  `COMMENT` review, which decides nothing, and sends its verdict, `approve` or `changes`, when it
+  completes; the merger asks it for no approval, and no review of the review App decides a round.
+  A review from an account with write access to the repository decides as it does under
+  `approve`. This release refuses `comment`, naming the key, because its reviewer cannot yet send
+  its verdict when it completes, so no review would decide a round.
 - **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
   Every project runs the current role prompts, skill rows, task agents and controller input policy.
 
@@ -973,8 +1007,17 @@ What each part is for:
   `release` and `create` for a tag — hears nothing.
   Its GitHub intake hears completed runs even on a repository no issue names.
   A run fails when it ends `failure`, `timed_out`,
-  `startup_failure` or `cancelled`, and each failed run is one alert keyed
-  `run/<owner>/<repo>/<run id>/<attempt>`, so a re-run that fails again alerts again.
+  `startup_failure` or `cancelled`, and each failed run is an alert keyed
+  `run/<owner>/<repo>/<run id>/<attempt>`, so a re-run that fails again is another failed run.
+  The failed runs of one workflow that end within 15 minutes of the first share the first run's
+  alert and its key, so an outage that fails every run posts one line rather than one for each run.
+  From the second run on, the alert's text is that run's, followed by how many failed runs share
+  the alert, when the first of them ended and which is the newest, whose link the alert carries.
+  A run delivered again keeps the alert it shared.
+  A failed run 15 minutes or more after the first opens a new alert, and so does the first failed
+  run that ends after a successful run of the workflow.
+  The daemon keeps these alerts in memory, so after it starts again a workflow's next failed run
+  opens a new alert.
   A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event
   the entry names, started before it ended: that newer run's own end decides. The daemon reads the
   workflow's newest runs from GitHub as the implement App, and a cancelled run whose read fails
@@ -1224,6 +1267,17 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
+- **`consumer_names`** (optional) is how the daemon names its four durable consumers,
+  `legion-go-<project>-dispatch`, `-github`, `-wake` and the hand-off consumer
+  `legion-go-<token>-answers`, `<token>` the project's letters and digits in lower case: `fixed` (the default) keeps those names,
+  and `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's
+  `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an
+  empty string or any other value is refused. Set `fresh` once the operator's
+  consumer-names cutover is done: a daemon on `fixed` stops at its start, and at its next NATS
+  reconnect, once the cutover has marked its project's store done, and one on `fresh` refuses to
+  open its consumers until then. On `fresh`, each consumer's calls go on a NATS connection of its
+  own, `<logical>/<id>`, which presents the daemon's own credential. The boot logs the mode before
+  any NATS connect, and `legion state` reports it as `settings.consumer_names`.
 - **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected
   ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
@@ -1244,9 +1298,8 @@ What each part is for:
 - **`runtime.kubernetes.setup`** (optional) is a command, as an argv, that every role, in its own
   namespaces, runs before each start of its Oh My Pi. It runs in the role's working directory with
   the role's environment, and its `git` answers `https://github.com` from the role's gh bundle:
-  the role's own App token on every owner that App is installed on, with the role's own
-  permissions, each reaching every repository that owner's installation holds, and the
-  controller's read-only. Oh My Pi starts only once it exits 0; a failure is a failed launch, and
+  the role's own App token on each owner that App is installed on, at the role's permissions,
+  and the controller's read-only token. Oh My Pi starts only once it exits 0; a failure is a failed launch, and
   its output is in the role's log. It may install an Oh My Pi plugin marketplace from GitHub. Such
   an install renames a directory in the role's home overlay, which stopped the pod's gVisor
   sandbox until legion-v19.18.1 mounted that overlay with `userxattr` (gVisor could not write its
@@ -2512,9 +2565,9 @@ Closing the terminal leaves the project without one, and the daemon logs
 ### Alerts
 
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
-Each failed watched run has the key
-`run/<owner>/<repo>/<run id>/<attempt>`. Each `claim-write-refused`, `session-store-fault`,
-`worker-stalled`, or `stall-stopped` notice has the key `outbox/<row id>`.
+A failed watched run has the key `run/<owner>/<repo>/<run id>/<attempt>` of the first failed run
+of its workflow within 15 minutes, which may be the run itself. Each `claim-write-refused`,
+`session-store-fault`, `worker-stalled`, or `stall-stopped` notice has the key `outbox/<row id>`.
 
 Each alert is one WARN line of the daemon's log, `legion alert`, with the fields `project`,
 `kind`, `issue` (the project key for an alert about no issue), `role` where the alert names one,

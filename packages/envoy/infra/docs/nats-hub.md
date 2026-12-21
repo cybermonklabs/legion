@@ -144,7 +144,10 @@ It refuses:
 
 - `machineId`: the user of one host, whose listener and sessions all connect as it, granted
   `HostPermissions(machineId)` (see [Permission sets](../README.md#permission-sets)). Give it the
-  listener's own `machineId`: the set names that machine's durable consumer and queue group.
+  listener's own `machineId`: the set names that machine's durable consumer and queue group. The set
+  holds no stream's create or update, so that listener (`ENVOY_LISTENER_ROLE=host`) creates and
+  raises no stream or bucket: a listener of a user of its own (`listener` or `listenerMachineId`)
+  makes them first.
 - `listenerMachineId`: the user of one listener alone, which no session shares, granted
   `ListenerHostPermissions(listenerMachineId)`: the listener's own set, the session consumers'
   calls included, with a plain `notifications.>` subscribe nothing
@@ -212,8 +215,11 @@ replica count above 1, so the programs that use it run with `ENVOY_NATS_REPLICAS
 hub's own listener sets none), and at 1 neither sends a raise.
 
 The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_interests`,
-`envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state` and
-`envoy_dpop_proofs`, with `envoy_webhook_redelivery` for `DispatchPermissions` alone.
+`envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state`,
+`envoy_merge_state` and `envoy_dpop_proofs`, with `envoy_webhook_redelivery` for
+`DispatchPermissions` alone.
+`ListenerPermissions`, and the sets built on it, also hold `$JS.API.STREAM.PURGE.KV_envoy_merge_state`,
+which retires one merge-state key's old generation.
 Each is granted to every one of these users, and
 [Permission sets](../README.md#permission-sets) says what that lets a session on a host write.
 A listener whose user's grant does not yet carry `envoy_known_sessions` runs without that bucket
@@ -228,26 +234,6 @@ probe waits only on the subject it made for that session, and the relay moves a 
 reply whose subject names the session the frame was sent to.
 It needs no rule of its own; [Permission sets](../README.md#permission-sets) names the entries
 that carry it.
-
-The sets of a user no session shares, `ListenerPermissions` and `ListenerHostPermissions`, alone
-hold the session consumers' calls on every consumer of the stream (`$JS.API.CONSUMER.CREATE`,
-`INFO`, `DELETE` and `MSG.NEXT` on `ENVOY_NOTIFICATIONS.*`, the create with a filter subject on
-`ENVOY_NOTIFICATIONS.*.>`, `$JS.ACK.ENVOY_NOTIFICATIONS.*.>`, and the stream's consumer list
-`$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS`, which a listener that starts relaying every session
-at once reads instead of one info each), with which a listener keeps one pull consumer per
-session. A NATS wildcard is a whole token, so those entries reach every consumer of the stream,
-other listeners' and Dispatch's included, which is why a user any session shares holds none:
-`HostPermissions` and `DispatchPermissions` keep their per-durable scope. A listener connecting as
-a `machineId` or a `dispatchMachineId` user therefore keeps its own durable alone and refuses
-every registration that asks for consumer delivery `503 no_grant`, so a session registering
-through it is not registered at all and receives nothing until its listener's grant carries the
-session consumers. The same two sets end with the session consumers' selection bucket
-`envoy_session_consumers`'s leader read and key writes, and none of its stream's create or update
-(`natsgrant.KVRecordStore`), so a listener keeps each session's current consumer name there in
-the fresh consumer naming mode and never makes the bucket itself
-([Permission sets](../README.md#permission-sets)). Every set above subscribes to the role lanes in
-the queue group every listener shares, `envoy-roles`, beside the machine's own, since each user
-runs a listener.
 
 The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
 subject of the task bucket `legion_tasks`.
@@ -974,6 +960,15 @@ The release that adds `$JS.API.STREAM.NAMES` to the listener grant adds that sub
 `listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a
 hub to it replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A
 clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that takes every stream's create and update out of `HostPermissions`, and adds a
+subscribe deny of `notifications.ci.>` to every set built on the listener grant but the edge
+listener's and Dispatch's (`ListenerPermissions`, `ListenerHostPermissions`,
+`WebhookListenerHostPermissions`; `HostPermissions` had it), changes the rendered users of every
+hub with a `listener`, a `machineId` or a `listenerMachineId` user:
+upgrading such a hub to it replaces its VM once, with the outage below, and a hub with none of them
+keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)). Its host listener then starts only
+where the notification stream and the buckets it opens already exist.
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
