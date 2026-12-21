@@ -1034,6 +1034,64 @@ func TestTheKeptCountsManifestIsTheMigrations(t *testing.T) {
 	}
 }
 
+func TestTheFillRecountsAnAskAfterCanonicalLoginChanges(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const ask = "00000000-0000-4000-8000-000000000001"
+	w := &keptWorld{
+		t: t, ctx: t.Context(), database: database,
+		pools: [2]*store.Pool{database.Pool, database.Pool},
+		ids:   keptIDs{ask: ask},
+	}
+	// The earlier definition did not trim non-breaking spaces around the source's author.
+	w.exec(`create or replace function public.user_threads_login(p_author_id text) returns text
+		language sql immutable as $$ select lower(btrim(p_author_id, E' \t\n\x0b\f\r')) $$`)
+	var oldManifest string
+	if err := database.Pool.QueryRow(w.ctx, keptCountManifestSQL).Scan(&oldManifest); err != nil {
+		t.Fatal(err)
+	}
+	w.workers = [2]*KeptCounts{
+		{Pool: database.Pool, manifest: oldManifest},
+		{Pool: database.Pool, manifest: oldManifest},
+	}
+	w.replica(`
+		insert into asks (id, issue_key, author, question)
+			values ($1::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which way?');
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('comment', 'private-citer', 'comment', 'author', 'live', '{}', now(), $2::jsonb, 0);
+		insert into refs (from_kind, from_id, to_kind, to_id, kind)
+			values ('comment', 'private-citer', 'ask', $1, 'mentions')`,
+		ask, "{\"kind\":\"user\",\"id\":\"\u00a0alice\u00a0\"}")
+	w.settle()
+	w.requireStored(ask, "under the old normalization")
+	read := func(checks keptChecks) int {
+		return w.kept(database.Pool, keptAlice, []string{ask}, checks)[ask]
+	}
+	if got := read(keptChecks{}); got != 0 {
+		t.Fatalf("the old stored count for Alice was %d, want 0", got)
+	}
+	migration, err := store.MigrationText(20261217170928)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.exec(migration)
+	if got := read(keptChecks{}); got != 1 {
+		t.Fatalf("after the login migration and before the fill, Alice's live count = %d, want 1", got)
+	}
+	if got := read(keptChecks{noStorageCheck: true}); got != 0 {
+		t.Fatalf("without the storage identity check, Alice's stale count = %d, want 0", got)
+	}
+	for _, worker := range w.workers {
+		worker.manifest = ""
+	}
+	// Run the next scheduled scans now. No write marked the ask when the function changed.
+	w.settle()
+	w.requireStored(ask, "after filling counts under the new normalization")
+	if got := read(keptChecks{}); got != 1 {
+		t.Fatalf("after the fill, Alice's stored count = %d, want 1", got)
+	}
+}
+
 // The marking triggers of graph_nodes and graph_tuples fire only for the rows their WHEN filters
 // let through (migrations 20261221015408 and 20261221015409). Each column of graph_nodes the count
 // reads changed alone - a node's visibility, its author and each field of it, a block's state, and
