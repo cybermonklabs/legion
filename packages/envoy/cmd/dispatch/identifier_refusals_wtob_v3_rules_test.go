@@ -785,4 +785,60 @@ func wtobV3TestWB39(t *testing.T) {
 	wtobFxExpect(t, "another member that differs", false,
 		wtobFxAnswers(compareWToB, build("/healthz", w, strings.Replace(withStreams(w, "[]"), `"nats":true`, `"nats":false`, 1)), wtobWB39Answer))
 	wtobFxExpect(t, "the member on another route", false, wtobFxAnswers(compareWToB, build("/api/v1/me", w, withStreams(w, "[]")), wtobWB39Answer))
+	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+	t.Run("published envelope", func(t *testing.T) {
+		// The headers of the published envelopes of the 19 r4/architecture-failure cases, as
+		// PreparedSubsets' runs recorded them: W absent, B ["ENVOY_NOTIFICATIONS"].
+		base := map[string]any{"Nats-Msg-Id": []any{"dispatch-7"}}
+		with := func(extra map[string]any) map[string]any {
+			headers := maps.Clone(base)
+			maps.Copy(headers, extra)
+			return headers
+		}
+		stream := map[string]any{"Nats-Expected-Stream": []any{"ENVOY_NOTIFICATIONS"}}
+		observe := func(table string, wHeaders, bHeaders map[string]any) identifierWToBObservationCase {
+			row := func(headers map[string]any) r4TableRow {
+				return r4TableRow{Key: "event_id=7", Columns: map[string]any{"subject": "notifications.dispatch.project.R4AF.architecture.sync_failed", "headers": headers}}
+			}
+			return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/architecture-failure/other-source-event",
+				W: r4Observation{Tables: map[string][]r4TableRow{table: {row(wHeaders)}}}, B: r4Observation{Tables: map[string][]r4TableRow{table: {row(bHeaders)}}}}
+		}
+		recorded := observe("published", base, with(stream))
+		wtobFxExpect(t, "the recorded envelope", true, wtobFxR4(compareWToB, recorded, wtobWB39Observation))
+		wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxR4(compareBToH, recorded, wtobWB39Observation))
+		wtobFxExpect(t, "no rule", false, wtobFxR4(compareWToB, recorded, noRule))
+		wtobV3ExpectNamed(t, "another value", `Nats-Expected-Stream is ["OTHER"]`,
+			wtobFxR4(compareWToB, observe("published", base, with(map[string]any{"Nats-Expected-Stream": []any{"OTHER"}})), wtobWB39Observation))
+		wtobV3ExpectNamed(t, "absent on B", "B's published envelope carries no Nats-Expected-Stream", wtobFxR4(compareWToB, observe("published", base, base), wtobWB39Observation))
+		wtobV3ExpectNamed(t, "present on W", "W's published envelope carries Nats-Expected-Stream", wtobFxR4(compareWToB, observe("published", with(stream), with(stream)), wtobWB39Observation))
+		wtobFxExpect(t, "another header", false,
+			wtobFxR4(compareWToB, observe("published", base, with(map[string]any{"Nats-Expected-Stream": []any{"ENVOY_NOTIFICATIONS"}, "Nats-Expected-Last-Sequence": []any{"5"}})), wtobWB39Observation))
+		wtobFxExpect(t, "another table", false, wtobFxR4(compareWToB, observe("events", base, with(stream)), wtobWB39Observation))
+	})
+
+	t.Run("metric gauge", func(t *testing.T) {
+		// The series of the 13 r4/outputs cases OutputsHarness's collect run at f553142d compared,
+		// beside one both builds serve.
+		const gauge = `envoy_dispatch_nats_stream_missing{stream="ENVOY_NOTIFICATIONS"}`
+		common := map[string]any{`envoy_dispatch_outbox_published_total{topic="notifications"}`: "3"}
+		with := func(series, value string) map[string]any {
+			attrs := maps.Clone(common)
+			attrs[series] = value
+			return attrs
+		}
+		observe := func(wAttrs, bAttrs map[string]any) identifierWToBObservationCase {
+			return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/outputs/destination",
+				W: r4Observation{Logs: map[string][]r4LogEntry{"metrics": {{Attrs: wAttrs}}}}, B: r4Observation{Logs: map[string][]r4LogEntry{"metrics": {{Attrs: bAttrs}}}}}
+		}
+		recorded := observe(common, with(gauge, "0"))
+		wtobFxExpect(t, "the recorded gauge", true, wtobFxR4(compareWToB, recorded, wtobWB39Observation))
+		wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxR4(compareBToH, recorded, wtobWB39Observation))
+		wtobFxExpect(t, "no rule", false, wtobFxR4(compareWToB, recorded, noRule))
+		wtobV3ExpectNamed(t, "another value", "is 1, where the entry permits only 0", wtobFxR4(compareWToB, observe(common, with(gauge, "1")), wtobWB39Observation))
+		wtobV3ExpectNamed(t, "another label set", "where the entry permits only the label set",
+			wtobFxR4(compareWToB, observe(common, with(`envoy_dispatch_nats_stream_missing{stream="OTHER"}`, "0")), wtobWB39Observation))
+		wtobV3ExpectNamed(t, "present on W", "W's scrape holds", wtobFxR4(compareWToB, observe(with(gauge, "0"), with(gauge, "0")), wtobWB39Observation))
+		wtobFxExpect(t, "another series", false, wtobFxR4(compareWToB, observe(common, with(`envoy_dispatch_other_total`, "0")), wtobWB39Observation))
+	})
 }
