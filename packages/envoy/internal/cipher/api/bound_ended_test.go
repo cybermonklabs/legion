@@ -96,12 +96,12 @@ func TestARequestThatPassesTheBrokersBoundIsAFailure(t *testing.T) {
 			}
 			enrollmentID, key, grantID := ts.automaticGrant(t, "HELD_LOGIN")
 			probe := newStallProbe()
-			ts.machine.Minters = map[string]requests.Minter{
-				policy.TypeGoogleLogin: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
+			ts.machine.Minters = map[string]requests.TypeMinter{
+				policy.TypeGoogleLogin: {Mint: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
 					probe.entered <- struct{}{}
 					<-ctx.Done()
 					return secrets.Minted{}, fmt.Errorf("%w: Google did not answer before the request's bound", secrets.ErrMintUpstream)
-				},
+				}},
 			}
 			return boundRelease(t, ts, bounded, key, enrollmentID, grantID), probe.stalled
 		}},
