@@ -27,8 +27,7 @@ const (
 func TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, beforeRefsDecisionsForms)
+	store := openMigratedTestStore(t, beforeRefsDecisionsForms)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 
@@ -51,8 +50,7 @@ func TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue(t *testing
 func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, lastRefsDecisionsFormsTrigger)
+	store := openMigratedTestStore(t, lastRefsDecisionsFormsTrigger)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	if _, err := store.Pool.Exec(ctx, `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`, fixture.comment); err != nil {
@@ -87,8 +85,7 @@ func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 func TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, lastRefsDecisionsFormsTrigger)
+	store := openMigratedTestStore(t, lastRefsDecisionsFormsTrigger)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	seedSQL, err := migrationFiles.ReadFile("migrations/20261126040600_refs_decisions_forms_seed.up.sql")
@@ -176,10 +173,7 @@ func TestTheRefsDecisionsFormsSeedRunsAfterEveryTriggerOfTheQueue(t *testing.T) 
 func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openTestStore(t)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	write := func(what, query string, args ...any) {
@@ -245,10 +239,7 @@ func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 func TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openTestStore(t)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	comment := owedSource{"comment", fixture.comment}
@@ -284,10 +275,7 @@ func TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed(t *testing.T) {
 func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openTestStore(t)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	const queue = "refs_decisions_forms_owed"
@@ -379,11 +367,7 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 // a cursor bounds that index scan with the cursor.
 func TestTheRefsDecisionsFormsDrainReadsItsIndexesInOrder(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openTestStore(t)
 	for _, queue := range []string{"refs_decisions_forms_owed", "refs_decisions_forms_seed_owed"} {
 		requireOwedReadFollowsItsIndex(t, store, queue)
 	}

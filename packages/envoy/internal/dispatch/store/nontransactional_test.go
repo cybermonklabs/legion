@@ -851,6 +851,10 @@ const bootRaces = 20
 // Both boots' stores wait for the key on one fake clock (Store.locking), and the test moves it past
 // each pause a boot arms between two tries for the key while no session holds the key
 // (receiveEveryRunnerMovingPastTheKeyPauses), so no boot waits a pause out on the wall clock.
+// The boots run through the window-owner migration itself. The four preceding migrations still
+// give the runners the earlier transactions that can overlap its concurrent build. Later
+// migrations cannot take part in that order; TestMigrateFromSeveralProcessesAtOnceOnAnEmptyDatabase
+// runs the full shipped history with competing boots.
 func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	started := time.Now()
@@ -889,7 +893,7 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 				boots = append(boots, keyRunner{name: boot.name, returned: booted})
 				go func() {
 					<-release
-					booted <- boot.booting.migrate(running, migrationFiles)
+					booted <- boot.booting.migrateThrough(running, migrationFiles, 20261102233630)
 				}()
 			}
 			close(release)
@@ -902,8 +906,7 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 			if records != 1 {
 				t.Errorf("schema_migrations holds %d records of 20261102233630, want 1", records)
 			}
-			// Two runners took the key at every migration of the set; both boots having
-			// returned, neither session may still hold it.
+			// Both boots have returned, so neither session may still hold the migration key.
 			if held := migrationKeyLocks(t, first); held != 0 {
 				t.Errorf("migration lock leaked: %d advisory locks on the key after two boots", held)
 			}
