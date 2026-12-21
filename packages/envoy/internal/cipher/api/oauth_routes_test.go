@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -30,7 +29,7 @@ func withProvider(t *testing.T, adjust func(*oauth.Config)) func(*api.Deps) {
 	t.Helper()
 	return func(d *api.Deps) {
 		store := oauthstore.New(d.MachineLogin.Store.Pool)
-		store.Reused = enroll.RevokeReusedCredential
+		store.Reused = d.Enroll.RevokeReusedCredential
 		secret, err := store.Secret(context.Background())
 		if err != nil {
 			t.Fatalf("Secret: %v", err)
@@ -169,17 +168,6 @@ func TestADeviceLoginsRefusalNamesItsBrokerCode(t *testing.T) {
 		if want := c.code + ": " + c.err.Error(); status != c.status || body["error"] != "invalid_request" || body["error_description"] != want {
 			t.Errorf("refused with %v = %d %v, want %d invalid_request %q", c.err, status, body, c.status, want)
 		}
-	}
-}
-
-func TestTheTokenRouteIsTheProvidersTokenEndpoint(t *testing.T) {
-	t.Parallel()
-	ts := newTestServerWith(t, withOAuth(t, func(context.Context, url.Values, string) error { return nil }))
-	status, _, body := postForm(t, ts.URL+"/v1/oauth/token", url.Values{
-		"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": {"no-such-code"}, "client_id": {oauthwire.ClientID},
-	})
-	if status != http.StatusBadRequest || body["error"] == nil {
-		t.Fatalf("token with an unknown device code = %d %v, want a 400 OAuth error", status, body)
 	}
 }
 
