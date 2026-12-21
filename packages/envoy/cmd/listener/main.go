@@ -1954,7 +1954,7 @@ func main() {
 		// The CI lane's stream, before the webhooks open: a start that cannot read or make it ends
 		// here, naming what the hub refused, rather than answering every CI-lane delivery 503.
 		if webhookCfg.GitHub.CILane {
-			if err := ensureCIEventsStream(starting, client.APIRequester(), client.StartHangGuard(), logger); err != nil {
+			if err := ensureCIEventsStream(starting, client.APIRequester(), client.StreamsOperatorMade(), client.StartHangGuard(), logger); err != nil {
 				logger.Error(webhook.CILaneEnvVar+"=on: the CI events stream cannot be read or made: "+err.Error(), slog.String("error", err.Error()))
 				client.Conn.Close()
 				os.Exit(1)

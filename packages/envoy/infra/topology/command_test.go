@@ -157,7 +157,7 @@ func run(ctx context.Context, args []string, mode string, stdout, stderr io.Writ
 	})
 }
 
-// madeLines are the seven exact change lines an empty fixed-mode hub requires, in table order.
+// madeLines are the ten exact change lines an empty fixed-mode hub requires, in table order.
 func madeLines() []string {
 	return []string{
 		"made stream ENVOY_CI_REVISIONS",
@@ -167,6 +167,9 @@ func madeLines() []string {
 		"made stream KV_legion_tasks",
 		"made stream ENVOY_CI_EVENTS",
 		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
+		"made stream KV_envoy_merge_state",
+		"made stream KV_envoy_webhook_redelivery",
+		"made stream KV_envoy_presence",
 	}
 }
 
@@ -219,7 +222,7 @@ func (w *writeWatch) take(t *testing.T) []string {
 	}
 }
 
-// Check reports all seven missing items, sends no mutation, and becomes clean after Apply.
+// Check reports all ten missing items, sends no mutation, and becomes clean after Apply.
 func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false, "")
@@ -234,13 +237,16 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"stream KV_legion_tasks is missing",
 		"stream ENVOY_CI_EVENTS is missing",
 		"consumer clickhouse-ci on stream ENVOY_CI_EVENTS is missing",
+		"stream KV_envoy_merge_state is missing",
+		"stream KV_envoy_webhook_redelivery is missing",
+		"stream KV_envoy_presence is missing",
 	}, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
 	h.settle(t, reconcile.FixedNames)
-	require.Len(t, watch.take(t), 7, "the same watcher must see Apply's writes")
+	require.Len(t, watch.take(t), 10, "the same watcher must see Apply's writes")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fixed", &stdout, &stderr), stderr.String())
 	require.Empty(t, stdout.String())
@@ -495,7 +501,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					if wantCode == 0 && word == "apply" {
 						require.Equal(t, madeLines(), lines(stdout.String()))
 						h.settle(t, reconcile.FixedNames)
-						require.Len(t, watch.take(t), 7)
+						require.Len(t, watch.take(t), 10)
 					} else {
 						require.Empty(t, stdout.String())
 						if row != "A5" {
@@ -631,7 +637,7 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 	}
 }
 
-// Fresh-mode Apply makes the five streams and ClickHouse's durable, which keeps its declared name in
+// Fresh-mode Apply makes the eight stores and ClickHouse's durable, which keeps its declared name in
 // every mode, and no durable Dispatch names afresh; Check owes Dispatch's missing durable to
 // Dispatch. The write watch catches a command that accidentally uses FixedNames for either word.
 func TestTopologyApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
@@ -641,10 +647,10 @@ func TestTopologyApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fresh", &stdout, &stderr), stderr.String())
 	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks", "made stream ENVOY_CI_EVENTS",
-		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS"}, lines(stdout.String()))
+		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS", "made stream KV_envoy_merge_state", "made stream KV_envoy_webhook_redelivery", "made stream KV_envoy_presence"}, lines(stdout.String()))
 	h.settle(t, reconcile.FreshNames)
 	writes := watch.take(t)
-	require.Len(t, writes, 6)
+	require.Len(t, writes, 9)
 	for _, subject := range writes {
 		require.True(t, strings.HasPrefix(subject, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE."+topology.CIEventsStream+"."+topology.ClickHouseCIDurable+"."), subject)
 	}

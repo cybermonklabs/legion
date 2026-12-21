@@ -112,6 +112,25 @@ func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 	}
 }
 
+// envoy-infra buckets create is the copied buckets' maker, so a run from a shell that holds
+// ENVOY_STREAMS_OPERATOR_MADE=1, the setting under which a serving program makes no store, still
+// makes each one: with no --bucket, on a hub that holds none of them, it creates every bucket of
+// bus.CopiedBuckets and exits 0.
+func TestBucketsCreateMakesTheCopiedBucketsWithTheVariableSet(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Setenv(bus.StreamsOperatorMadeEnvVar, "1")
+	uri, js := server(t)
+	code, stdout, stderr := runCreate(t, "create", "--nats", uri)
+	if code != 0 || stderr != "" {
+		t.Fatalf("create with %s=1 = %d, want 0 and nothing on standard error\nstdout: %s\nstderr: %s", bus.StreamsOperatorMadeEnvVar, code, stdout, stderr)
+	}
+	for _, bucket := range bus.CopiedBuckets() {
+		if _, err := js.StreamInfo("KV_" + bucket); err != nil {
+			t.Errorf("KV_%s after create with %s=1: %v, want it made", bucket, bus.StreamsOperatorMadeEnvVar, err)
+		}
+	}
+}
+
 // TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered holds the command after its missing
 // bucket lookup and before its create can reach the server. A second client creates the bucket
 // with the same configuration during the hold. The cluster reports that the bucket is already

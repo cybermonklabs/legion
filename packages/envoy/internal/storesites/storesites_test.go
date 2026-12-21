@@ -3,6 +3,7 @@ package storesites_test
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,7 +20,6 @@ import (
 // test runs its rule over the register as it is, which gives none, and over a copy broken in the
 // way the test names, which gives exactly the finding of that break.
 
-// load is the register as Load reads it.
 func load(t *testing.T) storesites.List {
 	t.Helper()
 	list, err := storesites.Load()
@@ -43,7 +43,6 @@ func copyOf(t *testing.T, list storesites.List) storesites.List {
 	return copied
 }
 
-// expect holds got to want, finding for finding.
 func expect(t *testing.T, what string, got []string, want ...string) {
 	t.Helper()
 	if !slices.Equal(got, want) {
@@ -241,6 +240,93 @@ func TestEachNeededStoreHasOneMakerThatTheReleaseHolds(t *testing.T) {
 		"KV_envoy_session_consumers: its maker is an operator step, and webhook-listener needs it under its production settings")
 }
 
+// makerRepair is the repair internal/bus names for a store whose maker is of a kind: the step of
+// that maker.
+type makerRepair struct {
+	maker  string
+	repair bus.Repair
+}
+
+var repairs = []makerRepair{
+	{storesites.MakerBucketsCreate, bus.RepairBucketsCreate},
+	{storesites.MakerRow, bus.RepairTopologyJob},
+	{storesites.MakerSessionListener, bus.RepairSessionListener},
+}
+
+// checkRepairs holds, for each store of list's stores whose maker is no operator step, that
+// bus.MissingStoreRepair gives the repair of its maker's kind, and that text, the message of the
+// store missing that its maker's kind gives, names that repair and no other.
+func checkRepairs(list storesites.List, text func(stream string, maker storesites.Maker) string) []error {
+	var errs []error
+	for _, store := range list.Stores {
+		if store.Maker.Kind == storesites.MakerOperatorStep {
+			continue
+		}
+		index := slices.IndexFunc(repairs, func(r makerRepair) bool { return r.maker == store.Maker.Kind })
+		if index < 0 {
+			errs = append(errs, fmt.Errorf("%s: its maker's kind %q has no repair", store.Name, store.Maker.Kind))
+			continue
+		}
+		want := repairs[index].repair
+		if got := bus.MissingStoreRepair(store.Name); got != want {
+			errs = append(errs, fmt.Errorf("%s: its maker is %s, whose repair is %q, and bus.MissingStoreRepair gives %q", store.Name, store.Maker.Kind, want, got))
+			continue
+		}
+		message := text(store.Name, store.Maker)
+		for _, other := range repairs {
+			names := strings.Contains(message, other.repair.String())
+			switch {
+			case other.repair == want && !names:
+				errs = append(errs, fmt.Errorf("%s: the message of its maker %s does not name its repair %q", store.Name, store.Maker.Kind, want))
+			case other.repair != want && names:
+				errs = append(errs, fmt.Errorf("%s: the message of its maker %s names %q, the repair of another maker", store.Name, store.Maker.Kind, other.repair))
+			}
+		}
+	}
+	return errs
+}
+
+// busText is the message internal/bus gives a missing store, by its maker's kind: ErrBucketMissing's
+// for a copied bucket, which envoy-infra buckets create makes, and for a store of a row or of the
+// session listener's start a StoreNotMade's of a process that does not make it.
+func busText(stream string, maker storesites.Maker) string {
+	if maker.Kind == storesites.MakerBucketsCreate {
+		return bus.ErrBucketMissing.Error()
+	}
+	return bus.StoreNotMade(stream, false, nil).Error()
+}
+
+func messages(errs []error) []string {
+	var out []string
+	for _, err := range errs {
+		out = append(out, err.Error())
+	}
+	return out
+}
+
+// Each needed store's message, when the hub lacks it, names the repair of its maker and no other:
+// envoy-infra buckets create for a copied bucket, the topology Job for a row, and the session
+// listener's restart for a store of its start.
+func TestEachNeededStoreNamesTheRepairOfItsMaker(t *testing.T) {
+	t.Parallel()
+	list := load(t)
+	expect(t, "the register", messages(checkRepairs(list, busText)))
+
+	asRow := copyOf(t, list)
+	store(&asRow, "KV_envoy_roles", storesites.Maker{}).Maker = storesites.Maker{Kind: storesites.MakerRow}
+	expect(t, "a copied bucket whose maker is a row", messages(checkRepairs(asRow, busText)),
+		fmt.Sprintf("KV_envoy_roles: its maker is row, whose repair is %q, and bus.MissingStoreRepair gives %q", bus.RepairTopologyJob, bus.RepairBucketsCreate))
+
+	topologyJob := func(stream string, maker storesites.Maker) string {
+		if stream == "KV_envoy_roles" {
+			return bus.ErrBucketMissing.Error() + "; " + bus.RepairTopologyJob.String()
+		}
+		return busText(stream, maker)
+	}
+	expect(t, "a copied bucket's message that names the topology Job", messages(checkRepairs(list, topologyJob)),
+		fmt.Sprintf("KV_envoy_roles: the message of its maker buckets-create names %q, the repair of another maker", bus.RepairTopologyJob))
+}
+
 func readFindings(list storesites.List) []string {
 	var findings []string
 	for _, site := range list.Sites {
@@ -251,7 +337,7 @@ func readFindings(list storesites.List) []string {
 			if read.Use != storesites.UseRead || opened(list, site.Store, read) {
 				continue
 			}
-			findings = append(findings, fmt.Sprintf("%s reads %s for %s under %s, and no listed open or probe of %s opens it under those settings", describe(site.SiteKey), site.Store, read.Process, read.Settings, read.Process))
+			findings = append(findings, fmt.Sprintf("%s reads %s for %s under %s, and no listed open or probe of %s opens it under those settings", site.SiteKey, site.Store, read.Process, read.Settings, read.Process))
 		}
 	}
 	return findings
@@ -273,10 +359,6 @@ func opened(list storesites.List, store string, read storesites.Reach) bool {
 	return false
 }
 
-func describe(key storesites.SiteKey) string {
-	return fmt.Sprintf("%s.%s %s %s #%d", key.Package, key.Function, key.Call, key.Store, key.Ordinal)
-}
-
 // Each call on a store already open is on a store that the same process opens, or probes, under
 // settings that the call's settings satisfy.
 func TestEachReadIsOnAStoreTheSameProcessOpens(t *testing.T) {
@@ -288,7 +370,109 @@ func TestEachReadIsOnAStoreTheSameProcessOpens(t *testing.T) {
 	read := storesites.Reach{Process: storesites.WebhookListener, Settings: storesites.Settings{}, Use: storesites.UseRead}
 	key := plant(&unopened, "KV_envoy_unopened", []storesites.Verb{storesites.VerbInfo}, read)
 	expect(t, "a read of a store no open reaches", readFindings(unopened),
-		describe(key)+" reads KV_envoy_unopened for webhook-listener under {}, and no listed open or probe of webhook-listener opens it under those settings")
+		key.String()+" reads KV_envoy_unopened for webhook-listener under {}, and no listed open or probe of webhook-listener opens it under those settings")
+}
+
+// switched is whether each process of the list may run with ENVOY_STREAMS_OPERATOR_MADE: each
+// process that is no maker alone.
+func switched(list storesites.List) map[string]bool {
+	may := map[string]bool{}
+	for _, p := range list.Processes {
+		may[p.Name] = !p.MakerOnly
+	}
+	return may
+}
+
+func openFindings(list storesites.List) []string {
+	switches := switched(list)
+	needs := map[string][]storesites.Need{}
+	for _, store := range list.Stores {
+		needs[store.Name] = append(needs[store.Name], store.NeededBy...)
+	}
+	var findings []string
+	for _, site := range list.Sites {
+		if site.Mode != "" {
+			continue
+		}
+		for _, reach := range site.Reached {
+			if reach.Use != storesites.UseOpen || !switches[reach.Process] {
+				continue
+			}
+			if slices.ContainsFunc(needs[site.Store], func(need storesites.Need) bool {
+				return need.Process == reach.Process && need.Settings.Satisfied(reach.Settings)
+			}) {
+				continue
+			}
+			findings = append(findings, fmt.Sprintf("%s: %s opens it under %s, and stores holds no need of it by %s that those settings satisfy", site.Store, reach.Process, reach.Settings, reach.Process))
+		}
+	}
+	slices.Sort(findings)
+	return slices.Compact(findings)
+}
+
+// Each store that a process that may run with ENVOY_STREAMS_OPERATOR_MADE opens under some settings
+// is a needed store of the list, with a need by that process under those settings, so the start
+// set and the makers' rule see it.
+func TestEachOpenedStoreIsANeededStore(t *testing.T) {
+	t.Parallel()
+	list := load(t)
+	expect(t, "the register", openFindings(list))
+
+	dropped := copyOf(t, list)
+	dropped.Stores = slices.DeleteFunc(dropped.Stores, func(store storesites.Store) bool { return store.Name == "KV_envoy_merge_state" })
+	expect(t, "the register without KV_envoy_merge_state's store", openFindings(dropped),
+		`KV_envoy_merge_state: dispatch opens it under {"DISPATCH_APP_CLIENT_ID":"<set>","DISPATCH_APP_PEM_B64":"<set>"}, and stores holds no need of it by dispatch that those settings satisfy`,
+		`KV_envoy_merge_state: webhook-listener opens it under {"ENVOY_WEBHOOKS":"github,slack"}, and stores holds no need of it by webhook-listener that those settings satisfy`)
+}
+
+func gateFindings(list storesites.List) []string {
+	switches := switched(list)
+	var findings []string
+	for _, site := range list.Sites {
+		writes := slices.DeleteFunc(slices.Clone(site.Verbs), func(verb storesites.Verb) bool { return !verb.Write() })
+		if site.Gate != "" || len(writes) == 0 {
+			continue
+		}
+		var reachers []string
+		for _, reach := range site.Reached {
+			if switches[reach.Process] {
+				reachers = append(reachers, reach.Process)
+			}
+		}
+		if len(reachers) == 0 {
+			continue
+		}
+		slices.Sort(reachers)
+		findings = append(findings, fmt.Sprintf("%s sends %s, is reached by %s, and names no gate: name what stops the write while %s is on",
+			site.SiteKey, joinVerbs(writes), strings.Join(slices.Compact(reachers), " and "), bus.StreamsOperatorMadeEnvVar))
+	}
+	return findings
+}
+
+func joinVerbs(verbs []storesites.Verb) string {
+	names := make([]string, len(verbs))
+	for index, verb := range verbs {
+		names[index] = string(verb)
+	}
+	return strings.Join(names, " and ")
+}
+
+// Each site whose verbs hold a write and that a process that may run with
+// ENVOY_STREAMS_OPERATOR_MADE reaches names its gate, what stops the write while the variable is on.
+func TestEachWriteSiteNamesItsGate(t *testing.T) {
+	t.Parallel()
+	list := load(t)
+	expect(t, "the register", gateFindings(list))
+
+	ungated := copyOf(t, list)
+	key := storesites.SiteKey{Package: "github.com/sjawhar/envoy/internal/dispatch/redeliver", Function: "OpenState", Call: "github.com/sjawhar/envoy/internal/bus.EnsureKeyValue", Store: "KV_envoy_webhook_redelivery"}
+	index := slices.IndexFunc(ungated.Sites, func(site storesites.Site) bool { return site.SiteKey == key })
+	if index < 0 {
+		t.Fatalf("the register lists no site %s", key)
+	}
+	ungated.Sites[index].Gate = ""
+	expect(t, "the redelivery bucket's open with no gate", gateFindings(ungated),
+		key.String()+" sends CREATE and UPDATE, is reached by dispatch and reach-back, and names no gate: name what stops the write while ENVOY_STREAMS_OPERATOR_MADE is on")
 }
 
 func startSetFindings(list storesites.List, release storesites.Release) []string {
@@ -312,7 +496,7 @@ func startSetFindings(list storesites.List, release storesites.Release) []string
 			run, _ := production(list, reach.Process)
 			run = run.With(reach.Settings)
 			if !slices.Contains(release.StartSet(reach.Process, run), site.Store) {
-				findings = append(findings, fmt.Sprintf("%s opens %s at start for %s under %s, and R's start set for that run lacks it: open it after readiness", describe(site.SiteKey), site.Store, reach.Process, reach.Settings))
+				findings = append(findings, fmt.Sprintf("%s opens %s at start for %s under %s, and R's start set for that run lacks it: open it after readiness", site.SiteKey, site.Store, reach.Process, reach.Settings))
 			}
 		}
 	}
@@ -338,7 +522,7 @@ func TestASiteReachedAtStartOpensOnlyAStoreOfTheReleasesStartSet(t *testing.T) {
 	probe := storesites.Reach{Process: storesites.WebhookListener, Settings: storesites.Settings{}, Use: storesites.UseProbe, When: storesites.WhenStart, By: "start", Probe: &storesites.Probe{Absent: "no store", Refused: "no store"}}
 	plant(&later, "KV_envoy_later", []storesites.Verb{storesites.VerbInfo}, probe)
 	expect(t, "a start-marked open of a needed store outside R's start set", startSetFindings(later, release),
-		describe(key)+" opens KV_envoy_later at start for webhook-listener under {}, and R's start set for that run lacks it: open it after readiness")
+		key.String()+" opens KV_envoy_later at start for webhook-listener under {}, and R's start set for that run lacks it: open it after readiness")
 }
 
 // natsGoRequire is go.mod's require line of nats.go.
@@ -390,32 +574,23 @@ func namingFindings(list storesites.List) []string {
 		for _, reach := range site.Reached {
 			p, ok := processes[reach.Process]
 			if !ok {
-				findings = append(findings, fmt.Sprintf("%s names process %q, which the list does not hold", describe(site.SiteKey), reach.Process))
+				findings = append(findings, fmt.Sprintf("%s names process %q, which the list does not hold", site.SiteKey, reach.Process))
 				continue
 			}
-			for _, key := range sortedKeys(reach.Settings) {
+			for _, key := range slices.Sorted(maps.Keys(reach.Settings)) {
 				if _, known := p.Settings[key]; !known {
-					findings = append(findings, fmt.Sprintf("%s names setting %s for %s, which is no setting of %s's settings", describe(site.SiteKey), key, p.Name, p.Name))
+					findings = append(findings, fmt.Sprintf("%s names setting %s for %s, which is no setting of %s's settings", site.SiteKey, key, p.Name, p.Name))
 				}
 			}
 			if name, ok := strings.CutPrefix(reach.By, storesites.ByEvent); ok && !events[storesites.Event{Name: name, Process: p.Name}] {
-				findings = append(findings, fmt.Sprintf("%s is reached by event %s of %s, which the list's events do not hold", describe(site.SiteKey), name, p.Name))
+				findings = append(findings, fmt.Sprintf("%s is reached by event %s of %s, which the list's events do not hold", site.SiteKey, name, p.Name))
 			}
 			if p.ServingPoint == "" && (reach.Use == storesites.UseOpen || reach.Use == storesites.UseProbe) && reach.When != storesites.WhenStart {
-				findings = append(findings, fmt.Sprintf("%s is reached by %s, which has no serving point, and is not marked start", describe(site.SiteKey), p.Name))
+				findings = append(findings, fmt.Sprintf("%s is reached by %s, which has no serving point, and is not marked start", site.SiteKey, p.Name))
 			}
 		}
 	}
 	return findings
-}
-
-func sortedKeys(settings storesites.Settings) []string {
-	keys := make([]string, 0, len(settings))
-	for key := range settings {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // Each reach names a process of the list, an event of the list and a setting of that process; the
@@ -428,23 +603,23 @@ func TestEachSiteNamesAKnownProcessEventAndSetting(t *testing.T) {
 
 	unknown := copyOf(t, list)
 	key := plant(&unknown, "KV_envoy_planted", []storesites.Verb{storesites.VerbInfo}, storesites.Reach{Process: "nobody", Settings: storesites.Settings{}, Use: storesites.UseRead})
-	expect(t, "a reach of an unknown process", namingFindings(unknown), describe(key)+` names process "nobody", which the list does not hold`)
+	expect(t, "a reach of an unknown process", namingFindings(unknown), key.String()+` names process "nobody", which the list does not hold`)
 
 	setting := copyOf(t, list)
 	process(&setting, storesites.WebhookListener, storesites.Settings{})
 	key = plant(&setting, "KV_envoy_planted", []storesites.Verb{storesites.VerbInfo}, storesites.Reach{Process: storesites.WebhookListener, Settings: storesites.Settings{"ENVOY_NO_SUCH_SETTING": "1"}, Use: storesites.UseRead})
-	expect(t, "a reach under an unknown setting", namingFindings(setting), describe(key)+" names setting ENVOY_NO_SUCH_SETTING for webhook-listener, which is no setting of webhook-listener's settings")
+	expect(t, "a reach under an unknown setting", namingFindings(setting), key.String()+" names setting ENVOY_NO_SUCH_SETTING for webhook-listener, which is no setting of webhook-listener's settings")
 
 	event := copyOf(t, list)
 	served := process(&event, storesites.Dispatch, storesites.Settings{})
 	served.ServingPoint, served.Readiness = "/healthz", &storesites.Readiness{Path: "/healthz"}
 	key = plant(&event, "KV_envoy_planted", []storesites.Verb{storesites.VerbInfo}, storesites.Reach{Process: storesites.Dispatch, Settings: storesites.Settings{}, Use: storesites.UseOpen, When: storesites.WhenAfterReadiness, By: storesites.ByEvent + "no-such-event"})
-	expect(t, "a reach by an unknown event", namingFindings(event), describe(key)+" is reached by event no-such-event of dispatch, which the list's events do not hold")
+	expect(t, "a reach by an unknown event", namingFindings(event), key.String()+" is reached by event no-such-event of dispatch, which the list's events do not hold")
 
 	job := copyOf(t, list)
 	process(&job, storesites.ReachBack, storesites.Settings{}).ServingPoint = ""
 	key = plant(&job, "KV_envoy_planted", []storesites.Verb{storesites.VerbInfo}, storesites.Reach{Process: storesites.ReachBack, Settings: storesites.Settings{}, Use: storesites.UseOpen, When: storesites.WhenAfterReadiness, By: "start"})
-	expect(t, "an open of the Job marked after readiness", namingFindings(job), describe(key)+" is reached by reach-back, which has no serving point, and is not marked start")
+	expect(t, "an open of the Job marked after readiness", namingFindings(job), key.String()+" is reached by reach-back, which has no serving point, and is not marked start")
 
 	unprobed := copyOf(t, list)
 	served = process(&unprobed, storesites.DispatchListener, storesites.Settings{})
@@ -517,5 +692,29 @@ func TestTheReleaseCopyIsReadLeniently(t *testing.T) {
 	}
 	if got := release.StartSet(storesites.Dispatch, storesites.Settings{"ENVOY_NATS_REPLICAS": "3"}); !slices.Equal(got, []string{"KV_x"}) {
 		t.Errorf("the start set of that copy is %q, want [KV_x]", got)
+	}
+}
+
+// Needed names the stores R's copy lists as needed by one process under a run's settings: a need
+// under a setting value counts only for a run that sets that value, and another process's need
+// never counts.
+func TestTheReleaseNamesTheStoresAProcessNeedsUnderARunsSettings(t *testing.T) {
+	t.Parallel()
+	release, err := storesites.ParseRelease([]byte(`{
+  "processes": [{"name": "dispatch", "settings": {}}, {"name": "reach-back", "settings": {}}],
+  "stores": [
+    {"name": "KV_b", "needed_by": [{"process": "dispatch", "settings": {"DISPATCH_APP_CLIENT_ID": "<set>"}}]},
+    {"name": "KV_a", "needed_by": [{"process": "dispatch", "settings": {}}]},
+    {"name": "KV_c", "needed_by": [{"process": "reach-back", "settings": {}}]}
+  ]
+}`))
+	if err != nil {
+		t.Fatalf("ParseRelease: %v", err)
+	}
+	if got := release.Needed(storesites.Dispatch, storesites.Settings{}); !slices.Equal(got, []string{"KV_a"}) {
+		t.Errorf("Needed without the App key is %q, want [KV_a]", got)
+	}
+	if got := release.Needed(storesites.Dispatch, storesites.Settings{"DISPATCH_APP_CLIENT_ID": "x"}); !slices.Equal(got, []string{"KV_a", "KV_b"}) {
+		t.Errorf("Needed with the App key is %q, want [KV_a KV_b]", got)
 	}
 }

@@ -282,7 +282,8 @@ func (c *Client) createRetentionDurableFirst(ctx context.Context, js nats.JetStr
 // lower one still on the stream (uncoveredSubjects): a subject added by hand, or by a build this
 // one does not know, leaves the retention as it is with one WARN. So the switch removes no non-CI
 // message. A build leaves the durables and the retention alone on a stream another generation
-// stamped.
+// stamped. A client with StreamsOperatorMadeEnvVar set makes the durable and retires the lower
+// ones, which are consumers, and sends no update: the stream keeps the retention its maker gave it.
 func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, retire bool) error {
 	if !c.makesRetentionSteps() {
 		return nil
@@ -298,7 +299,7 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 	if ours, err := c.ensureRetentionDurableLogged(ctx, js, info); !ours || err != nil {
 		return err
 	}
-	switching := c.retention.interest && info.Config.Retention != nats.InterestPolicy
+	switching := c.retention.interest && info.Config.Retention != nats.InterestPolicy && !c.operatorMade
 	if !retire && !switching {
 		return nil
 	}

@@ -247,6 +247,9 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_legion_tasks"},
 		{Stream: topology.CIEventsStream},
 		{Stream: topology.CIEventsStream, Consumer: topology.ClickHouseCIDurable},
+		{Stream: "KV_envoy_merge_state"},
+		{Stream: "KV_envoy_webhook_redelivery"},
+		{Stream: "KV_envoy_presence"},
 	}, changes)
 	h.settle(t, topology.Declared())
 	differences, owed, err := reconcile.Check(testwait.Context(t), conn, topology.Declared(), reconcile.FixedNames)

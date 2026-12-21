@@ -35,7 +35,9 @@ type listing struct {
 // `list --json` prints, with no hub, the table's version, its inputs' digest, the file store a
 // hub member needs for every row's byte limit with its Raft room, and every row in order with its
 // kind, owner, limits, copies and durables; the CI events row comes out with its 72-hour age,
-// three copies, its byte limit and ClickHouse's durable.
+// three copies, its byte limit and ClickHouse's durable, and the three rows after it, the
+// merge-state and webhook redelivery buckets and the presence bucket's stream, with their owners,
+// ages and copies, no byte limit and no durable.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -51,7 +53,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		require.Equal(t, store.Name(), listed.Stores[i].Name)
 		require.Equal(t, store.Config().MaxBytes, listed.Stores[i].MaxBytes, store.Name())
 	}
-	ci := listed.Stores[len(listed.Stores)-1]
+	ci := listed.Stores[4]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, "stream", ci.Kind)
 	require.Equal(t, "72h0m0s", ci.MaxAge)
@@ -60,6 +62,21 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.NotEmpty(t, ci.Owner)
 	require.Equal(t, []string{"clickhouse-ci"}, ci.Consumers)
 	require.Equal(t, []string{"dispatch-ci-revisions"}, listed.Stores[0].Consumers)
+	type row struct {
+		Name, Kind, Owner, MaxAge string
+		MaxBytes                  int64
+		Replicas                  int
+		Consumers                 []string
+	}
+	var after []row
+	for _, store := range listed.Stores[5:] {
+		after = append(after, row{store.Name, store.Kind, store.Owner, store.MaxAge, store.MaxBytes, store.Replicas, store.Consumers})
+	}
+	require.Equal(t, []row{
+		{"KV_envoy_merge_state", "bucket", "dispatch://INFRA-8494", "0s", -1, 3, []string{}},
+		{"KV_envoy_webhook_redelivery", "bucket", "dispatch://INFRA-7173", "72h0m0s", -1, 3, []string{}},
+		{"KV_envoy_presence", "stream", "dispatch://INFRA-7053", "1h0m0s", -1, 3, []string{}},
+	}, after)
 }
 
 // `list --json` prints the CI events row at its byte limit, sized for workflow_job and
@@ -72,7 +89,7 @@ func TestTopologyListPrintsTheCIEventsRowAtBothKindsLimit(t *testing.T) {
 	require.Equal(t, 0, run(t.Context(), []string{"list", "--json"}, "", &stdout, &stderr), stderr.String())
 	var listed listing
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &listed), stdout.String())
-	ci := listed.Stores[len(listed.Stores)-1]
+	ci := listed.Stores[4]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, int64(134_836_387_840), ci.MaxBytes)
 	jobsAlone := topology.Declared()

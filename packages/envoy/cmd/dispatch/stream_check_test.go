@@ -75,6 +75,9 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			if p.Cmd.ProcessState.ExitCode() != 1 || !p.logged("level=ERROR", "dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream="+bus.Stream) {
 				t.Errorf("exit code %d, want exit 1 naming the missing stream:\n%s", p.Cmd.ProcessState.ExitCode(), out)
 			}
+			if !p.logged("level=ERROR", "stream="+bus.Stream, bus.RepairSessionListener.String()) {
+				t.Errorf("Dispatch's refused start named no repair of %s, want its maker's, %q:\n%s", bus.Stream, bus.RepairSessionListener, out)
+			}
 			for _, forbidden := range []string{"address already in use", "dispatch: listening", "dispatch: pprof listening"} {
 				if strings.Contains(out, forbidden) {
 					t.Errorf("Dispatch logged %q before refusing the start:\n%s", forbidden, out)
