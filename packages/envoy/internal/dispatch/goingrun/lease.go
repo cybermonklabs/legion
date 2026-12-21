@@ -377,6 +377,23 @@ func ReserveDecision(ctx context.Context, pool *store.Pool, id, token string) (i
 	}
 }
 
+// ReleaseClaim returns an unhanded run to the queue only under the exact live lease Claim made.
+// It leaves the saved steps, budget and crash count alone.
+func ReleaseClaim(ctx context.Context, pool *store.Pool, id, token string) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockLease(ctx, tx, id, token); err != nil {
+		return err
+	}
+	if err := requeueRuns(ctx, tx, []string{id}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // ReleaseInstance releases only this instance's leases. A crash while working on
 // one run counts against that run. On its third such crash the run ends instead.
 func ReleaseInstance(ctx context.Context, pool *store.Pool, instance string, crashed bool) (int, bool, error) {
@@ -406,11 +423,16 @@ func ReleaseInstance(ctx context.Context, pool *store.Pool, instance string, cra
 			})
 		}
 	}
-	if _, err := tx.Exec(ctx, `with released as (
-		update going_runs set state = 'queued', lease_owner = null,
-		  lease_ends_at = null, lease_token = null where id = any($1::uuid[]) returning id
-	) select pg_notify($2, id::text) from released`, runs, RunsChannel); err != nil {
+	if err := requeueRuns(ctx, tx, runs); err != nil {
 		return 0, alone, err
 	}
 	return len(runs), alone, tx.Commit(ctx)
+}
+
+func requeueRuns(ctx context.Context, tx pgx.Tx, runs []string) error {
+	_, err := tx.Exec(ctx, `with released as (
+		update going_runs set state = 'queued', lease_owner = null,
+		  lease_ends_at = null, lease_token = null where id = any($1::uuid[]) returning id
+	) select pg_notify($2, id::text) from released`, runs, RunsChannel)
+	return err
 }

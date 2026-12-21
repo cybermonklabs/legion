@@ -168,7 +168,19 @@ func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 		return agentwire.CallAnswer{}, err
 	}
 	result := goingRoster{Total: len(listed) + len(gone), Sessions: make([]goingRosterRow, 0, min(maxSessions, len(listed)+len(gone)))}
-	for _, agent := range listed[:min(len(listed), maxSessions-len(kept))] {
+	slots := maxSessions - len(kept)
+	if slots > 0 && len(listed) > slots {
+		// Select members by a stable key, then retain the agents route's order among them.
+		slices.SortStableFunc(listed, func(a, b agentResponse) int { return cmp.Compare(a.SessionID, b.SessionID) })
+		listed = listed[:slots]
+		slices.SortStableFunc(listed, func(a, b agentResponse) int {
+			if byHeartbeat := cmp.Compare(b.LastSeen, a.LastSeen); byHeartbeat != 0 {
+				return byHeartbeat
+			}
+			return cmp.Compare(a.SessionID, b.SessionID)
+		})
+	}
+	for _, agent := range listed[:min(len(listed), slots)] {
 		result.Sessions = append(result.Sessions, goingRosterRow{agentResponse: agent, Claims: claims[agent.SessionID]})
 	}
 	for _, id := range kept {

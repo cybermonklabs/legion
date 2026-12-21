@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A command-bar run returns to the queue if a worker cannot check its sign-in or saved reads because of a temporary error. A revoked grant still stops the run, and a worker cannot reuse a roster that exposes information the person can no longer read. Heartbeats alone no longer change which sessions fit in the roster.
+time: 2026-12-21T19:39:51Z
+custom:
+    Issue: INFRA-1588

@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -305,10 +306,21 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 				return nil, a.finishRefusedClaim(ctx, run, refusal)
 			}
 			var roster []byte
-			if tool == "read_roster" {
-				if saved, err := agentwire.ReadSavedResult(step.Body); err == nil && !saved.Cut && !saved.Shortened {
-					roster = saved.Body
+			if tool == going.ReadRoster {
+				// Older tool steps return their note and no body. Only a body that goes to
+				// the worker can expose a saved roster.
+				if len(step.Body) == 0 {
+					continue
 				}
+				saved, err := agentwire.ReadSavedResult(step.Body)
+				if err == nil && len(saved.Body) == 0 && !saved.Shortened && !saved.Counted {
+					continue // The agents route can be cut before any filtered roster is returned.
+				}
+				if err != nil || saved.Cut || saved.Shortened {
+					refusal := goingAgentRefusal(agentwire.CodeCallRefused, "saved roster evidence is incomplete or unreadable")
+					return nil, a.finishRefusedClaim(ctx, run, refusal)
+				}
+				roster = saved.Body
 			}
 			if refusal := a.checkSavedRead(ctx, caller, run.ID, tool, args, roster, checked); refusal != nil {
 				return nil, a.finishRefusedClaim(ctx, run, refusal)
@@ -317,6 +329,9 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 		if _, refusal := a.authorizeCall(ctx, authority); refusal != nil {
 			return nil, a.finishRefusedClaim(ctx, run, refusal)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, a.finishRefusedClaim(ctx, run, goingAgentFailed(agentwire.CallClaim, err))
 	}
 	claimed := &agentwire.ClaimedRun{ID: run.ID, Conversation: run.Conversation, Words: run.Words,
 		Kind: run.Kind, Level: run.Level, Mode: run.Mode, Shape: run.Shape, Decider: a.s.deps.Decider != nil,
@@ -336,21 +351,29 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	return claimed, nil
 }
 
-// Claim already committed the lease. End a refused claim before discarding its token.
+// Claim already committed the lease. Stop on an ended grant, fail on inaccessible
+// evidence, and let another worker retry when the check could not complete.
 func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Claimed, refusal *agentwire.Error) *agentwire.Error {
 	if refusal.Code == agentwire.CodeStaleLease {
 		return refusal
 	}
-	end := goingrun.End{State: agentwire.StateFailed, Reason: refusal.Code}
-	if refusal.Code == agentwire.CodeGrantEnded {
-		end.State = agentwire.StateStopped
-		if refusal.Reason != "" {
-			end.Reason = refusal.Reason
-		}
-	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), goingClaimWait)
 	defer cancel()
-	if err := goingrun.Finish(a.storeContext(ctx), a.s.deps.Store.Pool, run.ID, run.LeaseToken, end); err != nil {
+	pool := a.s.deps.Store.Pool
+	var err error
+	switch refusal.Code {
+	case agentwire.CodeGrantEnded:
+		reason := refusal.Reason
+		if reason == "" {
+			reason = refusal.Code
+		}
+		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateStopped, Reason: reason})
+	case agentwire.CodeCallRefused:
+		err = goingrun.Finish(a.storeContext(ctx), pool, run.ID, run.LeaseToken, goingrun.End{State: agentwire.StateFailed, Reason: refusal.Code})
+	default:
+		err = goingrun.ReleaseClaim(ctx, pool, run.ID, run.LeaseToken)
+	}
+	if err != nil {
 		return goingWorkerError(agentwire.CallClaim, run.ID, err)
 	}
 	return refusal

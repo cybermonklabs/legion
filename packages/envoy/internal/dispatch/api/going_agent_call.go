@@ -221,20 +221,33 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 	req := agentwire.CallRequest{Run: run, Tool: tool, Arguments: args}
 	path, refusal := a.readPath(ctx, req)
 	if refusal != nil {
+		if refusal.Code != agentwire.CodeBadRequest && refusal.Code != agentwire.CodeUnknownTool {
+			return refusal
+		}
 		return goingAgentRefusal(agentwire.CodeCallRefused, "saved evidence has no currently supported read source")
 	}
-	if tool == going.ReadRoster {
-		answer, refusal := a.routeCall(ctx, req, caller)
-		if refusal == nil && answer.Status == http.StatusOK && !answer.Cut && sameGoingRoster(saved, answer.Body) {
-			return nil
-		}
-		return goingAgentRefusal(agentwire.CodeCallRefused, "the saved view of roster claims cannot be reused; read the current roster")
-	}
-	if checked[path] {
+	if tool != going.ReadRoster && checked[path] {
 		return nil
 	}
-	if answer := a.serveRead(ctx, caller, path); answer.Status != http.StatusOK {
+	answer := a.serveRead(ctx, caller, path)
+	if err := ctx.Err(); err != nil {
+		return goingAgentFailed(agentwire.CallCall, err)
+	}
+	if answer.Status == 0 || answer.Status >= http.StatusInternalServerError {
+		return goingAgentRefusal(agentwire.CodeCallFailed, "could not re-read a saved evidence source (status %d)", answer.Status)
+	}
+	if answer.Status != http.StatusOK {
 		return goingAgentRefusal(agentwire.CodeCallRefused, "a saved evidence source is no longer readable")
+	}
+	if tool == going.ReadRoster {
+		answer, err := a.s.goingRosterTold(ctx, caller.actor, answer)
+		if err != nil {
+			return goingAgentFailed(agentwire.CallCall, err)
+		}
+		if answer.Cut || !sameGoingRoster(saved, answer.Body) {
+			return goingAgentRefusal(agentwire.CodeCallRefused, "the saved view of roster claims cannot be reused; read the current roster")
+		}
+		return nil
 	}
 	checked[path] = true
 	return nil
