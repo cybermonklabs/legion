@@ -41,6 +41,23 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `unknown-off` | `//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off` |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
+| | `exclusive-ownership`, `plan-before-start` | `//packages/daemon/internal/record:control_composed_workflows_*` |
+| | `silent-holder`, `live-manager` | `//packages/daemon/internal/core/workflow:control_composed_workflows_*` |
 | [`live-conversation.ts`](live-conversation.md) | `send-order-case1`, `send-order-case3` | `//scripts:control_live_conversation_send_order_*` |
 
 Two patches under those directories have no control test, each for the reason `excluded` gives: `hook-prompt-two-builds-legacy.patch` applies only to the archived base tree, and `daemon-go-job-planted.patch` only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.
+
+## Take-in assertions
+
+For each control, run `bash scripts/e2e/composed-workflows.sh --control NAME --evidence-dir DIR`.
+The script saves the triggering failure, the patch, and `control.json`.
+
+| Control | Assertion that must fail |
+| --- | --- |
+| `exclusive-ownership` | Freeing a slot while take-in holds a queued root cannot give that root an independent slot or lifecycle. |
+| `plan-before-start` | No default step is recorded before the child has a selected plan. |
+| `silent-holder` | An idle architect's claim prevents another tree from reserving the issue without consent. |
+| `live-manager` | A ready architect's claim prevents another tree from reserving the issue without consent. |
+
+The holder controls inspect the daemon's durable reservation before Dispatch acts.
+The Dispatch holder check remains in force in these two mutants.

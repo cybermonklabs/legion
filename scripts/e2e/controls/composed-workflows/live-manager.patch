@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/core/workflow/acquire.go b/packages/daemon/internal/core/workflow/acquire.go
+--- a/packages/daemon/internal/core/workflow/acquire.go
++++ b/packages/daemon/internal/core/workflow/acquire.go
+@@ -80,7 +80,7 @@
+ 		return AcquireDecision{Outcome: AcquirePending, Holder: "the take-in of " + r.Issue + " into the tree of " + r.Pending}
+ 	}
+ 	for _, c := range r.Claims {
+-		if !c.Unstarted {
++		if !c.Unstarted && c.State != "ready" {
+ 			return AcquireDecision{Outcome: AcquireHeld, Holder: acquireHolder(c)}
+ 		}
+ 	}
