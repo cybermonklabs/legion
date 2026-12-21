@@ -1,9 +1,9 @@
 // A restart of the daemon in the middle of an owner's plan: a step that had started goes on in the
-// run its start began, and a boot resumes no parent held for its children. Each test boots the
-// whole daemon over the real Dispatch of this package's tests, walks an issue from its owner's plan
-// (ownerStepsRig, owner_steps_rig_test.go), stops the daemon and
-// boots a second one on the same store, the same Dispatch and the same ports, each pane outliving
-// the daemon as a tmux pane does (stepRecordsRig's restartWith).
+// run its start began, and a boot resumes neither a step parked in Dispatch backlog nor a parent
+// held for its children. Each test boots the whole daemon over the real Dispatch of this package's
+// tests, walks an issue from its owner's plan (ownerStepsRig, owner_steps_rig_test.go), stops the
+// daemon and boots a second one on the same store, the same Dispatch and the same ports, each pane
+// outliving the daemon as a tmux pane does (stepRecordsRig's restartWith).
 package daemon
 
 import (
@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -198,7 +199,8 @@ func (r *ownerStepsRig) waitBoots(count int) {
 // no start queued and no launch, and its hold stands. The control puts the parent's task running
 // at reviewing again before the second boot, the issue standing in reviewing on it (seedIssueAt):
 // a held parent's step is no running step (record.Issue.Running), and a running one is. The boot's
-// resume by rule then starts the reviewer again.
+// resume by rule then starts the reviewer again. The same boot resumes no step of an issue parked
+// in Dispatch backlog, whose control clears the backlog before the second boot.
 func TestABootResumesNoHeldParent(t *testing.T) {
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
@@ -237,6 +239,74 @@ func TestABootResumesNoHeldParent(t *testing.T) {
 		r.awaitLaunch(r.tokenOf(parent, claim.RoleReviewer))
 		t.Logf("control: with the hold cleared, the second boot launched %s's reviewer: %v", parent, r.launchesOfRole(claim.RoleReviewer))
 	})
+
+	// A person moves the issue to backlog while its tester works at testing, and the backlog stop
+	// ends the tester's process with its session kept. The daemon stops and a second one boots on
+	// the same store: once its boot has applied its resume by rule, the issue has no start queued
+	// and no launch, it is still parked in Dispatch backlog, and the tester's claim is still queued
+	// in its own session. The boot's resume skips such an issue (workflow's queuedPhaseOwnersOf: no
+	// issue Dispatch shows in backlog, and none whose backlog episode stands).
+	t.Run("a step parked in Dispatch backlog", func(t *testing.T) {
+		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
+		parked, tester := r.parkAtTesting()
+		r.restartWith(func() {})
+		r.waitBoots(2)
+		for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			if launches := r.issueLaunches(parked); len(launches) != 0 {
+				t.Fatalf("the second boot launched %v on %s, want nothing: it is parked in Dispatch backlog", launches, parked)
+			}
+			if starts := r.startsQueued(parked); starts != 0 {
+				t.Fatalf("the second boot queued %d starts on %s, want none: it is parked in Dispatch backlog", starts, parked)
+			}
+		}
+		if row := recordOf(t, r.st.Pool(), r.records, parked); row.DispatchStatus != "backlog" || row.BacklogAt == nil || row.Phase != phase.Testing {
+			t.Fatalf("%s after the second boot = %s with Dispatch status %q and backlog_at %v, want testing, still parked in backlog", parked, row.Phase, row.DispatchStatus, row.BacklogAt)
+		}
+		if held := r.d.claim(tester.token); !claimHeldIn(held, supervise.StateQueued, nil) || held.Session != tester.session {
+			t.Fatalf("after the second boot %s's tester is %s on %q, want queued with its own session %s kept", parked, held.State, held.Session, tester.session)
+		}
+	})
+
+	t.Run("control: the backlog cleared before the second boot", func(t *testing.T) {
+		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
+		parked, tester := r.parkAtTesting()
+		r.restartWith(func() {
+			if _, err := r.st.Pool().Exec(context.Background(), `update issues set dispatch_status = status, backlog_at = null, backlog_stopped = false
+				where key = $1`, parked); err != nil {
+				t.Fatalf("clear the backlog of %s: %v", parked, err)
+			}
+		})
+		r.waitBoots(2)
+		r.awaitLaunch(tester.token)
+		t.Logf("control: with the backlog cleared, the second boot launched %s's tester: %v", parked, r.launchesOfRole(claim.RoleTester))
+	})
+}
+
+// parkAtTesting walks the walk's issue on the plan `implementer tester` to testing, has its tester
+// take its task, and has a person move the issue to backlog in Dispatch. The backlog stop ends each
+// role of the issue, the tester in its turn among them, each claim queued with its session kept,
+// while the issue keeps its place at testing. The panes of those roles have stopped, so the walk
+// forgets their claimants. It answers the issue's key and the tester.
+func (r *ownerStepsRig) parkAtTesting() (string, *stepClaimant) {
+	t := r.t
+	t.Helper()
+	r.givePlan("implementer", "tester")
+	r.openGate(phase.Implementing)
+	r.runStep("implementer", answerPass, phase.Testing)
+	tester := r.worker(claim.RoleTester)
+	tester.take()
+	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "backlog"}, http.StatusOK, nil)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the backlog stop of "+r.key+"'s tester", func() bool {
+		held := r.d.claim(tester.token)
+		row := recordOf(t, r.st.Pool(), r.records, r.key)
+		return claimHeldIn(held, supervise.StateQueued, nil) && held.Session == tester.session && row.BacklogStopped && row.Phase == phase.Testing
+	})
+	for token := range r.claims {
+		if claimHeldIn(r.d.claim(token), supervise.StateQueued, nil) {
+			delete(r.claims, token)
+		}
+	}
+	return r.key, tester
 }
 
 // holdForChildren walks the walk's issue on the plan `implementer reviewer`, with a child beneath it
