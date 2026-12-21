@@ -1,4 +1,4 @@
-package runner
+package runnerserver
 
 import (
 	"bufio"
@@ -29,6 +29,8 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
 // The states of a probe, as /v1/health names them: queued, the service holds the action and no
@@ -53,13 +55,13 @@ func signal(state string) bool { return state == probeExecuting || state == prob
 func fault(state, set string) string {
 	switch state {
 	case probeRefused:
-		return "executor_refused:" + set
+		return runner.ExecutorRefused + ":" + set
 	case probeFailed:
-		return "executor_failed:" + set
+		return runner.ExecutorFailed + ":" + set
 	case probeAuthFailed:
-		return "auth_failed"
+		return runner.AuthFailed
 	case probeUnreachable:
-		return "executor_unreachable"
+		return runner.ExecutorUnreachable
 	}
 	return ""
 }
@@ -402,12 +404,12 @@ type startSignal struct {
 func (p *pass) watchStart(ctx context.Context, stop context.CancelCauseFunc) {
 	e, err := readEndpoint(p.r.s.Bazelrc)
 	if err != nil {
-		stop(&noExecutor{"executor_unreachable", err.Error()})
+		stop(&noExecutor{runner.ExecutorUnreachable, err.Error()})
 		return
 	}
 	sets, err := owedSets(p.checkout.dir, p.r.s.Arch)
 	if err != nil {
-		stop(&noExecutor{"executor_refused:arch=" + p.r.s.Arch, err.Error()})
+		stop(&noExecutor{runner.ExecutorRefused + ":arch=" + p.r.s.Arch, err.Error()})
 		return
 	}
 	w := &startSignal{sets: sets, states: map[string]string{}, details: map[string]string{}, done: make(chan struct{})}
@@ -415,7 +417,7 @@ func (p *pass) watchStart(ctx context.Context, stop context.CancelCauseFunc) {
 	// write (inotify), not read on a clock.
 	watch, grew, err := watchBuildEvents(p.temp)
 	if err != nil {
-		stop(&noExecutor{"runner_setup", "the run's build events cannot be watched: " + err.Error()})
+		stop(&noExecutor{runner.ReasonRunnerSetup, "the run's build events cannot be watched: " + err.Error()})
 		return
 	}
 	probes, cancelProbes := context.WithCancel(ctx)
@@ -457,7 +459,7 @@ func (p *pass) watchStart(ctx context.Context, stop context.CancelCauseFunc) {
 				if events.progress(p.temp) || w.signalled() {
 					return
 				}
-				stop(&noExecutor{"executor_stalled", fmt.Sprintf("no worker took a probe and no test result came from the executor or a cache within %s of the run's request: %s", p.r.s.DetectBound, w.describe())})
+				stop(&noExecutor{runner.ExecutorStalled, fmt.Sprintf("no worker took a probe and no test result came from the executor or a cache within %s of the run's request: %s", p.r.s.DetectBound, w.describe())})
 				return
 			}
 		}

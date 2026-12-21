@@ -53,7 +53,7 @@ func runnerFromNative(n NativeEvidence) RunnerEvidence {
 	r.Targets = NativeTargets(n)
 	status := map[Outcome]string{Passed: "PASSED", Failed: "FAILED"}
 	if s, ok := status[checks["ci-step"]]; ok {
-		for _, arch := range n.Selection.dockerArches() {
+		for _, arch := range n.Selection.DockerArches() {
 			r.Targets = append(r.Targets, TargetResult{Label: DockerCanary, Arch: arch, Status: s})
 		}
 	}
@@ -321,7 +321,7 @@ func firstLegLabel(t *testing.T, n NativeEvidence) string {
 		}
 		return ""
 	}
-	return canonicalLabel(labels[0])
+	return CanonicalLabel(labels[0])
 }
 
 // The mutated-run controls: each a copy of a green captured run with one owed result broken.

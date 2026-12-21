@@ -1,4 +1,4 @@
-package runner
+package runnerserver
 
 import (
 	"context"
@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -165,7 +166,7 @@ func never(string, *startSignal) bool { return false }
 // run's request. Otherwise it passes as passWhen says, and the part's test command holds until the
 // start signal's watch ends. It answers the run's result, how long it took from its request, and
 // whether the test command saw the watch end while it held.
-func probeRun(t *testing.T, f *fakeREAPI, files map[string]string, bound func(rec string, w *startSignal) bool, modes ...string) (Result, time.Duration, bool) {
+func probeRun(t *testing.T, f *fakeREAPI, files map[string]string, bound func(rec string, w *startSignal) bool, modes ...string) (runner.Result, time.Duration, bool) {
 	t.Helper()
 	fx := newRunFixture(t)
 	fx.useREAPI(t, serveREAPI(t, f))
@@ -265,7 +266,7 @@ func TestARunningExecutorIsNoStall(t *testing.T) {
 	result, _, watched := probeRun(t, f, map[string]string{"a.txt": "a\n"}, func(rec string, w *startSignal) bool {
 		return probeState(w, "arch=x86_64", probeExecuting) && testCommandStarted(rec)
 	})
-	if result.Verdict != Green || !watched {
+	if result.Verdict != runner.Green || !watched {
 		t.Fatalf("the run is %s %q, and its test command saw the watch end: %t; want green, the watch ended at the bound while the command ran", result.Verdict, result.Reason, watched)
 	}
 }
@@ -282,7 +283,7 @@ func TestAnExecutorThatNeverStartsIsStalled(t *testing.T) {
 		return held(stream)
 	}}
 	result, took, _ := probeRun(t, f, map[string]string{"a.txt": "a\n"}, nil, "hang")
-	if result.Verdict != Unavailable || result.Reason != "executor_stalled" || took < detect || took > detect+30*time.Second {
+	if result.Verdict != runner.Unavailable || result.Reason != "executor_stalled" || took < detect || took > detect+30*time.Second {
 		t.Fatalf("the run is %s %q after %s, want unavailable executor_stalled at the %s bound", result.Verdict, result.Reason, took, detect)
 	}
 }
@@ -300,7 +301,7 @@ func TestProgressSeenAtOnceEndsTheWatch(t *testing.T) {
 		return held(stream)
 	}}
 	result, _, watched := probeRun(t, f, map[string]string{"a.txt": "a\n"}, never, "actions")
-	if result.Verdict != Green || !watched {
+	if result.Verdict != runner.Green || !watched {
 		t.Fatalf("the cached run is %s %q, and its test command saw the watch end: %t; want green, the watch ended by the cached result while the command ran", result.Verdict, result.Reason, watched)
 	}
 }
@@ -317,7 +318,7 @@ func TestACachedRunIsGreenWhileTheProbeWaits(t *testing.T) {
 		return held(stream)
 	}}
 	result, _, watched := probeRun(t, f, map[string]string{"a.txt": "a\n"}, cachedResultWritten, "actions")
-	if result.Verdict != Green || !watched {
+	if result.Verdict != runner.Green || !watched {
 		t.Fatalf("the cached run is %s %q, and its test command saw the watch end: %t; want green, the watch ended while the command ran", result.Verdict, result.Reason, watched)
 	}
 }
@@ -336,7 +337,7 @@ func TestACompletedProbeIsASignal(t *testing.T) {
 	result, _, watched := probeRun(t, f, map[string]string{"a.txt": "a\n"}, func(rec string, w *startSignal) bool {
 		return probeState(w, "arch=x86_64", probeExecuted) && testCommandStarted(rec)
 	})
-	if result.Verdict != Green || !watched {
+	if result.Verdict != runner.Green || !watched {
 		t.Fatalf("the run is %s %q, and its test command saw the watch end: %t; want green, the watch ended at the bound while the command ran", result.Verdict, result.Reason, watched)
 	}
 }
@@ -352,7 +353,7 @@ func TestAProbeThatFailsIsUnavailable(t *testing.T) {
 		return completed(stream, 1)
 	}}
 	result, _, _ := probeRun(t, f, map[string]string{"a.txt": "a\n"}, never, "hang")
-	if result.Verdict != Unavailable || result.Reason != "executor_failed:arch=x86_64" {
+	if result.Verdict != runner.Unavailable || result.Reason != "executor_failed:arch=x86_64" {
 		t.Fatalf("the run is %s %q, want unavailable executor_failed:arch=x86_64 with no bound passed", result.Verdict, result.Reason)
 	}
 }
@@ -372,7 +373,7 @@ func TestASetNoWorkerServesIsRefused(t *testing.T) {
 	}}
 	sets := `[{"arch": "arm64"}, {"arch": "x86_64"}, {"arch": "x86_64", "docker": "1"}]`
 	result, _, _ := probeRun(t, f, map[string]string{"bazel/remote/property-sets.json": sets}, never, "hang")
-	if result.Verdict != Unavailable || result.Reason != "executor_refused:arch=x86_64,docker=1" {
+	if result.Verdict != runner.Unavailable || result.Reason != "executor_refused:arch=x86_64,docker=1" {
 		t.Fatalf("the run is %s %q, want unavailable executor_refused:arch=x86_64,docker=1", result.Verdict, result.Reason)
 	}
 }
@@ -382,7 +383,7 @@ func TestASetNoWorkerServesIsRefused(t *testing.T) {
 func TestATreeThatListsNoSetOfTheArchitectureIsRefused(t *testing.T) {
 	t.Parallel()
 	result, _, _ := probeRun(t, healthyREAPI(), map[string]string{"bazel/remote/property-sets.json": `[{"arch": "arm64"}]`}, nil, "hang")
-	if result.Verdict != Unavailable || result.Reason != "executor_refused:arch=x86_64" {
+	if result.Verdict != runner.Unavailable || result.Reason != "executor_refused:arch=x86_64" {
 		t.Fatalf("the run is %s %q, want unavailable executor_refused:arch=x86_64", result.Verdict, result.Reason)
 	}
 }
@@ -393,11 +394,11 @@ func TestTheCredentialHelperIsTheProbesCredential(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, helped string
-		verdict      Verdict
+		verdict      runner.Verdict
 		reason       string
 	}{
-		{"the helper's credential", "Bearer good", Green, ""},
-		{"another credential", "Bearer stale", Unavailable, "auth_failed"},
+		{"the helper's credential", "Bearer good", runner.Green, ""},
+		{"another credential", "Bearer stale", runner.Unavailable, "auth_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -439,7 +440,7 @@ func TestNoConnectionIsUnreachable(t *testing.T) {
 	passWhen(t, r, fx.rec, never)
 	main := fx.origin.tip(t, "main")
 	staged := fx.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
-	if result := start(t, r, testRequest("closed", "automation/merge-bot-run", stagingA, 1, staged, main)); result.Verdict != Unavailable || result.Reason != "executor_unreachable" {
+	if result := start(t, r, testRequest("closed", "automation/merge-bot-run", stagingA, 1, staged, main)); result.Verdict != runner.Unavailable || result.Reason != "executor_unreachable" {
 		t.Fatalf("the run is %s %q, want unavailable executor_unreachable", result.Verdict, result.Reason)
 	}
 }

@@ -91,8 +91,8 @@ func (s Selection) Requested() map[string][]string {
 	return out
 }
 
-// dockerArches are the architectures on which the selection owes the test Docker's canary.
-func (s Selection) dockerArches() []string {
+// DockerArches are the architectures on which the selection owes the test Docker's canary.
+func (s Selection) DockerArches() []string {
 	var arches []string
 	for job, legs := range s.Legs {
 		for _, leg := range legs {
@@ -105,9 +105,9 @@ func (s Selection) dockerArches() []string {
 	return arches
 }
 
-// hostWork says a leg of a host class (test-arm64, test-x86_64) runs a test or the canary, so it
+// HostWork says a leg of a host class (test-arm64, test-x86_64) runs a test or the canary, so it
 // sets up and runs the Postgres service's checks.
-func (s Selection) hostWork() bool { return len(s.hostArches()) > 0 }
+func (s Selection) HostWork() bool { return len(s.hostArches()) > 0 }
 
 // hostArches are the architectures of the host classes with a leg that runs a test or the canary.
 func (s Selection) hostArches() []string {
@@ -133,18 +133,6 @@ func ArchOf(job string) string {
 		return "arm64"
 	}
 	return "x86_64"
-}
-
-// TargetResult is one test target's result on one architecture.
-type TargetResult struct {
-	Label  string `json:"label"`
-	Arch   string `json:"arch"`
-	Status string `json:"status"`
-	// Key is the route's complete input key of the target's test action. The GitHub legs keep no
-	// execution log in their artifacts, so a native result's Key is empty; keys are compared only
-	// within one route (the plan's Global Constraints).
-	Key    string `json:"key"`
-	Cached bool   `json:"cached"`
 }
 
 // RunnerEvidence is what a runner run records for its staging.
@@ -308,7 +296,7 @@ func loadLeg(dir string) (*NativeLeg, error) {
 	}
 	leg := &NativeLeg{Job: m[1], Leg: m[2], Executed: map[string]bool{}}
 	var err error
-	if leg.Summaries, err = readSummaries(filepath.Join(dir, "ordinary", "bep.json")); err != nil {
+	if leg.Summaries, err = ReadSummaries(filepath.Join(dir, "ordinary", "bep.json")); err != nil {
 		return nil, err
 	}
 	results := filepath.Join(dir, "ordinary", "test-results.jsonl")
@@ -332,15 +320,15 @@ func loadLeg(dir string) (*NativeLeg, error) {
 		if err := json.Unmarshal(line, &r); err != nil || r.ID.Label == "" {
 			return nil, fmt.Errorf("%s:%d names no label", results, i+1)
 		}
-		label := canonicalLabel(r.ID.Label)
+		label := CanonicalLabel(r.ID.Label)
 		leg.Executed[label] = leg.Executed[label] || r.Execution == "executed"
 	}
 	return leg, nil
 }
 
-// readSummaries is each target's overall status in a leg's build events (bep.json's testSummary
+// ReadSummaries is each target's overall status in a leg's build events (bep.json's testSummary
 // events). A line that is not JSON, a stream cut while Bazel wrote it, ends the reading there.
-func readSummaries(path string) (map[string]string, error) {
+func ReadSummaries(path string) (map[string]string, error) {
 	summaries := map[string]string{}
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -370,7 +358,7 @@ func readSummaries(path string) (map[string]string, error) {
 		if e.ID.TestSummary == nil || e.TestSummary == nil {
 			continue
 		}
-		label := canonicalLabel(e.ID.TestSummary.Label)
+		label := CanonicalLabel(e.ID.TestSummary.Label)
 		status := e.TestSummary.OverallStatus
 		if prior, ok := summaries[label]; ok && prior != "PASSED" {
 			status = prior
@@ -407,7 +395,9 @@ func runnerStep(name string) bool {
 	return strings.HasPrefix(name, "Post ") || strings.HasPrefix(name, "Pre ")
 }
 
-func canonicalLabel(label string) string {
+// CanonicalLabel is a Bazel label without its leading @@ or @, the form in which the table, the
+// build events and the targets compare labels.
+func CanonicalLabel(label string) string {
 	return strings.TrimPrefix(strings.TrimPrefix(label, "@@"), "@")
 }
 

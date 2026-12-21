@@ -38,6 +38,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
+- The merge bot's runner (`cmd/merge-bot-runner`) is a process of its own, one for each architecture, which tests a staging with Bazel on the executor service its operator's file names; the repository and the runner hold no address of that service.
+  The merge bot reaches it only through the contract package `internal/dispatch/mergebot/runner` (the table, the comparator, the wire types and the client), and the module order refuses Dispatch an import of the server's package `internal/dispatch/mergebot/runnerserver`.
+  Its private API admits Dispatch's pods alone: each call carries a projected token of Dispatch's own ServiceAccount, which the runner verifies against the cluster's issuer, its own audience and Dispatch's account, so no secret is shared between the two pods.
+  A staging's code runs as a user of its own, which writes the working tree, Bazel's output bases and the run's home, and reaches none of the server's credentials, its tools or the checkout's git data, since a staging is code the runner has not yet judged.
+
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
 

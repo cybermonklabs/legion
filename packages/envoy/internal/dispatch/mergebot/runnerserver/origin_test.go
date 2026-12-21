@@ -1,4 +1,4 @@
-package runner
+package runnerserver
 
 import (
 	"bytes"
@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
 // The staging identities of the fixtures, UUIDv7s as the bot writes them.
@@ -148,15 +150,15 @@ func testSettings(t *testing.T, o origin, bazel string) Settings {
 }
 
 // testRequest asks for the push n of staging at sha on ref's shape, with base its request base.
-func testRequest(run, refPrefix, staging string, push int, sha, base string) Request {
-	return Request{Run: run, Repo: "owner/name", Staging: staging, Push: push, SHA: sha, Base: base,
-		Ref: fmt.Sprintf("%s/%s/%d", refPrefix, staging, push), Access: StageAccess{Token: "token-that-must-not-leak"}}
+func testRequest(run, refPrefix, staging string, push int, sha, base string) runner.Request {
+	return runner.Request{Run: run, Repo: "owner/name", Staging: staging, Push: push, SHA: sha, Base: base,
+		Ref: fmt.Sprintf("%s/%s/%d", refPrefix, staging, push), Read: runner.ReadAccess{Token: "token-that-must-not-leak"}}
 }
 
 // newTestPass is a pass of r over req, its working directory made.
-func newTestPass(t *testing.T, r *Runner, req Request) *pass {
+func newTestPass(t *testing.T, r *Runner, req runner.Request) *pass {
 	t.Helper()
-	rec := &record{Request: req, access: req.Access}
+	rec := &record{Request: req, read: req.Read}
 	p := r.newPass(rec)
 	if err := p.fresh(); err != nil {
 		t.Fatal(err)

@@ -1,10 +1,12 @@
-package runner
+package runnerserver
 
 import (
 	"fmt"
 	"maps"
 	"slices"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
 // verdictInput is what a verdict reads: the architectures it judges and the run's evidence on
@@ -12,7 +14,7 @@ import (
 // and the reason the runner could not judge the run, where it could not.
 type verdictInput struct {
 	Arches      []string
-	Evidence    RunnerEvidence
+	Evidence    runner.RunnerEvidence
 	ExitCodes   map[string]int
 	Elapsed     time.Duration
 	Bound       time.Duration
@@ -29,55 +31,55 @@ var bazelInfraExits = []int{34, 36, 37}
 // Bazel's own fault. Then red, naming the first owed check of the table's order that failed
 // (`<id>`) or left no result (`missing_check:<id>`), then a test command that did not exit 0
 // (`tests`). Green only where every owed check passed and every test command exited 0.
-func verdictOf(in verdictInput) (Verdict, string) {
+func verdictOf(in verdictInput) (runner.Verdict, string) {
 	if in.Unavailable != "" {
-		return Unavailable, in.Unavailable
+		return runner.Unavailable, in.Unavailable
 	}
 	if in.Elapsed > in.Bound {
-		return Unavailable, "run_bound"
+		return runner.Unavailable, runner.ReasonRunBound
 	}
 	for _, key := range slices.Sorted(maps.Keys(in.ExitCodes)) {
 		if exit := in.ExitCodes[key]; slices.Contains(bazelInfraExits, exit) {
-			return Unavailable, fmt.Sprintf("bazel_exit_%d", exit)
+			return runner.Unavailable, fmt.Sprintf("%s_%d", runner.ReasonBazelExit, exit)
 		}
 	}
-	evidence := in.Evidence.on(in.Arches)
+	evidence := evidenceOn(in.Evidence, in.Arches)
 	for _, check := range owedChecks() {
 		if !check.FailsGroup || check.ID == "judge" {
 			continue
 		}
 		switch check.Runner(evidence) {
-		case Failed:
-			return Red, check.ID
-		case Missing:
-			return Red, "missing_check:" + check.ID
+		case runner.Failed:
+			return runner.Red, check.ID
+		case runner.Missing:
+			return runner.Red, runner.ReasonMissingCheck + ":" + check.ID
 		}
 	}
 	for _, arch := range in.Arches {
 		if exit, ok := in.ExitCodes[arch+"/tests"]; ok && exit != 0 {
-			return Red, "tests"
+			return runner.Red, runner.ReasonTests
 		}
 	}
-	return Green, ""
+	return runner.Green, ""
 }
 
 // owedChecks is each check ID the runner owes, once, in the table's order, with the entry that
 // says what the runner owes for it.
-func owedChecks() []Check {
-	var out []Check
-	for _, check := range RequiredChecks {
-		if check.Runner != nil && !slices.ContainsFunc(out, func(c Check) bool { return c.ID == check.ID }) {
+func owedChecks() []runner.Check {
+	var out []runner.Check
+	for _, check := range runner.RequiredChecks {
+		if check.Runner != nil && !slices.ContainsFunc(out, func(c runner.Check) bool { return c.ID == check.ID }) {
 			out = append(out, check)
 		}
 	}
 	return out
 }
 
-// on is the evidence of the architectures named: the selection's classes of those architectures,
-// and their targets.
-func (r RunnerEvidence) on(arches []string) RunnerEvidence {
+// evidenceOn is the evidence of the architectures named: the selection's classes of those
+// architectures, and their targets.
+func evidenceOn(r runner.RunnerEvidence, arches []string) runner.RunnerEvidence {
 	out := r
-	out.Selection = r.Selection.on(arches)
+	out.Selection = selectionOn(r.Selection, arches)
 	out.Targets = nil
 	for _, t := range r.Targets {
 		if slices.Contains(arches, t.Arch) {
@@ -87,12 +89,12 @@ func (r RunnerEvidence) on(arches []string) RunnerEvidence {
 	return out
 }
 
-// on is the selection of the classes of the architectures named.
-func (s Selection) on(arches []string) Selection {
+// selectionOn is the selection of the classes of the architectures named.
+func selectionOn(s runner.Selection, arches []string) runner.Selection {
 	out := s
-	out.Legs = map[string]map[string]SelectedLeg{}
+	out.Legs = map[string]map[string]runner.SelectedLeg{}
 	for job, legs := range s.Legs {
-		if slices.Contains(arches, ArchOf(job)) {
+		if slices.Contains(arches, runner.ArchOf(job)) {
 			out.Legs[job] = legs
 		}
 	}

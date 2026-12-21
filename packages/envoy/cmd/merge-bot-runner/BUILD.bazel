@@ -6,7 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/merge-bot-runner",
     visibility = ["//visibility:private"],
     deps = [
-        "//packages/envoy/internal/dispatch/mergebot/runner",
+        "//packages/envoy/internal/dispatch/mergebot/runnerserver",
         "//packages/envoy/internal/logging",
     ],
 )

@@ -1,4 +1,4 @@
-package runner
+package runnerserver
 
 import (
 	"errors"
@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -241,7 +242,7 @@ func (f runFixture) testCommand(t *testing.T, arch string) (startup, args []stri
 	return nil, nil
 }
 
-func start(t *testing.T, r *Runner, req Request) Result {
+func start(t *testing.T, r *Runner, req runner.Request) runner.Result {
 	t.Helper()
 	if _, _, err := r.Start(req); err != nil {
 		t.Fatal(err)
@@ -267,7 +268,7 @@ func TestEachArchitectureRunsItsPartInOrderOnOneWarmServer(t *testing.T) {
 	runners := map[string]*Runner{"arm64": f.runner(t, "arm64"), "x86_64": f.runner(t, "x86_64", "external", "requires-docker")}
 	main := f.origin.tip(t, "main")
 	first := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
-	results := map[string]Result{}
+	results := map[string]runner.Result{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for arch, r := range runners {
@@ -314,16 +315,16 @@ func TestEachArchitectureRunsItsPartInOrderOnOneWarmServer(t *testing.T) {
 			t.Errorf("%s ran %q, want %q; its checks: %+v", arch, got, want, results[arch].Checks)
 		}
 	}
-	if order := f.read(t, "arm64.order"); !strings.Contains(order[2], DockerCanary) || !strings.Contains(order[3], PostgresContract) {
+	if order := f.read(t, "arm64.order"); !strings.Contains(order[2], runner.DockerCanary) || !strings.Contains(order[3], runner.PostgresContract) {
 		t.Errorf("arm64's checks before its part are %q, want the canary, then the Postgres contract", order[2:4])
 	}
-	if r := results["arm64"]; r.Verdict != Green || r.Reason != "" || !r.ServerRestarted["arm64"] {
+	if r := results["arm64"]; r.Verdict != runner.Green || r.Reason != "" || !r.ServerRestarted["arm64"] {
 		t.Errorf("arm64's first run is %s %q (server restarted %v), want green with its server started", r.Verdict, r.Reason, r.ServerRestarted)
 	}
-	if r := results["x86_64"]; r.Verdict != Red || r.Reason != "missing_check:prepare" {
+	if r := results["x86_64"]; r.Verdict != runner.Red || r.Reason != "missing_check:prepare" {
 		t.Errorf("x86_64's first run, with tests left out, is %s %q, want red missing_check:prepare", r.Verdict, r.Reason)
 	}
-	if !slices.ContainsFunc(results["arm64"].Targets, func(t TargetResult) bool {
+	if !slices.ContainsFunc(results["arm64"].Targets, func(t runner.TargetResult) bool {
 		return t.Label == "//a:a_test" && t.Arch == "arm64" && t.Status == "PASSED"
 	}) {
 		t.Errorf("arm64's targets %v lack //a:a_test PASSED", results["arm64"].Targets)
@@ -364,7 +365,7 @@ func TestAFailedTestRunsTheEvidenceStepsInOrder(t *testing.T) {
 	if want := []string{"ci-executed", "targets.py", "test", "test", "leg-evidence", "tests", "leg-evidence", "verdict", "failed-targets", "graph-checks", "untouched"}; !slices.Equal(f.steps(t, "arm64"), want) {
 		t.Errorf("arm64 ran %q, want %q", f.steps(t, "arm64"), want)
 	}
-	if result.Verdict != Red || result.Reason != "verdict" || result.ExitCodes["arm64/tests"] != 3 {
+	if result.Verdict != runner.Red || result.Reason != "verdict" || result.ExitCodes["arm64/tests"] != 3 {
 		t.Errorf("the run is %s %q with test exit %d, want red verdict and exit 3", result.Verdict, result.Reason, result.ExitCodes["arm64/tests"])
 	}
 	untouched := filepath.Join(r.archDir("work"), "red", "untouched.json")
@@ -391,14 +392,14 @@ func TestTheTreesDownloaderConfigHoldsTheRunsFetches(t *testing.T) {
 	for _, c := range result.Checks {
 		detail[c.ID] = string(c.Outcome) + " " + c.Detail
 	}
-	if result.Verdict != Red || result.Reason != "selection" || !strings.Contains(detail["selection"], "the downloader config blocks it") {
+	if result.Verdict != runner.Red || result.Reason != "selection" || !strings.Contains(detail["selection"], "the downloader config blocks it") {
 		t.Fatalf("the run with a planted block rule is %s %q (selection: %s), want red selection on the blocked fetch", result.Verdict, result.Reason, detail["selection"])
 	}
 	if detail["downloader"] != "passed "+config {
 		t.Fatalf("the downloader check is %q, want passed with %s", detail["downloader"], config)
 	}
 	open := f.origin.commit(t, "automation/merge-bot-run/"+stagingC+"/1", main, map[string]string{"a.txt": "a\n"})
-	if result := start(t, r, testRequest("open", "automation/merge-bot-run", stagingC, 1, open, main)); slices.ContainsFunc(result.Checks, func(c CheckResult) bool { return c.ID == "selection" && c.Outcome != Passed }) {
+	if result := start(t, r, testRequest("open", "automation/merge-bot-run", stagingC, 1, open, main)); slices.ContainsFunc(result.Checks, func(c runner.CheckResult) bool { return c.ID == "selection" && c.Outcome != runner.Passed }) {
 		t.Fatalf("the same tree without the block rule failed its selection: %+v", result.Checks)
 	}
 	lines := f.read(t, "arm64.downloader")
@@ -420,7 +421,7 @@ func TestAStagingThatNamesAnExecutorDoesNotStopTheRunner(t *testing.T) {
 	main := f.origin.tip(t, "main")
 	executor := map[string]string{".bazelrc": "build:remote --remote_executor=grpcs://executor.example.invalid\n"}
 	named := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, executor)
-	if result := start(t, r, testRequest("named", "automation/merge-bot-run", stagingA, 1, named, main)); result.Verdict != Red || result.Reason != "validate" {
+	if result := start(t, r, testRequest("named", "automation/merge-bot-run", stagingA, 1, named, main)); result.Verdict != runner.Red || result.Reason != "validate" {
 		t.Fatalf("the staging that names an executor is %s %q, want red validate", result.Verdict, result.Reason)
 	}
 	r.Close()
@@ -430,7 +431,7 @@ func TestAStagingThatNamesAnExecutorDoesNotStopTheRunner(t *testing.T) {
 	}
 	namedMain := f.origin.commit(t, "main", main, executor)
 	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingC+"/1", namedMain, map[string]string{"a.txt": "a\n"})
-	if result := start(t, again, testRequest("on-named-main", "automation/merge-bot-run", stagingC, 1, staged, namedMain)); result.Verdict != Red || result.Reason != "validate" {
+	if result := start(t, again, testRequest("on-named-main", "automation/merge-bot-run", stagingC, 1, staged, namedMain)); result.Verdict != runner.Red || result.Reason != "validate" {
 		t.Fatalf("the staging on a main that names an executor is %s %q, want red validate", result.Verdict, result.Reason)
 	}
 	again.Close()
@@ -467,10 +468,10 @@ func TestACutRunKeepsTheFailuresItSaw(t *testing.T) {
 	}
 	r.wait(req.Run)
 	result, _ := r.Result(req.Run)
-	if result.Verdict != Unavailable || result.Reason != "cancelled" {
+	if result.Verdict != runner.Unavailable || result.Reason != "cancelled" {
 		t.Fatalf("the cut run is %s %q, want unavailable cancelled", result.Verdict, result.Reason)
 	}
-	if !slices.ContainsFunc(result.Targets, func(t TargetResult) bool {
+	if !slices.ContainsFunc(result.Targets, func(t runner.TargetResult) bool {
 		return t.Label == "//a:a_test" && t.Arch == "arm64" && t.Status == "FAILED"
 	}) {
 		t.Fatalf("the cut run's targets %+v lack the failure it saw, //a:a_test FAILED", result.Targets)
@@ -486,7 +487,7 @@ func TestAFailedGraphCheckIsRed(t *testing.T) {
 	r := f.runner(t, "arm64")
 	main := f.origin.tip(t, "main")
 	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
-	if result := start(t, r, testRequest("graph", "automation/merge-bot-run", stagingA, 1, staged, main)); result.Verdict != Red || result.Reason != "graph-checks" {
+	if result := start(t, r, testRequest("graph", "automation/merge-bot-run", stagingA, 1, staged, main)); result.Verdict != runner.Red || result.Reason != "graph-checks" {
 		t.Fatalf("the run is %s %q, want red graph-checks", result.Verdict, result.Reason)
 	}
 }
@@ -498,7 +499,7 @@ func TestARunPastItsBoundIsUnavailable(t *testing.T) {
 	r.s.RunBound = time.Nanosecond
 	main := f.origin.tip(t, "main")
 	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
-	if result := start(t, r, testRequest("bound", "automation/merge-bot-run", stagingA, 1, staged, main)); result.Verdict != Unavailable || result.Reason != "run_bound" {
+	if result := start(t, r, testRequest("bound", "automation/merge-bot-run", stagingA, 1, staged, main)); result.Verdict != runner.Unavailable || result.Reason != "run_bound" {
 		t.Fatalf("the run is %s %q, want unavailable run_bound", result.Verdict, result.Reason)
 	}
 }
@@ -529,7 +530,7 @@ func TestACancelledRunEndsUnavailable(t *testing.T) {
 	}
 	r.wait(req.Run)
 	result, _ := r.Result(req.Run)
-	if result.Verdict != Unavailable || result.Reason != "cancelled" || result.ExitCodes["arm64/ci-step"] != 8 {
+	if result.Verdict != runner.Unavailable || result.Reason != "cancelled" || result.ExitCodes["arm64/ci-step"] != 8 {
 		t.Fatalf("the cancelled run is %s %q with exits %v, want unavailable cancelled and Bazel's interrupted exit 8", result.Verdict, result.Reason, result.ExitCodes)
 	}
 	if err := os.Remove(filepath.Join(f.rec, "hang")); err != nil {
@@ -564,11 +565,11 @@ func TestCloseEndsTheRunInFlightAsLost(t *testing.T) {
 	}
 	r.Close()
 	record, err := r.load(req.Run)
-	if err != nil || record.Result.State != StateFinished || record.Result.Verdict != Unavailable || record.Result.Reason != "runner_lost" {
+	if err != nil || record.Result.State != runner.StateFinished || record.Result.Verdict != runner.Unavailable || record.Result.Reason != "runner_lost" {
 		t.Fatalf("after Close the run's record is %+v (%v), want finished unavailable runner_lost", record, err)
 	}
-	var refusal *APIError
-	if _, _, err := r.Start(testRequest("after", "automation/merge-bot-run", stagingA, 1, staged, main)); !errors.As(err, &refusal) || refusal.Code != CodeStopping {
-		t.Fatalf("a start after Close answered %v, want %s", err, CodeStopping)
+	var refusal *runner.APIError
+	if _, _, err := r.Start(testRequest("after", "automation/merge-bot-run", stagingA, 1, staged, main)); !errors.As(err, &refusal) || refusal.Code != runner.CodeStopping {
+		t.Fatalf("a start after Close answered %v, want %s", err, runner.CodeStopping)
 	}
 }

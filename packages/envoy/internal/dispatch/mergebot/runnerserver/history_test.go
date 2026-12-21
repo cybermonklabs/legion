@@ -1,4 +1,4 @@
-package runner
+package runnerserver
 
 import (
 	"context"
@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
 // historyOrigin is an origin whose main holds 200 commits and the repository's own base script.
@@ -64,7 +66,7 @@ func TestHistoryIsWholeAndTheBaseIsTheMergeBaseWithMain(t *testing.T) {
 	if got := runGit(t, dir, nil, "rev-parse", "HEAD"); got != first {
 		t.Fatalf("HEAD is %s, want %s", got, first)
 	}
-	if p.base != main || p.checks["base"] != Passed {
+	if p.base != main || p.checks["base"] != runner.Passed {
 		t.Fatalf("the base of the staging on main is %q (%s), want main %s", p.base, p.checks["base"], main)
 	}
 
@@ -100,10 +102,10 @@ func TestAShallowCheckoutIsRedBase(t *testing.T) {
 	if p.history(testContext(t)) {
 		t.Fatal("history of a shallow checkout passed")
 	}
-	if p.checks["base"] != Failed || !strings.Contains(p.details["base"], "exited 2") {
+	if p.checks["base"] != runner.Failed || !strings.Contains(p.details["base"], "exited 2") {
 		t.Fatalf("base is %s (%s), want failed with the script's exit 2", p.checks["base"], p.details["base"])
 	}
-	if verdict, reason := verdictOf(verdictInput{Arches: []string{s.Arch}, Evidence: RunnerEvidence{Checks: p.checks}, Bound: s.RunBound}); verdict != Red || reason != "base" {
+	if verdict, reason := verdictOf(verdictInput{Arches: []string{s.Arch}, Evidence: runner.RunnerEvidence{Checks: p.checks}, Bound: s.RunBound}); verdict != runner.Red || reason != "base" {
 		t.Fatalf("the run is %s %q, want red base", verdict, reason)
 	}
 }
@@ -119,7 +121,7 @@ func TestABaseThatIsNoAncestorIsRedBase(t *testing.T) {
 	if p.history(testContext(t)) {
 		t.Fatal("history passed with a base that is no ancestor of the commit")
 	}
-	if p.checks["base"] != Failed || !strings.Contains(p.details["base"], "is no ancestor of "+staged) {
+	if p.checks["base"] != runner.Failed || !strings.Contains(p.details["base"], "is no ancestor of "+staged) {
 		t.Fatalf("base is %s (%s), want failed naming the request's base", p.checks["base"], p.details["base"])
 	}
 }
@@ -132,7 +134,7 @@ func TestTheTokenReachesTheOriginAndNoFile(t *testing.T) {
 	main := o.tip(t, "main")
 	staged := o.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
 	req := testRequest("run-a", "automation/merge-bot-run", stagingA, 1, staged, main)
-	want := "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+req.Access.Token))
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+req.Read.Token))
 	backend := strings.TrimSpace(runGit(t, o.root, nil, "--exec-path")) + "/git-http-backend"
 	var mu sync.Mutex
 	var requests, refused int
@@ -169,10 +171,10 @@ func TestTheTokenReachesTheOriginAndNoFile(t *testing.T) {
 	if seen == 0 || without > 0 {
 		t.Fatalf("the origin saw %d requests, %d of them without the token", seen, without)
 	}
-	if p.checks["base"] != Passed {
+	if p.checks["base"] != runner.Passed {
 		t.Fatalf("history over HTTP failed: %v %v (%s)", p.checks, p.details, p.reasonDetail)
 	}
-	for _, secret := range []string{req.Access.Token, want} {
+	for _, secret := range []string{req.Read.Token, want} {
 		if out, err := exec.Command("grep", "-rlF", secret, s.Workdir).CombinedOutput(); err == nil || len(out) > 0 {
 			t.Fatalf("a credential is in files of the workdir:\n%s", out)
 		}

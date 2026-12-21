@@ -356,7 +356,7 @@ func (j NativeJob) name() string {
 
 // runnerCIStep: each architecture whose selection holds a docker leg owes the canary's result.
 func runnerCIStep(r RunnerEvidence) Outcome {
-	arches := r.Selection.dockerArches()
+	arches := r.Selection.DockerArches()
 	if len(arches) == 0 {
 		return NotOwed
 	}
@@ -426,7 +426,7 @@ func runnerJudge(r RunnerEvidence) Outcome {
 func targetOutcome(results []TargetResult, label, arch string) Outcome {
 	out := Missing
 	for _, t := range results {
-		if canonicalLabel(t.Label) == canonicalLabel(label) && t.Arch == arch {
+		if CanonicalLabel(t.Label) == CanonicalLabel(label) && t.Arch == arch {
 			if out == Missing {
 				out = statusOutcome(t.Status)
 			} else {

@@ -32,7 +32,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runnerserver"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -45,8 +45,8 @@ func main() {
 }
 
 // settings reads the runner's settings from getenv, and the host's architecture from uname.
-func settings(getenv func(string) string) (runner.Settings, string, error) {
-	s := runner.Settings{
+func settings(getenv func(string) string) (runnerserver.Settings, string, error) {
+	s := runnerserver.Settings{
 		Repo:    getenv("MERGE_BOT_RUNNER_REPO"),
 		Origin:  cmp.Or(getenv("MERGE_BOT_RUNNER_ORIGIN"), "https://github.com"),
 		Workdir: getenv("MERGE_BOT_RUNNER_WORKDIR"),
@@ -115,7 +115,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	r, err := runner.Open(s)
+	r, err := runnerserver.Open(s)
 	if err != nil {
 		return err
 	}

@@ -1,4 +1,4 @@
-package runner
+package runnerserver
 
 import (
 	"bufio"
@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/programfile"
 )
 
@@ -63,17 +64,17 @@ type Runner struct {
 
 	mu sync.Mutex
 	// runs is each run the volume holds a record of, by its identity.
-	runs   map[string]Request
+	runs   map[string]runner.Request
 	active *record
 	// closed refuses every start once Close has begun.
 	closed bool
 }
 
-// record is a run as the volume holds it; access never reaches the volume.
+// record is a run as the volume holds it; its read access never reaches the volume.
 type record struct {
-	Request Request `json:"request"`
-	Result  Result  `json:"result"`
-	access  StageAccess
+	Request runner.Request `json:"request"`
+	Result  runner.Result  `json:"result"`
+	read    runner.ReadAccess
 	cancel  context.CancelCauseFunc
 	done    chan struct{}
 }
@@ -113,7 +114,7 @@ func Open(s Settings) (*Runner, error) {
 	} else {
 		_ = f.Close()
 	}
-	r := &Runner{s: s, now: time.Now, detectBound: clockBound, runs: map[string]Request{}}
+	r := &Runner{s: s, now: time.Now, detectBound: clockBound, runs: map[string]runner.Request{}}
 	r.execute = r.run
 	if line, err := RemoteExecutorIn(r.checkoutDir()); err != nil {
 		return nil, err
@@ -142,12 +143,12 @@ func Open(s Settings) (*Runner, error) {
 		if err != nil {
 			return nil, err
 		}
-		if rec.Result.State == StateRunning {
-			rec.Result.State, rec.Result.Verdict, rec.Result.Reason, rec.Result.EndedAt = StateFinished, Unavailable, "runner_lost", r.now()
+		if rec.Result.State == runner.StateRunning {
+			rec.Result.State, rec.Result.Verdict, rec.Result.Reason, rec.Result.EndedAt = runner.StateFinished, runner.Unavailable, runner.ReasonRunnerLost, r.now()
 			if err := r.save(rec); err != nil {
 				return nil, err
 			}
-			slog.Warn("merge bot runner: a run this runner held when it stopped ended unavailable", "run", name, "reason", "runner_lost")
+			slog.Warn("merge bot runner: a run this runner held when it stopped ended unavailable", "run", name, "reason", runner.ReasonRunnerLost)
 		}
 		if !rec.Result.EndedAt.IsZero() && r.now().Sub(rec.Result.EndedAt) > recordsKept {
 			if err := os.Remove(r.recordPath(name)); err != nil {
@@ -197,10 +198,10 @@ func (r *Runner) load(run string) (*record, error) {
 	return rec, nil
 }
 
-// save writes rec whole under its name, never with its access.
+// save writes rec whole under its name, never with its read access.
 func (r *Runner) save(rec *record) error {
 	stored := *rec
-	stored.Request.Access = StageAccess{}
+	stored.Request.Read = runner.ReadAccess{}
 	data, err := json.Marshal(stored)
 	if err != nil {
 		return err
@@ -223,34 +224,34 @@ func (r *Runner) save(rec *record) error {
 // Start starts the run req names, or answers the run of that name where the runner holds it: a
 // repeat of a start whose answer was lost finds the same run. It refuses another request under a
 // name it holds, and a new run while one is in flight.
-func (r *Runner) Start(req Request) (Result, bool, error) {
-	if err := req.check(r.s.Repo); err != nil {
-		return Result{}, false, err
+func (r *Runner) Start(req runner.Request) (runner.Result, bool, error) {
+	if err := check(req, r.s.Repo); err != nil {
+		return runner.Result{}, false, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if held, ok := r.runs[req.Run]; ok {
-		if !held.same(req) {
-			return Result{}, false, &APIError{Status: http.StatusConflict, Code: CodeRunConflict, Message: "this runner holds run " + strconv.Quote(req.Run) + " for another push"}
+		if !same(held, req) {
+			return runner.Result{}, false, &runner.APIError{Status: http.StatusConflict, Code: runner.CodeRunConflict, Message: "this runner holds run " + strconv.Quote(req.Run) + " for another push"}
 		}
 		result, ok := r.resultLocked(req.Run)
 		if !ok {
-			return Result{}, false, fmt.Errorf("the record of run %s cannot be read", req.Run)
+			return runner.Result{}, false, fmt.Errorf("the record of run %s cannot be read", req.Run)
 		}
 		return result, false, nil
 	}
 	if r.closed {
-		return Result{}, false, &APIError{Status: http.StatusServiceUnavailable, Code: CodeStopping, Message: "the runner is stopping"}
+		return runner.Result{}, false, &runner.APIError{Status: http.StatusServiceUnavailable, Code: runner.CodeStopping, Message: "the runner is stopping"}
 	}
 	if r.active != nil {
-		return Result{}, false, &APIError{Status: http.StatusConflict, Code: CodeInFlight, Message: "run " + strconv.Quote(r.active.Request.Run) + " of staging " + r.active.Request.Staging + " is in flight"}
+		return runner.Result{}, false, &runner.APIError{Status: http.StatusConflict, Code: runner.CodeInFlight, Message: "run " + strconv.Quote(r.active.Request.Run) + " of staging " + r.active.Request.Staging + " is in flight"}
 	}
-	rec := &record{Request: req, access: req.Access, done: make(chan struct{})}
-	rec.Request.Access = StageAccess{}
-	rec.Result = Result{Run: req.Run, Repo: req.Repo, SHA: req.SHA, State: StateRunning, RequestedAt: r.now(),
-		ExitCodes: map[string]int{}, ServerRestarted: map[string]bool{}, Checks: []CheckResult{}, Targets: []TargetResult{}, Outputs: Outputs{Digests: map[string]string{}}}
+	rec := &record{Request: req, read: req.Read, done: make(chan struct{})}
+	rec.Request.Read = runner.ReadAccess{}
+	rec.Result = runner.Result{Run: req.Run, Repo: req.Repo, SHA: req.SHA, State: runner.StateRunning, RequestedAt: r.now(),
+		ExitCodes: map[string]int{}, ServerRestarted: map[string]bool{}, Checks: []runner.CheckResult{}, Targets: []runner.TargetResult{}, Outputs: runner.Outputs{Invocations: []runner.Invocation{}}}
 	if err := r.save(rec); err != nil {
-		return Result{}, false, err
+		return runner.Result{}, false, err
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	rec.cancel = cancel
@@ -260,43 +261,43 @@ func (r *Runner) Start(req Request) (Result, bool, error) {
 		defer cancel(nil)
 		r.execute(ctx, rec)
 	}()
-	slog.Info("merge bot runner: a run started", "run", req.Run, "staging", req.Staging, "push", req.Push, "sha", req.SHA, "access", req.Access)
-	return rec.Result.clone(), true, nil
+	slog.Info("merge bot runner: a run started", "run", req.Run, "staging", req.Staging, "push", req.Push, "sha", req.SHA, "read", req.Read)
+	return clone(rec.Result), true, nil
 }
 
 // Result is the run of that name, where the runner holds it.
-func (r *Runner) Result(run string) (Result, bool) {
+func (r *Runner) Result(run string) (runner.Result, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.resultLocked(run)
 }
 
-func (r *Runner) resultLocked(run string) (Result, bool) {
+func (r *Runner) resultLocked(run string) (runner.Result, bool) {
 	if r.active != nil && r.active.Request.Run == run {
-		return r.active.Result.clone(), true
+		return clone(r.active.Result), true
 	}
 	if _, ok := r.runs[run]; !ok {
-		return Result{}, false
+		return runner.Result{}, false
 	}
 	rec, err := r.load(run)
 	if err != nil {
 		slog.Error("merge bot runner: a run's record cannot be read", "run", run, "error", err)
-		return Result{}, false
+		return runner.Result{}, false
 	}
 	return rec.Result, true
 }
 
 // Cancel stops the run of that name where it is in flight; it ends unavailable: cancelled.
-func (r *Runner) Cancel(run string) (Result, error) {
+func (r *Runner) Cancel(run string) (runner.Result, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.active != nil && r.active.Request.Run == run {
 		r.active.cancel(errCancelled)
-		return r.active.Result.clone(), nil
+		return clone(r.active.Result), nil
 	}
 	result, ok := r.resultLocked(run)
 	if !ok {
-		return Result{}, &APIError{Status: http.StatusNotFound, Code: CodeUnknownRun, Message: "this runner holds no run " + strconv.Quote(run)}
+		return runner.Result{}, &runner.APIError{Status: http.StatusNotFound, Code: runner.CodeUnknownRun, Message: "this runner holds no run " + strconv.Quote(run)}
 	}
 	return result, nil
 }
@@ -306,8 +307,8 @@ const healthWait = 20 * time.Second
 
 // Health is the runner's architecture, the tags it leaves out, and the state of a probe of each
 // property set its checkout owes, after at most healthWait.
-func (r *Runner) Health(ctx context.Context) Health {
-	return Health{Arch: r.s.Arch, ExcludeTags: append([]string{}, r.s.ExcludeTags...), Probes: r.healthProbes(ctx, healthWait)}
+func (r *Runner) Health(ctx context.Context) runner.Health {
+	return runner.Health{Arch: r.s.Arch, ExcludeTags: append([]string{}, r.s.ExcludeTags...), Probes: r.healthProbes(ctx, healthWait)}
 }
 
 // Close stops the run in flight, which ends unavailable: runner_lost, as a run this runner held
@@ -337,13 +338,15 @@ func (r *Runner) wait(run string) {
 	}
 }
 
-func (res Result) clone() Result {
+// clone is a copy of res that shares no map or slice with it, so a caller reads a run that the
+// run's own goroutine goes on writing.
+func clone(res runner.Result) runner.Result {
 	c := res
 	c.ExitCodes = cloneMap(res.ExitCodes)
 	c.ServerRestarted = cloneMap(res.ServerRestarted)
 	c.Checks = slices.Clone(res.Checks)
 	c.Targets = slices.Clone(res.Targets)
-	c.Outputs.Digests = cloneMap(res.Outputs.Digests)
+	c.Outputs.Invocations = slices.Clone(res.Outputs.Invocations)
 	return c
 }
 
@@ -376,7 +379,7 @@ func (r *Runner) run(ctx context.Context, rec *record) {
 	if _, judged := p.checks["verdict"]; p.ran && !judged {
 		wanted := map[string]bool{}
 		for _, label := range p.part {
-			wanted[canonicalLabel(label)] = true
+			wanted[runner.CanonicalLabel(label)] = true
 		}
 		p.keepResults(p.bep(), wanted, nil)
 	}
@@ -388,35 +391,35 @@ func (r *Runner) run(ctx context.Context, rec *record) {
 	}
 	switch context.Cause(watched) {
 	case errCancelled:
-		p.reason, p.reasonDetail = "cancelled", "the bot cancelled the run"
+		p.reason, p.reasonDetail = runner.ReasonCancelled, "the bot cancelled the run"
 	case errStopped:
-		p.reason, p.reasonDetail = "runner_lost", errStopped.Error()
+		p.reason, p.reasonDetail = runner.ReasonRunnerLost, errStopped.Error()
 	case errRunBound:
-		p.reason, p.reasonDetail = "run_bound", "the run passed its bound of "+r.s.RunBound.String()
+		p.reason, p.reasonDetail = runner.ReasonRunBound, "the run passed its bound of "+r.s.RunBound.String()
 	}
-	evidence := RunnerEvidence{Selection: p.selection, Checks: p.checks, Targets: p.targets, ExcludedTags: r.s.ExcludeTags}
+	evidence := runner.RunnerEvidence{Selection: p.selection, Checks: p.checks, Targets: p.targets, ExcludedTags: r.s.ExcludeTags}
 	verdict, reason := verdictOf(verdictInput{Arches: []string{r.s.Arch}, Evidence: evidence, ExitCodes: p.exits,
 		Elapsed: r.now().Sub(started), Bound: r.s.RunBound, Unavailable: p.reason})
 	evidence.Verdict = verdict
-	r.finish(rec, func(res *Result) {
+	r.finish(rec, func(res *runner.Result) {
 		res.Verdict, res.Reason = verdict, reason
 		res.ExitCodes = p.exits
 		res.ServerRestarted = map[string]bool{r.s.Arch: before == "" || before != after}
 		res.Targets = p.targets
-		res.Checks = checkResults(evidence.on([]string{r.s.Arch}), p.details)
+		res.Checks = checkResults(evidenceOn(evidence, []string{r.s.Arch}), p.details)
 		if p.reasonDetail != "" {
-			res.Checks = append(res.Checks, CheckResult{ID: "runner", Outcome: Missing, Detail: p.reasonDetail})
+			res.Checks = append(res.Checks, runner.CheckResult{ID: "runner", Outcome: runner.Missing, Detail: p.reasonDetail})
 		}
 	})
 	slog.Info("merge bot runner: a run ended", "run", rec.Request.Run, "verdict", verdict, "reason", reason, "seconds", r.now().Sub(started).Seconds())
 }
 
 // finish records the run's end, as set sets it, and frees the runner for the next run.
-func (r *Runner) finish(rec *record, set func(*Result)) {
+func (r *Runner) finish(rec *record, set func(*runner.Result)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	set(&rec.Result)
-	rec.Result.State, rec.Result.EndedAt = StateFinished, r.now()
+	rec.Result.State, rec.Result.EndedAt = runner.StateFinished, r.now()
 	if err := r.save(rec); err != nil {
 		slog.Error("merge bot runner: a run's end cannot be recorded", "run", rec.Request.Run, "error", err)
 	}
@@ -425,10 +428,10 @@ func (r *Runner) finish(rec *record, set func(*Result)) {
 
 // checkResults is each check the runner owes, in the table's order, with its outcome on the
 // evidence and the detail the run recorded for it.
-func checkResults(evidence RunnerEvidence, details map[string]string) []CheckResult {
-	var out []CheckResult
+func checkResults(evidence runner.RunnerEvidence, details map[string]string) []runner.CheckResult {
+	var out []runner.CheckResult
 	for _, check := range owedChecks() {
-		out = append(out, CheckResult{ID: check.ID, Outcome: check.Runner(evidence), Detail: details[check.ID]})
+		out = append(out, runner.CheckResult{ID: check.ID, Outcome: check.Runner(evidence), Detail: details[check.ID]})
 	}
 	return out
 }
@@ -436,19 +439,19 @@ func checkResults(evidence RunnerEvidence, details map[string]string) []CheckRes
 // pass is one run's work: its paths, what it found and each check's outcome.
 type pass struct {
 	r        *Runner
-	req      Request
+	req      runner.Request
 	job      string
 	temp     string
 	checkout *checkout
 
 	base      string
-	selection Selection
+	selection runner.Selection
 	part      []string
 	ran       bool
 
-	checks       map[string]Outcome
+	checks       map[string]runner.Outcome
 	details      map[string]string
-	targets      []TargetResult
+	targets      []runner.TargetResult
 	exits        map[string]int
 	reason       string
 	reasonDetail string
@@ -462,15 +465,15 @@ func (r *Runner) newPass(rec *record) *pass {
 	temp := filepath.Join(r.archDir("work"), rec.Request.Run)
 	return &pass{
 		r: r, req: rec.Request, job: "test-" + r.s.Arch, temp: temp,
-		checkout: &checkout{dir: r.checkoutDir(), home: r.archDir("home"), url: strings.TrimRight(r.s.Origin, "/") + "/" + r.s.Repo + ".git", access: rec.access, path: r.s.Path},
-		checks:   map[string]Outcome{}, details: map[string]string{}, targets: []TargetResult{}, exits: map[string]int{},
+		checkout: &checkout{dir: r.checkoutDir(), home: r.archDir("home"), url: strings.TrimRight(r.s.Origin, "/") + "/" + r.s.Repo + ".git", read: rec.read, path: r.s.Path},
+		checks:   map[string]runner.Outcome{}, details: map[string]string{}, targets: []runner.TargetResult{}, exits: map[string]int{},
 		requestedAt: rec.Result.RequestedAt,
 	}
 }
 
 // record keeps a check's outcome where the run records it as a script or a step of its own; the
 // first outcome of a check stands.
-func (p *pass) record(id string, outcome Outcome, detail string) {
+func (p *pass) record(id string, outcome runner.Outcome, detail string) {
 	if _, ok := p.checks[id]; ok {
 		return
 	}
@@ -491,7 +494,7 @@ func (p *pass) unavailable(reason, detail string) {
 // and stops where a later check has nothing to run on.
 func (p *pass) execute(ctx context.Context) {
 	if err := p.fresh(); err != nil {
-		p.unavailable("runner_setup", "the run's working directory: "+err.Error())
+		p.unavailable(runner.ReasonRunnerSetup, "the run's working directory: "+err.Error())
 		return
 	}
 	if !p.history(ctx) || ctx.Err() != nil {
@@ -640,16 +643,16 @@ func (p *pass) downloader(ctx context.Context) bool {
 	home := p.r.archDir("home")
 	exit, stdout, detail := p.command(ctx, "downloader", p.checkout.dir, []string{"RUNNER_TEMP=" + home}, "bash", downloaderScript)
 	if exit != 0 {
-		p.record("downloader", Failed, fmt.Sprintf("%s exited %d: %s", downloaderScript, exit, detail))
+		p.record("downloader", runner.Failed, fmt.Sprintf("%s exited %d: %s", downloaderScript, exit, detail))
 		return false
 	}
 	config := strings.TrimSpace(string(stdout))
 	rc, err := os.ReadFile(filepath.Join(home, ".bazelrc"))
 	if err != nil || !strings.Contains(string(rc), "--downloader_config="+config) {
-		p.record("downloader", Failed, fmt.Sprintf("%s printed %q, which the ~/.bazelrc it wrote does not name: %v", downloaderScript, config, err))
+		p.record("downloader", runner.Failed, fmt.Sprintf("%s printed %q, which the ~/.bazelrc it wrote does not name: %v", downloaderScript, config, err))
 		return false
 	}
-	p.record("downloader", Passed, config)
+	p.record("downloader", runner.Passed, config)
 	return true
 }
 
@@ -658,7 +661,7 @@ func (p *pass) downloader(ctx context.Context) bool {
 func (p *pass) choose(ctx context.Context) bool {
 	targets := filepath.Join(p.temp, "ci-targets")
 	if err := os.MkdirAll(targets, 0o700); err != nil {
-		p.unavailable("runner_setup", err.Error())
+		p.unavailable(runner.ReasonRunnerSetup, err.Error())
 		return false
 	}
 	executed := filepath.Join(targets, "ci-executed.json")
@@ -666,42 +669,42 @@ func (p *pass) choose(ctx context.Context) bool {
 		"--build_event_json_file="+filepath.Join(p.temp, "selection", "bep.json"), "--nobuild_event_json_file_path_conversion",
 		"//tools/bazelci/cmd/ci-executed", "--", "--workspace", p.checkout.dir)...)
 	if exit != 0 {
-		p.record("selection", Failed, fmt.Sprintf("bazel run //tools/bazelci/cmd/ci-executed exited %d: %s", exit, detail))
+		p.record("selection", runner.Failed, fmt.Sprintf("bazel run //tools/bazelci/cmd/ci-executed exited %d: %s", exit, detail))
 		return false
 	}
 	if err := errors.Join(os.WriteFile(executed, stdout, 0o600), os.WriteFile(filepath.Join(targets, "base.txt"), []byte(p.base+"\n"), 0o600)); err != nil {
-		p.unavailable("runner_setup", err.Error())
+		p.unavailable(runner.ReasonRunnerSetup, err.Error())
 		return false
 	}
 	exit, _, detail = p.command(ctx, "selection", p.checkout.dir, nil, ".github/scripts/ci-targets/targets.py", "select", "--route", "group", "--execution", executed, "--out", targets)
 	if exit != 0 {
-		p.record("selection", Failed, fmt.Sprintf("targets.py select --route group exited %d: %s", exit, detail))
+		p.record("selection", runner.Failed, fmt.Sprintf("targets.py select --route group exited %d: %s", exit, detail))
 		return false
 	}
 	if err := readJSON(filepath.Join(targets, "selection.json"), &p.selection); err != nil {
-		p.record("selection", Failed, "targets.py wrote no selection: "+err.Error())
+		p.record("selection", runner.Failed, "targets.py wrote no selection: "+err.Error())
 		return false
 	}
-	p.part = p.selection.on([]string{p.r.s.Arch}).Requested()[p.r.s.Arch]
-	p.record("selection", Passed, fmt.Sprintf("%d labels on %s", len(p.part), p.r.s.Arch))
+	p.part = p.own().Requested()[p.r.s.Arch]
+	p.record("selection", runner.Passed, fmt.Sprintf("%d labels on %s", len(p.part), p.r.s.Arch))
 	return true
 }
 
 // own is the selection of this architecture's classes.
-func (p *pass) own() Selection { return p.selection.on([]string{p.r.s.Arch}) }
+func (p *pass) own() runner.Selection { return selectionOn(p.selection, []string{p.r.s.Arch}) }
 
 // ciStep runs the test Docker's canary, as each leg whose selection says docker runs it before
 // its part.
 func (p *pass) ciStep(ctx context.Context) {
-	if slices.Contains(p.own().dockerArches(), p.r.s.Arch) {
-		p.testOne(ctx, "ci-step", DockerCanary)
+	if slices.Contains(p.own().DockerArches(), p.r.s.Arch) {
+		p.testOne(ctx, "ci-step", runner.DockerCanary)
 	}
 }
 
 // serviceSettings runs the Postgres contract where a host class of this architecture has work.
 func (p *pass) serviceSettings(ctx context.Context) {
-	if p.own().hostWork() {
-		p.testOne(ctx, "service-settings", PostgresContract)
+	if p.own().HostWork() {
+		p.testOne(ctx, "service-settings", runner.PostgresContract)
 	}
 }
 
@@ -717,19 +720,19 @@ func (p *pass) testOne(ctx context.Context, step, label string) {
 	if exit != 0 {
 		p.details[step] = fmt.Sprintf("bazel test %s exited %d: %s", label, exit, detail)
 	}
-	p.keepResults(bep, map[string]bool{canonicalLabel(label): true}, nil)
+	p.keepResults(bep, map[string]bool{runner.CanonicalLabel(label): true}, nil)
 }
 
 // keepResults adds each wanted label's result in a BEP to the run's targets: its summary status,
 // cached where no result of it executed, and the status of the verdict reader where one is given.
 func (p *pass) keepResults(bep string, wanted map[string]bool, statuses map[string]string) {
-	summaries, _ := readSummaries(bep)
+	summaries, _ := runner.ReadSummaries(bep)
 	cached := readCached(bep)
 	for label := range wanted {
 		status := statuses[label]
 		if status == "" {
 			for raw, s := range summaries {
-				if canonicalLabel(raw) == label {
+				if runner.CanonicalLabel(raw) == label {
 					status = s
 				}
 			}
@@ -737,9 +740,9 @@ func (p *pass) keepResults(bep string, wanted map[string]bool, statuses map[stri
 		if status == "" {
 			continue
 		}
-		p.targets = append(p.targets, TargetResult{Label: label, Arch: p.r.s.Arch, Status: status, Cached: cached[label]})
+		p.targets = append(p.targets, runner.TargetResult{Label: label, Arch: p.r.s.Arch, Status: status, Cached: cached[label]})
 	}
-	slices.SortFunc(p.targets, func(a, b TargetResult) int { return strings.Compare(a.Label, b.Label) })
+	slices.SortFunc(p.targets, func(a, b runner.TargetResult) int { return strings.Compare(a.Label, b.Label) })
 }
 
 // readCached says, for each label with results in a BEP, whether every result came from a cache
@@ -770,7 +773,7 @@ func readCached(path string) map[string]bool {
 		if json.Unmarshal(scanner.Bytes(), &event) != nil || event.ID.TestResult == nil || event.TestResult == nil {
 			continue
 		}
-		label := canonicalLabel(event.ID.TestResult.Label)
+		label := runner.CanonicalLabel(event.ID.TestResult.Label)
 		hit := event.TestResult.CachedLocally || event.TestResult.ExecutionInfo.CachedRemotely
 		if prior, seen := cached[label]; seen {
 			hit = hit && prior
@@ -799,10 +802,10 @@ func (p *pass) validate(context.Context) {
 		faults = append(faults, "the tree's .bazelrc names a remote executor ("+line+"); the operator's file names it, and the repository none")
 	}
 	if len(faults) > 0 {
-		p.record("validate", Failed, strings.Join(faults, "; "))
+		p.record("validate", runner.Failed, strings.Join(faults, "; "))
 		return
 	}
-	p.record("validate", Passed, "")
+	p.record("validate", runner.Passed, "")
 }
 
 // leaveMain puts main's tree back in the checkout where the run's tree names a remote executor,
@@ -816,7 +819,7 @@ func (p *pass) leaveMain() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if _, err := p.checkout.git(ctx, true, "checkout", "--quiet", "--force", "--detach", "refs/remotes/origin/main"); err != nil {
-		p.unavailable("runner_setup", "the checkout names a remote executor and could not return to main's tree: "+err.Error())
+		p.unavailable(runner.ReasonRunnerSetup, "the checkout names a remote executor and could not return to main's tree: "+err.Error())
 	}
 }
 
@@ -825,7 +828,7 @@ func (p *pass) leaveMain() {
 func (p *pass) service(context.Context) {
 	data, err := os.ReadFile(p.r.s.Bazelrc)
 	if err != nil {
-		p.record("service", Failed, "the operator's file cannot be read: "+err.Error())
+		p.record("service", runner.Failed, "the operator's file cannot be read: "+err.Error())
 		return
 	}
 	set := map[string]bool{}
@@ -848,10 +851,10 @@ func (p *pass) service(context.Context) {
 		}
 	}
 	if len(missing) > 0 {
-		p.record("service", Failed, "the operator's file sets no "+strings.Join(missing, " and no "))
+		p.record("service", runner.Failed, "the operator's file sets no "+strings.Join(missing, " and no "))
 		return
 	}
-	p.record("service", Passed, "")
+	p.record("service", runner.Passed, "")
 }
 
 func (p *pass) partFile() string { return filepath.Join(p.temp, "leg", "part.txt") }
@@ -861,12 +864,12 @@ func (p *pass) bep() string { return filepath.Join(p.temp, "leg", "ordinary", "b
 // tests is the run's one bazel test of this architecture's part, on the executor service.
 func (p *pass) tests(ctx context.Context) {
 	if len(p.part) == 0 {
-		p.record("tests", Passed, "the selection holds no test on "+p.r.s.Arch)
-		p.record("verdict", Passed, "a validated empty part")
+		p.record("tests", runner.Passed, "the selection holds no test on "+p.r.s.Arch)
+		p.record("verdict", runner.Passed, "a validated empty part")
 		return
 	}
 	if err := errors.Join(os.MkdirAll(filepath.Dir(p.bep()), 0o700), os.WriteFile(p.partFile(), []byte(strings.Join(p.part, "\n")+"\n"), 0o600)); err != nil {
-		p.unavailable("runner_setup", err.Error())
+		p.unavailable(runner.ReasonRunnerSetup, err.Error())
 		return
 	}
 	if exit, _, detail := p.command(ctx, "evidence", p.checkout.dir, nil, "bash", ".github/scripts/leg-evidence.sh", "ledger", p.job, "1", "ordinary", p.partFile()); exit != 0 {
@@ -888,24 +891,24 @@ func (p *pass) tests(ctx context.Context) {
 	exit, _, detail := p.bazel(ctx, "tests", args...)
 	p.ran = true
 	if ctx.Err() != nil {
-		p.record("tests", Failed, fmt.Sprintf("bazel test was cut (%s) and exited %d", context.Cause(ctx), exit))
+		p.record("tests", runner.Failed, fmt.Sprintf("bazel test was cut (%s) and exited %d", context.Cause(ctx), exit))
 		return
 	}
-	p.record("tests", Passed, fmt.Sprintf("bazel test ran to its end and exited %d: %s", exit, detail))
+	p.record("tests", runner.Passed, fmt.Sprintf("bazel test ran to its end and exited %d: %s", exit, detail))
 }
 
 // evidence keeps the test run's evidence as a leg's evidence step does.
 func (p *pass) evidence(ctx context.Context) {
 	if !p.ran {
-		p.record("evidence", Passed, "no test run to keep")
+		p.record("evidence", runner.Passed, "no test run to keep")
 		return
 	}
 	exit, _, detail := p.command(ctx, "evidence", p.checkout.dir, nil, "bash", ".github/scripts/leg-evidence.sh", p.job, "1", "ordinary")
 	if exit != 0 {
-		p.record("evidence", Failed, fmt.Sprintf("leg-evidence.sh exited %d: %s", exit, detail))
+		p.record("evidence", runner.Failed, fmt.Sprintf("leg-evidence.sh exited %d: %s", exit, detail))
 		return
 	}
-	p.record("evidence", Passed, "")
+	p.record("evidence", runner.Passed, "")
 }
 
 // nativeReport is the part of bazel-cache verdict's report the runner reads.
@@ -931,74 +934,74 @@ func (p *pass) judge(ctx context.Context) {
 	exit, stdout, detail := p.bazel(ctx, "verdict", append(append([]string{"run"}, p.build()...),
 		"//tools/bazelci/cmd/bazel-cache", "--", "verdict", "--command", "test", "--requested", p.partFile(), p.bep())...)
 	if exit != 0 {
-		p.record("verdict", Failed, fmt.Sprintf("bazel-cache verdict exited %d: %s", exit, detail))
+		p.record("verdict", runner.Failed, fmt.Sprintf("bazel-cache verdict exited %d: %s", exit, detail))
 		return
 	}
 	if err := os.WriteFile(filepath.Join(filepath.Dir(p.bep()), "verdict.json"), stdout, 0o600); err != nil {
-		p.record("verdict", Failed, err.Error())
+		p.record("verdict", runner.Failed, err.Error())
 		return
 	}
 	var report nativeReport
 	if err := json.Unmarshal(stdout, &report); err != nil {
-		p.record("verdict", Failed, "bazel-cache verdict printed no report: "+err.Error())
+		p.record("verdict", runner.Failed, "bazel-cache verdict printed no report: "+err.Error())
 		return
 	}
 	wanted, statuses := map[string]bool{}, map[string]string{}
 	var faults []string
 	judged := map[string]bool{}
 	for _, t := range report.Targets {
-		label := canonicalLabel(t.Label)
+		label := runner.CanonicalLabel(t.Label)
 		wanted[label], statuses[label], judged[label] = true, t.Status, t.Outcome == "PASS" && t.Complete
 		if !judged[label] {
 			faults = append(faults, fmt.Sprintf("%s %s (%s)", label, t.Outcome, strings.Join(t.Reasons, "; ")))
 		}
 	}
 	for _, label := range p.part {
-		if !wanted[canonicalLabel(label)] {
+		if !wanted[runner.CanonicalLabel(label)] {
 			faults = append(faults, label+" has no judgment")
 		}
 	}
 	p.keepResults(p.bep(), wanted, statuses)
 	if report.Outcome != "PASS" || !report.Complete || len(faults) > 0 {
 		faults = append([]string{fmt.Sprintf("the run is %s, complete %t (%s)", report.Outcome, report.Complete, strings.Join(report.Reasons, "; "))}, faults...)
-		p.record("verdict", Failed, strings.Join(faults, "; "))
+		p.record("verdict", runner.Failed, strings.Join(faults, "; "))
 		return
 	}
-	p.record("verdict", Passed, "")
+	p.record("verdict", runner.Passed, "")
 }
 
 // failedTargets writes the failed-target file of a failed verdict, as a leg's step does after its
 // verdict fails.
 func (p *pass) failedTargets(ctx context.Context) {
-	if !p.ran || p.checks["verdict"] == Passed {
-		p.record("failed-targets", NotOwed, "")
+	if !p.ran || p.checks["verdict"] == runner.Passed {
+		p.record("failed-targets", runner.NotOwed, "")
 		return
 	}
 	rc := filepath.Join(p.temp, "runtime.bazelrc")
 	if err := os.WriteFile(rc, nil, 0o400); err != nil {
-		p.record("failed-targets", Failed, err.Error())
+		p.record("failed-targets", runner.Failed, err.Error())
 		return
 	}
 	exit, _, detail := p.command(ctx, "failed-targets", p.checkout.dir, nil, "bash", ".github/scripts/leg-failed-targets.sh", p.job, "1", rc)
 	if exit != 0 {
-		p.record("failed-targets", Failed, fmt.Sprintf("leg-failed-targets.sh exited %d: %s", exit, detail))
+		p.record("failed-targets", runner.Failed, fmt.Sprintf("leg-failed-targets.sh exited %d: %s", exit, detail))
 		return
 	}
-	p.record("failed-targets", Passed, "")
+	p.record("failed-targets", runner.Passed, "")
 }
 
 // graphChecks runs the graph checks where a GitHub group run runs them: test-arm64's leg 1.
 func (p *pass) graphChecks(ctx context.Context) {
-	if p.r.s.Arch != ArchOf("test-arm64") {
-		p.record("graph-checks", NotOwed, "")
+	if p.r.s.Arch != runner.ArchOf("test-arm64") {
+		p.record("graph-checks", runner.NotOwed, "")
 		return
 	}
 	exit, _, detail := p.command(ctx, "graph-checks", p.checkout.dir, nil, ".github/scripts/graph-checks.sh", "--execution", filepath.Join(p.temp, "ci-targets", "ci-executed.json"))
 	if exit != 0 {
-		p.record("graph-checks", Failed, fmt.Sprintf("graph-checks.sh exited %d: %s", exit, detail))
+		p.record("graph-checks", runner.Failed, fmt.Sprintf("graph-checks.sh exited %d: %s", exit, detail))
 		return
 	}
-	p.record("graph-checks", Passed, "")
+	p.record("graph-checks", runner.Passed, "")
 }
 
 // browserRows accounts for every selected browser target's rows, as ci-ok does, over this run's
@@ -1009,41 +1012,41 @@ func (p *pass) browserRows(ctx context.Context) {
 		browser = browser || len(leg.Labels) > 0
 	}
 	if !browser {
-		p.record("browser-rows", NotOwed, "")
+		p.record("browser-rows", runner.NotOwed, "")
 		return
 	}
 	records := filepath.Join(p.temp, "browser-rows")
 	if err := errors.Join(os.MkdirAll(records, 0o700), os.Symlink(filepath.Join(p.temp, "leg"), filepath.Join(records, "bazel-bep-test-browser-1"))); err != nil {
-		p.record("browser-rows", Missing, err.Error())
+		p.record("browser-rows", runner.Missing, err.Error())
 		return
 	}
 	exit, _, detail := p.command(ctx, "browser-rows", p.checkout.dir, nil, "bun", "packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts",
 		"--expected", filepath.Join(p.temp, "ci-targets", "browser-expected.json"), "--records", records)
 	switch exit {
 	case 0:
-		p.record("browser-rows", Passed, "")
+		p.record("browser-rows", runner.Passed, "")
 	case 1:
-		p.record("browser-rows", Failed, detail)
+		p.record("browser-rows", runner.Failed, detail)
 	default:
-		p.record("browser-rows", Missing, fmt.Sprintf("the browser row reader exited %d: %s", exit, detail))
+		p.record("browser-rows", runner.Missing, fmt.Sprintf("the browser row reader exited %d: %s", exit, detail))
 	}
 }
 
 // untouched judges a failed run against the group's change, with merge-bot-check untouched over
 // a record of this run, as ci-ok judges its run's failed legs.
 func (p *pass) untouched(ctx context.Context) {
-	if p.checks["failed-targets"] != Passed {
-		p.record("untouched", NotOwed, "")
+	if p.checks["failed-targets"] != runner.Passed {
+		p.record("untouched", runner.NotOwed, "")
 		return
 	}
 	targets, err := os.ReadFile(filepath.Join(p.temp, "leg-failed", "failed-targets.json"))
 	if err != nil {
-		p.record("untouched", Missing, err.Error())
+		p.record("untouched", runner.Missing, err.Error())
 		return
 	}
 	added, modified, removed, err := p.checkout.changeSince(ctx, p.base, p.req.SHA)
 	if err != nil {
-		p.record("untouched", Missing, err.Error())
+		p.record("untouched", runner.Missing, err.Error())
 		return
 	}
 	path := filepath.Join(p.temp, "untouched.json")
@@ -1052,17 +1055,17 @@ func (p *pass) untouched(ctx context.Context) {
 		err = os.WriteFile(path, data, 0o600)
 	}
 	if err != nil {
-		p.record("untouched", Missing, err.Error())
+		p.record("untouched", runner.Missing, err.Error())
 		return
 	}
 	exit, stdout, detail := p.bazel(ctx, "untouched", append(append([]string{"run"}, p.build()...), "//packages/envoy/cmd/merge-bot-check", "--", "untouched", "--from-file", path)...)
 	switch exit {
 	case 0:
-		p.record("untouched", Passed, strings.TrimSpace(string(stdout)))
+		p.record("untouched", runner.Passed, strings.TrimSpace(string(stdout)))
 	case 1:
-		p.record("untouched", Failed, detail)
+		p.record("untouched", runner.Failed, detail)
 	default:
-		p.record("untouched", Missing, fmt.Sprintf("merge-bot-check untouched exited %d: %s", exit, detail))
+		p.record("untouched", runner.Missing, fmt.Sprintf("merge-bot-check untouched exited %d: %s", exit, detail))
 	}
 }
 
@@ -1072,9 +1075,9 @@ func (p *pass) untouched(ctx context.Context) {
 func (p *pass) untouchedRecord(targets []byte, added, modified, removed []string) map[string]any {
 	conclusion := func(id string) string {
 		switch p.checks[id] {
-		case Failed, Missing:
+		case runner.Failed, runner.Missing:
 			return "failure"
-		case NotOwed, NotNeeded:
+		case runner.NotOwed, runner.NotNeeded:
 			return "skipped"
 		}
 		return "success"
@@ -1101,6 +1104,18 @@ func (p *pass) untouchedRecord(targets []byte, added, modified, removed []string
 		"failed_targets": map[string]json.RawMessage{"1": targets},
 		"change":         map[string]any{"base": p.base, "head": p.req.SHA, "files": append(append([]string{}, added...), modified...), "added": added, "removed": removed},
 	}
+}
+
+// readJSON reads the JSON file at path into v, naming the file in a fault of its JSON.
+func readJSON(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
 }
 
 // lookPath is the first executable file of that name in the directories of path.
