@@ -680,9 +680,22 @@ export function readFailedWordsProblems(
 
 // --- GitHub requests --------------------------------------------------------------------------
 
-/** The pages Dispatch reads of a route at most: `maxCommitPages` for a pull request's commits
- *  (delivery/intake.go) and `ciCheckRunPages` for a head's check runs (api/results_ci.go). */
-const pageBounds: Readonly<Record<string, number>> = { check_runs: 100, pull_commits: 5 };
+/** `maxHistoryCommits` (delivery/intake.go): the most commits of a pull request's history Dispatch
+ *  reads before it stops the history incomplete. */
+export const maxHistoryCommits = 10_000;
+/** The commits page 1 of a history's compare holds at the `per_page` Dispatch asks for, which the
+ *  fake serves (fake-github.ts, comparePerPageMost). */
+const compareFirstPageCommits = 250;
+/** The pages Dispatch reads of a route at most: a pull request's commits at GitHub's 3 pages, which
+ *  hold the newest 250 commits it lists; a commit's pull requests at 10 pages, 30 a page; a
+ *  history's compare up to `maxHistoryCommits` at the commits its page 1 holds; and
+ *  `ciCheckRunPages` for a head's check runs (api/results_ci.go). */
+const pageBounds: Readonly<Record<string, number>> = {
+  check_runs: 100,
+  commit_pulls: 10,
+  compare_history: Math.ceil(maxHistoryCommits / compareFirstPageCommits),
+  pull_commits: 3,
+};
 /** `githubPageAttempts` (delivery/github_pages.go): the tries one page takes at most. */
 const pageAttempts = 3;
 
@@ -710,6 +723,410 @@ export function oncePerKeyProblems(routes: JsonValue): string[] {
     }
   }
   return problems;
+}
+
+// --- server log lines --------------------------------------------------------------------------
+
+/** One line of the server's log, read into its fields: a JSON line as it stands, and a line of
+ *  log/slog's text handler (`time=… level=INFO msg="…" key=value …`) with each value as the
+ *  text it holds, a quoted one unquoted. The server writes both: its default logger is the text
+ *  handler, and its rate reading writes JSON (cmd/dispatch). */
+export type LogFields = { readonly [key: string]: JsonValue };
+
+const textField = /([A-Za-z0-9_.-]+)=("(?:[^"\\]|\\.)*"|\S*)/g;
+
+/** One line read into its fields, or undefined for a line that is neither a JSON object nor a
+ *  text handler's line naming its level. */
+export function logFieldsOf(line: string): LogFields | undefined {
+  const trimmed = line.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const value = parsedJson(trimmed);
+      return isObject(value) ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  const fields: Record<string, JsonValue> = {};
+  for (const [, key = "", raw = ""] of trimmed.matchAll(textField)) {
+    if (!raw.startsWith('"')) {
+      fields[key] = raw;
+      continue;
+    }
+    try {
+      fields[key] = textOf(parsedJson(raw));
+    } catch {
+      // A Go quote JSON does not read, such as \x escapes: the text between the quotes as it is.
+      fields[key] = raw.slice(1, -1);
+    }
+  }
+  return typeof fields.level === "string" ? fields : undefined;
+}
+
+/** Every line of `text` that logFieldsOf reads, in order. */
+export function logLinesOf(text: string): LogFields[] {
+  return text
+    .split("\n")
+    .map(logFieldsOf)
+    .filter((line): line is LogFields => line !== undefined);
+}
+
+/** Whether a line is at Info or above, which production keeps while it drops Debug. */
+export function atInfoOrAbove(line: LogFields): boolean {
+  return /^(INFO|WARN|ERROR)/.test(textOf(line.level).toUpperCase());
+}
+
+/** A field of a line as a number, whether the handler wrote it as JSON's number or as text. */
+export function fieldNumber(line: LogFields, name: string): number | null {
+  const text = textOf(line[name]);
+  return text === "" || Number.isNaN(Number(text)) ? null : Number(text);
+}
+
+/** Whether any value of a line holds `needle`, as text or inside an array or an object. */
+export function mentions(line: LogFields, needle: string): boolean {
+  return Object.values(line).some((value) =>
+    (typeof value === "string" ? value : JSON.stringify(value)).includes(needle)
+  );
+}
+
+/** Whether a line is a request line, the access log's: it names its route and its elapsed time. */
+export function isRequestLine(line: LogFields): boolean {
+  return line.route !== undefined && line.elapsed_ms !== undefined;
+}
+
+// --- diagnostics -------------------------------------------------------------------------------
+
+/** The field names the diagnostics judges read a request's causes by, and the one place they
+ *  assume the server's format: every line of one request carries the request's id as `log_id`,
+ *  its request line among them, and a cause that rests on an earlier read carries that read's id
+ *  as `earlier_log_id` (docs/results-many-heads.md, "Diagnostics"). */
+export const diagnosticFields = { earlierLogId: "earlier_log_id", logId: "log_id" } as const;
+
+/** The lines at Info or above that carry the request id `logId`, other than the request line. */
+export function causeLinesOf(lines: readonly LogFields[], logId: string): LogFields[] {
+  return lines.filter(
+    (line) =>
+      atInfoOrAbove(line) &&
+      textOf(line[diagnosticFields.logId]) === logId &&
+      !isRequestLine(line)
+  );
+}
+
+/** The checks of an answer that read not known: a pass that reads unknown, a result that does, or
+ *  a CI the read left unread. */
+export function notKnownChecks(answer: JsonValue): string[] {
+  return checksOfAnswer(answer)
+    .filter(
+      (check) =>
+        passOf(check).startsWith("unknown") ||
+        objectsOf(check.results).some((result) => standsOf(result).startsWith("unknown")) ||
+        objectOf(check.ci).state === "unread"
+    )
+    .map((check) => textOf(check.block_id));
+}
+
+/** One read a diagnostics judge holds to its causes: its name in the cell, its request line's
+ *  id, the checks its answer reads not known, what its own planted failure names (a repository,
+ *  and the commit, number or branch it read there), and the id of the earlier read its causes
+ *  rest on, where they rest on one. */
+export interface DiagnosedRead {
+  readonly name: string;
+  readonly log_id: string;
+  readonly not_known: readonly string[];
+  readonly target?: { readonly repo: string; readonly at: string };
+  readonly earlier?: string;
+}
+
+/** What each not-known answer of the reads must have written at Info or above, on its own
+ *  request: a cause line naming each check it reads not known; a cause line naming the planted
+ *  failure's repository and commit, number or branch; and, for a read whose causes rest on an
+ *  earlier read, a cause line carrying that read's id and a line of the earlier read naming the
+ *  same id. No cause line of one read names another read's failure, so two overlapping reads of
+ *  two issues never cross. `lines` is the server's whole log. */
+export function diagnosticsProblems(
+  lines: readonly LogFields[],
+  reads: readonly DiagnosedRead[]
+): string[] {
+  const problems: string[] = [];
+  const { earlierLogId, logId } = diagnosticFields;
+  for (const read of reads) {
+    if (read.log_id === "") {
+      problems.push(`${read.name}: its request line carries no ${logId}`);
+      continue;
+    }
+    const causes = causeLinesOf(lines, read.log_id);
+    if (read.not_known.length === 0) {
+      problems.push(
+        `${read.name}: no check reads not known, so its planted failure reached no answer`
+      );
+    }
+    for (const check of read.not_known) {
+      if (!causes.some((line) => mentions(line, check))) {
+        problems.push(
+          `${read.name}: ${check} reads not known, and no line at Info or above with ${logId}=${read.log_id} names it`
+        );
+      }
+    }
+    const target = read.target;
+    if (
+      target !== undefined &&
+      !causes.some((line) => mentions(line, target.repo) && mentions(line, target.at))
+    ) {
+      problems.push(
+        `${read.name}: no cause line of its request names ${target.repo} at ${target.at}`
+      );
+    }
+    const earlier = read.earlier;
+    if (earlier !== undefined) {
+      if (!causes.some((line) => textOf(line[earlierLogId]) === earlier)) {
+        problems.push(
+          `${read.name}: no cause line of its request carries ${earlierLogId}=${earlier}`
+        );
+      }
+      const named = lines.some(
+        (line) =>
+          atInfoOrAbove(line) &&
+          Object.entries(line).some(([key, value]) => key !== earlierLogId && value === earlier)
+      );
+      if (!named) {
+        problems.push(`${read.name}: no line at Info or above of the earlier read ${earlier}`);
+      }
+    }
+  }
+  for (const read of reads) {
+    for (const other of reads) {
+      const theirs = other.target;
+      if (read === other || theirs === undefined || read.target?.at === theirs.at) continue;
+      if (causeLinesOf(lines, read.log_id).some((line) => mentions(line, theirs.at))) {
+        problems.push(
+          `${read.name}: a cause line of its request names ${other.name}'s failure at ${theirs.at}`
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+// --- the history read --------------------------------------------------------------------------
+
+/** `resultsHistoryTimeout` (api/server_results_state.go): how long a results read's history reads
+ *  may run from the request's start. */
+export const historyDeadlineMs = 40_000;
+/** What a history walk must leave of that deadline: a walk stopped at it is a failing answer, so
+ *  the deadline is a guard with measured margin. */
+export const historyMarginMs = 10_000;
+/** The line a history read the results history deadline stopped writes (api's
+ *  historyStopMessage). */
+export const historyStopMessage =
+  "dispatch: a results read's history read stopped at the results history deadline";
+/** The line a Delivery read whose attribution needed a history writes (delivery's
+ *  historyReadMessage). */
+export const historyReadMessage = "dispatch delivery: a pull request's history was read";
+
+/** Each history read the results history deadline stopped, from its line. */
+export function historyStopProblems(lines: readonly LogFields[]): string[] {
+  return lines
+    .filter((line) => line.msg === historyStopMessage)
+    .map(
+      (line) =>
+        `a history read stopped at the results history deadline: ${textOf(line.repo)}#${textOf(line.number)} after ${textOf(line.calls)} calls with ${textOf(line.pages_left)} pages left`
+    );
+}
+
+/** The peak of history compare pages in flight at once, held to `atLeast` and `atMost`. */
+export function historyPeakProblems(
+  peak: number,
+  rule: { readonly atLeast?: number; readonly atMost?: number }
+): string[] {
+  const problems: string[] = [];
+  if (rule.atLeast !== undefined && peak < rule.atLeast) {
+    problems.push(
+      `compare_history peaked at ${peak} in flight, want at least ${rule.atLeast}: the histories were walked one after another`
+    );
+  }
+  if (rule.atMost !== undefined && peak > rule.atMost) {
+    problems.push(`compare_history peaked at ${peak} in flight, past ${rule.atMost}`);
+  }
+  return problems;
+}
+
+/** When a read's request started and ended (the proxy's record of its exchange) and when its last
+ *  history call ended (the fake's log), each in milliseconds since the epoch. */
+export interface HistoryTiming {
+  readonly start: number | null;
+  readonly end: number | null;
+  readonly last_history_end: number | null;
+}
+
+/** A read whose history calls the fake served at a measured latency: the whole request ends
+ *  inside the client's bound, and its last history page leaves `historyMarginMs` of the history
+ *  deadline. */
+export function historyTimingProblems(timing: HistoryTiming, boundMs: number): string[] {
+  const problems: string[] = [];
+  const { end, last_history_end: last, start } = timing;
+  if (start === null || end === null) {
+    problems.push("the request's start or end was not recorded");
+  } else if (end - start >= boundMs) {
+    problems.push(`the request took ${end - start} ms, past the client's ${boundMs}`);
+  }
+  if (last === null) problems.push("the read made no history call");
+  else if (start !== null && last - start > historyDeadlineMs - historyMarginMs) {
+    problems.push(
+      `its last history page ended ${last - start} ms after the request started, leaving under ${historyMarginMs} ms of the ${historyDeadlineMs} ms history deadline`
+    );
+  }
+  return problems;
+}
+
+/** The check `id` of an answer, or an empty one. */
+export function checkOf(answer: JsonValue, id: string): JsonObject {
+  return checksOfAnswer(answer).find((check) => check.block_id === id) ?? {};
+}
+
+/** Whether a check names pull request `pull` at its head among its bases and among its subjects. */
+export function namesPullHead(
+  check: JsonObject,
+  pull: { readonly repo: string; readonly number: number; readonly head: string }
+): { readonly basis: boolean; readonly subject: boolean } {
+  return {
+    basis: objectsOf(check.compared_with).some((basis) => isHead(basis, pull, pull.repo)),
+    subject: subjectsOf(check).some((subject) => isHead(objectOf(subject.basis), pull, pull.repo)),
+  };
+}
+
+/** A pull request's stored head row as a history cell reads it: the issue it credits ("" for
+ *  none), its source, whether it is complete, and whether a whole read of its commits stored it
+ *  (attribution_whole_read_at, which the prior build has no column for). */
+export interface StoredHead {
+  readonly issue: string;
+  readonly source: string;
+  readonly complete: boolean;
+  readonly marked: boolean;
+}
+
+/** `attributionBackfillCalls` (delivery/reconcile.go): the GitHub calls one reconcile pass's
+ *  attribution backfill may make. */
+const attributionBackfillCalls = 120;
+
+/** What the reconcile cell kept of its one pass over the sized pull request: its head row and
+ *  delivery row after the pass, each Delivery history line of it in the order the server wrote
+ *  them, and the fake's requests of it in the pass: its list pages, its compare pages and its
+ *  reads of the pull request. */
+export interface ReconcileEvidence {
+  readonly head: StoredHead | null;
+  readonly delivery: { readonly marked: boolean; readonly read: boolean } | null;
+  readonly lines: readonly { readonly calls: number | null; readonly whole: boolean }[];
+  readonly list_pages: number;
+  readonly compare_pages: number;
+  readonly pull_reads: number;
+  /** The compare pages a whole read of its history walks. */
+  readonly want_pages: number;
+}
+
+/** The first reconcile pass completes the sized pull request's head row and its delivery row
+ *  whole. The head row's refresh writes its Delivery line with the 3 list pages and the compare's
+ *  pages, beside the read of the pull request it makes itself, and the backfill row, which the
+ *  refresh's memo answers, writes its line with no call, all within the pass's budget. */
+export function reconcileProblems(evidence: ReconcileEvidence): string[] {
+  const problems: string[] = [];
+  const { delivery, head } = evidence;
+  if (head === null) problems.push("the sized pull request has no head row");
+  else if (!head.complete || !head.marked) {
+    problems.push(
+      `the sized pull request's head row is ${head.complete ? "complete" : "incomplete"}${head.marked ? " with" : " without"} a whole read's marker, want complete with one`
+    );
+  }
+  if (delivery === null) problems.push("the sized pull request has no delivery row");
+  else if (!delivery.read || !delivery.marked) {
+    problems.push(
+      `the sized pull request's delivery row is ${delivery.read ? "read" : "unread"}${delivery.marked ? " with" : " without"} a whole read's marker, want read whole`
+    );
+  }
+  const refreshCalls = 3 + evidence.want_pages;
+  const refresh = evidence.lines.findIndex((line) => line.calls === refreshCalls && line.whole);
+  if (refresh === -1) {
+    problems.push(
+      `no Delivery history line of the sized pull request names ${refreshCalls} calls and a whole history; its lines: ${JSON.stringify(evidence.lines)}`
+    );
+  } else if (!evidence.lines.slice(refresh + 1).some((line) => line.calls === 0 && line.whole)) {
+    problems.push(
+      "no Delivery history line after the refresh's names 0 calls and a whole history: the backfill row read the history again"
+    );
+  }
+  if (evidence.list_pages !== 3) {
+    problems.push(
+      `the pass asked ${evidence.list_pages} list pages of the sized pull request, want 3`
+    );
+  }
+  if (evidence.compare_pages !== evidence.want_pages) {
+    problems.push(
+      `the pass asked ${evidence.compare_pages} compare pages of the sized pull request, want ${evidence.want_pages}, each once`
+    );
+  }
+  if (evidence.pull_reads < 1) problems.push("the refresh made no read of the sized pull request");
+  const calls = evidence.list_pages + evidence.compare_pages + evidence.pull_reads;
+  if (calls > attributionBackfillCalls) {
+    problems.push(
+      `the pass made ${calls} calls for the sized pull request, past the ${attributionBackfillCalls} a pass allows`
+    );
+  }
+  return problems;
+}
+
+/** The rate reading's message (githubrate.Msg). */
+const rateReadingMessage = "github_rate_reading";
+
+/** The rate reading takes its reading before the core reset `rule.withinMs` after the first core
+ *  read the fake recorded, and counts at least `rule.historyCalls` calls of caller kind
+ *  commit_history for the installation. */
+export function rateReadingProblems(
+  lines: readonly LogFields[],
+  rule: {
+    readonly installation: number;
+    readonly firstCoreReadMs: number | null;
+    readonly historyCalls: number;
+    readonly withinMs: number;
+  }
+): string[] {
+  const first = rule.firstCoreReadMs;
+  if (first === null) return ["the fake recorded no core read, so its core counter never ran"];
+  const reading = lines.find((line) => {
+    const at = Date.parse(textOf(line.time));
+    return (
+      line.msg === rateReadingMessage &&
+      textOf(line.installation_id) === String(rule.installation) &&
+      line.before_reset === true &&
+      !Number.isNaN(at) &&
+      at <= first + rule.withinMs
+    );
+  });
+  if (reading === undefined) {
+    return [
+      `no rate reading of installation ${rule.installation} before its core reset within ${rule.withinMs} ms of the first core read`,
+    ];
+  }
+  const counted = numberOf(objectOf(reading.core_own).commit_history) ?? 0;
+  return counted >= rule.historyCalls
+    ? []
+    : [
+        `the reading before the core reset counts ${counted} commit_history calls of installation ${rule.installation}, fewer than the request line's ${rule.historyCalls}`,
+      ];
+}
+
+/** The calls of caller kind `caller` /metrics counts in envoy_dispatch_github_requests_total, by
+ *  installation. */
+export function githubCallsByInstallation(metrics: string, caller: string): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const line of metrics.split("\n")) {
+    if (!line.startsWith("envoy_dispatch_github_requests_total{")) continue;
+    const labels = Object.fromEntries(
+      Array.from(line.matchAll(/(\w+)="([^"]*)"/g), (match) => [match[1] ?? "", match[2] ?? ""])
+    );
+    if (labels.caller !== caller) continue;
+    const installation = labels.installation ?? "";
+    out[installation] = (out[installation] ?? 0) + Number(line.slice(line.lastIndexOf(" ") + 1));
+  }
+  return out;
 }
 
 // --- credentials ------------------------------------------------------------------------------

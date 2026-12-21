@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { withoutHarnessPort } from "../harness-ports";
 import { rowLimit, runBounded } from "./bounded-subprocess";
@@ -124,3 +126,474 @@ process.exit(0);`,
   },
   rowLimit("short")
 );
+
+// The rows below each start a fake GitHub of their own, as the harness starts it, and ask it over
+// HTTP; no browser or Dispatch stack is started. Each of the fake's opt-in answers is read beside
+// a fixture that leaves it off, which must read what it always read.
+const fakeGithubModule = fileURLToPath(new URL("../fake-github.ts", import.meta.url));
+
+/** A fake GitHub of the row's own on a port the OS chose, read from the line it prints once it
+ *  listens, and the way to stop it. It forwards no snippet read, whatever the shell running the
+ *  tests exported. */
+async function startFakeGithub(): Promise<{ origin: string; stop: () => Promise<void> }> {
+  const env = withoutHarnessPort("fakeGithub");
+  delete env.DISPATCH_E2E_GITHUB_READ_THROUGH_URL;
+  const fake = spawn(process.execPath, [fakeGithubModule], {
+    env,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const exited = once(fake, "exit");
+  const stop = async () => {
+    fake.kill();
+    await exited;
+  };
+  try {
+    const ready = Promise.withResolvers<number>();
+    let output = "";
+    fake.stdout.setEncoding("utf8");
+    fake.stdout.on("data", (chunk: string) => {
+      output += chunk;
+      const listening = /fake github listener on 127\.0\.0\.1:(\d+)\n/.exec(output);
+      if (listening !== null) ready.resolve(Number(listening[1]));
+    });
+    fake.once("exit", (code) => {
+      ready.reject(new Error(`the fake GitHub exited ${code} before it listened: ${output}`));
+    });
+    fake.once("error", ready.reject);
+    return { origin: `http://127.0.0.1:${await ready.promise}`, stop };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
+/** Runs `row` against a fake GitHub of its own (`startFakeGithub`), and stops the fake after. */
+async function withFakeGithub(row: (origin: string) => Promise<void>): Promise<void> {
+  const { origin, stop } = await startFakeGithub();
+  try {
+    await row(origin);
+  } finally {
+    await stop();
+  }
+}
+
+/** A fixture write to the fake at `origin`. */
+function putFixture(origin: string, path: string, body: unknown): Promise<Response> {
+  return Bun.fetch(`${origin}${path}`, {
+    body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json" },
+    method: "PUT",
+  });
+}
+
+/** A GET of the fake at `origin`, made with installation `installation`'s token where one is
+ *  named. */
+function ask(origin: string, path: string, installation?: number): Promise<Response> {
+  const headers: Record<string, string> =
+    installation === undefined ? {} : { Authorization: `Bearer ghs_fake_${installation}` };
+  return Bun.fetch(`${origin}${path}`, { headers });
+}
+
+/** The JSON body of a GET (`ask`) that answers 200. */
+async function okJSON<T>(origin: string, path: string, installation?: number): Promise<T> {
+  const answer = await ask(origin, path, installation);
+  expect(answer.status, `GET ${path}`).toBe(200);
+  return (await answer.json()) as T;
+}
+
+interface Commit {
+  readonly sha: string;
+  readonly commit: { readonly message: string };
+}
+
+interface Compare {
+  readonly status: string;
+  readonly total_commits: number;
+  readonly commits: readonly Commit[];
+  readonly files?: readonly unknown[];
+}
+
+interface Pulled {
+  readonly number: number;
+  readonly body: string;
+  readonly commits?: number;
+  readonly base: { readonly sha?: string };
+}
+
+/** The counts of one key of one route, as GET /__fixture/requests answers them. */
+interface KeyPages {
+  readonly requests: number;
+  readonly pages: Readonly<Record<string, number>>;
+}
+
+interface Requests {
+  readonly delays_ms: Readonly<Record<string, number>>;
+  readonly log: readonly {
+    readonly route: string;
+    readonly delay_ms: number;
+    readonly t0: number;
+  }[];
+  readonly peak_in_flight: Readonly<Record<string, number>>;
+  readonly rate_limit: {
+    readonly core_reset: number | null;
+    readonly core_reset_after_s: number;
+    readonly core_used: Readonly<Record<string, number>>;
+    readonly first_core_read_ms: number | null;
+  } | null;
+  readonly routes: Readonly<
+    Record<string, Readonly<Record<string, KeyPages | undefined>> | undefined>
+  >;
+}
+
+const base = "b".repeat(40);
+const head = "a".repeat(40);
+const plainHead = "e".repeat(40);
+const miscountedHead = "f".repeat(40);
+const branchEarlier = "c".repeat(40);
+const branchHead = "d".repeat(40);
+/** 600 commit messages, oldest first: a history past the 250 commits GitHub lists. */
+const messages = Array.from(
+  { length: 600 },
+  (_, index) => `Commit ${index}\n\nDispatch: PROOF-${index}`
+);
+
+/** `acme/widgets`, installed as 7: #41 has a history of `messages` from `base` to `head`, whose
+ *  compare's page 1 lists three files and whose first two pages are sized; #42 holds the first
+ *  300 of the same messages and no history; #43's history names a count of commits and a compare
+ *  total and status of its own, as GitHub can miscount one; and `main` holds two commits, which
+ *  the branch compares read. */
+const seed = {
+  "acme/widgets": {
+    branch_commits: { main: [branchEarlier, branchHead] },
+    contents: "read",
+    installation_id: 7,
+    pulls: {
+      41: {
+        head_sha: head,
+        history: { base_sha: base, files: 3, page_bytes: [200_000, 150_000] },
+        messages,
+        state: "open",
+        title: "A long history",
+      },
+      42: { head_sha: plainHead, messages: messages.slice(0, 300), state: "open", title: "Plain" },
+      43: {
+        head_sha: miscountedHead,
+        history: { base_sha: base, commits: 650, status: "behind", total_commits: 0 },
+        messages: messages.slice(0, 260),
+        state: "closed",
+        title: "A miscounted history",
+      },
+    },
+  },
+};
+
+test("a pull request with a history lists its newest 250 commits with next links and reads with its count and base, and one without lists and reads as before", async () => {
+  await withFakeGithub(async (origin) => {
+    expect((await putFixture(origin, "/__fixture/repos", seed)).status).toBe(200);
+    const path = "/repos/acme/widgets/pulls/41/commits?per_page=100";
+    const links: (string | null)[] = [];
+    const listed: Commit[] = [];
+    for (const page of [1, 2, 3, 4]) {
+      const answer = await ask(origin, `${path}&page=${page}`);
+      links.push(answer.headers.get("Link"));
+      listed.push(...((await answer.json()) as Commit[]));
+    }
+    expect(links).toEqual([
+      `<${origin}${path}&page=2>; rel="next"`,
+      `<${origin}${path}&page=3>; rel="next"`,
+      null,
+      null,
+    ]);
+    expect(listed.map((each) => each.commit.message)).toEqual(messages.slice(-250));
+    expect(listed.at(-1)?.sha).toBe(head);
+    const wide = "/repos/acme/widgets/pulls/41/commits?per_page=250";
+    expect(await okJSON<Commit[]>(origin, wide)).toHaveLength(100);
+    const pull = await okJSON<Pulled>(origin, "/repos/acme/widgets/pulls/41");
+    expect([pull.commits, pull.base.sha]).toEqual([600, base]);
+    expect((await okJSON<Pulled>(origin, "/repos/acme/widgets/pulls/43")).commits).toBe(650);
+
+    const plainPath = "/repos/acme/widgets/pulls/42/commits?per_page=100";
+    const plain: Commit[] = [];
+    for (const page of [1, 2, 3]) {
+      const answer = await ask(origin, `${plainPath}&page=${page}`);
+      expect(answer.headers.get("Link")).toBeNull();
+      plain.push(...((await answer.json()) as Commit[]));
+    }
+    expect(plain.map((each) => each.commit.message)).toEqual(messages.slice(0, 300));
+    expect(plain.some((each) => each.sha === plainHead)).toBe(false);
+    const untouched = await okJSON<Pulled>(origin, "/repos/acme/widgets/pulls/42");
+    expect(untouched.commits).toBeUndefined();
+    expect(untouched.base).toEqual({ ref: "main", repo: { archived: false } });
+  });
+});
+
+test("the compare of a history's base and head pages it whole at up to 250 a page, sized as the fixture says, and a branch compare answers as before", async () => {
+  await withFakeGithub(async (origin) => {
+    expect((await putFixture(origin, "/__fixture/repos", seed)).status).toBe(200);
+    const path = `/repos/acme/widgets/compare/${base}...${head}?per_page=250`;
+    const links: (string | null)[] = [];
+    const sizes: number[] = [];
+    const pages: Compare[] = [];
+    for (const page of [1, 2, 3]) {
+      const answer = await ask(origin, `${path}&page=${page}`);
+      expect(answer.status).toBe(200);
+      links.push(answer.headers.get("Link"));
+      const body = await answer.arrayBuffer();
+      sizes.push(body.byteLength);
+      pages.push(JSON.parse(new TextDecoder().decode(body)) as Compare);
+    }
+    expect(links).toEqual([
+      `<${origin}${path}&page=2>; rel="next"`,
+      `<${origin}${path}&page=3>; rel="next"`,
+      null,
+    ]);
+    expect(sizes.slice(0, 2)).toEqual([200_000, 150_000]);
+    const shown = pages.map((page) => [
+      page.status,
+      page.total_commits,
+      page.commits.length,
+      page.files?.length,
+    ]);
+    expect(shown).toEqual([
+      ["ahead", 600, 250, 3],
+      ["ahead", 600, 250, undefined],
+      ["ahead", 600, 100, undefined],
+    ]);
+    const compared = pages.flatMap((page) => page.commits);
+    expect(compared.map((each) => each.commit.message)).toEqual(messages);
+    expect(compared.at(-1)?.sha).toBe(head);
+    const held = new Set(compared.map((each) => each.sha));
+    const listed = "/repos/acme/widgets/pulls/41/commits?per_page=100&page=3";
+    expect((await okJSON<Commit[]>(origin, listed)).every((each) => held.has(each.sha))).toBe(true);
+    const wide = `/repos/acme/widgets/compare/${base}...${head}?per_page=1000`;
+    expect((await okJSON<Compare>(origin, wide)).commits).toHaveLength(250);
+    const miscounted = await okJSON<Compare>(
+      origin,
+      `/repos/acme/widgets/compare/${base}...${miscountedHead}?per_page=250&page=1`
+    );
+    expect([miscounted.status, miscounted.total_commits, miscounted.files]).toEqual([
+      "behind",
+      0,
+      [],
+    ]);
+
+    const branch = await ask(
+      origin,
+      `/repos/acme/widgets/compare/main...${branchEarlier}?per_page=1&page=2`
+    );
+    expect(branch.headers.get("Link")).toBeNull();
+    expect(await branch.json()).toEqual({ status: "behind" });
+    const elsewhere = `/repos/acme/widgets/compare/${base}...${branchHead}`;
+    expect(await okJSON<unknown>(origin, elsewhere)).toEqual({ status: "diverged" });
+  });
+});
+
+test("a history's compare pages count under compare_history, page by page, and its peak in flight, apart from the branch compares", async () => {
+  await withFakeGithub(async (origin) => {
+    expect((await putFixture(origin, "/__fixture/repos", seed)).status).toBe(200);
+    // Each history page is held long enough that the two asked at once are in flight together.
+    const delayed = await putFixture(origin, "/__fixture/delays", { compare_history: 300 });
+    expect(delayed.status).toBe(200);
+    const path = `/repos/acme/widgets/compare/${base}...${head}?per_page=250`;
+    const pages = await Promise.all([ask(origin, `${path}&page=1`), ask(origin, `${path}&page=2`)]);
+    expect(pages.map((page) => page.status)).toEqual([200, 200]);
+    await Promise.all(pages.map((page) => page.arrayBuffer()));
+    const branch = `/repos/acme/widgets/compare/main...${branchEarlier}?per_page=1&page=2`;
+    expect(await okJSON<unknown>(origin, branch)).toEqual({ status: "behind" });
+    const elsewhere = `/repos/acme/widgets/compare/${base}...${branchHead}`;
+    expect(await okJSON<unknown>(origin, elsewhere)).toEqual({ status: "diverged" });
+
+    const requests = await okJSON<Requests>(origin, "/__fixture/requests");
+    const history = requests.routes.compare_history ?? {};
+    expect(Object.keys(history)).toEqual([`acme/widgets:${base}...${head}`]);
+    expect(history[`acme/widgets:${base}...${head}`]?.pages).toEqual({ 1: 1, 2: 1 });
+    const compares = requests.routes.compare ?? {};
+    expect(Object.keys(compares).sort()).toEqual(
+      [`acme/widgets:main...${branchEarlier}`, `acme/widgets:${base}...${branchHead}`].sort()
+    );
+    expect(compares[`acme/widgets:main...${branchEarlier}`]?.pages).toEqual({ 1: 1 });
+    expect([requests.peak_in_flight.compare_history, requests.peak_in_flight.compare]).toEqual([
+      2, 1,
+    ]);
+  });
+});
+
+test("a repository that pages its commits' pull requests answers 30 a page with next links and the fixture's bodies, and one that does not answers them all at once", async () => {
+  await withFakeGithub(async (origin) => {
+    const commit = "9".repeat(40);
+    const numbers = Array.from({ length: 31 }, (_, index) => index + 1);
+    const repo = (paged: boolean) => ({
+      commit_pulls: { [commit]: numbers },
+      ...(paged ? { commit_pulls_paged: true } : {}),
+      contents: "read",
+      installation_id: 7,
+      pulls: Object.fromEntries(
+        numbers.map((number) => [
+          String(number),
+          {
+            body: `The body of #${number}`,
+            head_sha: number.toString(16).padStart(40, "0"),
+            state: "open",
+            title: `Change ${number}`,
+          },
+        ])
+      ),
+    });
+    const seeded = await putFixture(origin, "/__fixture/repos", {
+      "acme/paged": repo(true),
+      "acme/whole": repo(false),
+    });
+    expect(seeded.status).toBe(200);
+
+    const path = `/repos/acme/paged/commits/${commit}/pulls?per_page=30`;
+    const first = await ask(origin, `${path}&page=1`);
+    const second = await ask(origin, `${path}&page=2`);
+    expect([first.headers.get("Link"), second.headers.get("Link")]).toEqual([
+      `<${origin}${path}&page=2>; rel="next"`,
+      null,
+    ]);
+    const paged = [...((await first.json()) as Pulled[]), ...((await second.json()) as Pulled[])];
+    expect(paged.map((pull) => pull.number)).toEqual(numbers);
+    const bodies = numbers.map((number) => `The body of #${number}`);
+    expect(paged.map((pull) => pull.body)).toEqual(bodies);
+    const unasked = await ask(origin, `/repos/acme/paged/commits/${commit}/pulls`);
+    expect(unasked.headers.get("Link")).toBe(
+      `<${origin}/repos/acme/paged/commits/${commit}/pulls?page=2>; rel="next"`
+    );
+    expect((await unasked.json()) as Pulled[]).toHaveLength(30);
+
+    for (const page of [1, 2]) {
+      const answer = await ask(
+        origin,
+        `/repos/acme/whole/commits/${commit}/pulls?per_page=30&page=${page}`
+      );
+      expect(answer.headers.get("Link")).toBeNull();
+      expect(((await answer.json()) as Pulled[]).map((pull) => pull.number)).toEqual(numbers);
+    }
+    const { routes } = await okJSON<Requests>(origin, "/__fixture/requests");
+    expect(routes.commit_pulls?.[`acme/paged@${commit}`]?.pages).toEqual({ 1: 2, 2: 1 });
+    expect(routes.commit_pulls?.[`acme/whole@${commit}`]?.pages).toEqual({ 1: 1, 2: 1 });
+  });
+});
+
+test("the core counter, once a fixture turns it on, answers GET /rate_limit and core headers to an installation's token, its reset 75 s after the first core call, which PUT /__fixture/requests keeps", async () => {
+  await withFakeGithub(async (origin) => {
+    expect((await putFixture(origin, "/__fixture/repos", seed)).status).toBe(200);
+    const workflows = "/repos/acme/widgets/actions/workflows?per_page=1";
+    const rateOf = (answer: Response) =>
+      ["Limit", "Remaining", "Reset", "Resource", "Used"].map((name) =>
+        answer.headers.get(`X-RateLimit-${name}`)
+      );
+    const unrated = [null, null, null, null, null];
+    const counter = async () => (await okJSON<Requests>(origin, "/__fixture/requests")).rate_limit;
+
+    expect(rateOf(await ask(origin, "/repos/acme/widgets/pulls/41", 7))).toEqual(unrated);
+    expect((await ask(origin, "/rate_limit", 7)).status).toBe(404);
+    expect((await ask(origin, workflows, 7)).status).toBe(404);
+    for (const refused of [
+      {},
+      { core_reset_after_s: "75" },
+      { core_reset_after_s: 0 },
+      { core_reset_after_s: 1.5 },
+      { core_reset_after_s: 3601 },
+    ]) {
+      expect((await putFixture(origin, "/__fixture/rate_limit", refused)).status).toBe(400);
+    }
+    expect(await counter()).toBeNull();
+
+    const on = await putFixture(origin, "/__fixture/rate_limit", { core_reset_after_s: 75 });
+    expect(on.status).toBe(200);
+    expect((await putFixture(origin, "/__fixture/requests", {})).status).toBe(200);
+    const listed = await ask(origin, workflows, 7);
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual({ total_count: 0, workflows: [] });
+    const { log, rate_limit: first } = await okJSON<Requests>(origin, "/__fixture/requests");
+    const firstCall = first?.first_core_read_ms ?? 0;
+    expect(firstCall).toBe(log[0]?.t0 ?? -1);
+    const reset = Math.floor(firstCall / 1000) + 75;
+    expect(rateOf(listed)).toEqual(["5000", "4999", String(reset), "core", "1"]);
+    expect(first).toEqual({
+      core_reset: reset,
+      core_reset_after_s: 75,
+      core_used: { 7: 1 },
+      first_core_read_ms: firstCall,
+    });
+    const repositories = await ask(origin, "/installation/repositories?per_page=1", 7);
+    expect(rateOf(repositories)).toEqual(["5000", "4998", String(reset), "core", "2"]);
+    expect(rateOf(await ask(origin, "/repos/acme/widgets/pulls/41"))).toEqual(unrated);
+    const search = await Bun.fetch(`${origin}/graphql`, {
+      body: JSON.stringify({ query: "query { search }" }),
+      headers: { Authorization: "Bearer ghs_fake_7" },
+      method: "POST",
+    });
+    expect(search.headers.get("X-RateLimit-Resource")).toBeNull();
+
+    expect((await putFixture(origin, "/__fixture/requests", {})).status).toBe(200);
+    expect((await counter())?.first_core_read_ms).toBe(firstCall);
+    const third = await ask(origin, "/repos/acme/widgets/pulls/41", 7);
+    expect(rateOf(third)).toEqual(["5000", "4997", String(reset), "core", "3"]);
+    const another = await ask(origin, "/repos/acme/widgets/pulls/41", 8);
+    expect(rateOf(another)).toEqual(["5000", "4999", String(reset), "core", "1"]);
+    const counters = await okJSON<{
+      rate: unknown;
+      resources: { core: unknown; graphql: { limit: number; used: number; reset: number } };
+    }>(origin, "/rate_limit", 7);
+    const core = { limit: 5000, remaining: 4997, reset, used: 3 };
+    expect([counters.rate, counters.resources.core]).toEqual([core, core]);
+    expect(counters.resources.graphql.limit).toBeGreaterThan(0);
+    expect(counters.resources.graphql.used).toBe(0);
+    expect(counters.resources.graphql.reset).toBeGreaterThan(Date.now() / 1000);
+    expect((await ask(origin, "/rate_limit")).status).toBe(404);
+
+    // A window whose reset has passed begins again at the next core call, an hour long.
+    const brief = await putFixture(origin, "/__fixture/rate_limit", { core_reset_after_s: 2 });
+    expect(brief.status).toBe(200);
+    const opened = await ask(origin, "/repos/acme/widgets/pulls/41", 7);
+    const afresh = (await counter())?.first_core_read_ms ?? 0;
+    const shortReset = Math.floor(afresh / 1000) + 2;
+    expect(rateOf(opened)).toEqual(["5000", "4999", String(shortReset), "core", "1"]);
+    // The fake runs on the real clock in a process of its own, which no fake timer reaches, so the
+    // row waits for the wall clock to pass the reset second, at most the 2 s it set.
+    await Bun.sleep(shortReset * 1000 - Date.now() + 10);
+    const reopened = await ask(origin, "/repos/acme/widgets/pulls/41", 7);
+    expect(Number(reopened.headers.get("X-RateLimit-Reset"))).toBeGreaterThanOrEqual(
+      shortReset + 3600
+    );
+    expect(reopened.headers.get("X-RateLimit-Used")).toBe("1");
+    expect((await counter())?.first_core_read_ms).toBe(afresh);
+
+    expect((await putFixture(origin, "/__fixture/rate_limit", null)).status).toBe(200);
+    expect(rateOf(await ask(origin, "/repos/acme/widgets/pulls/41", 7))).toEqual(unrated);
+    expect((await ask(origin, "/rate_limit", 7)).status).toBe(404);
+    expect((await ask(origin, workflows, 7)).status).toBe(404);
+  });
+});
+
+test("a history delay holds each history call and no other read, and a route's own longer delay wins", async () => {
+  await withFakeGithub(async (origin) => {
+    expect((await putFixture(origin, "/__fixture/repos", seed)).status).toBe(200);
+    const reads = [
+      "/repos/acme/widgets/pulls/42/commits?per_page=100",
+      "/repos/acme/widgets/pulls/41",
+      `/repos/acme/widgets/compare/${base}...${head}?per_page=250`,
+      "/repos/acme/widgets/pulls/42",
+      `/repos/acme/widgets/compare/main...${branchEarlier}`,
+    ];
+    const heldFor = async (delays: Record<string, number>) => {
+      expect((await putFixture(origin, "/__fixture/delays", delays)).status).toBe(200);
+      expect((await putFixture(origin, "/__fixture/requests", {})).status).toBe(200);
+      for (const path of reads) await okJSON<unknown>(origin, path);
+      return okJSON<Requests>(origin, "/__fixture/requests");
+    };
+    expect((await heldFor({})).log.map((entry) => entry.delay_ms)).toEqual([0, 0, 0, 0, 0]);
+    const held = await heldFor({ history: 200, pull_commits: 300 });
+    expect(held.delays_ms).toEqual({ history: 200, pull_commits: 300 });
+    expect(held.log.map((entry) => [entry.route, entry.delay_ms])).toEqual([
+      ["pull_commits", 300],
+      ["pull", 200],
+      ["compare_history", 200],
+      ["pull", 0],
+      ["compare", 0],
+    ]);
+  });
+});

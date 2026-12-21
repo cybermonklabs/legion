@@ -6,13 +6,20 @@
 # packages/envoy/internal/dispatch/api/results_comparison.go). scripts/e2e/docs/results-many-heads.md
 # says what each cell proves and how it fails.
 #
-# It builds the real envoy-dispatch twice: from this checkout (the head), and from the baseline
-# commit, which it fetches by name from the checkout's origin into a repository of the run's own and
-# builds from an archive of its packages/envoy. The baseline is
+# It builds the real envoy-dispatch three times: from this checkout (the head), from the baseline
+# commit and from the prior commit, each of the two fetched by name from the checkout's origin into
+# a repository of the run's own and built from an archive of its packages/envoy. The baseline is
 # f6e969538d9747d457ad3cf40e39593b7e7e07c6, the last main before the results read fetched its
 # historical commits' pull requests eight at a time: it reads them one at a time, so it is the read
 # whose timeout the head repairs and whose undelayed answer is the oracle every head answer is held
-# to. RESULTS_MANY_HEADS_BASELINE names another commit.
+# to. RESULTS_MANY_HEADS_BASELINE names another commit. The prior build is
+# 8e79a10179f1c7ecc5bdb72e02010c3f33810ec3, a main that bounds a commit's pull-request page at 1 MiB
+# and counts a pull request's cut commit list whole, which the history cells' controls run;
+# RESULTS_MANY_HEADS_PRIOR names another commit, and a run whose chosen cells need no prior build
+# builds none. A binary built from a named commit is kept in RESULTS_MANY_HEADS_CACHE_DIR (default
+# $TMPDIR/results-many-heads-cache), keyed by the commit and the Go toolchain, and so is the
+# packed client, keyed by this checkout's commit, its changes outside packages/envoy and
+# scripts/e2e, and bun's version, so a later run rebuilds the head alone.
 #
 # The clients are the packaged `dispatch` command, each run from its own package's bin/dispatch:
 # this checkout packed as the release packs it (scripts/e2e/lib/pack-plugin.sh pi-envoy), and the
@@ -26,25 +33,31 @@
 # on), the server, and the capturing proxy between the client and the server
 # (results-many-heads-proxy.ts), which records each answer's status, its bytes and whether it ended.
 # The driver beside this script (results-many-heads.ts) seeds the case once, on the baseline server,
-# and runs and judges each cell; the cells are its `cells` list.
+# has the prior build seed a copy of it for the cells that start from the prior build's writes,
+# runs each cell's steps before its server starts (the fake's and its database's, and the server's
+# own settings), and runs and judges each cell; the cells are its `cells` list, and
+# RESULTS_MANY_HEADS_CELLS=<id,...> chooses some of them (each id whole or a prefix ending in `*`,
+# beside the cells each is judged against).
 #
 #   DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     [RESULTS_MANY_HEADS_BASELINE=<commit>] [RESULTS_MANY_HEADS_EVIDENCE_DIR=<dir>] \
-#     bash scripts/e2e/results-many-heads.sh
+#     [RESULTS_MANY_HEADS_BASELINE=<commit>] [RESULTS_MANY_HEADS_PRIOR=<commit>] \
+#     [RESULTS_MANY_HEADS_CELLS=<id,...>] [RESULTS_MANY_HEADS_EVIDENCE_DIR=<dir>] \
+#     [RESULTS_MANY_HEADS_CACHE_DIR=<dir>] bash scripts/e2e/results-many-heads.sh
 #
 # DATABASE_URL is required and names a loopback PostgreSQL (127.0.0.1, localhost or ::1, as
 # scripts/e2e/lib/loopback-dsn.py reads the DSN with libpq's own parser) whose role may create
-# databases: the run creates two of its own there, the seeded one and each cell's copy, and drops
-# both when it passes. The checkout needs `bun install --frozen-lockfile` run at its root, which the
-# pack and the drivers read. RESULTS_MANY_HEADS_EVIDENCE_DIR (default a fresh directory under
-# TMPDIR, kept and printed) receives the manifest, provenance.json, each cell's directory and the
-# summary; the work directory, under TMPDIR, holds the binaries, the clients and the baseline's
-# source, and is removed when the run passes. The ports are RESULTS_MANY_HEADS_DISPATCH_PORT (19071),
+# databases: the run creates up to three of its own there, the seeded one, the prior build's seed
+# and each cell's copy, and drops them when it passes. The checkout needs
+# `bun install --frozen-lockfile` run at its root, which the pack and the drivers read.
+# RESULTS_MANY_HEADS_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed)
+# receives the manifest, provenance.json, timings.txt, each cell's directory and the summary; the
+# work directory, under TMPDIR, holds the binaries, the clients and the named commits' sources, and
+# is removed when the run passes. The ports are RESULTS_MANY_HEADS_DISPATCH_PORT (19071),
 # RESULTS_MANY_HEADS_PROXY_PORT (19072), RESULTS_MANY_HEADS_ENVOY_PORT (19073) and
 # RESULTS_MANY_HEADS_GITHUB_PORT (19075), each refused when something already answers on it. The run
-# exits non-zero when a head cell fails, an oracle read fails, or a negative control of cell 3 or
-# cell 8 does not fail. No credential is printed: the agent token and the App key are minted for the
-# run and reach only its own processes.
+# exits non-zero when a head cell fails, an oracle read fails, a control does not fail as it must,
+# or a negative control of cell 8 does not fail. No credential is printed: the agent token and the
+# App key are minted for the run and reach only its own processes.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -71,6 +84,8 @@ timeout_hook=''
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
 baseline=${RESULTS_MANY_HEADS_BASELINE:-f6e969538d9747d457ad3cf40e39593b7e7e07c6}
+prior=${RESULTS_MANY_HEADS_PRIOR:-8e79a10179f1c7ecc5bdb72e02010c3f33810ec3}
+cache=${RESULTS_MANY_HEADS_CACHE_DIR:-${TMPDIR:-/tmp}/results-many-heads-cache}
 database_url=${DATABASE_URL:-}
 evidence_root=${RESULTS_MANY_HEADS_EVIDENCE_DIR:-}
 dispatch_port=${RESULTS_MANY_HEADS_DISPATCH_PORT:-19071}
@@ -92,9 +107,11 @@ done
 
 work=''
 seed_db=''
+prior_db=''
 cell_db=''
 # Set once the run has created that database, so a failure names only the databases it made.
 seed_created=''
+prior_created=''
 cell_created=''
 stack_dir=''
 nats_pid=''
@@ -121,9 +138,9 @@ stop_stack() {
 admin_sql() { psql "$database_url" -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
 
 # cleanup stops what the run started and prints the run's last line through lib/run-verdict.sh. A
-# pass drops the run's two databases and its work directory. A failure keeps the databases the run
+# pass drops the run's databases and its work directory. A failure keeps the databases the run
 # created, and names them, and keeps provenance.json, manifest.json and github-seed.json in the
-# work directory; the logs are the evidence directory's.
+# work directory; the logs are the evidence directory's. The cache stays either way.
 cleanup() {
   local rc=$1
   local kept=()
@@ -132,14 +149,16 @@ cleanup() {
   stop_stack
   if run_passed "$rc"; then
     [ -z "$cell_db" ] || admin_sql "drop database if exists $cell_db with (force)"
+    [ -z "$prior_db" ] || admin_sql "drop database if exists $prior_db with (force)"
     [ -z "$seed_db" ] || admin_sql "drop database if exists $seed_db with (force)"
     [ -z "$work" ] || rm -rf "$work"
   elif [ -n "$work" ]; then
-    rm -rf "${work:?}/bin" "${work:?}/baseline-git" "${work:?}/baseline-src" "${work:?}/clients" \
-      "${work:?}/pack" "${work:?}/downloads"
+    rm -rf "${work:?}/bin" "${work:?}/base-git" "${work:?}/base-src" "${work:?}/prior-git" \
+      "${work:?}/prior-src" "${work:?}/clients" "${work:?}/pack" "${work:?}/downloads"
   fi
   if ! run_passed "$rc"; then
     [ -z "$seed_created" ] || kept+=("$seed_db")
+    [ -z "$prior_created" ] || kept+=("$prior_db")
     [ -z "$cell_created" ] || kept+=("$cell_db")
     [ "${#kept[@]}" -eq 0 ] || echo "the run's databases kept on the DATABASE_URL server: ${kept[*]}" >&2
   fi
@@ -163,6 +182,7 @@ case "$database_url" in
 esac
 require_loopback_dsn db_host DATABASE_URL "$database_url" "this run creates and drops databases there" || fail "$db_host"
 [[ "$baseline" =~ ^[0-9a-f]{40}$ ]] || fail "RESULTS_MANY_HEADS_BASELINE=$baseline is not a 40-hex commit"
+[[ "$prior" =~ ^[0-9a-f]{40}$ ]] || fail "RESULTS_MANY_HEADS_PRIOR=$prior is not a 40-hex commit"
 for port in "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port"; do
   if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
     fail "'$port' is not a port"
@@ -171,61 +191,136 @@ for port in "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port"; do
 done
 [ "$(printf '%s\n' "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port" | sort -u | wc -l)" -eq 4 ] ||
   fail "the Dispatch, proxy, fake Envoy and fake GitHub ports are not four different ports"
-# The run's two databases, named for this run alone, on the server DATABASE_URL names; the
+# The cells the run chooses (RESULTS_MANY_HEADS_CELLS, every cell where it is unset), each with
+# its server and the seed it starts from; the driver refuses a name that chooses no cell.
+cell_list=$(bun "$root/scripts/e2e/results-many-heads.ts" cells) ||
+  fail "the driver could not list the cells RESULTS_MANY_HEADS_CELLS chooses (above)"
+[ -n "$cell_list" ] || fail "the driver listed no cells"
+mapfile -t cells <<<"$cell_list"
+need_prior=''
+need_prior_seed=''
+for line in "${cells[@]}"; do
+  read -r _ server template <<<"$line"
+  [ "$server" != prior ] || need_prior=1
+  [ "$template" != prior ] || need_prior=1 need_prior_seed=1
+done
+note "${#cells[@]} cells chosen${RESULTS_MANY_HEADS_CELLS:+ by RESULTS_MANY_HEADS_CELLS=$RESULTS_MANY_HEADS_CELLS}"
+# The run's databases, named for this run alone, on the server DATABASE_URL names; the
 # connection strings are rebuilt by lib/loopback-dsn.py and never printed.
 run_tag=$(openssl rand -hex 4)
 seed_db=results_many_heads_${run_tag}_seed
+prior_db=results_many_heads_${run_tag}_prior
 cell_db=results_many_heads_${run_tag}_cell
 run_database_url seed_url DATABASE_URL "$database_url" "$seed_db" "this run creates and drops databases there" ||
   fail "$seed_url"
+run_database_url prior_url DATABASE_URL "$database_url" "$prior_db" "this run creates and drops databases there" ||
+  fail "$prior_url"
 run_database_url cell_url DATABASE_URL "$database_url" "$cell_db" "this run creates and drops databases there" ||
   fail "$cell_url"
-note "database host $db_host (URL not printed); the run's databases are $seed_db and $cell_db"
+note "database host $db_host (URL not printed); the run's databases are $seed_db, $prior_db and $cell_db"
 pass
 
+# timed NAME FROM appends NAME and its seconds since FROM to timings.txt, which the timeouts of the
+# script's rows of .github/e2e-scripts.json are set from: the builds apart from the cells.
+timed() { echo "$1 $((SECONDS - $2))" >>"$evidence_root/timings.txt"; }
+
 begin build
+build_started=$SECONDS
 work=$(mktemp -d "${TMPDIR:-/tmp}/results-many-heads.XXXXXXXX")
 if [ -z "$evidence_root" ]; then
   evidence_root=$(mktemp -d "${TMPDIR:-/tmp}/results-many-heads-evidence.XXXXXXXX")
 fi
-mkdir -p "$evidence_root/cells" "$work/bin" "$work/baseline-src" "$work/clients" "$work/downloads"
-note "work directory $work; evidence directory $evidence_root"
+mkdir -p "$evidence_root/cells" "$work/bin" "$work/clients" "$work/downloads" "$cache"
+note "work directory $work; evidence directory $evidence_root; cache $cache"
 head_commit=$(git -C "$root" rev-parse HEAD)
 changed=$(git -C "$root" status --porcelain | wc -l)
 head_bin=$work/bin/envoy-dispatch-head
 base_bin=$work/bin/envoy-dispatch-base
+prior_bin=$work/bin/envoy-dispatch-prior
 go -C "$root/packages/envoy" build -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
 note "built the head's envoy-dispatch from $head_commit ($changed paths changed in the working copy)"
-# The baseline is fetched by name into a repository of the run's own, so the checkout's own clone
-# takes no object of it, and only its packages/envoy is taken out of it.
-origin=$(git -C "$root" remote get-url origin) || fail "the checkout has no origin to fetch the baseline from"
-git init -q "$work/baseline-git"
-git -C "$work/baseline-git" remote add origin "$origin"
-git -C "$work/baseline-git" fetch -q --depth 1 origin "$baseline" ||
-  fail "could not fetch the baseline $baseline from the checkout's origin"
-git -C "$work/baseline-git" archive "$baseline" packages/envoy | tar -x -C "$work/baseline-src" ||
-  fail "could not take packages/envoy out of the baseline $baseline"
-go -C "$work/baseline-src/packages/envoy" build -o "$base_bin" ./cmd/dispatch ||
-  fail "the baseline's ./cmd/dispatch did not build"
+origin=$(git -C "$root" remote get-url origin) || fail "the checkout has no origin to fetch the named commits from"
+toolchain=$(go -C "$root/packages/envoy" env GOVERSION GOOS GOARCH | tr '\n' '-') ||
+  fail "go did not name its toolchain"
+# build_commit LABEL COMMIT OUT puts the envoy-dispatch of COMMIT's packages/envoy at OUT: the
+# cache's binary of that commit and toolchain where it holds one, or else a build of an archive of
+# that tree, for which COMMIT is fetched by name into a repository of the run's own, so the
+# checkout's own clone takes no object of it. A build is kept in the cache.
+build_commit() {
+  local label=$1 commit=$2 out=$3
+  local cached=$cache/envoy-dispatch-$commit-$toolchain
+  if [ -x "$cached" ]; then
+    cp "$cached" "$out" || fail "could not copy the $label's envoy-dispatch out of $cache"
+    note "took the $label's envoy-dispatch $commit from $cache"
+    return
+  fi
+  git init -q "$work/$label-git"
+  git -C "$work/$label-git" remote add origin "$origin"
+  git -C "$work/$label-git" fetch -q --depth 1 origin "$commit" ||
+    fail "could not fetch the $label $commit from the checkout's origin"
+  mkdir -p "$work/$label-src"
+  git -C "$work/$label-git" archive "$commit" packages/envoy | tar -x -C "$work/$label-src" ||
+    fail "could not take packages/envoy out of the $label $commit"
+  go -C "$work/$label-src/packages/envoy" build -o "$out" ./cmd/dispatch ||
+    fail "the $label's ./cmd/dispatch did not build"
+  if ! cp "$out" "$cached.$$" || ! mv "$cached.$$" "$cached"; then
+    fail "could not keep the $label's envoy-dispatch in $cache"
+  fi
+}
+build_commit base "$baseline" "$base_bin"
 head_sha256=$(sha256sum "$head_bin" | cut -c1-64)
 base_sha256=$(sha256sum "$base_bin" | cut -c1-64)
 note "head envoy-dispatch $head_commit sha256 $head_sha256"
 note "base envoy-dispatch $baseline sha256 $base_sha256"
+servers=$(jq -n --arg head "$head_commit" --arg head_sha "$head_sha256" \
+  --arg base "$baseline" --arg base_sha "$base_sha256" \
+  '{head: {commit: $head, sha256: $head_sha, source: "this checkout"},
+    base: {commit: $base, sha256: $base_sha, source: "fetched by name from the origin"}}')
+if [ -n "$need_prior" ]; then
+  build_commit prior "$prior" "$prior_bin"
+  prior_sha256=$(sha256sum "$prior_bin" | cut -c1-64)
+  note "prior envoy-dispatch $prior sha256 $prior_sha256"
+  servers=$(jq --arg prior "$prior" --arg prior_sha "$prior_sha256" \
+    '. + {prior: {commit: $prior, sha256: $prior_sha, source: "fetched by name from the origin"}}' <<<"$servers")
+fi
+timed build "$build_started"
 pass
 
 begin clients
-mapfile -t released < <(bun "$root/scripts/e2e/results-many-heads.ts" released)
-[ "${#released[@]}" -gt 0 ] || fail "the driver listed no released clients"
+clients_started=$SECONDS
+released_list=$(bun "$root/scripts/e2e/results-many-heads.ts" released) ||
+  fail "the driver could not list the released clients"
+released=()
+[ -z "$released_list" ] || mapfile -t released <<<"$released_list"
 # unpack_client LABEL TARBALL unpacks one client package and checks it carries its command.
 unpack_client() {
   mkdir -p "$work/clients/$1"
   tar -xzf "$2" -C "$work/clients/$1" || fail "could not unpack the $1 client"
   [ -x "$work/clients/$1/package/bin/dispatch" ] || fail "the $1 client holds no executable bin/dispatch"
 }
-packed=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack") ||
-  fail "scripts/e2e/lib/pack-plugin.sh pi-envoy did not pack this checkout"
+# The packed client is kept in the cache, keyed by what the pack reads: this checkout's commit, its
+# changes outside packages/envoy and scripts/e2e, which no client holds, and bun's version.
+client_key=$(
+  {
+    git -C "$root" rev-parse HEAD
+    bun --version
+    git -C "$root" diff HEAD --binary -- . ':(exclude)packages/envoy' ':(exclude)scripts/e2e'
+    git -C "$root" ls-files --others --exclude-standard -z -- . ':(exclude)packages/envoy' \
+      ':(exclude)scripts/e2e' | (cd "$root" && xargs -0 -r sha256sum --)
+  } | sha256sum | cut -c1-64
+) || fail "could not key the packed client"
+packed=$cache/pi-envoy-$client_key.tgz
+if [ -f "$packed" ]; then
+  note "took the packed client from $cache"
+else
+  fresh=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack") ||
+    fail "scripts/e2e/lib/pack-plugin.sh pi-envoy did not pack this checkout"
+  if ! cp "$fresh" "$packed.$$" || ! mv "$packed.$$" "$packed"; then
+    fail "could not keep the packed client in $cache"
+  fi
+fi
 unpack_client head "$packed"
 clients=$(jq -n \
   --arg dir "$work/clients/head/package" \
@@ -249,14 +344,12 @@ for label in "${released[@]}"; do
     '. + {($label): {dir: $dir, version: $version, integrity: $integrity, source: $source}}' <<<"$clients")
   note "client $label: @sjawhar/pi-envoy $version, integrity $integrity checked"
 done
-jq -n --argjson clients "$clients" --argjson cpus "$(nproc)" \
-  --arg head "$head_commit" --arg head_sha "$head_sha256" \
-  --arg base "$baseline" --arg base_sha "$base_sha256" \
-  '{servers: {head: {commit: $head, sha256: $head_sha, source: "this checkout"},
-               base: {commit: $base, sha256: $base_sha, source: "fetched by name from the origin"}},
-    clients: $clients, cpus: $cpus}' >"$work/provenance.json"
+[ "${#released[@]}" -gt 0 ] || note "no chosen cell reads a released client, so none was downloaded"
+jq -n --argjson clients "$clients" --argjson cpus "$(nproc)" --argjson servers "$servers" \
+  '{servers: $servers, clients: $clients, cpus: $cpus}' >"$work/provenance.json"
 cp "$work/provenance.json" "$evidence_root/provenance.json"
 note "the runner has $(nproc) CPUs"
+timed clients "$clients_started"
 pass
 
 agent_token=$(openssl rand -hex 24)
@@ -265,11 +358,13 @@ dispatch_url=http://127.0.0.1:$dispatch_port
 proxy_url=http://127.0.0.1:$proxy_port
 github_url=http://127.0.0.1:$github_port
 
-# start_stack DIR SERVER DATABASE starts one cold stack whose logs, exchanges and stack.json go
-# under DIR: natsd, the fake Envoy, the fake GitHub (seeded with the case once the seed wrote it),
-# the server SERVER on the database whose connection string DATABASE holds, and the proxy.
-start_stack() {
-  local dir=$1 server=$2 db=$3 port nats_address nats_url
+# start_fakes DIR starts the first half of one cold stack, whose logs, exchanges and stack.json go
+# under DIR: natsd, the fake Envoy and the fake GitHub (seeded with the case once the seed wrote
+# it). It writes stack.json, which names the whole stack, so a cell's steps before its server
+# starts can reach the fakes.
+stack_nats_url=''
+start_fakes() {
+  local dir=$1 port nats_address
   stack_dir=$dir
   evidence=$dir
   mkdir -p "$dir/logs" "$dir/exchanges" "$dir/web-dist" "$dir/tmp"
@@ -283,7 +378,7 @@ start_stack() {
   # line the server logs once it listens.
   nats_address=$(report_address "$dir/logs/nats.log" 'Listening for client connections on ') ||
     fail "natsd logged no client address; see $dir/logs/nats.log"
-  nats_url=nats://$nats_address
+  stack_nats_url=nats://$nats_address
   FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
   await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to answer /healthz" \
     curl -fsS --max-time 2 "http://127.0.0.1:$envoy_port/healthz"
@@ -295,6 +390,19 @@ start_stack() {
       --data-binary @"$work/github-seed.json" "$github_url/__fixture/repos" >/dev/null ||
       fail "the fake GitHub did not take the case's seed"
   fi
+  jq -n --arg dispatch "$dispatch_url" --arg proxy "$proxy_url" --arg github "$github_url" \
+    --arg nats "$stack_nats_url" --arg log "$dir/logs/dispatch.log" --arg exchanges "$dir/exchanges" \
+    --arg cell "$dir" \
+    '{dispatch_url: $dispatch, proxy_url: $proxy, github_url: $github, nats_url: $nats,
+      server_log: $log, exchanges_dir: $exchanges, cell_dir: $cell}' >"$dir/stack.json"
+}
+
+# start_server DIR SERVER DATABASE [SETTING...] starts the second half of the stack start_fakes
+# began under DIR: the server SERVER on the database whose connection string DATABASE holds, with
+# the settings below and each NAME=value SETTING a cell names for its own server, and the proxy.
+start_server() {
+  local dir=$1 server=$2 db=$3
+  shift 3
   # The server gets this environment and nothing else, as verification-results.sh starts it: the
   # dev sign-in, an insecure cookie, the agent token minted for the run, and a throwaway App key
   # beside a fake client id, so every GitHub call it makes reaches the fake GitHub. The settings
@@ -322,7 +430,8 @@ start_stack() {
     DISPATCH_WEB_DIST="$dir/web-dist" \
     ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
     ENVOY_URL="http://127.0.0.1:$envoy_port" \
-    NATS_URLS="$nats_url" \
+    NATS_URLS="$stack_nats_url" \
+    "$@" \
     -- "$server"
   await_start dispatch "$dispatch_pid" 120 "envoy-dispatch to answer /healthz" \
     curl -fsS --max-time 2 "$dispatch_url/healthz"
@@ -330,11 +439,12 @@ start_stack() {
     RESULTS_MANY_HEADS_PROXY_DIR=$dir/exchanges \
     start_process dispatch_proxy bun "$root/scripts/e2e/results-many-heads-proxy.ts"
   await_start dispatch_proxy "$dispatch_proxy_pid" 60 "the capturing proxy to listen" port_answers "$proxy_port"
-  jq -n --arg dispatch "$dispatch_url" --arg proxy "$proxy_url" --arg github "$github_url" \
-    --arg nats "$nats_url" --arg log "$dir/logs/dispatch.log" --arg exchanges "$dir/exchanges" \
-    --arg cell "$dir" \
-    '{dispatch_url: $dispatch, proxy_url: $proxy, github_url: $github, nats_url: $nats,
-      server_log: $log, exchanges_dir: $exchanges, cell_dir: $cell}' >"$dir/stack.json"
+}
+
+# start_stack DIR SERVER DATABASE starts one whole cold stack with no setting of a cell's own.
+start_stack() {
+  start_fakes "$1"
+  start_server "$@"
 }
 
 # driver ARG... runs results-many-heads.ts with the run's token, work and evidence directories, and
@@ -349,6 +459,7 @@ driver() {
 }
 
 begin seed
+seed_started=$SECONDS
 # The baseline seeds the case on an empty database it migrates; the head migrates each copy
 # forward as it boots, as a release that rolls over the baseline's database does.
 admin_sql "drop database if exists $seed_db with (force)" || fail "could not drop a database of an earlier run"
@@ -360,29 +471,66 @@ status=0
 driver seed "$evidence_root/seed/stack.json" || status=$?
 stop_stack
 [ "$status" -eq 0 ] || fail "the seed stopped with status $status; see $evidence_root/seed/logs"
+timed seed "$seed_started"
 pass
 
-mapfile -t cells < <(bun "$root/scripts/e2e/results-many-heads.ts" cells)
-[ "${#cells[@]}" -gt 0 ] || fail "the driver listed no cells"
+if [ -n "$need_prior_seed" ]; then
+  begin seed-prior
+  prior_started=$SECONDS
+  # The prior build migrates a copy of the baseline's seed forward and writes on it what the cells
+  # that start from its writes read; the head migrates each copy of that as it boots.
+  admin_sql "drop database if exists $prior_db with (force)" || fail "could not drop a database of an earlier run"
+  admin_sql "create database $prior_db template $seed_db" || fail "could not copy the seeded database for the prior build"
+  prior_created=1
+  start_stack "$evidence_root/seed-prior" "$prior_bin" "$prior_url"
+  driver_db=$prior_url
+  status=0
+  driver seed-prior "$evidence_root/seed-prior/stack.json" || status=$?
+  stop_stack
+  [ "$status" -eq 0 ] || fail "the prior build's seed stopped with status $status; see $evidence_root/seed-prior/logs"
+  timed seed-prior "$prior_started"
+  pass
+fi
+
 driver_db=$cell_url
 for line in "${cells[@]}"; do
-  read -r id server <<<"$line"
+  read -r id server template <<<"$line"
   check=$id
+  cell_started=$SECONDS
   case "$server" in
     base) bin=$base_bin ;;
     head) bin=$head_bin ;;
+    prior) bin=$prior_bin ;;
     *) fail "the driver names the server '$server' for cell $id" ;;
+  esac
+  case "$template" in
+    base) from=$seed_db ;;
+    prior) from=$prior_db ;;
+    *) fail "the driver names the seed '$template' for cell $id" ;;
   esac
   admin_sql "drop database if exists $cell_db with (force)" || fail "could not drop the last cell's database"
   cell_created=''
-  admin_sql "create database $cell_db template $seed_db" || fail "could not copy the seeded database"
+  admin_sql "create database $cell_db template $from" || fail "could not copy the seeded database"
   cell_created=1
-  start_stack "$evidence_root/cells/$id" "$bin" "$cell_url"
+  dir=$evidence_root/cells/$id
+  start_fakes "$dir"
+  # The cell's steps before its server starts, the fake GitHub's and its database's, and the
+  # settings its server takes of its own, one NAME=value a line.
   status=0
-  driver cell "$id" "$evidence_root/cells/$id/stack.json" || status=$?
-  kill -0 "$dispatch_pid" 2>/dev/null || note "envoy-dispatch exited during cell $id; see $evidence_root/cells/$id/logs/dispatch.log"
+  settings=$(driver before "$id" "$dir/stack.json") || status=$?
+  [ "$status" -eq 0 ] || fail "the driver's setup of cell $id stopped with status $status; see $dir"
+  cell_settings=()
+  [ -z "$settings" ] || mapfile -t cell_settings <<<"$settings"
+  for setting in "${cell_settings[@]}"; do
+    [[ "$setting" =~ ^DISPATCH_TEST_[A-Z_]+=[A-Za-z0-9.]+$ ]] ||
+      fail "the driver names the setting '$setting' for cell $id"
+  done
+  start_server "$dir" "$bin" "$cell_url" "${cell_settings[@]}"
+  driver cell "$id" "$dir/stack.json" || status=$?
+  kill -0 "$dispatch_pid" 2>/dev/null || note "envoy-dispatch exited during cell $id; see $dir/logs/dispatch.log"
   stop_stack
-  [ "$status" -eq 0 ] || fail "the driver stopped in cell $id with status $status; see $evidence_root/cells/$id"
+  [ "$status" -eq 0 ] || fail "the driver stopped in cell $id with status $status; see $dir"
+  timed "cell $id" "$cell_started"
 done
 
 check=report
@@ -390,7 +538,7 @@ status=0
 driver report || status=$?
 case "$status" in
   0) ;;
-  1) fail "a head cell failed, an oracle read failed, or a negative control did not fail (above)" ;;
+  1) fail "a head cell failed, an oracle read failed, a control did not fail as it must, or a negative control did not fail (above)" ;;
   *) fail "the report stopped with status $status" ;;
 esac
 run_end

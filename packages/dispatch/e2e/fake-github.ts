@@ -51,6 +51,16 @@ import { harnessPorts } from "./harness-ports";
 // (/__fixture/gate). None of them is set until a fixture sets it. A seed (PUT /__fixture/repos)
 // and PUT /__fixture/requests clear every count.
 //
+// Some of GitHub's answers the fake gives only where a fixture asks for them, so a fixture that
+// asks for none reads what it always read. A pull request with a history (`FakePull.history`)
+// lists its newest 250 commits with next links, answers its count of commits and its base
+// commit, and is read whole through the compare of its base and head, which the counts key
+// apart as `compare_history`. A repository that pages its commits' pull requests
+// (`FakeRepo.commit_pulls_paged`) answers them 30 a page with next links. A `history` delay
+// (/__fixture/delays) holds every history call (`isHistoryCall`). The core counter
+// (/__fixture/rate_limit) answers GET /rate_limit and puts GitHub's X-RateLimit-* headers on
+// each answer of the fake's own to a REST call an installation's token makes (`chargeCore`).
+//
 // It is also the GitHub a person links an account at (e2e/fake-github-oauth.ts): the web flow
 // at /login/oauth/*, which Dispatch reaches through DISPATCH_GITHUB_WEB_ORIGIN, GET /user, token
 // revocation, each user's read authority, each repository's visibility, and every preview read's
@@ -91,9 +101,38 @@ interface FakePull {
   readonly created_at?: string;
   readonly labels?: readonly string[];
   /** The messages of the pull request's commits, oldest first: what
-   *  `GET /repos/{o}/{r}/pulls/{n}/commits` answers, a page of `per_page` at a time (`pageOf`).
-   *  Unset, that read answers an empty list. */
+   *  `GET /repos/{o}/{r}/pulls/{n}/commits` answers, a page of `per_page` at a time (`pageOf`),
+   *  each of them, or the newest 250 of a pull request with a `history`. Unset, that read
+   *  answers an empty list. */
   readonly messages?: readonly string[];
+  /** How GitHub answers past the 250 commits it lists. Unset, the list holds every message and
+   *  names no next page, the read of the pull request names neither its count of commits nor its
+   *  base commit, and no compare reads its history. */
+  readonly history?: FakeHistory;
+}
+
+/** A pull request's history as GitHub answers it (`FakePull.history`): its list
+ *  (`pulls/{n}/commits`) holds the newest 250 of `messages`, 100 a page at most, with a next
+ *  link to each later page up to the 250th; its read (`pulls/{n}`) answers `commits` and
+ *  `base.sha`; and the compare of `{base_sha}...{head_sha}` holds every message, oldest first
+ *  (`historyCompare`). The last message's commit is the pull request's head. */
+interface FakeHistory {
+  /** The pull request's base commit, `base.sha`: the side the compare starts from. */
+  readonly base_sha: string;
+  /** What the read of the pull request answers as `commits`; the count of `messages` when
+   *  unset. */
+  readonly commits?: number;
+  /** What each compare page answers as `total_commits`; the count of `messages` when unset. The
+   *  pages hold `messages` whatever it says. */
+  readonly total_commits?: number;
+  /** What each compare page answers as `status`; `ahead` when unset. */
+  readonly status?: string;
+  /** How many files compare page 1 lists; no later page lists any. None when unset. */
+  readonly files?: number;
+  /** The bytes of each compare page, page 1 first: a page whose JSON is shorter is filled to
+   *  that length (`sizedJSON`). A page it names no size for, or one already longer, is as long
+   *  as what it holds. */
+  readonly page_bytes?: readonly number[];
 }
 
 /** One check run of a commit, in the check suite `check_suite_id` names. GitHub always answers
@@ -127,17 +166,47 @@ interface FakeWorkflowRun {
   readonly name: string;
 }
 
+/** The page a list read asks for: page `page` (default 1) of `per_page` items (default 30, at
+ *  most `most`, GitHub's 100 for a list). */
+function pagingOf(url: URL, most = 100): { readonly page: number; readonly perPage: number } {
+  return {
+    page: Number(url.searchParams.get("page") ?? 1),
+    perPage: Math.min(Number(url.searchParams.get("per_page") ?? 30), most),
+  };
+}
+
 /** GitHub's page of a list: `per_page` (default 30, at most 100) items from page `page`. */
 function pageOf<T>(items: readonly T[], url: URL): T[] {
-  const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
-  const page = Number(url.searchParams.get("page") ?? 1);
+  const { page, perPage } = pagingOf(url);
   return items.slice((page - 1) * perPage, page * perPage);
 }
 
-/** The single-PR and commit-pulls reads return the same complete GitHub object. */
+/** The page of `items` that `url` asks for, at most `most` a page (`pagingOf`), and the headers
+ *  GitHub sends with it: a `Link` to the next page while `items` hold more after this one. */
+function linkedPageOf<T>(
+  items: readonly T[],
+  url: URL,
+  most = 100
+): { readonly page: T[]; readonly headers: Record<string, string> } {
+  const { page, perPage } = pagingOf(url, most);
+  const headers: Record<string, string> = {};
+  if (page * perPage < items.length) {
+    const next = new URL(url);
+    next.searchParams.set("page", String(page + 1));
+    headers.Link = `<${next.href}>; rel="next"`;
+  }
+  return { headers, page: items.slice((page - 1) * perPage, page * perPage) };
+}
+
+/** The single-PR and commit-pulls reads return the same complete GitHub object; the single read
+ *  of a pull request with a history adds its count of commits, which GitHub's lists leave out. */
 function pullResponse(fullName: string, number: number, pull: FakePull) {
   return {
-    base: { ref: pull.base_ref ?? "main", repo: { archived: false } },
+    base: {
+      ref: pull.base_ref ?? "main",
+      repo: { archived: false },
+      ...(pull.history === undefined ? {} : { sha: pull.history.base_sha }),
+    },
     body: pull.body ?? "",
     created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
     head: {
@@ -156,6 +225,115 @@ function pullResponse(fullName: string, number: number, pull: FakePull) {
     updated_at: pull.updated_at ?? "2026-01-01T00:00:00Z",
     user: { login: pull.author ?? "octocat" },
   };
+}
+
+/** GitHub lists the newest 250 commits of a pull request at most, and names no page after them. */
+const pullCommitListCap = 250;
+
+/** The most commits the fake serves on a page of a history's compare: GitHub documents 100, but
+ *  answers 250 where `per_page` asks for them, which is what Dispatch asks. */
+const comparePerPageMost = 250;
+
+/** One commit of a pull request as its list and the compare of its history both answer it. */
+interface FakeCommit {
+  readonly commit: { readonly author: { readonly date: string }; readonly message: string };
+  readonly sha: string;
+}
+
+/** The commits of pull request `number`'s `messages`, oldest first, each dated at the pull
+ *  request's creation, with a sha its number and place derive; the last commit of a pull request
+ *  with a history is its head. */
+function commitsOf(number: number, pull: FakePull): FakeCommit[] {
+  const messages = pull.messages ?? [];
+  return messages.map((message, index) => ({
+    commit: { author: { date: pull.created_at ?? "2026-01-01T00:00:00Z" }, message },
+    sha:
+      pull.history !== undefined && index === messages.length - 1
+        ? pull.head_sha
+        : `${number.toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
+  }));
+}
+
+/** The files a compare's page 1 lists, `count` of them, each with one line changed. */
+function filesOf(count: number) {
+  return Array.from({ length: count }, (_, index) => {
+    const filename = `src/file-${index + 1}.txt`;
+    return {
+      sha: createHash("sha1").update(filename).digest("hex"),
+      filename,
+      status: "modified",
+      additions: 1,
+      deletions: 1,
+      changes: 2,
+      patch: "@@ -1 +1 @@\n-before\n+after",
+    };
+  });
+}
+
+/** `answer` as JSON, filled to `bytes` where it is shorter: the fill is spread over its
+ *  `commits`' signature payloads (`commit.verification.payload`, where a signed commit carries
+ *  its raw text), which Dispatch reads past as it reads past GitHub's. An answer with no commit
+ *  to carry the fill, or no `bytes`, is as long as it is. */
+function sizedJSON(
+  answer: Record<string, unknown>,
+  commits: readonly FakeCommit[],
+  bytes: number | undefined
+): string {
+  const plain = JSON.stringify(answer);
+  if (bytes === undefined || commits.length === 0 || Buffer.byteLength(plain) >= bytes) {
+    return plain;
+  }
+  const signed = (fill: number) =>
+    JSON.stringify({
+      ...answer,
+      commits: commits.map((entry, index) => ({
+        ...entry,
+        commit: {
+          ...entry.commit,
+          verification: {
+            payload: "x".repeat(
+              Math.floor(fill / commits.length) + (index < fill % commits.length ? 1 : 0)
+            ),
+            reason: "valid",
+            signature: null,
+            verified: true,
+          },
+        },
+      })),
+    });
+  return signed(Math.max(bytes - Buffer.byteLength(signed(0)), 0));
+}
+
+/** The page `url` asks for of the compare of a pull request's history (`historyOfRange`), as
+ *  GitHub pages a compare: `per_page` of its commits, oldest first (at most
+ *  `comparePerPageMost`), a next link to each later page, the history's total and status on
+ *  every page, its files on page 1 alone, and each page as long as `page_bytes` names. Its keys
+ *  stand in the order GitHub sends them. */
+function historyCompare(
+  fullName: string,
+  range: string,
+  { history, number, pull }: HistoryOfRange,
+  url: URL
+): Response {
+  const commits = commitsOf(number, pull);
+  const total = history.total_commits ?? commits.length;
+  const { page: asked } = pagingOf(url, comparePerPageMost);
+  const { headers, page } = linkedPageOf(commits, url, comparePerPageMost);
+  const answer: Record<string, unknown> = {
+    url: `https://api.github.com/repos/${fullName}/compare/${range}`,
+    html_url: `https://github.com/${fullName}/compare/${range}`,
+    base_commit: { sha: history.base_sha },
+    merge_base_commit: { sha: history.base_sha },
+    status: history.status ?? "ahead",
+    ahead_by: total,
+    behind_by: 0,
+    total_commits: total,
+    commits: page,
+    ...(asked === 1 ? { files: filesOf(history.files ?? 0) } : {}),
+  };
+  return new Response(sizedJSON(answer, page, history.page_bytes?.[asked - 1]), {
+    headers: { ...headers, "Content-Type": "application/json; charset=utf-8" },
+  });
 }
 
 interface FakeRepo {
@@ -187,6 +365,10 @@ interface FakeRepo {
   /** The pull request numbers GitHub names for a commit, keyed by commit sha: what
    *  `GET /repos/{o}/{r}/commits/{sha}/pulls` answers, read from `pulls`. */
   readonly commit_pulls?: Record<string, readonly number[]>;
+  /** Whether the commit-pulls read pages as GitHub does: `per_page` pull requests a page (30
+   *  unless asked, at most 100) from page `page`, with a next link to each later page. Unset, it
+   *  answers every pull request `commit_pulls` names at once, whatever page it asks for. */
+  readonly commit_pulls_paged?: boolean;
   /** The commits each branch holds, keyed by branch name: what the compare read answers
    *  `behind` (or `identical`, for the last of them) about, and `diverged` about any other. */
   readonly branch_commits?: Record<string, readonly string[]>;
@@ -269,6 +451,26 @@ function eventsOf(repo: FakeRepo): readonly string[] {
 // "owner/repo" → its installation; a missing repository answers 404 (App not
 // installed).
 let repos = new Map<string, FakeRepo>();
+
+/** A pull request with a history (`FakePull.history`), and its number. */
+interface HistoryOfRange {
+  readonly number: number;
+  readonly pull: FakePull;
+  readonly history: FakeHistory;
+}
+
+/** The pull request of `fullName` whose history the compare of `range` (`{base}...{head}`)
+ *  reads: one with a history whose base commit and head are the two sides. */
+function historyOfRange(fullName: string, range: string): HistoryOfRange | undefined {
+  const [base, head] = range.split("...", 2);
+  for (const [number, pull] of Object.entries(repos.get(fullName)?.pulls ?? {})) {
+    const history = pull.history;
+    if (history !== undefined && history.base_sha === base && pull.head_sha === head) {
+      return { history, number: Number(number), pull };
+    }
+  }
+  return undefined;
+}
 
 // "owner/repo" → commit sha → how many check-runs reads (one a page) the fake has answered for
 // that commit since the last seed, faulted ones included. GET /__fixture/requests answers it as
@@ -624,6 +826,16 @@ function requestKeyOf(method: string, url: URL): RequestKey {
   if (repository === null) return { key: path, page: 1, route: "other" };
   const repo = `${repository[1]}/${repository[2]}`;
   const rest = repository[3] ?? "";
+  // A compare of a pull request's history counts apart from the branch and holds compares, page
+  // by page, so its route's counts and its peak in flight are history calls alone.
+  const compared = rest.match(/^\/compare\/(.+)$/);
+  if (compared !== null) {
+    const range = decodeURIComponent(compared[1] ?? "");
+    const key = `${repo}:${range}`;
+    return historyOfRange(repo, range) === undefined
+      ? { key, page: 1, route: "compare" }
+      : { key, page, route: "compare_history" };
+  }
   const rules: readonly [RegExp, string, (match: RegExpMatchArray) => string, boolean][] = [
     [/^\/installation$/, "installation", () => repo, false],
     [/^\/actions\/workflows\/([^/]+)\/runs$/, "workflow_runs", (m) => `${repo}:${m[1]}`, true],
@@ -637,8 +849,7 @@ function requestKeyOf(method: string, url: URL): RequestKey {
     [/^\/pulls\/(\d+)$/, "pull", (m) => `${repo}#${m[1]}`, false],
     [/^\/issues\/(\d+)$/, "issue", (m) => `${repo}#${m[1]}`, false],
     [/^\/commits\/([^/]+)\/check-runs$/, "check_runs", (m) => `${repo}@${m[1]}`, true],
-    [/^\/commits\/([^/]+)\/pulls$/, "commit_pulls", (m) => `${repo}@${m[1]}`, false],
-    [/^\/compare\/(.+)$/, "compare", (m) => `${repo}:${decodeURIComponent(m[1] ?? "")}`, false],
+    [/^\/commits\/([^/]+)\/pulls$/, "commit_pulls", (m) => `${repo}@${m[1]}`, true],
     [
       /^\/git\/ref\/heads\/([^/]+)$/,
       "branch_ref",
@@ -655,6 +866,16 @@ function requestKeyOf(method: string, url: URL): RequestKey {
     if (match !== null) return { key: keyOf(match), page: paged ? page : 1, route };
   }
   return { key: `${repo}${rest}`, page: 1, route: "other" };
+}
+
+/** Whether a request is one of a history read's calls, which a `history` delay holds: a page of
+ *  a pull request's commits, a read of a pull request with a history (`FakePull.history`), or a
+ *  page of a history's compare. */
+function isHistoryCall(at: RequestKey): boolean {
+  if (at.route === "pull_commits" || at.route === "compare_history") return true;
+  if (at.route !== "pull") return false;
+  const [fullName = "", number = ""] = at.key.split("#");
+  return repos.get(fullName)?.pulls?.[number]?.history !== undefined;
 }
 
 /** Where one request stood against the gate when it reached the fake (`FakeGate`): before the gate
@@ -741,9 +962,9 @@ let lastAnswers = new Map<string, AnsweredRequest>();
 const inFlight = new Map<string, number>();
 let peakInFlight = new Map<string, number>();
 
-// What a fixture set: a delay in milliseconds for each route, the faults and what each has spent
-// for each key, and the gate. All three are empty until a fixture sets them, and no seed resets
-// them.
+// What a fixture set: a delay in milliseconds for each route, and under `history` one for every
+// history call (`isHistoryCall`), the faults and what each has spent for each key, and the gate.
+// All three are empty until a fixture sets them, and no seed resets them.
 let delays = new Map<string, number>();
 let faults: readonly FakeFault[] = [];
 let faultsSpent = new Map<string, number>();
@@ -756,6 +977,25 @@ let gate:
       readonly opened: Promise<void>;
     }
   | undefined;
+
+/** The core counter a fixture turns on (PUT /__fixture/rate_limit), one window for every
+ *  installation: its reset in epoch seconds, which the first core call the fake answers sets
+ *  `reset_after_s` seconds after that call reached it (`first_read_ms`), and each installation's
+ *  calls in the window, by installation id. A window whose reset has passed begins again at the
+ *  next core call, an hour long, as GitHub's does, and the first call's moment stays. Neither a
+ *  seed nor PUT /__fixture/requests clears any of it, so a cell reads that moment after any
+ *  read it made. */
+interface CoreRate {
+  readonly reset_after_s: number;
+  first_read_ms: number | null;
+  reset_s: number;
+  used: Map<string, number>;
+}
+
+let coreRate: CoreRate | undefined;
+
+/** The core requests GitHub allows an installation an hour, the least it gives one. */
+const coreLimit = 5_000;
 
 function forgetRequests(): void {
   checkRunReads = new Map();
@@ -772,6 +1012,87 @@ function forgetRequests(): void {
 
 function now(): number {
   return performance.timeOrigin + performance.now();
+}
+
+/** The installation whose token `request` carries (`Bearer ghs_fake_<id>`, the token the mint
+ *  below answers), or null; the token itself is never kept. */
+function installationOf(request: Request): number | null {
+  const token = request.headers.get("Authorization")?.match(/^Bearer ghs_fake_(\d+)$/)?.[1];
+  return token === undefined ? null : Number(token);
+}
+
+/** Charges one call of `installation`, which reached the fake at `arrived`, to the core counter,
+ *  and answers the X-RateLimit-* headers GitHub sends with its answer. */
+function chargeCore(rate: CoreRate, installation: number, arrived: number): Record<string, string> {
+  if (rate.first_read_ms === null) {
+    rate.first_read_ms = arrived;
+    rate.reset_s = Math.floor(arrived / 1000) + rate.reset_after_s;
+  }
+  const second = Math.floor(Date.now() / 1000);
+  if (second >= rate.reset_s) {
+    rate.reset_s = second + 3600;
+    rate.used = new Map();
+  }
+  const used = bump(rate.used, String(installation), 1);
+  return {
+    "X-RateLimit-Limit": String(coreLimit),
+    "X-RateLimit-Remaining": String(Math.max(coreLimit - used, 0)),
+    "X-RateLimit-Reset": String(rate.reset_s),
+    "X-RateLimit-Resource": "core",
+    "X-RateLimit-Used": String(used),
+  };
+}
+
+/** `response` with each of `headers` set on it. */
+function withHeaders(response: Response, headers: Record<string, string>): Response {
+  const merged = new Headers(response.headers);
+  for (const [name, value] of Object.entries(headers)) merged.set(name, value);
+  return new Response(response.body, {
+    headers: merged,
+    status: response.status,
+    statusText: response.statusText,
+  });
+}
+
+/** GitHub's answer to GET /rate_limit for an installation's token: its core counter, which the
+ *  answer itself is not charged to, and its GraphQL counter, as its GraphQL answers name it
+ *  (`installationRateHeaders`). A core window not begun, or past its reset, is a fresh hour. */
+function rateLimitAnswer(rate: CoreRate, installation: number): Response {
+  const second = Math.floor(Date.now() / 1000);
+  const live = rate.first_read_ms !== null && second < rate.reset_s;
+  const used = live ? (rate.used.get(String(installation)) ?? 0) : 0;
+  const core = {
+    limit: coreLimit,
+    remaining: Math.max(coreLimit - used, 0),
+    reset: live ? rate.reset_s : second + 3600,
+    used,
+  };
+  const graphql = installationRateHeaders(installation);
+  return Response.json({
+    rate: core,
+    resources: {
+      core,
+      graphql: {
+        limit: Number(graphql["X-Ratelimit-Limit"]),
+        remaining: Number(graphql["X-Ratelimit-Remaining"]),
+        reset: Number(graphql["X-Ratelimit-Reset"]),
+        used: Number(graphql["X-Ratelimit-Used"]),
+      },
+    },
+  });
+}
+
+/** What GET /__fixture/requests answers of the core counter (`coreRate`): null while it is off;
+ *  else the window's reset in epoch seconds (null before the first core call), the setting, each
+ *  installation's calls in the window, and the moment the first core call reached the fake. */
+function coreRateState(): Record<string, unknown> | null {
+  if (coreRate === undefined) return null;
+  return {
+    core_reset: coreRate.first_read_ms === null ? null : coreRate.reset_s,
+    core_reset_after_s: coreRate.reset_after_s,
+    core_used: Object.fromEntries(coreRate.used),
+    first_core_read_ms: coreRate.first_read_ms,
+  };
 }
 
 /** The fault that answers a request of `at`, spending one of its answers for that key, or
@@ -802,9 +1123,10 @@ function bump(counts: Map<string, number>, name: string, by: number): number {
 }
 
 /** Answers one request of GitHub's API through `answer`, the fake's own answer, and counts it:
- *  the delay a fixture set for its route first; then the gate's answer for the request that fires
- *  it, or a fault that matches the request; and else, for a request the gate holds, the wait for
- *  the release, then the fake's answer. */
+ *  the delay a fixture set for its route, or for a history call, first; then the gate's answer
+ *  for the request that fires it, or a fault that matches the request; and else, for a request
+ *  the gate holds, the wait for the release, then the fake's answer, with the core counter's
+ *  headers on a core call while a fixture keeps it on (`chargeCore`). */
 async function answerCounted(
   request: Request,
   server: { timeout(request: Request, seconds: number): void },
@@ -812,16 +1134,17 @@ async function answerCounted(
 ): Promise<Response> {
   const url = new URL(request.url);
   const at = requestKeyOf(request.method, url);
-  // The installation whose token the request carries (`Bearer ghs_fake_<id>`, the token the mint
-  // below answers), or null; the token itself is never kept.
-  const token = request.headers.get("Authorization")?.match(/^Bearer ghs_fake_(\d+)$/)?.[1];
-  const installation = token === undefined ? null : Number(token);
+  const installation = installationOf(request);
   const last = lastAnswers.get(`${at.route} ${at.key} ${at.page}`);
   const retried =
     last !== undefined &&
     last.t1 > 0 &&
     (last.status === 502 || last.status === 504 || last.aborted);
-  const delay = delays.get(at.route) ?? 0;
+  const historyDelay = delays.get("history") ?? 0;
+  const delay = Math.max(
+    delays.get(at.route) ?? 0,
+    historyDelay > 0 && isHistoryCall(at) ? historyDelay : 0
+  );
   let phase: GatePhase | null = null;
   if (gate !== undefined && installation === gate.spec.installation) {
     if (gate.released) phase = "after_release";
@@ -881,6 +1204,16 @@ async function answerCounted(
     } else {
       if (phase === "held" && gate !== undefined) await gate.opened;
       response = await answer();
+      // GitHub charges every REST call of an installation's token to its core counter but GET
+      // /rate_limit, which costs nothing; a GraphQL read has a counter of its own.
+      if (
+        coreRate !== undefined &&
+        installation !== null &&
+        url.pathname !== "/rate_limit" &&
+        !(request.method === "POST" && url.pathname === "/graphql")
+      ) {
+        response = withHeaders(response, chargeCore(coreRate, installation, record.t0));
+      }
     }
   } finally {
     for (const name of ["*", at.route]) bump(inFlight, name, -1);
@@ -894,7 +1227,8 @@ async function answerCounted(
 
 /** What GET /__fixture/requests answers beside `check_runs`: the counts of every key of every
  *  route, the totals, the peak of requests in flight at once (`*` for every route together), the
- *  delays, faults and gate the fixture set, and the log of each request. */
+ *  delays, faults and gate the fixture set, the core counter (`coreRateState`), and the log of
+ *  each request. */
 function answeredRequests(): Record<string, unknown> {
   const routes: Record<string, Record<string, KeyCounts>> = {};
   const totals: Record<string, { requests: number; fetches: number; keys: number }> = {};
@@ -918,6 +1252,7 @@ function answeredRequests(): Record<string, unknown> {
     log: answeredLog,
     log_dropped: answeredDropped,
     peak_in_flight: Object.fromEntries(peakInFlight),
+    rate_limit: coreRateState(),
     routes,
     totals: { fetches, requests, routes: totals },
   };
@@ -992,9 +1327,30 @@ const fake = {
       return Response.json({ ok: true });
     }
 
-    // `{"<route>": <ms>}`: each request of a route waits that long before it is answered.
+    // `{"<route>": <ms>}`: each request of a route waits that long before it is answered, and
+    // `{"history": <ms>}` each history call (`isHistoryCall`); a request both name waits the
+    // longer.
     if (request.method === "PUT" && url.pathname === "/__fixture/delays") {
       delays = new Map(Object.entries((await request.json()) as Record<string, number>));
+      return Response.json({ ok: true });
+    }
+
+    // `{"core_reset_after_s": <s>}` turns the core counter on afresh (`coreRate`), its reset that
+    // many whole seconds, at most GitHub's hour, after the first core call; null turns it off.
+    if (request.method === "PUT" && url.pathname === "/__fixture/rate_limit") {
+      const setting = (await request.json()) as { core_reset_after_s?: unknown } | null;
+      if (setting === null) {
+        coreRate = undefined;
+        return Response.json({ ok: true });
+      }
+      const after = setting.core_reset_after_s;
+      if (typeof after !== "number" || !Number.isInteger(after) || after < 1 || after > 3600) {
+        return Response.json(
+          { error: "core_reset_after_s must be a whole number of seconds from 1 to 3600" },
+          { status: 400 }
+        );
+      }
+      coreRate = { first_read_ms: null, reset_after_s: after, reset_s: 0, used: new Map() };
       return Response.json({ ok: true });
     }
 
@@ -1149,6 +1505,23 @@ const fake = {
       });
     }
 
+    // GitHub's counters for an installation's token while a fixture keeps the core counter on,
+    // and the empty listing of a repository's workflows, whose headers the rate reading takes the
+    // core counter from; with the counter off, both are the 404 at the end.
+    if (request.method === "GET" && url.pathname === "/rate_limit" && coreRate !== undefined) {
+      const id = installationOf(request);
+      if (id !== null) return rateLimitAnswer(coreRate, id);
+    }
+    const workflows = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/actions\/workflows$/);
+    if (
+      request.method === "GET" &&
+      workflows !== null &&
+      coreRate !== undefined &&
+      repos.has(`${workflows[1]}/${workflows[2]}`)
+    ) {
+      return Response.json({ total_count: 0, workflows: [] });
+    }
+
     const workflowRuns = url.pathname.match(
       /^\/repos\/([^/]+)\/([^/]+)\/actions\/workflows\/[^/]+\/runs$/
     );
@@ -1175,18 +1548,26 @@ const fake = {
       });
     }
 
-    // A seeded pull request answers as GitHub does. A stored pull request's attribution read is
-    // skipped on a server error, leaving the row as seeded, so an unseeded one answers 500: a 404
-    // would mark it unfetchable and change the delivery data under the test.
+    // A seeded pull request answers as GitHub does, one with a history with its count of commits.
+    // A stored pull request's attribution read is skipped on a server error, leaving the row as
+    // seeded, so an unseeded one answers 500: a 404 would mark it unfetchable and change the
+    // delivery data under the test.
     const pull = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/);
     if (request.method === "GET" && pull !== null) {
       const seeded = repos.get(`${pull[1]}/${pull[2]}`)?.pulls?.[pull[3] ?? ""];
       if (seeded === undefined) {
         return Response.json({ message: "fixture has no pull request" }, { status: 500 });
       }
-      return Response.json(pullResponse(`${pull[1]}/${pull[2]}`, Number(pull[3]), seeded));
+      const answer = pullResponse(`${pull[1]}/${pull[2]}`, Number(pull[3]), seeded);
+      if (seeded.history === undefined) return Response.json(answer);
+      return Response.json({
+        ...answer,
+        commits: seeded.history.commits ?? seeded.messages?.length ?? 0,
+      });
     }
 
+    // A pull request's commits, oldest first: every message, or the newest 250 of a pull request
+    // with a history, with a next link to each later page, as GitHub cuts its list.
     const pullCommits = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/commits$/);
     if (request.method === "GET" && pullCommits !== null) {
       const seeded = repos.get(`${pullCommits[1]}/${pullCommits[2]}`)?.pulls?.[
@@ -1195,18 +1576,10 @@ const fake = {
       if (seeded === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
-      return Response.json(
-        pageOf(
-          (seeded.messages ?? []).map((message, index) => ({
-            commit: {
-              author: { date: seeded.created_at ?? "2026-01-01T00:00:00Z" },
-              message,
-            },
-            sha: `${Number(pullCommits[3]).toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
-          })),
-          url
-        )
-      );
+      const commits = commitsOf(Number(pullCommits[3]), seeded);
+      if (seeded.history === undefined) return Response.json(pageOf(commits, url));
+      const listed = linkedPageOf(commits.slice(-pullCommitListCap), url);
+      return Response.json(listed.page, { headers: listed.headers });
     }
 
     // GitHub's issues read answers for a pull request too, as the issue every pull request is,
@@ -1273,8 +1646,9 @@ const fake = {
     }
 
     // The pull requests GitHub names for a commit, which Dispatch reads through when a result
-    // names a commit that is the head of no pull request it has an event for. It must match
-    // before the bare `commits/{ref}` route below.
+    // names a commit that is the head of no pull request it has an event for: all at once, or a
+    // page at a time where the repository pages them. It must match before the bare
+    // `commits/{ref}` route below.
     const commitPulls = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/commits\/([^/]+)\/pulls$/);
     if (request.method === "GET" && commitPulls !== null) {
       const repo = repos.get(`${commitPulls[1]}/${commitPulls[2]}`);
@@ -1282,22 +1656,28 @@ const fake = {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
       const numbers = repo.commit_pulls?.[commitPulls[3] ?? ""] ?? [];
-      return Response.json(
-        numbers.flatMap((number) => {
-          const seeded = repo.pulls?.[String(number)];
-          if (seeded === undefined) return [];
-          return [pullResponse(`${commitPulls[1]}/${commitPulls[2]}`, number, seeded)];
-        })
-      );
+      const pulls = numbers.flatMap((number) => {
+        const seeded = repo.pulls?.[String(number)];
+        if (seeded === undefined) return [];
+        return [pullResponse(`${commitPulls[1]}/${commitPulls[2]}`, number, seeded)];
+      });
+      if (repo.commit_pulls_paged !== true) return Response.json(pulls);
+      const paged = linkedPageOf(pulls, url);
+      return Response.json(paged.page, { headers: paged.headers });
     }
 
-    // `compare/{base}...{head}`, of which Dispatch decodes only `status`: a branch that holds
-    // the commit is `behind` it (`identical` when it is the branch's last commit), and one that
-    // does not is `diverged`.
+    // `compare/{base}...{head}`: a pull request's history where a pull request with a history has
+    // those two sides (`historyCompare`); otherwise a compare of which Dispatch decodes only
+    // `status`: a branch that holds the commit is `behind` it (`identical` when it is the
+    // branch's last commit), and one that does not is `diverged`.
     const compare = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/compare\/(.+)$/);
     if (request.method === "GET" && compare !== null) {
-      const repo = repos.get(`${compare[1]}/${compare[2]}`);
-      const [base, head] = decodeURIComponent(compare[3] ?? "").split("...", 2);
+      const fullName = `${compare[1]}/${compare[2]}`;
+      const range = decodeURIComponent(compare[3] ?? "");
+      const history = historyOfRange(fullName, range);
+      if (history !== undefined) return historyCompare(fullName, range, history, url);
+      const repo = repos.get(fullName);
+      const [base, head] = range.split("...", 2);
       if (repo === undefined || base === undefined || head === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }

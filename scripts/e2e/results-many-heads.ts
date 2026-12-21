@@ -7,20 +7,31 @@
 // negative controls.
 //
 //   bun results-many-heads.ts cells
-//       prints each cell's id and the server it runs on (base or head), one per line, in order
+//       prints each cell's id, the server it runs on (base, head or prior) and the seeded database
+//       it starts from (base or prior), one cell a line, in order
 //   bun results-many-heads.ts released
-//       prints the label of each released client a cell runs (cell 4's, then cell 5h's), one per
-//       line
+//       prints the label of each released client a chosen cell runs (cell 4's, then cell 5h's),
+//       one per line
 //   RESULTS_MANY_HEADS_AGENT_TOKEN=<token> RESULTS_MANY_HEADS_DATABASE_URL=<dsn> \
 //     RESULTS_MANY_HEADS_WORK=<dir> RESULTS_MANY_HEADS_EVIDENCE=<dir> \
 //     bun results-many-heads.ts seed <stack.json>
 //       seeds the case into the stack's server and writes <work>/manifest.json
+//   ... bun results-many-heads.ts seed-prior <stack.json>
+//       has the prior build write what the history cells that start from its writes read: the
+//       seeded pull request's intake and a read of the issue it holds a result commit of
+//   ... bun results-many-heads.ts before <id> <stack.json>
+//       runs one cell's steps before its server starts, the fake GitHub's and its database's, and
+//       prints each setting of its server's own environment as NAME=value, one a line
 //   ... bun results-many-heads.ts cell <id> <stack.json>
 //       runs one cell against a stack the script started cold for it, into the stack's cell_dir
 //   ... bun results-many-heads.ts report
-//       reads every cell, runs the checker's negative controls (cell 8), writes
+//       reads every chosen cell, runs the checker's negative controls (cell 8), writes
 //       <evidence>/summary.json and summary.md, and exits 1 when a head cell failed, an oracle read
 //       failed, or a negative control did not fail
+//
+// RESULTS_MANY_HEADS_CELLS=<id,...> chooses the cells every mode reads, each id whole or a prefix
+// ending in `*`, beside the cells each chosen one is judged against; unset, every cell is chosen.
+// A name that chooses no cell stops the `cells` mode with status 2.
 //
 // stack.json names the stack's URLs (dispatch_url, proxy_url, github_url, nats_url), the server's
 // log (server_log), the proxy's exchanges directory (exchanges_dir) and the cell's directory
@@ -34,7 +45,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { connect } from "nats";
+import { connect, type NatsConnection } from "nats";
 import {
   awaitDeliveryIntake,
   type DispatchRun,
@@ -52,20 +63,38 @@ import {
   atAnswerProblems,
   type CredentialRow,
   type CredentialWant,
+  causeLinesOf,
   checkBlockOf,
+  checkOf,
   checksOfAnswer,
   credentialProblems,
+  type DiagnosedRead,
   defaultAnswerProblems,
+  diagnosticFields,
+  diagnosticsProblems,
   type FailedDiscoveryRule,
   failedDiscoveryProblems,
+  fieldNumber,
+  githubCallsByInstallation,
+  type HistoryTiming,
   headReadFailedWords,
+  historyPeakProblems,
+  historyReadMessage,
+  historyStopProblems,
+  historyTimingProblems,
+  isRequestLine,
   type JsonObject,
   type JsonValue,
   jsonDiff,
+  logFieldsOf,
+  logLinesOf,
+  maxHistoryCommits,
   mergedOnlyFaultProblems,
   mergedOnlyHealthyProblems,
+  namesPullHead,
   normalizeAnswer,
   normalizeText,
+  notKnownChecks,
   numberOf,
   objectOf,
   objectsOf,
@@ -74,7 +103,11 @@ import {
   passLineOf,
   passOf,
   type ReadFailedWordsRule,
+  type ReconcileEvidence,
+  rateReadingProblems,
   readFailedWordsProblems,
+  reconcileProblems,
+  type StoredHead,
   standsOf,
   textDiff,
   textOf,
@@ -83,6 +116,19 @@ import {
 import {
   envelopeOf,
   githubSeedOf,
+  type HistoryKeys,
+  type HistoryManifest,
+  type HistoryPullName,
+  type HistoryRole,
+  historyCaseOf,
+  historyEnvelopeOf,
+  historyInstallation,
+  historyProject,
+  historyPullOf,
+  historyRepo,
+  historyRoles,
+  historyTitles,
+  historyVerificationOf,
   type IssueRole,
   installations,
   type Manifest,
@@ -113,6 +159,21 @@ const releasedClients = ["latest", "21.93.0", "21.56.0"] as const;
  *  tally (21.103.0 prints none, and 21.93.0 prints `A pass stands: not known` alone), and it
  *  predates the head's words. */
 const wordsClient = "21.104.0";
+/** The latency the fake GitHub serves every history call at (a pull request's commit pages, its
+ *  read, and its history's compare pages) in the cells that time the history read: the slowest
+ *  compare page timed from an issue pod for a 4,205-commit history of cybermonklabs/legion. Every
+ *  other read keeps its own cost; none is held to a measured latency here. */
+const historyLatencyMs = 1_050;
+/** How long the A15 cell holds the announced pull request's compare pages: past the intake's own
+ *  history deadline (delivery's historyTimeout, two thirds of the intake's 60 s). */
+const intakeHoldMs = 45_000;
+/** The delivery reconcile interval of every head server but the reconcile cell's: its first head
+ *  pass falls anywhere in its first interval (duty/ticker.go), and the head's migration leaves the
+ *  template's at-risk rows unproven, so a pass inside a judged read would fetch a key twice. */
+const farReconcileInterval = "8760h";
+/** How long the rate-reading cell waits for the reading before the core reset after the first
+ *  core read the fake recorded, which sets that reset 75 s on. */
+const rateReadingWithinMs = 90_000;
 
 const [mode, ...args] = process.argv.slice(2);
 const agentToken = process.env.RESULTS_MANY_HEADS_AGENT_TOKEN ?? "";
@@ -122,9 +183,10 @@ const evidenceDir = process.env.RESULTS_MANY_HEADS_EVIDENCE ?? "";
 
 function usage(): never {
   process.stderr.write(
-    "usage: bun results-many-heads.ts cells | released | seed <stack.json> | cell <id> <stack.json> | report\n" +
-      "  seed, cell and report read RESULTS_MANY_HEADS_AGENT_TOKEN, RESULTS_MANY_HEADS_DATABASE_URL,\n" +
-      "  RESULTS_MANY_HEADS_WORK and RESULTS_MANY_HEADS_EVIDENCE\n"
+    "usage: bun results-many-heads.ts cells | released | seed <stack.json> |\n" +
+      "  seed-prior <stack.json> | before <id> <stack.json> | cell <id> <stack.json> | report\n" +
+      "  seed, seed-prior, before, cell and report read RESULTS_MANY_HEADS_AGENT_TOKEN,\n" +
+      "  RESULTS_MANY_HEADS_DATABASE_URL, RESULTS_MANY_HEADS_WORK and RESULTS_MANY_HEADS_EVIDENCE\n"
   );
   process.exit(2);
 }
@@ -148,16 +210,45 @@ function writeJson(path: string, value: unknown): void {
 
 // --- the cells -------------------------------------------------------------------------------
 
-type ServerLabel = "base" | "head";
+type ServerLabel = "base" | "head" | "prior";
+/** The seeded database a cell's own is copied from: the baseline's seed, or the prior build's
+ *  seed on a copy of it (seed-prior). */
+type Template = "base" | "prior";
 type Form = "full" | "brief" | "json" | "at-open" | "at-none" | "v2";
 type FaultName = "5a" | "5b" | "5b2" | "5c" | "5d" | "5e" | "5f" | "5g";
+/** The issue a read reads: the ten-head case's two, or one of the history case's. */
+type ReadIssue = IssueRole | HistoryRole;
+
+/** The case a history cell runs (docs/results-many-heads.md, "The history cells"). */
+type HistoryCaseName =
+  | "merged31"
+  | "sized"
+  | "reconcile"
+  | "read-through"
+  | "intake"
+  | "a10"
+  | "closed-a8"
+  | "closed-a10"
+  | "seeded-x"
+  | "seeded-y"
+  | "claim"
+  | "overlap"
+  | "a15"
+  | "diagnosis";
+
+/** A dependency a diagnostics cell plants a failure on, and the status it answers. */
+type Dependency = "commit-pulls" | "history" | "pull" | "branch" | "check-runs" | "repository";
+interface Diagnosis {
+  readonly dependency: Dependency;
+  readonly status: 502 | 429;
+}
 
 /** One read of a cell: the client that makes it (a label of provenance.json's clients), its form
  *  (the `dispatch results` flags, or `v2` for `GET /api/v2/issues/{key}/checks`), and the issue. */
 interface ReadSpec {
   readonly client: string;
   readonly form: Form;
-  readonly issue: IssueRole;
+  readonly issue: ReadIssue;
 }
 
 /** How a cell is judged. `oracle` and `client-oracle` are the baseline reads the others are held
@@ -166,7 +257,9 @@ interface ReadSpec {
  *  base read kept beside its head cell; `fault`, `words`, `concurrent` and `credentials` are the
  *  head cells of cells 5, 5h, 6 and 7 (docs/results-many-heads.md). `words` holds the text the
  *  head's client prints beside the text the `released` client prints, each read on the cell's
- *  one stack. */
+ *  one stack. `history` is a head cell of the history case, held beside a prior cell's answer
+ *  where `beside` names one, and `history-control` is a prior cell that must show the defect the
+ *  head repairs. */
 type Judge =
   | { readonly kind: "oracle" }
   | { readonly kind: "client-oracle" }
@@ -176,11 +269,13 @@ type Judge =
   | { readonly kind: "fault"; readonly fault: FaultName; readonly oracle: string }
   | { readonly kind: "words"; readonly released: string }
   | { readonly kind: "concurrent"; readonly to: string }
-  | { readonly kind: "credentials"; readonly base: string };
+  | { readonly kind: "credentials"; readonly base: string }
+  | { readonly kind: "history"; readonly beside?: string }
+  | { readonly kind: "history-control" };
 
 interface Cell {
   readonly id: string;
-  /** The cell's number in `docs/results-many-heads.md`: 1 to 7, 5a to 5h, or 5b2. */
+  /** The cell's number in `docs/results-many-heads.md`: 1 to 7, 5a to 5h, 5b2, or 9a to 9j. */
   readonly plan: string;
   readonly server: ServerLabel;
   readonly delayMs: number;
@@ -193,6 +288,12 @@ interface Cell {
   readonly concurrent?: boolean;
   readonly credentials?: boolean;
   readonly judge: Judge;
+  /** The seeded database the cell's own is copied from; the baseline's where unset. */
+  readonly template?: Template;
+  /** The case a history cell runs, which decides its setup and its judge. */
+  readonly history?: HistoryCaseName;
+  /** A diagnostics cell's planted failure. */
+  readonly diagnosis?: Diagnosis;
 }
 
 const mainRead = (form: Form, client = "head"): ReadSpec => ({ client, form, issue: "main" });
@@ -361,7 +462,207 @@ function cellsOf(): Cell[] {
       server,
     });
   }
+  cells.push(...historyCellsOf());
   return cells;
+}
+
+const historyRead = (issue: HistoryRole): ReadSpec => ({ client: "head", form: "json", issue });
+
+/** The history cells (docs/results-many-heads.md, "The history cells"), each prior cell before
+ *  the head cell it stands beside. Each reads with the head's packed client in `--json`. */
+function historyCellsOf(): Cell[] {
+  const cells: Cell[] = [];
+  const cell = (fields: Omit<Cell, "delayMs" | "judge"> & { readonly judge?: Judge }): Cell => ({
+    delayMs: 0,
+    judge: fields.server === "prior" ? { kind: "history-control" } : { kind: "history" },
+    ...fields,
+  });
+  for (const server of ["prior", "head"] as const) {
+    cells.push(
+      cell({
+        history: "merged31",
+        id: `c9a-merged31-${server}`,
+        plan: "9a",
+        reads: [historyRead("merged31")],
+        server,
+      })
+    );
+  }
+  cells.push(
+    cell({
+      history: "sized",
+      id: "c9b-sized-head",
+      plan: "9b",
+      reads: [historyRead("sized")],
+      server: "head",
+    }),
+    cell({ history: "reconcile", id: "c9c-reconcile-head", plan: "9c", reads: [], server: "head" })
+  );
+  for (const [name, history, issues] of [
+    ["read", "read-through", ["y3", "y4", "x5", "y7"]],
+    ["intake", "intake", ["y3", "y4", "x5"]],
+  ] as const) {
+    for (const server of ["prior", "head"] as const) {
+      cells.push(
+        cell({
+          history,
+          id: `c9d-${name}-${server}`,
+          plan: "9d",
+          reads: issues.map(historyRead),
+          server,
+        })
+      );
+    }
+  }
+  cells.push(
+    cell({
+      history: "a10",
+      id: "c9e-a10-head",
+      plan: "9e",
+      reads: [historyRead("y10")],
+      server: "head",
+    })
+  );
+  for (const [name, history, issue] of [
+    ["a8", "closed-a8", "w8"],
+    ["a10", "closed-a10", "w10"],
+  ] as const) {
+    cells.push(
+      cell({
+        history,
+        id: `c9f-${name}-closed-prior`,
+        judge: { kind: "recorded" },
+        plan: "9f",
+        reads: [historyRead(issue)],
+        server: "prior",
+      }),
+      cell({
+        history,
+        id: `c9f-${name}-closed-head`,
+        judge: { beside: `c9f-${name}-closed-prior`, kind: "history" },
+        plan: "9f",
+        reads: [historyRead(issue)],
+        server: "head",
+      })
+    );
+  }
+  for (const [name, history, issue] of [
+    ["x", "seeded-x", "x_seeded"],
+    ["y", "seeded-y", "y_seeded"],
+  ] as const) {
+    for (const server of ["prior", "head"] as const) {
+      cells.push(
+        cell({
+          history,
+          id: `c9g-seeded-${name}-${server}`,
+          plan: "9g",
+          reads: [historyRead(issue)],
+          server,
+          template: "prior",
+        })
+      );
+    }
+  }
+  cells.push(
+    cell({
+      history: "claim",
+      id: "c9h-claim-head",
+      plan: "9h",
+      reads: [mainRead("json"), mainRead("json")],
+      server: "head",
+    }),
+    cell({
+      concurrent: true,
+      history: "overlap",
+      id: "c9h-overlap-head",
+      plan: "9h",
+      reads: [mainRead("json"), { client: "head", form: "json", issue: "merged_only" }],
+      server: "head",
+    }),
+    cell({
+      history: "a15",
+      id: "c9i-a15-head",
+      plan: "9i",
+      reads: [historyRead("y15")],
+      server: "head",
+    })
+  );
+  for (const dependency of [
+    "commit-pulls",
+    "history",
+    "pull",
+    "branch",
+    "check-runs",
+    "repository",
+  ] as const) {
+    for (const status of [502, 429] as const) {
+      cells.push(
+        cell({
+          diagnosis: { dependency, status },
+          history: "diagnosis",
+          id: `c9j-${dependency}-${status}-head`,
+          plan: "9j",
+          reads: [
+            dependency === "history" || dependency === "pull"
+              ? historyRead("y3")
+              : mainRead("json"),
+          ],
+          server: "head",
+        })
+      );
+    }
+  }
+  return cells;
+}
+
+/** The cells a cell is judged against, which a run that chooses it runs too. */
+function dependenciesOf(cell: Cell): string[] {
+  const j = cell.judge;
+  switch (j.kind) {
+    case "equal":
+    case "concurrent":
+      return [j.to];
+    case "fault":
+      return [j.oracle, cell.id.replace("-head", "-base")];
+    case "credentials":
+      return [j.base];
+    case "history":
+      return j.beside === undefined ? [] : [j.beside];
+    default:
+      return [];
+  }
+}
+
+/** The cells RESULTS_MANY_HEADS_CELLS chooses, each id whole or a prefix ending in `*`, beside the
+ *  cells each of them is judged against, in the order cellsOf runs them; every cell where it is
+ *  unset. A name that chooses no cell throws. */
+function chosenCells(): Cell[] {
+  const all = cellsOf();
+  const names = (process.env.RESULTS_MANY_HEADS_CELLS ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name !== "");
+  if (names.length === 0) return all;
+  const chooses = (name: string, id: string) =>
+    name.endsWith("*") ? id.startsWith(name.slice(0, -1)) : id === name;
+  const unknown = names.filter((name) => !all.some((cell) => chooses(name, cell.id)));
+  if (unknown.length > 0) {
+    throw new Error(`RESULTS_MANY_HEADS_CELLS names no cell as ${unknown.join(", ")}`);
+  }
+  const chosen = new Set(
+    all.filter((cell) => names.some((name) => chooses(name, cell.id))).map((cell) => cell.id)
+  );
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const cell of all.filter((each) => chosen.has(each.id))) {
+      for (const id of dependenciesOf(cell)) {
+        if (chosen.has(id)) continue;
+        chosen.add(id);
+        grew = true;
+      }
+    }
+  }
+  return all.filter((cell) => chosen.has(cell.id));
 }
 
 // --- what a step reads -----------------------------------------------------------------------
@@ -376,14 +677,23 @@ interface Stack {
   readonly cell_dir: string;
 }
 
+/** What results-many-heads.sh wrote of the run's builds: each server it built (the prior build
+ *  only where a chosen cell needs it), each client, and the runner's CPU count. */
 interface Provenance {
   readonly servers: Readonly<
-    Record<ServerLabel, { commit: string; sha256: string; source: string }>
+    Partial<Record<ServerLabel, { commit: string; sha256: string; source: string }>>
   >;
   readonly clients: Readonly<
     Record<string, { dir: string; version: string; integrity: string; source: string }>
   >;
   readonly cpus: number;
+}
+
+/** The key of the issue a read reads. */
+function issueKeyOf(issue: ReadIssue, manifest: Manifest): string {
+  if (issue === "main") return manifest.issue;
+  if (issue === "merged_only") return manifest.merged_only_issue;
+  return manifest.history.issues[issue];
 }
 
 function requireEnvironment(): void {
@@ -449,13 +759,10 @@ async function seed(stack: Stack): Promise<void> {
       body === undefined ? undefined : { ...body, actor: { id: session, kind: "session" } }
     );
 
-  // The three repositories are installed before anything names one; the whole seed follows once
+  // The four repositories are installed before anything names one; the whole seed follows once
   // the issues' keys, which its branches and commit messages name, are known.
-  await fixture(
-    stack,
-    "PUT",
-    "/__fixture/repos",
-    Object.fromEntries(
+  await fixture(stack, "PUT", "/__fixture/repos", {
+    ...Object.fromEntries(
       repos.map((repo) => [
         repo,
         {
@@ -466,13 +773,27 @@ async function seed(stack: Stack): Promise<void> {
           pull_requests: "read",
         },
       ])
-    )
-  );
+    ),
+    [historyRepo]: {
+      actions: "read",
+      contents: "read",
+      default_branch: "main",
+      installation_id: historyInstallation,
+      pull_requests: "read",
+    },
+  });
   await asPerson("POST", "/api/v1/projects", {
     key: project,
     name: "Ten heads in three repositories",
   });
   await asSession("PUT", `/api/v1/projects/${project}/default-repository`, { repo: own });
+  await asPerson("POST", "/api/v1/projects", {
+    key: historyProject,
+    name: "Histories longer than GitHub lists",
+  });
+  await asSession("PUT", `/api/v1/projects/${historyProject}/default-repository`, {
+    repo: historyRepo,
+  });
   await awaitDeliveryIntake(nats, 60_000, 250);
 
   const keys: string[] = [];
@@ -489,8 +810,21 @@ async function seed(stack: Stack): Promise<void> {
     keys.push(textOf(issue.key));
   }
   const [key = "", mergedOnlyKey = ""] = keys;
+  const created: Partial<Record<HistoryRole, string>> = {};
+  for (const role of historyRoles) {
+    const title = historyTitles[role];
+    const issue = await asPerson("POST", "/api/v1/issues", {
+      force: true,
+      project: historyProject,
+      spec: `${title}.\n\n:::requirement{#r1}\nThe default results read compares every head.\n:::\n`,
+      title,
+    });
+    created[role] = textOf(issue.key);
+  }
+  const historyKeys = created as HistoryKeys;
+  const history = historyCaseOf(historyKeys);
   const pulls = pullsOf(key, mergedOnlyKey);
-  await fixture(stack, "PUT", "/__fixture/repos", githubSeedOf(pulls, "record"));
+  await fixture(stack, "PUT", "/__fixture/repos", githubSeedOf(pulls, "record", history));
   for (const [issue, role] of [
     [key, "main"],
     [mergedOnlyKey, "merged_only"],
@@ -500,6 +834,13 @@ async function seed(stack: Stack): Promise<void> {
       name: "verification.md",
     });
     await publishRoleHolders(base, agentToken, issue, { tester: session });
+  }
+  for (const [role, checks] of Object.entries(history.checks) as [HistoryRole, string[]][]) {
+    await asSession("POST", issuePath(historyKeys[role], "/artifacts"), {
+      content: historyVerificationOf(historyKeys[role], checks),
+      name: "verification.md",
+    });
+    await publishRoleHolders(base, agentToken, historyKeys[role], { tester: session });
   }
   // A person links the six pull requests of the two linked repositories: the attribution never
   // gives an issue a pull request of a repository it does not resolve to.
@@ -512,19 +853,29 @@ async function seed(stack: Stack): Promise<void> {
   for (const pull of announced) {
     await publishPullRequestEnvelope(nats, pull.repo, envelopeOf(pull), "results-many-heads-pr");
   }
+  const historyAnnounced = history.pulls.filter((pull) => pull.announce === "seed");
+  for (const pull of historyAnnounced) {
+    await publishPullRequestEnvelope(
+      nats,
+      historyRepo,
+      historyEnvelopeOf(pull),
+      "results-many-heads-pr"
+    );
+  }
   note(
-    `published ${announced.length} pull_request envelopes; ${pulls.length - announced.length} open pull requests are announced by none`
+    `published ${announced.length + historyAnnounced.length} pull_request envelopes; ${pulls.length - announced.length} open pull requests of the ten-head case are announced by none, and ${history.pulls.length - historyAnnounced.length} of the history case's are not yet`
   );
 
-  const repoList = repos.map((repo) => `'${repo}'`).join(", ");
+  const repoList = [...repos, historyRepo].map((repo) => `'${repo}'`).join(", ");
+  const want = announced.length + historyAnnounced.length;
   const deadline = Date.now() + 180_000;
   for (;;) {
     const stored = Number(
       await psql(databaseUrl, `select count(*) from pull_request_heads where repo in (${repoList})`)
     );
-    if (stored >= announced.length) break;
+    if (stored >= want) break;
     if (Date.now() >= deadline) {
-      throw new Error(`${stored} of ${announced.length} head rows stored after 180 s`);
+      throw new Error(`${stored} of ${want} head rows stored after 180 s`);
     }
     await Bun.sleep(500);
   }
@@ -534,12 +885,30 @@ async function seed(stack: Stack): Promise<void> {
       `select repo, number, head_sha, coalesce(issue_key, 'nobody') from pull_request_heads where repo in (${repoList})`
     )
   ).split("\n");
-  for (const pull of announced) {
+  const historyCredit: Readonly<Partial<Record<HistoryPullName, string>>> = {
+    merged31: historyKeys.merged31,
+    own_w10: historyKeys.w10,
+    own_w8: historyKeys.w8,
+    own_y10: historyKeys.y10,
+  };
+  for (const pull of [
+    ...announced.map((each) => ({
+      head: each.head,
+      issue: each.repo !== own ? "nobody" : each.issue === "main" ? key : mergedOnlyKey,
+      number: each.number,
+      repo: each.repo,
+    })),
+    ...historyAnnounced.map((each) => ({
+      head: each.head,
+      issue: (each.name === null ? undefined : historyCredit[each.name]) ?? "nobody",
+      number: each.number,
+      repo: historyRepo,
+    })),
+  ]) {
     const row = rows.find((line) => line.startsWith(`${pull.repo}|${pull.number}|`));
-    const issue = pull.repo !== own ? "nobody" : pull.issue === "main" ? key : mergedOnlyKey;
-    if (row !== `${pull.repo}|${pull.number}|${pull.head}|${issue}`) {
+    if (row !== `${pull.repo}|${pull.number}|${pull.head}|${pull.issue}`) {
       throw new Error(
-        `${pull.repo}#${pull.number} is stored as ${row ?? "nothing"}, want ${pull.head} credited to ${issue}`
+        `${pull.repo}#${pull.number} is stored as ${row ?? "nothing"}, want ${pull.head} credited to ${pull.issue}`
       );
     }
   }
@@ -569,9 +938,26 @@ async function seed(stack: Stack): Promise<void> {
       reason: "The run it records read the wrong head.",
     });
   }
+  for (const [index, result] of history.results.entries()) {
+    await asSession("POST", issuePath(historyKeys[result.issue], "/results"), {
+      check: result.check,
+      commit: result.commit,
+      negative_control: "The same check failed with the change taken out.",
+      observed: `synthetic history reading ${index + 1} for ${result.check} at ${result.commit.slice(0, 12)}`,
+      role: "tester",
+      run: "bash scripts/e2e/results-many-heads.sh",
+      surface: "cli",
+      verdict: "pass",
+    });
+  }
   // Recording a result reads its commit's pull requests through, and the record phase's seed named
-  // no pull request that no envelope announced, so neither is stored: the reads must find them.
-  for (const pull of pulls.filter((each) => !each.announced)) {
+  // no pull request that no envelope announced, so none is stored: the reads must find them.
+  for (const pull of [
+    ...pulls.filter((each) => !each.announced),
+    ...history.pulls
+      .filter((each) => each.announce !== "seed")
+      .map((each) => ({ number: each.number, repo: historyRepo })),
+  ]) {
     const stored = await psql(
       databaseUrl,
       `select count(*) from pull_request_heads where repo = '${pull.repo}' and number = ${pull.number}`
@@ -583,19 +969,20 @@ async function seed(stack: Stack): Promise<void> {
     databaseUrl,
     `select count(*) || ' results at ' || count(distinct commit_sha) || ' commits' from check_results where check_issue_key = '${key}'`
   );
-  const manifest = manifestOf(key, mergedOnlyKey, ids);
+  const manifest = manifestOf(key, mergedOnlyKey, ids, historyKeys);
   writeJson(join(workDir, "manifest.json"), manifest);
   writeJson(join(evidenceDir, "manifest.json"), manifest);
   writeJson(join(workDir, "github-seed.json"), manifest.github_seed);
   console.log(
-    `seed: ${key} holds ${counted}, its six history checks ${manifest.cardinality.rows} results at ${manifest.cardinality.distinct_commits} commits; ${manifest.open_heads.length} open heads in ${new Set(manifest.open_heads.map((head) => head.repo)).size} repositories and ${manifest.merged} merged; ${mergedOnlyKey} has merged pull requests only as far as its envelopes tell; ${Math.round((Date.now() - started) / 1000)} s`
+    `seed: ${key} holds ${counted}, its six history checks ${manifest.cardinality.rows} results at ${manifest.cardinality.distinct_commits} commits; ${manifest.open_heads.length} open heads in ${new Set(manifest.open_heads.map((head) => head.repo)).size} repositories and ${manifest.merged} merged; ${mergedOnlyKey} has merged pull requests only as far as its envelopes tell; the history case's ${historyRoles.length} issues hold ${history.results.length} results in ${historyRepo}; ${Math.round((Date.now() - started) / 1000)} s`
   );
   await nats.close();
 }
 
 // --- one read --------------------------------------------------------------------------------
 
-/** One exchange the proxy recorded, narrowed from its file. */
+/** One exchange the proxy recorded, narrowed from its file, with when it reached the proxy and
+ *  when its answer ended, in milliseconds since the epoch. */
 interface Exchange {
   readonly n: number;
   readonly path: string;
@@ -603,6 +990,8 @@ interface Exchange {
   readonly complete: boolean;
   readonly bytes: number;
   readonly ended: boolean;
+  readonly t0: number | null;
+  readonly t_end: number | null;
 }
 
 function exchangesOf(dir: string): Exchange[] {
@@ -623,40 +1012,57 @@ function exchangesOf(dir: string): Exchange[] {
       n: numberOf(record.n) ?? 0,
       path: textOf(record.path),
       status: numberOf(record.status),
+      t0: numberOf(record.t0),
+      t_end: numberOf(record.t_end),
     });
   }
   return out.sort((a, b) => a.n - b.n);
 }
 
-/** The server's access-log line for a read: its status, elapsed_ms, db_calls and bytes. */
+/** The server's access-log line for a read: its status, elapsed_ms, db_calls and bytes, its path,
+ *  its GitHub calls and those of its history reads, and its request's id (log_id). */
 interface AccessLine {
   readonly line: string;
+  readonly path: string;
   readonly status: number | null;
   readonly elapsed_ms: number | null;
   readonly db_calls: number | null;
   readonly bytes: number | null;
+  readonly github_calls: number | null;
+  readonly github_history_calls: number | null;
+  readonly log_id: string;
 }
 
 function accessLinesOf(log: string, from: number): AccessLine[] {
   if (!existsSync(log)) return [];
-  const text = readFileSync(log).subarray(from).toString("utf8");
-  const field = (line: string, name: string) => {
-    const value = line.match(new RegExp(`\\b${name}=(\\d+)`))?.[1];
-    return value === undefined ? null : Number(value);
-  };
-  return text
-    .split("\n")
-    .filter((line) => /route=\/api\/v[12]\/issues\/\{key\}\/(results|checks) /.test(line))
-    .map((line) => ({
-      bytes: field(line, "bytes"),
-      db_calls: field(line, "db_calls"),
-      elapsed_ms: field(line, "elapsed_ms"),
+  const out: AccessLine[] = [];
+  for (const line of readFileSync(log).subarray(from).toString("utf8").split("\n")) {
+    const fields = logFieldsOf(line);
+    if (
+      fields === undefined ||
+      !isRequestLine(fields) ||
+      !/^\/api\/v[12]\/issues\/\{key\}\/(results|checks)$/.test(textOf(fields.route))
+    ) {
+      continue;
+    }
+    out.push({
+      bytes: fieldNumber(fields, "bytes"),
+      db_calls: fieldNumber(fields, "db_calls"),
+      elapsed_ms: fieldNumber(fields, "elapsed_ms"),
+      github_calls: fieldNumber(fields, "github_calls"),
+      // A request that made no history call writes no github_history_calls (accesslog).
+      github_history_calls: fieldNumber(fields, "github_history_calls") ?? 0,
       line,
-      status: field(line, "status"),
-    }));
+      log_id: textOf(fields[diagnosticFields.logId]),
+      path: textOf(fields.path),
+      status: fieldNumber(fields, "status"),
+    });
+  }
+  return out;
 }
 
-/** One answer of the results route (or the v2 checks route) a read's client got. */
+/** One answer of the results route (or the v2 checks route) a read's client got, with when its
+ *  request reached the proxy and when its answer ended. */
 interface AnswerRecord {
   readonly exchange: number;
   readonly path: string;
@@ -664,13 +1070,15 @@ interface AnswerRecord {
   readonly complete: boolean;
   readonly bytes: number;
   readonly body_file: string;
+  readonly t0: number | null;
+  readonly t_end: number | null;
 }
 
 /** What one read did, as cell.json keeps it. Its stdout and stderr are files beside it. */
 interface ReadRecord {
   readonly client: { label: string; version: string; integrity: string; source: string };
   readonly form: Form;
-  readonly issue: IssueRole;
+  readonly issue: ReadIssue;
   readonly command: string;
   readonly code: number;
   readonly wall_ms: number;
@@ -679,12 +1087,20 @@ interface ReadRecord {
   /** Every answer of the reads this read ran with: its own, or both of two concurrent reads. */
   readonly answers: readonly AnswerRecord[];
   readonly access: readonly AccessLine[];
+  /** The request line of this read's own request, found by its issue's path among `access`. */
+  readonly request: AccessLine | null;
   readonly github: {
     readonly file: string;
     readonly requests: number;
     readonly fetches: number;
     readonly peak_in_flight: number;
     readonly peak_commit_pulls_in_flight: number;
+    readonly peak_compare_history_in_flight: number;
+    /** The history calls of the read, the fake's count: its pull requests' commit pages, its
+     *  reads of a pull request with a history, and its history compare pages. */
+    readonly history_calls: number;
+    /** When the last of those calls ended, in milliseconds since the epoch, or null. */
+    readonly last_history_end: number | null;
     readonly repeated_keys: readonly string[];
     readonly after_release: number;
     readonly gate_fired_key: string | null;
@@ -722,7 +1138,7 @@ function loadRead(cellDir: string, record: ReadRecord): LoadedRead {
 }
 
 function argvOf(read: ReadSpec, manifest: Manifest): string[] {
-  const key = read.issue === "main" ? manifest.issue : manifest.merged_only_issue;
+  const key = issueKeyOf(read.issue, manifest);
   const flags: Readonly<Record<Form, readonly string[]>> = {
     "at-none": ["--at", manifest.at_none],
     "at-open": ["--at", manifest.at_open],
@@ -743,7 +1159,7 @@ async function runOne(
   read: ReadSpec
 ): Promise<DispatchRun & { readonly command: string }> {
   if (read.form === "v2") {
-    const key = read.issue === "main" ? manifest.issue : manifest.merged_only_issue;
+    const key = issueKeyOf(read.issue, manifest);
     const path = `/api/v2/issues/${encodeURIComponent(key)}/checks`;
     const started = performance.now();
     const response = await fetch(new URL(path, stack.proxy_url), {
@@ -816,14 +1232,33 @@ async function runReads(
       exchange: each.n,
       path: each.path,
       status: each.status,
+      t0: each.t0,
+      t_end: each.t_end,
     }));
   const access = accessLinesOf(stack.server_log, logFrom);
+  // A history call is one of a history read's: a pull request's commit pages, a read of a pull
+  // request with a history, or a page of its history's compare (fake-github.ts, isHistoryCall).
+  const historyPulls = new Set(
+    Object.values(manifest.history.pulls)
+      .filter((pull) => pull.compare_key !== null)
+      .map((pull) => pull.key)
+  );
+  const historyCalls = objectsOf(requests.log).filter(
+    (entry) =>
+      entry.route === "pull_commits" ||
+      entry.route === "compare_history" ||
+      (entry.route === "pull" && historyPulls.has(textOf(entry.key)))
+  );
+  const historyEnds = historyCalls.map((entry) => numberOf(entry.t1) ?? 0).filter((t1) => t1 > 0);
   const github = {
     after_release: objectsOf(requests.log).filter((entry) => entry.gate === "after_release").length,
     fetches: numberOf(totals.fetches) ?? 0,
     file: githubFile,
     gate_fired_key: textOf(objectOf(objectOf(requests.gate).fired).key) || null,
+    history_calls: historyCalls.length,
+    last_history_end: historyEnds.length === 0 ? null : Math.max(...historyEnds),
     peak_commit_pulls_in_flight: numberOf(peaks.commit_pulls) ?? 0,
+    peak_compare_history_in_flight: numberOf(peaks.compare_history) ?? 0,
     peak_in_flight: numberOf(peaks["*"]) ?? 0,
     repeated_keys: repeated,
     requests: numberOf(totals.requests) ?? 0,
@@ -834,9 +1269,11 @@ async function runReads(
     writeFileSync(join(stack.cell_dir, `${label}.stdout`), run.stdout);
     writeFileSync(join(stack.cell_dir, `${label}.stderr`), run.stderr);
     const client = provenance.clients[read.client];
+    const issuePrefix = `/issues/${encodeURIComponent(issueKeyOf(read.issue, manifest))}/`;
     return {
       access,
-      answers,
+      // Two reads at once of one issue keep each other's answers; of two issues, their own.
+      answers: answers.filter((answer) => answer.path.includes(issuePrefix)),
       client: {
         integrity: client?.integrity ?? "",
         label: read.client,
@@ -848,6 +1285,7 @@ async function runReads(
       form: read.form,
       github,
       issue: read.issue,
+      request: access.find((line) => line.path.includes(issuePrefix)) ?? null,
       stderr_file: `${label}.stderr`,
       stdout_file: `${label}.stdout`,
       wall_ms: run.wallMs,
@@ -888,6 +1326,366 @@ function faultsOf(fault: FaultName | undefined, manifest: Manifest): Record<stri
     default:
       return [];
   }
+}
+
+// --- the history cells' setup ------------------------------------------------------------------
+
+/** GitHub's answer to a request past a secondary rate limit, which a 429 cell plants. */
+const secondaryLimit = {
+  body: {
+    documentation_url:
+      "https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits",
+    message:
+      "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+  },
+  headers: { "retry-after": "60" },
+};
+
+/** A diagnostics cell's planted fault, three answers for each key it matches, so a 502's three
+ *  tries are spent, and what a cause line of its read must name: the repository, and the commit,
+ *  pull request number or branch the failed read was of. The history and pull-request reads are
+ *  #12003's, the read-through of y3's result at its head. */
+function diagnosisOf(
+  diagnosis: Diagnosis,
+  manifest: Manifest
+): { readonly fault: Record<string, unknown>; readonly target: DiagnosedTarget } {
+  const t = manifest.targets;
+  const a3 = manifest.history.pulls.a3;
+  const fault = (fields: Record<string, unknown>) => ({
+    count: 3,
+    status: diagnosis.status,
+    ...(diagnosis.status === 429 ? secondaryLimit : {}),
+    ...fields,
+  });
+  switch (diagnosis.dependency) {
+    case "commit-pulls":
+      return {
+        fault: fault({ key: t.unannounced_head, route: "commit_pulls" }),
+        target: { at: commitOf(t.unannounced_head), repo: manifest.own },
+      };
+    case "history":
+      return {
+        fault: fault({ key: a3.compare_key, route: "compare_history" }),
+        target: { at: String(a3.number), repo: manifest.history.repo },
+      };
+    case "pull":
+      return {
+        fault: fault({ key: a3.key, route: "pull" }),
+        target: { at: String(a3.number), repo: manifest.history.repo },
+      };
+    case "branch":
+      return {
+        fault: fault({ repo: manifest.own, route: "compare" }),
+        target: { at: "main", repo: manifest.own },
+      };
+    case "check-runs":
+      return {
+        fault: fault({ key: t.ci_head, route: "check_runs" }),
+        target: { at: commitOf(t.ci_head), repo: manifest.own },
+      };
+    case "repository":
+      return {
+        fault: fault({ key: manifest.own, route: "repository" }),
+        target: { at: manifest.own, repo: manifest.own },
+      };
+  }
+}
+
+type DiagnosedTarget = NonNullable<DiagnosedRead["target"]>;
+
+/** The faults a history cell sets before its reads: 5(b)'s on the unannounced head's commit for
+ *  the claim cell, 5(b)'s and 5(g)'s for the two issues of the overlap cell, and a diagnostics
+ *  cell's own. The A15 cell sets its own after the intake (runCell). */
+function historyFaultsOf(cell: Cell, manifest: Manifest): Record<string, unknown>[] {
+  if (cell.history === "claim") return faultsOf("5b", manifest);
+  if (cell.history === "overlap") return [...faultsOf("5b", manifest), ...faultsOf("5g", manifest)];
+  if (cell.diagnosis !== undefined) return [diagnosisOf(cell.diagnosis, manifest).fault];
+  return [];
+}
+
+/** The delays a cell sets on the fake GitHub before its reads: the measured history latency for
+ *  the cells that time the history read and the reconcile's, and the control delay elsewhere. */
+function delaysOf(cell: Cell): Record<string, number> {
+  if (cell.history === "merged31" || cell.history === "sized" || cell.history === "reconcile") {
+    return { history: historyLatencyMs };
+  }
+  return cell.delayMs > 0 ? { commit_pulls: cell.delayMs } : {};
+}
+
+/** The history pull requests whose envelopes a cell publishes before its reads, through
+ *  Delivery's intake. */
+function envelopesOf(cell: Cell): HistoryPullName[] {
+  if (cell.history === "intake") return ["a3", "a4", "a5"];
+  if (cell.history === "a15") return ["a15"];
+  return [];
+}
+
+/** The history pull requests whose stored head rows a cell's judge reads. */
+function judgedPullsOf(cell: Cell): HistoryPullName[] {
+  switch (cell.history) {
+    case "read-through":
+      return ["a3", "a4", "a5", "a7"];
+    case "intake":
+      return ["a3", "a4", "a5"];
+    case "a10":
+      return ["a10"];
+    case "a15":
+      return ["a15"];
+    case "reconcile":
+      return ["sized"];
+    case "seeded-x":
+    case "seeded-y":
+      return ["seeded"];
+    default:
+      return [];
+  }
+}
+
+/** The stored head rows of the named history pull requests, null where none is stored. The prior
+ *  build has no whole-read marker, so its rows read unmarked. */
+async function storedHeadsOf(
+  history: HistoryManifest,
+  names: readonly HistoryPullName[],
+  server: ServerLabel
+): Promise<Record<string, StoredHead | null>> {
+  if (names.length === 0) return {};
+  const marked = server === "head" ? "attribution_whole_read_at is not null" : "false";
+  const numbers = names.map((name) => history.pulls[name].number);
+  const rows = (
+    await psql(
+      databaseUrl,
+      `select number, coalesce(issue_key, ''), attribution_source, attribution_complete, ${marked} from pull_request_heads where lower(repo) = lower('${history.repo}') and number in (${numbers.join(", ")})`
+    )
+  ).split("\n");
+  const out: Record<string, StoredHead | null> = {};
+  for (const name of names) {
+    const row = rows.find((line) => line.startsWith(`${history.pulls[name].number}|`));
+    const [, issue = "", source = "", complete = "", whole = ""] = row?.split("|") ?? [];
+    out[name] =
+      row === undefined
+        ? null
+        : { complete: complete === "t", issue, marked: whole === "t", source };
+  }
+  return out;
+}
+
+/** One envelope a cell published, by the pull request's name, with its event id: the delivery id
+ *  the intake's writes carry (the envelope's source_event_id). */
+interface PublishedEnvelope {
+  readonly name: HistoryPullName;
+  readonly number: number;
+  readonly event_id: string;
+}
+
+/** Publishes each named history pull request's envelope and waits, bounded by `waitMs`, for the
+ *  intake to store each one's head row. */
+async function publishHistoryEnvelopes(
+  nats: NatsConnection,
+  manifest: Manifest,
+  names: readonly HistoryPullName[],
+  waitMs: number
+): Promise<PublishedEnvelope[]> {
+  const history = historyCaseOf(manifest.history.issues);
+  const published: PublishedEnvelope[] = [];
+  for (const name of names) {
+    const pull = historyPullOf(history, name);
+    const payload = historyEnvelopeOf(pull);
+    const eventId = `results-many-heads-${name}-${pull.number}-${payload.action}-${pull.head.slice(0, 7)}`;
+    await publishPullRequestEnvelope(
+      nats,
+      historyRepo,
+      payload,
+      "results-many-heads-history",
+      eventId
+    );
+    published.push({ event_id: eventId, name, number: pull.number });
+  }
+  const numbers = published.map((each) => each.number).join(", ");
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const stored = Number(
+      await psql(
+        databaseUrl,
+        `select count(*) from pull_request_heads where lower(repo) = lower('${historyRepo}') and number in (${numbers})`
+      )
+    );
+    if (stored >= published.length) return published;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `${stored} of ${published.length} head rows (${numbers}) stored after ${waitMs} ms`
+      );
+    }
+    await Bun.sleep(500);
+  }
+}
+
+/** What the reconcile cell keeps of its one pass: waits, bounded, until the sized pull request's
+ *  head row and delivery row are both read whole, then reads both rows, the server's Delivery
+ *  history lines of it, and the fake's requests of it since the server started (the pass runs as
+ *  the process starts, so no count is emptied before it). */
+async function reconcileEvidenceOf(stack: Stack, manifest: Manifest): Promise<ReconcileEvidence> {
+  const sized = manifest.history.pulls.sized;
+  const where = `lower(repo) = lower('${manifest.history.repo}') and number = ${sized.number}`;
+  const deadline = Date.now() + 180_000;
+  let delivery = "";
+  for (;;) {
+    const head = (await storedHeadsOf(manifest.history, ["sized"], "head")).sized;
+    delivery = await psql(
+      databaseUrl,
+      `select (attribution_whole_read_at is not null)::text || '|' || (attribution_title_keys is not null)::text from delivery_pull_requests where ${where}`
+    );
+    const read = head?.complete === true && head.marked && delivery === "true|true";
+    if (read || Date.now() >= deadline) {
+      break;
+    }
+    await Bun.sleep(1_000);
+  }
+  // The refresh's and the backfill's lines follow their writes by a moment.
+  await Bun.sleep(2_000);
+  const requests = await fixture(stack, "GET", "/__fixture/requests");
+  writeJson(join(stack.cell_dir, "pass.github-requests.json"), requests);
+  const routes = objectOf(requests.routes);
+  const requestsOf = (route: string, key: string | null) =>
+    key === null ? 0 : (numberOf(objectOf(objectOf(routes[route])[key]).requests) ?? 0);
+  const [marked = "", read = ""] = delivery.split("|");
+  return {
+    compare_pages: requestsOf("compare_history", sized.compare_key),
+    delivery: delivery === "" ? null : { marked: marked === "true", read: read === "true" },
+    head: (await storedHeadsOf(manifest.history, ["sized"], "head")).sized ?? null,
+    lines: logLinesOf(readFileSync(stack.server_log, "utf8"))
+      .filter(
+        (line) =>
+          line.msg === historyReadMessage &&
+          textOf(line.repo).toLowerCase() === manifest.history.repo &&
+          textOf(line.number) === String(sized.number)
+      )
+      .map((line) => ({
+        calls: fieldNumber(line, "calls"),
+        whole: line.whole === true || textOf(line.whole) === "true",
+      })),
+    list_pages: requestsOf("pull_commits", sized.key),
+    pull_reads: requestsOf("pull", sized.key),
+    want_pages: sized.pages,
+  };
+}
+
+/** The calls of caller kind commit_history the server's /metrics counts, by installation. */
+async function historyMetricsOf(stack: Stack): Promise<Record<string, number>> {
+  const response = await fetch(new URL("/metrics", stack.dispatch_url));
+  const text = await response.text();
+  if (!response.ok) {
+    throw new Error(`GET /metrics answered ${response.status} ${text.slice(0, 300)}`);
+  }
+  writeFileSync(join(stack.cell_dir, "metrics.txt"), text);
+  return githubCallsByInstallation(text, "commit_history");
+}
+
+/** Waits for the rate reading's line before the core reset of the history installation, bounded
+ *  by `rateReadingWithinMs` after the first core read the fake recorded, and answers that
+ *  moment. */
+async function awaitRateReading(stack: Stack, manifest: Manifest): Promise<number | null> {
+  const first = numberOf(
+    objectOf(objectOf(await fixture(stack, "GET", "/__fixture/requests")).rate_limit)
+      .first_core_read_ms
+  );
+  if (first === null) return null;
+  const installation = String(manifest.history.installation);
+  while (Date.now() < first + rateReadingWithinMs) {
+    const read = logLinesOf(readFileSync(stack.server_log, "utf8")).some(
+      (line) =>
+        line.msg === "github_rate_reading" &&
+        textOf(line.installation_id) === installation &&
+        line.before_reset === true
+    );
+    if (read) break;
+    await Bun.sleep(1_000);
+  }
+  return first;
+}
+
+/** The SQL the reconcile cell runs on its copy of the baseline's seed before its server starts,
+ *  in the baseline's schema: the sized pull request's head row, complete from a cut list at rule
+ *  14 and read, which the head's migration leaves incomplete and its rule arm offers; an unread
+ *  delivery row of it; the delivery settings PutSettings writes (delivery/store.go), with the
+ *  history repository, which the fake grants Actions and Pull-requests reads on, as the deploy
+ *  repository and the sized pull request's author as the population, as verification-results.ts
+ *  saves them; and no served period of the reconcile's lease, which a seed server's head pass may
+ *  have served (a served period's row is keyed `<lease>/<period_ns>` beside the bare name,
+ *  duty/exclusive.go). */
+function reconcileSeedSQL(manifest: Manifest): string {
+  const history = historyCaseOf(manifest.history.issues);
+  const sized = historyPullOf(history, "sized");
+  const repo = manifest.history.repo;
+  const url = `https://github.com/${repo}/pull/${sized.number}`;
+  const actor = JSON.stringify({ id: session, kind: "session" });
+  return [
+    `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at) values ('${repo}', ${sized.number}, '${sized.head}', '${sized.head_ref}', 'main', 'merged', null, 'none', '${sized.title}', '${url}', '${sized.updated_at}', now(), 14, '${sized.merge_commit}', '${sized.merged_at}')`,
+    `insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, merge_commit_sha) values ('${repo}', ${sized.number}, '${sized.title}', '${url}', 'octocat', '${sized.updated_at}', '${sized.merged_at}', '${sized.merge_commit}')`,
+    `insert into delivery_settings (singleton, deploy_repo, deploy_workflow_path, production_job_names, pr_checks_workflow_path, population_authors, updated_by) values (true, '${repo}', '.github/workflows/deploy.yml', array['release'], '.github/workflows/checks.yml', array['octocat'], '${actor}'::jsonb)`,
+    "delete from duty_passes where lease = 'delivery-reconcile' or starts_with(lease, 'delivery-reconcile/')",
+  ].join("; ");
+}
+
+/** Runs a cell's steps before its server starts and prints its server's own settings, one
+ *  NAME=value a line: every head server's far reconcile interval but the reconcile cell's, whose
+ *  pass runs as the process starts over the rows its SQL writes, at the measured history latency;
+ *  and the rate-reading cell's core counter and reading lead, since the reading's first pass runs
+ *  at boot. The baseline and the prior build take no setting of their own. */
+async function beforeServer(id: string, stack: Stack): Promise<void> {
+  const cell = cellsOf().find((each) => each.id === id);
+  if (cell === undefined) throw new Error(`no cell ${id}`);
+  const manifest = readOwn<Manifest>(join(workDir, "manifest.json"));
+  const settings: Record<string, string> = {};
+  if (cell.server === "head" && cell.history !== "reconcile") {
+    settings.DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL = farReconcileInterval;
+  }
+  if (cell.history === "sized") {
+    await fixture(stack, "PUT", "/__fixture/rate_limit", { core_reset_after_s: 75 });
+    settings.DISPATCH_TEST_RATE_READING_BEFORE_RESET = "10s";
+  }
+  if (cell.history === "reconcile") {
+    await fixture(stack, "PUT", "/__fixture/delays", delaysOf(cell));
+    await psql(databaseUrl, reconcileSeedSQL(manifest));
+    settings.DISPATCH_TEST_RECONCILE_AT_START = "1";
+  }
+  for (const [name, value] of Object.entries(settings)) console.log(`${name}=${value}`);
+}
+
+/** Has the prior build write what the cells that start from its writes read
+ *  (docs/results-many-heads.md, "The seeded row"): its intake of the seeded pull request, whose
+ *  list GitHub cuts at the newest 250 commits, credits y_seeded, whom those name, complete; then
+ *  its read of x_seeded, whose result commit the pull request holds, settles that commit's
+ *  pull requests. */
+async function seedPrior(stack: Stack): Promise<void> {
+  const started = Date.now();
+  const manifest = readOwn<Manifest>(join(workDir, "manifest.json"));
+  const issues = manifest.history.issues;
+  const seeded = manifest.history.pulls.seeded;
+  const nats = await connect({ name: "results-many-heads-seed-prior", servers: stack.nats_url });
+  await awaitDeliveryIntake(nats, 60_000, 250);
+  await publishHistoryEnvelopes(nats, manifest, ["seeded"], 120_000);
+  await nats.close();
+  const stored = (await storedHeadsOf(manifest.history, ["seeded"], "prior")).seeded;
+  if (stored?.issue !== issues.y_seeded || !stored.complete) {
+    throw new Error(
+      `the prior build stored ${historyRepo}#${seeded.number} as ${JSON.stringify(stored)}, want credited to ${issues.y_seeded} from its cut list, complete`
+    );
+  }
+  await dispatchCall(stack.dispatch_url, "GET", issuePath(issues.x_seeded, "/results"), {
+    Authorization: `Bearer ${agentToken}`,
+  });
+  const settled = await psql(
+    databaseUrl,
+    `select count(*) from commit_pull_reads where lower(repo) = lower('${historyRepo}') and sha = '${manifest.history.seeded_result}' and answered`
+  );
+  if (settled !== "1") {
+    throw new Error(
+      `the prior build's read of ${issues.x_seeded} settled no answer of ${historyRepo}@${manifest.history.seeded_result}'s pull requests`
+    );
+  }
+  console.log(
+    `seed-prior: the prior build credited ${historyRepo}#${seeded.number} to ${issues.y_seeded} from ${stored.source} and settled ${issues.x_seeded}'s result commit; ${Math.round((Date.now() - started) / 1000)} s`
+  );
 }
 
 /** The installation 5(b2)'s gate holds: the own repository's. */
@@ -1060,8 +1858,22 @@ function jwtShaped(header: Record<string, string>, claims: Record<string, string
 
 // --- judging -----------------------------------------------------------------------------------
 
+/** What a history cell kept beside its reads for its judge: the envelopes it published, the
+ *  judged pull requests' head rows after the intake and after its reads, the commit_history calls
+ *  /metrics counted by installation, the first core read the fake recorded, and the reconcile's
+ *  pass. */
+interface HistoryEvidence {
+  readonly envelopes: readonly PublishedEnvelope[];
+  readonly rows_after_intake: Readonly<Record<string, StoredHead | null>>;
+  readonly rows: Readonly<Record<string, StoredHead | null>>;
+  readonly metrics: Readonly<Record<string, number>> | null;
+  readonly first_core_read_ms: number | null;
+  readonly reconcile: ReconcileEvidence | null;
+}
+
 /** What cell.json holds: the cell, the server and its build, the delay, the faults and the gate it
- *  set, the runner's CPU count, every read's record, the credential table, and the verdict. */
+ *  set, the runner's CPU count, every read's record, the credential table, a history cell's
+ *  evidence and diagnosed reads, and the verdict. */
 interface StoredCell {
   readonly id: string;
   readonly plan: string;
@@ -1078,6 +1890,8 @@ interface StoredCell {
   readonly judge: Judge;
   readonly reads: readonly ReadRecord[];
   readonly credentials: readonly CredentialRow[];
+  readonly history: HistoryEvidence | null;
+  readonly diagnosed: readonly DiagnosedRead[];
   readonly notes: readonly string[];
   readonly problems: readonly string[];
   readonly ok: boolean;
@@ -1349,16 +2163,445 @@ function faultProblems(
   return problems;
 }
 
-/** Judges one cell from what it kept, and answers its problems and notes. */
+/** Each named history's walk in one read: its 3 list pages and every page of its compare. */
+function walkProblems(
+  routes: JsonObject,
+  history: HistoryManifest,
+  names: readonly HistoryPullName[]
+): string[] {
+  const problems: string[] = [];
+  const pagesOf = (route: string, key: string | null) =>
+    key === null ? [] : Object.keys(objectOf(objectOf(objectOf(routes[route])[key]).pages));
+  for (const name of names) {
+    const pull = history.pulls[name];
+    const compared = pagesOf("compare_history", pull.compare_key).length;
+    const listed = pagesOf("pull_commits", pull.key).length;
+    if (compared !== pull.pages) {
+      problems.push(`#${pull.number}: ${compared} compare pages read, want ${pull.pages}`);
+    }
+    if (listed !== 3) problems.push(`#${pull.number}: ${listed} list pages read, want 3`);
+  }
+  return problems;
+}
+
+/** A read as the diagnostics judge holds it to its causes. */
+function diagnosedOf(
+  read: LoadedRead,
+  name: string,
+  target?: DiagnosedTarget,
+  earlier?: string
+): DiagnosedRead {
+  return {
+    earlier,
+    log_id: read.record.request?.log_id ?? "",
+    name,
+    not_known: notKnownChecks(answerOf(read) ?? null),
+    target,
+  };
+}
+
+/** The problems and notes of a history cell, and the reads its diagnostics judge held to their
+ *  causes (docs/results-many-heads.md, "The history cells"). A head cell's problems are what it
+ *  must answer; a prior cell's (history-control) are each way it did not show the defect the head
+ *  repairs. */
+function historyVerdict(
+  cell: Cell,
+  dir: string,
+  loaded: readonly LoadedRead[],
+  manifest: Manifest,
+  evidence: HistoryEvidence | null
+): { problems: string[]; notes: string[]; diagnosed: DiagnosedRead[] } {
+  const problems: string[] = [];
+  const notes: string[] = [];
+  const diagnosed: DiagnosedRead[] = [];
+  const h = manifest.history;
+  const log = join(dir, "logs", "dispatch.log");
+  const lines = existsSync(log) ? logLinesOf(readFileSync(log, "utf8")) : [];
+  const control = cell.judge.kind === "history-control";
+  const answers = loaded.map((read) => answerOf(read) ?? null);
+  const [first] = loaded;
+  const firstAnswer = answers[0] ?? null;
+  const checkOfRole = (answer: JsonValue, role: HistoryRole) =>
+    checkOf(answer, h.checks[role]?.[0] ?? "");
+  const pullOf = (name: HistoryPullName) => ({
+    head: h.pulls[name].head,
+    number: h.pulls[name].number,
+    repo: h.repo,
+  });
+  const pagesOf = (read: LoadedRead, route: string, key: string | null) =>
+    Object.keys(objectOf(objectOf(objectOf(routesOf(dir, read.record)[route])[key ?? ""]).pages));
+  /** The problem with a judged pull request's head row, which must credit `issue` ("" for
+   *  nobody), and where `whole` holds, complete with a whole read's marker. */
+  const credits = (
+    name: HistoryPullName,
+    issue: string,
+    whole: boolean,
+    when: "after the reads" | "after the intake"
+  ): string[] => {
+    const stored = when === "after the intake" ? evidence?.rows_after_intake : evidence?.rows;
+    const row = stored?.[name];
+    const number = h.pulls[name].number;
+    const want = issue === "" ? "nobody" : issue;
+    if (row === null || row === undefined) return [`#${number} has no head row ${when}`];
+    if (row.issue !== issue) {
+      return [
+        `#${number} credits ${row.issue || "nobody"} from ${row.source} ${when}, want ${want}`,
+      ];
+    }
+    if (whole && !(row.complete && row.marked)) {
+      return [
+        `#${number} credits ${want} ${when}, ${row.complete ? "complete" : "incomplete"}${row.marked ? " with" : " without"} a whole read's marker, want complete with one`,
+      ];
+    }
+    return [];
+  };
+  const timingOf = (read: LoadedRead): HistoryTiming => {
+    const answer = read.record.answers.at(-1);
+    return {
+      end: answer?.t_end ?? null,
+      last_history_end: read.record.github.last_history_end,
+      start: answer?.t0 ?? null,
+    };
+  };
+  const timed = (read: LoadedRead) => {
+    const { end, last_history_end: last, start } = timingOf(read);
+    if (start !== null) {
+      notes.push(
+        `the last history page ended ${last === null ? "never" : `${last - start} ms`} after the request started, which ended ${end === null ? "never" : `${end - start} ms`} after it`
+      );
+    }
+    return historyTimingProblems(timingOf(read), clientBoundMs);
+  };
+
+  for (const [index, read] of loaded.entries()) {
+    const request = read.record.request;
+    notes.push(
+      `read ${index + 1}: log_id ${request?.log_id || "none"}, github_calls ${request?.github_calls ?? "none"}, github_history_calls ${request?.github_history_calls ?? "none"}; the fake served ${read.record.github.history_calls} history calls, and compare_history peaked at ${read.record.github.peak_compare_history_in_flight} in flight`
+    );
+    if (control) {
+      // A control shows the defect in a whole answer: a prior read that answered nothing shows none.
+      if (answerOf(read) === undefined) {
+        problems.push(`read ${index + 1}: the prior build gave no complete answer`);
+      }
+      continue;
+    }
+    const once = cell.concurrent !== true;
+    problems.push(
+      ...boundProblems(read, routesOf(dir, read.record), once).map(
+        (problem) => `read ${index + 1}: ${problem}`
+      )
+    );
+    // One results computation keeps at most 8 GitHub calls in flight; two at once may hold 16.
+    if (once) {
+      problems.push(
+        ...historyPeakProblems(read.record.github.peak_compare_history_in_flight, { atMost: 8 })
+      );
+    }
+  }
+
+  switch (cell.history) {
+    case "merged31": {
+      for (const id of h.checks.merged31 ?? []) {
+        const pass = passOf(checkOf(firstAnswer, id));
+        if (control && !pass.startsWith("unknown")) {
+          problems.push(
+            `${id}: a pass stands ${pass || "nothing"} at the prior build, want not known`
+          );
+        }
+        if (!control && pass !== "yes") problems.push(`${id}: a pass stands ${pass}, want yes`);
+      }
+      if (control || first === undefined) break;
+      const unknown = notKnownChecks(firstAnswer);
+      if (unknown.length > 0) problems.push(`not known: ${unknown.join(", ")}`);
+      problems.push(
+        ...historyPeakProblems(first.record.github.peak_compare_history_in_flight, { atLeast: 2 }),
+        ...timed(first),
+        ...walkProblems(routesOf(dir, first.record), h, ["long_a", "long_b", "long_c", "sized"]),
+        ...historyStopProblems(lines)
+      );
+      break;
+    }
+    case "sized": {
+      if (first === undefined) break;
+      const unknown = notKnownChecks(firstAnswer);
+      if (unknown.length > 0) problems.push(`not known: ${unknown.join(", ")}`);
+      const result = objectsOf(checkOfRole(firstAnswer, "sized").results).find(
+        (each) => each.commit_sha === h.sized_result
+      );
+      if (result === undefined || standsOf(result) !== "other_commit") {
+        problems.push(
+          `the result at ${h.sized_result.slice(0, 12)} stands ${result === undefined ? "nowhere" : standsOf(result)}, want other_commit: the sized pull request credits nobody`
+        );
+      }
+      problems.push(
+        ...timed(first),
+        ...walkProblems(routesOf(dir, first.record), h, ["sized"]),
+        ...historyStopProblems(lines)
+      );
+      const want = 3 + 1 + h.pulls.sized.pages;
+      const counted = first.record.request?.github_history_calls ?? null;
+      if (counted !== first.record.github.history_calls || counted !== want) {
+        problems.push(
+          `the request line counts github_history_calls=${counted ?? "none"} and the fake served ${first.record.github.history_calls} history calls, want ${want} each: 3 list pages, the read of the pull request and ${h.pulls.sized.pages} compare pages`
+        );
+      }
+      const metered = evidence?.metrics?.[String(h.installation)] ?? 0;
+      notes.push(
+        `/metrics counts commit_history calls by installation: ${JSON.stringify(evidence?.metrics ?? {})}`
+      );
+      if (metered < (counted ?? 0)) {
+        problems.push(
+          `envoy_dispatch_github_requests_total{caller="commit_history",installation="${h.installation}"} is ${metered}, fewer than the request line's ${counted}`
+        );
+      }
+      problems.push(
+        ...rateReadingProblems(lines, {
+          firstCoreReadMs: evidence?.first_core_read_ms ?? null,
+          historyCalls: counted ?? 0,
+          installation: h.installation,
+          withinMs: rateReadingWithinMs,
+        })
+      );
+      break;
+    }
+    case "reconcile": {
+      const pass = evidence?.reconcile ?? null;
+      if (pass === null) problems.push("the cell kept nothing of the reconcile's pass");
+      else {
+        notes.push(`the pass: ${JSON.stringify(pass)}`);
+        problems.push(...reconcileProblems(pass));
+      }
+      break;
+    }
+    case "read-through":
+    case "intake": {
+      // The whole history's issue and the cut list's (the newest 250 commits'), by pull request,
+      // with the issue each read reads.
+      const cases = [
+        { cut: h.issues.held_newest, name: "a3", role: "y3", whole: h.issues.y3 },
+        { cut: "", name: "a4", role: "y4", whole: h.issues.y4 },
+        { cut: h.issues.x5, name: "a5", role: "x5", whole: h.issues.x5 },
+        { cut: h.issues.held_newest, name: "a7", role: "y7", whole: h.issues.y7 },
+      ] as const;
+      for (const [index, each] of cases.slice(0, loaded.length).entries()) {
+        const pass = passOf(checkOfRole(answers[index] ?? null, each.role));
+        const credited = control ? each.cut : each.whole;
+        const agrees = each.cut === each.whole;
+        if ((!control || agrees) && pass !== "yes") {
+          problems.push(`${each.role}: a pass stands ${pass || "nothing"}, want yes`);
+        }
+        if (control && !agrees && pass === "yes") {
+          problems.push(
+            `${each.role}: a pass stands yes at the prior build, which credits #${h.pulls[each.name].number} to ${credited || "nobody"} from its cut list`
+          );
+        }
+        problems.push(...credits(each.name, credited, !control, "after the reads"));
+        if (cell.history === "intake") {
+          problems.push(...credits(each.name, credited, !control, "after the intake"));
+        }
+      }
+      const a7 = loaded[3];
+      if (cell.history === "read-through" && !control && a7 !== undefined) {
+        const statuses = objectOf(
+          objectOf(objectOf(routesOf(dir, a7.record).compare_history)[h.pulls.a7.compare_key ?? ""])
+            .statuses
+        );
+        if ((numberOf(statuses["200"]) ?? 0) === 0) {
+          problems.push(
+            `#${h.pulls.a7.number}'s compare, whose page 1 passes 1 MiB, answered no page 200`
+          );
+        }
+      }
+      break;
+    }
+    case "a10": {
+      if (first === undefined) break;
+      const check = checkOfRole(firstAnswer, "y10");
+      const a10 = h.pulls.a10;
+      if (!passOf(check).startsWith("unknown")) {
+        problems.push(
+          `y10: a pass stands ${passOf(check)}, want not known: #${a10.number} may be y10's`
+        );
+      }
+      const result = objectsOf(check.results).find((each) => each.commit_sha === a10.head);
+      if (result === undefined || !standsOf(result).startsWith("unknown")) {
+        problems.push(
+          `the result at #${a10.number}'s head stands ${result === undefined ? "nowhere" : standsOf(result)}, want unknown`
+        );
+      }
+      if (evidence?.rows.a10?.complete === true) {
+        problems.push(
+          `#${a10.number}'s head row is complete, want incomplete: its compare's total passes ${maxHistoryCommits} commits`
+        );
+      }
+      const pages = pagesOf(first, "compare_history", a10.compare_key);
+      if (pages.join(",") !== "1") {
+        problems.push(
+          `#${a10.number}'s compare was read at pages ${pages.join(",") || "none"}, want page 1 alone`
+        );
+      }
+      diagnosed.push(diagnosedOf(first, "read", { at: String(a10.number), repo: h.repo }));
+      break;
+    }
+    case "closed-a8":
+    case "closed-a10": {
+      const unknown = notKnownChecks(firstAnswer);
+      if (unknown.length > 0) {
+        problems.push(
+          `not known: ${unknown.join(", ")}, where a closed pull request whose history is incomplete changes no comparison`
+        );
+      }
+      const beside = cell.judge.kind === "history" ? cell.judge.beside : undefined;
+      const besideRead = beside === undefined ? undefined : firstReadOf(beside);
+      const besideAnswer = besideRead === undefined ? undefined : answerOf(besideRead);
+      if (besideAnswer === undefined) {
+        problems.push(`${beside} holds no complete answer to compare with`);
+      } else if (firstAnswer !== null) {
+        const diff = answerDiff(firstAnswer, besideAnswer);
+        if (diff.length > 0) {
+          problems.push(`the answer differs from ${beside}'s: ${diff.slice(0, 3).join("; ")}`);
+        }
+      }
+      break;
+    }
+    case "seeded-x": {
+      const named = namesPullHead(checkOfRole(firstAnswer, "x_seeded"), pullOf("seeded"));
+      const seeded = h.pulls.seeded;
+      if (control) {
+        if (named.basis) {
+          problems.push(
+            `x_seeded compares with #${seeded.number} at the prior build, which credits it to ${h.issues.y_seeded} from its cut list`
+          );
+        }
+        break;
+      }
+      if (!named.basis || !named.subject) {
+        problems.push(
+          `x_seeded's check names #${seeded.number} at its head as ${named.basis ? "a basis but no subject" : "no basis"}, want both: its whole history credits x_seeded`
+        );
+      }
+      problems.push(...credits("seeded", h.issues.x_seeded, true, "after the reads"));
+      if (first === undefined) break;
+      const routes = routesOf(dir, first.record);
+      const pulls = objectOf(routes.commit_pulls);
+      const fetched = numberOf(objectOf(pulls[`${h.repo}@${h.seeded_result}`]).fetches) ?? 0;
+      if (fetched !== 1) {
+        problems.push(
+          `the read fetched the pull requests of ${h.seeded_result.slice(0, 12)} ${fetched} times, want once: the prior build's settled answer holds off no read`
+        );
+      }
+      if (pagesOf(first, "compare_history", seeded.compare_key).length === 0) {
+        problems.push(`the read read no page of #${seeded.number}'s history`);
+      }
+      break;
+    }
+    case "seeded-y": {
+      const check = checkOfRole(firstAnswer, "y_seeded");
+      const pass = passOf(check);
+      const seeded = h.pulls.seeded;
+      if (control) {
+        if (pass !== "yes") {
+          problems.push(
+            `y_seeded: a pass stands ${pass || "nothing"} at the prior build, want yes from the cut list's credit of #${seeded.number}`
+          );
+        }
+        break;
+      }
+      if (pass === "yes") {
+        problems.push("y_seeded: a pass stands yes, which only the cut list's credit gives");
+      }
+      if (namesPullHead(check, pullOf("seeded")).basis) {
+        problems.push(
+          `y_seeded compares with #${seeded.number}, which only its cut list credits to it`
+        );
+      }
+      problems.push(...credits("seeded", h.issues.x_seeded, true, "after the reads"));
+      break;
+    }
+    case "claim": {
+      const [a, b] = loaded;
+      if (a === undefined || b === undefined) {
+        problems.push("the cell holds no two reads");
+        break;
+      }
+      const unannounced = manifest.targets.unannounced_head;
+      const claimer = diagnosedOf(a, "read 1", { at: commitOf(unannounced), repo: manifest.own });
+      diagnosed.push(claimer, diagnosedOf(b, "read 2", undefined, claimer.log_id));
+      const pulls = objectOf(routesOf(dir, b.record).commit_pulls);
+      const asked = numberOf(objectOf(pulls[unannounced]).requests) ?? 0;
+      if (asked > 0) {
+        problems.push(
+          `read 2 asked GitHub for ${unannounced}'s pull requests ${asked} times, want none: read 1's failed claim holds it off`
+        );
+      }
+      break;
+    }
+    case "overlap": {
+      const targets = [manifest.targets.unannounced_head, manifest.targets.merged_only_revealing];
+      for (const [index, read] of loaded.entries()) {
+        diagnosed.push(
+          diagnosedOf(read, `read ${index + 1}`, {
+            at: commitOf(targets[index] ?? ""),
+            repo: manifest.own,
+          })
+        );
+      }
+      break;
+    }
+    case "a15": {
+      const left = evidence?.rows_after_intake.a15;
+      const a15 = h.pulls.a15;
+      if (left === null || left === undefined) {
+        problems.push(`the intake stored no head row of #${a15.number}`);
+      } else if (left.complete) {
+        problems.push(
+          `the intake stored #${a15.number} complete, want incomplete: its history read passed the intake's deadline`
+        );
+      }
+      const delivery = evidence?.envelopes.find((each) => each.name === "a15")?.event_id;
+      if (first !== undefined) {
+        const target = { at: String(a15.number), repo: h.repo };
+        diagnosed.push(diagnosedOf(first, "read", target, delivery));
+      }
+      break;
+    }
+    case "diagnosis": {
+      if (cell.diagnosis !== undefined && first !== undefined) {
+        diagnosed.push(diagnosedOf(first, "read", diagnosisOf(cell.diagnosis, manifest).target));
+      }
+      notes.push(
+        "a failed stored-heads read, and a timeout of the reading request itself (three 20 s tries pass the client's 60 s), cannot be planted in the real process: api/results_diagnostics_test.go's rows prove them"
+      );
+      break;
+    }
+    default:
+      break;
+  }
+  if (diagnosed.length > 0) {
+    notes.push(
+      ...diagnosed.map(
+        (read) =>
+          `${read.name}: ${causeLinesOf(lines, read.log_id).length} cause lines on log_id ${read.log_id || "none"}, not known: ${read.not_known.join(", ") || "none"}${read.earlier === undefined ? "" : `, resting on the earlier read ${read.earlier}`}`
+      )
+    );
+    problems.push(...diagnosticsProblems(lines, diagnosed));
+  }
+  return { diagnosed, notes, problems };
+}
+
+/** Judges one cell from what it kept, and answers its problems, its notes, and the reads its
+ *  diagnostics judge held to their causes. */
 function judge(
   cell: Cell,
   dir: string,
   reads: readonly ReadRecord[],
   rows: readonly CredentialRow[],
-  manifest: Manifest
-): { problems: string[]; notes: string[] } {
+  manifest: Manifest,
+  evidence: HistoryEvidence | null
+): { problems: string[]; notes: string[]; diagnosed: DiagnosedRead[] } {
   const problems: string[] = [];
   const notes: string[] = [];
+  const diagnosed: DiagnosedRead[] = [];
   const loaded = reads.map((record) => loadRead(dir, record));
   const first = loaded[0];
   const spec = cell.reads[0] ?? mainRead("full");
@@ -1510,12 +2753,23 @@ function judge(
       ...credentialProblems(loadCell(j.base)?.credentials ?? [], rows, credentialWants)
     );
   }
+  if (cell.history !== undefined && j.kind !== "recorded") {
+    const verdict = historyVerdict(cell, dir, loaded, manifest, evidence);
+    problems.push(...verdict.problems);
+    notes.push(...verdict.notes);
+    diagnosed.push(...verdict.diagnosed);
+  }
   if (cell.delayMs > 0) {
     notes.push(
       `control delay: ${cell.delayMs} ms added by the fake GitHub to each commit-pulls request, a stated control and not a GitHub latency`
     );
   }
-  return { notes, problems };
+  if (cell.history === "merged31" || cell.history === "sized" || cell.history === "reconcile") {
+    notes.push(
+      `history latency: ${historyLatencyMs} ms added by the fake GitHub to each history call, the slowest compare page timed for a 4,205-commit history; every other read keeps its own cost`
+    );
+  }
+  return { diagnosed, notes, problems };
 }
 
 /** Runs one cell against the stack the script started cold for it, and writes cell.json. */
@@ -1529,21 +2783,51 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   // the boot's own GitHub calls end before the first read empties the counts.
   const nats = await connect({ name: `results-many-heads-${id}`, servers: stack.nats_url });
   await awaitDeliveryIntake(nats, 60_000, 250);
-  await nats.close();
   await Bun.sleep(1_000);
-  const faults = faultsOf(cell.fault, manifest);
+  let faults =
+    cell.history === undefined ? faultsOf(cell.fault, manifest) : historyFaultsOf(cell, manifest);
+  // The A15 cell holds the announced pull request's compare pages past the intake's history
+  // deadline; every other cell sets its delays for its reads.
   await fixture(
     stack,
     "PUT",
     "/__fixture/delays",
-    cell.delayMs > 0 ? { commit_pulls: cell.delayMs } : {}
+    cell.history === "a15" ? { compare_history: intakeHoldMs } : delaysOf(cell)
   );
   await fixture(stack, "PUT", "/__fixture/faults", faults);
   const gate = cell.fault === "5b2" ? rateLimitGate(manifest) : null;
   const server = provenance.servers[cell.server];
+  if (server === undefined) throw new Error(`provenance.json names no ${cell.server} server`);
   console.log(
-    `== ${id}: plan cell ${cell.plan}, the ${cell.server} server ${server.commit.slice(0, 12)}, ${cell.delayMs > 0 ? `a control delay of ${cell.delayMs} ms on each commit-pulls request` : "no delay"}${cell.fault === undefined ? "" : `, fault ${cell.fault}`}`
+    `== ${id}: plan cell ${cell.plan}, the ${cell.server} server ${server.commit.slice(0, 12)}${cell.template === "prior" ? " on the prior build's seed" : ""}, ${cell.delayMs > 0 ? `a control delay of ${cell.delayMs} ms on each commit-pulls request` : "no control delay"}${cell.fault === undefined ? "" : `, fault ${cell.fault}`}${cell.history === undefined ? "" : `, history case ${cell.history}`}`
   );
+  const envelopes = envelopesOf(cell);
+  let published: PublishedEnvelope[] = [];
+  let rowsAfterIntake: Record<string, StoredHead | null> = {};
+  if (envelopes.length > 0) {
+    published = await publishHistoryEnvelopes(
+      nats,
+      manifest,
+      envelopes,
+      cell.history === "a15" ? 150_000 : 120_000
+    );
+    rowsAfterIntake = await storedHeadsOf(manifest.history, judgedPullsOf(cell), cell.server);
+  }
+  await nats.close();
+  if (cell.history === "a15") {
+    // The reading request's own history read of #12015 fails at once, so its not-known answer
+    // rests on the row the intake left.
+    faults = [
+      {
+        count: 1_000_000,
+        key: manifest.history.pulls.a15.compare_key,
+        route: "compare_history",
+        status: 502,
+      },
+    ];
+    await fixture(stack, "PUT", "/__fixture/delays", {});
+    await fixture(stack, "PUT", "/__fixture/faults", faults);
+  }
   const reads: ReadRecord[] = [];
   const notes: string[] = [];
   let rows: CredentialRow[] = [];
@@ -1567,14 +2851,35 @@ async function runCell(id: string, stack: Stack): Promise<void> {
       reads.push(...(await runReads(stack, manifest, provenance, [read], name, during)));
     }
   }
-  const verdict = judge(cell, stack.cell_dir, reads, rows, manifest);
+  let reconcile: ReconcileEvidence | null = null;
+  let metrics: Record<string, number> | null = null;
+  let firstCoreRead: number | null = null;
+  if (cell.history === "reconcile") reconcile = await reconcileEvidenceOf(stack, manifest);
+  if (cell.history === "sized") {
+    metrics = await historyMetricsOf(stack);
+    firstCoreRead = await awaitRateReading(stack, manifest);
+  }
+  const evidence: HistoryEvidence | null =
+    cell.history === undefined
+      ? null
+      : {
+          envelopes: published,
+          first_core_read_ms: firstCoreRead,
+          metrics,
+          reconcile,
+          rows: await storedHeadsOf(manifest.history, judgedPullsOf(cell), cell.server),
+          rows_after_intake: rowsAfterIntake,
+        };
+  const verdict = judge(cell, stack.cell_dir, reads, rows, manifest, evidence);
   const stored: StoredCell = {
     cpus: provenance.cpus,
     credentials: rows,
     delay_ms: cell.delayMs,
+    diagnosed: verdict.diagnosed,
     fault: cell.fault ?? null,
     faults_set: faults,
     gate_set: gate,
+    history: evidence,
     id,
     judge: cell.judge,
     notes: [...notes, ...verdict.notes],
@@ -1603,19 +2908,29 @@ interface NegativeControl {
 }
 
 /** The checker's own negative controls, cell 8: each planted input must be rejected, and for the
- *  fault it plants (`names`), not for another the planting left behind. */
-function negativeControls(manifest: Manifest): NegativeControl[] {
+ *  fault it plants (`names`), not for another the planting left behind. A control whose input
+ *  cells the run did not choose (`ran`) is skipped and named among `skipped`. */
+function negativeControls(
+  manifest: Manifest,
+  ran: ReadonlySet<string>
+): { controls: NegativeControl[]; skipped: string[] } {
   const out: NegativeControl[] = [];
+  const skipped: string[] = [];
   const answerOfCell = (id: string) => {
     const read = firstReadOf(id);
     return read === undefined ? undefined : answerOf(read);
   };
   const plant = (
     name: string,
+    inputs: readonly string[],
     planted: JsonValue | undefined,
     check: (value: JsonValue) => string[],
     names: (problem: string) => boolean
   ) => {
+    if (inputs.some((id) => !ran.has(id))) {
+      skipped.push(name);
+      return;
+    }
     const problems = planted === undefined ? [] : check(planted);
     const named = problems.filter(names);
     out.push({
@@ -1648,6 +2963,7 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
   }
   plant(
     "an answer with one open head removed",
+    ["c1-json"],
     withoutHead,
     (value) => defaultAnswerProblems(value, manifest),
     (problem) => removed !== undefined && problem.includes(`${removed.repo}#${removed.number} `)
@@ -1666,12 +2982,14 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
   }
   plant(
     "an answer whose stale pass reads yes",
+    ["c1-json"],
     stalePass,
     (value) => defaultAnswerProblems(value, manifest),
     (problem) => problem.startsWith("c-left-behind: a pass stands yes")
   );
   plant(
     "the --at answer in place of the default answer",
+    ["c1-at-open"],
     answerOfCell("c1-at-open"),
     (value) => defaultAnswerProblems(value, manifest),
     (problem) => / bases, want \d+$/.test(problem)
@@ -1691,6 +3009,7 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
       }));
   plant(
     "a credential table whose unknown bearer, refused at the base, is answered 200 at the head",
+    [],
     null,
     () =>
       credentialProblems(
@@ -1727,6 +3046,7 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
   }
   plant(
     "c5b-head's answer with a linked result naming its repository, whose discoveries all answered",
+    ["c1-json", "c5b-head"],
     misnamed,
     (value) => failedDiscoveryProblems(value, oracle ?? null, discoveryRule),
     (problem) =>
@@ -1754,6 +3074,7 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
   }
   plant(
     "c5b-head's answer with c-after's own result left at the oracle's at_basis under the own repository's failed discovery",
+    ["c1-json", "c5b-head"],
     ownAtBasis,
     (value) => failedDiscoveryProblems(value, oracle ?? null, discoveryRule),
     (problem) =>
@@ -1783,6 +3104,7 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
   }
   plant(
     "c5h-head's head text with h-selectors' words replaced by the released tally line",
+    ["c5h-head"],
     bareTally,
     (value) =>
       readFailedWordsProblems(
@@ -1793,7 +3115,74 @@ function negativeControls(manifest: Manifest): NegativeControl[] {
       ),
     (problem) => problem.startsWith(`${wordsRule.check}: the head's client prints`)
   );
-  return out;
+  // The history cells' diagnostics and timing judges, each fed its cell's own record with one
+  // fault planted in it.
+  const linesOfCell = (id: string) => {
+    const log = join(cellDirOf(id), "logs", "dispatch.log");
+    return existsSync(log) ? logLinesOf(readFileSync(log, "utf8")) : undefined;
+  };
+  const diagnosedOfCell = (id: string) => loadCell(id)?.diagnosed ?? [];
+  const { earlierLogId, logId } = diagnosticFields;
+  const causesTaken = "c9j-commit-pulls-502-head";
+  const causedReads = diagnosedOfCell(causesTaken);
+  plant(
+    `${causesTaken}'s log with its cause lines taken out`,
+    [causesTaken],
+    linesOfCell(causesTaken)?.filter((line) =>
+      causedReads.every((read) => causeLinesOf([line], read.log_id).length === 0)
+    ),
+    (value) => diagnosticsProblems(objectsOf(value), causedReads),
+    (problem) => problem.includes("and no line at Info or above with")
+  );
+  const overlapped = "c9h-overlap-head";
+  const [one, two] = diagnosedOfCell(overlapped);
+  plant(
+    `${overlapped}'s log with the ${logId} of its two requests swapped on their cause lines`,
+    [overlapped],
+    one === undefined || two === undefined
+      ? undefined
+      : linesOfCell(overlapped)?.map((line) => {
+          if (causeLinesOf([line], one.log_id).length > 0) return { ...line, [logId]: two.log_id };
+          if (causeLinesOf([line], two.log_id).length > 0) return { ...line, [logId]: one.log_id };
+          return line;
+        }),
+    (value) => diagnosticsProblems(objectsOf(value), diagnosedOfCell(overlapped)),
+    (problem) => problem.includes("a cause line of its request names")
+  );
+  const earlierTaken = "c9i-a15-head";
+  plant(
+    `${earlierTaken}'s log with no line carrying ${earlierLogId}`,
+    [earlierTaken],
+    linesOfCell(earlierTaken)?.map((line) => {
+      const { [earlierLogId]: _earlier, ...rest } = line;
+      return rest;
+    }),
+    (value) => diagnosticsProblems(objectsOf(value), diagnosedOfCell(earlierTaken)),
+    (problem) => problem.includes(`carries ${earlierLogId}=`)
+  );
+  const timedCell = "c9a-merged31-head";
+  const timedAnswer = loadCell(timedCell)?.reads[0]?.answers.at(-1);
+  const timedStart = timedAnswer?.t0 ?? null;
+  plant(
+    `${timedCell}'s last history page moved to 31 s after its request started`,
+    [timedCell],
+    timedStart === null
+      ? undefined
+      : { end: timedAnswer?.t_end ?? null, last: timedStart + 31_000, start: timedStart },
+    (value) => {
+      const timing = objectOf(value);
+      return historyTimingProblems(
+        {
+          end: numberOf(timing.end),
+          last_history_end: numberOf(timing.last),
+          start: numberOf(timing.start),
+        },
+        clientBoundMs
+      );
+    },
+    (problem) => problem.includes("leaving under")
+  );
+  return { controls: out, skipped };
 }
 
 function report(): number {
@@ -1805,7 +3194,8 @@ function report(): number {
     "| cell | plan | server | clients | delay ms | fault | exits | wall ms | GitHub requests / fetches / peak in flight | verdict |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
-  for (const cell of cellsOf()) {
+  const chosen = chosenCells();
+  for (const cell of chosen) {
     const stored = loadCell(cell.id);
     const kind = cell.judge.kind;
     if (stored === undefined) {
@@ -1816,7 +3206,9 @@ function report(): number {
     }
     let verdict = stored.ok ? "pass" : "FAIL";
     if (kind === "recorded") verdict = "recorded";
-    if (kind === "timeout") verdict = stored.ok ? "failed, as the control must" : "DID NOT FAIL";
+    if (kind === "timeout" || kind === "history-control") {
+      verdict = stored.ok ? "failed, as the control must" : "DID NOT FAIL";
+    }
     if (!stored.ok) failures.push(`${cell.id}: ${stored.problems.slice(0, 3).join("; ")}`);
     const github = stored.reads.map(
       (read) => `${read.github.requests} / ${read.github.fetches} / ${read.github.peak_in_flight}`
@@ -1841,7 +3233,7 @@ function report(): number {
       `| ${cell.id} | ${cell.plan} | ${stored.server.label} ${stored.server.commit.slice(0, 12)} | ${[...new Set(stored.reads.map((read) => `${read.client.label} ${read.client.version}`))].join(", ")} | ${stored.delay_ms} | ${stored.fault ?? ""} | ${stored.reads.map((read) => read.code).join(", ")} | ${stored.reads.map((read) => read.wall_ms).join(", ")} | ${github.join(", ")} | ${verdict} |`
     );
   }
-  const controls = negativeControls(manifest);
+  const { controls, skipped } = negativeControls(manifest, new Set(chosen.map((cell) => cell.id)));
   for (const control of controls) {
     if (!control.rejected) failures.push(`cell 8: the checker did not reject ${control.name}`);
   }
@@ -1850,20 +3242,25 @@ function report(): number {
     control_delay_ms: controlDelayMs,
     cpus: provenance.cpus,
     failures,
+    history_latency_ms: historyLatencyMs,
     negative_controls: controls,
+    negative_controls_skipped: skipped,
     provenance,
   });
   const lines = [
     "# results-many-heads.sh",
     "",
     `The runner had ${provenance.cpus} CPUs.`,
-    `The base is ${provenance.servers.base.commit} (envoy-dispatch ${provenance.servers.base.sha256}).`,
-    `The head is ${provenance.servers.head.commit} (envoy-dispatch ${provenance.servers.head.sha256}).`,
+    ...Object.entries(provenance.servers).map(
+      ([label, server]) =>
+        `The ${label} server is ${server?.commit ?? "unknown"} (envoy-dispatch ${server?.sha256 ?? "unknown"}).`
+    ),
     ...Object.entries(provenance.clients).map(
       ([label, client]) =>
         `The client ${label} is ${client.version} (${client.integrity}, ${client.source}).`
     ),
     `The ${controlDelayMs} ms delay on each commit-pulls request of cells 3, 4 and 6 is a stated control, not a GitHub latency.`,
+    `The ${historyLatencyMs} ms latency on each history call of cells 9a, 9b and 9c is the slowest compare page timed for a 4,205-commit history; every other read keeps its own cost and is timed at no measured latency.`,
     "",
     ...table,
     "",
@@ -1873,6 +3270,7 @@ function report(): number {
       (control) =>
         `- ${control.name}: ${control.rejected ? `rejected (${control.problems[0] ?? ""})` : "NOT REJECTED"}`
     ),
+    ...skipped.map((name) => `- ${name}: not run, as the run chose none of the cells it reads`),
     "",
     "## Failures",
     "",
@@ -1893,20 +3291,39 @@ function report(): number {
 // --- main --------------------------------------------------------------------------------------
 
 if (mode === "cells") {
-  for (const cell of cellsOf()) console.log(`${cell.id} ${cell.server}`);
+  try {
+    for (const cell of chosenCells()) {
+      console.log(`${cell.id} ${cell.server} ${cell.template ?? "base"}`);
+    }
+  } catch (error) {
+    stopped("choosing the cells", error);
+  }
   process.exit(0);
 }
 if (mode === "released") {
-  for (const label of [...releasedClients, wordsClient]) console.log(label);
+  const read = new Set(chosenCells().flatMap((cell) => cell.reads.map((each) => each.client)));
+  for (const label of [...releasedClients, wordsClient].filter((each) => read.has(each))) {
+    console.log(label);
+  }
   process.exit(0);
 }
-if (mode !== "seed" && mode !== "cell" && mode !== "report") usage();
+if (!["seed", "seed-prior", "before", "cell", "report"].includes(mode ?? "")) usage();
 requireEnvironment();
 if (mode === "report") process.exit(report());
 const [first, second] = args;
-if (first === undefined || (mode === "cell" && second === undefined)) usage();
+if (first === undefined || ((mode === "cell" || mode === "before") && second === undefined)) {
+  usage();
+}
 if (mode === "seed") {
   await seed(readOwn<Stack>(first)).catch((error: unknown) => stopped("the seed", error));
+} else if (mode === "seed-prior") {
+  await seedPrior(readOwn<Stack>(first)).catch((error: unknown) =>
+    stopped("the prior build's seed", error)
+  );
+} else if (mode === "before") {
+  await beforeServer(first, readOwn<Stack>(second ?? "")).catch((error: unknown) =>
+    stopped(`the setup of cell ${first}`, error)
+  );
 } else {
   await runCell(first, readOwn<Stack>(second ?? "")).catch((error: unknown) =>
     stopped(`cell ${first}`, error)

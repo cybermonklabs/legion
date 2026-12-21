@@ -676,8 +676,20 @@
       "bun": true,
       "omp": false,
       "evidence_variable": "RESULTS_MANY_HEADS_EVIDENCE_DIR",
-      "timeout_minutes": 60,
-      "why_hosted": "DATABASE_URL is required and must name a loopback host whose role creates databases, as the job's postgres role does; its prerequisite loop takes go, bun, curl, psql, openssl, python3, git, tar, jq, nproc, sha256sum and base64, and it starts no container. It builds the head's and the baseline's envoy-dispatch itself, fetching the baseline by name from the public origin, packs this checkout's client and takes four released clients from the npm registry with their integrity checked, and needs no secret; a run builds twice and makes about seventy cold reads of ten to sixty seconds each. It is dispatch_only because it holds the head's whole answer to the answer of one frozen baseline commit, the last that fetched historical commits one at a time, whose timeout under the control delay is its negative control: no later commit can be that baseline, so a nightly run of main's head after the results answer changes on purpose would fail for a change that is no defect. It proves the head of the branch a dispatch names",
+      "timeout_minutes": 75,
+      "why_hosted": "DATABASE_URL is required and must name a loopback host whose role creates databases, as the job's postgres role does; its prerequisite loop takes go, bun, curl, psql, openssl, python3, git, tar, jq, nproc, sha256sum and base64, and it starts no container. It builds the head's, the baseline's and the prior commit's envoy-dispatch itself, fetching the two named commits by name from the public origin, packs this checkout's client and takes four released clients from the npm registry with their integrity checked, and needs no secret; a run builds three times, seeds twice and makes about a hundred cold reads of ten to ninety seconds each. It is dispatch_only because it holds the head's whole answer to the answer of one frozen baseline commit, the last that fetched historical commits one at a time, whose timeout under the control delay is its negative control: no later commit can be that baseline, so a nightly run of main's head after the results answer changes on purpose would fail for a change that is no defect. It proves the head of the branch a dispatch names",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
+      "script": "results-many-heads-history.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["postgresql-client"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "RESULTS_MANY_HEADS_EVIDENCE_DIR",
+      "timeout_minutes": 50,
+      "why_hosted": "It runs results-many-heads.sh with RESULTS_MANY_HEADS_CELLS set to the history cells, so it takes that row's needs: DATABASE_URL naming a loopback host whose role creates databases, go, bun, curl, psql, openssl, python3, git, tar, jq, nproc, sha256sum and base64, no container and no secret. It builds the head's, the baseline's and the prior commit's envoy-dispatch, fetching the two named commits by name from the public origin, packs this checkout's client, takes no released client, seeds twice and runs 32 cold cells of fifteen to ninety seconds each. It is dispatch_only for results-many-heads.sh's reason: its controls hold the head's answer beside one frozen prior commit's, which a later intended change of that answer would fail. It proves the head of the branch a dispatch names",
       "jj": false,
       "dispatch_only": true
     },
