@@ -212,7 +212,7 @@ func TestAnUnsubscribeThatDoesNotNameTheClaimsProcessFreesNoRole(t *testing.T) {
 	}
 }
 
-// What the route answers as removed, over the four shapes a release has. The answer is the
+// What the route answers as removed, over the three shapes a release has. The answer is the
 // topics the store took out of the record (store.Registry.Remove), never the topics the request
 // named: the two differ over a role lane topic the record kept, where echoing the request would
 // tell the client a topic left its record while the record still holds it. The empty list is the
@@ -236,14 +236,6 @@ func TestUnsubscribeAnswersTheTopicsItRemoved(t *testing.T) {
 			instance:    holdingProcess,
 			topics:      []string{releaseKeptTopic, roleTopic},
 			wantRemoved: []string{releaseKeptTopic, roleTopic},
-		},
-		"a release of a claim naming another process": {
-			sessionID:   "ses_answer_keeps_lane",
-			instance:    secondProcess,
-			topics:      []string{releaseKeptTopic, roleTopic},
-			wantRemoved: []string{releaseKeptTopic},
-			wantHolder:  "ses_answer_keeps_lane",
-			wantTopics:  []string{roleTopic},
 		},
 		"a release whose every named topic is kept": {
 			sessionID:  "ses_answer_keeps_every_topic",

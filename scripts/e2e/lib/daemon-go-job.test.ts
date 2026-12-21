@@ -53,13 +53,32 @@ const maxConnections = Number(connectionSetting[1]);
  *  prepush strace recorder that the fixture bucket keeps under it. */
 const straceInputs = "a".repeat(64);
 const straceDigest = "b".repeat(64);
+/** Where the fixture bucket keeps that recorder: one place for every project's client. */
+const straceStore = `gs://example/out/builds/prepush-strace/${straceInputs}`;
 
-/** The first lines of a fixture gcloud: they answer the client's read and copy of the recorder the
- *  bucket keeps under straceInputs, and leave every other call to the lines after them. */
+/** A fixture gcloud's JSON listing of straceStore's identity file: `versions` gives each version's
+ *  noncurrent_time, empty for the live one. gcloud lists the versions a replace or a delete left. */
+function straceListing(...versions: string[]): string {
+  const name = `out/builds/prepush-strace/${straceInputs}/install-identity.json`;
+  const rows = versions.map((noncurrent, n) => ({
+    name,
+    generation: String(n + 4),
+    ...(noncurrent ? { noncurrent_time: noncurrent } : {}),
+  }));
+  return `printf '%s' '${JSON.stringify(rows)}'`;
+}
+/** The identity file of straceStore after one replace: a version the replace left, and the live one. */
+const straceListed = straceListing("2026-12-20T00:09:42+0000", "");
+/** The identity file of straceStore, recording a build of straceInputs. */
+const straceIdentity = `printf '%s' '${JSON.stringify({ inputs_sha256: straceInputs, binary_sha256: straceDigest })}' > "$last"`;
+
+/** The first lines of a fixture gcloud: they answer the client's listing, read and copy of the
+ *  recorder the bucket keeps in straceStore, and leave every other call to the lines after them. */
 const straceAnswers = `for arg; do last=$arg; done
 case "$*" in
-  *"/prepush-strace/${straceInputs}/install-identity.json "*) printf '%s' '${JSON.stringify({ inputs_sha256: straceInputs, binary_sha256: straceDigest })}' > "$last"; exit 0;;
-  *"/prepush-strace/${straceInputs}/strace gs://"*) exit 0;;
+  "storage objects list ${straceStore}/install-identity.json "*) ${straceListed}; exit 0;;
+  "storage cp ${straceStore}/install-identity.json "*) ${straceIdentity}; exit 0;;
+  "storage cp --if-generation-match=0 ${straceStore}/strace gs://"*) exit 0;;
   *"objects describe"*"/prepush-strace"*) echo 7; exit 0;;
 esac
 `;
@@ -125,6 +144,7 @@ function fakePostgres(bin: string): void {
   writeFileSync(
     join(bin, "psql"),
     `#!/bin/bash
+if [ -n "$PG_CALLS" ]; then printf 'psql %s\\n' "$*" >> "$PG_CALLS"; fi
 case "$*" in
   *rolsuper*) echo "\${PG_SUPER:-t}";;
   *max_connections*) echo "\${PG_CONNECTIONS:-${maxConnections}}";;
@@ -135,7 +155,7 @@ esac
   );
 }
 
-function validSettings(dir: string): string {
+function validSettings(dir: string, project = "infra"): string {
   const path = join(dir, "settings.json");
   writeFileSync(
     path,
@@ -145,7 +165,7 @@ function validSettings(dir: string): string {
       managerKubeconfig: "/example",
       nodeSelector: { "cloud.google.com/compute-class": "spot" },
       owner: "owner",
-      project: "infra",
+      project,
     })
   );
   return path;
@@ -681,29 +701,94 @@ test("an upload failure has no verdict and exits 3", () => {
   expect(result.stdout.toString()).not.toContain("VERDICT");
 });
 
-test("the client refuses before any upload, with the command that builds and uploads one, where the bucket keeps no prepush strace recorder of install-strace's inputs", () => {
+test("the client refuses before it uploads the run's inputs where the bucket keeps no usable prepush strace recorder of install-strace's inputs, and names a read or copy it could not make as such", () => {
   const dir = scratch();
   const repo = checkout(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  const store = `gs://example/out/builds/infra/prepush-strace/${straceInputs}`;
-  const rows: [string, string, string][] = [
-    [
-      "none",
-      "exit 1",
-      `the bucket holds no prepush strace recorder of install-strace inputs ${straceInputs}.`,
-    ],
-    [
-      "other",
-      `printf '%s' '${JSON.stringify({ inputs_sha256: "d".repeat(64), binary_sha256: straceDigest })}' > "$last"`,
-      `${store}/install-identity.json does not record a build of install-strace inputs ${straceInputs}.`,
-    ],
+  const identity = `${straceStore}/install-identity.json`;
+  const listing = `storage objects list ${identity} --format=json`;
+  const read = `storage cp ${identity} `;
+  const copy = `storage cp --if-generation-match=0 ${straceStore}/strace gs://example/in/builds/infra/`;
+  const fail = (error: string) => `echo ${JSON.stringify(error)} >&2; exit 1`;
+  /** One case: the fixture's answers to the listing, the read of the identity file and the copy of
+   *  the binary; the refusal; whether it is about what the bucket holds, and so carries the command
+   *  that uploads a build; the error gcloud printed for a read or copy that failed; and the calls
+   *  the client makes. */
+  type Row = {
+    name: string;
+    list: string;
+    identity?: string;
+    binary?: string;
+    refusal: string;
+    upload?: boolean;
+    gcloudError?: string;
+    calls: string[];
+  };
+  const missing = `the bucket holds no prepush strace recorder of install-strace inputs ${straceInputs}.`;
+  const rows: Row[] = [
+    { name: "none", list: straceListing(), refusal: missing, upload: true, calls: [listing] },
+    {
+      name: "deleted",
+      list: straceListing("2026-12-20T18:23:41+0000"),
+      refusal: missing,
+      upload: true,
+      calls: [listing],
+    },
+    {
+      name: "denied",
+      // gcloud prints an empty list on stdout before it fails on a denied bucket.
+      list: `echo '[]'; ${fail("ERROR: (gcloud.storage.objects.list) HTTPError 403: denied")}`,
+      refusal: `could not list ${identity} (gcloud's error is above), so whether the bucket holds the prepush strace recorder of install-strace inputs ${straceInputs} is unknown`,
+      gcloudError: "ERROR: (gcloud.storage.objects.list) HTTPError 403: denied",
+      calls: [listing],
+    },
+    {
+      name: "garbled",
+      list: "echo 'not a listing'",
+      refusal: `the listing of ${identity} is no JSON list of objects: not a listing`,
+      calls: [listing],
+    },
+    {
+      name: "unreadable",
+      list: straceListed,
+      identity: fail("ERROR: (gcloud.storage.cp) HTTPError 503: unavailable"),
+      refusal: `could not read ${identity}, which the bucket lists (gcloud's error is above)`,
+      gcloudError: "ERROR: (gcloud.storage.cp) HTTPError 503: unavailable",
+      calls: [listing, read],
+    },
+    {
+      name: "other",
+      list: straceListed,
+      identity: `printf '%s' '${JSON.stringify({ inputs_sha256: "d".repeat(64), binary_sha256: straceDigest })}' > "$last"`,
+      refusal: `${identity} does not record a build of install-strace inputs ${straceInputs}. The objects there must be removed before a build of these inputs can be uploaded`,
+      upload: true,
+      calls: [listing, read],
+    },
+    {
+      name: "binary",
+      list: straceListed,
+      identity: straceIdentity,
+      binary: fail("ERROR: (gcloud.storage.cp) HTTPError 404: no strace"),
+      refusal: `could not copy ${straceStore}/strace, beside an identity of install-strace inputs ${straceInputs}, into the run's input (gcloud's error is above)`,
+      gcloudError: "ERROR: (gcloud.storage.cp) HTTPError 404: no strace",
+      calls: [listing, read, copy],
+    },
   ];
-  for (const [name, answer, message] of rows) {
-    const calls = join(dir, `calls-${name}`);
+  const upload = `bash .github/actions/install-strace/install.sh "$dir" && gcloud storage cp --if-generation-match=0 "$dir/bin/strace" "$dir/install-identity.json" ${straceStore}/`;
+  for (const row of rows) {
+    const calls = join(dir, `calls-${row.name}`);
     writeFileSync(
       join(bin, "gcloud"),
-      `#!/bin/bash\necho "$*" >> "$CALLS"\nfor arg; do last=$arg; done\ncase "$*" in *install-identity.json*) ${answer};; esac\n`,
+      `#!/bin/bash
+echo "$*" >> "$CALLS"
+for arg; do last=$arg; done
+case "$*" in
+  "storage objects list "*) ${row.list};;
+  *install-identity.json*) ${row.identity ?? "exit 1"};;
+  *"/strace gs://"*) ${row.binary ?? "exit 0"};;
+esac
+`,
       { mode: 0o755 }
     );
     const result = client(
@@ -718,7 +803,7 @@ test("the client refuses before any upload, with the command that builds and upl
         "--session-title",
         "fixture",
         "--out",
-        join(dir, `out-${name}`),
+        join(dir, `out-${row.name}`),
       ],
       {
         LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
@@ -728,13 +813,17 @@ test("the client refuses before any upload, with the command that builds and upl
     );
     expect(result.exitCode).toBe(2);
     const stderr = result.stderr.toString();
-    expect(stderr).toContain(message);
-    expect(stderr).toContain(
-      `bash .github/actions/install-strace/install.sh "$dir" && gcloud storage cp --if-generation-match=0 "$dir/bin/strace" "$dir/install-identity.json" ${store}/`
-    );
-    const made = readFileSync(calls, "utf8").trim().split("\n");
-    expect(made).toHaveLength(1);
-    expect(made[0]).toStartWith(`storage cp ${store}/install-identity.json `);
+    expect(stderr).toContain(row.refusal);
+    if (row.upload) {
+      expect(stderr).toContain(upload);
+    } else {
+      // A listing, read or copy that failed says nothing about what the bucket holds.
+      expect(stderr).not.toContain("holds no prepush strace recorder");
+      expect(stderr).not.toContain(upload);
+    }
+    if (row.gcloudError) expect(stderr).toContain(row.gcloudError);
+    const lines = readFileSync(calls, "utf8").trim().split("\n");
+    expect(lines.map((line, n) => line.slice(0, row.calls[n]?.length))).toEqual(row.calls);
   }
 });
 
@@ -796,51 +885,57 @@ test("the client refuses before any upload where the tree the Job tests holds an
   }
 });
 
-test("the client copies the recorder of install-strace's inputs into the run's input and names it, with the digest kept beside it, in the Job's configuration", () => {
+test("the client of every project copies the one recorder of install-strace's inputs into the run's input and names it, with the digest kept beside it, in the Job's configuration", () => {
   const dir = scratch();
   const repo = checkout(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  const calls = join(dir, "calls");
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash\necho "$*" >> "$CALLS"\n${straceAnswers}case "$*" in *"objects describe"*) echo 1;; esac\n`,
     { mode: 0o755 }
   );
-  const out = join(dir, "out");
-  const result = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      "packages/daemon:./internal/intake:TestExample",
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--out",
-      out,
-    ],
-    {
-      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
-      CALLS: calls,
-      PATH: `${bin}:${process.env.PATH}`,
-    }
-  );
-  expect(result.exitCode).toBe(3);
-  const config = JSON.parse(readFileSync(join(out, "config.json"), "utf8"));
-  const object = `gs://example/in/builds/infra/${config.run}/prepush-strace`;
-  expect(config.prepush_strace).toEqual({
-    object,
-    generation: "7",
-    sha256: straceDigest,
-    inputs: straceInputs,
-  });
-  expect(readFileSync(calls, "utf8")).toContain(
-    `storage cp --if-generation-match=0 gs://example/out/builds/infra/prepush-strace/${straceInputs}/strace ${object}\n`
-  );
+  // The build depends on install-strace's inputs alone, so a client of another project than the
+  // one that uploaded it reads the same objects.
+  for (const project of ["infra", "linux"]) {
+    const calls = join(dir, `calls-${project}`);
+    const out = join(dir, `out-${project}`);
+    const result = client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/intake:TestExample",
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--out",
+        out,
+      ],
+      {
+        LEGION_BUILD_JOB_SETTINGS: validSettings(dir, project),
+        CALLS: calls,
+        PATH: `${bin}:${process.env.PATH}`,
+      }
+    );
+    expect(result.exitCode).toBe(3);
+    const config = JSON.parse(readFileSync(join(out, "config.json"), "utf8"));
+    const object = `gs://example/in/builds/${project}/${config.run}/prepush-strace`;
+    expect(config.prepush_strace).toEqual({
+      object,
+      generation: "7",
+      sha256: straceDigest,
+      inputs: straceInputs,
+    });
+    const made = readFileSync(calls, "utf8");
+    expect(made).toContain(`storage cp ${straceStore}/install-identity.json `);
+    expect(made).toContain(`storage cp --if-generation-match=0 ${straceStore}/strace ${object}\n`);
+    // The generation the runner fetches is the run's copy's, not the shared build's.
+    expect(made).toContain(`storage objects describe ${object} --format=value(generation)\n`);
+  }
 });
 
 test("a verdict that omits a requested test is not evidence", () => {
@@ -2026,6 +2121,53 @@ test("an invalid PostgreSQL role or limit cannot produce a verdict", () => {
     expect(result.stderr.toString()).toContain(expected);
     expect(() => readFileSync(join(remote, "verdict.tsv"))).toThrow();
   }
+});
+
+// CI's servers hold no vector in template1, so the Dispatch migration that makes vector makes it as
+// the test login. The runner drops legion-testpg's template1 copy as the superuser, after the
+// test login becomes one and before the server restarts. Catches: a runner without the drop, or
+// one that drops it once the server it ran on has stopped.
+test("the runner drops vector from template1 after the test login becomes a superuser and before the server restarts", () => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const remote = join(dir, "remote");
+  mkdirSync(bin);
+  mkdirSync(remote);
+  fakePostgres(bin);
+  const calls = join(dir, "pg-calls");
+  writeFileSync(
+    join(bin, "legion-testpg"),
+    `#!/bin/sh\nprintf 'legion-testpg %s\\n' "$*" >> "$PG_CALLS"\nexit 0\n`,
+    { mode: 0o755 }
+  );
+  writeFileSync(join(bin, "go"), "#!/bin/sh\necho '--- PASS: TestFake (0.00s)'\n", { mode: 0o755 });
+  writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2; cp "$1" "$2"\n', { mode: 0o755 });
+  const config = join(dir, "run.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      env: {},
+      nats: false,
+      race: false,
+      timeout: "60m",
+      steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
+    })
+  );
+  Bun.spawnSync(["bash", runner, config, join(dir, "out"), remote, join(dir, "work")], {
+    cwd: root,
+    env: { ...process.env, PG_CALLS: calls, PATH: `${bin}:${process.env.PATH}` },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const made = readFileSync(calls, "utf8").trim().split("\n");
+  const superuser = made.findIndex((call) => call.includes("ALTER ROLE legion_test SUPERUSER"));
+  const drop = made.findIndex(
+    (call) => call.includes("-d template1") && call.includes("-c DROP EXTENSION vector")
+  );
+  const stop = made.findIndex((call) => call === "legion-testpg stop");
+  expect(superuser).toBeGreaterThanOrEqual(0);
+  expect(drop).toBeGreaterThan(superuser);
+  expect(stop).toBeGreaterThan(drop);
 });
 
 test("a failed log writer produces no verdict", () => {

@@ -65,7 +65,7 @@ declared() {
 # whole version. Before it stands no digit or dot; after it, the end, a space, `,`, `)` or a `+` of
 # build metadata (helm's v3.20.2+g8fb76d6): so 3.20.2 matches neither 3.20.20 nor 3.20.2-rc.1.
 # With --commit (jj alone), after it stand a `-` and a commit hash of 40 hex digits, then the end
-# or a space: jj prints 0.46.0-sami.20261209-063922-<commit>.
+# or a space: jj prints the row's version, then `-` and the commit its release was built from.
 prints() {
   local after='($|[[:space:],)+])' wanted out pattern
   if [ "$1" = --commit ]; then

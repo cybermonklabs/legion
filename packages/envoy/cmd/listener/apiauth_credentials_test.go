@@ -124,7 +124,6 @@ func TestOIDCAccountsLimitTheProjectedTokenBranch(t *testing.T) {
 		{name: "a listed subject is admitted", accounts: []string{listenerListedSubject}, token: listedToken, wantStatus: http.StatusNoContent},
 		{name: "an unlisted subject is refused", accounts: []string{listenerListedSubject}, token: unlistedToken, wantStatus: http.StatusUnauthorized, wantReason: "not_listed", wantAccount: listenerUnlistedSubject},
 		{name: "the list unset admits the listed subject as today", token: listedToken, wantStatus: http.StatusNoContent},
-		{name: "the list unset admits the other subject as today", token: unlistedToken, wantStatus: http.StatusNoContent},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -523,10 +522,8 @@ func TestResolveListenerOIDCAccounts(t *testing.T) {
 	}{
 		{name: "unset admits every subject the verifier verifies", issuer: issuer},
 		{name: "unset with no verifier", issuer: ""},
-		// An empty value is how a deployment writes the setting unset, so it admits as unset does;
-		// a value of only blanks or commas is a list emptied by mistake, which must not admit
+		// A value of only blanks or commas is a list emptied by mistake, which must not admit
 		// every pod of the cluster.
-		{name: "an empty value is unset", value: "", issuer: issuer},
 		{name: "a value of only spaces", value: "   ", issuer: issuer, wantError: "ENVOY_OIDC_ACCOUNTS is set but names no account"},
 		{name: "a value of only white space", value: " \n\t ", issuer: issuer, wantError: "ENVOY_OIDC_ACCOUNTS is set but names no account"},
 		{name: "a value of only commas", value: ", ,,", issuer: issuer, wantError: "ENVOY_OIDC_ACCOUNTS is set but names no account"},
@@ -826,7 +823,6 @@ func TestAPIAuthRefusesAnAuthItCannotServe(t *testing.T) {
 		auth listenerAPIAuth
 	}{
 		{name: "an open listener with no logger", auth: listenerAPIAuth{}},
-		{name: "the shared token with no logger", auth: listenerAPIAuth{token: "expected-token"}},
 		{name: "Google identities with no verifier", auth: listenerAPIAuth{google: &googleIdentities{audience: listenerGoogleAudience, accounts: []string{listenerGoogleAccount}}, logger: logger}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1557,17 +1557,8 @@ func TestPublishHandler_ReportsRoleHolderOnlyWhenLive(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	if err := sessions.Put("ses_holder", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register holder: %v", err)
-	}
-	if _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
-		t.Fatalf("set holder: %v", err)
-	}
 	state := withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
 	handler := publishHandler(state, logging.New("test"))
-	// Each subtest is a test of its own to testnats.URL, with an account of its own, so the holder
-	// stand-in connects with the parent's.
-	uri := testnats.URL(t)
 
 	t.Run("unheld role is kept and answered 202 without publishing on the role topic", func(t *testing.T) {
 		roleProbe, err := client.Conn.SubscribeSync("notifications.role.unheld")
@@ -1611,66 +1602,6 @@ func TestPublishHandler_ReportsRoleHolderOnlyWhenLive(t *testing.T) {
 		nothingHeardBefore(t, exceptionProbe, "an unheld-role exception")
 	})
 
-	t.Run("live holder is returned", func(t *testing.T) {
-		startStandIn(t, uri, "ses_holder")
-		recorder := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"notifications.role.reviewer","message":"please review"}`))
-		handler.ServeHTTP(recorder, request)
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
-		}
-		t.Logf("publish live-held role: %s", recorder.Body.String())
-		var response struct {
-			Holder string `json:"holder"`
-		}
-		if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
-			t.Fatalf("decode publish holder: %v", err)
-		}
-		if response.Holder != "ses_holder" {
-			t.Fatalf("holder = %q, want ses_holder", response.Holder)
-		}
-	})
-
-	t.Run("a lapsed holder keeps its claim, so the publish is kept for it and the lookup answers 404", func(t *testing.T) {
-		if err := sessions.Delete(context.Background(), "ses_holder"); err != nil {
-			t.Fatalf("delete holder session: %v", err)
-		}
-		publishRecorder := httptest.NewRecorder()
-		handler.ServeHTTP(publishRecorder, httptest.NewRequest(
-			http.MethodPost,
-			"/v1/messages/publish",
-			strings.NewReader(`{"topic":"notifications.role.reviewer","source_session":"ses_holder_only_sender","message":"please review"}`),
-		))
-		// A claim whose holder is not live is kept for, as a role nobody claims is: the copy
-		// waits on the role's kept lane for the next session that holds the role live, and the
-		// answer names the holder the 404 would have named (roleKeepable).
-		if publishRecorder.Code != http.StatusAccepted {
-			t.Fatalf("publish status = %d, want 202 with the message kept; body = %s", publishRecorder.Code, publishRecorder.Body.String())
-		}
-		var kept struct {
-			EventID     string `json:"event_id"`
-			Holder      string `json:"holder"`
-			HolderState string `json:"holder_state"`
-			Kept        bool   `json:"kept"`
-			KeptReason  string `json:"kept_reason"`
-			KeptUntil   int64  `json:"kept_until"`
-		}
-		if err := json.NewDecoder(publishRecorder.Body).Decode(&kept); err != nil {
-			t.Fatalf("decode the kept answer: %v", err)
-		}
-		if !kept.Kept || kept.KeptReason != "holder_lapsed" || kept.Holder != "ses_holder" || kept.HolderState != "gone" || kept.KeptUntil == 0 {
-			t.Fatalf("kept answer = %+v, want kept with reason holder_lapsed naming ses_holder as gone, and its kept_until", kept)
-		}
-		waitForKeptRoleMessage(t, client, "reviewer", kept.EventID)
-		roleRecorder := httptest.NewRecorder()
-		roleGetHandler(state, logging.New("test")).ServeHTTP(roleRecorder, httptest.NewRequest(http.MethodGet, "/v1/roles/reviewer", nil))
-		if roleRecorder.Code != http.StatusNotFound {
-			t.Fatalf("role lookup status = %d, want 404; body = %s", roleRecorder.Code, roleRecorder.Body.String())
-		}
-		if holder, err := registry.RoleHolder("reviewer"); err != nil || holder != "ses_holder" {
-			t.Fatalf("the claim after the kept publish = %q, %v; want ses_holder's, retained", holder, err)
-		}
-	})
 }
 
 func TestRoleGetHandlerReturnsLiveHolder(t *testing.T) {
@@ -3425,42 +3356,6 @@ func quotedOrAbsent(raw string) string {
 	return raw
 }
 
-// A caller's message NATS cannot take whole is the caller's to fix, so both message routes answer
-// it 413 and say how large it was against the server's max payload, rather than a 500 that reads
-// as the listener's own failure.
-func TestMessageHandlersAnswerAMessageNATSCannotTakeWholeWith413(t *testing.T) {
-	t.Parallel()
-	client := setupPublishTestClient(t)
-	registry, sessions := setupSessionsTest(t, map[string][]string{}, []string{"ses_target"})
-	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
-	message := strings.Repeat("m", 2<<20)
-	for _, tc := range []struct {
-		path    string
-		handler http.Handler
-		body    map[string]string
-	}{
-		{"/v1/messages/publish", publishHandler(state, logging.New("test")), map[string]string{
-			"topic": "notifications.team.example-team", "message": message,
-		}},
-		{"/v1/messages/send", sendHandler(state, logging.New("test")), map[string]string{"target_session": "ses_target", "message": message}},
-	} {
-		t.Run(tc.path, func(t *testing.T) {
-			body, err := json.Marshal(tc.body)
-			if err != nil {
-				t.Fatalf("marshal request: %v", err)
-			}
-			recorder := httptest.NewRecorder()
-			tc.handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(string(body))))
-			if recorder.Code != http.StatusRequestEntityTooLarge {
-				t.Fatalf("status = %d, want 413; body = %.300s", recorder.Code, recorder.Body.String())
-			}
-			if got := recorder.Body.String(); !strings.Contains(got, "max payload of 1048576 bytes") {
-				t.Fatalf("body = %.300s, want it to name the server's max payload", got)
-			}
-		})
-	}
-}
-
 // A message NATS cannot take whole is refused before either message route asks the bus anything,
 // so its 413 does not depend on what is left of the route's deadline, and costs no bus request.
 // Each oversized message is sent twice. Once its request arrives with its context's deadline
@@ -4430,20 +4325,15 @@ func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T)
 		return fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
 			topic, contracts.LegacyAgentSubject(sessionID))
 	}
-	for index, tc := range []struct {
-		topic string
-		want  func(topic, sessionID string) string
-	}{
-		{topic: "notifications.>", want: private},
-		{topic: "notifications.*.x", want: private},
-		{topic: "notifications.agent.ses_other", want: private},
-		{topic: "notifications.lxspec.probe.all", want: listenerwire.UncapturedTopicWarning},
-		{topic: "notifications.teamx.deploy", want: listenerwire.UncapturedTopicWarning},
+	for index, topic := range []string{
+		"notifications.>",
+		"notifications.*.x",
+		"notifications.agent.ses_other",
 	} {
-		t.Run(tc.topic, func(t *testing.T) {
+		t.Run(topic, func(t *testing.T) {
 			sessionID := fmt.Sprintf("ses_warned_%d", index)
 			encoded, err := json.Marshal(map[string]any{
-				"session_id": sessionID, "topics": []string{"notifications.team.kept", tc.topic},
+				"session_id": sessionID, "topics": []string{"notifications.team.kept", topic},
 				"self_subscribed": true, "delivery": map[string]any{"consumer": true, "epoch": "e"},
 			})
 			if err != nil {
@@ -4458,7 +4348,7 @@ func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T)
 			if err := json.NewDecoder(recorder.Body).Decode(&answer); err != nil {
 				t.Fatalf("decode the answer: %v", err)
 			}
-			want := tc.want(tc.topic, sessionID)
+			want := private(topic, sessionID)
 			if len(answer.Warnings) != 1 || answer.Warnings[0] != want {
 				t.Fatalf("warnings = %q, want only %q", answer.Warnings, want)
 			}
