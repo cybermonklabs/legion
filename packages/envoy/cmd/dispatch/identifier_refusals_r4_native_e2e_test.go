@@ -1466,13 +1466,45 @@ func r4NativeSendRouted(t *testing.T, s *identifierRoleStack, req identifierBuil
 // r4NativeObservedSend sends req on s and answers what came back as r4NativeSendObserved observes
 // it, with no window of its own: for a request inside a window its case opened and ends only once
 // the work the request started has landed, which then puts the answer beside that window
-// (r4ObserveWindow).
+// (r4ObserveWindow). It records req on the answer as sent on its route in the identifier
+// inventory, as r4NativeSendRouted does, and fails t where the answer holds no request
+// (r4NativeRequireSent).
 func r4NativeObservedSend(t *testing.T, s *identifierRoleStack, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer, []string) {
 	t.Helper()
 	ans, te, win, logs, clocks := s.sendBuiltWitnessed(t, req)
 	observed := r4NativeObservedFromAnswer(req.Method, ans, te, win, s.Health.Commit)
 	observed.Clocks, observed.BuiltCommit = clocks, s.Input.DispatchCommit
+	observed.Sent = s.sentRequest(req, famReplayPattern(req.Method, req.Path, actorRowLoadInventory()))
+	if err := r4NativeRequireSent(req, observed); err != nil {
+		t.Fatal(err)
+	}
 	return ans, observed, logs
+}
+
+// r4NativeRequireSent fails an observed answer that holds no request: the compatibility list
+// chooses an answer's entries by its request (identifierWToBClassify), so an answer without one
+// stands outside every entry that names a route or a write.
+func r4NativeRequireSent(req identifierBuiltRequest, observed identifierObservedAnswer) error {
+	if observed.Sent == nil {
+		return fmt.Errorf("the observed answer to %s %s holds no request, so the compatibility list cannot choose its entries", req.Method, req.Path)
+	}
+	return nil
+}
+
+// TestIdentifierR4NativeObservedAnswerHoldsItsRequest holds an observed native answer to the
+// request it answered: one that holds none fails, naming the request.
+func TestIdentifierR4NativeObservedAnswerHoldsItsRequest(t *testing.T) {
+	t.Parallel()
+	req := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues/IDRF-1/messages"}
+	err := r4NativeRequireSent(req, identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusCreated})
+	if err == nil || !strings.Contains(err.Error(), "POST /api/v1/issues/IDRF-1/messages") {
+		t.Errorf("an observed answer with no request must fail naming it: %v", err)
+	}
+	sent := identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusCreated,
+		Sent: &identifierSentRequest{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/messages", Path: req.Path}}
+	if err := r4NativeRequireSent(req, sent); err != nil {
+		t.Errorf("an observed answer holding its request failed: %v", err)
+	}
 }
 
 // r4NativeObserveWindowAnswer is r4ObserveWindow of delta on obs as window:<name>, with observed,
