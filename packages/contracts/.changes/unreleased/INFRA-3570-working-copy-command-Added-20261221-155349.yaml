@@ -1,0 +1,5 @@
+kind: Added
+body: Record daemon contract entry `20261221154702` (working-copy-command). The daemon sends no `adopt-working-copy` and no `start-at-branch` frame, and a shim at this entry or above passes both from an older daemon through and changes no working copy for them. Daemon HTTP answer shapes are unchanged.
+time: 2026-12-21T15:53:49Z
+custom:
+    Issue: INFRA-3570
