@@ -35,6 +35,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -164,13 +165,9 @@ func TestTheRefreshLanesRelaunchWaitsUnderTheLanesOwnWakeKind(t *testing.T) {
 	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
 }
 
-// The other caller of relaunchStale keeps the launch kind. A registration whose contract still
-// differs from the daemon's is this claim's own launch, raised to answer the registration in
-// front of it rather than to work through a fleet (staleRegistration): a reader counting what the
-// refresh has left to do must not count it. Everything else about it is the lane's relaunch — it
-// waits its paced turn over the
-// process it replaces and marks the claim where it starts the replacement.
-func TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
+// A task that requires a higher contract uses its claim's own launch lane
+// rather than the sweep's refresh lane.
+func TestAMarkedDeliverysRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
@@ -178,20 +175,14 @@ func TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
 	h.m.deps.PluginRelaunchable = true
 	replaced := h.locator()
 
-	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: staleContract})
-
-	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(staleContract, refreshContract) {
-		t.Fatalf("the stale registration = %v, want the refusal naming %d and %d", err, staleContract, refreshContract)
-	}
+	h.must(RequestDeliver{Claim: h.token, Task: "work requiring the new contract", MinPluginContract: refreshContract})
 	waiting := h.wantWaitingWake(WakeLaunch)
 
 	h.advance(waiting.At.Sub(h.clock.Now()))
 
 	h.wantStarts(h.token, 2)
 	if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != replaced {
-		t.Fatalf("the registration's relaunch replaced %+v, want the process it registered from, %+v", resume.Previous, replaced)
+		t.Fatalf("the task's relaunch replaced %+v, want the original process %+v", resume.Previous, replaced)
 	}
 	if lines := h.logs.lines("supervise: wake ran", "kind=plugin-refresh"); len(lines) != 0 {
 		t.Fatalf("logged %v, want no refresh wake: this relaunch is the claim's own launch", lines)
@@ -312,21 +303,22 @@ func TestTheProcessTheRefreshsRelaunchReplacesIsNotProbed(t *testing.T) {
 	h.wantWakeDueAt(waiting)
 }
 
-// An operator's own task over the refresh's parked relaunch runs that relaunch where the task
-// arrives, as it runs a parked launch (runParkedLaunchNow): a person is waiting on the task, and
-// in a wave the refresh's turn is tens of minutes away. The task is queued for the process the
-// relaunch starts, which is where every task held back by a waiting launch goes, and the line
-// the relaunch writes still names the lane it belongs to and says the pacing did not decide when
-// it ran.
-func TestAnOperatorsDeliveryOverTheRefreshsParkedRelaunchRunsItNow(t *testing.T) {
+// An ordinary operator task cannot take the slot or the paced wake from
+// already-owed marked work.
+func TestAnOperatorDeliveryCannotRunOverAnAlreadyOwedRefresh(t *testing.T) {
 	t.Parallel()
 	const task = "look at the production check"
-	h, _ := refreshParked(t)
+	h, waiting := refreshParked(t)
 	replaced := h.locator()
 
 	// The task arrives part of the way into the wait, as a person's does.
 	h.advance(wakePart)
-	h.must(RequestDeliver{Claim: h.token, Task: task})
+	if err := h.handle(RequestDeliver{Claim: h.token, Task: task}); !errors.Is(err, ErrDeliveryPending) {
+		t.Fatalf("operator delivery = %v, want the occupied delivery slot refusal", err)
+	}
+	h.wantWakeDueAt(waiting)
+	h.wantStarts(h.token, 1)
+	h.advance(waiting.At.Sub(h.clock.Now()))
 
 	h.wantPrompts(0)
 	h.wantState(StateLaunching)
@@ -338,15 +330,15 @@ func TestAnOperatorsDeliveryOverTheRefreshsParkedRelaunchRunsItNow(t *testing.T)
 	if held := h.m.View().WakeWaiting; held != nil {
 		t.Fatalf("the claim names wake %+v, want none: an operator's task waits for no turn", held)
 	}
-	if p := h.pending(); p.Task != task || !p.DeliveredAt.IsZero() {
-		t.Fatalf("the task is %+v, want %q queued unread: it goes to the process this relaunch starts", p, task)
+	if p := h.pending(); p.Task != "work left before refresh" || p.MinPluginContract != refreshContract || !p.DeliveredAt.IsZero() {
+		t.Fatalf("the pending delivery changed underneath the refresh: %+v", p)
 	}
-	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true", "waitedFor="+wakePart.String(), "paced=false")
+	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true", "paced=true")
 
 	h.relaunched()
 
-	if sent := h.wantPrompts(1); sent[0].Message != task {
-		t.Fatalf("the prompts are %+v, want the operator's task at the process the relaunch started", sent)
+	if sent := h.wantPrompts(1); !strings.HasSuffix(sent[0].Message, "\n\nwork left before refresh") {
+		t.Fatalf("the prompts are %+v, want the originally owed task, not the operator's replacement", sent)
 	}
 }
 
@@ -748,12 +740,15 @@ func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *te
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 	h.m.deps.PluginContract = refreshContract
+	h.m.deps.PluginRelaunchable = true
 	kept := h.locator()
 
 	// The task is sent and the agent acknowledges it, which is what arms the bound the park
 	// takes away (acked, waitOnMachine).
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7, MinPluginContract: h.deps.PluginContract})
 	acked := h.wantPrompts(1)[0].DeliveryID
+	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
+		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1})
 
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	waiting := h.wantWaitingWake(WakePluginRefresh)
