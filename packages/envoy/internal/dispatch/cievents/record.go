@@ -258,7 +258,10 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 		runIDs = append(runIDs, r.ID)
 		isNamed := r.Status != ""
 		if isNamed {
-			head.Runs = append(head.Runs, r.checkRun())
+			// Plant: the read takes the time the run's row was first stored as the run's start.
+			run := r.checkRun()
+			run.StartedAt = r.FirstStoredAt.UTC()
+			head.Runs = append(head.Runs, run)
 			if r.CheckSuiteID != 0 {
 				named = append(named, r.CheckSuiteID)
 			}
