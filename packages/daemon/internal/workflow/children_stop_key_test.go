@@ -133,7 +133,7 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		// There is no runnable review fixture for an invalid issue key: the
 		// database loader rejects its step claims. Exercise the notice at the core.
 		const task = "default"
-		pr := coreworkflow.PullRequest{State: coreworkflow.PullRequestOpen, Repo: "sjawhar/legion", Number: 42, Head: "head"}
+		pr := coreworkflow.PullRequest{Task: task, State: coreworkflow.PullRequestOpen, Repo: "sjawhar/legion", Number: 42, Head: "head"}
 		s := coreworkflow.State{Issue: key, PullRequest: pr, Tasks: []coreworkflow.Task{{
 			ID: task, At: 1, State: coreworkflow.TaskRunning, Line: []coreworkflow.LineStep{{
 				Phase: coreworkflow.Reviewing, Role: coreworkflow.Reviewer, Claim: string(seededClaim(t, claim.RoleReviewer)),
