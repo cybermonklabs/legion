@@ -256,7 +256,7 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held er
 	conn := pooled.Conn()
 	var granted bool
 	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, pgx.QueryExecModeExec, key).Scan(&granted); err != nil {
-		s.closeAndDrop(ctx, pooled)
+		closeAndDrop(ctx, pooled, s.lockTimeout())
 		return nil, fmt.Errorf("take index build lock: %w", err)
 	}
 	if !granted {
