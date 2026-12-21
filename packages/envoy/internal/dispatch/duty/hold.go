@@ -63,16 +63,23 @@ func TakeErrorLevel(err error) slog.Level {
 // it. Renew is the interval between renewals, and also the bound on each renewal's wait for an
 // answer. Margin is how long before the TTL runs out, on the hold's own clock, the hold reports
 // itself lost. Token is the free text the holder records with the hold (SetToken changes it).
-// Logger is where the renewal writes its lines - a renewal that failed, a hold lost to another
-// holder - and nil is the default logger as it is when the line is written (logTo). Clock is the
-// clock the renewals and the loss deadline run on: clock.Real when nil, and a test's
-// clocktest.Fake, whose timers fire only where the test moves it.
+// CompareToken makes the take a compare-and-set on the token: a row that exists is taken only
+// while it records Token, the token the caller read from it (HoldToken), so the take never
+// replaces a token another holder recorded after that read, and a take that finds another token
+// takes nothing, as one that finds the row held live does. A row that is gone is inserted with
+// Token all the same: only Release deletes a row, and a holder whose token the next holder must
+// read lapses its hold instead (Lapse), which keeps the row. Logger is where the renewal writes
+// its lines - a renewal that failed, a hold lost to another holder - and nil is the default logger
+// as it is when the line is written (logTo). Clock is the clock the renewals and the loss deadline
+// run on: clock.Real when nil, and a test's clocktest.Fake, whose timers fire only where the test
+// moves it.
 //
 // TTL must exceed Margin, Margin must not be negative, and Renew must be positive and shorter than
 // TTL - Margin, or no renewal could ever be confirmed before the hold reports itself lost.
 type HoldOptions struct {
 	TTL, Renew, Margin time.Duration
 	Token              string
+	CompareToken       bool
 	Logger             *slog.Logger
 	Clock              clock.Clock
 	// TakeIdle overrides how long the take's transaction may sit idle before PostgreSQL ends it.
@@ -88,14 +95,16 @@ type HoldOptions struct {
 // so each is on the database's clock.
 const (
 	// takeHold inserts the row, or takes it over when it has lapsed or is already this holder's.
-	// A live row of another holder leaves the statement affecting no row. sendTake runs it in a
+	// A live row of another holder leaves the statement affecting no row, and so does a row whose
+	// token is not the take's when $5 (HoldOptions.CompareToken) is true. sendTake runs it in a
 	// bounded transaction; two processes taking one name at once queue on the row lock, and the
 	// server's idle-transaction timeout bounds a stalled taker's lock.
 	takeHold = `insert into duty_holds (name, holder, token, expires_at)
 		values ($1, $2, $3, now() + make_interval(secs => $4))
 		on conflict (name) do update
 			set holder = excluded.holder, token = excluded.token, expires_at = excluded.expires_at
-			where duty_holds.expires_at <= now() or duty_holds.holder = excluded.holder`
+			where (duty_holds.expires_at <= now() or duty_holds.holder = excluded.holder)
+				and (not $5::boolean or duty_holds.token = excluded.token)`
 	renewHold = `update duty_holds set expires_at = now() + make_interval(secs => $3)
 		where name = $1 and holder = $2`
 	setHoldToken = `update duty_holds set token = $3 where name = $1 and holder = $2`
@@ -171,11 +180,12 @@ type Hold struct {
 	lost     chan struct{}
 }
 
-// TryHold takes name for holder, and returns nil, nil when another holder holds it live. It takes
-// the name when its row is absent, lapsed or already holder's, in one statement that sets the
-// expiry to the database's now() plus opts.TTL and records opts.Token. On success it starts the
-// renewal, which runs until Release or until the hold is lost. ctx bounds the take; rollback and
-// cleanup each have a separate bound of opts.Renew on opts.Clock.
+// TryHold takes name for holder, and returns nil, nil when another holder holds it live, or when
+// opts.CompareToken is set and the row records another token than opts.Token. It takes the name
+// when its row is absent, lapsed or already holder's, in one statement that sets the expiry to the
+// database's now() plus opts.TTL and records opts.Token. On success it starts the renewal, which
+// runs until Release or until the hold is lost. ctx bounds the take; rollback and cleanup each
+// have a separate bound of opts.Renew on opts.Clock.
 // PostgreSQL ending an idle take transaction returns ErrTakeIdleTimeout; its transaction rolled
 // back, and the caller may try again.
 //
@@ -257,7 +267,7 @@ func sendTake(ctx context.Context, db Takes, name string, holder uuid.UUID, opts
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	tag, err := tx.Exec(ctx, takeHold, name, holder, opts.Token, opts.TTL.Seconds())
+	tag, err := tx.Exec(ctx, takeHold, name, holder, opts.Token, opts.TTL.Seconds(), opts.CompareToken)
 	if err != nil {
 		return false, takeError(name, err)
 	}
@@ -422,7 +432,8 @@ func Expiry(ctx context.Context, db Holds, name string) (remaining time.Duration
 // arm one timer to its lapse, as with Expiry, from the same read. A lapsed row that nobody has
 // taken over or released answers its token with remaining zero or negative; no row answers "" and
 // zero. TryHold records its own token as it takes a lapsed hold, so a holder that needs the token
-// the lapsed hold recorded reads it here first.
+// the lapsed hold recorded reads it here first, and passes it to TryHold as HoldOptions.Token with
+// CompareToken set, so a token recorded after this read is not replaced.
 func HoldToken(ctx context.Context, db Holds, name string) (token string, remaining time.Duration, err error) {
 	var micros int64
 	err = db.QueryRow(ctx, holdToken, name).Scan(&token, &micros)

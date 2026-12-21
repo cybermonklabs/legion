@@ -550,14 +550,25 @@ func (d *heldDurable) withinHold(parent context.Context, within time.Duration) (
 // heldElsewhere is the standby line of an intake whose durable's hold another process holds live.
 const heldElsewhere = "dispatch delivery: NATS consumer held by another process; standing by"
 
+// holdChangedSinceRead is the standby line of an intake whose take of a hold its read found free
+// took nothing: between the two, another process took the hold, or the holder the row names, which
+// can be this intake, recorded another token in it. The next try reads the hold again.
+const holdChangedSinceRead = "dispatch delivery: the NATS consumer's hold changed between this intake's read and its take; standing by"
+
 // takeHold takes the durable's hold when no holder holds it live, keeping the token its row
 // records, and sets d.hold once this intake holds it. It first retries any unsettled lapse from an
 // earlier take (lapseUnansweredTake). When its read finds the hold held live, it answers how long
 // the hold has left on the database's clock, as the read found it, and zero otherwise.
 // duty.TryHold records its own token as it takes a lapsed hold, so the lapsed hold's token is
-// read first (duty.HoldToken). The read and the take are bounded together by intakeHoldRenew on
-// the hold's clock (holdClock). An idle-transaction timeout is logged as a warning, and an
-// unsettled take is recorded for retry at the next try or the stop.
+// read first (duty.HoldToken), and the take is a compare-and-set on it
+// (duty.HoldOptions.CompareToken). Between the read and the take, another process can take the
+// hold, record a take-over's start (takeOver), delete the durable and stop before its create,
+// lapsing the hold with that start still recorded (stop). A take that replaced it with the token
+// read earlier would create the durable after the stream's last message, and the messages from the
+// start on would never be delivered; this take takes nothing instead, and the next try reads the
+// start. The read and the take are bounded together by intakeHoldRenew on the hold's clock
+// (holdClock). An idle-transaction timeout is logged as a warning, and an unsettled take is
+// recorded for retry at the next try or the stop.
 func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 	if !d.lapseUnansweredTake() {
 		return 0
@@ -577,7 +588,7 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		return left
 	}
 	hold, err := duty.TryHold(bounded, d.leases, holdName, d.holder, duty.HoldOptions{
-		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Token: token, Logger: d.tuning.log,
+		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Token: token, CompareToken: true, Logger: d.tuning.log,
 		Clock: d.holdClock, TakeIdle: d.tuning.takeIdle,
 	})
 	if err != nil {
@@ -588,7 +599,7 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		return 0
 	}
 	if hold == nil {
-		d.throttle.reportStandby(d.tuning.log, d.name, heldElsewhere)
+		d.throttle.reportStandby(d.tuning.log, d.name, holdChangedSinceRead)
 		return 0
 	}
 	d.hold, d.settled, d.recorded = hold, new(atomic.Bool), parseIntakeHoldToken(token)
@@ -668,8 +679,9 @@ func (d *heldDurable) check(ctx context.Context) {
 
 // recordLoss says at ERROR that the durable this intake had bound is gone, and records resumeAt as
 // the start in the hold's token, where the next take-over reads it (check). A token write that
-// fails is logged and leaves the start in this intake's own record, so its own next take-over
-// creates the durable there all the same; only another holder's would not.
+// fails is logged and leaves the start in this intake's own record, so its own next take-over under
+// the same hold creates the durable there all the same; a take-over under a later hold, this
+// intake's or another holder's, reads the token and would not.
 func (d *heldDurable) recordLoss(ctx context.Context) {
 	d.tuning.log.Error(durableLost, "name", d.name, "start_seq", d.resumeAt)
 	pending := intakeHoldToken{subject: d.recorded.subject, start: d.resumeAt}
