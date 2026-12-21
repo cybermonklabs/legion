@@ -19,7 +19,7 @@ The shared launcher starts this checkout's real Dispatch (the one in `LEGION_ENV
 The shared launcher gives out no database URL, so the runner reads its database's name through the stack's `readDatabase` and gives the driver that database on the `DISPATCH_TEST_DATABASE_URL` server, which is where the launcher made it.
 The runner names `alice` and `bob` as the two dev sign-in logins, runs the driver in a child process, propagates its exit status, and stops the stack even when the driver fails.
 Its scratch directory is under `TMPDIR` and is removed after the stack stops.
-Under Bazel's deadline the runner hands its end (`LEGION_DEADLINE_END`, which `bazel/sh/deadline.sh` exports) to the stack's shared waits as `LEGION_PROOF_DEADLINE_MS`, so a drop that a backend outlives waits for that backend to leave until then; run with neither variable, such a drop fails at once, naming the backend.
+Under Bazel's deadline the runner hands the stack's shared waits that deadline's end (`LEGION_DEADLINE_END`, which `bazel/sh/deadline.sh` exports) less 5 s as `LEGION_PROOF_DEADLINE_MS`, so a drop that a backend outlives waits for that backend to leave until then, and a drop that gives up still names the backend before `deadline.sh`'s TERM; run with neither variable, such a drop fails at once, naming the backend.
 No fake roster is needed.
 For a negative control, set `DISPATCH_COUNT_FILTERS_BINARY` to the absolute path of an existing Dispatch binary; the launcher runs that binary on its own isolated database instead of this checkout's Dispatch, whether that one would come from `LEGION_ENVOY_STACK_BIN` or from a build.
 

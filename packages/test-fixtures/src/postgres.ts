@@ -119,7 +119,6 @@ interface Backend {
   readonly wait_event_type: string | null;
   readonly wait_event: string | null;
   readonly backend_start: Date | null;
-  readonly query: string | null;
 }
 
 /** PostgreSQL's 55006, object_in_use. */
@@ -169,13 +168,13 @@ async function dropOwned(server: string, name: string): Promise<void> {
   }
 }
 
-// testdb.Drop prints no statement text, which can hold a role's password (testdb.go:260-275).
-// This reads only the stack's own database, whose one client binds its values as parameters
-// ($n here) and whose migrations hold no credential, and the statement says what held the drop.
+// No statement text is read, as testdb.Drop reads none (testdb.go:260-263): ownDatabase makes the
+// database of every caller, from any Bun test to a capture script, a caller can open clients of
+// its own on it (kind-at-cut/capture.ts:80), and a statement can hold a role's password, which a
+// public CI log would then show.
 async function backendsOf(admin: SQL, name: string): Promise<Backend[]> {
   return await admin<Backend[]>`
-    select pid, application_name, backend_type, state, wait_event_type, wait_event,
-      backend_start, left(query, 200) as query
+    select pid, application_name, backend_type, state, wait_event_type, wait_event, backend_start
     from pg_stat_activity where datname = ${name} and pid <> pg_backend_pid() order by pid`;
 }
 
@@ -191,8 +190,7 @@ function described(backends: readonly Backend[]): string {
         `pid=${backend.pid} type=${backend.backend_type ?? "not visible"} ` +
         `application=${JSON.stringify(backend.application_name ?? "")} ` +
         `state=${backend.state ?? ""} wait=${wait} ` +
-        `started=${backend.backend_start?.toISOString() ?? "unknown"} ` +
-        `query=${JSON.stringify(backend.query ?? "")}`
+        `started=${backend.backend_start?.toISOString() ?? "unknown"}`
       );
     })
     .join("; ");
