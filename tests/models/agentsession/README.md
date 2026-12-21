@@ -263,8 +263,10 @@ quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-s
 ```
 
 The scheduled `formal-models-deep` job runs the deep stage, including TLC.
-Use `--stage exhaustive` to run the inductive baseline and each TLC witness and fault search without simulation:
+To run its TLC searches alone, without simulation, submit a [build Job](../README.md#build-jobs):
 
 ```sh
-MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth deep --stage exhaustive
+go -C tools run ./models/cmd/models job agentsession --depth deep --stage exhaustive \
+  --image 'docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e' \
+  | kubectl -n '<the build namespace>' create -f -
 ```

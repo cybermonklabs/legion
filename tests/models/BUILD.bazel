@@ -55,7 +55,7 @@ step_test(
     tags = ["no-sandbox"],
 )
 
-# Job test-arm64: runs the CI depth with its five-minute limit, as selected by matrix-leg.sh.
+# Job test-arm64: matrix-leg.sh runs the CI leg that models select gives, under its five-minute limit.
 # The target runs alone so other Bazel tests do not compete with the checkers for that budget.
 # keep
 step_test(
@@ -75,6 +75,7 @@ step_test(
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
+    env_inherit = ["MODELS_TOOLS_DIR"],
     tags = [
         "exclusive",
         "no-sandbox",
