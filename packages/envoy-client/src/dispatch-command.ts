@@ -612,7 +612,7 @@ export function parseCommand(
   io: { readText(path: string): string }
 ): ParsedCommand {
   const [command] = argv;
-  if (command === undefined || command === "--help") return { kind: "help" };
+  if (command === undefined) return { kind: "help" };
   const named = commandAt(argv);
   if (named === undefined) {
     const commands = [
