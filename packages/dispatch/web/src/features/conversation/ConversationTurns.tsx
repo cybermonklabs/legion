@@ -103,7 +103,6 @@ const ConversationTurn = memo(function ConversationTurn({
   actionFailure,
   askHead,
   asksUpdatedAt,
-  askHead,
   current,
   currentReplyId,
   editingCommentId,
