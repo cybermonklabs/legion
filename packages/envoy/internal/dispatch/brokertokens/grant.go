@@ -73,7 +73,9 @@ var errNoGrant = errors.New("brokertokens: a GitHub call through the airlock pro
 // HTTPClient is the client whose every call goes through the airlock proxy with the password of
 // the grant its context carries (WithGrant), and trusts the airlock authority alone: the proxy
 // answers each GitHub host with a certificate that authority signed, and no call of this client is
-// meant for any other host. A call whose context carries no grant is refused before it is sent.
+// meant for any other host. A call whose context carries no grant is refused before it is sent. A
+// CONNECT the proxy answers other than 200 opens no tunnel, so no request of the call leaves for
+// GitHub: the call answers a *TunnelRefused.
 // The transport speaks HTTP/1.1 alone and keeps its connections by the proxy's URL, password
 // included, so a tunnel one grant opened never carries another grant's call: an HTTP/2
 // connection would be pooled by its target host, and taken before the proxy is chosen. Protocols
@@ -93,6 +95,16 @@ func (c *Client) HTTPClient() *http.Client {
 	transport.Protocols = new(http.Protocols)
 	transport.Protocols.SetHTTP1(true)
 	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	transport.OnProxyConnectResponse = func(_ context.Context, _ *url.URL, _ *http.Request, answer *http.Response) error {
+		if answer.StatusCode == http.StatusOK {
+			return nil
+		}
+		refusal := &TunnelRefused{Status: answer.StatusCode, Code: answer.Header.Get("Cipher-Proxy-Code")}
+		if cipherclient.IsPolicyStale(refusal.Status, refusal.Code) {
+			refusal.retryAfter, _ = serverwait.Read(answer.Header, time.Now())
+		}
+		return refusal
+	}
 	return &http.Client{Transport: &policyProxyTransport{Transport: transport, log: c.log}}
 }
 
@@ -104,36 +116,45 @@ type policyProxyTransport struct {
 func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	retry := cipherclient.NewPolicyRetry()
 	resp, err := t.Transport.RoundTrip(req)
-	if err != nil || !unforwardedPolicyStale(resp) {
+	after, stale := proxyPolicyStale(resp, err)
+	if !stale {
 		return resp, err
 	}
 	hasBody := req.Body != nil && req.Body != http.NoBody
 	if hasBody && req.GetBody == nil {
-		return resp, nil
+		return resp, err
 	}
 
 	ctx, cancel := retry.Context(req.Context())
 	for {
-		after, _ := serverwait.Read(resp.Header, time.Now())
-		// Do not drain the proxy's refusal body. Closing it unread keeps the stale HTTP/1.1
-		// tunnel out of the connection pool.
-		_ = resp.Body.Close()
+		if resp != nil {
+			// Closing the refusal body unread keeps the stale HTTP/1.1 tunnel out of the pool.
+			_ = resp.Body.Close()
+		}
 		next := req.WithContext(ctx)
 		if hasBody {
-			next.Body, err = req.GetBody()
+			body, err := req.GetBody()
 			if err != nil {
 				cancel()
 				return nil, fmt.Errorf("reopen the request body after airlock HTTP 503 POLICY_STALE: %w", err)
 			}
+			next.Body = body
 		}
-		if err := retry.Wait(ctx, after, t.log, "send a request through the airlock proxy"); err != nil {
+		if waitErr := retry.Wait(ctx, after, t.log, "send a request through the airlock proxy"); waitErr != nil {
 			if hasBody {
 				_ = next.Body.Close()
 			}
 			cancel()
-			return nil, fmt.Errorf("airlock HTTP 503 POLICY_STALE: %w", err)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", waitErr, err)
+			}
+			return nil, fmt.Errorf("airlock HTTP 503 POLICY_STALE: %w", waitErr)
 		}
 		resp, err = t.Transport.RoundTrip(next)
+		after, stale = proxyPolicyStale(resp, err)
+		if stale {
+			continue
+		}
 		if err != nil {
 			cause := context.Cause(ctx)
 			retryEnded := ctx.Err() != nil && errors.Is(err, ctx.Err())
@@ -143,16 +164,27 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 			}
 			return resp, err
 		}
-		if !unforwardedPolicyStale(resp) {
-			resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
-			return resp, nil
-		}
+		resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
+		return resp, nil
 	}
 }
 
-func unforwardedPolicyStale(resp *http.Response) bool {
-	return cipherclient.IsPolicyStale(resp.StatusCode, resp.Header.Get("Cipher-Proxy-Code")) &&
-		resp.Header.Get("Cipher-Proxy-Forwarded") == "false"
+// A refused CONNECT carries no request. Inside a tunnel, require the proxy's explicit
+// confirmation that the request did not reach GitHub.
+func proxyPolicyStale(resp *http.Response, err error) (time.Duration, bool) {
+	if err != nil {
+		var refused *TunnelRefused
+		if errors.As(err, &refused) && cipherclient.IsPolicyStale(refused.Status, refused.Code) {
+			return refused.retryAfter, true
+		}
+		return 0, false
+	}
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Cipher-Proxy-Forwarded") != "false" ||
+		!cipherclient.IsPolicyStale(resp.StatusCode, resp.Header.Get("Cipher-Proxy-Code")) {
+		return 0, false
+	}
+	delay, _ := serverwait.Read(resp.Header, time.Now())
+	return delay, true
 }
 
 type cancelOnClose struct {
@@ -164,4 +196,21 @@ func (b *cancelOnClose) Close() error {
 	err := b.ReadCloser.Close()
 	b.cancel()
 	return err
+}
+
+// TunnelRefused is the airlock proxy's answer other than 200 to a CONNECT: it opened no tunnel,
+// so no request of the call left for the host the CONNECT names. Code is its Cipher-Proxy-Code,
+// such as GRANT_NOT_LIVE once the grant has ended.
+type TunnelRefused struct {
+	Status     int
+	Code       string
+	retryAfter time.Duration
+}
+
+func (e *TunnelRefused) Error() string {
+	text := "the airlock proxy refused the tunnel: " + http.StatusText(e.Status)
+	if e.Code != "" {
+		text += " (" + e.Code + ")"
+	}
+	return text
 }

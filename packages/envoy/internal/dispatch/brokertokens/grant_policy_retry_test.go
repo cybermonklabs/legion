@@ -85,3 +85,34 @@ func TestPolicyStaleProxyReplaysOnlyUnforwardedRequests(t *testing.T) {
 		})
 	}
 }
+
+func TestPolicyStaleProxyRetriesTunnelRefusal(t *testing.T) {
+	t.Parallel()
+	var connects atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			t.Errorf("got %s instead of CONNECT", r.Method)
+		}
+		if connects.Add(1) == 1 {
+			w.Header().Set("Cipher-Proxy-Code", "POLICY_STALE")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Cipher-Proxy-Code", "GRANT_NOT_LIVE")
+		w.WriteHeader(http.StatusProxyAuthRequired)
+	}))
+	t.Cleanup(proxy.Close)
+	proxyURL, err := url.Parse(proxy.URL)
+	require.NoError(t, err)
+	client := (&Client{}).HTTPClient()
+	t.Cleanup(client.CloseIdleConnections)
+	ctx := WithGrant(t.Context(), Grant{proxy: proxyURL})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.example.test/", nil)
+	require.NoError(t, err)
+	_, err = client.Do(req)
+	var refusal *TunnelRefused
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, http.StatusProxyAuthRequired, refusal.Status)
+	require.Equal(t, "GRANT_NOT_LIVE", refusal.Code)
+	require.EqualValues(t, 2, connects.Load())
+}
