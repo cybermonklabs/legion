@@ -156,7 +156,7 @@ func outageWriter(t *testing.T, f *fixture) func(*testing.T, map[string]any) []b
 	broker.Says(token, ciphertoken.Introspection{
 		Active: true, Session: "legion-daemon:UP", Person: "alice",
 		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"UP"},
-		Scope: ciphertoken.ScopeLegionStatus, ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		Scope: ciphertoken.ScopeLegionStatus, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
 		ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
 	})
 	account := filepath.Join(t.TempDir(), "account-token")
