@@ -9,7 +9,7 @@
 -- alter table defects drop column unmerged_task, drop column unmerged_head_proved_at;
 -- alter table defects drop constraint if exists defects_kind_check;
 -- alter table defects add constraint defects_kind_check check (kind in ('check', 'production', 'defect', 'request'));
--- delete from schema_version where version = 20261221082430;
+-- delete from schema_version where version = 20261221213720;
 -- commit;
 alter table defects drop constraint defects_kind_check;
 alter table defects add constraint defects_kind_check check (kind in ('check', 'production', 'defect', 'request', 'unmerged_head'));

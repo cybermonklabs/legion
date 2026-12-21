@@ -8,7 +8,7 @@
 --
 -- begin;
 -- update issues set close_wait = close_wait - 'enteredGeneration' where close_wait ? 'enteredGeneration';
--- delete from schema_version where version = 20261221080954;
+-- delete from schema_version where version = 20261221213719;
 -- commit;
 update issues
 set close_wait = coalesce(close_wait, '{}'::jsonb) || jsonb_build_object('entered', now(), 'enteredGeneration', generation)

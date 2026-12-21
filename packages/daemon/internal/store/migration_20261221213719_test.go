@@ -12,9 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-const closeEntryVersion = 20261221080954
+const closeEntryVersion = 20261221213719
 const closeEntryRelease = "the release that counts a read of an issue's checks only in the generation its entry was stamped in"
-const unmergedHeadVersion = 20261221082430
+const unmergedHeadVersion = 20261221213720
 const unmergedHeadRelease = "the release that records unmerged task commits"
 
 func TestTheUpgradeStampsTheEntryOfEachWaitingIssueWithNoneOfItsGeneration(t *testing.T) {
