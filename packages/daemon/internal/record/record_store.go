@@ -100,10 +100,10 @@ type Store interface {
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 	// MarkHoldBegan records at as when key's hold began (Hold.Since), on its row of issue_holds,
 	// replacing the time of any hold before it. It is the one writer of that row, and its callers
-	// are the engine's four moves into held (workflow's holdBegan): a failed claim's hold
-	// (claimFailed), the stop of a task (stopTask), a parent's hold before its retro
-	// (holdBeforeRetro) and the move of a task that leaves the issue held for another task's hold
-	// (arrive), each in the transaction that writes the hold. A write that keeps an issue already
+	// are the engine's three moves into held (workflow's holdBegan): a failed claim's hold
+	// (claimFailed), a parent's hold before its retro (holdBeforeRetro) and the move of a task
+	// that leaves the issue held for another task's hold (arrive), each in the transaction that
+	// writes the hold. A write that keeps an issue already
 	// held in held does not call it, so the hold keeps the moment it began. PutStanding names the row
 	// nowhere, so no copy of an issue read before the hold can write its time away.
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error

@@ -52,16 +52,15 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 // to merge, which moves no ref, so a row that runs again changes nothing. A merge GitHub refuses as
 // a conflict is no refusal: the branch stands on the needs that joined. Each start of the task
 // queues the row (workflow's Engine.start), the first and a start again, so a need a later version
-// gave a stopped task is joined into its branch when it starts again. A task none of whose steps
+// gave a task that waits is joined into its branch when the task starts. A task none of whose steps
 // implements then gets its pull request from Legion, where its branch holds work its base lacks
 // (openTaskPullRequest), since no step of it opens one. Once its merges end, the end of the join is
 // applied as a fact (intake.TaskJoined, joined) at the row's own generation, naming the branch,
 // the needs it joined,
 // each need GitHub refused as a conflict and whether the join branch merged into the task's branch
 // (joinBranchAt): the workflow writes those on the task, for its first step to repair, and starts the
-// step that waits for that join, and changes nothing where the task no longer waits for it, a task
-// a stop and a later version changed while the row joined, whose start again queued a join of its
-// own, or a run a re-admission carried to the next generation, whose join the settle of that
+// step that waits for that join, and changes nothing where the task no longer waits for it, as for
+// a run a re-admission carried to the next generation, whose join the settle of that
 // re-admission queued again there (workflow's joinAgain). The row acts for the task's current
 // attempt alone: it reads the task in one read-only transaction before it reads or writes anything
 // on GitHub, and finishes without acting (no ref, no merge, no fact, no retry) where the task is

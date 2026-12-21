@@ -824,7 +824,7 @@ func pendingID(p *Delivery) string {
 // no entry carries no news, so it is refused behind such a task as behind any untaken task.
 //
 // The fifth is a phase worker's task of another plan task of the same run at a lower entry
-// (Delivery.SupersededByPlanTask). A version that replaces a stopped task can leave the issue in
+// (Delivery.SupersededByPlanTask). A version that replaces a task can leave the issue in
 // the same phase and run. The step fence (Deps.StepStands) then keeps a held resume, which
 // carries no entry, although its plan task is gone. The newer entry's start takes its place while
 // nothing of the held task is in the agent's hands. StartedBy queues the replacing start under
@@ -2570,8 +2570,9 @@ type rolePhase struct {
 // roleEntry is the phase entry of the claim's pending task (Delivery.Entry), 0 where it has none:
 // what, beside the launch, a role's definition can change across. A later version of the plan
 // changes no role that a running task's steps name (plan.RunningChange), so the type of a plan's
-// role changes only once its task stopped, and the task's next start raises a new entry of the
-// role's step; that start goes to the process the claim already runs, which no launch replaces.
+// role changes only where no running task's steps name it, and the next start of the role's step
+// raises a new entry of that step; that start goes to the process the claim already runs, which
+// no launch replaces.
 func (m *Machine) roleEntry() int64 {
 	if p := m.claim.Pending; p != nil {
 		return p.Entry

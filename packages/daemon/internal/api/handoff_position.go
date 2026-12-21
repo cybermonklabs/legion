@@ -305,8 +305,8 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 			// count of tasks, by the rule the workflow reads its task's standing with
 			// (workflow's TaskScope.standing, over record.StandingOfTask), on the line that
 			// task walks, read from the plan as the workflow reads it (walkOfTask): a task
-			// whose agent runs no step, a late report, a step that waits or a stopped task
-			// among them, stands where its own place puts it. The merger's owed completion in
+			// whose agent runs no step, a late report or a step that waits among them,
+			// stands where its own place puts it. The merger's owed completion in
 			// verifying reaches the workflow rather than being refused as a finished task's,
 			// by the case of record.StandingOfTask that holds it.
 			pos.phase, pos.hold = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], pos.merges))
@@ -327,7 +327,7 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 // completingTask is the task of stored whose step a completion is of. Where ran is true, it is the
 // task of run, the run the caller read for the completing claim (record.Store.RunOfClaim): that
 // claim's open run at the issue's generation, else its latest run there, which a completion reports
-// that arrives after its run ended or its task was stopped. Where ran is false, it is the task that
+// that arrives after its run ended. Where ran is false, it is the task that
 // merges (record.StoredPlan.MergingTask). ok is false where that task is not a task of stored: the
 // completion is of no step of the plan.
 func completingTask(stored *record.StoredPlan, run record.Run, ran bool) (record.PlanTask, bool) {

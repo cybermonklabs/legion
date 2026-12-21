@@ -4549,9 +4549,7 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // worker's, which carries that phase's task (workflow.StartOrOwe), and the live sessions of a
 // member's other roles are exactly what the design keeps so that a person can still talk to any of
 // them. Those rows carry no task and wait for no slot, so each is claimable at once and a role
-// with nothing to do comes back and is told nothing. The role of a held member's stopped task's
-// step is queued with them, and its start finishes at the outbox, where every start of a role is
-// run (workflow.StoppedStepRole): that role starts again only when its task does.
+// with nothing to do comes back and is told nothing.
 //
 // Such a role comes back only where it holds a claim row, which is the durable record that the
 // role has run: a re-admission clears the generation's facts — record.Store.ClearTreeGeneration
@@ -4771,7 +4769,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		// above began, and the merge step of a member held from merging, which the linger left
 		// open and the hold's retry goes on with. No step starts for a member R9 moved to
 		// awaiting_children above, which never reaches here, nor there for a member its plan
-		// holds, a stopped task or a parent held for its children.
+		// holds, a parent held for its children.
 		if err := a.engine.StartStepRecord(ctx, tx, member); err != nil {
 			return err
 		}

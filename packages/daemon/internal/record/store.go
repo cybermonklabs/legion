@@ -161,9 +161,9 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments. The merge snapshot reads as the empty Merge where none
 // stands. After the slot binding comes the time the issue's hold began (Hold.Since), read off
-// issue_holds, which only the engine's four moves into held write (MarkHoldBegan: a failed claim's
-// hold, the stop of a task, a parent's hold before its retro and the move of a task that leaves the
-// issue held for another task's hold); the lookup runs only where the copy names the phase the
+// issue_holds, which only the engine's three moves into held write (MarkHoldBegan: a failed claim's
+// hold, a parent's hold before its retro and the move of a task that leaves the issue held for
+// another task's hold); the lookup runs only where the copy names the phase the
 // hold came from (held_from), so a hold whose origin the record does not know, which began before
 // this release and which no move of it begins, reads no time an earlier hold left in the table
 // (Hold). Its last three columns are no columns of issues: the tasks of the plan rows of its
@@ -631,7 +631,7 @@ func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue, sta
 }
 
 // readStepRows is the read query makes of issue's plan rows at issue.Key and issue.Generation
-// (runningStepsSQL, stoppedStepSQL), decoded as pods.DecodeRunning reads it; what names what the
+// (runningStepsSQL), decoded as pods.DecodeRunning reads it; what names what the
 // read is of in its error. query is one of the SQL texts built at init.
 func readStepRows(ctx context.Context, tx pgx.Tx, query builtSQL, what string, issue Issue) ([]pods.RunningRow, bool, error) {
 	var raw []byte
