@@ -321,12 +321,7 @@ function showsNew(sent: AnswersSent, next: ShownAnswers): boolean {
   if (sent.words === undefined || next.words === undefined) {
     return withoutReadLine(shown) !== withoutReadLine(next.text);
   }
-  const readBecameComplete =
-    sent.snapshot !== undefined &&
-    next.snapshot !== undefined &&
-    wasReadCut(sent.snapshot) &&
-    !wasReadCut(next.snapshot);
-  return readBecameComplete || sessionAnswersChanged(sent.words, next.words, next.since);
+  return sessionAnswersChanged(sent.words, next.words, next.since);
 }
 
 /** Whether `value` is an array of strings. */

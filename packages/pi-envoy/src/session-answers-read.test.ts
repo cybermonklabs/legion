@@ -371,6 +371,51 @@ test.each(["wider cut", "complete read"])(
   }
 );
 
+test.each(["retracted", "aged out"])(
+  "a complete read with unchanged words does not fill the old cut after an answer is %s",
+  async (reason) => {
+    let now = NOW;
+    const removed = writtenBefore(71, "m-removed", "Keep this in mind.");
+    const newer = writtenBefore(1, "m-new", "Check the docs. ".padEnd(4_500, "x"));
+    const omitted = writtenBefore(2, "m-omitted", "Review the changelog. ".padEnd(4_500, "y"));
+    let items = [removed];
+    let total = 1;
+    const read = dispatchReading(
+      (session) =>
+        Response.json({
+          session_id: session,
+          since: new Date(now - 72 * 3_600_000).toISOString(),
+          total,
+          items,
+        }),
+      () => now
+    );
+    const request = requestOf(read, noBranch, {});
+    const initial = [skill, ask];
+    expect(JSON.stringify(await withSessionAnswers(initial, request))).toContain(removed.text);
+
+    items = [newer, omitted];
+    total = 3;
+    const turn = [...initial, readCall, readResult];
+    const cut = JSON.stringify((await withSessionAnswers(turn, request))?.at(-1));
+    expect(cut).toContain(newer.text);
+    expect(cut).not.toContain(omitted.text);
+    expect(cut).not.toContain("Direct message m-removed");
+
+    total = 2;
+    if (reason === "aged out") now += 2 * 3_600_000;
+    const next = await withSessionAnswers([...turn, grepCall, grepResult], request);
+    if (reason === "aged out") {
+      expect(next?.at(-1)).toBe(grepResult);
+    } else {
+      const complete = JSON.stringify(next?.at(-1));
+      expect(complete).toContain("Items no longer in the latest read: Direct message m-removed");
+      expect(complete).not.toContain("Check the docs.");
+      expect(complete).not.toContain("Review the changelog.");
+    }
+  }
+);
+
 test("a second oversized item appends an update counting both items without printing their words", async () => {
   const first = writtenBefore(2, "m-first", "w".repeat(9_000));
   let items = [first];
