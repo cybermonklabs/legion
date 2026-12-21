@@ -201,15 +201,14 @@ The tree-cleared member of a re-admitted root (p-guarantee-reach PR-9) is one of
 writes `completed := at`, so the row reads not completed and the run's report stays owed (M3); `report_releases` states
 `completed ≠ 0` only where `at ≠ 0` and takes no premise (production event times are positive).
 
-The stall `SettleUnfixed` reads the stepping the settle's first two passes leave (`Close.settleFix`: the settle of the
-attestations, then the owner's sign-offs run to rest). Before Go 812d36f2 the pass settled again only the tasks its loop
-moved, and a move of a task `a` could leave the join of a task `b` that needs `a` stale, which only the next attestation
-settle rejoined: [Witnesses/SignOffSettleUnfixed.lean](Witnesses/SignOffSettleUnfixed.lean) plants that pass
-(`targetedSignOffs`) and refutes it at such a state (`refutes`). The pass run to rest settles the attestations again after
-each pass that moved a task, so at that state the stall reads the same after the sign-offs as after the attestation settle
-alone (`readings_agree`, with `Inv`, in `closeProgress_step`'s domain with no engine acts, `close_premises`); `control` is
-the same state with `b` joined at `a`'s new head. `Close.settleUnfixed_settleFix` proves the two readings agree where the
-plan does not attest or no task stands signed off after the settle of the attestations; no proof reads it.
+The stall `SettleUnfixed` reads the stepping the settle of the attestations leaves (`Close.settleFix`): its round, the
+pass, then the owner's sign-off pass, repeated until a round changes nothing. Before Go 812d36f2 the sign-off pass
+settled again only the tasks its loop moved, and a move of a task `a` could leave the join of a task `b` that needs `a`
+stale, which only the next attestation settle rejoined: [Witnesses/SignOffSettleUnfixed.lean](Witnesses/SignOffSettleUnfixed.lean)
+plants that pass (`targetedSignOffs`) and refutes it at such a state (`refutes`). Each round settles the attestations
+after the sign-off pass before it, so at that state the stall does not hold after the settle (`readings_agree`, with
+`Inv`, in `closeProgress_step`'s domain with no engine acts, `close_premises`); `control` is the same state with `b`
+joined at `a`'s new head.
 
 ## The input's contracts
 
