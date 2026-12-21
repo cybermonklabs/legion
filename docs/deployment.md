@@ -1418,7 +1418,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `AGENT_SECRETS_MACHINE_AUDIENCE` | removes | The audience that identity is proved for. |
 | `AGENT_SECRETS_POOL_ACCOUNT` | removes | The account a pool identity is proved as. |
 | `AGENT_SECRETS_POOL_AUDIENCE` | removes | The audience a pool identity is proved for. |
-| `GIT_CONFIG_COUNT` | removes | Git configuration carried in the environment outranks every file a repository holds and can name a credential helper, so provisioning strips the same names from the git commands it runs. |
+| `GIT_CONFIG_COUNT` | removes | A pane has its own Git credentials; it does not inherit the daemon's numbered Git configuration. |
 | `GIT_CONFIG_KEY_*` | removes | The numbered keys that count names. |
 | `GIT_CONFIG_VALUE_*` | removes | The numbered values beside them. |
 | `GIT_CONFIG_PARAMETERS` | removes | The other form of the same thing. |
