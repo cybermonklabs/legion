@@ -268,12 +268,23 @@ theorem returnLacking_forward_asked_of_flags (st : Stepping) (hc : Contract st.s
           contradiction
       have hlack : readLacksInput st.s (Waited X) = readLacksInput st.s X := by rfl
       have hunread : unreadable st.s (Waited X) = unreadable st.s X := by rfl
+      have hstate : (Waited X).state = X.state := rfl
+      have hmain : onMain (Waited X) = onMain X := rfl
+      have himpl : implements (Waited X) = implements X := rfl
+      have hstands : readStands st.s (Waited X) = readStands st.s X := rfl
+      have hfrom : movedFrom (Waited X) X.joinedHead = movedFrom X X.joinedHead := rfl
       have hmoved : passMoved st.s (Waited X) = passMoved st.s X := by
-        simp only [passMoved, Waited, hpass, beq_self_eq_true, Bool.true_or]
+        change ((X.state == TaskPassed || waitsAtMergeGate (Waited X)) &&
+          readStands st.s (Waited X) && movedFrom (Waited X) X.joinedHead) =
+          ((X.state == TaskPassed || waitsAtMergeGate X) &&
+            readStands st.s X && movedFrom X X.joinedHead)
+        simp only [hpass, beq_self_eq_true, Bool.true_or, hstands, hfrom]
       have hreturn : returnsLacking st.s (Waited X) = returnsLacking st.s X := by
-        simp only [returnsLacking, hlack, hunread, hmoved, Waited, hpass, beq_self_eq_true, Bool.true_or]
+        simp only [returnsLacking, hmain, hstate, hpass, beq_self_eq_true, Bool.true_or,
+          hlack, himpl, hunread, hmoved]
       have hrejoin : rejoinsUnread st.s (Waited X) = rejoinsUnread st.s X := by
-        simp only [rejoinsUnread, hunread, hmoved, Waited, hpass, beq_self_eq_true, Bool.true_or]
+        simp only [rejoinsUnread, hmain, hstate, hpass, beq_self_eq_true, Bool.true_or,
+          himpl, hunread, hmoved]
       have hforward : forwardWaits (returnLacking st).s (Waited X) = forwardWaits st.s X := by
         simp [forwardWaits, Waited, ha, hl, hpass, onMain, onMainByOwnPullRequest, forwardDue]
       rw [(returnLacking_verifying_guards st hc hv ha hl (Waited X)).1, hreturn] at hr
