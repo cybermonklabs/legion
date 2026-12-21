@@ -1103,35 +1103,35 @@ tools:
   # row below for the repositories lean_linux_amd64 and lean_linux_arm64, and refuses the fetch
   # where lean-toolchain names another release, so the row answers to that file. The digest is the
   # one GitHub records for this release asset. The tarball holds the toolchain under
-  # lean-4.35.0-linux/.
+  # lean-4.34.1-linux/.
   - name: lean
-    version: 4.35.0
-    digest: 7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d
-    digest_of: the release tarball lean-4.35.0-linux.tar.zst, whole
+    version: 4.34.1
+    digest: 47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4
+    digest_of: the release tarball lean-4.34.1-linux.tar.zst, whole
     primary_source: github-release
-    primary: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst
+    primary: https://github.com/leanprover/lean4/releases/download/v4.34.1/lean-4.34.1-linux.tar.zst
     primary_digest: ""
     primary_digest_of: ""
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst
+    mirror_from: https://github.com/leanprover/lean4/releases/download/v4.34.1/lean-4.34.1-linux.tar.zst
     mirror_member: ""
 
   # The Lean toolchain for an arm64 machine: the release of the row above, built for aarch64. The
   # digest is the one GitHub records for this release asset.
   - name: lean-aarch64
-    version: 4.35.0
-    digest: c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028
-    digest_of: the release tarball lean-4.35.0-linux_aarch64.tar.zst, whole
+    version: 4.34.1
+    digest: fdb974c2cdb4627e090d5d4007b913e09d13c4868720fb5594e22808b3de9e37
+    digest_of: the release tarball lean-4.34.1-linux_aarch64.tar.zst, whole
     primary_source: github-release
-    primary: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux_aarch64.tar.zst
+    primary: https://github.com/leanprover/lean4/releases/download/v4.34.1/lean-4.34.1-linux_aarch64.tar.zst
     primary_digest: ""
     primary_digest_of: ""
     primary_member: ""
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux_aarch64.tar.zst
+    mirror_from: https://github.com/leanprover/lean4/releases/download/v4.34.1/lean-4.34.1-linux_aarch64.tar.zst
     mirror_member: ""
 
   # natscli, the `nats` command packages/daemon/internal/notify/testdata/publish/capture.sh sends its
