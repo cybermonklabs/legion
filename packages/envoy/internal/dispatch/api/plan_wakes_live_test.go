@@ -289,8 +289,7 @@ func proveLivePlanWakes(t *testing.T, binary, scenario, control string) {
 	changes = changes[:0]
 	for _, item := range waiting {
 		change := planItemChange{ItemID: item.ID, Revision: item.Version, State: new(docs.OwnerItemOpen)}
-		if item.Block == "time" {
-			// Keep the time wait unchanged. An unrelated field still counts as a holder write.
+		if item.Block == "time" || item.Block == "answer" {
 			change.State = nil
 			change.RequestedBy = &docs.OwnerItemRequest{Person: "alice", Link: "https://example.com/requests/1"}
 		}
@@ -299,7 +298,7 @@ func proveLivePlanWakes(t *testing.T, binary, scenario, control string) {
 	checkIn("holder checks in after the second repeat", changes)
 	for block, item := range readItems() {
 		wantState := "open"
-		if block == "time" {
+		if block == "time" || block == "answer" {
 			wantState = "waiting"
 		}
 		if item.State != wantState || item.Version != waiting[block].Version+1 {
@@ -308,7 +307,16 @@ func proveLivePlanWakes(t *testing.T, binary, scenario, control string) {
 	}
 	r.notifyScheduler(t)
 	r.passAt(t, "old third hourly deadline after the holder's writes", stopAt)
-	r.wave(t, "no more repeats after holder writes", actor, nil, false)
+	r.wave(t, "unchanged waits do not repeat or send a second terminal wake", actor, nil, false)
+
+	answer := readItems()["answer"]
+	checkIn("set a new check time for the answered ask", []planItemChange{
+		{ItemID: answer.ID, Revision: answer.Version, CheckAt: new(stopAt.Add(time.Hour))},
+	})
+	r.items[answer.ID] = readItems()["answer"]
+	r.notifyScheduler(t)
+	r.passAt(t, "probe the newly set wait on the answered ask", stopAt.Add(time.Second))
+	r.wave(t, "new check time starts a new wait", actor, map[string]string{answer.ID: "ask_answered"}, false)
 }
 
 type livePlanWakeRig struct {

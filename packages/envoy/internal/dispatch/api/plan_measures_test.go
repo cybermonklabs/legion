@@ -133,6 +133,67 @@ func TestGoalMeasuresJudgesTheDecisionAgainstTheFirstRequester(t *testing.T) {
 	}
 }
 
+func TestGoalMeasuresReadsConfirmationAfterRequesterChanges(t *testing.T) {
+	t.Parallel()
+	from := time.Now().UTC().Truncate(time.Microsecond)
+	fake := clocktest.New(from)
+	handler, _, _ := newTestServer(t, testServerOptions{clock: fake})
+	issue := createPlainIssue(t, handler, "MEAS")
+	createIssueDocument(t, handler, issue, "plan.md", `
+:::plan_task{#first}
+Drop with the original requester's decision.
+:::
+
+:::plan_task{#second}
+Drop without the original requester's decision.
+:::
+`)
+	decision := createIssueDocument(t, handler, issue, "decision.md", "Alice decided to cancel the work.\n")
+	link := "dispatch://" + issue + "/artifact/" + decision.Slug + "@v1"
+	root := "/api/v2/issues/" + issue
+	update := func(key string, fields func(block string) map[string]any) {
+		t.Helper()
+		fake.Advance(time.Minute)
+		read := dispatchRequest(t, handler, http.MethodGet, root+"/items", nil, "alice")
+		requireTaken(t, "read owner items", read, http.StatusOK)
+		items := decodeBody[struct {
+			Items []checkedPlanItem `json:"items"`
+		}](t, read).Items
+		if len(items) != 2 {
+			t.Fatalf("read %d owner items, want two", len(items))
+		}
+		changes := make([]map[string]any, 0, len(items))
+		for _, item := range items {
+			change := fields(item.Block)
+			change["item_id"], change["revision"] = item.ID, item.Version
+			changes = append(changes, change)
+		}
+		reply := keyedRequest(t, handler, http.MethodPost, root+"/plan-updates",
+			map[string]any{"note": key, "changes": changes}, "alice", key)
+		requireTaken(t, key, reply, http.StatusOK)
+	}
+	for _, person := range []string{"alice", "bob"} {
+		update("request-"+person, func(string) map[string]any {
+			return map[string]any{"requested_by": map[string]string{
+				"person": person, "link": "https://example.com/request-" + person,
+			}}
+		})
+	}
+	update("drop-with-decisions", func(block string) map[string]any {
+		decider := "alice"
+		if block == "second" {
+			decider = "bob"
+		}
+		return map[string]any{"state": "dropped", "reason": "Do not run it",
+			"decided_by": map[string]string{"person": decider, "link": link}}
+	})
+	address := goalMeasuresURL(from, fake.Now().Add(time.Minute), url.Values{"issue": {issue}})
+	got := readGoalMeasureEvidence(t, dispatchRequest(t, handler, http.MethodGet, address, nil, "alice"))["unconfirmed_drops"]
+	if len(got) != 1 || got[0].BlockID != "second" {
+		t.Fatalf("unconfirmed drops = %+v, want only the drop Alice did not decide", got)
+	}
+}
+
 func TestGoalMeasuresLateWaitGraceUsesRecordedWakeTimeAndProvenHolder(t *testing.T) {
 	t.Parallel()
 	woke := measuresStart.Add(time.Hour)
@@ -377,8 +438,9 @@ func seedMeasureWake(t *testing.T, database *store.Store, issue, goal, item, rea
 			'issue', $1::text, 'item_id', $3::uuid, 'revision', $4::bigint, 'reason', $5::text), false, $6
 		from wake returning id
 	)
-	insert into plan_goal_wakes (wake_id, goal_id, issue_key, item_id, revision, reason, terminal, due_at, event_id, holder_session)
-	select wake.id, $2, $1, $3, $4, $5, $5 not in ('check_due', 'check_repeat'), $6::timestamptz - interval '15 minutes', event.id, $7 from wake, event
+	insert into plan_goal_wakes (wake_id, goal_id, issue_key, item_id, revision, reason, terminal, due_at, event_id, holder_session, wait_started_at)
+	select wake.id, $2, $1, $3, $4, $5, $5 not in ('check_due', 'check_repeat'), $6::timestamptz - interval '15 minutes',
+		event.id, $7, case when $5 not in ('check_due', 'check_repeat') then $6::timestamptz end from wake, event
 	returning wake_id::text, event_id`, issue, goal, item, revision, reason, at, measuresHolder).Scan(&wakeID, &eventID); err != nil {
 		t.Fatalf("seed %s wake: %v", reason, err)
 	}

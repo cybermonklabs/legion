@@ -46,7 +46,7 @@ func (s *Service) goalWakePass(ctx context.Context) time.Time {
 	}
 	var next *time.Time
 	if err := s.store.Pool.QueryRow(ctx, `select case when exists (select 1 from plan_goal_wait_inputs) then $1::timestamptz
-		else (select min(due_at) from plan_goal_wakes where event_id is null) end`, now).Scan(&next); err != nil {
+		else (select min(due_at) from plan_goal_wakes where event_id is null and due_at is not null) end`, now).Scan(&next); err != nil {
 		if ctx.Err() != nil {
 			return time.Time{}
 		}
@@ -59,27 +59,27 @@ func (s *Service) goalWakePass(ctx context.Context) time.Time {
 	return *next
 }
 
-// Each input is removed in the statement that schedules its matching waits. The initial probe
-// handles items that commit later. A terminal event can have an earlier timestamp than a wait
-// whose first probe missed its commit; schedule another probe, not a stale terminal reason.
+// The initial probe finds terminal targets that committed before their waiting items. A terminal
+// input from before the wait may describe a finished target that reopened; probe its current state.
 const scheduleTerminalGoalWakes = `
 	with inputs as materialized (
 		select id, kind, ref, reason, happened_at from plan_goal_wait_inputs order by id limit $1 for update skip locked
 	), matches as (
-		select distinct on (g.goal_id, i.item_id, i.revision)
-			g.goal_id, i.issue_key, i.item_id, i.revision,
-			case when i.updated_at <= n.happened_at then n.reason end as reason
+		select distinct on (w.wake_id) w.wake_id,
+			case when w.wait_started_at <= n.happened_at then n.reason end as reason
 		from inputs n join plan_owner_items i on i.waits_on->>'kind' = n.kind and i.waits_on->>'ref' = n.ref
-		join dispatch_goals g on g.issue_key = i.issue_key and g.ended_at is null
+		join plan_goal_wakes w on w.item_id = i.item_id and w.revision = i.revision
+			and w.terminal and w.event_id is null and w.reason is null
 		where i.state = 'waiting' and i.archived_at is null
-		order by g.goal_id, i.item_id, i.revision, (i.updated_at <= n.happened_at) desc, n.id
+		order by w.wake_id, (w.wait_started_at <= n.happened_at) desc, n.id
 	), queued as (
-		insert into plan_goal_wakes (goal_id, issue_key, item_id, revision, terminal, reason, due_at)
-		select goal_id, issue_key, item_id, revision, true, reason, $2 from matches
-		on conflict (goal_id, item_id, revision) where terminal do update set reason = excluded.reason
-		where plan_goal_wakes.event_id is null and plan_goal_wakes.reason is null and excluded.reason is not null
+		update plan_goal_wakes w set due_at = least(w.due_at, $2), reason = m.reason
+		from matches m where w.wake_id = m.wake_id and w.event_id is null and w.reason is null
+		returning 1
+	), consumed as (
+		delete from plan_goal_wait_inputs i using inputs n where i.id = n.id
 	)
-	delete from plan_goal_wait_inputs i using inputs n where i.id = n.id`
+	select pg_notify('plan_goal_wakes', '') from queued limit 1`
 
 type dueGoalWake struct {
 	ID, Issue string
@@ -137,6 +137,13 @@ func (s *Service) issueGoalWake(ctx context.Context, row dueGoalWake, now time.T
 		wake.Reason, err = terminalGoalWakeReason(ctx, tx, kind, ref)
 		if err != nil {
 			return err
+		}
+		if wake.Reason == "" {
+			// Keep the probe parked so a later terminal input can arm it, even after an unrelated edit.
+			if _, err := tx.Exec(ctx, `update plan_goal_wakes set due_at = null where wake_id = $1`, row.ID); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
 		}
 	}
 	if wake.Reason == "" {

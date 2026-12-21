@@ -113,7 +113,7 @@ func seedTerminalWake(t *testing.T, rig *roleRig, holder, kind, target, reason s
 	event := seedIssuedWake(t, rig, "TT-1", firstGoalID, holder, architect)
 	if _, err := rig.database.Pool.Exec(t.Context(), `
 		with issued as (
-			update plan_goal_wakes set terminal = true, target_kind = $2, target_ref = $3, reason = $4
+			update plan_goal_wakes set terminal = true, wait_started_at = due_at, target_kind = $2, target_ref = $3, reason = $4
 			where event_id = $1 returning event_id
 		)
 		update events set payload = payload - 'reason' where id in (select event_id from issued)

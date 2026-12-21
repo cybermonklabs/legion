@@ -1,3 +1,4 @@
+-- Keep a terminal wake's identity through edits that do not change what the item waits on.
 CREATE TABLE plan_goal_wakes (
     wake_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     goal_id uuid NOT NULL REFERENCES dispatch_goals (goal_id) ON DELETE CASCADE,
@@ -6,18 +7,21 @@ CREATE TABLE plan_goal_wakes (
     revision bigint NOT NULL CHECK (revision > 0),
     terminal boolean NOT NULL,
     reason text,
-    due_at timestamptz NOT NULL,
+    due_at timestamptz,
+    wait_started_at timestamptz,
     event_id bigint UNIQUE,
     holder_session text NOT NULL DEFAULT '',
     architect_route boolean NOT NULL DEFAULT false,
     delivery_session text,
     target_kind text,
-    target_ref text
+    target_ref text,
+    CHECK (terminal OR due_at IS NOT NULL),
+    CHECK (terminal = (wait_started_at IS NOT NULL))
 );
 
 CREATE UNIQUE INDEX plan_goal_terminal_wake ON plan_goal_wakes (goal_id, item_id, revision) WHERE terminal;
 CREATE UNIQUE INDEX plan_goal_check_wake ON plan_goal_wakes (goal_id, item_id, revision, due_at) WHERE NOT terminal;
-CREATE INDEX plan_goal_wake_due ON plan_goal_wakes (due_at, wake_id) WHERE event_id IS NULL;
+CREATE INDEX plan_goal_wake_due ON plan_goal_wakes (due_at, wake_id) WHERE event_id IS NULL AND due_at IS NOT NULL;
 CREATE INDEX plan_goal_wake_pending_item ON plan_goal_wakes (item_id) WHERE event_id IS NULL;
 CREATE INDEX plan_goal_wake_pending_goal ON plan_goal_wakes (goal_id) WHERE event_id IS NULL;
 
@@ -91,7 +95,8 @@ BEGIN
         END IF;
         unchanged_wait := OLD.state = 'waiting' AND NEW.state = 'waiting'
             AND OLD.waits_on = NEW.waits_on AND OLD.check_at = NEW.check_at
-            AND OLD.holder_session = NEW.holder_session AND OLD.archived_at IS NULL;
+            AND OLD.holder_session = NEW.holder_session
+            AND OLD.archived_at IS NULL AND NEW.archived_at IS NULL;
     END IF;
     SELECT goal_id INTO active_goal FROM dispatch_goals
         WHERE issue_key = NEW.issue_key AND ended_at IS NULL;
@@ -99,16 +104,19 @@ BEGIN
         SELECT due_at, reason INTO previous_due, previous_reason FROM plan_goal_wakes
             WHERE item_id = NEW.item_id AND goal_id = active_goal AND NOT terminal AND event_id IS NULL
             ORDER BY due_at LIMIT 1;
+        UPDATE plan_goal_wakes SET revision = NEW.revision
+            WHERE item_id = NEW.item_id AND goal_id = active_goal AND terminal AND event_id IS NULL;
     END IF;
     IF TG_OP = 'UPDATE' THEN
-        DELETE FROM plan_goal_wakes WHERE item_id = NEW.item_id AND event_id IS NULL;
+        DELETE FROM plan_goal_wakes WHERE item_id = NEW.item_id AND event_id IS NULL
+            AND (NOT terminal OR NOT unchanged_wait);
     END IF;
     IF NEW.state <> 'waiting' OR NEW.archived_at IS NOT NULL OR active_goal IS NULL THEN
         RETURN NEW;
     END IF;
-    IF NEW.waits_on->>'kind' <> 'time' THEN
-        INSERT INTO plan_goal_wakes (goal_id, issue_key, item_id, revision, terminal, due_at)
-        VALUES (active_goal, NEW.issue_key, NEW.item_id, NEW.revision, true, clock_timestamp())
+    IF NOT unchanged_wait AND NEW.waits_on->>'kind' <> 'time' THEN
+        INSERT INTO plan_goal_wakes (goal_id, issue_key, item_id, revision, terminal, due_at, wait_started_at)
+        VALUES (active_goal, NEW.issue_key, NEW.item_id, NEW.revision, true, clock_timestamp(), NEW.updated_at)
         ON CONFLICT DO NOTHING;
     END IF;
     writing_holder := coalesce(NEW.updated_by->'act'->>'session',
@@ -139,10 +147,11 @@ BEGIN
         DELETE FROM plan_goal_wakes WHERE goal_id = NEW.goal_id AND event_id IS NULL;
         RETURN NEW;
     END IF;
-    INSERT INTO plan_goal_wakes (goal_id, issue_key, item_id, revision, terminal, reason, due_at)
+    INSERT INTO plan_goal_wakes (goal_id, issue_key, item_id, revision, terminal, reason, due_at, wait_started_at)
     SELECT NEW.goal_id, i.issue_key, i.item_id, i.revision, lane.terminal,
            CASE WHEN NOT lane.terminal THEN 'check_due' END,
-           CASE WHEN lane.terminal THEN clock_timestamp() ELSE i.check_at END
+           CASE WHEN lane.terminal THEN clock_timestamp() ELSE i.check_at END,
+           CASE WHEN lane.terminal THEN i.updated_at END
     FROM plan_owner_items i CROSS JOIN (VALUES (false), (true)) AS lane(terminal)
     WHERE i.issue_key = NEW.issue_key AND i.state = 'waiting' AND i.archived_at IS NULL
       AND (NOT lane.terminal OR i.waits_on->>'kind' <> 'time')
@@ -155,10 +164,11 @@ CREATE TRIGGER arm_plan_goal_wakes AFTER INSERT OR UPDATE OF ended_at ON dispatc
     FOR EACH ROW EXECUTE FUNCTION arm_plan_goal_wakes();
 
 -- A Dispatch that already issued goals can have waits when this migration first runs.
-INSERT INTO plan_goal_wakes (goal_id, issue_key, item_id, revision, terminal, reason, due_at)
+INSERT INTO plan_goal_wakes (goal_id, issue_key, item_id, revision, terminal, reason, due_at, wait_started_at)
 SELECT g.goal_id, i.issue_key, i.item_id, i.revision, lane.terminal,
        CASE WHEN NOT lane.terminal THEN 'check_due' END,
-       CASE WHEN lane.terminal THEN clock_timestamp() ELSE i.check_at END
+       CASE WHEN lane.terminal THEN clock_timestamp() ELSE i.check_at END,
+       CASE WHEN lane.terminal THEN i.updated_at END
 FROM plan_owner_items i JOIN dispatch_goals g USING (issue_key)
 CROSS JOIN (VALUES (false), (true)) AS lane(terminal)
 WHERE i.state = 'waiting' AND i.archived_at IS NULL AND g.ended_at IS NULL
