@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
 func TestGitHubSessionRequiresAPrivateRuntimeDirectory(t *testing.T) {
@@ -90,11 +92,7 @@ func TestGitHubSessionDoesNotStartWithoutAnAirlockGrant(t *testing.T) {
 
 func githubSessionTestDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "ghs-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testtmp.Dir(t, githubSessionSocket)
 	canonical, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		t.Fatal(err)
