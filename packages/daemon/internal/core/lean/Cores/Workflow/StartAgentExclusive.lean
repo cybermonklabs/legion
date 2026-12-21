@@ -1281,45 +1281,48 @@ theorem ids_apart {L : Int64} {m : List Effect} (h : Rows.EnterExact.Numbered L 
   rw [t1, t2] at he'
   omega
 
-/-- Occupants put in one after another, none of `x`'s task and place, keep `x`. -/
-theorem mem_foldl_put {x : AgentOccupant} :
-    ∀ (vs : List AgentOccupant) {R : List AgentOccupant}, x ∈ R →
-      (∀ v ∈ vs, ¬ (x.task = v.task ∧ x.place = v.place)) →
-      x ∈ vs.foldl (fun l v => put l v byTaskPlace) R
-  | [], _, h, _ => h
-  | v :: vs, _, h, hv => mem_foldl_put vs (mem_put_of_ne h (hv v List.mem_cons_self))
-      (fun u hu => hv u (List.mem_cons_of_mem _ hu))
+theorem _root_.Workflow.HandGroup.OnlyMemberOccupants.find?_eq
+    {before after : List AgentOccupant} {x : String} {P : Int64 → Prop}
+    (h : HandGroup.OnlyMemberOccupants before after x P) {pred : AgentOccupant → Bool}
+    (hp : ∀ a, a.task = x → P a.place → pred a = false) : after.find? pred = before.find? pred := by
+  obtain ⟨edits, hEdits, rfl⟩ := h
+  induction edits generalizing before with
+  | nil => rfl
+  | cons edit tail ih =>
+    obtain ⟨hPlace, hOccupant⟩ := hEdits edit List.mem_cons_self
+    have hHead : (HandGroup.applyMemberOccupantEdit x before edit).find? pred = before.find? pred := by
+      unfold HandGroup.applyMemberOccupantEdit
+      cases hEdit : edit.2 with
+      | none =>
+        rw [List.find?_filter]
+        apply congrArg (fun f : AgentOccupant → Bool => before.find? f)
+        funext a
+        cases hKey : (a.task == x && a.place == edit.1)
+        · rfl
+        · simp only [Bool.and_eq_true, beq_iff_eq] at hKey
+          rw [hp a hKey.1 (hKey.2.symm ▸ hPlace)]
+          rfl
+      | some v =>
+        obtain ⟨ht, hAt, -⟩ := hOccupant _ hEdit
+        change (put before v byTaskPlace).find? pred = before.find? pred
+        exact find?_put (hp v ht (hAt.symm ▸ hPlace)) fun a ha hp' =>
+          hp a (ha.trans ht) ((hp'.trans hAt).symm ▸ hPlace)
+    exact (ih (fun e he => hEdits e (List.mem_cons_of_mem _ he))).trans hHead
 
-/-- An occupant of a list occupants were put in one after another is of the list or one put in. -/
-theorem mem_foldl_put_inv {x : AgentOccupant} :
-    ∀ (vs : List AgentOccupant) {R : List AgentOccupant}, x ∈ vs.foldl (fun l v => put l v byTaskPlace) R →
-      x ∈ R ∨ x ∈ vs
-  | [], _, h => Or.inl h
-  | v :: vs, R, h => by
-    have h' : x ∈ vs.foldl (fun l v => put l v byTaskPlace) (put R v byTaskPlace) := h
-    rcases mem_foldl_put_inv vs h' with h1 | h1
-    · rcases mem_put h1 with h2 | rfl
-      · exact Or.inl h2
-      · exact Or.inr List.mem_cons_self
-    · exact Or.inr (List.mem_cons_of_mem _ h1)
-
-/-- Occupants put in one after another keep the copy's order. -/
-theorem foldl_put_pairwise :
-    ∀ (vs : List AgentOccupant) {R : List AgentOccupant}, R.Pairwise OccBefore →
-      (vs.foldl (fun l v => put l v byTaskPlace) R).Pairwise OccBefore
-  | [], _, h => h
-  | v :: vs, _, h => foldl_put_pairwise vs (put_pairwise_occ h v)
-
-/-- Occupants put in one after another, each of which a test finds nothing of, change nothing the test finds. -/
-theorem find?_foldl_put {p : AgentOccupant → Bool} :
-    ∀ (vs : List AgentOccupant) {R : List AgentOccupant},
-      (∀ v ∈ vs, p v = false ∧ ∀ x, x.task = v.task → x.place = v.place → p x = false) →
-      (vs.foldl (fun l v => put l v byTaskPlace) R).find? p = R.find? p
-  | [], _, _ => rfl
-  | v :: vs, R, h => by
-    have e := find?_foldl_put vs (R := put R v byTaskPlace) (fun u hu => h u (List.mem_cons_of_mem _ hu))
-    rw [find?_put (h v List.mem_cons_self).1 (h v List.mem_cons_self).2] at e
-    exact e
+theorem _root_.Workflow.HandGroup.OnlyMemberOccupants.pairwise
+    {before after : List AgentOccupant} {x : String} {P : Int64 → Prop}
+    (h : HandGroup.OnlyMemberOccupants before after x P) (ho : before.Pairwise OccBefore) :
+    after.Pairwise OccBefore := by
+  obtain ⟨edits, hEdits, rfl⟩ := h
+  clear hEdits
+  induction edits generalizing before with
+  | nil => exact ho
+  | cons edit tail ih =>
+    apply ih
+    unfold HandGroup.applyMemberOccupantEdit
+    cases edit.2 with
+    | none => exact ho.sublist List.filter_sublist
+    | some v => exact put_pairwise_occ ho v
 
 /-- A held start `invalidAgentWait` keeps is of the state's generation. -/
 theorem generation_of_valid {s : State} {w : AgentWaiter} (h : invalidAgentWait s w = "") :
@@ -1341,8 +1344,7 @@ structure HandAny (q out : Stepping) (x : String) (P : Int64 → Prop) : Prop wh
   keep : ∀ w ∈ q.s.agentWaiters, ¬ P w.place →
     (∀ f ∈ out.effects.drop q.effects.length, f.id ≠ w.episode) → w ∈ out.s.agentWaiters
   owed : ∀ o : Owed, ¬ (o.task = x ∧ P o.place) → (o ∈ out.s.owed ↔ o ∈ q.s.owed)
-  agents : ∃ vs : List AgentOccupant, (∀ v ∈ vs, v.task = x ∧ P v.place) ∧
-    out.s.runningAgents = vs.foldl (fun l v => put l v byTaskPlace) q.s.runningAgents
+  agents : HandGroup.OnlyMemberOccupants q.s.runningAgents out.s.runningAgents x P
   answers : ∀ f ∈ out.effects.drop q.effects.length, (f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent) →
     f.owe.task = x ∧ P f.owe.place
 
@@ -1350,11 +1352,9 @@ theorem HandAny.of_only {q out : Stepping} {x : String} {P : Int64 → Prop} (h 
     (new : List Effect) (he : out.effects = q.effects ++ new)
     (ha : ∀ f ∈ new, (f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent) → f.owe.task = x ∧ P f.owe.place) :
     HandAny q out x P := by
-  obtain ⟨vs, hv, e⟩ := h.agents
   have hd : out.effects.drop q.effects.length = new := by rw [he]; exact drop_append_length _ _
   refine ⟨h.tasks, h.known, h.architect, h.generation, ⟨new, he⟩, fun w hw => h.waiters w fun h' => hw h'.1,
-    fun w hw hp _ => (h.waiters w fun h' => hp h'.2).2 hw, h.owed,
-    ⟨vs, fun v hv' => ⟨(hv v hv').1, (hv v hv').2.1⟩, e⟩, ?_⟩
+    fun w hw hp _ => (h.waiters w fun h' => hp h'.2).2 hw, h.owed, h.agents, ?_⟩
   rw [hd]
   exact ha
 
@@ -1363,19 +1363,16 @@ theorem HandAny.refl (q : Stepping) (x : String) (P : Int64 → Prop) : HandAny 
 
 theorem HandAny.mono {q out : Stepping} {x : String} {P Q : Int64 → Prop} (h : HandAny q out x P)
     (hPQ : ∀ p, P p → Q p) : HandAny q out x Q := by
-  obtain ⟨vs, hv, e⟩ := h.agents
   exact ⟨h.tasks, h.known, h.architect, h.generation, h.grows, h.other,
     fun w hw hq hf => h.keep w hw (fun hp => hq (hPQ _ hp)) hf,
     fun o ho => h.owed o fun h' => ho ⟨h'.1, hPQ _ h'.2⟩,
-    ⟨vs, fun v hv' => ⟨(hv v hv').1, hPQ _ (hv v hv').2⟩, e⟩,
+    h.agents.mono hPQ,
     fun f hf hk => ⟨(h.answers f hf hk).1, hPQ _ (h.answers f hf hk).2⟩⟩
 
 theorem HandAny.trans {q r out : Stepping} {x : String} {P Q : Int64 → Prop} (h1 : HandAny q r x P)
     (h2 : HandAny r out x Q) : HandAny q out x (fun p => P p ∨ Q p) := by
   obtain ⟨n1, e1⟩ := h1.grows
   obtain ⟨n2, e2⟩ := h2.grows
-  obtain ⟨vs1, hv1, a1⟩ := h1.agents
-  obtain ⟨vs2, hv2, a2⟩ := h2.agents
   have d1 : r.effects.drop q.effects.length = n1 := by rw [e1]; exact drop_append_length _ _
   have d2 : out.effects.drop r.effects.length = n2 := by rw [e2]; exact drop_append_length _ _
   have d : out.effects.drop q.effects.length = n1 ++ n2 := by
@@ -1384,15 +1381,12 @@ theorem HandAny.trans {q r out : Stepping} {x : String} {P Q : Int64 → Prop} (
     h2.generation.trans h1.generation, ⟨n1 ++ n2, by rw [e2, e1, List.append_assoc]⟩,
     fun w hw => (h2.other w hw).trans (h1.other w hw), ?_,
     fun o ho => (h2.owed o fun h => ho ⟨h.1, Or.inr h.2⟩).trans (h1.owed o fun h => ho ⟨h.1, Or.inl h.2⟩),
-    ⟨vs1 ++ vs2, fun v hv => ?_, by rw [a2, a1, HandGroup.foldl_app]⟩, ?_⟩
+    h1.agents.trans h2.agents, ?_⟩
   · intro w hw hp hf
     rw [d] at hf
     refine h2.keep w (h1.keep w hw (fun h => hp (Or.inl h)) ?_) (fun h => hp (Or.inr h)) ?_
     · rw [d1]; exact fun f hf' => hf f (List.mem_append_left _ hf')
     · rw [d2]; exact fun f hf' => hf f (List.mem_append_right _ hf')
-  · rcases List.mem_append.1 hv with hv | hv
-    · exact ⟨(hv1 v hv).1, Or.inl (hv1 v hv).2⟩
-    · exact ⟨(hv2 v hv).1, Or.inr (hv2 v hv).2⟩
   · intro f hf hk
     rw [d] at hf
     rcases List.mem_append.1 hf with hf | hf
@@ -1470,7 +1464,8 @@ theorem handAny_waitMember (q : Stepping) (t : Task) (place : Int64) (step : Lin
   have hdrop : (waitMember q t place step start since).effects.drop q.effects.length = ms ++ [aa] ++ [op] := by
     rw [he]; simp only [List.append_assoc]; exact drop_append_length _ _
   refine ⟨by rw [hs], by rw [hs], by rw [hs], by rw [hs], ⟨ms ++ [aa] ++ [op], by rw [he]; simp only [List.append_assoc]⟩,
-    ?_, ?_, fun o _ => by rw [hs], ⟨[], fun _ h => absurd h List.not_mem_nil, by rw [hs, List.foldl_nil]⟩, hans⟩
+    ?_, ?_, fun o _ => by rw [hs],
+    by rw [hs]; exact HandGroup.forgetMember_onlyOccupants q t.id place, hans⟩
   · intro w' hw'
     rw [hw]
     constructor
@@ -1682,7 +1677,7 @@ theorem group_keeps (q : Stepping) (hq : q.effects = []) (start : Owe) (ti : Nat
   have hSk : out.s.runningAgentsKnown = q.s.runningAgentsKnown := hA.known
   have hSa : out.s.ownArchitect = q.s.ownArchitect := hA.architect
   have hSg : out.s.generation = q.s.generation := hA.generation
-  obtain ⟨vs, hvs, hSr⟩ := hA.agents
+  have hAgents := hA.agents
   have hwt : SameWaitsBut q.s out.s t.id := fun w hw => hA.other w hw
   have hv : SameValidBut q.s out.s t.id := SameValidBut.of_eq hSg hSt hSa t.id
   have hlive : ∀ u : Task, u.id ≠ t.id → (LiveTask out.s u ↔ LiveTask q.s u) := by
@@ -1703,23 +1698,15 @@ theorem group_keeps (q : Stepping) (hq : q.effects = []) (start : Owe) (ti : Nat
   have hagent : ∀ u : Task, u.id ≠ t.id → agentOf out.s u = agentOf q.s u := by
     intro u hut
     unfold agentOf startIdentity
-    rw [claimOf_frame hSa, hSk, hSr, find?_foldl_put vs
-      (p := fun o => o.task == u.id && o.place == u.«at» && o.claimAgent != "") (fun v hv' => by
-        have h0 : (v.task == u.id) = false := by rw [(hvs v hv').1]; simpa using Ne.symm hut
-        refine ⟨by simp only [h0, Bool.false_and], fun x hx _ => ?_⟩
-        have h1 : (x.task == u.id) = false := by rw [hx]; exact h0
-        simp only [h1, Bool.false_and])]
-  have hkeepA : ∀ a ∈ q.s.runningAgents, a.task ≠ t.id → a ∈ out.s.runningAgents := by
-    intro a ha hat
-    rw [hSr]
-    exact mem_foldl_put vs ha fun v hv' h => hat (h.1.trans (hvs v hv').1)
-  have hbackA : ∀ a ∈ out.s.runningAgents, a.task ≠ t.id → a ∈ q.s.runningAgents := by
-    intro a ha hat
-    rw [hSr] at ha
-    rcases mem_foldl_put_inv vs ha with h | h
-    · exact h
-    · exact absurd (hvs a h).1 hat
-  have hsortS : out.s.runningAgents.Pairwise OccBefore := by rw [hSr]; exact foldl_put_pairwise vs hsorted
+    rw [claimOf_frame hSa, hSk, hAgents.find?_eq
+      (pred := fun o => o.task == u.id && o.place == u.«at» && o.claimAgent != "") (fun a ha _ => by
+        have hk : (a.task == u.id) = false := by rw [ha]; simpa using Ne.symm hut
+        simp only [hk, Bool.false_and])]
+  have hkeepA : ∀ a ∈ q.s.runningAgents, a.task ≠ t.id → a ∈ out.s.runningAgents :=
+    fun a ha hat => (hAgents.mem_iff a fun h => hat h.1).2 ha
+  have hbackA : ∀ a ∈ out.s.runningAgents, a.task ≠ t.id → a ∈ q.s.runningAgents :=
+    fun a ha hat => (hAgents.mem_iff a fun h => hat h.1).1 ha
+  have hsortS : out.s.runningAgents.Pairwise OccBefore := hAgents.pairwise hsorted
   have hother : ∀ u ∈ out.s.tasks, u.id ≠ t.id → u ∈ q.s.tasks := fun u hu _ => by rw [← hSt]; exact hu
   have hself : ∀ u ∈ out.s.tasks, u.id = t.id → u = t := fun u hu hut => hsame u (by rw [← hSt]; exact hu) hut
   have hliveId : ∀ x p, x ≠ t.id → (LiveId out.s x p ↔ LiveId q.s x p) := by
@@ -1762,30 +1749,19 @@ theorem group_keeps (q : Stepping) (hq : q.effects = []) (start : Owe) (ti : Nat
         exact hH b hb hbt hbc hlb a ha (fun h => hab (h.trans hbt.symm)) hac hla
       · exact hapBut a ha b hb hab hat hbt hac hbc hla hlb
   -- the rest of the group leaves the task's own place as the first member's entry left it
-  obtain ⟨vs2, hvs2, hSr2⟩ := hA2.agents
   obtain ⟨-, -, hDw, -⟩ := hD2
   have hpl : ∀ {p : Int64}, p ∈ groupAfter t t.«at» → p ≠ t.«at» := fun hp he => hnot (he ▸ hp)
   have hownH : ∀ o : Owed, o.place = t.«at» → (o ∈ out.s.owed ↔ o ∈ st1.s.owed) :=
     fun o hop => hA2.owed o fun h => hpl h.2 hop
   have hagentsH : ∀ a : AgentOccupant, a.task = t.id → a.place = t.«at» →
-      (a ∈ out.s.runningAgents ↔ a ∈ st1.s.runningAgents) := by
-    intro a _ hap'
-    rw [hSr2]
-    constructor
-    · intro h
-      rcases mem_foldl_put_inv vs2 h with h | h
-      · exact h
-      · exact absurd hap' (hpl (hvs2 a h).2)
-    · intro h
-      exact mem_foldl_put vs2 h fun v hv' hh => hpl (hvs2 v hv').2 (hh.2.symm.trans hap')
+      (a ∈ out.s.runningAgents ↔ a ∈ st1.s.runningAgents) :=
+    fun a _ ha => hA2.agents.mem_iff a fun h => hpl h.2 ha
   have hagentH : agentOf out.s t = agentOf st1.s t := by
     unfold agentOf startIdentity
-    rw [claimOf_frame hA2.architect, hA2.known, hSr2, find?_foldl_put vs2
-      (p := fun o => o.task == t.id && o.place == t.«at» && o.claimAgent != "") (fun v hv' => by
-        have h0 : (v.place == t.«at») = false := by simpa using hpl (hvs2 v hv').2
-        refine ⟨by simp only [h0, Bool.and_false, Bool.false_and], fun x _ hx => ?_⟩
-        have h1 : (x.place == t.«at») = false := by rw [hx]; exact h0
-        simp only [h1, Bool.and_false, Bool.false_and])]
+    rw [claimOf_frame hA2.architect, hA2.known, hA2.agents.find?_eq
+      (pred := fun o => o.task == t.id && o.place == t.«at» && o.claimAgent != "") (fun a _ ha => by
+        have hk : (a.place == t.«at») = false := by simpa using hpl ha
+        simp only [hk, Bool.and_false, Bool.false_and])]
   have hvalid2 : ∀ w, invalidAgentWait out.s w = invalidAgentWait st1.s w :=
     fun w => HandGroup.invalidAgentWait_congr hA2.generation hA2.tasks hA2.architect w
   have hwaitsDown : WaitsAt out.s t → WaitsAt st1.s t := by
@@ -2413,6 +2389,10 @@ end GroupStoredClaim
 #guard_msgs in #print axioms handoff_answer_iff_of_ungrouped
 /-- info: 'Workflow.StartAgent.group_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms StartAgent.group_keeps
+/-- info: 'Workflow.HandGroup.OnlyMemberOccupants.find?_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms HandGroup.OnlyMemberOccupants.find?_eq
+/-- info: 'Workflow.HandGroup.OnlyMemberOccupants.pairwise' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms HandGroup.OnlyMemberOccupants.pairwise
 /-- info: 'Workflow.GroupHandoffAnswer.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms GroupHandoffAnswer.witness
 /-- info: 'Workflow.GroupHandoffAnswer.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
