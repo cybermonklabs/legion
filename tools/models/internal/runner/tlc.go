@@ -231,6 +231,8 @@ func (q *search) runTLC(ctx context.Context, m *tlaModule, module string, c tlcC
 	cfg := tlaProperties + "INVARIANT " + c.op + "\n"
 	if c.temporal {
 		cfg = tlaProperties + "PROPERTY " + c.op + "\n"
+	} else if q.bounds.View != "" {
+		cfg += "VIEW " + q.bounds.View + "\n"
 	}
 	main, config := filepath.Join(m.dir, name+".tla"), filepath.Join(m.dir, name+".cfg")
 	defer func() { // TLC's states can be large; the output holds what the verdict reads.

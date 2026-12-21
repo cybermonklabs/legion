@@ -424,7 +424,7 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		}
 		ints = []string{"samples", "steps"}
 	} else {
-		bounds, err = v.fields(value, field, "workers heap", "main module temporal_module timeout timeouts")
+		bounds, err = v.fields(value, field, "workers heap", "main module temporal_module timeout timeouts view")
 		if err != nil {
 			return err
 		}
@@ -444,6 +444,16 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		}
 		if !heapPattern.matches(bounds.get("heap")) {
 			return v.error(field+".heap", "expected a JVM heap size such as 2G")
+		}
+		if bounds.has("view") {
+			if !identPattern.matches(bounds.get("view")) {
+				return v.error(field+".view", "expected a Quint definition name")
+			}
+			for i, p := range facts.props {
+				if p.temporal && p.routing().ChecksAt(depth) && p.routing().ChecksStage(stage) {
+					return v.error(field+".view", fmt.Sprintf("properties[%d] (%s) is temporal, and a view applies only to the stage's invariant runs", i, p.name))
+				}
+			}
 		}
 		ints = []string{"workers"}
 	}
@@ -495,6 +505,14 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		if len(mismatched) > 0 {
 			slices.Sort(mismatched)
 			return v.error(field+"."+entry.ModuleField, mismatched[0]+" does not match its temporal flag")
+		}
+		if view := bounds.text("view"); view != "" && entry.ModuleField == "module" {
+			switch defs[view] {
+			case "":
+				return v.error(field+".view", entry.Module+" declares no "+view)
+			case "temporal":
+				return v.error(field+".view", view+" is temporal, but TLC reads a view as a function of one state")
+			}
 		}
 	}
 	return nil

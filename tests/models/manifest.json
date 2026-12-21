@@ -33,11 +33,11 @@
         "ci": {
           "limit": "1m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 12 },
-          "exhaustive": { "workers": 1, "heap": "2G" }
+          "exhaustive": { "workers": 1, "heap": "2G", "view": "SymView" }
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 30 },
-          "exhaustive": { "workers": 2, "heap": "4G" }
+          "exhaustive": { "workers": 2, "heap": "4G", "view": "SymView" }
         }
       },
       "inputs": []

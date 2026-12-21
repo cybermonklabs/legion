@@ -571,6 +571,38 @@ func TestStageOverrideMustMatchTemporalFlag(t *testing.T) {
 	f.refused("depths.ci.exhaustive.module", "live does not match its temporal flag")
 }
 
+// A view is a definition of the module TLC checks: the exhaustive stage's own module and main file.
+func TestViewMustBeDeclared(t *testing.T) {
+	f := newFixture(t)
+	bounds := f.depth("ci")["exhaustive"].(fields)
+	bounds["view"] = "SymView"
+	f.refused("depths.ci.exhaustive.view", "fixture declares no SymView")
+	f.write(fixtureDir+"/override.qnt", strings.TrimSuffix(fixtureSource, "}\n")+"  val SymView = 0\n}\n")
+	bounds["main"] = "override.qnt"
+	f.valid(1)
+	if got := f.load().Models()[0].Depths["ci"].Exhaustive.View; got != "SymView" {
+		t.Fatalf("view %q, want SymView", got)
+	}
+	delete(bounds, "main")
+	f.write(fixtureMain, strings.TrimSuffix(fixtureSource, "}\n")+"  temporal SymView = always(mutex)\n}\n")
+	f.refused("depths.ci.exhaustive.view", "SymView is temporal")
+	for _, value := range []any{"", "Sym View", 1, nil} {
+		bounds["view"] = value
+		f.refused("depths.ci.exhaustive.view", "expected a Quint definition name")
+	}
+}
+
+// A depth that checks a temporal property in TLC takes no view.
+func TestViewRefusedWithTemporal(t *testing.T) {
+	f := newFixture(t)
+	f.write(fixtureMain, strings.TrimSuffix(fixtureSource, "}\n")+"  val SymView = 0\n  temporal live = always(mutex)\n}\n")
+	addProperty(f.model, fields{"name": "live", "kind": "hold", "temporal": true, "depths": []string{"ci"}})
+	f.depth("deep")["exhaustive"].(fields)["view"] = "SymView"
+	f.valid(1)
+	f.prop(2)["depths"] = []string{"ci", "deep"}
+	f.refused("depths.deep.exhaustive.view", "properties[2] (live) is temporal")
+}
+
 func textSettings(t *testing.T, m Manifest) fields {
 	t.Helper()
 	var out bytes.Buffer
