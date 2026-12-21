@@ -19,7 +19,7 @@
 // then sweeps: it drops each other template of its scheme and login that no running process holds,
 // so a server that outlives runs keeps the templates in use plus the newest. And a maker drops,
 // under the build lock, a database of its template's name that a cut-off drop left invalid, which
-// no process can clone, before it builds the template again (buildUnderLock). docs/testing.md, "A
+// no process can clone, before it builds the template again (buildUnderLock). docs/testing/a-database-a-go-test-creates.md, "A
 // database a Go test creates", says how to drop one by hand. Every other template is the test
 // binary's own, made once per key (makeTemplate) and dropped by Run: each OpenFrom caller's, and
 // each filled template (Filled), a copy of Open's, or of another filled template's (Filled.From),
@@ -41,7 +41,7 @@
 // (testdb.SlotsDirEnv, or os.TempDir()/dispatch-test-slots) share one budget, a slot for each test
 // at work, one for the binary's harness and one for each Dispatch process (RunProcesses), so
 // binaries that run at once wait for each other's slots rather than spend the server's
-// max_connections. docs/testing.md, "The test connection budget", says how it is counted.
+// max_connections. docs/testing/the-test-connection-budget.md, "The test connection budget", says how it is counted.
 //
 // A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
 // wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
@@ -75,6 +75,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"slices"
@@ -87,6 +88,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -495,7 +497,7 @@ func serverFromEnv() (raw string, set bool, err error) {
 // holds on its template. A binary's own templates take no again: nothing but Run drops them.
 func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
 	t.Helper()
-	name := randomName(t, "dispatch_test_")
+	name := randomName(t, testDatabasePrefix)
 	var timing cloneTiming
 	defer clones.record(&timing)
 	began := time.Now()
@@ -584,12 +586,23 @@ func hangGuardAt(end time.Time) time.Time {
 func Empty(t testing.TB) string {
 	t.Helper()
 	ready(t)
-	name := randomName(t, "dispatch_test_")
+	return newTestDatabase(t, emptyTemplate)
+}
+
+// newTestDatabase returns the connection string of a new database of t's, a copy of template
+// (createTestDatabase), dropped after t ends, with JIT off: what Empty and CopyOf share, each after
+// its own ready.
+func newTestDatabase(t testing.TB, template string) string {
+	t.Helper()
+	name := randomName(t, testDatabasePrefix)
 	var timing cloneTiming
 	defer clones.record(&timing)
-	createTestDatabase(t, name, emptyTemplate, nil, &timing)
+	createTestDatabase(t, name, template, nil, &timing)
 	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
+
+// testDatabasePrefix begins the name of each database this package makes for one test.
+const testDatabasePrefix = "dispatch_test_"
 
 // createTestDatabase makes name, t's database, a copy of template, dropped after t ends, with JIT
 // off, and answers the template it copied: where template is gone and again is not nil, what again
@@ -661,6 +674,40 @@ func templateEntry(key string) *templateDatabase {
 // caller's template, each template of a Built whose From is Template1 and Empty's database copy:
 // template1, the one Postgres copies where a create database names none.
 const emptyTemplate = "template1"
+
+// CopyOf returns the connection string of a new database that is a file copy of source, a
+// database this package handed t (Empty's, say), dropped after t ends, with JIT off: two databases
+// that must hold the same rows take one restore and one copy rather than two restores. Postgres
+// copies a database only while no session is connected to it, so source must have none open. A
+// source that would connect anywhere but this package's server, read as pgx reads it (its host and
+// port parameters and fallbacks included), or one this package did not make for a test, fails t.
+func CopyOf(t testing.TB, source string) string {
+	t.Helper()
+	ready(t)
+	config, err := pgconn.ParseConfig(source)
+	if err != nil {
+		// pgconn's error can quote the connection string's password, so none of it is printed.
+		t.Fatalf("storetest.CopyOf: the source's connection string does not parse")
+	}
+	server, err := pgconn.ParseConfig(shared.server.String())
+	if err != nil {
+		t.Fatalf("storetest.CopyOf: this package's server's connection string does not parse")
+	}
+	at := hostPort(server.Host, server.Port)
+	targets := append([]*pgconn.FallbackConfig{{Host: config.Host, Port: config.Port}}, config.Fallbacks...)
+	for _, target := range targets {
+		if to := hostPort(target.Host, target.Port); to != at || !strings.HasPrefix(config.Database, testDatabasePrefix) {
+			t.Fatalf("storetest.CopyOf copies a %s database of this package's server %s, and the source is %q on %s",
+				testDatabasePrefix, at, config.Database, to)
+		}
+	}
+	return newTestDatabase(t, config.Database)
+}
+
+// hostPort is the address a connection to host and port dials.
+func hostPort(host string, port uint16) string {
+	return net.JoinHostPort(host, strconv.Itoa(int(port)))
+}
 
 // OpenFrom is Open for a database migrate brings to its schema instead of this tree's runner
 // alone: it returns a store on a new database cloned from the template of key, dropped after t
@@ -1046,7 +1093,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 // cloneStatement returns the create database that makes name a copy of template's files rather
 // than a copy through the write-ahead log (the package comment says why).
 func cloneStatement(name, template string) string {
-	return "create database " + name + " template " + template + " strategy file_copy"
+	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{template}.Sanitize() + " strategy file_copy"
 }
 
 // adminExec runs statement, one a test makes (clone, Empty), on the admin pool, its wait for one of
