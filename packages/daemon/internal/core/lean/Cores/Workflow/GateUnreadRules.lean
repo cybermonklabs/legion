@@ -51,14 +51,15 @@ theorem rejoinsUnread_of_unreadGateAttesterCase {s : State} {t : Task} (h : Unre
     rejoinsUnread s t = true := by
   obtain ⟨hU, hr, hw, hmg, hi, -⟩ := h
   have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, -, hm⟩ := hU
+  obtain ⟨ha, hl, -, -, -, -, hm, hv⟩ := hU
   unfold rejoinsUnread
-  simp [ha, hl, hr, hw, hmg, hi, hu, hm]
+  simp [ha, hl, hr, hw, hmg, hi, hu, hm, hv]
 
 /-- **The rule.** The copy's settle rejoins each task that merges, implements nothing, waits for attestation at its
 merge's gate, and that it cannot read (2026-12-18 08:34Z). -/
 theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
-  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu)).1 hu.2.2.2.2.2
+  (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu) hu.1.calm).1
+    hu.2.2.2.2.2
 
 /-- Each such task, after the settle's last pass, runs and waits for its join (the progress guarantee's M5). -/
 theorem gate_attester_unread_joins (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st.s.tasks.length)
@@ -138,9 +139,11 @@ theorem passedRejoinPass_eq (st : Stepping) :
     · rw [← returnInput_moved]
     · split <;> rfl
 
-/-- From every stepping no task of which is in the decided case, the settle's last pass is the pass before the
-decision: the same state and the same effects. -/
-theorem returnLacking_gate_frame (st : Stepping) (h : ∀ t ∈ st.s.tasks, gateRejoins st.s t = false) :
+/-- From every stepping no task of which verifies and no task of which is in the decided case, the settle's last pass
+is the pass before the decision: the same state and the same effects. Where a task verifies,
+`LackingRules.returnLacking_verifying` states the pass. -/
+theorem returnLacking_gate_frame (st : Stepping) (hv : aTaskVerifies st.s.tasks = false)
+    (h : ∀ t ∈ st.s.tasks, gateRejoins st.s t = false) :
     returnLacking st = passedRejoinPass st := by
   rw [returnLacking_eq, passedRejoinPass_eq]
   by_cases hg : (!st.s.attests || st.s.lingers) = true
@@ -148,7 +151,8 @@ theorem returnLacking_gate_frame (st : Stepping) (h : ∀ t ∈ st.s.tasks, gate
   · simp only [hg, ↓reduceIte]
     refine congrArg Id.run (forIn_congr_mem _ _ fun t ht p => ?_)
     unfold lackingStep passedRejoinStep
-    rw [rejoinsUnread_iff, h t ht, Bool.or_false]
+    rw [rejoinsUnread_iff, h t ht, Bool.or_false, hv]
+    (simp only [Bool.false_eq_true, ↓reduceIte]) <;> rfl
 
 /-! ## A task whose own pull request merged to main -/
 

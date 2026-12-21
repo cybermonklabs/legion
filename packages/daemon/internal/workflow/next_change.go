@@ -444,8 +444,10 @@ func (e *Engine) changeDue(issue record.Issue, view closeView) (time.Time, bool)
 // changeOpenedNoPullRequest says whether the issue's open change has opened no pull request of
 // its own: the record holds none, or the one it holds is the merged pull request the change
 // follows (followedMerge). The change's start deletes every row that is not open
-// (record.Store.ClearChangeGeneration), so any other row the record holds after it is one the
-// change's branch opened, in whatever state. The merge snapshot (Issue.Merge) cannot say which
+// (record.Store.ClearChangeGeneration) but a row whose end was written while its issue worked
+// elsewhere (record's notOpen), which is no row of the issue's own repository, so any other row of
+// the merging task the record holds after it is one the change's branch opened, in whatever state.
+// The merge snapshot (Issue.Merge) cannot say which
 // merge the change follows: a person can merge the change's own pull request before the issue
 // reaches merging, and that merge moves the snapshot to it while the change stays open until
 // merging takes the merge (changeMerged). The row read is the pull request of the task that merges,
@@ -466,8 +468,9 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 // same number (Issue.NextChangeFollowsRepo and NextChangeFollows). A pull request is named by both,
 // and the merge a change follows can be a linked pull request's in another repository whose number
 // the change's own pull request carries too. The change's start deletes that merge's row with every
-// row that is not open (record.Store.ClearChangeGeneration), and its opened and its merge delivered
-// again write it back, so such a row is no pull request of the change. It is the one rule of an open
+// row that is not open (record.Store.ClearChangeGeneration) but a row whose end was written while
+// its issue worked elsewhere (record's notOpen), and its opened and its merge delivered again write
+// it back, so such a row is no pull request of the change. It is the one rule of an open
 // change's end with no pull request (changeOpenedNoPullRequest) and of a held child's move on its
 // owning architect's done (stoppedMergeVerifies).
 func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {

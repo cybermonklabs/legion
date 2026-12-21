@@ -30,11 +30,10 @@ import (
 // release named (record.IssueWorkspaceCheck.Claim, else its role's own claim: checkedClaim) — a
 // process still running in the pod, because this row runs before the `release` rows that stop
 // them — to read whether the workspace every claim of the issue shares holds work that no branch
-// or tag on origin holds (runtime.WorkspaceWorkReader, workspace.WorkRevset): a commit under a
-// working copy or a local bookmark that no remote branch or tag reaches, or a change in the
-// working copy. The shim runs the `jj` of the workspace it already works in, and it dies with its
-// claim's process. The daemon keeps no copy of the workspace: a pod whose workspace holds such
-// work is not released at all.
+// or tag on origin holds (runtime.WorkspaceWorkReader, workspace.ReadWork): a commit under a working
+// copy, local bookmark, local tag or side head the clone made, or a working-copy change. The shim
+// runs the jj of the workspace it already works in, and it dies with its claim's process. The
+// daemon keeps no copy of the workspace: a release that would take the disk is declined for work.
 //
 // It is the first act of the release of a pod no claim owns too, where that release deletes the
 // disk (payload.Launcher, workflow.UnownedPodRelease's Read): no role process runs in that pod, so
@@ -697,9 +696,9 @@ func keptWorkWords(kept store.DeclinedWork) string {
 	var found []string
 	switch {
 	case kept.Commits == 1:
-		found = append(found, "one commit on a working copy or a bookmark that origin does not hold")
+		found = append(found, "one commit that origin does not hold")
 	case kept.Commits > 1:
-		found = append(found, fmt.Sprintf("%d commits on a working copy or a bookmark that origin does not hold", kept.Commits))
+		found = append(found, fmt.Sprintf("%d commits that origin does not hold", kept.Commits))
 	}
 	if kept.Changed {
 		found = append(found, "a change in the working copy")
@@ -1164,8 +1163,8 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, checkRow int6
 const checkDecidingWait = "the release's workspace check decides nothing while the machine of a claim of its issue is in a decision, which may be a pause's stop that it has not published yet"
 
 // declineReason is what the hold record and the log line say a read that found work found: the
-// count of commits on a working copy or a local bookmark that no branch or tag on origin holds, and
-// whether the working copy holds a change, on the working-copy commit the read was made at; then
+// count of commits that no branch or tag on origin holds, and whether the working copy holds a
+// change, on the working-copy commit the read was made at; then
 // the commits it named, the first shimwire.MaxWorkspaceWorkCommits of that count
 // (runtime.WorkspaceWork.Commits), and the merged heads the read was sent
 // (runtime.WorkspaceWork.MergedHeads). So a reader of the log or the record can tell which commits
@@ -1199,11 +1198,10 @@ func declineMessage(issue string, work runtime.WorkspaceWork) string {
 	return strings.Join(found, " ")
 }
 
-// workFound is what a read that found work found, in sentences, of a workspace that still holds it
-// (workSentences): the change in the working copy, and the commits on a working copy or a bookmark
-// that origin does not hold.
+// workFound is what a read found in a workspace that still holds it: the working-copy change and
+// the commits origin does not hold, without asserting which workspace root reaches each commit.
 func workFound(work runtime.WorkspaceWork) []string {
-	return workSentences(work, "holds", "on a working copy or a bookmark that origin does not hold")
+	return workSentences(work, "holds", "that origin does not hold")
 }
 
 // workSentences is the work a read found, in the sentences of a notice: the change in the working

@@ -78,12 +78,11 @@ const (
 	// cancelled at one of its own rows records the hold of its cancel, IdleHoldOvertaken,
 	// IdleHoldUnauthorized, IdleHoldPaused or IdleHoldPauseStoppedAfterCheck.
 	IdleHoldReleasing
-	// IdleHoldUnpushedWork: the release's check read the issue's workspace and found a commit on a
-	// working copy or a local bookmark that no branch or tag on origin holds, or a working-copy
-	// change, so the release was declined and the pod stays with the work in it. The daemon pushes
-	// nothing for a role: it tells the role once that the release waits for its push, and the pod
-	// stays until a role of it starts a turn or a process again or the pod is replaced
-	// (pods.IdleDecline.Stands). A read after such a turn that finds the same work tells nobody.
+	// IdleHoldUnpushedWork: the release's check found a commit that no branch or tag on origin
+	// holds, or a working-copy change, so the release was declined. The daemon pushes nothing for
+	// a role: it tells the role once that the release waits for its push, and the pod stays until a
+	// role starts a turn or a process again or the pod is replaced (pods.IdleDecline.Stands). A read
+	// after such a turn that finds the same work tells nobody.
 	IdleHoldUnpushedWork
 	// IdleHoldWorkspaceUnread: the release's check could not read the issue's workspace, so it
 	// could not show that the workspace holds nothing unpushed, and the release was declined. The

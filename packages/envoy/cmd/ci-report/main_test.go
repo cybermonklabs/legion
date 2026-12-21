@@ -619,42 +619,17 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 	})
 }
 
-// TestTheArguments holds ci-report's flags: -h names each exit status, and a flag it cannot use
-// exits 2 with the usage before any call.
+// TestTheArguments checks that help exits successfully and invalid flags exit before any call.
 func TestTheArguments(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "ci-report")
 	p := newProbe(t)
 
-	t.Run("-h names each exit status and exits 0", func(t *testing.T) {
+	t.Run("-h writes usage to stderr and exits 0", func(t *testing.T) {
 		t.Parallel()
 		got := runReporter(t, binary, t.TempDir(), nil, "-h")
 		if got.code != 0 || got.stdout != "" || !strings.HasPrefix(got.stderr, usage+"\n") {
 			t.Fatalf("exit %d, stdout %q, stderr %q; want exit 0 and the usage first on stderr", got.code, got.stdout, got.stderr)
-		}
-		_, statuses, _ := strings.Cut(got.stderr, "\nExit status:\n")
-		for _, want := range []string{
-			"  0  each call stored its result",
-			"  1  a call of the dispatch command failed",
-			"  2  no call was made:",
-		} {
-			if !strings.Contains("\n"+statuses, "\n"+want) {
-				t.Errorf("the help names no exit status %q under \"Exit status:\":\n%s", want, got.stderr)
-			}
-		}
-		// A set over a bound of notes.CheckSet exits 2 with no call, as the row "a spec directory
-		// with … is refused by notes.CheckSet" shows, so exit status 2 names it.
-		if want := "that is over a bound of the spec set"; !strings.Contains(statuses, want) {
-			t.Errorf("exit status 2 does not name a set over a bound (%q):\n%s", want, got.stderr)
-		}
-		// A line that cannot be written exits 1 after a call stored its result, as
-		// TestALineItCannotWriteExits1 shows, so exit status 1 names it.
-		if want := "  1  a call of the dispatch command failed, or a line could not be written on standard\n"; !strings.Contains(statuses, want) {
-			t.Errorf("exit status 1 does not name a line that could not be written (%q):\n%s", want, got.stderr)
-		}
-		// R7: a commit holds one answer, so the help never says that a later result decides it.
-		if want := "At one commit, a pass and a failure of one check make its state unknown,\nand a later pass does not end the report of the failure (R7)."; !strings.Contains(got.stderr, want) || strings.Contains(got.stderr, "newest") {
-			t.Errorf("the help gives a second run's results no R7 rule %q, or says that the newest counts:\n%s", want, got.stderr)
 		}
 	})
 

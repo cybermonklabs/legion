@@ -211,12 +211,11 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if err != nil {
 		return bootConfig{}, err
 	}
-	boot.Answerer, err = resolveAnswerer(env, boot.Embedder.Place)
+	boot.Writing, err = resolveWritingSettings(env, boot.TestHooksEnabled)
 	if err != nil {
 		return bootConfig{}, err
 	}
-	boot.Writing, err = resolveWritingSettings(env, boot.TestHooksEnabled, boot.Answerer)
-	if err != nil {
+	if err := signInHasNoReader(env, boot.Embedder.Place); err != nil {
 		return bootConfig{}, err
 	}
 	// The dev embedder's vectors mean nothing beyond the words a text and a query share, so a

@@ -64,6 +64,11 @@ class ReadOnlyDispatchTest(unittest.TestCase):
         return patch.dict(os.environ, {"DISPATCH_URL": DISPATCH_URL, "DISPATCH_PROXY_SOCKET": self.socket,
                                        **names}, clear=True)
 
+    def test_broker_session_without_proxy_names_the_wrapper(self):
+        with patch.dict(os.environ, {"DISPATCH_URL": DISPATCH_URL, "DISPATCH_TOKEN_BROKER": "1"}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, r"dispatch proxy .*-- .*"):
+                ReadOnlyDispatch()
+
     def test_a_read_goes_through_the_proxy_socket_with_no_bearer(self):
         self.proxy.answers = [(200, ISSUE_BODY), (200, b"raw \xff bytes")]
         with self.environment():

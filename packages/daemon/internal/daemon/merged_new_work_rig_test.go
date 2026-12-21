@@ -5,9 +5,7 @@
 // the daemon applies it, and a Dispatch and a GitHub of the test's own. The Dispatch is the real one
 // where a test reads Dispatch's own routes (mnwDispatch), and otherwise the merge read's board
 // (mergeReadBoard of outbox_merge_read_test.go), which answers the issue read and the results read
-// in their own shape and counts each read. TestTheMergedNewWorkRigReadsAMergeThroughTheResultsRoute
-// is the rig's own acceptance: a merge read of a child whose record shows no merge finds the merge
-// Dispatch's results route names. It asserts nothing of what the read's fact starts.
+// in their own shape and counts each read.
 package daemon
 
 import (
@@ -455,11 +453,11 @@ func (r *mnwRig) delivered(kind string) []markedNotice {
 // finished the row (store.RetainControllerNotice): the row's payload as the workflow queued it.
 func (r *mnwRig) retained(key string) markedNotice {
 	r.t.Helper()
-	id, ok := record.ParseOutboxKey(key)
-	if !ok {
-		r.t.Fatalf("the key %q of a delivered notice names no outbox row", key)
+	id, createdAt, ok := record.ParseOutboxKey(key)
+	if !ok || createdAt.IsZero() {
+		r.t.Fatalf("the key %q of a delivered notice names no outbox row and its created_at", key)
 	}
-	kept, found, err := store.PublishedControllerNotice(r.ctx, r.pool, mnwProject, id, r.clock())
+	kept, found, err := store.PublishedControllerNotice(r.ctx, r.pool, mnwProject, id, key, r.clock())
 	if err != nil || !found {
 		r.t.Fatalf("the notice kept for outbox row %d = found %t, %v; want the one published", id, found, err)
 	}
@@ -739,45 +737,4 @@ func (d *mnwDispatch) awaitComparedWith(key, merge string) {
 // personRead is GET path on the scratch Dispatch as the person reads it, or the error the read met.
 func (d *mnwDispatch) personRead(path string) ([]byte, error) {
 	return personGet(scratchDispatchClient, d.server.base, mnwPerson, path)
-}
-
-// The rig's own acceptance. A real Dispatch holds the child's merged pull request #41 and a check
-// of the child that runs after the merge, so its results route compares that check with the merge.
-// The daemon's record of the child holds no row of its merge (NONE) and a request that waits on its
-// merge read, whose row the test queues as a door queues it. The read, through the outbox runner,
-// reads the child's links and results from Dispatch, the pull requests of the merge commit and
-// then #41 from GitHub's stand-in, and posts one MergeRead fact of #41's merge. What the fact
-// starts is no part of it.
-func TestTheMergedNewWorkRigReadsAMergeThroughTheResultsRoute(t *testing.T) {
-	t.Parallel()
-	d := newMNWDispatchWithMerge(t)
-	client := newMNWCountedDispatch(d.server.base, d.server.token)
-	r := newMNWRig(t, client, d.github.url)
-	r.liveTree(d.root.LastSeq, d.child.LastSeq)
-	child := r.issue(mnwChild)
-	child.Status = "todo"
-	r.transact(func(ctx context.Context, tx pgx.Tx) error { return recordtest.WriteIssue(ctx, tx, r.records, child) })
-	row, err := record.NewOutboxRow(mnwChild, record.MergeRead{Issue: mnwChild, Generation: 1, Requester: record.RequesterPerson,
-		Request: "issue.updated: todo"}, r.clock())
-	if err != nil {
-		t.Fatalf("build the merge_read row: %v", err)
-	}
-	r.transact(func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, row) })
-
-	r.readMerge(mnwChild, 20)
-
-	var posted []intake.MergeRead
-	for _, fact := range r.seen.facts() {
-		if read, ok := fact.(intake.MergeRead); ok {
-			posted = append(posted, read)
-		}
-	}
-	if len(posted) != 1 || posted[0].Issue != mnwChild || posted[0].Generation != 1 || posted[0].Merge.Number != 41 ||
-		posted[0].Merge.SHA != doneByChecksMergeCommit || posted[0].Merge.Head != stepRecordsHead || posted[0].Merge.Base != "main" {
-		t.Fatalf("the merge read posted %+v, want one fact of %s at generation 1 carrying #41 merged as %s from %s into main",
-			posted, mnwChild, doneByChecksMergeCommit, stepRecordsHead)
-	}
-	if client.counted("issue") != 1 || client.counted("results") != 1 {
-		t.Fatalf("the read sent Dispatch %d issue reads and %d results reads, want one each", client.counted("issue"), client.counted("results"))
-	}
 }

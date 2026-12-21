@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The refill live proof's `interrupt` scenario, `scripts/e2e-refill.sh`, reads a 21,000-record session bucket in place of 41,000, three times what NATS sends before the listener acknowledges more. Its `SIGSTOP` mode starts a test build of the listener, `listener-quick-reread`, whose session registry ends a read that delivers nothing for 2 s as timed out and reads the bucket again 500 ms later, in place of the production 10 s and 5 s, so the phase fits its 20 s before the next self-health tick on a slow machine. The listener takes the two values from the build variables `main.sessionScanIdleBuild` and `main.sessionRereadDelayBuild`, which no release build sets; `kvwatch.WithRereadDelay` sets a watcher's wait before it reads again. `--binaries` must hold that build beside the listener; a listener given with `--listener-bin` runs the phase at its own waits.
+time: 2026-12-21T00:35:41Z
+custom:
+  Issue: INFRA-6469

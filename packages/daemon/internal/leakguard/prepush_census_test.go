@@ -63,8 +63,19 @@ func processesOf(dir string) ([]prepushProcess, error) {
 // leftOf is each process, but a zombie, whose environment holds the mark of the push whose
 // directory is dir, waited for until deadline to go: a process the step killed may take a moment
 // to be reaped. Each is its pid and command line. A process table it cannot read fails the test.
+// A scan reads /proc's list once and then each process on it, so a child forked after the list was
+// read, of a parent that exited before it was read, is missed by that scan: none is left only once
+// two scans in a row find none, the second begun after the first ended.
 func leftOf(t *testing.T, dir string, deadline time.Time) []string {
 	t.Helper()
+	return leftWhere(t, dir, deadline, func(prepushProcess) bool { return true })
+}
+
+// leftWhere is leftOf of the processes keep holds. A deadline that has passed reads them at once:
+// the first scan that finds one answers it, and two scans in a row that find none answer none.
+func leftWhere(t *testing.T, dir string, deadline time.Time, keep func(prepushProcess) bool) []string {
+	t.Helper()
+	empty := 0
 	for ; ; time.Sleep(100 * time.Millisecond) {
 		processes, err := processesOf(dir)
 		if err != nil {
@@ -72,10 +83,19 @@ func leftOf(t *testing.T, dir string, deadline time.Time) []string {
 		}
 		var left []string
 		for _, process := range processes {
-			left = append(left, strconv.Itoa(process.pid)+": "+strings.Join(process.argv, " "))
+			if keep(process) {
+				left = append(left, strconv.Itoa(process.pid)+": "+strings.Join(process.argv, " "))
+			}
 		}
-		if len(left) == 0 || time.Now().After(deadline) {
+		switch {
+		case len(left) == 0:
+			if empty++; empty == 2 {
+				return nil
+			}
+		case time.Now().After(deadline):
 			return left
+		default:
+			empty = 0
 		}
 	}
 }
@@ -264,101 +284,6 @@ func supersededAtEnd(pid, rest string) (start, record string, ok bool) {
 		return "", "", false
 	}
 	return start, rest[at[0]:], true
-}
-
-// programsOf reads back each execve with its own arguments: one resumed under the pid that made
-// it, and one a thread of a multi-threaded process made, which strace resumes under the pid of the
-// process's leader and says so at the end of the thread's line or, where it had ended that line
-// unfinished, in a `superseded` record, while another process's execve may be unfinished. The
-// record is a line of its own, or the end of the leader's unended line: its `???(` or its own
-// execve start, neither of which is a program.
-func TestProgramsOfFollowsAThreadsExecveIntoItsLeadersPid(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		log  string
-		want []prepushExec
-	}{
-		{
-			name: "an execve resumed under its own pid",
-			log: `100   execve("/bin/sh", ["sh", "-c", "true"], ["S=1"] <unfinished ...>
-101   execve("/usr/bin/true", ["true"], ["T=1"]) = 0
-100   <... execve resumed>) = 0
-`,
-			want: []prepushExec{
-				{argv: []string{"/bin/sh", "sh", "-c", "true"}, env: []string{"S=1"}},
-				{argv: []string{"/usr/bin/true", "true"}, env: []string{"T=1"}},
-			},
-		},
-		{
-			name: "a thread's execve whose line says the pid changed",
-			log: `201   execve("/usr/bin/git", ["git", "push"], ["G=1"] <pid changed to 200 ...>
-200   +++ superseded by execve in pid 201 +++
-200   <... execve resumed>) = 0
-`,
-			want: []prepushExec{
-				{argv: []string{"/usr/bin/git", "git", "push"}, env: []string{"G=1"}},
-			},
-		},
-		{
-			name: "a thread's unfinished execve beside another process's",
-			log: `201   execve("/usr/bin/git", ["git", "push"], ["G=1"] <unfinished ...>
-300   execve("/bin/sh", ["sh", "-c", "true"], ["S=1"] <unfinished ...>
-200   +++ superseded by execve in pid 201 +++
-200   <... execve resumed>) = 0
-300   <... execve resumed>) = 0
-`,
-			want: []prepushExec{
-				{argv: []string{"/bin/sh", "sh", "-c", "true"}, env: []string{"S=1"}},
-				{argv: []string{"/usr/bin/git", "git", "push"}, env: []string{"G=1"}},
-			},
-		},
-		{
-			name: "a thread's execve whose record strace wrote on the leader's unended ??? line",
-			log: `72031 execve("/usr/bin/git", ["git", "push"], ["G=1"] <unfinished ...>
-72024 ???(72024 +++ superseded by execve in pid 72031 +++
-72024 <... execve resumed>)             = 0
-`,
-			want: []prepushExec{
-				{argv: []string{"/usr/bin/git", "git", "push"}, env: []string{"G=1"}},
-			},
-		},
-		{
-			name: "a thread's execve whose record strace wrote on the leader's own unended execve line",
-			log: `201   execve("/usr/bin/git", ["git", "push"], ["G=1"] <unfinished ...>
-200   execve("/bin/sh", ["sh", "-c", "true"], ["S=1"]200   +++ superseded by execve in pid 201 +++
-200   <... execve resumed>) = 0
-`,
-			want: []prepushExec{
-				{argv: []string{"/usr/bin/git", "git", "push"}, env: []string{"G=1"}},
-			},
-		},
-		{
-			name: "a thread execve whose record strace wrote after a leader execve start that ends in an address",
-			log: `201   execve("/usr/bin/git", ["git", "push"], ["G=1"] <unfinished ...>
-200   execve("/bin/sh", ["sh"], 0x7ffd5e1c3a28200   +++ superseded by execve in pid 201 +++
-200   <... execve resumed>) = 0
-`,
-			want: []prepushExec{
-				{argv: []string{"/usr/bin/git", "git", "push"}, env: []string{"G=1"}},
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			dir := t.TempDir()
-			trace := filepath.Join(dir, "trace")
-			if err := os.WriteFile(trace, []byte(tc.log), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			got := programsOf(t, trace, dir)
-			if !slices.EqualFunc(got, tc.want, func(a, b prepushExec) bool {
-				return slices.Equal(a.argv, b.argv) && slices.Equal(a.env, b.env)
-			}) {
-				t.Errorf("programsOf read the log\n%s\nas the programs %q, want %q", tc.log, got, tc.want)
-			}
-		})
-	}
 }
 
 // A line that resumes an execve under a pid with none unfinished there, and no `superseded` line

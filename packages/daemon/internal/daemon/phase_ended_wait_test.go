@@ -225,14 +225,30 @@ func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t 
 
 // A role whose claim failed or was retired has no session coming back for it, so its phase-ended
 // row ends at once, inside the hour, before anything publishes, with its log line naming that end.
-// At the head before this end the row publishes to the role once first.
+// A retired claim's row ends so whether the daemon still holds the claim's machine or evicted it
+// and reads the stored claim. At the head before this end the row publishes to the role once first.
 func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 	t.Parallel()
-	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {
-		t.Run(string(state), func(t *testing.T) {
+	for _, tc := range []struct {
+		state   supervise.ClaimState
+		evicted bool
+	}{
+		{state: supervise.StateFailed},
+		{state: supervise.StateRetired},
+		{state: supervise.StateRetired, evicted: true},
+	} {
+		state := tc.state
+		name := string(state)
+		if tc.evicted {
+			name += " and evicted"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			runner, sup, pool, publisher, _, logs := unheldTesterRunner(t)
-			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
+			token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
+			if tc.evicted {
+				evictedRetiredClaim(t, sup, pool, token, claim.RoleTester)
+			} else if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token,
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1,
 				State: state}, ""); err != nil {
 				t.Fatalf("create the %s tester's claim: %v", state, err)

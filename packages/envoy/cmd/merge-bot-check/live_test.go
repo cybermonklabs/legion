@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -186,31 +188,322 @@ func TestLiveReadFailureIsUnknownAndItsRecordingReplaysUnknown(t *testing.T) {
 	}
 }
 
-func TestWriterLiveUsesQueueReadsRatherThanBeforeCommit(t *testing.T) {
-	fixture := readFixture[writerRecord](t, "writer", "group-sha-not-head")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/repos/acme/widgets/rulesets/12331919":
-			_ = json.NewEncoder(w).Encode(fixture.Ruleset)
-		case "/api/v2/merge-bot/journal":
-			_ = json.NewEncoder(w).Encode(map[string]any{"entries": fixture.Journal})
-		case "/api/v2/merge-bot/shadow":
-			_ = json.NewEncoder(w).Encode(map[string]any{"queue_reads": fixture.QueueReads})
-		case "/search/issues":
-			_, _ = fmt.Fprint(w, `{"total_count":1,"incomplete_results":false,"items":[{"number":8338}]}`)
-		case "/graphql":
-			_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-12-09T01:00:00Z"},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-12-09T01:01:00Z","reason":"manual","beforeCommit":{"oid":"9a37e1f1d8f7749a98577071132b136c59617362"}}]}}}}}`)
-		default:
-			t.Errorf("unexpected request %s", r.URL)
-			http.NotFound(w, r)
+func writerRepo(t *testing.T, times ...string) (string, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	git := func(at string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE="+at, "GIT_COMMITTER_DATE="+at)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
+		return strings.TrimSpace(string(out))
+	}
+	git("", "init", "-q", "-b", "main")
+	var commits []string
+	for _, at := range times {
+		git(at, "commit", "-q", "--allow-empty", "-m", "merge at "+at)
+		commits = append(commits, git("", "rev-parse", "HEAD"))
+	}
+	return dir, commits
+}
+
+// The live reading reads the day's journal, walks main's first-parent history down to its first
+// commit that landed before the day and before each row's write, whatever the committer dates on
+// the way, compares a tip that is not GitHub's main with it, reads every page of each listing,
+// reads the ruleset last, and records what it read, so that the replay of its record gives the
+// same verdict.
+func TestWriterLiveRecordsWhatItReads(t *testing.T) {
+	// The third commit was committed before the day and merged on it, as the merge queue's were.
+	dir, commits := writerRepo(t, "2026-12-07T10:00:00Z", "2026-12-08T22:00:00Z", "2026-12-08T23:30:00Z", "2026-12-09T01:00:05Z", "2026-12-10T00:30:00Z")
+	older, boundary, queued, merge, tip := commits[0], commits[1], commits[2], commits[3], commits[4]
+	head6, head7, head8, head10 := sha("a006"), sha("a007"), sha("a008"), sha("a010")
+	t.Setenv("BUILD_WORKSPACE_DIRECTORY", dir)
+	for _, tc := range []struct {
+		name, secondPage, githubMain, compare, message string
+		code                                           int
+		activityElsewhere, activityEnds                bool
+	}{
+		{"pass", "failure", tip, "", "main: 2 commits on 2026-12-09", 0, false, false},
+		{"second-page-success-stands", "success", tip, "", "stands at the day's end on #8's head " + head8, 1, false, false},
+		{"second-page-unreadable", "unreadable", tip, "", "HTTP 503", 3, false, false},
+		{"github-main-ahead", "failure", sha("e0e0"), "ahead", "PASS", 0, false, false},
+		{"github-main-diverged", "failure", sha("e0e0"), "diverged", "is not on GitHub's main " + sha("e0e0") + ": GitHub compares them as diverged", 3, false, false},
+		// The token goes only to the GitHub API the reading was given.
+		{"activity-link-elsewhere", "failure", tip, "", "leaves " + "http://127.0.0.1", 3, true, false},
+		// The activity log ends above the boundary: nothing below the first commit it cannot date
+		// is read.
+		{"activity-ends-early", "failure", tip, "", "no update of main in its activity log brought " + queued, 3, false, true},
+		// A force push moved main to the tip from an old tip off main; GitHub's compare names the
+		// merge base below which it brought nothing.
+		{"force-push-compare", "failure", tip, "", "main: 2 commits on 2026-12-09", 0, false, false},
+		// The update that created main came from the all-zero commit: it brought the boundary and
+		// all below it, and GitHub's compare cannot answer it.
+		{"main-created", "failure", tip, "", "main: 2 commits on 2026-12-09", 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var reads []string
+			bot := map[string]any{"login": "legion-implementer[bot]", "id": 343353655}
+			checkRun := func(id int64, conclusion, at string) map[string]any {
+				return map[string]any{"id": id, "name": "merge-bot", "status": "completed", "conclusion": conclusion, "started_at": at, "app": map[string]any{"id": 5341240}}
+			}
+			pull := func(number int, head, commit, mergedAt string) map[string]any {
+				return map[string]any{"number": number, "head": map[string]any{"sha": head}, "merged_at": mergedAt, "merge_commit_sha": commit, "merged_by": bot}
+			}
+			merged := map[string]map[string]any{
+				tip:      pull(9, sha("a009"), tip, "2026-12-10T00:30:00Z"),
+				merge:    pull(7, head7, merge, "2026-12-09T01:00:05Z"),
+				queued:   pull(6, head6, queued, "2026-12-09T00:30:00Z"),
+				boundary: pull(2, sha("a002"), boundary, "2026-12-08T23:00:00Z"),
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				reads = append(reads, r.URL.Path)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				next := func() { w.Header().Set("Link", fmt.Sprintf(`<%s%s?page=2>; rel="next"`, "http://"+r.Host, r.URL.Path)) }
+				page := r.URL.Query().Get("page")
+				if strings.HasSuffix(r.URL.Path, "/check-runs") {
+					if q := r.URL.Query(); q.Get("check_name") != "merge-bot" || q.Get("app_id") != "5341240" || q.Get("filter") != "all" {
+						t.Errorf("check runs read as %s, not every merge-bot run of App 5341240", r.URL.RawQuery)
+					}
+				}
+				commit, _ := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/repos/acme/widgets/commits/"), "/pulls")
+				switch path := r.URL.Path; {
+				case path == "/api/v2/merge-bot/journal":
+					if r.URL.Query().Get("repo") != "acme/widgets" {
+						t.Errorf("journal read as %s", r.URL.RawQuery)
+					}
+					row := func(id, number int, head, before, commit, landed, intended, posted, confirmed string) map[string]any {
+						return map[string]any{
+							"id": id, "staging": "019b4a00-0000-7000-8000-000000000009", "action": "success_posted", "main_before": before,
+							"layers":       []any{map[string]any{"number": number, "head": head, "commit": commit, "landed_at": landed}},
+							"refused_kind": "", "refused_reason": "",
+							"intended_at": intended, "posted_at": posted, "confirmed_at": confirmed, "refused_at": nil, "failure_posted_at": nil,
+						}
+					}
+					// The route lists a row on the day of each of its times and of each layer's landing,
+					// so the day's answer holds row 6, written the day before.
+					if day := r.URL.Query().Get("day"); day != "2026-12-09" {
+						t.Errorf("journal read for %s, not only for the day", day)
+					}
+					entries := []any{
+						row(6, 6, head6, boundary, queued, "2026-12-09T00:30:00Z", "2026-12-08T23:59:59.5Z", "2026-12-08T23:59:59.8Z", "2026-12-09T00:30:03Z"),
+						row(7, 7, head7, queued, merge, "2026-12-09T01:00:05Z", "2026-12-09T01:00:00.2Z", "2026-12-09T01:00:01Z", "2026-12-09T01:00:06Z"),
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"entries": entries})
+				case path == "/repos/acme/widgets/git/ref/heads/main":
+					_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]any{"sha": tc.githubMain}})
+				case path == "/repos/acme/widgets/compare/"+tip+"..."+tc.githubMain && tc.compare != "":
+					_ = json.NewEncoder(w).Encode(map[string]any{"status": tc.compare})
+				case path == "/repos/acme/widgets/compare/"+sha("dead")+"..."+tip:
+					_ = json.NewEncoder(w).Encode(map[string]any{"status": "diverged", "merge_base_commit": map[string]any{"sha": merge}})
+				case path == "/repos/acme/widgets/activity":
+					if r.URL.Query().Get("ref") != "refs/heads/main" {
+						t.Errorf("activity read as %s", r.URL.RawQuery)
+					}
+					update := func(id int, before, after, at string) map[string]any {
+						return map[string]any{"id": id, "before": before, "after": after, "timestamp": at, "activity_type": "pr_merge", "actor": bot}
+					}
+					link := func(cursor string) {
+						host := "http://" + r.Host
+						if tc.activityElsewhere {
+							host = "http://example.invalid"
+						}
+						w.Header().Set("Link", fmt.Sprintf(`<%s/repositories/1/activity?ref=refs%%2Fheads%%2Fmain&per_page=100&after=%s>; rel="next"`, host, cursor))
+					}
+					switch r.URL.Query().Get("after") {
+					case "":
+						if !tc.activityEnds {
+							link("two")
+						}
+						first := update(5, merge, tip, "2026-12-10T00:30:00Z")
+						if tc.name == "force-push-compare" {
+							first = map[string]any{"id": 5, "before": sha("dead"), "after": tip, "timestamp": "2026-12-10T00:30:00Z", "activity_type": "force_push", "actor": bot}
+						}
+						_ = json.NewEncoder(w).Encode([]any{first, update(4, queued, merge, "2026-12-09T01:00:05Z")})
+					default:
+						t.Errorf("activity read past its first page at %s", r.URL)
+						_ = json.NewEncoder(w).Encode([]any{})
+					}
+				case path == "/repositories/1/activity":
+					switch r.URL.Query().Get("after") {
+					case "two":
+						link := fmt.Sprintf(`<http://%s/repositories/1/activity?ref=refs%%2Fheads%%2Fmain&per_page=100&after=three>; rel="next"`, r.Host)
+						w.Header().Set("Link", link)
+						second := map[string]any{"id": 2, "before": older, "after": boundary, "timestamp": "2026-12-08T23:00:00Z", "activity_type": "pr_merge", "actor": bot}
+						if tc.name == "main-created" {
+							second = map[string]any{"id": 2, "before": strings.Repeat("0", 40), "after": boundary, "timestamp": "2026-12-08T23:00:00Z", "activity_type": "branch_creation", "actor": bot}
+						}
+						_ = json.NewEncoder(w).Encode([]any{
+							map[string]any{"id": 3, "before": boundary, "after": queued, "timestamp": "2026-12-09T00:30:00Z", "activity_type": "pr_merge", "actor": bot},
+							second,
+						})
+					default:
+						t.Errorf("activity read past the update that brought the walk's boundary: %s", r.URL)
+						_ = json.NewEncoder(w).Encode([]any{})
+					}
+				case strings.HasSuffix(path, "/pulls") && merged[commit] != nil:
+					unmerged := map[string]any{"number": 3, "head": map[string]any{"sha": sha("a003")}, "merged_at": nil, "merge_commit_sha": sha("e003")}
+					_ = json.NewEncoder(w).Encode([]any{unmerged, merged[commit]})
+				case strings.HasPrefix(path, "/repos/acme/widgets/pulls/"):
+					for _, p := range merged {
+						if path == fmt.Sprintf("/repos/acme/widgets/pulls/%d", p["number"]) {
+							_ = json.NewEncoder(w).Encode(p)
+						}
+					}
+				case path == "/repos/acme/widgets/pulls" && page == "1":
+					next()
+					_ = json.NewEncoder(w).Encode([]any{map[string]any{"number": 8, "head": map[string]any{"sha": head8}}})
+				case path == "/repos/acme/widgets/pulls" && page == "2":
+					_ = json.NewEncoder(w).Encode([]any{map[string]any{"number": 10, "head": map[string]any{"sha": head10}}})
+				case path == "/repos/acme/widgets/commits/"+head6+"/check-runs":
+					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(60, "success", "2026-12-09T00:29:59Z")}})
+				case path == "/repos/acme/widgets/commits/"+head7+"/check-runs":
+					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(70, "success", "2026-12-09T01:00:01Z")}})
+				case path == "/repos/acme/widgets/commits/"+head8+"/check-runs" && page == "1":
+					next()
+					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(80, "failure", "2026-12-09T02:00:00Z")}})
+				case path == "/repos/acme/widgets/commits/"+head8+"/check-runs" && page == "2":
+					if tc.secondPage == "unreadable" {
+						http.Error(w, "unavailable", http.StatusServiceUnavailable)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(81, tc.secondPage, "2026-12-09T03:00:00Z")}})
+				case path == "/repos/acme/widgets/commits/"+head10+"/check-runs":
+					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{}})
+				case path == "/repos/acme/widgets/rulesets/12331919":
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": 12331919, "bypass_actors": []any{}, "rules": []any{map[string]any{"type": "required_linear_history"}}})
+				default:
+					t.Errorf("unexpected read %s", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("DISPATCH_URL", server.URL)
+			record := filepath.Join(t.TempDir(), "writer.json")
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"writer", "--repo", "acme/widgets", "--day", "2026-12-09", "--main-ref", "main", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.message) {
+				t.Fatalf("live writer exit=%d, want %d with %q: %s", code, tc.code, tc.message, output)
+			}
+			if tc.secondPage == "unreadable" || tc.activityElsewhere {
+				return
+			}
+			if tc.activityEnds {
+				data, err := os.ReadFile(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var recorded writerRecord
+				if err := json.Unmarshal(data, &recorded); err != nil {
+					t.Fatal(err)
+				}
+				var walked []string
+				for _, c := range recorded.Main {
+					walked = append(walked, c.SHA)
+				}
+				if want := []string{tip, merge, queued}; !slices.Equal(walked, want) {
+					t.Errorf("recorded history %v, want %v: the walk stops at the first commit the ended log cannot date", walked, want)
+				}
+				return
+			}
+			if last := reads[len(reads)-1]; last != "/repos/acme/widgets/rulesets/12331919" {
+				t.Errorf("the last read is %s, not the ruleset: %v", last, reads)
+			}
+			data, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var recorded writerRecord
+			if err := json.Unmarshal(data, &recorded); err != nil {
+				t.Fatal(err)
+			}
+			var walked []string
+			for _, c := range recorded.Main {
+				walked = append(walked, c.SHA)
+			}
+			if len(recorded.Activity) != 4 || recorded.Activity[3].After != boundary {
+				t.Errorf("recorded activity %v, want the two pages down to the update that brought %s", recorded.Activity, boundary)
+			}
+			if base := recorded.ForceBases[sha("dead")+"..."+tip]; tc.name == "force-push-compare" && base != merge {
+				t.Errorf("recorded force-push merge bases %v, want %s for the force push to the tip", recorded.ForceBases, merge)
+			}
+			if len(recorded.Journal) != 2 {
+				t.Errorf("recorded journal %v, want the day's two rows", recorded.Journal)
+			}
+			if want := []string{tip, merge, queued, boundary}; !slices.Equal(walked, want) || slices.Contains(walked, older) {
+				t.Errorf("recorded history %v, want %v: down to the first commit merged before the day and no further", walked, want)
+			}
+			if len(recorded.Checks[head8]) != 2 || len(recorded.OpenPulls) != 2 {
+				t.Errorf("the record lacks a second page: checks %v, open pulls %v", recorded.Checks[head8], recorded.OpenPulls)
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(data, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if compared, _ := fields["tip_compare"].(string); compared != tc.compare {
+				t.Errorf("recorded tip comparison %q, want %q", compared, tc.compare)
+			}
+			stdout.Reset()
+			stderr.Reset()
+			if replay := run(t.Context(), []string{"writer", "--from-file", record}, &stdout, &stderr); replay != code {
+				t.Fatalf("replay exit=%d, live %d: %s%s", replay, code, &stdout, &stderr)
+			}
+		})
+	}
+}
+
+// A ref the checkout does not hold, or a ref that git would read as an option, is never a pass.
+func TestWriterLiveMainRefIsReadOrRefused(t *testing.T) {
+	dir, _ := writerRepo(t, "2026-12-08T23:00:00Z")
+	t.Setenv("BUILD_WORKSPACE_DIRECTORY", dir)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `{"entries":[]}`)
+	}))
+	defer server.Close()
+	t.Setenv("DISPATCH_URL", server.URL)
+	for _, tc := range []struct {
+		ref, message string
+		code         int
+	}{
+		{"origin/no-such-branch", "git log --first-parent origin/no-such-branch", 3},
+		{"--output=/tmp/x", "--main-ref must name a git ref", 2},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"writer", "--repo", "acme/widgets", "--day", "2026-12-09", "--main-ref", tc.ref, "--github-api", server.URL}, &stdout, &stderr)
+		if code != tc.code || !strings.Contains(stderr.String(), tc.message) || strings.Contains(stdout.String(), "PASS") {
+			t.Errorf("--main-ref %s: exit=%d, want %d with %q: %s%s", tc.ref, code, tc.code, tc.message, &stdout, &stderr)
+		}
+	}
+}
+
+// git log prints the oldest commit of a shallow clone with no parent, as if it were the
+// repository's root, so a walk that ends there has not reached the day's start.
+func TestWriterLiveShallowHistoryIsUnknown(t *testing.T) {
+	dir, commits := writerRepo(t, "2026-12-08T23:00:00Z", "2026-12-09T01:00:05Z", "2026-12-10T00:30:00Z")
+	clone := filepath.Join(t.TempDir(), "clone")
+	if out, err := exec.Command("git", "clone", "-q", "--depth", "2", "file://"+dir, clone).CombinedOutput(); err != nil {
+		t.Fatalf("git clone --depth 2: %v\n%s", err, out)
+	}
+	t.Setenv("BUILD_WORKSPACE_DIRECTORY", clone)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/merge-bot/journal" {
+			t.Errorf("read %s after a shallow history", r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"entries":[]}`)
 	}))
 	defer server.Close()
 	t.Setenv("DISPATCH_URL", server.URL)
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"writer", "--repo", "acme/widgets", "--day", fixture.Day, "--github-api", server.URL}, &stdout, &stderr); code != 0 {
-		t.Fatalf("exit %d: %s", code, &stderr)
+	code := run(t.Context(), []string{"writer", "--repo", "acme/widgets", "--day", "2026-12-09", "--main-ref", "origin/main", "--github-api", server.URL}, &stdout, &stderr)
+	if want := "is shallow: origin/main's first-parent history stops at " + commits[1]; code != 3 || !strings.Contains(stderr.String(), want) || strings.Contains(stdout.String(), "PASS") {
+		t.Fatalf("shallow clone: exit=%d, want 3 with %q: %s%s", code, want, &stdout, &stderr)
 	}
 }
 
@@ -301,98 +594,6 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	stderr.Reset()
 	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", "2026-12-09", "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "1000-result limit") || strings.Contains(stdout.String(), "PASS") {
 		t.Fatalf("saturated slice exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
-	}
-}
-
-func TestWriterLiveTimelineReadsEveryPage(t *testing.T) {
-	for _, tc := range []struct {
-		name, message string
-		code          int
-	}{
-		{"unmatched_removal", "remove MANUAL has no matching dequeue", 1},
-		{"nonadvancing_cursor", "no advancing cursor", 3},
-		{"second_page_failure", "503", 3},
-		{"matched_control", "", 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fixture := readFixture[writerRecord](t, "writer", "group-sha-not-head")
-			if tc.name != "matched_control" {
-				fixture.Journal = fixture.Journal[:1]
-			}
-			var pages atomic.Int64
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				switch r.URL.Path {
-				case "/repos/acme/widgets/rulesets/12331919":
-					_ = json.NewEncoder(w).Encode(fixture.Ruleset)
-				case "/api/v2/merge-bot/journal":
-					_ = json.NewEncoder(w).Encode(map[string]any{"entries": fixture.Journal})
-				case "/api/v2/merge-bot/shadow":
-					_ = json.NewEncoder(w).Encode(map[string]any{"queue_reads": fixture.QueueReads})
-				case "/search/issues":
-					_, _ = fmt.Fprint(w, `{"total_count":1,"incomplete_results":false,"items":[{"number":8338}]}`)
-				case "/graphql":
-					var request struct {
-						Variables struct{ After *string }
-					}
-					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-						t.Error(err)
-						w.WriteHeader(http.StatusBadRequest)
-						return
-					}
-					page := pages.Add(1)
-					next, cursor := true, "after-add"
-					node := map[string]any{"__typename": "AddedToMergeQueueEvent", "createdAt": fixture.Events[0].At}
-					if page == 1 {
-						if request.Variables.After != nil {
-							t.Errorf("first page carried cursor %q", *request.Variables.After)
-						}
-					} else {
-						if request.Variables.After == nil || *request.Variables.After != "after-add" {
-							t.Errorf("second page did not carry the first page's cursor: %+v", request.Variables)
-						}
-						if tc.name == "second_page_failure" {
-							http.Error(w, "second page unavailable", http.StatusServiceUnavailable)
-							return
-						}
-						next = tc.name == "nonadvancing_cursor"
-						node = map[string]any{"__typename": "RemovedFromMergeQueueEvent", "createdAt": fixture.Events[1].At, "reason": "manual", "beforeCommit": map[string]any{"oid": fixture.Events[1].BeforeCommit}}
-					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"timelineItems": map[string]any{
-						"pageInfo": map[string]any{"hasNextPage": next, "endCursor": cursor}, "nodes": []any{node},
-					}}}}})
-				default:
-					t.Errorf("unexpected paginated writer read %s", r.URL)
-					http.NotFound(w, r)
-				}
-			}))
-			defer server.Close()
-			t.Setenv("DISPATCH_URL", server.URL)
-			record := filepath.Join(t.TempDir(), "timeline.json")
-			var stdout, stderr bytes.Buffer
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			code := run(ctx, []string{"writer", "--repo", "acme/widgets", "--day", fixture.Day, "--github-api", server.URL, "--record", record}, &stdout, &stderr)
-			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.message) {
-				t.Fatalf("two-page writer exit=%d, want %d with %q: %s", code, tc.code, tc.message, output)
-			}
-			if pages.Load() < 2 {
-				t.Fatal("the audit never read the second timeline page")
-			}
-			if tc.code != 3 {
-				data, err := os.ReadFile(record)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var collected writerRecord
-				if err := json.Unmarshal(data, &collected); err != nil {
-					t.Fatal(err)
-				}
-				if len(collected.Events) != 2 || collected.Events[1].Action != "remove" {
-					t.Fatalf("recorded audit omitted the second-page removal: %+v", collected.Events)
-				}
-			}
-		})
 	}
 }
 

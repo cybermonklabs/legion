@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "fixturegit",
@@ -25,13 +25,4 @@ go_library(
         "//packages/envoy/programfile",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
-)
-
-go_test(
-    name = "fixturegit_test",
-    srcs = ["pinned_test.go"],
-    deadline = 900,  # keep
-    embed = [":fixturegit"],
-    tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/fixtureenv"],
 )

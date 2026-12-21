@@ -416,7 +416,7 @@ func refusedForTheItemCap(t *testing.T, what string, err error, items uint64) {
 	}
 }
 
-// The store judges an update by the item count its header declares (UpdateItems) rather than by
+// The store judges an update by the item count its header declares (updateItems) rather than by
 // decoding it: a transaction's append of an update this process encoded is refused past the cap
 // from that header (AppendUpdateTx, refuseUpdateItemCap), and so is a stored history a room is
 // about to take (servicePersistenceAdapter.LoadDoc, loadableHistory), which took that decode off

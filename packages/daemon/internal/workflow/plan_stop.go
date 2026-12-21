@@ -418,9 +418,10 @@ func othersRun(key string, stored *record.StoredPlan, task string) bool {
 // Where its work ran (record.TaskPlace.Started) its pass is raised, so a completion of this run
 // takes a key of its own (the completion key names the task and its pass), and no pair, round or
 // hook is counted, since no step failed; a task stopped before its first step went out, and a new
-// task, keep their counts. Where a task it needs is not done, it waits at no act, its stop's reason
-// gone (moveTask), keeping its start's reason on its own row (waitAtNoAct); the reports it carries
-// stay on their own rows.
+// task, keep their counts. A task that stood at its merge leaves it whether it starts or waits, so
+// the open retro beside that merge ends first, as a restart (endRetroBesideMerge). Where a task it
+// needs is not done, it waits at no act, its stop's reason gone (moveTask), keeping its start's
+// reason on its own row (waitAtNoAct); the reports it carries stay on their own rows.
 // It starts when its needs are done (startReady); the issue stands where its tasks then put it
 // (putScope). Else it takes its branch (startTaskCopy: the one it was given at its first
 // start, or its first), the hold is cleared, the task runs at step 1 with its stop's reason gone
@@ -481,6 +482,14 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			return err
 		}
 	}
+	// Before the needs are read: a task that waits for a need leaves its merge too, and must not
+	// wait at no act under an open run of that merge's retro.
+	from := s.standsAt()
+	if from == phase.Merging {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndRestart); err != nil {
+			return err
+		}
+	}
 	if !needsDone(s.plan, row) {
 		if _, err := e.waitAtNoAct(ctx, tx, &s, reason); err != nil {
 			return err
@@ -492,12 +501,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if err := e.startTaskCopy(ctx, tx, &s); err != nil {
 		return err
 	}
-	from, first := s.standsAt(), steps[0]
-	if from == phase.Merging {
-		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
-			return err
-		}
-	}
+	first := steps[0]
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
 	if err != nil {
 		return err

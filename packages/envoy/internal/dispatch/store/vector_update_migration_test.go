@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -332,4 +333,54 @@ func TestTheVectorMigrationLeavesVectorOnAServerWithoutTheTarget(t *testing.T) {
 		t.Fatalf("vector was %+v before %d, and is %+v after it; want it unchanged", staged, vectorUpdateVersion, after)
 	}
 	t.Logf("on a server whose pgvector stops at 0.8.6, %d left vector %+v", vectorUpdateVersion, staged)
+}
+
+// dropRoleAfterTestDatabase is the cleanup of a role a test creates in s, a database of the
+// test's own (openMigratedTestStore or openEmptyTestStore), and is registered as soon as the role
+// exists (TestTheVectorMigrationLeavesAVectorAnotherRoleOwns). It drops that database and then the
+// role, each a statement of its own on a connection of its own to the server's postgres database,
+// and runs the role's drop whatever the database's did. A role spans the cluster, and what a test
+// grants it or lets it own is in the test database, so once that database is gone nothing depends
+// on the role and its drop takes it, whatever the test left there: a table the role owns that a
+// view of the login depends on refuses `drop owned by` of the role (2BP01) and a drop of the role,
+// and not the database's drop. The test database's own drop (testdb.DatabaseOn's, which
+// openTemplateCopy's copies take too) was registered before the role existed, so it runs after
+// this cleanup and finds the database gone. A database whose drop fails is still there, and so
+// are the role's grants in it, which refuse the role's drop: the cleanup then drops them first
+// (`drop owned by`, in that database).
+func dropRoleAfterTestDatabase(t *testing.T, s *Store, role string) {
+	t.Helper()
+	ctx := context.Background()
+	database := s.Pool.Config().ConnConfig.Database
+	// The role's drop runs on the connection the database's drop ran on, or through the test
+	// database's own pool when no connection to the postgres database could be made.
+	exec := s.Pool.Exec
+	dropped := false
+	config := s.Pool.Config().ConnConfig.Copy()
+	config.Database = "postgres"
+	if admin, err := pgx.ConnectConfig(ctx, config); err != nil {
+		t.Errorf("connect to the test server's postgres database to drop the database %s and then the role %s: %v", database, role, err)
+	} else {
+		t.Cleanup(func() {
+			if err := admin.Close(ctx); err != nil {
+				t.Errorf("close the test server's postgres database connection: %v", err)
+			}
+		})
+		exec = admin.Exec
+		statement := "drop database if exists " + database + " with (force)"
+		if _, err := admin.Exec(ctx, statement); err != nil {
+			t.Errorf("%s: %v", statement, err)
+		} else {
+			dropped = true
+		}
+	}
+	if !dropped {
+		if _, err := s.Pool.Exec(ctx, "drop owned by "+role); err != nil {
+			t.Errorf("drop owned by %s: %v", role, err)
+		}
+	}
+	statement := "drop role if exists " + role
+	if _, err := exec(ctx, statement); err != nil {
+		t.Errorf("%s: %v", statement, err)
+	}
 }

@@ -291,16 +291,17 @@ func TestForcedOrderHoldsAnAPIRequestBeforeItIsServed(t *testing.T) {
 	answered(t, done, "the stream info")
 }
 
-// stopWithin bounds the wait for a Stop of a server one of whose goroutines a hold parks. A stop
-// that does not release the hold waits for that goroutine for ever, so the bound is what turns
-// the hang into this test's failure.
+// stopWithin bounds the wait for a Stop or a lame duck of a server one of whose goroutines a hold
+// parks. A lame duck that does not release the hold waits for that goroutine for ever, so the
+// bound is what turns that hang into the test's failure. A Stop gives up sooner by itself
+// (testnats.Server.Stop): it fails the test naming the server and returns.
 const stopWithin = 20 * time.Second
 
 // A server's shutdown releases the hold that parks one of its goroutines before it waits for its
 // goroutines, so a Stop returns with an operation held: the held request then ends, answered or
 // failed. Once the server is down, a hold on it parks again. Its control is the run without the
-// release (forced-order.sh -drop server.shutdown): the Stop waits for the parked goroutine and the
-// test fails at stopWithin.
+// release (forced-order.sh -drop server.shutdown): the Stop gives up at its own bound, failing the
+// test naming the server, and the hold is not released.
 func TestForcedOrderAStopReleasesTheHoldOnItsServer(t *testing.T) {
 	srv, hooks, conn, _ := heldStream(t)
 	const subject = "$JS.API.STREAM.INFO.HOLD"
