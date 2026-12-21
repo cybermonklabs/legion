@@ -396,7 +396,10 @@ exports_files(
     [
         ".gitattributes",
     ],
-    visibility = ["//tools/quality/internal/census:__pkg__"],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//tools/quality/internal/census:__pkg__",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
