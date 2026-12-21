@@ -47,36 +47,3 @@ func TestParentWaitsProjectEligibility(t *testing.T) {
 		}
 	})
 }
-
-func TestHasOpenTasksIsScopedToIssueAndGeneration(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	st, records := migratedStore(t), NewStore()
-	inTx(t, st, func(tx pgx.Tx) {
-		_, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
-			('LEGION-1', 1, 0, 'default', '', '', now()), ('LEGION-1', 2, 0, 'default', '', '', now()),
-			('LEGION-2', 1, 0, 'default', '', '', now());
-			insert into plan_tasks (issue, generation, task, plan_version, block_text, state) values
-			('LEGION-1', 1, 'a', 0, 'Do a.', 'done'), ('LEGION-1', 1, 'b', 0, 'Do b.', 'left'),
-			('LEGION-1', 2, 'a', 0, 'Do a.', 'waiting'), ('LEGION-2', 1, 'a', 0, 'Do a.', 'waiting')`)
-		must(t, err)
-		assertOpen := func(t *testing.T, issue string, generation uint64, want bool) {
-			t.Helper()
-			got, err := records.HasOpenTasks(ctx, tx, issue, generation)
-			must(t, err)
-			if got != want {
-				t.Errorf("HasOpenTasks(%s, %d) = %t, want %t", issue, generation, got, want)
-			}
-		}
-		assertOpen(t, "LEGION-1", 1, false)
-		assertOpen(t, "LEGION-1", 2, true)
-		assertOpen(t, "LEGION-1", 3, false)
-		for _, state := range []TaskState{TaskWaiting, TaskRunning, TaskHeld, TaskPassed, TaskStopped} {
-			t.Run(string(state), func(t *testing.T) {
-				_, err := tx.Exec(ctx, `update plan_tasks set state = $1 where issue = 'LEGION-1' and generation = 1 and task = 'a'`, string(state))
-				must(t, err)
-				assertOpen(t, "LEGION-1", 1, true)
-			})
-		}
-	})
-}

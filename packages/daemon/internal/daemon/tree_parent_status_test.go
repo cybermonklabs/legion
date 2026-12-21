@@ -64,6 +64,7 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 	if waited == nil {
 		t.Fatal("the daemon did not record the wait on the grandchild")
 	}
+	awaitParentStatusRows(r)
 	assertNoParentStatusWrite(r, fence)
 	r.restart()
 	read = r.awaitCloseRead(parent, "the restart", read.readAt, parentSubtree(middle, 1, 2))
@@ -81,14 +82,19 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 	r.bringParentWaitEffectsDue(clock)
 	read = r.awaitCloseRead(parent, "the grandchild's move to icebox", cue, parentSubtree(middle, 1, 2))
 	assertNoParentStatusWrite(r, fence)
+	assertParentWireWrites(r, writes, baseline, nil)
 
 	changed = func(event doneByChecksEvent) bool { return treeStatusChange(event) == "done" }
 	r.person(http.MethodPatch, "/api/v1/issues/"+grandchild, map[string]string{"status": "done"}, http.StatusOK, nil)
 	r.awaitApplied("the grandchild's close", grandchild, changed)
 	r.bringParentWaitEffectsDue(clock)
 	r.awaitCloseRead(parent, "the last descendant's close", read.readAt, parentSubtree(middle, 2, 2))
-	assertNoParentStatusWrite(r, fence)
-	assertParentWireWrites(r, writes, baseline, nil)
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to show the parent testing after its last descendant closed", func() bool {
+		r.bringParentWaitEffectsDue(clock)
+		status, err := r.dispatchStatus(parent)
+		return err == nil && status == "testing"
+	})
+	assertParentWireWrites(r, writes, baseline, []string{"testing"})
 	cue = clock.Now()
 	r.awaitResultFact(r.record("pass", doneByChecksMergeCommit))
 	r.bringParentWaitEffectsDue(clock)
@@ -99,8 +105,11 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 		return err == nil && status == record.DoneStatus
 	})
 	r.awaitIssue(parent, "the parent's required pass", inPhase(phase.Done))
-	assertSingleParentClose(r, fence)
-	assertParentWireWrites(r, writes, baseline, []string{"done"})
+	events, err := parentStatusWrites(r, parent, fence)
+	if err != nil || len(events) != 2 || treeStatusChange(events[0]) != "testing" || treeStatusChange(events[1]) != "done" {
+		t.Fatalf("daemon status writes after the last descendant closed = %v, want testing and done (read error: %v)", events, err)
+	}
+	assertParentWireWrites(r, writes, baseline, []string{"testing", "done"})
 }
 
 func TestARepairedParentAtPhaseDoneIsWrittenDoneOnceItsLastChildCloses(t *testing.T) {
@@ -148,6 +157,63 @@ func TestARepairedParentAtPhaseDoneIsWrittenDoneOnceItsLastChildCloses(t *testin
 	assertSingleParentClose(r, reopened.LastSeq)
 	(&ownerStepsRig{stepRecordsRig: r.stepRecordsRig}).waitBoots(3)
 	assertParentWireWrites(r, writes, baseline, []string{"done"})
+}
+
+func TestALeafClosesWhenItsStatusRowsFirstRunAfterItsRecordIsDone(t *testing.T) {
+	t.Parallel()
+	r, proxy := newParentStatusRig(t, make(chan time.Time), &replayClock{})
+	r.walkToMerging(doneByChecksPull, stepRecordsHead)
+	awaitParentBoardStatus(r, "retro")
+	awaitParentStatusRows(r)
+	baseline := len(proxy.writesOf())
+	r.heldOutbox.hold(r.key, record.OutboxKindDispatchStatus)
+	merged := r.mergeOf(r.key, doneByChecksPull, doneByChecksMergeCommit)
+	r.awaitCloseRead(r.key, "the leaf's merge", merged, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
+	passed := r.awaitResultFact(r.record("pass", doneByChecksMergeCommit))
+	r.awaitCloseRead(r.key, "the leaf's check passed", passed, eachPasses(doneByChecksCheck))
+	r.awaitIssue(r.key, "the leaf's record closed before its status rows ran", inPhase(phase.Done))
+	if shown, err := r.dispatchStatus(r.key); err != nil || shown != "retro" {
+		t.Fatalf("Dispatch before releasing the status rows = %q, %v; want retro", shown, err)
+	}
+	r.heldOutbox.releaseKind(r.key, record.OutboxKindDispatchStatus)
+	awaitParentStatusRows(r)
+	if shown, err := r.dispatchStatus(r.key); err != nil || shown != "done" {
+		t.Fatalf("Dispatch after the leaf's close and status rows = %q, %v; want done", shown, err)
+	}
+	assertParentWireWrites(r, proxy, baseline, []string{"testing", "done"})
+}
+
+func TestAWaitingParentsNextChangeWritesTodoFromItsShownStatus(t *testing.T) {
+	t.Parallel()
+	r, proxy := newParentStatusRig(t, make(chan time.Time), &replayClock{})
+	child := fileParentStatusChild(r, r.key, "Retain the intermediate child", "done")
+	fileParentStatusChild(r, child, "Retain the independent descendant work", "backlog")
+	r.walkToMerging(doneByChecksPull, stepRecordsHead)
+	awaitParentBoardStatus(r, "retro")
+	awaitParentStatusRows(r)
+	baseline := len(proxy.writesOf())
+	merged, status, body := r.mergeAndComplete(doneByChecksPull, doneByChecksMergeCommit)
+	if status != http.StatusOK {
+		t.Fatalf("merger completion = %d %s, want 200", status, body)
+	}
+	r.awaitCloseRead(r.key, "the parent waiting for its descendant", merged, parentSubtree(child, 1, 2))
+	generation := r.issueRow(r.key).Generation
+	failed := r.awaitResultFact(r.record("fail", r.standIn.commitOnMain(doneByChecksLaterCommit)))
+	r.awaitCloseRead(r.key, "the parent's failed check", failed, parentCheckFailed)
+	r.awaitIssue(r.key, "the parent's next change started", func(issue api.Issue) error {
+		if issue.Generation != generation+1 {
+			return fmt.Errorf("generation = %d, want %d", issue.Generation, generation+1)
+		}
+		return nil
+	})
+	awaitParentStatusRows(r)
+	writes := proxy.writesOf()[baseline:]
+	for _, write := range writes {
+		if write.status == "todo" && write.answered == http.StatusOK {
+			return
+		}
+	}
+	t.Fatalf("the waiting parent's next change sent %v, want an accepted todo write from retro", writes)
 }
 
 func newParentStatusRig(t *testing.T, ticks chan time.Time, clock *replayClock, other ...doneByChecksIssueSpec) (*doneByChecksRig, *doneByChecksProxy) {

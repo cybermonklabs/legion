@@ -414,11 +414,7 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		issue.Status = fact.Status
 		return true, e.keepStatus(ctx, tx, issue, fact)
 	case record.VerificationParked(issue) && fact.Status == "todo" && fact.ActorSession == "":
-		issue.Status = PhaseStatus(phase.Verifying)
-		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
-			return false, err
-		}
-		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
+		if _, err := e.observeVerifyingStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
 		return true, e.askCloseRead(ctx, tx, issue)
@@ -432,12 +428,14 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 // only by the architect's sign-off. Any other session on the root of a running tree — one holding
 // its admission slot, or one waiting on a person, whose tree stays live and which keeps its slot
 // — another tree's agent, or one outside Legion that took the issue for its own, has no part
-// in the tree it would end or park, so the tree's architect is told who wrote what. Either way the
-// workflow does not react: the observation is recorded with the status kept (keepStatus), and the
-// daemon re-asserts its own status through the outbox. A person's move and the daemon's own write
+// in the tree it would end or park, so the tree's architect is told who wrote what when the status
+// is set back. Either way the workflow does not react: the observation is recorded with the
+// status kept (keepStatus), and the daemon re-asserts its own status through the outbox. In
+// verifying it re-asserts only where the parent decision writes a status (observeVerifyingStatus);
+// otherwise the record keeps the status Dispatch shows. A person's move and the daemon's own write
 // carry no session (intake.DispatchIssue.ActorSession): they are the workflow's to act on. A move
 // out of the workflow of an issue whose merged work's close waits never reaches here: closeWaitDoor
-// sets back each one a session writes.
+// judges each one a session writes.
 //
 // One write of a session of the tree is not set back: the owning architect's done, backlog,
 // icebox or triage on a child of its tree whose close does not wait (owningArchitectsMove). The
@@ -446,9 +444,9 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 // (dispatch://INFRA-3178). For that write the function answers that it did not handle it, so
 // dispatchIssue takes the move as it takes a person's: it drops the status writes it queued for the
 // child, and the child leaves the workflow (leave). Every other write of a session of the tree is
-// set back. That is a status that moves the workflow or todo, any status of a phase worker, a
-// child's own architect's status on its own issue, an architect's status on an issue it does not
-// own, and any status on the tree root.
+// subject to set-back. That is a status that moves the workflow or todo, any status of a phase
+// worker, a child's own architect's status on its own issue, an architect's status on an issue it
+// does not own, and any status on the tree root.
 func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	if fact.ActorSession == "" {
 		return false, nil
@@ -477,6 +475,14 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 			return false, err
 		}
 	}
+	if issue.Phase == phase.Verifying {
+		status, err := e.observeVerifyingStatus(ctx, tx, issue, fact)
+		if err != nil || status == "" || agent {
+			return true, err
+		}
+		return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "status-reasserted", Role: claim.RoleArchitect,
+			Reason: fmt.Sprintf("session %s set %s to %s, and the daemon set it back to %s", fact.ActorSession, issue.Key, fact.Status, status)})
+	}
 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 		return false, err
 	}
@@ -490,6 +496,24 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 	}
 	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "status-reasserted", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("session %s set %s to %s, and the daemon set it back to %s", fact.ActorSession, issue.Key, fact.Status, issue.Status)})
+}
+
+func (e *Engine) observeVerifyingStatus(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (string, error) {
+	status, err := e.storedVerifyingStatus(ctx, tx, issue)
+	if err != nil {
+		return "", err
+	}
+	issue.Status = fact.Status
+	if status != "" {
+		issue.Status = status
+	}
+	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+		return "", err
+	}
+	if status == "" || status == fact.Status {
+		return "", nil
+	}
+	return status, e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(status, fact.Status, fact.Seq))
 }
 
 // owningArchitectsMove says whether fact, the write of a session that holds a claim in issue's

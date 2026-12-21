@@ -95,7 +95,7 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerImplementationReady, "")
 	rig.stands(waitRoot, phase.Merging, "retro")
 	rig.changeMerges(waitRoot, 44, waitLaterMerge, headTwo)
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "retro")
 	if row := defect("after the change merged"); row.carriedBy != changeGeneration || !row.merged {
 		t.Fatalf("defect %d after the change merged = %+v, want it carried by generation %d and merged", id, row, changeGeneration)
 	}

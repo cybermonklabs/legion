@@ -1718,7 +1718,7 @@ func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Iss
 // before its retro, which read record.WorkBeneath. A merge is the one fact GitHub never sends
 // again, so one that lands while the tree lingers, where no transition runs, still stands the
 // member in verifying: it writes what the move would that a lingering tree allows — the task done
-// at its merge, the issue's own state, the status testing, the stored wait, its document's row
+// at its merge, the issue's own state, the stored wait, its document's row
 // and the first read — and tells nobody child-closed, since the member has not closed. It retires
 // nobody and suspends nothing: the linger's own rows already did. Its next change, if one comes,
 // waits while the root lingers, until a re-admission or a request on the root clears the linger
@@ -1811,10 +1811,6 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
 		return nil, err
 	}
-	status := PhaseStatus(row.To)
-	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
-		return nil, err
-	}
 	// The merge ends the merge step the linger left open, passed: no transition runs in a lingering
 	// tree, so this move names that end itself, as a move of the table does (nameMoveEnd). The task
 	// is done at the merge, the merge row's own place (Row.ToPlace, TableOf), while the member waits
@@ -1824,9 +1820,6 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	}
 	if err := e.moveTask(ctx, tx, &s, row.To, row.ToPlace, record.TaskDone); err != nil {
 		return nil, err
-	}
-	if status != "" {
-		s.issue.Status = status
 	}
 	// The issue is written where its tasks put it (putScope): its task that merges done at its
 	// merge, and the issue in verifying over that done (derivedStanding). Its wait is then read on

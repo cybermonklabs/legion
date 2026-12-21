@@ -859,7 +859,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		lingeringRoot(t, rig)
 		rig.seedChild(waitChild, phase.Merging, "retro")
 		rig.mergeChild()
-		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.stands(waitChild, phase.Verifying, "retro")
 		// The child's check of its merge runs: its look holds the checking role and the pod.
 		rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
 		request := keptBy(t, rig, todoBy("person", 2))
@@ -924,7 +924,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			lingeringRoot(t, rig)
 			rig.seedChild(waitChild, phase.Merging, "retro")
 			rig.mergeChild()
-			rig.stands(waitChild, phase.Verifying, "testing")
+			rig.stands(waitChild, phase.Verifying, "retro")
 			rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
 			if tc.unfollowable {
 				stacked := recordedPR(t, rig.pool, waitChild)

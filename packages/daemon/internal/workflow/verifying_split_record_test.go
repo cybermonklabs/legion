@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// While the issue's merging task m verifies, nothing returns an input, so r's failure of a holds a
-// where it stands and r waits for the verifying. The hold moves no task: only the two waits
-// change. The issue must still stand where its tasks put it, in verifying (derivedStanding reads a
-// running task held for the verifying as passed), where its close reaches it: the read of its
-// checks closes it, and the close leaves no task waiting. The fault it catches is review 11141's
-// must-change on e199b683: the core's save wrote the issue's standing only on a move, so the copy
-// stayed at r's phase, testing, where no close, next change or tell reaches the issue.
 func TestTheHoldWhileATaskVerifiesStandsTheIssueInVerifyingAndCloses(t *testing.T) {
 	t.Parallel()
 	rig, gen := heldWhileVerifying(t)
@@ -28,7 +21,7 @@ func TestTheHoldWhileATaskVerifiesStandsTheIssueInVerifyingAndCloses(t *testing.
 		t.Fatalf("after r failed a the issue stands in %s with own state %q, want verifying: the hold moved no task, "+
 			"and r, held for the verifying, reads as passed", issue.Phase, issue.OwnState)
 	}
-	closeFromVerifying(t, rig, gen)
+	closeFromVerifying(t, rig, gen, dispatch.IssueChild{Key: waitChild, Status: "done", SubtreeDone: 1, SubtreeTotal: 1})
 }
 
 // The split record main leaves: the issue's merging task m verifies, and main's unguarded settle
@@ -254,15 +247,11 @@ func heldWhileVerifying(t *testing.T) (*waitRig, uint64) {
 	return rig, gen
 }
 
-// closeFromVerifying closes the issue the rig stands in verifying, as a merge the walk stood in
-// verifying closes (retroRig.closeOnChecks): the read of its checks, which finds no check and no
-// child and opens the production check, the tester's pass of that check's first look, and the read
-// after the pass. The issue then stands done, and the close leaves no task waiting.
-func closeFromVerifying(t *testing.T, rig *waitRig, gen uint64) {
+func closeFromVerifying(t *testing.T, rig *waitRig, gen uint64, children ...dispatch.IssueChild) {
 	t.Helper()
 	read := func(after time.Duration) {
 		rig.fact(intake.CloseChecksRead{Issue: waitRoot, Generation: gen, ReadAt: rig.now.Add(after),
-			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: waitRoot}}})
+			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: waitRoot}, Children: children}})
 	}
 	read(time.Second)
 	check := productionCheck(t, rig.pool, waitRoot)

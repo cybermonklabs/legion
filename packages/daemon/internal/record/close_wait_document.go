@@ -49,6 +49,7 @@ type StoredWait struct {
 	EnteredGeneration uint64            `json:"enteredGeneration,omitempty"`
 	ChildWaitSince    *time.Time        `json:"childWaitSince,omitempty"`
 	HasChildren       bool              `json:"hasChildren,omitempty"`
+	GraphKnown        bool              `json:"graphKnown,omitempty"`
 	ReopenedParent    bool              `json:"reopenedParent,omitempty"`
 	UnlistedTold      []string          `json:"unlistedTold,omitempty"`
 	Checks            []WaitCheck       `json:"checks,omitempty"`

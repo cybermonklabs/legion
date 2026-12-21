@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -22,7 +23,7 @@ func TestARestartBetweenTheMergeAndTheFirstReadLosesNothing(t *testing.T) {
 	rig.seedRoot(phase.Merging, "retro")
 	rig.mergeRoot()
 	rig.fact(intake.DaemonBooted{Boot: 2})
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "retro")
 	if got := rig.rows(waitRoot, "close_read"); got != 1 {
 		t.Fatalf("close_read rows after the boot = %d, want the one the merge queued", got)
 	}
@@ -45,7 +46,7 @@ func TestAMergeInAParkedTreeWaitsForItsChecks(t *testing.T) {
 		t.Fatalf("the parked root does not linger")
 	}
 	rig.mergeChild()
-	rig.stands(waitChild, phase.Verifying, "testing")
+	rig.stands(waitChild, phase.Verifying, "retro")
 	if got := noticesOfKind(t, rig.pool, waitChild, "child-closed"); len(got) != 0 {
 		t.Fatalf("child-closed notices = %+v, want none: the member waits for its checks", got)
 	}
@@ -156,11 +157,12 @@ func TestAnArchitectsDoneOnAMergedChildIsSetBack(t *testing.T) {
 		t.Fatalf("seed the architect claim of %s: %v", waitChild, err)
 	}
 	rig.mergeChild()
+	rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
 	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
 		ActorSession: "session-architect"})
 	rig.stands(waitChild, phase.Verifying, "testing")
 	if got := rig.statusWrites(waitChild, "testing"); got != 2 {
-		t.Fatalf("the child's testing writes = %d, want the entry's and the set-back's", got)
+		t.Fatalf("the child's testing writes = %d, want the counted read's and the set-back's", got)
 	}
 	onChild, onRoot := noticesOfKind(t, rig.pool, waitChild, "close-waits"), noticesOfKind(t, rig.pool, waitRoot, "close-waits")
 	if len(onChild) != 1 || len(onRoot) != 1 {
@@ -230,7 +232,7 @@ func TestTheCurrentPullRequestsMergeReplacesAnEarlierSnapshotWithNoMergedAt(t *t
 		t.Fatalf("the root's merge snapshot after its pull request merged = %+v, want #%d at %s: the current pull request's merge is the newest",
 			merge, waitRootNumber, waitRootMerge)
 	}
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "retro")
 }
 
 // close_root refuses a root whose pull request merged, CLOSE_AFTER_MERGE: such a root closes by
@@ -264,6 +266,12 @@ func TestTheStatusRepairWritesTestingForVerifying(t *testing.T) {
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
 	rig.mergeRoot()
+	rig.fact(intake.ControllerTick{})
+	if got := rig.statusWrites(waitRoot, "testing"); got != 0 {
+		t.Fatalf("the repair's testing writes before a counted read = %d, want none", got)
+	}
+	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done", SubtreeDone: 1, SubtreeTotal: 1}},
+		noResult("c-after", waitRootMerge)))
 	rig.ranOut(waitRoot, "dispatch_status")
 	rig.fact(intake.ControllerTick{})
 	if got := rig.statusWrites(waitRoot, "testing"); got != 1 || rig.firstID(waitRoot, "dispatch_status", "observedStatus", "retro") == 0 {

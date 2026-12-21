@@ -134,7 +134,7 @@ func TestATodoOnAChildWithNoRunningChangeTakesItsOwnDoor(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
 		mergedChild(t, rig)
-		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.stands(waitChild, phase.Verifying, "retro")
 		rig.fact(todoBy("controller", rig.issue(waitChild).LastDispatchSeq+1))
 		rig.started(waitChild, changeGeneration, 1)
 		if got := rig.requests(waitChild); len(got) != 1 || got[0].role != claim.RoleController || got[0].carriedBy != changeGeneration {

@@ -642,11 +642,8 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if err := e.endTasks(ctx, tx, &ended, phase.Verifying, record.DoneStatus); err != nil {
 		return err
 	}
-	if err := e.status(ctx, tx, issue, PhaseStatus(phase.Verifying), ""); err != nil {
+	if err := e.applyVerifyingStatus(ctx, tx, &ended, parentStatusDecision(ended, phase.Verifying, false, false, false), ""); err != nil {
 		return err
-	}
-	if status := PhaseStatus(phase.Verifying); status != "" {
-		ended.Status = status
 	}
 	ended, err := e.writeIssue(ctx, tx, ended)
 	if err != nil {
@@ -891,7 +888,7 @@ func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	e.logOnCommit(ctx, "workflow: an open next change stays open", "issue", issue.Key, "cause", string(cause), "phase", issue.Phase,
 		"generation", issue.Generation, "change", issue.NextChange, "no_own_pull_request", none, "resolved", resolved,
 		"unread", view.wait.Unread, "read", read != nil, "read_generation", readGeneration)
-	return e.storeWait(ctx, tx, issue, view, withdrawn)
+	return e.storeWait(ctx, tx, issue, view, withdrawn, false)
 }
 
 // joinReasons is reasons joining the issue's open change, which has not passed its last step

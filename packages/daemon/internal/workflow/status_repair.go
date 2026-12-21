@@ -119,17 +119,20 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 			continue
 		}
 		want := PhaseStatus(issue.Phase)
-		if want == "" || issue.DispatchStatus == "" || record.OutOfWorkflow(issue.DispatchStatus) || issue.DispatchStatus == want {
-			continue
-		}
 		if issue.Phase == phase.Verifying {
-			wait, err := storedWaitOf(issue)
+			want, err = e.storedVerifyingStatus(ctx, tx, issue)
 			if err != nil {
 				return err
 			}
-			if wait.HasChildren {
-				continue
+			if want == "" && issue.DispatchStatus != "" && issue.Status != issue.DispatchStatus {
+				issue.Status = issue.DispatchStatus
+				if err := e.WriteIssue(ctx, tx, issue); err != nil {
+					return err
+				}
 			}
+		}
+		if want == "" || issue.DispatchStatus == "" || record.OutOfWorkflow(issue.DispatchStatus) || issue.DispatchStatus == want {
+			continue
 		}
 		if e.cfg.IssueLocks.Accepting(issue.Key) {
 			accepting = append(accepting, issue.Key)

@@ -23,17 +23,51 @@ func judgesIssueClose(issue record.Issue) bool {
 	return err == nil && wait.ReopenedParent
 }
 
-func (e *Engine) parentCloseDecision(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView) (coreworkflow.ParentStatusDecision, error) {
-	open := false
-	if view.answer != nil && (len(view.answer.Children) != 0 || issue.Phase == phase.Done) {
-		var err error
-		open, err = e.store.HasOpenTasks(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return coreworkflow.ParentStatusNoWrite, err
-		}
+func parentStatusDecision(issue record.Issue, at phase.Phase, graphKnown, descendantsOpen, checksPass bool) coreworkflow.ParentStatusDecision {
+	ownTasksOpen := at != phase.Verifying && at != phase.Done
+	return coreworkflow.DecideParentStatus(ownTasksOpen, graphKnown, descendantsOpen, checksPass,
+		issue.Phase == phase.Done && issue.Status == record.DoneStatus)
+}
+
+func (e *Engine) storedVerifyingStatus(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
+	wait, err := storedWaitOf(issue)
+	if err != nil {
+		return "", err
 	}
-	return coreworkflow.DecideParentStatus(open, view.countedRead, len(view.wait.OpenChildren) != 0,
-		view.wait.Done(), issue.Status == record.DoneStatus), nil
+	walks, err := readWalks(ctx, e.store, tx, issue)
+	if err != nil {
+		return "", err
+	}
+	at, _ := derivedStanding(issue, walks)
+	// Only the close judge can act on passing checks.
+	if writesVerifyingStatus(parentStatusDecision(issue, at, wait.GraphKnown, len(wait.OpenChildren) != 0, false)) {
+		return PhaseStatus(phase.Verifying), nil
+	}
+	return "", nil
+}
+
+func writesVerifyingStatus(decision coreworkflow.ParentStatusDecision) bool {
+	return decision == coreworkflow.ParentStatusExecution || decision == coreworkflow.ParentStatusWaitForChecks
+}
+
+func (e *Engine) applyVerifyingStatus(ctx context.Context, tx pgx.Tx, issue *record.Issue, decision coreworkflow.ParentStatusDecision, reason string) error {
+	if !writesVerifyingStatus(decision) {
+		if issue.DispatchStatus != "" {
+			issue.Status = issue.DispatchStatus
+		}
+		return nil
+	}
+	status := PhaseStatus(phase.Verifying)
+	if issue.Status == record.DoneStatus {
+		// An ordinary phase write cannot retry over the owning architect's done on a held, merged child.
+		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(status, issue.Status, issue.LastDispatchSeq)); err != nil {
+			return err
+		}
+	} else if err := e.status(ctx, tx, *issue, status, reason); err != nil {
+		return err
+	}
+	issue.Status = status
+	return nil
 }
 
 func (e *Engine) reopenParentClose(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
@@ -84,7 +118,7 @@ func (e *Engine) storeReopenedParentWait(ctx context.Context, tx pgx.Tx, issue r
 	if err != nil {
 		return err
 	}
-	return e.writeWait(ctx, tx, issue, old, e.waitOf(issue, view, old, e.now()))
+	return e.writeWait(ctx, tx, issue, old, e.waitOf(issue, view, old, e.now()), false)
 }
 
 // Event ancestors come from Dispatch, and include issues outside Legion's recorded tree.

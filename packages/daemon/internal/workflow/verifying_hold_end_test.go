@@ -48,8 +48,8 @@ func TestAHoldThatEndsInVerifyingReadsTheChecksAtOnce(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, claim.RoleTester)
 			mergedRoot(t, rig)
-			rig.stands(waitRoot, phase.Verifying, "testing")
-			rig.fact(linksOf(waitRoot, 2, "testing", deployLink))
+			rig.stands(waitRoot, phase.Verifying, "retro")
+			rig.fact(linksOf(waitRoot, 2, "retro", deployLink))
 			rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy"))
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 			if held := rig.stored(waitRoot).PullRequests; len(held) != 1 || held[0].Repo != deployLink.Repo || held[0].Number != deployLink.Number {
@@ -116,8 +116,8 @@ func TestAFinalLinkedCloseWaitsForBootWithoutPublishingAnEmptyWait(t *testing.T)
 			rig.seedRoot(phase.Merging, "retro")
 			owedMerger(t, rig)
 			rig.mergeRoot()
-			rig.stands(waitRoot, phase.Verifying, "testing")
-			rig.fact(linksOf(waitRoot, 2, "testing", deployLink))
+			rig.stands(waitRoot, phase.Verifying, "retro")
+			rig.fact(linksOf(waitRoot, 2, "retro", deployLink))
 			rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy"))
 			var defect int64
 			if tc.withdraw {

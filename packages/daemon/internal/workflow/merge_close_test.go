@@ -139,10 +139,6 @@ func TestAnOffProjectsMergedRootCloseLingersWithEveryClaimSuspended(t *testing.T
 	}
 }
 
-// A merge that lands while the tree lingers stands the member in verifying: its status is testing,
-// nobody is told child-closed, no production check opens at the merge, and it retires nobody and
-// suspends nothing: no issue_close and no IssueSuspend, which the linger's own rows already wrote and
-// the tree's close completes.
 func TestALingeringMembersMergeWaitsInVerifying(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -158,12 +154,12 @@ func TestALingeringMembersMergeWaitsInVerifying(t *testing.T) {
 	if err := pool.QueryRow(context.Background(), "select phase, status from issues where key = 'LEGION-209'").Scan(&childPhase, &childStatus); err != nil {
 		t.Fatalf("read child: %v", err)
 	}
-	if childPhase != phase.Verifying || childStatus != "testing" {
-		t.Fatalf("the lingering member = %s/%s, want verifying/testing", childPhase, childStatus)
+	if childPhase != phase.Verifying || childStatus != "retro" {
+		t.Fatalf("the lingering member = %s/%s, want verifying with its shown retro status", childPhase, childStatus)
 	}
 	var statusWrites int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'dispatch_status' and issue = 'LEGION-209' and payload->>'status' = 'testing'`).Scan(&statusWrites); err != nil || statusWrites != 1 {
-		t.Fatalf("testing status writes = %d, %v; want one", statusWrites, err)
+	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'dispatch_status' and issue = 'LEGION-209' and payload->>'status' = 'testing'`).Scan(&statusWrites); err != nil || statusWrites != 0 {
+		t.Fatalf("testing status writes = %d, %v; want none before the read", statusWrites, err)
 	}
 	if got := noticeKinds(t, pool, "LEGION-209"); containsNotice(got, "child-closed") {
 		t.Fatalf("child notices = %v, want no child-closed: the member waits for its checks", got)
@@ -212,11 +208,6 @@ func TestAChildClosedAsDoneWithNoPullRequestOpensNoCheck(t *testing.T) {
 	}
 }
 
-// A root's merge while a child runs records the merge and waits in verifying: the status testing
-// and no done written to Dispatch, no linger deadline and no member suspended, and its architect is
-// told once, by name, which issue the close waits for. The merged root holds no slot while it
-// waits, since verifying keeps none (record.KeepsSlot), and the merge takes none from the running
-// child.
 func TestAMergedRootWaitsWhileItsChildRuns(t *testing.T) {
 	t.Parallel()
 	rig := seedMergedRoot(t, record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})
@@ -235,8 +226,8 @@ func TestAMergedRootWaitsWhileItsChildRuns(t *testing.T) {
 	}
 	var done, testing int
 	if err := rig.pool.QueryRow(context.Background(), `select count(*) filter (where payload->>'status' = 'done'), count(*) filter (where payload->>'status' = 'testing')
-		from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'`).Scan(&done, &testing); err != nil || done != 0 || testing != 1 {
-		t.Fatalf("the root's status writes = %d done and %d testing, %v; want the one testing", done, testing, err)
+		from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'`).Scan(&done, &testing); err != nil || done != 0 || testing != 0 {
+		t.Fatalf("the root's status writes = %d done and %d testing, %v; want none before the read", done, testing, err)
 	}
 	assertOutboxCount(t, rig.pool, "linger_close", 0)
 	for _, op := range []string{"suspend", "issue_close"} {
@@ -297,8 +288,6 @@ func TestAWaitingRootTellsItsArchitectOnlyWhenTheWaitBegins(t *testing.T) {
 // A merged root closes once its last open child left the workflow and the read after that leave
 // finds nothing else holding it, however the child leaves: that child's own merge and its own close
 // on its checks, or the architect parking it to backlog (a Dispatch status event no session wrote).
-// The close is the one a merge made before the wait: done written to Dispatch over testing, the
-// linger armed, and every claim of the tree suspended.
 func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -328,8 +317,8 @@ func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
 			}
 			var statusWrites int
 			if err := rig.pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'
-				and payload->>'status' = 'done' and payload->>'observedStatus' = 'testing'`).Scan(&statusWrites); err != nil || statusWrites != 1 {
-				t.Fatalf("the root's done status writes = %d, %v; want one over testing", statusWrites, err)
+				and payload->>'status' = 'done' and payload->>'observedStatus' = 'retro'`).Scan(&statusWrites); err != nil || statusWrites != 1 {
+				t.Fatalf("the root's done status writes = %d, %v; want one over retro", statusWrites, err)
 			}
 			assertOutboxCount(t, rig.pool, "linger_close", 1)
 			// The linger suspends every claim of the tree; a child the architect parked was suspended

@@ -1078,8 +1078,9 @@ func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.
 // hold where its tasks and its own states put it, and stored the plan they were read from. Before
 // writing done it asks the open-change judge if a change is open, or starts verification if the
 // current generation merged. Where the phase is not the one the record's copy names, the issue
-// takes the Dispatch status of that phase where it has one and the issue shows another, and the
-// run's mark (record.Issue.TakenBack) where that phase carries a run. The copy is written by the
+// takes the status the parent decision chooses in verifying (applyVerifyingStatus), or the Dispatch
+// status of another phase where it has one and the issue shows another, and the run's mark
+// (record.Issue.TakenBack) where that phase carries a run. The copy is written by the
 // one writer (putStanding), and s holds the issue as written and the plan read. A caller that has
 // a move reason (arrive) passes it for the status write, even if the phase does not change.
 func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan, moveReason *string) (record.Issue, error) {
@@ -1109,12 +1110,19 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 		if moveReason != nil {
 			reason = *moveReason
 		}
-		status := PhaseStatus(at)
-		if err := e.status(ctx, tx, issue, status, reason); err != nil {
-			return record.Issue{}, err
-		}
-		if status != "" {
-			issue.Status = status
+		if at == phase.Verifying {
+			decision := parentStatusDecision(issue, at, false, false, false)
+			if err := e.applyVerifyingStatus(ctx, tx, &issue, decision, reason); err != nil {
+				return record.Issue{}, err
+			}
+		} else {
+			status := PhaseStatus(at)
+			if err := e.status(ctx, tx, issue, status, reason); err != nil {
+				return record.Issue{}, err
+			}
+			if status != "" {
+				issue.Status = status
+			}
 		}
 		if at != issue.Phase && carriesRun(at) {
 			issue.TakenBack = true

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -90,6 +91,44 @@ func TestTheControllerCanParkAndResumeAVerifyingChild(t *testing.T) {
 			}
 			rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
 			closedOnChecks(t, rig, waitChild)
+		})
+	}
+}
+
+func TestStatusWritesOnAParentWaitingForAChildAreNotReasserted(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, status, session string
+		park                  bool
+	}{
+		{name: "controller resumes", status: "todo", park: true},
+		{name: "session writes a phase status", status: "in_progress", session: "session-architect"},
+		{name: "session tries to close", status: "done", session: "session-architect"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Merging, "retro")
+			seedArchitectClaim(t, rig.pool, waitRoot)
+			rig.mergeRoot()
+			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "backlog"}}, noResult("c-after", waitRootMerge)))
+			seq := int64(2)
+			if tc.park {
+				rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: seq, Type: "issue.updated", Status: "backlog",
+					Title: waitRoot, Rank: "U", StatusChanged: true, DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: seq})
+				rig.stands(waitRoot, phase.Verifying, "backlog")
+				seq++
+			}
+			kind := "issue.updated"
+			if tc.status == record.DoneStatus {
+				kind = "issue.closed"
+			}
+			rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: seq, Type: kind, Status: tc.status, Title: waitRoot,
+				Rank: "U", StatusChanged: true, ActorSession: tc.session, DaemonActor: tc.park, StatusMoveSeq: seq})
+			if got := rig.reassertions(waitRoot, "testing"); got != 0 {
+				t.Fatalf("reassertions of testing while the child is open = %d, want none", got)
+			}
+			rig.stands(waitRoot, phase.Verifying, tc.status)
 		})
 	}
 }

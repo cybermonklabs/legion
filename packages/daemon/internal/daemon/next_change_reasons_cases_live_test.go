@@ -313,7 +313,8 @@ func reasonJoins(s reasonState) int {
 
 func (f *reasonFixture) ended(s reasonState) {
 	f.t.Helper()
-	if s.Issue.Generation != 2 || s.Issue.NextChange != 0 || s.Issue.NextChanges != 1 || s.Issue.Phase != phase.Verifying || s.Issue.Status != "testing" || len(s.Production) != 1 {
+	if s.Issue.Generation != 2 || s.Issue.NextChange != 0 || s.Issue.NextChanges != 1 || s.Issue.Phase != phase.Verifying ||
+		s.Issue.Status != s.Issue.DispatchStatus || len(s.Production) != 1 {
 		f.t.Fatalf("normal no-PR ending assertion: %+v, production %+v", s.Issue, s.Production)
 	}
 	if s.Wait.Ended == nil || s.Wait.Ended.Generation != 2 || s.Wait.Ended.PullRequest != 0 || s.Wait.NextChange != nil {

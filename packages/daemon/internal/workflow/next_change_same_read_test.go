@@ -513,7 +513,7 @@ const sameReadEndLine = "workflow: a next change that opened no pull request end
 
 func sameReadEnded(t *testing.T, rig *waitRig) {
 	t.Helper()
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "retro")
 	got := rig.issue(waitRoot)
 	if got.Generation != changeGeneration || got.NextChange != 0 || got.NextChanges != 1 || got.Merge.SHA != waitRootMerge {
 		t.Errorf("the ended change = generation %d, next change %d of %d at %s; want generation %d, none open, one started at %s",
@@ -660,7 +660,7 @@ func sameReadOwnPullRequest(t *testing.T) {
 			if own {
 				sameReadOpen(t, rig, before)
 			} else {
-				rig.stands(waitRoot, phase.Verifying, "testing")
+				rig.stands(waitRoot, phase.Verifying, before.DispatchStatus)
 				if got := rig.issue(waitRoot); got.NextChange != 0 || got.Generation != changeGeneration || got.NextChanges != 1 {
 					t.Errorf("the merging task with no PR left the change %+v, want its no-PR ending", got)
 				}

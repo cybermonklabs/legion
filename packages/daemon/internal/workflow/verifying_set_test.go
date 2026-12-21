@@ -208,7 +208,7 @@ func TestTheCloseWaitsNoticeNamesTheMergeItsChecksRead(t *testing.T) {
 		t.Fatalf("premise: after the merge of #42 the merge snapshot of %s = %+v, want %s, made last", root.Key, got, linkedPR)
 	}
 	want := "Pull request sjawhar/legion#42 of " + root.Key + " merged. " + root.Key + " now waits in verifying for the checks of its goal at the merge of " +
-		linkedPR + ", the newest merge of its pull requests by GitHub's merge time, with the status testing."
+		linkedPR + ", the newest merge of its pull requests by GitHub's merge time."
 	if told := noticesOf(t, pool, root.Key, "close-waits"); len(told) != 1 || !strings.HasPrefix(told[0].Reason, want) {
 		t.Fatalf("the close-waits notices of %s are %+v, want one that opens %q", root.Key, told, want)
 	}

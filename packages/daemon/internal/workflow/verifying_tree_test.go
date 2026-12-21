@@ -72,7 +72,7 @@ func TestAHeldChildStartsAtItsRootsMerge(t *testing.T) {
 
 	rig.mergeRoot()
 
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "retro")
 	if record.Accepted(rig.issue(waitRoot)) {
 		t.Fatalf("%s in verifying reads as accepted, want not: its head merged already", waitRoot)
 	}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -295,6 +296,21 @@ func (r *parentWaitsCloseLive) mergeChildToVerifying() {
 		return state.Issues[r.child].Phase == phase.Verifying && root.Phase == phase.Implementing && root.Slot != nil &&
 			root.PhaseEntry > 0 && root.PhaseEntry == root.GivenEntry
 	})
+	// Keep the real closing read behind its barrier while the first counted read authorizes testing.
+	child, _ := r.childAndMirror(r.child)
+	result, err := r.apply(r.t.Context(), "test", "first-counted-child-read", intake.CloseChecksRead{
+		Issue: r.child, Generation: child.Generation, ReadAt: time.Now().UTC(),
+		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{
+			Issue: r.child, VerificationArtifactID: "verification", Checks: []dispatch.CheckBlock{{
+				BlockID: "c-child", ArtifactID: "verification", When: dispatch.CheckAfterMerge,
+				ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: child.Merge.Base, MergeCommit: child.Merge.SHA}},
+				PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult},
+			}},
+		}},
+	})
+	if err != nil || result.Refusal != nil {
+		r.t.Fatalf("apply the first counted child read: %+v, %v", result, err)
+	}
 	testwait.Eventually(r.t, "the child's testing write to reach Dispatch", func() bool { return r.board.wrote(r.child, "testing") })
 }
 

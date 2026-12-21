@@ -41,7 +41,7 @@ func TestAReadAfterTheUpgradesEntryClosesAnIssueThatWaitedBeforeIt(t *testing.T)
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
 	rig.mergeRoot()
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "retro")
 	answer, err := json.Marshal(answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +63,7 @@ func TestAReadAfterTheUpgradesEntryClosesAnIssueThatWaitedBeforeIt(t *testing.T)
 	}
 	rig.now = time.Now().UTC().Add(time.Minute).Truncate(time.Microsecond)
 	rig.fact(intake.ControllerTick{})
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "retro")
 	notClosedByItself(t, rig, waitRoot)
 
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))

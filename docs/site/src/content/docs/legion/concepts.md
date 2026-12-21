@@ -940,8 +940,10 @@ for.
 ## The close
 
 After its merge, the issue stands in `verifying`.
-An issue with no children shows `testing` in Dispatch.
-Once a parent's own tasks have ended, its board status stays as it was until the parent closes.
+Its board status stays as Dispatch showed it at the merge until the first read of its checks and
+descendants. That read, or a later one, writes `testing` once no descendant is open.
+While a descendant is open and no task of its plan is ready or running, the daemon writes no status
+of the issue, a set-back included, so its board status stays as it was until it closes.
 It holds no admission slot, no worker starts for the phase, and the move suspends no role.
 It stays there until all of these hold:
 

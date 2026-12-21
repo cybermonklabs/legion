@@ -87,7 +87,7 @@ func openedOnTwoTasks(t *testing.T) (*waitRig, claim.Token) {
 	t.Helper()
 	rig, tester2 := twoTestingTasks(t)
 	rig.mergeRoot()
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "retro")
 	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 	if check := productionCheck(t, rig.pool, waitRoot); check == nil || !check.Open() || !check.LookOpen {
 		t.Fatalf("the check after the first read in verifying = %+v, want it open at its first look", check)
@@ -176,7 +176,7 @@ func TestTheLeaveSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
 	t.Parallel()
 	rig, tester2 := twoTestingTasksUnder(t)
 	rig.mergeChild()
-	rig.stands(waitChild, phase.Verifying, "testing")
+	rig.stands(waitChild, phase.Verifying, "retro")
 	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V"})
 	if check := productionCheck(t, rig.pool, waitChild); check == nil || !check.Open() || check.Task != "a" {
 		t.Fatalf("the check after the child's close = %+v, want it open on task a", check)

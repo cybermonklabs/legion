@@ -44,11 +44,11 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Merging, "retro")
 		rig.mergeRoot()
-		holdsItsWait(t, rig, waitRoot)
+		holdsItsWait(t, rig, waitRoot, "retro")
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-		holdsItsWait(t, rig, waitRoot)
+		holdsItsWait(t, rig, waitRoot, "testing")
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", "")))
-		holdsItsWait(t, rig, waitRoot)
+		holdsItsWait(t, rig, waitRoot, "testing")
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)
 	})
@@ -61,10 +61,10 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		rig.seedRoot(phase.Merging, "retro")
 		rig.mergeRoot()
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-		holdsItsWait(t, rig, waitRoot)
+		holdsItsWait(t, rig, waitRoot, "testing")
 		rig.ranOut(waitRoot, "close_read")
 		rig.report(waitRoot, 1, "pass", "the check passed in production", nil)
-		holdsItsWait(t, rig, waitRoot)
+		holdsItsWait(t, rig, waitRoot, "testing")
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)
 	})
@@ -80,7 +80,7 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		rig.mergeRoot()
 		defect := rig.seedDefect(waitRoot, "The page is blank after a save.")
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-		holdsItsWait(t, rig, waitRoot)
+		holdsItsWait(t, rig, waitRoot, "testing")
 		rig.noChange(waitRoot, waitGeneration)
 		rig.withdraw(waitRoot, defect, "same as the merged fix")
 		closedOnChecks(t, rig, waitRoot)
@@ -96,11 +96,11 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		rig.seedChild(waitChild, phase.Implementing, "in_progress")
 		rig.mergeRoot()
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "in_progress"}}, passing("c-after", waitRootMerge)))
-		holdsItsWait(t, rig, waitRoot)
+		holdsItsWait(t, rig, waitRoot, "retro")
 		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: "icebox", Title: waitChild, Parent: waitRoot, Rank: "V"})
-		holdsItsWait(t, rig, waitRoot)
+		holdsItsWait(t, rig, waitRoot, "retro")
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "icebox"}}, passing("c-after", waitRootMerge)))
-		holdsItsWait(t, rig, waitRoot)
+		holdsItsWait(t, rig, waitRoot, "retro")
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)
 	})
@@ -114,7 +114,7 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		rig.mergeRoot()
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 		rig.fact(intake.ControllerTick{})
-		holdsItsWait(t, rig, waitRoot)
+		holdsItsWait(t, rig, waitRoot, "testing")
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)
 	})
@@ -131,7 +131,7 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
 		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
 			ActorSession: "session-architect"})
-		holdsItsWait(t, rig, waitChild)
+		holdsItsWait(t, rig, waitChild, "testing")
 		rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
 		closedOnChecks(t, rig, waitChild)
 	})
@@ -143,9 +143,9 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		seedLingeringWaitRoot(t, rig)
 		rig.seedChild(waitChild, phase.Merging, "retro")
 		rig.mergeChild()
-		holdsItsWait(t, rig, waitChild)
+		holdsItsWait(t, rig, waitChild, "retro")
 		rig.read(waitChild, answerOf(waitChild, nil, noResult("c-after", waitChildMerge)))
-		holdsItsWait(t, rig, waitChild)
+		holdsItsWait(t, rig, waitChild, "testing")
 		rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
 		closedOnChecks(t, rig, waitChild)
 	})
@@ -178,7 +178,7 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 				tree.seed(t, rig)
 				readStampedAfter(t, rig, tree.key, answerOf(tree.key, nil, noResult("c-after", tree.mergeAt)))
 				tree.merge(rig)
-				holdsItsWait(t, rig, tree.key)
+				holdsItsWait(t, rig, tree.key, "retro")
 			})
 			t.Run("its close waits for nothing", func(t *testing.T) {
 				t.Parallel()
@@ -186,7 +186,7 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 				tree.seed(t, rig)
 				readStampedAfter(t, rig, tree.key, answerOf(tree.key, nil, passing("c-after", tree.mergeAt)))
 				tree.merge(rig)
-				holdsItsWait(t, rig, tree.key)
+				holdsItsWait(t, rig, tree.key, "retro")
 				rig.fact(intake.ControllerTick{})
 				closedOnChecks(t, rig, tree.key)
 			})
@@ -236,12 +236,9 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 	}
 }
 
-// holdsItsWait fails the test unless key stands in verifying with the status testing, no done
-// written for it and no close on its checks marked: what a door leaves where the close of a merged
-// issue waits for something.
-func holdsItsWait(t *testing.T, rig *waitRig, key string) {
+func holdsItsWait(t *testing.T, rig *waitRig, key, status string) {
 	t.Helper()
-	rig.stands(key, phase.Verifying, "testing")
+	rig.stands(key, phase.Verifying, status)
 	if got := rig.statusWrites(key, record.DoneStatus); got != 0 {
 		t.Fatalf("%s's done status writes = %d, want none while its close waits", key, got)
 	}
@@ -644,7 +641,7 @@ func TestTheLastNonMergingTaskCannotCloseAfterAnEarlierMerge(t *testing.T) {
 		Issue: waitRoot, Generation: waitGeneration, Task: "b", Role: claim.RoleTester, Claim: tester, Entry: 1,
 		Verdict: "pass", Commit: headTwo, Summary: "Tests passed.", HandoffRecord: "b-tested", HandoffVersion: 1,
 	}))
-	holdsItsWait(t, rig, waitRoot)
+	holdsItsWait(t, rig, waitRoot, status)
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), "b", record.TaskDone, testPlace)
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
@@ -682,7 +679,7 @@ func TestTheLastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T) {
 	if got := rig.issue(waitRoot); got.NextChange != 0 {
 		t.Fatalf("the passing read left change %d open in %s, want the change ended", got.NextChange, got.Phase)
 	}
-	holdsItsWait(t, rig, waitRoot)
+	holdsItsWait(t, rig, waitRoot, "retro")
 	if ended := rig.stored(waitRoot).Ended; ended == nil || ended.Generation != changeGeneration || ended.PullRequest != 0 {
 		t.Fatalf("the stored wait's end = %+v, want change %d ended without a pull request", ended, changeGeneration)
 	}

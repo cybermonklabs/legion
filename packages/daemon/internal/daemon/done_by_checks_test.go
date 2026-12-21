@@ -813,6 +813,7 @@ func thirdToItsMerge(r *doneByChecksRig, third string) {
 	r.walkRetro(doneByChecksSprocketHead)
 	merged := r.mergeOf(third, doneByChecksSprocketPull, doneByChecksSprocketMerge)
 	r.awaitCloseRead(third, "the third issue's merge", merged, namesMerge(doneByChecksCheck, doneByChecksSprocketMerge))
+	awaitParentBoardStatus(r, "testing")
 	r.awaitIssue(third, "its merge", inVerifying)
 }
 
@@ -996,28 +997,13 @@ func TestAWriteToItsOwnIssueIsTakenWhileTheIssueWaits(t *testing.T) {
 	}})
 	r.walkToMerging(doneByChecksPull, stepRecordsHead)
 	merged := r.mergeOf(r.key, doneByChecksPull, doneByChecksMergeCommit)
-	r.mergeStatusShown()
+	r.awaitCloseRead(r.key, "the merge", merged, namesMerge(doneByChecksOpenItemsCheck, doneByChecksMergeCommit))
+	awaitParentBoardStatus(r, "testing")
 	implementer := r.worker(claim.RoleImplementer)
 	editOpenItems(r, implementer)
-	r.awaitCloseRead(r.key, "the merge", merged, namesMerge(doneByChecksOpenItemsCheck, doneByChecksMergeCommit))
 	r.awaitIssue(r.key, "the merge", inVerifying)
 	closesOnPassOf(r, doneByChecksOpenItemsCheck, doneByChecksMergeCommit)
 	openItemsRefused(r, implementer)
-}
-
-// mergeStatusShown waits for Dispatch to show the status the daemon wrote for the walk's issue at
-// its merge, whatever that status is: the barrier after which a role's edit lands on the issue as
-// the merge left it.
-func (r *doneByChecksRig) mergeStatusShown() {
-	t := r.t
-	t.Helper()
-	var shown string
-	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch's status of "+r.key+" after its merge", func() bool {
-		var err error
-		shown, err = r.dispatchStatus(r.key)
-		return err == nil && shown != "" && shown != "retro"
-	})
-	t.Logf("Dispatch shows %s %s after its merge", r.key, shown)
 }
 
 // editOpenItems is c's edit of the issue's open items, which Dispatch must take while the issue
@@ -1075,9 +1061,14 @@ func TestAChildFiledAfterTheBootHoldsItsRootsClose(t *testing.T) {
 	}})
 	root := r.key
 	r.walkToMerging(doneByChecksPull, stepRecordsHead)
+	awaitParentBoardStatus(r, "retro")
+	beforeMerge := r.newestSeq()
 	merged := r.mergeOf(root, doneByChecksPull, doneByChecksMergeCommit)
 	r.awaitCloseRead(root, "the merge", merged, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
 	r.awaitIssue(root, "the merge", inVerifying)
+	r.awaitApplied("the testing status from the counted read", root, func(event doneByChecksEvent) bool {
+		return event.Seq > beforeMerge && treeStatusChange(event) == "testing"
+	})
 	architect := r.worker(claim.RoleArchitect)
 	child := r.fileChild(architect, "Bolts tighten after the merge")
 	passed := r.awaitResultFact(r.record("pass", doneByChecksMergeCommit))

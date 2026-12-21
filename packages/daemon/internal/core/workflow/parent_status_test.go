@@ -11,7 +11,7 @@ func TestDecideParentStatus(t *testing.T) {
 	}{
 		{name: "own task can write even with open descendants", ownTasksOpen: true, graphKnown: true, descendantsOpen: true, want: ParentStatusExecution},
 		{name: "a pass cannot close over a descendant", graphKnown: true, descendantsOpen: true, checksPass: true, want: ParentStatusWaitForChild},
-		{name: "no pass cannot close the parent", graphKnown: true, want: ParentStatusWaitForChecks},
+		{name: "verifying with all descendants done and a check failing", graphKnown: true, want: ParentStatusWaitForChecks},
 		{name: "a missing graph read is not an empty graph", checksPass: true, want: ParentStatusNoWrite},
 		{name: "last child closed and all checks pass", graphKnown: true, checksPass: true, want: ParentStatusWriteDone},
 		{name: "repeated evaluation does not write again", graphKnown: true, checksPass: true, alreadyDone: true, want: ParentStatusNoWrite},

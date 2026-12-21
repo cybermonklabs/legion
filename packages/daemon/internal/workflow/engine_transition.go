@@ -352,8 +352,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 // began. s is left standing where its task now stands. putScopeAt writes the issue's standing,
 // carrying the move's reason in its status row, and resolves any close the task move proposes.
 // A move of one task of a parent that waits on its children over another task's held start
-// writes no status: the issue stays in awaiting_children. A move to verifying puts the issue
-// there over its done tasks (derivedStanding), with verifying's status.
+// writes no status: the issue stays in awaiting_children.
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
 	issue, w := &s.issue, &s.walk

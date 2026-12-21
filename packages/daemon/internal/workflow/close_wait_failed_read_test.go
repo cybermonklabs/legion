@@ -269,6 +269,9 @@ func TestASecondFailedCloseReadShowsUnreadAndRecoveryKeepsSince(t *testing.T) {
 		len(stored.Checks) != 0 || len(stored.OpenChildren) != 0 || stored.Unapproved != nil {
 		t.Fatalf("the wait after the second failure = %+v, want Unread with its cause and no shown read terms", stored)
 	}
+	if stored.ChildWaitSince == nil || counted.ChildWaitSince == nil || !stored.ChildWaitSince.Equal(*counted.ChildWaitSince) {
+		t.Fatalf("child wait since after two failed reads = %v, want the counted child's original wait since %v", stored.ChildWaitSince, counted.ChildWaitSince)
+	}
 	issue := rig.issue(waitRoot)
 	gotDocument, err := record.CloseWaitDocument(issue)
 	if err != nil {
@@ -293,6 +296,9 @@ func TestASecondFailedCloseReadShowsUnreadAndRecoveryKeepsSince(t *testing.T) {
 		t.Fatalf("close_wait_publish rows after recovery = %d, want one", got)
 	}
 	keptReadTerms(t, rig.stored(waitRoot), counted)
+	if got := rig.stored(waitRoot).ChildWaitSince; got == nil || !got.Equal(*counted.ChildWaitSince) {
+		t.Fatalf("child wait since after recovery = %v, want %v", got, counted.ChildWaitSince)
+	}
 }
 
 // After a counted read whose check's basis names no merge commit of the newest merge, a second

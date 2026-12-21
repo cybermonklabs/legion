@@ -1870,16 +1870,6 @@ func (s *Postgres) HasPlan(ctx context.Context, tx pgx.Tx, issue string, generat
 	return has, nil
 }
 
-func (s *Postgres) HasOpenTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
-	var open bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from plan_tasks
-		where issue = $1 and generation = $2 and state not in ($3, $4))`,
-		issue, int64(generation), string(TaskDone), string(TaskLeft)).Scan(&open); err != nil {
-		return false, fmt.Errorf("read whether %s has an open task at generation %d: %w", issue, generation, err)
-	}
-	return open, nil
-}
-
 // ReturnCounts is the counts of returns of task: on the task, for an issue with plan rows at
 // generation, where a task the plan does not hold is refused; for an issue with none, on its
 // implementer's phases row (ImplementerCounts).

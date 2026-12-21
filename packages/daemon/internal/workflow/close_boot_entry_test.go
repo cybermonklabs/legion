@@ -18,7 +18,7 @@ func TestTheBootWritesNoEntryOfAClose(t *testing.T) {
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
 	rig.mergeRoot()
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "retro")
 	answer, err := json.Marshal(answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +38,7 @@ func TestTheBootWritesNoEntryOfAClose(t *testing.T) {
 	if entered, generation := storedEntry(t, rig, waitRoot); !entered.IsZero() || generation != 0 {
 		t.Fatalf("%s's stored entry after the boot = %s in generation %d, want none: only the migration stamps one", waitRoot, entered, generation)
 	}
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "retro")
 	notClosedByItself(t, rig, waitRoot)
 }
 

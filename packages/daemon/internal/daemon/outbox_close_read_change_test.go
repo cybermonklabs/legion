@@ -312,8 +312,8 @@ func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 			board.results = resultsAt(merge.SHA)
 			run(fresh)
 			got := storedIssueOf(t, ctx, pool, records, issue.Key)
-			if got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != 4 || got.NextChange != 0 || got.Hold != nil {
-				t.Fatalf("%s after the fresh read stands in %s with status %s at generation %d with change %d and hold %+v, want verifying with testing at generation 4 with no change or hold",
+			if got.Phase != phase.Verifying || got.Status != "in_progress" || got.Generation != 4 || got.NextChange != 0 || got.Hold != nil {
+				t.Fatalf("%s after the fresh read stands in %s with status %s at generation %d with change %d and hold %+v, want verifying with its shown in_progress status at generation 4 with no change or hold",
 					issue.Key, got.Phase, got.Status, got.Generation, got.NextChange, got.Hold)
 			}
 			var stored *record.StoredPlan
