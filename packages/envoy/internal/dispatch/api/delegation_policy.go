@@ -130,11 +130,6 @@ func delegatedRequest(r *http.Request) bool {
 	return credential != nil && credential.Delegated
 }
 
-func delegationAdmits(route apiRoute) bool {
-	return route.CallerIntrospection || route.Delegation != "" || route.DelegationRead ||
-		(route.Method == http.MethodGet && route.Read.Writes == readWritesNothing)
-}
-
 func delegationRefusal(reason string) *apiError {
 	return errorf(apicode.DelegationOnlyToken,
 		"this credential is a delegation-only token: it may read as its session and write only text answers and thread resolutions in its own project, or reply to its own delivered conversation; %s", reason)

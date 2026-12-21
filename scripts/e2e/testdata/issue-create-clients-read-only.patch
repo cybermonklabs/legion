@@ -6,7 +6,7 @@
  	introspection, resultsScope, approveOnly := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly
 -	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
 +	createsCredential := route.CreatesCredential
- 	delegationAdmitted := delegationAdmits(route)
+ 	delegationAdmitted := route.policy().admitsDelegation(route.Method)
  	return func(w http.ResponseWriter, r *http.Request) {
  		r = s.resolvePersonalToken(r)
 @@ -2348,10 +2348,6 @@

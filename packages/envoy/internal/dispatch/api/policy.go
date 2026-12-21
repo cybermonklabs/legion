@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 
@@ -39,9 +40,11 @@ type Policy struct {
 	ApproveOnly         bool
 	ApproveState        string
 	ApproveApprovalAsks bool
-	Delegation          DelegationWrite
-	DelegationState     string
-	DelegationRead      bool
+	// Delegation, DelegationState and DelegationRead are a /api/v1 route's grant to a
+	// delegation-only token, which the composition compiles over every route (applyDelegationPolicy).
+	Delegation      DelegationWrite
+	DelegationState string
+	DelegationRead  bool
 	// ResultsScope is a route a results token may call.
 	ResultsScope bool
 	// CallerIntrospection marks a route every credential class reaches.
@@ -178,10 +181,19 @@ func (declaration routeDecl) policy() Policy {
 	return policy
 }
 
+// admitsDelegation reports whether a delegation-only token gets past the limited-token gate of a
+// route under p served at method: a read as its session, a computation read the route grants, or
+// a text answer operation, which the delegation checks then hold to its own project and thread.
+func (p Policy) admitsDelegation(method string) bool {
+	return p.CallerIntrospection || p.Delegation != "" || p.DelegationRead ||
+		(method == http.MethodGet && p.Read.Writes == ReadWritesNothing)
+}
+
 // routeFromPolicy is the apiRoute of a route served at method and pattern, the whole pattern it is
 // mounted at, under policy p, with its query, its body and the Go type of its success answer: every
-// fact the chain reads of it, before applyApprovePolicy stamps the approve-only admission. Its
-// handler, description, successor and keyed hooks are the declaration's own and no part of it.
+// fact the chain reads of it, before applyApprovePolicy stamps the approve-only admission and
+// applyDelegationPolicy the delegation grant. Its handler, description, successor and keyed hooks
+// are the declaration's own and no part of it.
 func routeFromPolicy(method, pattern string, p Policy, query any, body requestBody, out reflect.Type) apiRoute {
 	row := routeRow{
 		Method: method, Pattern: pattern, Auth: p.Auth, VariesOnAsks: p.VariesOnAsks,
@@ -205,8 +217,5 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 	if strings.HasPrefix(pattern, versionPrefix(apiV2)+"/") || pattern == versionPrefix(apiV2) {
 		version = apiV2
 	}
-	return apiRoute{
-		routeRow: row, Version: version, ResultsScope: p.ResultsScope,
-		Delegation: p.Delegation, DelegationState: p.DelegationState,
-	}
+	return apiRoute{routeRow: row, Version: version, ResultsScope: p.ResultsScope}
 }

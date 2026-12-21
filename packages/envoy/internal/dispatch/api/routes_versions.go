@@ -622,8 +622,9 @@ type apiRoute struct {
 	// may call for an approval request alone, on both versions: an approve-only token's keyed
 	// answer of any other ask is refused before its key is judged (gateApproveOnlyAskAnswer).
 	ApproveApprovalAsks bool
-	// Delegation and DelegationState are compiled from the v1 declarations onto their
-	// successors, so both versions admit the same text answer operation.
+	// Delegation and DelegationState are written by applyDelegationPolicy alone, which compiles
+	// each /api/v1 declaration's grant onto its route and its successor, so both versions admit the
+	// same text answer operation.
 	Delegation      delegationWrite
 	DelegationState string
 	// storesNothing marks a computation that stores nothing: the mount of a row of kind
@@ -702,7 +703,6 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
 	return apiRoute{
 		routeRow: row, Version: apiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope,
-		Delegation: declaration.Delegation, DelegationState: declaration.DelegationState,
 		handlerKey: declaration.HandlerKey,
 	}
 }
