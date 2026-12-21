@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -159,6 +160,14 @@ const heldReportTimeout = 15 * time.Second
 // to stop, so no shim's kill is due (closeHeld): a Dispatch that never answers adds at most this
 // to its shutdown.
 const heldCloseTimeout = 3 * time.Second
+
+// A released binary keeps heldCloseTimeout. A test running stand-ins gives the wait its deadline
+// through programbound.
+var heldCloseTimeoutBound = heldCloseTimeout
+
+func init() {
+	programbound.Register(&heldCloseTimeoutBound)
+}
 
 var (
 	errHeldReportTimeout = fmt.Errorf("no answer from Dispatch within the report's bound of %s", heldReportTimeout)

@@ -187,6 +187,7 @@ import {
 } from "@legion/envoy-client/tool-contract";
 import {
   createEnvoyClient,
+  EnvoyApiError,
   expandSubscriptionTopics,
   holderStateOf,
   type Interest,
@@ -6884,7 +6885,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     let heartbeatOutageNotified = false;
     // Said once per stall episode, by whichever symptom shows first: a tick that had to refresh
     // the registration itself because a pass was still running, or a pass abandoned at its
-    // deadline. One episode, one notification and one log line; cleared when a pass next settles.
+    // deadline. One episode, one notification and one stall log line; cleared when a pass next settles.
     let stallNotified = false;
     // Set only by a failed registration, never by a failed role check afterwards: the listener
     // answers "no holder" for a session whose registry entry lapsed, not for a role read that
@@ -6907,7 +6908,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const noteStall = (detail: string): void => {
       if (stallNotified) return;
       stallNotified = true;
-      logger.warn("envoy: reconcile pass stalled; registration refreshed on its own", {
+      logger.warn("envoy: reconcile pass stalled", {
         detail,
         sessionID: context.sessionManager.getSessionId(),
       });
@@ -6946,13 +6947,26 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // accepted registration of its own counts as older than any age. A pass still running a
         // whole refresh interval later has already spent 90 s of the record's 300 s lifetime, so
         // the refresh goes out on its own, outside the queues, exactly as `envoy_subscribe` posts
-        // it. A failure is ignored: the next tick tries again.
+        // it. A failure is logged and the next tick tries again.
         const refreshMs = requireEnvoy().settings.heartbeatMs;
         if (registrationState.registrationFresherThan(sessionID, refreshMs)) return;
         noteStall(
           "a pass has not settled a whole refresh interval after the last accepted registration"
         );
-        void registerSession().catch(() => undefined);
+        const refreshingSession = sessionID;
+        void registerSession().then(
+          (result) =>
+            logger.info("envoy: registration refreshed after reconcile pass stalled", {
+              sessionID: result.session_id,
+              topics: result.topics,
+            }),
+          (error: unknown) =>
+            logger.warn("envoy: registration refresh failed after reconcile pass stalled", {
+              sessionID: refreshingSession,
+              ...(error instanceof EnvoyApiError ? { status: error.details.status } : {}),
+              error: messageFor(error),
+            })
+        );
         return;
       }
       healing = true;

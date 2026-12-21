@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
 // InboxVariable names the inbox socket in Claude Code's environment, which its MCP servers inherit:
@@ -284,6 +286,14 @@ const (
 	malformedDelivery = "an inbox delivery is one JSON object with an id and content"
 )
 
+// A released binary keeps inboxFlushTimeout. A test running stand-ins gives the flush its deadline
+// through programbound.
+var inboxFlushTimeoutBound = inboxFlushTimeout
+
+func init() {
+	programbound.Register(&inboxFlushTimeoutBound)
+}
+
 // owed is one response in the order the client wrote its inbox lines. A turns watch or a receipts
 // connection takes over that connection after all earlier replies, if any.
 type owed struct {
@@ -362,7 +372,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 		}
 		_ = conn.SetReadDeadline(time.Now())
 		select {
-		case <-clock.After(inboxFlushTimeout):
+		case <-clock.After(programbound.Of(&inboxFlushTimeoutBound)):
 			_ = conn.SetWriteDeadline(time.Now())
 		case <-served:
 		}

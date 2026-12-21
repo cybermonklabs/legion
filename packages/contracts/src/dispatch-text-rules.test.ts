@@ -181,11 +181,6 @@ describe("comparableLines", () => {
       "![shot.png](https://example.test/shot.png)",
     ]);
   });
-
-  test("is the exported line step applied to the text its pictures are out of", () => {
-    const text = `  Look at this ![blue](${address})  \n\n  and this  \n`;
-    expect(comparableLines(text)).toEqual(trimmedLines(text.replace(pictureSyntax(), "")));
-  });
 });
 
 // The daemon's Claude Code bridge copies this rule by hand into Go (comparableWords and

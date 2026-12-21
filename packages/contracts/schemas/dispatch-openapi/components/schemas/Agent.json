@@ -45,6 +45,9 @@
     "machine_id": {
       "type": "string"
     },
+    "machine_label": {
+      "type": "string"
+    },
     "open_asks": {
       "type": "integer"
     },

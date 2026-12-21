@@ -8,8 +8,9 @@ import { agentStatesQuery, chunkNames } from "../features/refs/agent-registry";
 import { answerRequests } from "./network";
 
 /** The row `GET /api/v1/agents/states` answers for a session the full list lists as `agent`: the
- *  same facts but `open_asks`, `last_activity` and `tmux_place`, which it does not carry, and a
- *  `last_seen` only for an unresponsive session, as the server writes it. */
+ *  same facts but `open_asks`, `last_activity` and `tmux_place`, which it does not carry, a
+ *  `machine_label` only where the session has one, and a `last_seen` only for an unresponsive
+ *  session, as the server writes it. */
 export function stateRow(agent: Agent): AgentStateRow {
   const unresponsive = agent.state === "unresponsive";
   return {
@@ -20,6 +21,7 @@ export function stateRow(agent: Agent): AgentStateRow {
     held_reason: agent.held_reason,
     last_seen: unresponsive ? agent.last_seen : null,
     machine_id: agent.machine_id,
+    ...(agent.machine_label === undefined ? {} : { machine_label: agent.machine_label }),
     roles: agent.roles,
     session_id: agent.session_id,
     state: unresponsive ? "unresponsive" : "live",
