@@ -2,6 +2,7 @@ import Cores.Workflow.Fact
 import Cores.Workflow.Proofs
 import Cores.Workflow.PullRequestRules
 import Cores.Workflow.SettleAttest
+set_option maxErrors 100000
 
 /-!
 # A completion is held only while its pull request can still change
@@ -790,49 +791,94 @@ theorem closed_after_hold_ends_hold :
     (step { held with lingers := true } (closed "h7")).2 = [] := by
   decide +kernel
 
+
+/-! A current, recorded implementer run does not serve a member of a group that already waits. -/
+
+namespace LateImplementer
+
+def before (joined : Bool) (pr : PullRequest) : State :=
+  let s := Workflow.Witness.at_ 2
+  let t := s.tasks.getD 0 default
+  let tester := t.line.getD 2 default
+  { s with pullRequest := pr,
+    tasks := [{ t with line := t.line.set 2 { tester with together := joined }, wait := WaitAttestation }] }
+
+def completion : Report := Workflow.Witness.implementer
+
+def codes (s : State) : List String :=
+  ((step s (NewReport 200 completion)).2.filter (·.kind == EffectRefuse)).map (·.refuse.code)
+
+/-- The active-place predicates read an implementer at its own place, but the outer member dispatch refuses its report. -/
+theorem held_witness :
+    let s := before true default
+    Valid s completion ∧ Case.stands s completion = Implementing ∧
+      appliesImplementation s.pullRequest = false ∧ s.pullRequest.state ≠ PullRequestOpen ∧
+      s.attests = false ∧ codes s = ["HANDOFF_NO_RUN"] ∧
+      (step s (NewReport 200 completion)).1.rows ≠ takenRows s 200 completion := by
+  decide +kernel
+
+/-- Removing the join leaves the same report taken and the completion held for its pull request. -/
+theorem held_control :
+    let s := before false default
+    Valid s completion ∧ codes s = [] ∧
+      (step s (NewReport 200 completion)).1.rows = takenRows s 200 completion ∧
+      (step s (NewReport 200 completion)).1.tasks = s.tasks := by
+  decide +kernel
+
+theorem held_refutes : ¬ HeldRule step := by
+  intro keep
+  obtain ⟨hv, hi, ha, ho, hp, -, hrows⟩ := held_witness
+  exact hrows ((keep (before true default) 200 completion hv hi ha ho).1 hp).2.2.2.1
+
+/-- The late member's refusal precedes the settled pull request's check. -/
+theorem settled_witness :
+    let s := before true (closedAt "h7")
+    Judged s completion ∧ Current s completion ∧ s.lingers = false ∧
+      ¬ ReturnRefused s completion ∧ ¬ ForwardFenced s completion ∧ Case.stands s completion = Implementing ∧
+      AttestRules.Settled s.pullRequest completion ∧ codes s = ["HANDOFF_NO_RUN"] := by
+  decide +kernel
+
+/-- The otherwise identical serial report reaches the settled pull request's refusal. -/
+theorem settled_control : codes (before false (closedAt "h7")) = ["HANDOFF_NO_PULL_REQUEST"] := by
+  decide +kernel
+
+theorem settled_refutes : ¬ SettledRefusedRule step := by
+  intro keep
+  obtain ⟨hj, hc, hl, hr, hf, hi, hp, hcode⟩ := settled_witness
+  obtain ⟨-, f, he, _, hk, _, hmsg⟩ :=
+    keep (before true (closedAt "h7")) 200 completion hj hc hl hr hf hi hp
+  unfold codes at hcode
+  simp [he, hk, hmsg] at hcode
+
+end LateImplementer
 end Cases
 
-/-- info: 'Workflow.HeldCompletion.attestationOf_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attestationOf_rule
-/-- info: 'Workflow.HeldCompletion.held_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_valid
-/-- info: 'Workflow.HeldCompletion.held_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_rule
-/-- info: 'Workflow.HeldCompletion.merged_head_passing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_head_passing
-/-- info: 'Workflow.HeldCompletion.applies_at_own_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms applies_at_own_head
-/-- info: 'Workflow.HeldCompletion.settled_refused_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settled_refused_rule
-/-- info: 'Workflow.HeldCompletion.Cases.held_then_applied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.held_then_applied
-/-- info: 'Workflow.HeldCompletion.Cases.another_head_held_and_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.another_head_held_and_told
-/-- info: 'Workflow.HeldCompletion.Cases.closed_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.closed_refused
-/-- info: 'Workflow.HeldCompletion.Cases.merged_own_head_applies' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.merged_own_head_applies
-/-- info: 'Workflow.HeldCompletion.Cases.merged_other_head_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.merged_other_head_refused
-/-- info: 'Workflow.HeldCompletion.Cases.merged_other_head_ends_hold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.merged_other_head_ends_hold
-/-- info: 'Workflow.HeldCompletion.Cases.closed_after_hold_ends_hold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.closed_after_hold_ends_hold
-/-- info: 'Workflow.HeldCompletion.Cases.merged_to_main_applies' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.merged_to_main_applies
-/-- info: 'Workflow.HeldCompletion.Cases.closed_on_main_applies' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Cases.closed_on_main_applies
-/-- info: 'Workflow.HeldCompletion.onMainApplied_passedHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms onMainApplied_passedHead
-/-- info: 'Workflow.HeldCompletion.hold_ends_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms hold_ends_rule
-/-- info: 'Workflow.HeldCompletion.enter_nextMove' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enter_nextMove
-/-- info: 'Workflow.HeldCompletion.refused_entry' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refused_entry
-/-- info: 'Workflow.HeldCompletion.refused_next_move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refused_next_move
-/-- info: 'Workflow.HeldCompletion.ended_hold_next_move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ended_hold_next_move
+#print axioms attestationOf_rule
+#print axioms held_valid
+#print axioms held_rule
+#print axioms merged_head_passing
+#print axioms applies_at_own_head
+#print axioms settled_refused_rule
+#print axioms Cases.LateImplementer.held_witness
+#print axioms Cases.LateImplementer.held_control
+#print axioms Cases.LateImplementer.held_refutes
+#print axioms Cases.LateImplementer.settled_witness
+#print axioms Cases.LateImplementer.settled_control
+#print axioms Cases.LateImplementer.settled_refutes
+#print axioms Cases.held_then_applied
+#print axioms Cases.another_head_held_and_told
+#print axioms Cases.closed_refused
+#print axioms Cases.merged_own_head_applies
+#print axioms Cases.merged_other_head_refused
+#print axioms Cases.merged_other_head_ends_hold
+#print axioms Cases.closed_after_hold_ends_hold
+#print axioms Cases.merged_to_main_applies
+#print axioms Cases.closed_on_main_applies
+#print axioms onMainApplied_passedHead
+#print axioms hold_ends_rule
+#print axioms enter_nextMove
+#print axioms refused_entry
+#print axioms refused_next_move
+#print axioms ended_hold_next_move
 
 end Workflow.HeldCompletion

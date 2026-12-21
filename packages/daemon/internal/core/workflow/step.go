@@ -71,44 +71,49 @@ func (st *stepping) spend(r Report) {
 
 // report applies r. A report of a member of a group (reportMember) is read at the member's own
 // place (memberView), and the group takes what it came to (afterMemberReport), while the member
-// stands (memberStanding). A member's report while its task waits (its group's decision held the
-// task at the gate, or for its children) serves no run: the settle after the decision ended every
-// member's run, though the member's claim still names that run's generation (lateMember).
+// stands (memberStanding) or its review already returned the attested inputs.
+// A group's decision otherwise ends each member's run, even when the claim still names its generation.
 func report(s State, at core.Time, r Report) (State, []Effect) {
 	ti, member := reportMember(s, r)
 	st := &stepping{s: s, at: at}
-	if member != 0 && !memberStanding(s.Tasks[ti], member) {
-		st.lateMember(s, r, ti)
-		return st.s, st.effects
-	}
-	var first int64
-	if member != 0 {
-		first = s.Tasks[ti].At
-		s.Tasks = putTask(s.Tasks, ti, memberView(s.Tasks[ti], member))
-		st.s = s
-		st.group = &groupTake{place: member}
-	}
-	st.reportOn(s, at, r)
-	if member != 0 {
-		st.afterMemberReport(ti, first)
+	switch {
+	case member == 0:
+		return st.reportOn(s, at, r)
+	case memberStanding(s.Tasks[ti], member):
+		st.reportOnMember(r, ti, member)
+	default:
+		st.lateMember(r, ti, member)
 	}
 	return st.s, st.effects
 }
 
-// lateMember answers r, the report of a member of the group of the task at ti, which waits: rule 1
-// (a negative step to return to) and the checks of its generation (rules 3 and 4) as reportOn
-// answers them. Else no member's run of that group stands, since its group's decision ended the
-// step's run: the report is refused HANDOFF_NO_RUN, unspent, in words that tell its agent to end
-// its turn (lateMemberRefusedWords), so no taken report, step to return to, row or spent key
-// changes.
-func (st *stepping) lateMember(s State, r Report, ti int) {
-	t := s.Tasks[ti]
+func (st *stepping) reportOnMember(r Report, ti int, member int64) {
+	t := st.s.Tasks[ti]
+	st.s.Tasks = putTask(st.s.Tasks, ti, memberView(t, member))
+	st.group = &groupTake{place: member}
+	st.reportOn(st.s, st.at, r)
+	st.afterMemberReport(ti, t.At)
+}
+
+func (st *stepping) lateMember(r Report, ti int, member int64) {
+	s, t := st.s, st.s.Tasks[ti]
 	switch {
 	case r.ReturnTo < 0, r.Serving == 0, r.Serving != s.Generation || r.Generation != s.Generation:
 		st.reportOn(s, st.at, r)
+	case lateMemberReview(s, t, member, r):
+		st.reportOnMember(r, ti, member)
 	default:
 		st.refuse(409, "HANDOFF_NO_RUN", lateMemberRefusedWords(s.Issue, t.ID, r.Role))
 	}
+}
+
+func lateMemberReview(s State, t Task, member int64, r Report) bool {
+	if r.Role != Reviewer || member < t.At {
+		return false
+	}
+	row := rowAt(s.Rows, t.ID, member, r.Role)
+	entry, _ := entryRun(s.Runs, t.ID, member, r.Role)
+	return lateReviewReport(s, memberView(t, member), row, entry, r)
 }
 
 func (st *stepping) reportOn(s State, at core.Time, r Report) (State, []Effect) {
@@ -950,7 +955,7 @@ func reportSite(s State, r Report, projectMember bool) (ReportSite, bool) {
 	}
 	t := s.Tasks[ti]
 	if projectMember && t.State == TaskRunning && grouped(t) {
-		if member := groupMember(t, r.Role); memberStanding(t, member) {
+		if member := groupMember(t, r.Role); member != 0 && (memberStanding(t, member) || lateMemberReview(s, t, member, r)) {
 			t = memberView(t, member)
 		}
 	}

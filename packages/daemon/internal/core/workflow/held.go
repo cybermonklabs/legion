@@ -12,42 +12,59 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 // or merges, into any branch, at another head, ends the hold as the refusal the completion would have
 // had then (endHold); where the task's work is on main, it ends by applying the task's step as work
 // on main instead (applyOnMain). While the tree lingers, nothing ends a hold.
-//
-// A task that stands at a group of joined steps settles the group (settleGroup) on the pull request
-// as the event leaves it: the engine takes each end of a joined reviewer's round, as the attestation
-// of its inputs allows, as that member's report (its reportJoined) and raises this event, and raises
-// it too where a later fact of GitHub invalidates a round the group already took, so the group
-// reads its members again on the current head. A group holds no implementation step
-// (plan.Supported refuses one), so no held completion stands at it.
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
-	if ti, found := taskIndex(s.Tasks, p.Task); found && p.Own && s.Tasks[ti].State == TaskRunning && grouped(s.Tasks[ti]) {
-		st := &stepping{s: s, at: at}
-		st.s.PullRequest = p.PullRequest
-		if !s.Lingers {
-			st.settleGroup(ti)
-		}
-		return st.s, st.effects
-	}
 	if !p.Own {
 		return s, nil
 	}
 	st := &stepping{s: s, at: at}
 	st.s.PullRequest = p.PullRequest
 	ti, found := taskIndex(s.Tasks, p.Task)
-	if !found || standing(s.Tasks[ti]) != Implementing {
+	if !found {
 		return st.s, nil
 	}
 	t := s.Tasks[ti]
-	// A passed task whose own pull request merged to main stands as on main: its own pull request's
-	// event moves nothing, since no step changes such a task except to close it.
-	if onMain(t) && stepsPassed(t) {
-		return st.s, nil
+	if t.State == TaskRunning && grouped(t) {
+		if !s.Lingers {
+			st.releaseGroupImplementation(ti, p.Tells)
+		}
+	} else if standing(t) == Implementing && !(onMain(t) && stepsPassed(t)) {
+		st.releaseImplementation(ti, p.Tells)
 	}
+	return st.s, st.effects
+}
+
+func (st *stepping) releaseGroupImplementation(ti int, tells bool) {
+	t := st.s.Tasks[ti]
+	if t.Wait == "" {
+		for _, place := range groupOf(t) {
+			step := t.Line[place-1]
+			if step.Phase != Implementing || tookReport(t, place) {
+				continue
+			}
+			row := rowAt(st.s.Rows, t.ID, place, step.Role)
+			if row.Completed == 0 {
+				continue
+			}
+			st.s.Tasks = putTask(st.s.Tasks, ti, memberView(st.s.Tasks[ti], place))
+			take := groupTake{place: place}
+			st.group = &take
+			st.releaseImplementation(ti, tells)
+			st.afterMemberReport(ti, t.At)
+			if take.reported {
+				return
+			}
+		}
+	}
+	st.settleGroup(ti)
+}
+
+func (st *stepping) releaseImplementation(ti int, tells bool) {
+	s, t := st.s, st.s.Tasks[ti]
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Implementer), Implementer)
 	if row.Commit == "" && row.Record == "" {
-		return st.s, nil
+		return
 	}
-	pr := p.PullRequest
+	pr := s.PullRequest
 	switch {
 	// A pull request that can change no more holds no completion: one closed without merging, or
 	// merged at another head, ends the hold as the refusal the completion would have had then. Where
@@ -62,7 +79,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 			ended, worked := endingOf(s, t, Implementing, row, entry)
 			if onMain(t) || mergedToMain(pr) {
 				word, _ := handoffOf(Implementing)
-				st.applyOnMain(at, ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
+				st.applyOnMain(st.at, ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 					Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, mainHead(t, pr))
 			} else {
 				st.endHold(ti, settledPullRequestWords(t.ID, row.Commit, pr), worked)
@@ -71,16 +88,15 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	case row.Commit == pr.Head:
 		if !s.Lingers && appliesImplementation(pr) {
 			word, _ := handoffOf(Implementing)
-			st.s.MovedAt = at
+			st.s.MovedAt = st.at
 			entry, _ := entryRun(s.Runs, t.ID, row.Place, Implementer)
 			ended, worked := endingOf(s, t, Implementing, row, entry)
 			st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 				Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
 		}
-	case p.Tells && pr.State == PullRequestOpen:
+	case tells && pr.State == PullRequestOpen:
 		st.tellPullRequestAtAnotherHead(t, row.Commit, pr)
 	}
-	return st.s, st.effects
 }
 
 // endHold ends the hold of the task at ti, not on main, whose held completion's pull request can
@@ -91,11 +107,16 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 // the held run worked ends failed, returned to that place.
 func (st *stepping) endHold(ti int, reason string, worked StepRecord) {
 	t := st.s.Tasks[ti]
+	worked.Result, worked.ReturnedTo = ResultFailed, t.At
+	if st.group != nil {
+		st.emit(Effect{Kind: EffectEndStep, Step: worked})
+		st.enterMember(t, t.At, true, Handoff{}, reason, Notice{}, false, FailedInput{})
+		return
+	}
 	t.Wait = ""
 	t.Pass++
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.enter(t, true, Handoff{}, reason, Notice{})
-	worked.Result, worked.ReturnedTo = ResultFailed, t.At
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 

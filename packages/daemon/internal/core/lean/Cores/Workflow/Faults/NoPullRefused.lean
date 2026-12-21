@@ -1,4 +1,5 @@
 import Cores.Workflow.HeldCompletion
+set_option maxErrors 100000
 
 /-!
 # NoPullRefused: today's refusal of a completion with no pull request known yet
@@ -129,7 +130,8 @@ theorem refutes_held : ¬ HeldRule todayStep := by
 theorem refutes_report : ¬ ValidReportAdvances todayStep := by
   intro h
   obtain ⟨hv, -, -, -, ha, hS, hrows, -⟩ := facts
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h16, -⟩ := h.at noPullCase 200 implementer
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h16, -⟩ :=
+    h.at noPullCase 200 implementer (by decide +kernel)
   have hP := (h16 hv hS).1 ha
   rw [today_at] at hP
   exact hrows hP.2.2.2.1
