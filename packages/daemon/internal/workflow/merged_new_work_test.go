@@ -866,10 +866,11 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		if act := "setting " + waitChild + " to icebox, then to done"; !strings.Contains(body, act) {
 			t.Fatalf("the message of the close of %s = %q, want it to name the asker's act %q", waitChild, body, act)
 		}
-		// checkerSuspends is the number of suspends of the checking role queued on the child.
+		// checkerSuspends is the number of session ends of the checking role queued on the child: the
+		// supervise op that suspends a claim and keeps its session (record.SuperviseOp end_session).
 		checkerSuspends := func() int {
 			count := 0
-			for _, row := range superviseRowsOf(t, rig.pool, waitChild, "suspend") {
+			for _, row := range superviseRowsOf(t, rig.pool, waitChild, "end_session") {
 				if row.Role == claim.RoleTester {
 					count++
 				}

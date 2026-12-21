@@ -3,6 +3,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -85,4 +89,38 @@ func TestARestartWithoutARoleFailsOnlyTheDueStart(t *testing.T) {
 		{kind: "retro", role: "implementer"},
 		{kind: "merge", role: "merger"},
 	})
+}
+
+// The model arm of the same rule: a step of a role an owner's plan defines, on a model the
+// deployment no longer lists, fails at the launch that is due, not at the boot or at the move into
+// its step (design row 3). Its spawn spec is refused as the role being unavailable
+// (runtime.RoleUnavailable), naming the model and the role, which the machine records as
+// CauseRoleUnavailable and the workflow tells the controller without a hold. The control lists the
+// model: the same launch builds its spec, on that model.
+func TestALaunchOfAPlanRoleOnAModelTheDeploymentNoLongerListsIsRefusedAsUnavailable(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := func(models ...string) (runtime.SpawnSpec, error) {
+		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, models: models,
+			planRole: planRoleOn("LEGION-43", record.PlanRole{Role: "prober", Type: "testing", Model: "m-b", Prompt: "# Prober\n\nProbe the change."})}
+		token, err := claim.NewToken("s1", "LEGION-43", "prober")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: "LEGION-43", Tree: "LEGION-42", Role: "prober"})
+	}
+
+	_, err = launch("m-a")
+	var unavailable *runtime.RoleUnavailable
+	const want = "the deployment no longer lists model m-b for role prober"
+	if !errors.As(err, &unavailable) || unavailable.Reason != want {
+		t.Fatalf("the prober's launch on m-b under models [m-a] = %v, want the role refused as unavailable: %q", err, want)
+	}
+	spec, err := launch("m-a", "m-b")
+	if err != nil || spec.Model != "m-b" {
+		t.Fatalf("the prober's launch on m-b under models [m-a m-b] = model %q, %v; want its spec on m-b", spec.Model, err)
+	}
 }
