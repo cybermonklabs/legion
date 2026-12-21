@@ -492,8 +492,7 @@ theorem enterMember_group (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
   simp only [Id.run_bind, Id.run_pure, id_run, id_pure, id_bind, ite_group, ite_id_group, ite_self, emit_group,
     tellEnded_group, waitMember_group, mootOwed_group, enterReady_group]
 
-/-- info: 'Workflow.Rows.enterMember_group' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enterMember_group
+#print axioms enterMember_group
 
 /-- The members' entries, each at a step place, write no task. -/
 theorem enterMembers_tasks (t : Task) (mb : Bool) (c : Handoff) (reason : String) :

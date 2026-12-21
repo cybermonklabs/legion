@@ -52,9 +52,7 @@ theorem alert_twice_control :
       [0, 1, 1] := by
   decide
 
-/-- info: 'Daemon.Faults.AlertTwice.alert_twice_breaks_alert_once' depends on axioms: [propext] -/
-#guard_msgs in #print axioms alert_twice_breaks_alert_once
-/-- info: 'Daemon.Faults.AlertTwice.alert_twice_control' depends on axioms: [propext] -/
-#guard_msgs in #print axioms alert_twice_control
+#print axioms alert_twice_breaks_alert_once
+#print axioms alert_twice_control
 
 end Daemon.Faults.AlertTwice

@@ -38,7 +38,7 @@ theorem broken_other {s : State} {e : Event} (h : ¬ (s = busyHeld ∧ e = e0)) 
 
 theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
-  have hc := h.at busyHeld 200 rb
+  have hc := h.at busyHeld 200 rb (by decide +kernel)
   have hb : broken busyHeld (NewReport 200 rb) = ({ (step busyHeld e0).1 with agentWaiters := [] }, (step busyHeld e0).2) := by
     simp only [broken, e0, and_self, ↓reduceIte]
   unfold ValidReportAdvancesAt at hc

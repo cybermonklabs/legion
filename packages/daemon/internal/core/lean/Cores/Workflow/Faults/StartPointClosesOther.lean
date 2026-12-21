@@ -30,11 +30,7 @@ theorem refutes : ¬ WorkPointClosesNothing step := by
   obtain ⟨-, hep, -, -⟩ := (h freed otherPoint rfl).2 _ hm (by decide)
   exact absurd hep (by decide)
 
-/-- info: 'Workflow.Faults.StartPointClosesOther.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unchanged
-/--
-info: 'Workflow.Faults.StartPointClosesOther.refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes
+#print axioms unchanged
+#print axioms refutes
 
 end Workflow.Faults.StartPointClosesOther

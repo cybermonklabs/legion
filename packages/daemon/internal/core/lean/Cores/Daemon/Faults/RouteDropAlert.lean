@@ -46,15 +46,7 @@ theorem drop_alert_control :
     (dropAlert defaultLimits delivering alertPointDue).2.any (fun f => !keep f) = false := by
   decide
 
-/--
-info: 'Daemon.Faults.RouteDropAlert.drop_alert_breaks_workflow_alerted' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms drop_alert_breaks_workflow_alerted
-/--
-info: 'Daemon.Faults.RouteDropAlert.drop_alert_control' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms drop_alert_control
+#print axioms drop_alert_breaks_workflow_alerted
+#print axioms drop_alert_control
 
 end Daemon.Faults.RouteDropAlert

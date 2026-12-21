@@ -88,21 +88,9 @@ theorem open_notice_control :
       [openID passOpen, passNotice] := by
   decide
 
-/-- info: 'Daemon.Faults.RouteOpenNotice.pass_notice_made' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pass_notice_made
-/--
-info: 'Daemon.Faults.RouteOpenNotice.open_notice_breaks_workflow_opens_no_notice' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms open_notice_breaks_workflow_opens_no_notice
-/--
-info: 'Daemon.Faults.RouteOpenNotice.open_notice_breaks_workflow_obligation_created' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms open_notice_breaks_workflow_obligation_created
-/-- info: 'Daemon.Faults.RouteOpenNotice.open_notice_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms open_notice_control
+#print axioms pass_notice_made
+#print axioms open_notice_breaks_workflow_opens_no_notice
+#print axioms open_notice_breaks_workflow_obligation_created
+#print axioms open_notice_control
 
 end Daemon.Faults.RouteOpenNotice

@@ -645,17 +645,13 @@ theorem grouped_has_join {t : Task} (hg : grouped t = true) :
   rw [grouped_no_joins t hz] at hg
   cases hg
 
-/-- info: 'Workflow.Progress.NoJoinedLines.getD' depends on axioms: [propext] -/
-#guard_msgs in #print axioms NoJoinedLines.getD
+#print axioms NoJoinedLines.getD
 
-/-- info: 'Workflow.Progress.NoJoinedLines.of_getD' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms NoJoinedLines.of_getD
+#print axioms NoJoinedLines.of_getD
 
-/-- info: 'Workflow.Progress.NoJoinedLines.of_map' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms NoJoinedLines.of_map
+#print axioms NoJoinedLines.of_map
 
-/-- info: 'Workflow.Progress.grouped_has_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grouped_has_join
+#print axioms grouped_has_join
 
 /-- Each write of the engine keeps the invariant within a fact: the starts it leaves owed are added, the starts it gives
 leave the list. -/

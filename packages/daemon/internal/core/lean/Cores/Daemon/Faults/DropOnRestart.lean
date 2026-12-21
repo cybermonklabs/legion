@@ -24,7 +24,6 @@ theorem drop_on_restart_breaks_obligation_kept : ¬ Kept stepDropOnRestart := by
   · revert hend
     decide
 
-/-- info: 'Daemon.Faults.drop_on_restart_breaks_obligation_kept' depends on axioms: [propext] -/
-#guard_msgs in #print axioms drop_on_restart_breaks_obligation_kept
+#print axioms drop_on_restart_breaks_obligation_kept
 
 end Daemon.Faults

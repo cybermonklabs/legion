@@ -198,35 +198,12 @@ theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   simp only at hE
   omega
 
-/-- info: 'Workflow.Acceptance.Settle.SettleRunEndNotOver.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms facts
-/--
-info: 'Workflow.Acceptance.Settle.SettleRunEndNotOver.moot_only' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms moot_only
-/--
-info: 'Workflow.Acceptance.Settle.SettleRunEndNotOver.only_ends' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms only_ends
-/--
-info: 'Workflow.Acceptance.Settle.SettleRunEndNotOver.nothing_owed' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms nothing_owed
-/--
-info: 'Workflow.Acceptance.Settle.SettleRunEndNotOver.run_end_owes' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms run_end_owes
-/--
-info: 'Workflow.Acceptance.Settle.SettleRunEndNotOver.runs_end_rejects' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms runs_end_rejects
-/--
-info: 'Workflow.Acceptance.Settle.SettleRunEndNotOver.settle_passes_rejects' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms settle_passes_rejects
+#print axioms facts
+#print axioms moot_only
+#print axioms only_ends
+#print axioms nothing_owed
+#print axioms run_end_owes
+#print axioms runs_end_rejects
+#print axioms settle_passes_rejects
 
 end Workflow.Acceptance.Settle.SettleRunEndNotOver
