@@ -650,6 +650,8 @@ def engineSettleReview (st : Stepping) (ti : Nat) (row : Row) (before : Round) (
       st := failedAt
     return (← engineReturnWork st ti row)
   else if r.outcome == .roundApproved then
+    if !(row.commit != "" || row.record != "") && !engineGithubDecides t then
+      return st
     let (ready, approved) := approveAttestation st t row
     if !ready then
       return approved
