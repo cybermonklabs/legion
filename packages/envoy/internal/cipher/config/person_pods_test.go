@@ -1,0 +1,168 @@
+package config
+
+import (
+	"maps"
+	"strings"
+	"testing"
+)
+
+// personPodsEnv is namedIssuersEnv with engineering and research of the second cluster as role
+// namespaces, the cluster's API server and the account the broker reads it as, the person domain,
+// and the directory account that reads the roster groups.
+func personPodsEnv() map[string]string {
+	e := namedIssuersEnv()
+	maps.Copy(e, map[string]string{
+		"BROKER_PERSON_ROSTER_GROUPS": "engineering=engineering@example.com research=research@example.com",
+		"BROKER_PERSON_POD_ISSUER":    secondIssuer.Name,
+		"BROKER_PERSON_POD_API":       "https://central.cluster.example",
+		"BROKER_PERSON_POD_ACCOUNT":   "pod-reader@example-project.iam.gserviceaccount.com",
+		"BROKER_PERSON_DOMAIN":        "example.com",
+		"BROKER_DIRECTORY_ACCOUNT":    "group-reader@example-project.iam.gserviceaccount.com",
+	})
+	return e
+}
+
+// TestPersonPodSettingsLoad: the rosters and the cluster settings beside them load as given, the
+// API server's URL without its trailing slash.
+func TestPersonPodSettingsLoad(t *testing.T) {
+	e := personPodsEnv()
+	e["BROKER_PERSON_POD_API"] = "https://central.cluster.example/"
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatalf("Load(the person pods' settings) = %v", err)
+	}
+	if len(cfg.PersonRosters) != 2 || cfg.PersonRosters["engineering"] != "engineering@example.com" || cfg.PersonRosters["research"] != "research@example.com" {
+		t.Errorf("PersonRosters = %v, want engineering and research", cfg.PersonRosters)
+	}
+	if cfg.PersonPodIssuer != secondIssuer.Name || cfg.PersonPodAPI != "https://central.cluster.example" ||
+		cfg.PersonPodAccount != "pod-reader@example-project.iam.gserviceaccount.com" || cfg.PersonDomain != "example.com" {
+		t.Errorf("Load = issuer %q, API %q, account %q, domain %q; want the settings as given", cfg.PersonPodIssuer, cfg.PersonPodAPI, cfg.PersonPodAccount, cfg.PersonDomain)
+	}
+	if cfg, err := Load(env(namedIssuersEnv())); err != nil || cfg.PersonRosters != nil {
+		t.Fatalf("Load(no person pods' settings) = %v, %v; want none", cfg.PersonRosters, err)
+	}
+}
+
+// TestPersonPodSettingsRefuseWhatTheyCannotServe: each setting a roster needs, missing, refuses the
+// boot naming it, and so does each setting the rosters do not hold, given alone; an issuer
+// BROKER_K8S_OIDC_ISSUER does not hold, two issuers, an issuer name beside one bare issuer URL, an
+// API server URL that is no https URL or holds a path, an account that is no user-managed Google
+// service account, a service agent, or an account a secret binds, a roster of the namespace trial
+// and a roster entry not of the form each refuse it naming the setting.
+func TestPersonPodSettingsRefuseWhatTheyCannotServe(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		change func(e map[string]string)
+		says   []string
+	}{
+		{"no issuer", func(e map[string]string) { delete(e, "BROKER_PERSON_POD_ISSUER") }, []string{"BROKER_PERSON_ROSTER_GROUPS", "BROKER_PERSON_POD_ISSUER"}},
+		{"no API server", func(e map[string]string) { delete(e, "BROKER_PERSON_POD_API") }, []string{"BROKER_PERSON_ROSTER_GROUPS", "BROKER_PERSON_POD_API"}},
+		{"no account", func(e map[string]string) { delete(e, "BROKER_PERSON_POD_ACCOUNT") }, []string{"BROKER_PERSON_ROSTER_GROUPS", "BROKER_PERSON_POD_ACCOUNT"}},
+		{"no directory account", func(e map[string]string) { delete(e, "BROKER_DIRECTORY_ACCOUNT") }, []string{"BROKER_PERSON_ROSTER_GROUPS", "BROKER_DIRECTORY_ACCOUNT"}},
+		{"no person domain", func(e map[string]string) { delete(e, "BROKER_PERSON_DOMAIN") }, []string{"BROKER_PERSON_ROSTER_GROUPS", "BROKER_PERSON_DOMAIN"}},
+		{"the issuer with no rosters", func(e map[string]string) { onlyCluster(e, "BROKER_PERSON_POD_ISSUER") }, []string{"BROKER_PERSON_POD_ISSUER", "BROKER_PERSON_ROSTER_GROUPS"}},
+		{"the API server with no rosters", func(e map[string]string) { onlyCluster(e, "BROKER_PERSON_POD_API") }, []string{"BROKER_PERSON_POD_API", "BROKER_PERSON_ROSTER_GROUPS"}},
+		{"the account with no rosters", func(e map[string]string) { onlyCluster(e, "BROKER_PERSON_POD_ACCOUNT") }, []string{"BROKER_PERSON_POD_ACCOUNT", "BROKER_PERSON_ROSTER_GROUPS"}},
+		{"an issuer the broker does not hold", func(e map[string]string) { e["BROKER_PERSON_POD_ISSUER"] = "third" }, []string{"BROKER_PERSON_POD_ISSUER", `"third"`}},
+		{"two issuers", func(e map[string]string) { e["BROKER_PERSON_POD_ISSUER"] = firstIssuer.Name + "," + secondIssuer.Name }, []string{"BROKER_PERSON_POD_ISSUER", "one issuer"}},
+		{"an issuer name beside one bare issuer URL", func(e map[string]string) {
+			e["BROKER_K8S_OIDC_ISSUER"] = secondIssuer.URL
+		}, []string{"BROKER_PERSON_POD_ISSUER", "bare"}},
+		{"an http API server", func(e map[string]string) { e["BROKER_PERSON_POD_API"] = "http://central.cluster.example" }, []string{"BROKER_PERSON_POD_API", "https"}},
+		{"an API server URL with a path", func(e map[string]string) { e["BROKER_PERSON_POD_API"] = "https://central.cluster.example/api" }, []string{"BROKER_PERSON_POD_API", "no path"}},
+		{"an account that is a person", func(e map[string]string) { e["BROKER_PERSON_POD_ACCOUNT"] = "ada@example.com" }, []string{"BROKER_PERSON_POD_ACCOUNT", "user-managed"}},
+		{"a service agent", func(e map[string]string) {
+			e["BROKER_PERSON_POD_ACCOUNT"] = "service-123@gcp-sa-container.iam.gserviceaccount.com"
+		}, []string{"BROKER_PERSON_POD_ACCOUNT"}},
+		{"an account a secret binds", func(e map[string]string) {
+			e["BROKER_SERVICE_ACCOUNT_SECRETS"] = "CLUSTER_READER=pod-reader@example-project.iam.gserviceaccount.com"
+		}, []string{"BROKER_PERSON_POD_ACCOUNT", "BROKER_SERVICE_ACCOUNT_SECRETS"}},
+		{"a roster of the namespace trial", func(e map[string]string) {
+			e["BROKER_PERSON_ROSTER_GROUPS"] = "engineering=engineering@example.com trial=trial@example.com"
+		}, []string{"BROKER_PERSON_ROSTER_GROUPS", "trial"}},
+		{"a roster entry not of the form", func(e map[string]string) { e["BROKER_PERSON_ROSTER_GROUPS"] = "engineering" }, []string{"BROKER_PERSON_ROSTER_GROUPS", "<namespace>=<group address>"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			e := personPodsEnv()
+			row.change(e)
+			cfg, err := Load(env(e))
+			if err == nil {
+				t.Fatalf("Load(%s) loaded with rosters %v, want a refusal", row.name, cfg.PersonRosters)
+			}
+			for _, want := range row.says {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Load(%s) = %q, want it to say %s", row.name, err, want)
+				}
+			}
+		})
+	}
+}
+
+// onlyCluster takes the person pods' settings out of e but setting.
+func onlyCluster(e map[string]string, setting string) {
+	for _, name := range []string{"BROKER_PERSON_ROSTER_GROUPS", "BROKER_PERSON_POD_ISSUER", "BROKER_PERSON_POD_API", "BROKER_PERSON_POD_ACCOUNT"} {
+		if name != setting {
+			delete(e, name)
+		}
+	}
+}
+
+// TestNoOtherSettingNamesThePersonLoginService: the service every person's pod logs in as is no
+// login, no bound service and no owner a secret may name, so a BROKER_SERVICE_LOGINS,
+// BROKER_SERVICES or BROKER_VM_SERVICES entry naming it refuses the boot, with person pods and
+// without them. Each row's control is the same entry naming another service, which loads, so the
+// refusal is the name's.
+func TestNoOtherSettingNamesThePersonLoginService(t *testing.T) {
+	const account = "system:serviceaccount:engineering:robot"
+	for _, tc := range []struct {
+		setting, account string
+		vm               bool
+	}{
+		{"BROKER_SERVICE_LOGINS", account, false},
+		{"BROKER_SERVICES", account, false},
+		{"BROKER_VM_SERVICES", exampleVMServiceAccount, true},
+	} {
+		for _, base := range []struct {
+			name string
+			env  func() map[string]string
+		}{{"with person pods", personPodsEnv}, {"without person pods", namedIssuersEnv}} {
+			load := func(service string) (Config, error) {
+				e := base.env()
+				if tc.vm {
+					for _, name := range []string{"BROKER_GOOGLE_OIDC_AUDIENCE", "BROKER_VM_PROJECTS", "BROKER_VM_INSTANCES"} {
+						e[name] = validVMEnv()[name]
+					}
+				}
+				e[tc.setting] = service + "=" + tc.account
+				return Load(env(e))
+			}
+			if _, err := load("example-other"); err != nil {
+				t.Errorf("Load(%s=example-other=%s, %s) = %v, want it loaded, so that the refusal below is the name's", tc.setting, tc.account, base.name, err)
+				continue
+			}
+			cfg, err := load("person")
+			if err == nil {
+				t.Errorf("Load(%s=person=%s, %s) = logins %v, services %v; want a refusal", tc.setting, tc.account, base.name, cfg.ServiceLogins, cfg.ServicesByAccount)
+				continue
+			}
+			for _, want := range []string{tc.setting, `"person"`} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Load(%s=person=%s, %s) = %q, want it to name %s", tc.setting, tc.account, base.name, err, want)
+				}
+			}
+		}
+	}
+}
+
+// TestThePersonDomainNeedsContainersOrPersonPods: BROKER_PERSON_DOMAIN alone refuses the boot,
+// naming both settings that need it; beside person pods, with no containers, it loads.
+func TestThePersonDomainNeedsContainersOrPersonPods(t *testing.T) {
+	e := namedIssuersEnv()
+	e["BROKER_PERSON_DOMAIN"] = "example.com"
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_PERSON_CONTAINERS") || !strings.Contains(err.Error(), "BROKER_PERSON_ROSTER_GROUPS") {
+		t.Fatalf("Load(BROKER_PERSON_DOMAIN alone) = %v, want a refusal naming BROKER_PERSON_CONTAINERS and BROKER_PERSON_ROSTER_GROUPS", err)
+	}
+	if _, err := Load(env(personPodsEnv())); err != nil {
+		t.Fatalf("Load(the person domain beside person pods, no containers) = %v, want it loaded", err)
+	}
+}

@@ -63,7 +63,8 @@ function without(drop: RegExp): string {
 
 /** A finished issue of the project, closed at noon, whose newest run ran from a plan of these
  *  tasks' steps (the default task of the default steps when they are those), or from none. Each
- *  task needs none, as this release's daemon writes a plan of one task. */
+ *  task needs none and no step attests it, as this release's daemon writes a plan of one task
+ *  whose run takes no task attestations. */
 function finished(issue: string, tasks: string[][] | null): FinishedIssue {
   const source = tasks?.length === 1 && tasks[0] === defaultSteps ? "default" : "owner";
   const plan: PlanRecord | null =
@@ -79,6 +80,7 @@ function finished(issue: string, tasks: string[][] | null): FinishedIssue {
           tasks: tasks.map((steps, place) => ({
             id: source === "default" ? "default" : `task-${place + 1}`,
             needs: [],
+            attesters: [],
             steps,
           })),
         };
@@ -171,7 +173,7 @@ describe("step-records-read.sh", () => {
     expect(code).toBe(0);
   });
 
-  test("a run's line that ends with its commits and the check a fix fixes is a run: the read passes", () => {
+  test("a run's line that ends with its profile, its pull request, its commits and the check a fix fixes is a run: the read passes", () => {
     for (const tail of [
       " at a1b2c3d4e5..b2c3d4e5f6",
       " at a1b2c3d4e5..-",
@@ -187,6 +189,9 @@ describe("step-records-read.sh", () => {
       " profile rebuilt",
       " profile rebuilt at a1b2c3d4e5..-",
       ' profile legacy at -..b2c3d4e5f6 fix of "ci / go test"',
+      " pr acme/widgets#12",
+      " pr Acme-Org/widgets.js#1 at a1b2c3d4e5..-",
+      " profile rebuilt pr acme/widgets#12 at a1b2c3d4e5..b2c3d4e5f6 fix of k-ci",
     ]) {
       const { code, stdout } = read(
         changed(whole, / 3 step tester testing attempt 2 /, (line) => `${line}${tail}`)
@@ -227,6 +232,14 @@ describe("step-records-read.sh", () => {
       " fix of k-ci profile rebuilt",
       " profile r\u00e9built",
       ` profile ${"r".repeat(129)}`,
+      " pr",
+      " pr acme/widgets",
+      " pr widgets#12",
+      " pr acme/widgets#0",
+      " pr acme/widgets#12 pr acme/widgets#13",
+      " pr acme/widgets#12 profile rebuilt",
+      " at a1b2c3d4e5..- pr acme/widgets#12",
+      " fix of k-ci pr acme/widgets#12",
     ]) {
       const line = `${run("3 step tester testing attempt 2")}${tail}`;
       const { code, stdout } = read(

@@ -725,18 +725,17 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 }
 
 // replay writes a recorded Claude Code stream line for line, holding its last line back until the
-// gate opens. The recordings of Claude Code 2.1.310, the version
-// docker/claude-code/package-lock.json pins, are of print mode: each of their lines is what that
-// binary wrote, never written by hand. background-turn.jsonl and background-during-prompt.jsonl
+// gate opens. The recordings are of Claude Code 2.1.310 in print mode: each of their lines is what
+// that binary wrote, never written by hand. background-turn.jsonl and background-during-prompt.jsonl
 // were recorded against the provider; refusal-turn.jsonl, api-error-529.jsonl and
 // api-error-429.jsonl against a stand-in endpoint that answered one refusal, one 529 and one 429
 // in the Claude Code 2.1.310 refusal measurement. They are its out-refusal.jsonl, out-e529.jsonl
-// and out-e429.jsonl. A stream is one recording
-// trimmed to the lines a case needs, and commandBlockInTurn is the only one whose lines stand in
-// another order than the recorded one, which its own comment says. command-init-first.jsonl is
-// made by hand, not recorded. subagent-turn.jsonl is the one recording of another release, Claude
-// Code 2.1.311, which .claude-code-pin pins. It is the whole stream of one session against a
-// stand-in endpoint. TestASubagentLineEndsNoResponse says what that endpoint served.
+// and out-e429.jsonl. A stream is one recording trimmed to the lines a case needs, and
+// commandBlockInTurn is the only one whose lines stand in another order than the recorded one,
+// which its own comment says. command-init-first.jsonl is made by hand, not recorded.
+// subagent-turn.jsonl is the one recording of another release, Claude Code 2.1.311, the version
+// both pins name. It is the whole stream of one session against a stand-in endpoint.
+// TestASubagentLineEndsNoResponse says what that endpoint served.
 func replay(record *os.File, file string, write func([]byte)) {
 	raw, err := os.ReadFile(filepath.Join("testdata", file))
 	if err != nil {
