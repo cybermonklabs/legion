@@ -929,14 +929,37 @@ func cutReadsWindowCounts(t *testing.T, database *store.Store, project string) s
 }
 
 // searchStatementSent sends GET target as alice and answers the one statement, of those recorded
-// from before it, that match holds of (what names such statements in a failure): at the present
-// as the pool sends it and at a cut as the store binds it (asof.Bind). The query mode the store
-// puts in front of a bound statement's arguments (store's boundArgs) is no argument of the
-// statement, and is left out. It fails the test unless the search answers 200, names cut in
-// Dispatch-As-Of where cut is not empty and none where it is, and check finds no problem in its
-// answer (check answers the problem, or "" for none).
+// from before it, that match holds of (what names such statements in a failure), as explaintest
+// reads it (sentStatement.statement). It fails the test unless the search answers 200, names cut
+// in Dispatch-As-Of where cut is not empty and none where it is, check finds no problem in its
+// answer (check answers the problem, or "" for none), and the statement was sent whole, its
+// arguments with it.
 func searchStatementSent(t *testing.T, statements *statementCounter, handler http.Handler, target, cut, what string,
 	match func(sql string) bool, check func(answer displaymodel.SearchResponse) string) explaintest.Statement {
+	t.Helper()
+	sent := searchStatementAttempt(t, statements, handler, target, cut, what, match, check)
+	if sent.prepareErr != nil {
+		t.Fatalf("GET %s: its %s ended in its prepare, before its arguments were sent: %v", target, what, sent.prepareErr)
+	}
+	return sent.statement()
+}
+
+// statement is s as explaintest reads it: at the present as the pool sends it and at a cut as the
+// store binds it (asof.Bind). The query mode the store puts in front of a bound statement's
+// arguments (store's boundArgs) is no argument of the statement, and is left out.
+func (s sentStatement) statement() explaintest.Statement {
+	args := slices.DeleteFunc(slices.Clone(s.args), func(argument any) bool {
+		_, mode := argument.(pgx.QueryExecMode)
+		return mode
+	})
+	return explaintest.Statement{SQL: s.sql, Args: args}
+}
+
+// searchStatementAttempt is searchStatementSent's request and its one statement as the counter
+// recorded it, also where the statement ended in its own prepare (sentStatement.prepareErr), as
+// one at a cut does that waits on a lock its parse takes until its bound ends it.
+func searchStatementAttempt(t *testing.T, statements *statementCounter, handler http.Handler, target, cut, what string,
+	match func(sql string) bool, check func(answer displaymodel.SearchResponse) string) sentStatement {
 	t.Helper()
 	mark := statements.mark()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -960,11 +983,7 @@ func searchStatementSent(t *testing.T, statements *statementCounter, handler htt
 	if len(matched) != 1 {
 		t.Fatalf("GET %s sent %d %s, want 1", target, len(matched), what)
 	}
-	args := slices.DeleteFunc(slices.Clone(matched[0].args), func(argument any) bool {
-		_, mode := argument.(pgx.QueryExecMode)
-		return mode
-	})
-	return explaintest.Statement{SQL: matched[0].sql, Args: args}
+	return matched[0]
 }
 
 // cutReadsMeaningStatement is the one meaning statement the search of GET target at cut sent
