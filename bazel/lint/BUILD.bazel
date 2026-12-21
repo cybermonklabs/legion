@@ -8,6 +8,13 @@ exports_files(["run-tool.sh", "update.sh"])
 
 all_files()  # keep
 
+tree_files(
+    name = "gitattributes",
+    paths = [".gitattributes"],
+    srcs = ["//:tree"],
+    visibility = ["//visibility:public"],
+)
+
 lint_tracked_paths(
     name = "tracked_paths",
     tree = "//:tree",
@@ -31,6 +38,7 @@ lint_baseline_test(
     name = "lint_baseline_test_fixture",
     tool = "fixture",
     baseline = "fixture-baseline.json",
+    files_class = "yaml",
     flags = "fixture-flags.txt",
     data = [
         "fixture.sh",

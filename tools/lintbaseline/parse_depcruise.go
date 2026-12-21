@@ -23,6 +23,16 @@ func depcruiseParse(body []byte) ([]finding, error) {
 	if doc.Summary.TotalCruised < 1 || len(doc.Modules) == 0 {
 		return nil, fmt.Errorf("dependency-cruiser read zero files")
 	}
+	hasTypeScript := false
+	for _, m := range doc.Modules {
+		if strings.HasSuffix(m.Source, ".ts") || strings.HasSuffix(m.Source, ".tsx") {
+			hasTypeScript = true
+			break
+		}
+	}
+	if !hasTypeScript {
+		return nil, fmt.Errorf("dependency-cruiser found no TypeScript module: the TypeScript compiler did not load")
+	}
 	var findings []finding
 	for _, raw := range *doc.Summary.Violations {
 		f, err := depcruiseFinding(raw)

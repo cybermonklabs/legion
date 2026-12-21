@@ -2,6 +2,8 @@
 
 Each tool's `lint/<tool>/targets.bzl` defines its Bazel tests and their inputs. Run a target with `bazel test //lint/<tool>:<name>`. The tests run the pinned tool and compare its findings with the checked-in baseline for that target.
 
+For a class target, declare any configuration or source files it follows in `data`. If the root package does not export a settings file directly, select it by `paths` with `tree_files` over `//:tree`.
+
 A finding outside the baseline fails as `new`. An entry that no longer matches fails as `stale`. A tool that cannot finish also fails; an unreadable report is not a clean report. Some targets also forbid findings at a given severity, even when they match the baseline.
 
 For tools other than dependency-cruiser, a list is a JSON object keyed by repository-relative path and then rule. Each unit of the count covers one finding. Line numbers and messages do not determine a match, so editing or moving the flagged line within the same file does not invalidate the entry. Dependency-cruiser uses its own known-violations JSON array.

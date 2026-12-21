@@ -66,6 +66,7 @@ func TestUnreadableReportsExitTwo(t *testing.T) {
 		{"knip", `{"issues":[{"files":["a.ts"]}]}`, "no file"},
 		{"biome", `{"summary":{"changed":0,"unchanged":0,"errors":0,"warnings":0,"skipped":0},"diagnostics":[]}`, "zero files"},
 		{"dependency-cruiser", `{"modules":[],"summary":{"totalCruised":0,"violations":[]}}`, "zero files"},
+		{"dependency-cruiser", `{"modules":[{"source":"a.js"}],"summary":{"totalCruised":1,"violations":[]}}`, "no TypeScript module"},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			var out bytes.Buffer

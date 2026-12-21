@@ -11,7 +11,7 @@ _UPDATE = "//bazel/lint:update.sh"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _CLI = "//tools/lintbaseline/cmd/lint-baseline"
 _TREE = "//:tree"
-_ATTRIBUTES = "//:.gitattributes"
+_ATTRIBUTES = "//bazel/lint:gitattributes"
 _INVENTORY = "//bazel/lint:tracked_paths"
 
 # A graph-side superset, not a Git attribute parser. The path inventory lets
