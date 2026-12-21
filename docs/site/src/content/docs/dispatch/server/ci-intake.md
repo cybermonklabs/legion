@@ -53,13 +53,6 @@ That command records one closed gap row, from the first CI message above `dispat
 Do not replace the stream or change `dispatch-ci` while the command runs: its recheck and purge are not atomic.
 The ordinary Dispatch NATS user cannot purge the stream or delete `dispatch-ci`.
 
-If the listener's CI copies are turned off while this intake runs (the listener setting `ENVOY_GITHUB_CI_COPIES` off, or its pin moved back), no gap row records the window.
-When the copies are on again, insert one closed row for the window, with `<off>` and `<on>` the times the copies stopped and started:
-
-```sql
-insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
-select stream_epoch, coalesce(fetched_seq, last_applied_seq) + 1, coalesce(fetched_seq, last_applied_seq) + 1, '<off>', '<on>', now()
-from ci_event_positions where durable = 'dispatch-ci' and worker = 0;
-```
-
-Then run the full CI backfill, not its statuses-only form: with the copies off, no check run or workflow copy reached Dispatch either.
+A window in which the listener's CI copies are off (the listener setting `ENVOY_GITHUB_CI_COPIES` off, or its pin moved back) is no gap of the stream: the stream lost nothing, so no gap row records it, and none is written by hand.
+The lane's activations and suspensions record it instead ([CI lane](/legion/dispatch/server/ci-lane/)): suspend the lane with `envoy-dispatch ci-lane suspend` before the copies go off, and record a new activation with `envoy-dispatch ci-lane activate` once every serving replica copies again. While suspended, and before the first activation, the record reads no head whole; after an activation, a fact whose GitHub time is not more than 5 minutes past it holds its name, and its head, until a full backfill read covers the head ([CI backfill](/legion/dispatch/server/ci-backfill/)).
+Then run the full CI backfill, not its statuses-only form, more than 10 minutes after the activation: with the copies off, no check run or workflow copy reached Dispatch either.
