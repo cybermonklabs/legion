@@ -59,10 +59,7 @@ export function AskTurnLine({
   const tooltips = useTooltips();
   const waitingOnPerson = askWaitingOnPerson(ask) ?? "";
   const cutSession =
-    !handOn.pending &&
-    turnHolder !== null &&
-    turnHolder !== "you" &&
-    turnHolder.kind === "session";
+    !handOn.pending && turnHolder !== null && turnHolder !== "you" && turnHolder.kind === "session";
   const turnLabel: ReactNode =
     turnHolder === null ? null : handOn.pending ? (
       ASK_HAND_ON_WORDS.handing_on
