@@ -40,8 +40,8 @@ const (
 // proved from ci-ok's run, as a Verification document written before contracts.CIOKEvidenceEnd
 // still holds it (gateRig.holdCIOKCheck).
 const (
-	gateCIJobCheck = ":::check{#k1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\" branches=\"" + gateBranch + "\"}\nThe server builds at the head.\n:::\n"
-	gateCIOKCheck  = ":::check{#k1 negative_control=\"A build whose server does not build.\" ci_check=\"ci-ok\" branches=\"" + gateBranch + "\"}\nThe server builds at the head.\n:::\n"
+	gateCIJobCheck = ":::check{#k1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\"}\nThe server builds at the head.\n:::\n"
+	gateCIOKCheck  = ":::check{#k1 negative_control=\"A build whose server does not build.\" ci_check=\"ci-ok\"}\nThe server builds at the head.\n:::\n"
 )
 
 // gateRig is an issue of acme/widgets with the Verification document verification, whose pull
@@ -220,13 +220,12 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				r.head(t, 70, gateBranch, headCommit, nil)
 				r.github.set("acme/widgets", headCommit, completedRun(81, "go-checks", "success"))
 			}},
+		// Keep the check unscoped so the gate uses the snapshot, not the ordinary
+		// GitHub read. The interim admits the PR but does not give k1 a pass.
 		{name: "a check whose ci_check names ci-ok, offered the snapshot's passing ci-ok", verification: gateCIJobCheck, head: headCommit,
 			evidence: mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck}},
-			want:     resultsNotPassed, failing: []string{"k1"},
-			arrange: func(t *testing.T, r gateRig) {
-				r.head(t, 70, gateBranch, headCommit, nil)
-				r.holdCIOKCheck(t)
-			}},
+			want:     ready, failing: []string{"k1"},
+			arrange: func(t *testing.T, r gateRig) { r.holdCIOKCheck(t) }},
 		{name: "a check that names no branch, with no result at the head", verification: gateCheck, head: headCommit,
 			want: ready, failing: []string{"k1"}, arrange: func(*testing.T, gateRig) {}},
 		{name: "a check that names no branch, whose result at the head is a fail", verification: gateCheck, head: headCommit,
