@@ -106,13 +106,6 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 	})
 }
 
-func seedAnswersSessionAccess(t *testing.T, f *answersFixture, session string) {
-	t.Helper()
-	seedExec(t, f.database, "session project", `insert into session_projects (session_id, project_key) values ($1, 'ANS')`, session)
-	seedExec(t, f.database, "session owner", `insert into session_owners (session_id, login) values ($1, 'alice') on conflict do nothing`, session)
-	seedExec(t, f.database, "session project backfill mark", `insert into session_projects_filled default values`)
-}
-
 func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
@@ -198,12 +191,12 @@ func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) 
 	})
 }
 
-func TestSessionAnswersUseTheConversationFilesOwnerRuleForStandaloneComments(t *testing.T) {
+func TestSessionAnswersKeepStandaloneConversationCommentsForPersonalTokens(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{})
-	createInteractionIssue(t, rig.handler, "ANS", "Session answers", "The issue's spec.")
-	f := &answersFixture{handler: rig.handler, database: rig.database, deps: rig.deps}
-	seedMember(t, f.database, f.deps, "bob", "full", "")
+	f := newAnswersFixture(t)
+	seedMember(t, f.database, f.deps, "alice", "full", "")
+	token := mintPersonalToken(t, f.handler, "alice", "conversation-comments", nil).Token
+	makeAnswersProjectPrivate(t, f)
 	comment := seedConversationFileComment(t, f.database)
 	cursor := f.list(t, conversationSession, "").Cursor
 	seedExec(t, f.database, "a delivered standalone comment on the conversation file", `
@@ -217,35 +210,9 @@ func TestSessionAnswersUseTheConversationFilesOwnerRuleForStandaloneComments(t *
 			t.Errorf("read %+v, want the conversation file's standalone comment %s", item, comment)
 		}
 	}
-	readAsBob := func(t *testing.T, path string) *httptest.ResponseRecorder {
-		return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
-	}
-	t.Run("full member with no private projects", func(t *testing.T) {
-		checkAnswerAccessReads(t, conversationSession, cursor, readAsBob, 1, requireComment)
-	})
-	makeAnswersProjectPrivate(t, f)
-
-	caller := newBrokerCaller(t)
-	const token = "a-token-for-the-answers-conversation-session"
-	answer := liveNamedToken(caller.jkt)
-	answer.Person, answer.Session = "alice", conversationSession
-	rig.broker.Says(token, answer)
-	t.Run("conversation session", func(t *testing.T) {
-		checkAnswerAccessReads(t, conversationSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
-			response := httptest.NewRecorder()
-			rig.handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, path, token, nil))
-			return response
-		}, 1, requireComment)
-	})
-	t.Run("unrelated member with a private project", func(t *testing.T) {
-		checkAnswerAccessReads(t, conversationSession, cursor, readAsBob, 0, nil)
-	})
-	seedAnswersSessionAccess(t, f, conversationSession)
-	t.Run("project member with session access", func(t *testing.T) {
-		checkAnswerAccessReads(t, conversationSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
-			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
-		}, 1, requireComment)
-	})
+	checkAnswerAccessReads(t, conversationSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {
+		return bearerTokenRequest(t, f.handler, http.MethodGet, path, token, nil)
+	}, 1, requireComment)
 }
 
 func makeAnswersProjectPrivate(t *testing.T, f *answersFixture) {

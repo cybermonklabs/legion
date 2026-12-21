@@ -310,7 +310,6 @@ const askOwnerJoins = `
 	left join artifacts ar on ar.id = a.artifact_id`
 
 const commentOwnerJoins = `
-	left join asks a on a.id = c.ask_id
 	left join issues i on i.key = c.issue_key
 	left join artifacts ar on ar.id = c.artifact_id`
 
@@ -323,8 +322,7 @@ func readableAsk(viewer string) string {
 }
 
 func readableComment(viewer string) string {
-	return `((c.issue_key is null and a.issue_key is null and a.artifact_id = c.artifact_id
-	          and ar.project_key is null and ar.session_id is not null) or ` + readableOwner(viewer) + `)`
+	return `((c.issue_key is null and ar.project_key is null and ar.session_id is not null) or ` + readableOwner(viewer) + `)`
 }
 
 func readableMessage(viewer string) string {
@@ -365,7 +363,8 @@ func itemRows(viewer string) string {
 	       '',
 	       false
 	from comment_ids x
-	join comments c on c.id::text = x.id` + commentOwnerJoins + `
+	join comments c on c.id::text = x.id
+	left join asks a on a.id = c.ask_id` + commentOwnerJoins + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2
 	  and ` + readableComment(viewer) + `
 	union all

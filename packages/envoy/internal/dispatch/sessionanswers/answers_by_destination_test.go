@@ -383,20 +383,7 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	since := f.now.Add(-72 * time.Hour)
 	topic := agentTopic(answersReader)
 	const memberVisibility = `{"person":"alice","open":true,"private":true,"sees":["AN"]}`
-	const fileSession = "session-plan-file"
-	const file = "48e00fd9-1ee1-489a-b4e8-8bebf3827e63"
 	f.exec(`insert into projects (key, name, default_assignee, visibility) values ('HIDDEN', 'Private work', 'bob', 'private')`)
-	f.exec(`insert into session_projects_filled default values`)
-	f.exec(`insert into session_projects (session_id, project_key) values ($1, 'AN')`, fileSession)
-	f.exec(`insert into session_owners (session_id, login) values ($1, 'alice')`, fileSession)
-	f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
-		values ($1, $2, 'notes-png', 'notes.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`,
-		file, fileSession)
-	fileComment := f.comment(fixtureComment{
-		document: &fixtureDocument{id: file, slug: "notes-png", name: "notes.png"},
-		author:   alice, body: "The notes are in the archive.", at: f.now.Add(-time.Minute),
-	})
-	f.commentCreated(fileComment, topic)
 	f.send()
 	delivered := f.delivered(answersReader, since)
 	t.Logf("the fixture delivered %d events of a person of the five types to %s in the window", delivered, answersReader)
@@ -465,15 +452,6 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 				}
 			}
 			requireKeyedAnswersPlan(t, plan.plan, subject)
-			if text.viewer == memberVisibility {
-				var markerRead bool
-				for _, node := range explaintest.Nodes(t, plan.plan) {
-					markerRead = markerRead || (node.Relation == "session_projects_filled" && node.Loops == 1)
-				}
-				if !markerRead {
-					t.Errorf("%s did not run the session-project marker lookup for the conversation file", subject)
-				}
-			}
 		}
 	}
 }

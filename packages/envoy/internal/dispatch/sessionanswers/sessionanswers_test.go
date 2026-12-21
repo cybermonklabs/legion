@@ -487,13 +487,29 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	// The target topic has rows just outside both bounds. The window itself contains many
 	// other sessions' events. Only one unconfirmed event matches both index keys.
 	if _, err := database.Pool.Exec(ctx, `
-		insert into events (type, actor, payload, notify, created_at, published_destinations, seq)
-		select 'message.created', '{"kind":"user","id":"alice"}', '{}', false,
+		with project as (
+			insert into projects (key, name, default_assignee, visibility)
+			values ('PLAN', 'Plan checks', 'alice', 'private') returning key
+		), issue as (
+			insert into issues (key, project_key, number, title, created_by, rank, created_at)
+			select 'PLAN-1', key, 1, 'Publication plan', '{"kind":"user","id":"alice"}', 'U1',
+				$1::timestamptz - interval '1 hour' from project returning *
+		), issue_event as (
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			select key, 1, 'issue.created', created_by, to_jsonb(issue), false, created_at from issue
+		), message as (
+			insert into messages (issue_key, author, body, created_at)
+			select key, created_by, 'The private publication.', $1 from issue returning *
+		)
+		insert into events (issue_key, type, actor, payload, notify, created_at, published_destinations, seq)
+		select case when n = 6000 then message.issue_key end, 'message.created', message.author,
+		       case when n = 6000 then to_jsonb(message) else '{}'::jsonb end, false,
 		       case when n < 3000 then $1::timestamptz - interval '1 microsecond'
 		            when n < 6000 then $2::timestamptz + interval '1 microsecond'
 		            else $1::timestamptz end,
-		       array[case when n < 6000 or n = 6000 then $3::text else $3 || '-other-' || n % 80 end], 0
-		from generate_series(0, 17999) n
+		       array[case when n < 6000 or n = 6000 then $3::text else $3 || '-other-' || n % 80 end],
+		       case when n = 6000 then 2 else 0 end
+		from generate_series(0, 17999) n cross join message
 	`, since, cut.Time(), topic); err != nil {
 		t.Fatalf("seed the window and surrounding events: %v", err)
 	}
@@ -502,13 +518,14 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	}
 	const index = "events_person_words_destinations"
 	for _, statement := range []struct {
-		name, sql string
-		args      []any
-		// evidence is true for the statement that can answer the server viewer from events alone.
-		evidence bool
+		name, sql                      string
+		args                           []any
+		serverEvidence, memberEvidence bool
 	}{
-		{"cutPublicationQuery", cutPublicationQuery, []any{since, topic, cut.Time(), serverVisibility}, true},
-		{"cutQuery", cutQuery, []any{session, since, topic, cut.Time(), serverVisibility}, false},
+		{"cutPublicationQuery, server", cutPublicationQuery, []any{since, topic, cut.Time(), serverVisibility}, true, false},
+		{"cutPublicationQuery, member", cutPublicationQuery, []any{since, topic, cut.Time(),
+			`{"person":"alice","open":true,"private":true,"sees":["PLAN"]}`}, false, true},
+		{"cutQuery", cutQuery, []any{session, since, topic, cut.Time(), serverVisibility}, false, false},
 	} {
 		bound, err := asof.Bind(statement.sql, cut)
 		if err != nil {
@@ -516,6 +533,7 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 		}
 		plan, _ := explaintest.AnalyzedPlan(t, ctx, database.Pool, bound, statement.args...)
 		scans := 0
+		ownerRead := false
 		for _, node := range explaintest.Nodes(t, plan) {
 			if node.Index == index && node.Loops > 0 {
 				scans++
@@ -526,13 +544,17 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 					t.Errorf("%s did not read one matching row under both bounds: %+v", statement.name, node)
 				}
 			}
-			if statement.evidence && node.Relation != "" && node.Relation != "events" {
+			ownerRead = ownerRead || (node.Relation == "issues" && node.Loops > 0 && node.Rows == 1)
+			if statement.serverEvidence && node.Relation != "" && node.Relation != "events" {
 				t.Errorf("the publication evidence read %s (%g loops)", node.Relation, node.Loops)
 			}
 		}
 		if scans != 1 {
 			t.Fatalf("%s should scan %s once, got %d:\n%s",
 				statement.name, index, scans, explaintest.Outline(t, plan))
+		}
+		if statement.memberEvidence && !ownerRead {
+			t.Errorf("%s did not read the message's project owner:\n%s", statement.name, explaintest.Outline(t, plan))
 		}
 	}
 	items, err := List(asof.WithCut(ctx, cut), database.Pool, *model.ServerViewer, session, since, true)
