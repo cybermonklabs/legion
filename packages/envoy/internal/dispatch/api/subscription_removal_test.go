@@ -1243,11 +1243,13 @@ func (f removalFrame) keyedRemoval(t *testing.T, session, key string) *httptest.
 // answers it as it stands, with Idempotency-Replayed: 503 while catch-up has no responders, 204 once
 // it removed the topics, never 409 KEY_COMMITTED; a record catch-up refused answers 502 again with no
 // new record and no request to catch-up, and one the scope refusal ended 403. A repeat of a removal
-// the sweep completed answers 404 where its subscription.removed carries none_removed, a record with
-// no legacy follow whose catch-up part counted no context, and 204 for a record with a legacy follow
-// whose catch-up part counted none, whose subscription.removed carries no none_removed. At either
-// value of the step a repeat after a 204 answers 204 with one subscription.removed. With the step off
-// a repeat after the legacy part's 502 answers 409 KEY_COMMITTED, as main does.
+// the sweep completed answers 404 where its subscription.removed carries none_removed true: a record
+// with no legacy follow whose catch-up part counted no context or answered not_native. It answers 204
+// where its subscription.removed carries no true none_removed: a record with no legacy follow whose
+// catch-up part removed the topics from one context, and one with a legacy follow whose catch-up part
+// counted none. At either value of the step a repeat after a 204 answers 204 with one
+// subscription.removed. With the step off a repeat after the legacy part's 502 answers 409
+// KEY_COMMITTED, as main does.
 func TestAKeyedRepeatOfAPendingRemovalResumesItsRecord(t *testing.T) {
 	t.Parallel()
 	frame := newRemovalFrame(t, removalFrameOptions{stepOn: true})
@@ -1291,43 +1293,59 @@ func TestAKeyedRepeatOfAPendingRemovalResumesItsRecord(t *testing.T) {
 	}
 	requireAnswer(t, "the scope-refused record's repeat", frame.keyedRemoval(t, "scope", "k3"), http.StatusForbidden, apicode.OAuthScopeRequired.Name())
 
-	frame.removal.answeringErr(ErrNoResponders)
-	frame.follow("counted")
-	for _, session := range []string{"nofollow", "counted"} {
-		requireAnswer(t, session+"'s first DELETE", frame.keyedRemoval(t, session, "k-"+session), http.StatusServiceUnavailable, apicode.EnvoyUnavailable.Name())
+	parts := []struct {
+		name     string
+		session  string
+		follows  bool
+		contexts uint64
+		err      error
+		status   int
+		code     string
+		mark     string
+	}{
+		{"i_no_legacy_follow_no_context", "nofollow", false, 0, nil, http.StatusNotFound, apicode.SubscriberNotFound.Name(), "true"},
+		{"ii_no_legacy_follow_not_native", "notnative", false, 0, ErrNotNative, http.StatusNotFound, apicode.SubscriberNotFound.Name(), "true"},
+		{"iii_no_legacy_follow_one_context", "onecontext", false, 1, nil, http.StatusNoContent, "", ""},
+		{"iv_legacy_follow_no_context", "counted", true, 0, nil, http.StatusNoContent, "", ""},
 	}
-	frame.removal.answering(func(context.Context, NativeRemovalRequest, int) (NativeRemovalResult, error) {
-		return NativeRemovalResult{}, nil
+	frame.removal.answeringErr(ErrNoResponders)
+	for _, part := range parts {
+		if part.follows {
+			frame.follow(part.session)
+		}
+		requireAnswer(t, part.session+"'s first DELETE", frame.keyedRemoval(t, part.session, "k-"+part.session), http.StatusServiceUnavailable, apicode.EnvoyUnavailable.Name())
+	}
+	frame.removal.answering(func(_ context.Context, request NativeRemovalRequest, _ int) (NativeRemovalResult, error) {
+		for _, part := range parts {
+			if part.session == request.SessionID {
+				return NativeRemovalResult{Contexts: part.contexts}, part.err
+			}
+		}
+		return NativeRemovalResult{}, ErrNoResponders
 	})
 	frame.sweep(t)
-	for _, row := range []struct {
-		session string
-		status  int
-		code    string
-		mark    string
-	}{
-		{"nofollow", http.StatusNotFound, apicode.SubscriberNotFound.Name(), "true"},
-		{"counted", http.StatusNoContent, "", ""},
-	} {
-		repeat := frame.keyedRemoval(t, row.session, "k-"+row.session)
-		requireAnswer(t, row.session+"'s repeat after the sweep's completion", repeat, row.status, row.code)
-		if !replayed(repeat) {
-			t.Fatalf("%s: the repeat after the sweep's completion was not replayed", row.session)
-		}
-		var mark *string
-		if err := frame.database.Pool.QueryRow(context.Background(), `
-			select payload ->> 'none_removed' from events
-			where issue_key = $1 and type = 'subscription.removed' and payload ->> 'session_id' = $2`,
-			frame.key, row.session).Scan(&mark); err != nil {
-			t.Fatalf("%s: read the sweep's subscription.removed: %v", row.session, err)
-		}
-		got := ""
-		if mark != nil {
-			got = *mark
-		}
-		if got != row.mark {
-			t.Fatalf("%s: the sweep's subscription.removed carries none_removed %q, want %q (empty: no member)", row.session, got, row.mark)
-		}
+	for _, part := range parts {
+		t.Run(part.name, func(t *testing.T) {
+			var mark *string
+			if err := frame.database.Pool.QueryRow(context.Background(), `
+				select payload ->> 'none_removed' from events
+				where issue_key = $1 and type = 'subscription.removed' and payload ->> 'session_id' = $2`,
+				frame.key, part.session).Scan(&mark); err != nil {
+				t.Fatalf("read the sweep's subscription.removed: %v", err)
+			}
+			got := ""
+			if mark != nil {
+				got = *mark
+			}
+			if got != part.mark {
+				t.Fatalf("the sweep's subscription.removed carries none_removed %q, want %q (empty: no member)", got, part.mark)
+			}
+			repeat := frame.keyedRemoval(t, part.session, "k-"+part.session)
+			requireAnswer(t, "the repeat after the sweep's completion", repeat, part.status, part.code)
+			if !replayed(repeat) {
+				t.Fatal("the repeat after the sweep's completion was not replayed")
+			}
+		})
 	}
 
 	off := newRemovalFrame(t, removalFrameOptions{})

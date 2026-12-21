@@ -18,9 +18,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"subscription.removed are appended on the issue. Where the step is on, the removal completes only once " +
 			"catch-up has also removed the topics from the session's native contexts: until then it answers 503 " +
 			"ENVOY_UNAVAILABLE with Retry-After, the removal stays pending and Dispatch's sweep finishes it, a repeat " +
-			"under the same Idempotency-Key answers the removal as it stands then, never 409 KEY_COMMITTED, and a session " +
-			"with no legacy follow of the issue still has catch-up asked, answering 404 SUBSCRIBER_NOT_FOUND where " +
-			"catch-up found none. 204. 409 NOT_REMOVABLE where only a broader topic matches, " +
+			"under the same Idempotency-Key answers the removal as it stands then, never 409 KEY_COMMITTED, and once " +
+			"the removal has completed answers 404 SUBSCRIBER_NOT_FOUND where it removed nothing (none_removed on its " +
+			"subscription.removed) and 204 otherwise. A session with no legacy follow of the issue still has catch-up " +
+			"asked, and its removal removed nothing, answering 404 SUBSCRIBER_NOT_FOUND, where catch-up found none or " +
+			"answered not_native. 204. 409 NOT_REMOVABLE where only a broader topic matches, " +
 			"404 SUBSCRIBER_NOT_FOUND for a session that is not subscribed, 502 ENVOY_UNSUBSCRIBE_FAILED where the " +
 			"listener or, with the step on, catch-up refuses the removal, 503 " +
 			"ENVOY_UNAVAILABLE, 404 ISSUE_NOT_FOUND for an issue that does not exist or, to a caller that removes " +

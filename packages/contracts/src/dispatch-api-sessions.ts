@@ -43,7 +43,7 @@ export const subscriptionRemovedEventPayloadFields = {
    *  follow matched when the record was committed (`no_legacy_follow`) and catch-up's part removed
    *  the topics from no context or answered `not_native`. A keyed repeat of the ended removal
    *  answers 404 where it holds, and 204 otherwise. */
-  none_removed: z.literal(true).optional(),
+  none_removed: z.boolean().optional(),
 };
 
 export const WrittenSubscriptionRemovedEventPayloadSchema = z

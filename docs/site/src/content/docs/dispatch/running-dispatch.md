@@ -692,7 +692,11 @@ state read `activated`. Until then the `DELETE` answers `503 ENVOY_UNAVAILABLE` 
 removal is recorded and finishes by itself; the removal stays pending, and each pass of the
 maintenance sweep tries it again, the oldest last attempt first, under the same change id. A
 repeat of the `DELETE` under the same `Idempotency-Key` on `/api/v2` answers the removal as it
-stands then, and never `409 KEY_COMMITTED`. Catch-up's final refusal ends the removal with
+stands then, and never `409 KEY_COMMITTED`; once the removal has completed, the repeat answers
+`404 SUBSCRIBER_NOT_FOUND` where the removal removed nothing, which its `subscription.removed`
+records as `none_removed`: the session had no legacy follow of the topics when the removal was
+recorded, and catch-up removed them from no context or answered that the session cannot be
+native. It answers `204` otherwise. Catch-up's final refusal ends the removal with
 `subscription.remove_refused` and answers `502 ENVOY_UNSUBSCRIBE_FAILED`; a new `DELETE` records a
 new removal. A pending removal recorded with the step off whose credential proved no session is
 ended the same way, under `OAUTH_SCOPE_REQUIRED`, by the next sweep pass or by a retry of its
