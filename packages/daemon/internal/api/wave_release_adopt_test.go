@@ -1102,7 +1102,7 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 		t.Fatalf("seed the plan the member's own architect gave in the parked tree: %v", err)
 	}
 	block := func(text string) dispatch.DocumentBlock {
-		return dispatch.DocumentBlock{ID: "a", Type: plan.TaskBlockType, Attributes: map[string]string{"steps": "planner implementer"}, Text: text}
+		return dispatch.DocumentBlock{ID: "a", Type: plan.TaskBlockType, Attributes: map[string]string{"steps": "planner implementer reviewer"}, Text: text}
 	}
 	a.shows(member, "in_progress", adoptionTree, 2, false)
 	a.statuses.documents = map[string]string{memberDoc: member, liveMemberDoc: liveMember, mergedMemberDoc: mergedMember, handedRootDoc: handedRoot}
@@ -1217,7 +1217,8 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 	}
 	// parkedTree seeds the parked tree holding member at at, with Dispatch showing member at
 	// dispatchStatus under adoptionTree; doc holds version 1 (implementer reviewer) and 2 (planner
-	// implementer), and otherDoc version 1 (implementer reviewer).
+	// implementer reviewer), and otherDoc version 1 (implementer reviewer). Each plan's reviewer
+	// attests its implementer's work, which the workflow asks of a plan.
 	parkedTree := func(t *testing.T, a *adoptionHarness, at phase.Phase, generation uint64, status, dispatchStatus string) {
 		t.Helper()
 		lingered := time.Now().Add(-time.Hour)
@@ -1230,7 +1231,7 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 		a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: 2}, otherDoc: {State: "none", LatestVersion: 1}}
 		a.statuses.plans = map[string]dispatch.DocumentVersion{}
 		a.statuses.givePlan(doc, 1, taskBlock("a", "implementer reviewer"))
-		a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer"))
+		a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer reviewer"))
 		a.statuses.givePlan(otherDoc, 1, taskBlock("a", "implementer reviewer"))
 	}
 	// putPlan writes version 1 of artifact for member at generation, task a waiting on implementer
@@ -1293,7 +1294,7 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 		a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: 2}}
 		a.statuses.plans = map[string]dispatch.DocumentVersion{}
 		a.statuses.givePlan(doc, 1, taskBlock("a", "implementer reviewer"))
-		a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer"))
+		a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer reviewer"))
 		if recorder := registerPlan(a.harness, a.architect.grant(t), adoptionChild, doc, 2); recorder.Code != http.StatusOK {
 			t.Fatalf("register_plan of version 2 = %d %s, want it taken", recorder.Code, recorder.Body)
 		}
