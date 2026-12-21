@@ -882,10 +882,10 @@ type ReportSite struct {
 }
 
 // ReportSiteOf is where r is read on s, as report reads it: the task r is read on (scopeTask), its
-// role's place there (rolePlace), and that place's row and run of the role (rowAt, entryRun); for a
-// role its task gives no place, the row and run of r's own run of that task (ownRunOn). It is false
-// where no task of s is r's. The workflow core's adapter reads a report the step applied on the same
-// site.
+// role's place there (rolePlace), and that place's run of the role (entryRun) and row (rowAt); for a
+// role its task gives no place, r's own run of that task (ownRunOn) and the row of that run's place,
+// else the row at place 0. It is false where no task of s is r's. The workflow core's adapter reads a
+// report the step applied on the same site.
 func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
 	if !found {
@@ -893,14 +893,17 @@ func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 	}
 	t := s.Tasks[ti]
 	place := rolePlace(t, r.Role)
-	row := rowAt(s.Rows, t.ID, place, r.Role)
-	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
+	var entry Run
+	var ran bool
+	rowPlace := place
 	if place == 0 {
 		if entry, ran = ownRunOn(s, r, t.ID); ran {
-			row = rowAt(s.Rows, entry.Task, entry.Place, r.Role)
+			rowPlace = entry.Place
 		}
+	} else {
+		entry, ran = entryRun(s.Runs, t.ID, place, r.Role)
 	}
-	return ReportSite{Task: ti, Place: place, Row: row, Entry: entry, Ran: ran}, true
+	return ReportSite{Task: ti, Place: place, Row: rowAt(s.Rows, t.ID, rowPlace, r.Role), Entry: entry, Ran: ran}, true
 }
 
 func entryRun(runs []Run, task string, place int64, role string) (Run, bool) {

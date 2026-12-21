@@ -298,7 +298,8 @@ var r3WorkflowFaultsPlaceZeroOwnRun = leanlink.NewTheorems("../../lean", "Cores.
 	"Workflow.Faults.PlaceZeroOwnRun.fires",
 	"Workflow.Faults.PlaceZeroOwnRun.fires_shared",
 	"Workflow.Faults.PlaceZeroOwnRun.refutes",
-	"Workflow.Faults.PlaceZeroOwnRun.control_own")
+	"Workflow.Faults.PlaceZeroOwnRun.control_own",
+	"Workflow.Faults.PlaceZeroOwnRun.control_same_phase")
 
 func TestLean_Faults_PlaceZeroOwnRun_control(t *testing.T) {
 	r3WorkflowFaultsPlaceZeroOwnRun.Check(t, "Workflow.Faults.PlaceZeroOwnRun.control")
@@ -318,6 +319,10 @@ func TestLean_Faults_PlaceZeroOwnRun_refutes(t *testing.T) {
 
 func TestLean_Faults_PlaceZeroOwnRun_control_own(t *testing.T) {
 	r3WorkflowFaultsPlaceZeroOwnRun.Check(t, "Workflow.Faults.PlaceZeroOwnRun.control_own")
+}
+
+func TestLean_Faults_PlaceZeroOwnRun_control_same_phase(t *testing.T) {
+	r3WorkflowFaultsPlaceZeroOwnRun.Check(t, "Workflow.Faults.PlaceZeroOwnRun.control_same_phase")
 }
 
 var witnessesDoneInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.DoneInputs",

@@ -6063,6 +6063,11 @@
       "test": "TestLean_Faults_PlaceZeroOwnRun_control_own"
     },
     {
+      "name": "Workflow.Faults.PlaceZeroOwnRun.control_same_phase",
+      "module": "Cores.Workflow.Faults.PlaceZeroOwnRun",
+      "test": "TestLean_Faults_PlaceZeroOwnRun_control_same_phase"
+    },
+    {
       "name": "Workflow.Faults.MergedSentBack.drops_fires",
       "module": "Cores.Workflow.Faults.MergedSentBack",
       "test": "TestLean_Faults_MergedSentBack_drops_fires"

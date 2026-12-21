@@ -727,9 +727,17 @@ r.Role; none else, so no run of another task is read. -/
 def ownRunOf (s : State) (r : Report) (t : Task) : Option Run :=
   (ownRun s r).filter fun run => decide (run.task = t.id ∧ run.role = r.role)
 
+/-- `ownRunOn`, its one read of `reportedRun` spelled out at each use. -/
+theorem ownRunOn_eq (s : State) (r : Report) (task : String) :
+    ownRunOn s r task =
+      if ((reportedRun s r).2 && (reportedRun s r).1.task == task && (reportedRun s r).1.role == r.role) = true then
+        ((reportedRun s r).1, true)
+      else (default, false) := rfl
+
 theorem ownRunOn_rule (s : State) (r : Report) (t : Task) :
     ownRunOn s r t.id = ((ownRunOf s r t).getD default, (ownRunOf s r t).isSome) := by
-  unfold ownRunOn ownRunOf
+  rw [ownRunOn_eq]
+  unfold ownRunOf
   rw [reportedRun_rule]
   cases ownRun s r with
   | none => simp

@@ -3,9 +3,10 @@ import Cores.Workflow.SettleAttest
 /-!
 # PlaceZeroOwnRun: a report whose role works no step of its task read on the role's newest run
 
-`report` here is the copy's, but where the reporting role works no step of the report's task (`rolePlace` 0) it reads
-the role's run of its highest entry on the issue (`roleEntryRun`), of any task, and that run's row, where the copy reads
-the report's own run, of that task and role (`ownRunOn`, doc.go:444-448). A version of the plan that takes task `t`'s
+`report` here is the copy's (`Step.lean`), rule 9a and every other rule as there, with one line changed: where the
+reporting role works no step of the report's task (`rolePlace` 0) it reads the role's run of its highest entry on the
+issue (`roleEntryRun`), of any task, and that run's row, where the copy reads the report's own run, of that task and
+role (`ownRunOn`, doc.go:444-448). A version of the plan that takes task `t`'s
 merge off its line leaves `t`'s merger run at place 0 (the loader's `runOf`, `corerun/workflowcore/load.go`); `t`'s
 late merger completion, which names no entry, is then read on `m`'s newer merger run: it completes `m`'s merge row and
 reports `m`'s step, so `m` stands at its merge with its merger's report taken, whether `m` holds a pull request or not.
@@ -19,14 +20,17 @@ reports `m`'s step, so `m` stands at its merge with its merger's report taken, w
   claim names `m`'s run, and writes no row.
 - `refutes`: `PlaceZeroOwnRow` refuses the plant, on `own`.
 - `control`: the copy meets `PlaceZeroOwnRow` (from `valid_report_advances`); `control_own`: where `t`'s run is the
-  merger's newest, the plant is the copy, and both complete `t`'s own row.
+  merger's newest, the plant is the copy, and both complete `t`'s own row. `control_same_phase`: a late report of the
+  phase its task stands in, of a step the plan took off its line (the linter's, while `t` stands at its checker step),
+  is refused by rule 9a, `HANDOFF_NOT_CURRENT_STEP`, by the plant as by the copy.
 -/
 
 namespace Workflow.Faults.PlaceZeroOwnRun
 
 open Workflow
 
-/-- The copy's `report`, reading the role's newest run of the issue where the role works no step of the task. -/
+/-- The copy's `report` with its place-0 read changed: the role's newest run of the issue where the role works no step
+of the task. -/
 def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
@@ -61,6 +65,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     worker := claimOf s t place
   if t.id != "" && worker != "" && r.claim != "" && r.claim != worker then
     return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker)
+  -- LEGION 2026-12-19 04:37:14Z (#10082 design row 3): a report read against a run whose entry is below a start the
+  -- core owes the task at that place and role is of a superseded run (the owed start's run the record does not hold,
+  -- its role or model gone): refused, unspent, as main, whose stop ends that run, never takes it.
   let superseding := supersedingEntry s.owed t.id place r.role entry.entry
   if superseding > entry.entry then
     return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands entry.entry superseding)
@@ -83,7 +90,12 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
+  -- Rule 9a: phase alone would also read as current a report of another place of `t` whose phase is `t`'s, or one
+  -- another task running `r.role` makes current, so past this rule a report of `t`'s phase is of `t`'s active place and
+  -- of `t`'s own current run there.
+  if reported == stands && !reportPlaced s t place r then
+    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
+  let current := reported == stands
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
@@ -216,7 +228,7 @@ theorem rowAt_task (rows : List Row) (task : String) (place : Int64) (role : Str
 
 theorem ownRunOn_task {s : State} {r : Report} {task : String} (h : (ownRunOn s r task).2 = true) :
     (ownRunOn s r task).1.task = task := by
-  unfold ownRunOn at h ⊢
+  rw [CaseRules.ownRunOn_eq] at h ⊢
   by_cases hc : ((reportedRun s r).2 && (reportedRun s r).1.task == task && (reportedRun s r).1.role == r.role) = true
   · rw [CaseRules.ite_t hc]
     simp only [Bool.and_eq_true, beq_iff_eq] at hc
@@ -272,10 +284,10 @@ theorem caseEntry_task {s : State} {r : Report} (h0 : Case.place s r = 0) (hT : 
   rw [hent]
   by_cases hc : ((reportedRun s r).2 && (reportedRun s r).1.task == (Case.task s r).id &&
       (reportedRun s r).1.role == r.role) = true
-  · exact ownRunOn_task (by unfold ownRunOn; rw [CaseRules.ite_t hc])
+  · exact ownRunOn_task (by rw [CaseRules.ownRunOn_eq, CaseRules.ite_t hc])
   · exfalso
     rw [hent] at hgiven
-    unfold ownRunOn at hgiven
+    rw [CaseRules.ownRunOn_eq] at hgiven
     rw [CaseRules.ite_f hc] at hgiven
     exact absurd hgiven (by decide)
 
@@ -433,6 +445,34 @@ theorem control_own :
       (rowAt (Workflow.step ownNewest (NewReport 200 (lateMerger "merger"))).1.rows "t" 0 Merger).completed = 200 := by
   decide +kernel
 
+/-- `t` stands at its checker step, of a role of the deployment run as phase step; the linter's run of `t` at place 0
+(the plan took the linter's step off `t`'s line), recorded at step, is the linter's newest. -/
+def checkStep : LineStep := { (default : LineStep) with phase := StepPhase, role := "checker", claim := "checker" }
+
+def checkTask : Task := { (default : Task) with id := "t", line := [checkStep], «at» := 1, state := TaskRunning }
+
+def samePhase : State :=
+  { (default : State) with issue := "L-8", tree := "L-1", generation := 3, owner := "L-1/architect", movedAt := 100,
+                           tasks := [checkTask],
+                           runs := [{ (default : Run) with task := "t", place := 1, role := "checker", claim := "checker",
+                                                           entry := 1, given := true, phase := StepPhase },
+                                    { (default : Run) with task := "t", place := 0, role := "linter", claim := "linter-2",
+                                                           entry := 1, given := true, phase := StepPhase }] }
+
+/-- The linter's late pass of `t`, of its own run of entry 1. -/
+def lateLinter : Report :=
+  { (default : Report) with key := "late-linter", claim := "linter-2", role := "linter", task := "t", generation := 3,
+                            serving := 3, entry := 1, commit := "t1", verdict := VerdictPass, summary := "lints clean" }
+
+/-- The control of the phase the task stands in: the linter's late pass of `t`, of phase step while `t` stands at its
+checker step, is of no active place of `t`, and rule 9a refuses it `HANDOFF_NOT_CURRENT_STEP`, unspent, in the copy;
+the plant, whose place-0 read finds the same run (the linter's newest), gives the same answer. -/
+theorem control_same_phase :
+    step samePhase (NewReport 200 lateLinter) = Workflow.step samePhase (NewReport 200 lateLinter) ∧
+      (Workflow.step samePhase (NewReport 200 lateLinter)).2.map (fun f => (f.kind, f.refuse.code)) =
+        [(EffectRefuse, "HANDOFF_NOT_CURRENT_STEP")] := by
+  decide +kernel
+
 /-- The plant is the copy at every event that is not a report. -/
 theorem control_other_events {s : State} {e : Event} (h : ¬ e.kind = EventReport) :
     step s e = Workflow.step s e := by
@@ -448,5 +488,7 @@ theorem control_other_events {s : State} {e : Event} (h : ¬ e.kind = EventRepor
 #guard_msgs in #print axioms refutes
 /-- info: 'Workflow.Faults.PlaceZeroOwnRun.control_own' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_own
+/-- info: 'Workflow.Faults.PlaceZeroOwnRun.control_same_phase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms control_same_phase
 
 end Workflow.Faults.PlaceZeroOwnRun

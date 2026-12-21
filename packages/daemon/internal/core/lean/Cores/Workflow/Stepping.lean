@@ -276,9 +276,8 @@ def activePlace (t : Task) (task : String) (place : Int64) : Bool :=
 /-- Go's `ownRunOn`: the run of a report whose role works no step of `task`: `r`'s own run (`reportedRun`) where it
 is a run of `task` and of `r`'s role, else none, so the role's newer run of another task is never read. -/
 def ownRunOn (s : State) (r : Report) (task : String) : Run × Bool :=
-  if ((reportedRun s r).2 && (reportedRun s r).1.task == task && (reportedRun s r).1.role == r.role) = true then
-    ((reportedRun s r).1, true)
-  else (default, false)
+  let own := reportedRun s r
+  if (own.2 && own.1.task == task && own.1.role == r.role) = true then (own.1, true) else (default, false)
 
 def reportedPhase (s : State) (r : Report) (stands : Phase) : Phase := Id.run do
   let (found, ok) := reportedRun s r
