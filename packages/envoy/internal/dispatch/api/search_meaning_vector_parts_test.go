@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"maps"
+	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -91,7 +95,7 @@ func TestVectorLockKeepsOnlyTheRequestedPartitionAndGraph(t *testing.T) {
 		_, err := conn.Exec(workCtx, `reindex index public.meaning_vectors_p_vlka_hnsw`)
 		done <- err
 	}()
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { cancel(); testwait.Receive(t, "the cancelled REINDEX to end at cleanup", done) })
 	testwait.Until(t, "REINDEX to wait for the search", func() (bool, bool) {
 		select {
 		case err := <-done:
@@ -158,7 +162,7 @@ func TestVectorGraphGate(t *testing.T) {
 		_, err := conn.Exec(workCtx, `reindex index concurrently public.meaning_vectors_p_vlka_hnsw`)
 		done <- err
 	}()
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { cancel(); testwait.Receive(t, "the cancelled concurrent REINDEX to end at cleanup", done) })
 	testwait.Until(t, "concurrent REINDEX to wait for the older snapshot", func() (string, bool) {
 		select {
 		case err := <-done:
@@ -330,7 +334,7 @@ select ` + meaningVectorGraphsGate + `, array(select id from probe_walk)`
 		_, err := rebuild.Exec(workCtx, `reindex index concurrently public.meaning_vectors_p_vlka_hnsw`)
 		done <- err
 	}()
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() { cancel(); testwait.Receive(t, "the cancelled concurrent REINDEX to end at cleanup", done) })
 	testwait.Until(t, "concurrent REINDEX to finish validation", func() (string, bool) {
 		select {
 		case err := <-done:
@@ -389,21 +393,32 @@ select ` + meaningVectorGraphsGate + `, array(select id from probe_walk)`
 // TestVectorArmCandidatesRunsItsGeneratedWalk executes a test-only arm with a second arm's
 // parameters bound but unused. It checks the graph gate, exact read, source freshness and rerank.
 func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
+	// Not parallel: it replaces the package variables meaningVectorArmKinds and searchWindowLimit,
+	// which every search statement of the package reads.
 	db := vectorPartsDatabase(t)
 	ctx := t.Context()
 	near := embed.Literal(angledVector(0.99, 2))
 	far := embed.Literal(angledVector(0.8, 3))
 	stale := embed.Literal(angledVector(1, 4))
+	// wide's first 1,024 dimensions point where the query does, and the rest of it does not, so it
+	// is the nearest window by the prefix the walk orders by and the farther by the full vector the
+	// candidates keep: cosine 1 and 0.6 against narrow's 0.9 and 0.9.
+	wideVector := make([]float32, embed.Dimension)
+	wideVector[0], wideVector[1500] = 0.6, 0.8
+	wide := embed.Literal(wideVector)
+	narrow := embed.Literal(angledVector(0.9, 5))
 	if _, err := db.Pool.Exec(ctx, `insert into public.embeddings
 		(kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
 		values ('issue', 'near', 'near', 'same', 'same', 'test', $1::vector),
 		       ('issue', 'far', 'far', 'same', 'same', 'test', $2::vector),
-		       ('issue', 'stale', 'stale', 'new', 'old', 'test', $3::vector)`, near, far, stale); err != nil {
+		       ('issue', 'stale', 'stale', 'new', 'old', 'test', $3::vector),
+		       ('issue', 'wide', 'wide', 'same', 'same', 'test', $4::vector),
+		       ('issue', 'narrow', 'narrow', 'same', 'same', 'test', $5::vector)`, near, far, stale, wide, narrow); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Pool.Exec(ctx, `insert into public.meaning_vectors (project_key, kind, id, owner_id, model, embedding)
-		select 'VLKA', kind, id, id, model, embedding::halfvec(1536)
-		  from public.embeddings where kind = 'issue' and id in ('near', 'far', 'stale')`); err != nil {
+		select case when id in ('wide', 'narrow') then 'VLKB' else 'VLKA' end, kind, id, id, model, embedding::halfvec(1536)
+		  from public.embeddings where kind = 'issue' and id in ('near', 'far', 'stale', 'wide', 'narrow')`); err != nil {
 		t.Fatal(err)
 	}
 	arm := &meaningVectorArmKind{
@@ -417,10 +432,13 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	meaningVectorArmKinds = []*meaningVectorArmKind{arm, other}
 	t.Cleanup(func() { meaningVectorArmKinds = saved })
 	params := meaningVectorParams{first: 12}
-	query := `with q as materialized (select $1::text, $2::text, $3::text, $4::text,
+	statement := func() string {
+		return `with q as materialized (select $1::text, $2::text, $3::text, $4::text,
 	  $5::text, $6::text, $7::text, $8::text, $10::text),
 ` + meaningVectorGraphs(params) + searchMeaningVectorArm(arm, searchSince, 1, params) +
-		`select coalesce(array_agg(id order by distance), '{}') from probe_rows`
+			`select coalesce(array_agg(id order by distance), '{}') from probe_rows`
+	}
+	query := statement()
 	arguments := []any{"", "", "", "", "", "", "", "", embed.Literal(queryVector()), "", "test",
 		[]string{"VLKA"}, []string{}, []string{}, []string{}, false}
 	run := func() []string {
@@ -441,5 +459,395 @@ func TestVectorArmCandidatesRunsItsGeneratedWalk(t *testing.T) {
 	arguments[11], arguments[12] = []string{}, []string{"VLKA"}
 	if got := run(); !slices.Equal(got, []string{"near", "far"}) {
 		t.Errorf("the exact read returned %v, want near then far and no stale source", got)
+	}
+
+	// The rerank: with one candidate kept, the walk of VLKB must keep narrow, the nearer by the full
+	// vector, and not wide, the nearer by the prefix the walk orders by.
+	limit := searchWindowLimit
+	searchWindowLimit = "limit 1"
+	t.Cleanup(func() { searchWindowLimit = limit })
+	query = statement()
+	arguments[11], arguments[12] = []string{"VLKB"}, []string{}
+	if got := run(); !slices.Equal(got, []string{"narrow"}) {
+		t.Errorf("the rerank kept %v, want narrow, the nearer window by the full vector", got)
+	}
+}
+
+// TestAKeywordCandidatesOwnWindowsGiveWayOnlyToAnArmThatReachesIt holds the own-window legs' test
+// of a candidate whose windows give way to its kind's vector arm (meaningVectorReached,
+// meaningVectorNoProjectReached): a candidate of a walked project while the walks start, or of a
+// project read exactly, and a candidate of no project only where the statement reads the rows of no
+// project. A walked project whose graph check fails keeps its own windows.
+func TestAKeywordCandidatesOwnWindowsGiveWayOnlyToAnArmThatReachesIt(t *testing.T) {
+	// Not parallel: it replaces the package variable meaningVectorArmKinds, which every search
+	// statement of the package reads.
+	db := vectorPartsDatabase(t)
+	ctx := t.Context()
+	arm := &meaningVectorArmKind{name: "probe", kind: "issue"}
+	other := &meaningVectorArmKind{name: "other", kind: "issue"}
+	saved := meaningVectorArmKinds
+	meaningVectorArmKinds = []*meaningVectorArmKind{arm, other}
+	t.Cleanup(func() { meaningVectorArmKinds = saved })
+	p := meaningVectorParams{first: 1}
+	query := `with ` + meaningVectorGraphs(p) + `candidates(project) as (values ('VLKA'::text), ('VLKB'), ('OTHER'), (null))
+select coalesce(project, '(none)'), ` + meaningVectorReached(arm, "project", p) + `, ` + meaningVectorNoProjectReached("project", p) + `
+  from candidates`
+	read := func(walked, exact []string, noProject bool) (reached, noProjectReached map[string]bool) {
+		t.Helper()
+		rows, err := db.Pool.Query(ctx, query, walked, exact, []string{}, []string{}, noProject)
+		if err != nil {
+			t.Fatalf("read the give-way rule: %v", err)
+		}
+		reached, noProjectReached = map[string]bool{}, map[string]bool{}
+		var project string
+		var byArm, byNoProject bool
+		if _, err := pgx.ForEachRow(rows, []any{&project, &byArm, &byNoProject}, func() error {
+			reached[project], noProjectReached[project] = byArm, byNoProject
+			return nil
+		}); err != nil {
+			t.Fatalf("read the give-way rule: %v", err)
+		}
+		return reached, noProjectReached
+	}
+	reached, noProject := read([]string{"VLKA"}, []string{"VLKB"}, false)
+	if want := map[string]bool{"VLKA": true, "VLKB": true, "OTHER": false, "(none)": false}; !maps.Equal(reached, want) {
+		t.Errorf("with VLKA walked and VLKB read exactly, candidates gave way as %v, want %v", reached, want)
+	}
+	if slices.Contains(slices.Collect(maps.Values(noProject)), true) {
+		t.Errorf("with no read of the rows of no project, candidates gave way to it as %v", noProject)
+	}
+	reached, _ = read([]string{"VLKA", "MISSING"}, []string{"VLKB"}, false)
+	if want := map[string]bool{"VLKA": false, "VLKB": true, "OTHER": false, "(none)": false}; !maps.Equal(reached, want) {
+		t.Errorf("with the walks' graph check failing, candidates gave way as %v, want %v: a walk that does not start reaches nothing", reached, want)
+	}
+	reached, noProject = read([]string{}, []string{}, true)
+	if want := map[string]bool{"VLKA": false, "VLKB": false, "OTHER": false, "(none)": true}; !maps.Equal(noProject, want) {
+		t.Errorf("with the rows of no project read, candidates gave way to that read as %v, want %v", noProject, want)
+	}
+	if slices.Contains(slices.Collect(maps.Values(reached)), true) {
+		t.Errorf("with no project walked or read exactly, candidates gave way as %v", reached)
+	}
+}
+
+// TestVectorReachChoosesWhereEachArmWalksReadsExactlyOrSkips holds the reach (meaningVectorReachOf,
+// store.ReadMeaningVectorReach): an arm reads a project exactly where its partition holds at most
+// the exact bound's copies of the kind; above it, it walks the project's graph only where the graph
+// is valid, ready and live, a prewarm record names its current files in the epoch of the server's
+// start, and the process may walk it; and it skips the project otherwise. The projects are the ones
+// the search reads and its caller may read, and the rows of no project are read only by a search
+// that names no project, ranking an arm with such a read.
+func TestVectorReachChoosesWhereEachArmWalksReadsExactlyOrSkips(t *testing.T) {
+	// Not parallel: it replaces the package variable meaningVectorArmKinds, which the reach reads.
+	db := vectorPartsDatabase(t)
+	ctx := t.Context()
+	// One issue copy in VLKA and two in VLKB, against an exact bound of one: VLKA is read exactly
+	// and VLKB needs its graph. No comment copy anywhere, so the comment arm reads both exactly.
+	if _, err := db.Pool.Exec(ctx, `insert into public.meaning_vectors (project_key, kind, id, owner_id, model, embedding)
+		select v.project, 'issue', v.id, v.id, 'test',
+		       ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::halfvec(1536)
+		  from (values ('VLKA', 'a1'), ('VLKB', 'b1'), ('VLKB', 'b2')) v(project, id)`); err != nil {
+		t.Fatal(err)
+	}
+	issues := &meaningVectorArmKind{name: "probe_issue", kind: "issue", search: searchIssueKind}
+	comments := &meaningVectorArmKind{name: "probe_comment", kind: "comment_block", search: searchCommentKind, none: &meaningVectorNoProjectRead{}}
+	saved := meaningVectorArmKinds
+	meaningVectorArmKinds = []*meaningVectorArmKind{issues, comments}
+	t.Cleanup(func() { meaningVectorArmKinds = saved })
+	search := func(change func(*searchParameters)) searchParameters {
+		parameters := searchParameters{viewer: model.Viewer{Sees: []string{"VLKA", "VLKB"}}}
+		if change != nil {
+			change(&parameters)
+		}
+		return parameters
+	}
+	reachOf := func(parameters searchParameters, walkable bool) meaningVectorReach {
+		t.Helper()
+		reach, err := meaningVectorReachOf(ctx, db.Pool, parameters, 1, func(string) bool { return walkable })
+		if err != nil {
+			t.Fatalf("read the reach: %v", err)
+		}
+		return reach
+	}
+	equal := func(what string, got, want any) {
+		t.Helper()
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %#v, want %#v", what, got, want)
+		}
+	}
+
+	cold := reachOf(search(nil), true)
+	equal("with no prewarm record, the issue arm's exact projects", cold.exact[searchIssueKind], []string{"VLKA"})
+	equal("with no prewarm record, the issue arm's skipped projects", cold.skipped[searchIssueKind], []string{"VLKB"})
+	equal("with no prewarm record, the walked projects", cold.walked, map[int][]string(nil))
+	equal("the comment arm's exact projects", cold.exact[searchCommentKind], []string{"VLKA", "VLKB"})
+	equal("a search of every project reads the rows of no project", cold.noProject, true)
+	equal("the arguments, in the arms' order", cold.arguments(), []any{[]string{}, []string{"VLKA"}, []string{}, []string{"VLKA", "VLKB"}, true})
+
+	if _, err := db.Pool.Exec(ctx, `insert into public.meaning_vectors_residency_epochs (epoch, server_started)
+		values (gen_random_uuid(), pg_postmaster_start_time())`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into public.meaning_vectors_residency
+		(partition_oid, partition_filenode, graph_oid, graph_filenode, epoch, read_at)
+		select c.oid, pg_relation_filenode(c.oid), x.oid, pg_relation_filenode(x.oid), e.epoch, now()
+		  from pg_class c join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw'
+		  cross join public.meaning_vectors_residency_epochs e
+		 where c.oid = 'public.meaning_vectors_p_vlkb'::regclass`); err != nil {
+		t.Fatal(err)
+	}
+	warm := reachOf(search(nil), true)
+	equal("with VLKB's graph recorded, the walked projects", warm.walked, map[int][]string{searchIssueKind: {"VLKB"}})
+	equal("with VLKB's graph recorded, the skipped projects", warm.skipped, map[int][]string(nil))
+	equal("the projects the gate reads", warm.walkedProjects(), []string{"VLKB"})
+	equal("a process that may not walk VLKB skips it", reachOf(search(nil), false).skipped, map[int][]string{searchIssueKind: {"VLKB"}})
+	// Each part of the record must still match: the epoch of the server's current start, the epoch
+	// the record names, and the partition's current file. A change to one skips VLKB, and undoing it
+	// walks VLKB again.
+	for _, guard := range []struct{ what, change, undo string }{
+		{"an epoch of an earlier server start",
+			`update public.meaning_vectors_residency_epochs set server_started = server_started - interval '1 hour'`,
+			`update public.meaning_vectors_residency_epochs set server_started = pg_postmaster_start_time()`},
+		{"a record of another epoch",
+			`update public.meaning_vectors_residency set epoch = gen_random_uuid()`,
+			`update public.meaning_vectors_residency set epoch = (select epoch from public.meaning_vectors_residency_epochs)`},
+		{"a record of another partition file",
+			`update public.meaning_vectors_residency set partition_filenode = 0`,
+			`update public.meaning_vectors_residency set partition_filenode = pg_relation_filenode(partition_oid)`},
+	} {
+		if _, err := db.Pool.Exec(ctx, guard.change); err != nil {
+			t.Fatal(err)
+		}
+		equal("with "+guard.what+", the skipped projects", reachOf(search(nil), true).skipped, map[int][]string{searchIssueKind: {"VLKB"}})
+		if _, err := db.Pool.Exec(ctx, guard.undo); err != nil {
+			t.Fatal(err)
+		}
+		equal("with "+guard.what+" undone, the walked projects", reachOf(search(nil), true).walked, map[int][]string{searchIssueKind: {"VLKB"}})
+	}
+
+	tx := vectorPartsTx(t, db)
+	equal("a reach that skips a project is partial", cold.partial(ctx, tx), true)
+	equal("a reach whose read failed is partial", meaningVectorReach{failed: true}.partial(ctx, tx), true)
+	equal("a reach whose walked graph is held is whole", warm.partial(ctx, tx), false)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := db.Pool.Exec(ctx, `reindex index public.meaning_vectors_p_vlkb_hnsw`); err != nil {
+		t.Fatal(err)
+	}
+	equal("a graph rebuilt since its record is skipped", reachOf(search(nil), true).skipped, map[int][]string{searchIssueKind: {"VLKB"}})
+
+	one := reachOf(search(func(p *searchParameters) { p.project = "VLKA" }), true)
+	equal("a search of one project reads only it", one.exact, map[int][]string{searchIssueKind: {"VLKA"}, searchCommentKind: {"VLKA"}})
+	equal("a search of one project reads no rows of no project", one.noProject, false)
+	several := reachOf(search(func(p *searchParameters) {
+		p.projects, p.viewer.Sees = []string{"VLKB", "VLKA"}, []string{"VLKA"}
+	}), true)
+	equal("a search of several projects reads only those its caller may read", several.exact, map[int][]string{searchIssueKind: {"VLKA"}, searchCommentKind: {"VLKA"}})
+	equal("a search of several projects reads no rows of no project", several.noProject, false)
+	unread := reachOf(search(func(p *searchParameters) { p.viewer.Sees = nil }), true)
+	equal("a caller who may read no project reaches no project", unread.exact, map[int][]string(nil))
+	everything := reachOf(search(func(p *searchParameters) { p.viewer = model.Viewer{All: true} }), true)
+	if !slices.Contains(everything.exact[searchIssueKind], "VLKA") || !slices.Contains(everything.skipped[searchIssueKind], "VLKB") || !everything.noProject {
+		t.Errorf("a caller who reads every project reached %#v, want VLKA read exactly, VLKB skipped and the rows of no project", everything)
+	}
+
+	withoutComments := reachOf(search(func(p *searchParameters) { p.kinds = 1 << searchCommentKind }), true)
+	equal("a set that leaves comments out reaches nothing through the comment arm", withoutComments.exact[searchCommentKind], []string(nil))
+	equal("a set that leaves comments out reads no rows of no project", withoutComments.noProject, false)
+	issuesAlone := reachOf(search(func(p *searchParameters) { p.kinds = 1<<searchDocumentKind | 1<<searchCommentKind }), true)
+	equal("a set that ranks issues and neither documents nor comments reaches through the issue arm", issuesAlone.exact, map[int][]string{searchIssueKind: {"VLKA"}})
+	equal("a set that ranks no registered arm's kind runs no arm",
+		reachOf(search(func(p *searchParameters) { p.kinds = 1<<searchIssueKind | 1<<searchCommentKind }), true).runs(), false)
+	equal("a search at a cut runs no arm", reachOf(search(func(p *searchParameters) { p.versions = &store.TextVersions{} }), true).runs(), false)
+}
+
+// TestExplainSearchBindsTheProjectChoiceOfTheArmsItRanks holds ExplainSearch's meaning branch to
+// binding its arms' choice of projects (explainSearchReach) after the BM25 read: nothing where no
+// arm is registered, where the set ranks no arm's kind, or for keywords alone, and, where the set
+// ranks an arm, the arguments it bound without one followed by the choice's (each arm's walked and
+// exact projects, and the no-project flag). No statement of this build reads those parameters yet,
+// so that explain is refused on its argument count; the test reads what it sent from the pool's
+// trace.
+func TestExplainSearchBindsTheProjectChoiceOfTheArmsItRanks(t *testing.T) {
+	// Not parallel: it replaces the package variable meaningVectorArmKinds, which the explain reads.
+	const words = "celestial navigation"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{words: queryVector()}}
+	trace := &searchPlanTrace{}
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace})
+	ctx := t.Context()
+	// A project, so the choice has a project to read exactly.
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "PLAN", "name": "Plan project",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project PLAN: status=%d body=%s", response.Code, response.Body.String())
+	}
+	var projects []string
+	if err := database.Pool.QueryRow(ctx, `select array_agg(key order by key) from projects`).Scan(&projects); err != nil || !slices.Contains(projects, "PLAN") {
+		t.Fatalf("read the projects: %v %v", projects, err)
+	}
+	meaning := func(kind string) SearchPlanRequest {
+		return SearchPlanRequest{Words: words, Kind: kind, Vector: queryVector(), Embedder: embedder.Identity()}
+	}
+	keywords := SearchPlanRequest{Words: words, Kind: "issue", KeywordsOnly: true}
+	bound := map[string][]any{}
+	for name, request := range map[string]SearchPlanRequest{"issues by meaning": meaning("issue"), "documents by meaning": meaning("document"), "issues by keywords": keywords} {
+		plan, err := ExplainSearch(ctx, database.Pool, request)
+		if err != nil {
+			t.Fatalf("control: the explain of %s with no arm registered: %v", name, err)
+		}
+		bound[name] = plan.Arguments
+	}
+	issues := &meaningVectorArmKind{name: "probe_issue", kind: "issue", search: searchIssueKind}
+	comments := &meaningVectorArmKind{name: "probe_comment", kind: "comment_block", search: searchCommentKind, none: &meaningVectorNoProjectRead{}}
+	saved := meaningVectorArmKinds
+	meaningVectorArmKinds = []*meaningVectorArmKind{issues, comments}
+	t.Cleanup(func() { meaningVectorArmKinds = saved })
+	for name, request := range map[string]SearchPlanRequest{"documents by meaning": meaning("document"), "issues by keywords": keywords} {
+		if plan, err := ExplainSearch(ctx, database.Pool, request); err != nil || !reflect.DeepEqual(plan.Arguments, bound[name]) {
+			t.Errorf("the explain of %s, a set that ranks no arm or no meaning, bound %#v and answered %v, want what it bound with no arm and no error",
+				name, plan.Arguments, err)
+		}
+	}
+	mark := trace.mark()
+	if _, err := ExplainSearch(ctx, database.Pool, meaning("issue")); err == nil || !strings.Contains(err.Error(), "arguments") {
+		t.Fatalf("the explain of issues by meaning with an issue arm registered answered %v, want the statement's refusal of the choice's arguments", err)
+	}
+	var sent []any
+	for _, statement := range trace.since(mark) {
+		if strings.HasPrefix(statement.sql, "explain (analyze, format json) ") {
+			sent = statement.arguments
+		}
+	}
+	// The issue arm reads every project exactly, none holding a copy; the comment arm is not ranked,
+	// so it reaches nothing, and nothing reads the rows of no project.
+	want := append(slices.Clone(bound["issues by meaning"]), []string{}, projects, []string{}, []string{}, false)
+	if !reflect.DeepEqual(sent, want) {
+		t.Errorf("the explain of issues by meaning with an issue arm registered sent %#v, want what it sent with no arm, then the choice: %#v", sent, want)
+	}
+}
+
+// TestVectorArmsReadEmbeddingsExactlyUntilTheFillRecordsDone holds the arms' source rule: until
+// meaning_vectors_fill has recorded itself done (meaningVectorsFilled), an arm reads every project
+// the search reads exactly (meaningVectorReachBeforeFill), from embeddings
+// (meaningVectorParams.beforeFill), so it finds a vector meaning_vectors lacks, as one written
+// before migration 20261212052520 is lacking until the fill copies it; once the record reads done,
+// the arm reads meaning_vectors.
+func TestVectorArmsReadEmbeddingsExactlyUntilTheFillRecordsDone(t *testing.T) {
+	// Not parallel: it replaces the package variable meaningVectorArmKinds, which the arms read.
+	const earlierTitle, laterTitle = "Sextant calibration log", "Chronometer winding log"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		issueEmbeddingText(earlierTitle, ""): angledVector(0.95, 2),
+		issueEmbeddingText(laterTitle, ""):   angledVector(0.9, 3),
+	}}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	ctx := t.Context()
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "VLKA", "name": "Vector A",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project VLKA: status=%d body=%s", response.Code, response.Body.String())
+	}
+	earlier := createSearchIssue(t, handler, "VLKA", earlierTitle, "")
+	later := createSearchIssue(t, handler, "VLKA", laterTitle, "")
+	processAllPending(t, database, embedder)
+	// earlier's copy is taken out of meaning_vectors, as a vector written before the migration has
+	// none until the fill copies it, and the fill's record is set not done.
+	if _, err := database.Pool.Exec(ctx, `delete from public.meaning_vectors where kind = 'issue' and id = $1`, earlier); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update public.meaning_vectors_fill set done = false`); err != nil {
+		t.Fatal(err)
+	}
+	var vectors, copies []string
+	if err := database.Pool.QueryRow(ctx, `select
+		  coalesce((select array_agg(id order by id) from public.embeddings where kind = 'issue' and embedding is not null), '{}'),
+		  coalesce((select array_agg(id order by id) from public.meaning_vectors where kind = 'issue'), '{}')`).Scan(&vectors, &copies); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{earlier, later}; !slices.Equal(vectors, slices.Sorted(slices.Values(want))) || !slices.Equal(copies, []string{later}) {
+		t.Fatalf("fixture: embeddings holds %v and meaning_vectors %v, want both vectors and only %s's copy", vectors, copies, later)
+	}
+	arm := &meaningVectorArmKind{
+		name: "probe", kind: "issue", search: searchIssueKind, selection: "v.id",
+		live: func(string) string { return "true" }, readable: "true",
+		filters:    func(searchWindow) string { return "" },
+		projection: "probe_rows as (select id, distance from probe_candidates)\n",
+	}
+	saved := meaningVectorArmKinds
+	meaningVectorArmKinds = []*meaningVectorArmKind{arm}
+	t.Cleanup(func() { meaningVectorArmKinds = saved })
+	parameters := searchParameters{viewer: model.Viewer{Sees: []string{"VLKA"}}}
+	statement := func(beforeFill bool, reach meaningVectorReach) (string, []any) {
+		p := meaningVectorParams{first: 12, beforeFill: beforeFill}
+		return `with q as materialized (select $1::text, $2::text, $3::text, $4::text,
+	  $5::text, $6::text, $7::text, $8::text, $10::text),
+` + meaningVectorGraphs(p) + searchMeaningVectorArm(arm, searchSince, 1, p) +
+				`select coalesce(array_agg(id order by distance), '{}') from probe_rows`,
+			append([]any{"", "", "", "", "", "", "", "", embed.Literal(queryVector()), "", embedder.Identity()}, reach.arguments()...)
+	}
+	read := func(beforeFill bool, reach meaningVectorReach) []string {
+		t.Helper()
+		query, arguments := statement(beforeFill, reach)
+		var ids []string
+		if err := database.Pool.QueryRow(ctx, query, arguments...).Scan(&ids); err != nil {
+			t.Fatalf("run the arm: %v", err)
+		}
+		return ids
+	}
+	// plan is the plan of query with every sequential scan and sort priced off, so the planner takes
+	// any index that can serve an order.
+	plan := func(query string, arguments ...any) string {
+		t.Helper()
+		tx, err := database.Pool.BeginTx(ctx, presentSearchTx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if _, err := tx.Exec(ctx, `set local enable_seqscan = off; set local enable_sort = off`); err != nil {
+			t.Fatal(err)
+		}
+		var explained []byte
+		if err := tx.QueryRow(ctx, "explain (format json) "+query, arguments...).Scan(&explained); err != nil {
+			t.Fatalf("explain: %v", err)
+		}
+		return string(explained)
+	}
+	const issueGraph = `"Index Name": "embeddings_cosine_issue"`
+
+	if served.meaningVectorsFilled(ctx) {
+		t.Fatal("the server read the fill done before it recorded done")
+	}
+	before, err := meaningVectorReachBeforeFill(ctx, database.Pool, parameters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before.exact, map[int][]string{searchIssueKind: {"VLKA"}}) || before.walked != nil || before.skipped != nil {
+		t.Errorf("before the fill the reach is %#v, want VLKA read exactly and nothing walked or skipped", before)
+	}
+	if got := read(true, before); !slices.Equal(got, []string{earlier, later}) {
+		t.Errorf("the exact read before the fill found %v, want %s then %s: %s's vector is in embeddings alone", got, earlier, later, earlier)
+	}
+	// The control: a read of the issues' vectors ordered by the bare distance takes the issue graph.
+	if control := plan(`select id from public.embeddings where kind = 'issue' and embedding is not null order by embedding <=> $1::vector limit 10`,
+		embed.Literal(queryVector())); !strings.Contains(control, issueGraph) {
+		t.Fatalf("control: an ordered read of the issues' vectors did not take the issue graph, so the plan check sees nothing: %s", control)
+	}
+	if query, arguments := statement(true, before); strings.Contains(plan(query, arguments...), issueGraph) {
+		t.Errorf("the exact read before the fill is served by the issue graph, an approximate walk")
+	}
+
+	if _, err := database.Pool.Exec(ctx, `update public.meaning_vectors_fill set done = true`); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the server to read the fill's record done", func() (bool, bool) {
+		filled := served.meaningVectorsFilled(ctx)
+		return filled, filled
+	})
+	after, err := meaningVectorReachOf(ctx, database.Pool, parameters, store.MeaningVectorExactWindows, func(string) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := read(false, after); !slices.Equal(got, []string{later}) {
+		t.Errorf("the exact read after the fill found %v, want only %s: it reads meaning_vectors", got, later)
 	}
 }

@@ -97,12 +97,20 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 	statements := parameters.statements()
 	var plan SearchPlan
 	var scan []string
+	var reach meaningVectorReach
 	if request.KeywordsOnly {
 		scan, plan.Statement, plan.Shape = searchKeywordScan, statements.keyword, searchShapeKeyword
 		plan.Arguments = searchQueryArguments(ctx, parameters)
 	} else {
 		// A search of every project, narrowed by no filter, reads no fill progress (runMeaningSearch).
+		// Its vector arms' choice of projects (explainSearchReach) is read in this transaction, as
+		// the search reads it in its own, and bound after the BM25 read's arrays and the capped
+		// count's answer; where no arm is registered, or the set ranks no arm's kind, it binds
+		// nothing.
 		scan = searchMeaningScan
+		if reach, err = explainSearchReach(ctx, tx, parameters); err != nil {
+			return SearchPlan{}, fmt.Errorf("explain a search: %w", err)
+		}
 		plan.Statement, plan.Shape = meaningStatementFor(statements, "", false, false)
 		plan.Arguments = searchMeaningQueryArguments(ctx, parameters, request.Vector, request.Embedder)
 	}
@@ -120,7 +128,7 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 		return SearchPlan{}, fmt.Errorf("explain a search: run its capped count: %w", err)
 	}
-	plan.Arguments = searchBM25StatementArguments(plan.Arguments, read)
+	plan.Arguments = append(searchBM25StatementArguments(plan.Arguments, read), reach.arguments()...)
 	var explained []byte
 	if err := tx.QueryRow(ctx, "explain (analyze, format json) "+plan.Statement, plan.Arguments...).Scan(&explained); err != nil {
 		return SearchPlan{}, fmt.Errorf("explain a search: explain its statement: %w", err)

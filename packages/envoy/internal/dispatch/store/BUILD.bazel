@@ -44,6 +44,7 @@ go_library(
         "meaning_vectors_indexes.go",
         "meaning_vectors_owner_repair.go",
         "meaning_vectors_partitions.go",
+        "meaning_vectors_residency.go",
         "microsecond_ceiling.go",
         "moment.go",
         "operating_limits.go",
