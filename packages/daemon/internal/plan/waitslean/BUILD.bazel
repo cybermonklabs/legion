@@ -1,8 +1,14 @@
 load("//bazel/go:defs.bzl", "go_library")
 
+# gazelle:build_tags leancopy
+
 go_library(
     name = "waitslean",
-    srcs = ["stub.go"],
+    srcs = [
+        "link.go",
+        "stub.go",
+    ],
+    cdeps = ["//packages/daemon/internal/core/lean:link"],
     cgo = True,
     importpath = "github.com/sjawhar/legion/daemon/internal/plan/waitslean",
     visibility = ["//packages/daemon:__subpackages__"],

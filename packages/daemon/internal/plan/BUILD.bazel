@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags leancopy
+
 go_library(
     name = "plan",
     srcs = [
@@ -39,6 +41,7 @@ go_test(
         "slug_test.go",
         "staged_join_test.go",
         "validate_test.go",
+        "waits_lean_test.go",
         "waits_test.go",
         "words_test.go",
     ],
@@ -48,7 +51,10 @@ go_test(
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/core/leancodec",
+        "//packages/daemon/internal/core/leanlink",
         "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan/waitslean",
         "//packages/daemon/internal/redact",
         "//packages/envoy/steprecord",
     ] + select({

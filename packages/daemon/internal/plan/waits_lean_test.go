@@ -5,6 +5,7 @@ package plan
 import (
 	"cmp"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"testing"
 
@@ -24,36 +25,99 @@ func TestPlanWaitsAgreeWithLean(t *testing.T) {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
-			steps := fixtureWaitSteps(p)
-			input := resolveWaits(p.Tasks, needs, steps)
-			graph := newWaitGraph(p.Tasks, needs, input)
-			encoded := encodeWaitInput(p.Tasks, needs, input)
-			answer, err := waitslean.Copy.RoundTrip(0, encoded)
-			if err != nil {
-				t.Fatal(err)
-			}
-			r := leancodec.NewReader(answer)
-			acyclic := r.Bool()
-			rows := leancodec.ReadList(r, func(r *leancodec.Reader) waitRank {
-				return waitRank{id: r.String(), kind: r.String(), place: r.Int64(), rank: r.Int64()}
-			})
-			if err := r.Done(); err != nil {
-				t.Fatal(err)
-			}
-			wantAcyclic := len(SelectedWaitRefusals(p.Tasks, steps)) == 0
-			if acyclic != wantAcyclic {
-				t.Fatalf("Lean says acyclic=%t, Go admission says acyclic=%t", acyclic, wantAcyclic)
-			}
-			if !acyclic {
-				if len(rows) != 0 {
-					t.Fatalf("the cyclic graph got a rank certificate: %+v", rows)
-				}
-				return
-			}
-			if err := checkWaitRanks(graph, rows); err != nil {
-				t.Fatal(err)
-			}
+			assertWaitsAgreeWithLean(t, p)
 		})
+	}
+}
+
+func FuzzPlanWaitsAgreeWithLean(f *testing.F) {
+	if !leanlink.Available {
+		f.Fatal("no Lean archive is linked; run the plan-waits entry with cgo")
+	}
+	var corpus [][]Block
+	for _, tc := range waitCases() {
+		p := planOf(f, 1, tc.blocks...)
+		if len(cycles(p.Tasks, indexedNeeds(p.Tasks))) == 0 {
+			f.Add(uint64(len(corpus)))
+			corpus = append(corpus, tc.blocks)
+		}
+	}
+	f.Add(uint64(31))
+	f.Fuzz(func(t *testing.T, seed uint64) {
+		var blocks []Block
+		if seed < uint64(len(corpus)) {
+			blocks = corpus[seed]
+		} else {
+			blocks = generatedWaitBlocks(seed)
+		}
+		assertWaitsAgreeWithLean(t, planOf(t, 1, blocks...))
+	})
+}
+
+// Generate bounded executable task lines and ordinary needs in a topological order, then vary
+// the document order. Ordinary needs cannot cycle; the execution wait graph still can.
+func generatedWaitBlocks(seed uint64) []Block {
+	rng := rand.New(rand.NewPCG(seed, 0))
+	blocks := make([]Block, 2+rng.IntN(10))
+	for i := range blocks {
+		var needs []string
+		for at := range i {
+			if rng.IntN(4) == 0 {
+				needs = append(needs, string(rune('a'+at)))
+			}
+		}
+		block := taskNeeding(string(rune('a'+i)), needs...)
+		line := "implementer reviewer acceptance:owner"
+		switch rng.IntN(4) {
+		case 0:
+			if len(needs) != 0 {
+				line = "tester acceptance:owner"
+			}
+		case 1:
+			line = "implementer tester+reviewer acceptance:owner"
+		case 2:
+			line = "implementer tester reviewer acceptance:owner"
+		}
+		block.Attributes["steps"] = line
+		if rng.IntN(3) == 0 {
+			block.Attributes["merges"] = "true"
+		}
+		blocks[i] = block
+	}
+	rng.Shuffle(len(blocks), func(i, j int) { blocks[i], blocks[j] = blocks[j], blocks[i] })
+	return blocks
+}
+
+func assertWaitsAgreeWithLean(t *testing.T, p Plan) {
+	t.Helper()
+	needs := indexedNeeds(p.Tasks)
+	steps := fixtureWaitSteps(p)
+	input := resolveWaits(p.Tasks, needs, steps)
+	graph := newWaitGraph(p.Tasks, needs, input)
+	answer, err := waitslean.Copy.RoundTrip(0, encodeWaitInput(p.Tasks, needs, input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := leancodec.NewReader(answer)
+	acyclic := r.Bool()
+	rows := leancodec.ReadList(r, func(r *leancodec.Reader) waitRank {
+		return waitRank{id: r.String(), kind: r.String(), place: r.Int64(), rank: r.Int64()}
+	})
+	if err := r.Done(); err != nil {
+		t.Fatal(err)
+	}
+	wantAcyclic := len(SelectedWaitRefusals(p.Tasks, steps)) == 0
+	if acyclic != wantAcyclic {
+		t.Fatalf("Lean says acyclic=%t, Go admission says acyclic=%t", acyclic, wantAcyclic)
+	}
+	if !acyclic {
+		if len(rows) != 0 {
+			t.Fatalf("the cyclic graph got a rank certificate: %+v", rows)
+		}
+		return
+	}
+	if err := checkWaitRanks(graph, rows); err != nil {
+		t.Fatal(err)
 	}
 }
 
