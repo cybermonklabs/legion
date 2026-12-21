@@ -5,7 +5,7 @@ usage() {
   printf '%s\n' 'usage: prod-run.sh --scenario rehearsal --build-ref COMMIT --evidence-dir DIR'
 }
 refuse_input() { printf 'prod-run: %s\n' "$*" >&2; exit 2; }
-scenario= build_ref= output=
+scenario='' build_ref='' output=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --help) usage; exit 0 ;;
