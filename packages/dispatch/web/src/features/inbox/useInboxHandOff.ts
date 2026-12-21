@@ -30,9 +30,10 @@ import {
 } from "../../components/focus-place";
 import { closestMatching } from "../shell/roving";
 import { ROW_SELECTOR } from "./inbox-row";
-import type { InboxListRow } from "./list-row";
+import { type InboxListRow, rowId } from "./list-row";
 import type { PhoneMore } from "./PhoneReadingView";
 import type { PaneSelection } from "./pane-selection";
+import { endedByReader } from "./reader-ends";
 import type { InboxDismissRow } from "./useInboxDismiss";
 
 const dismissSelector = "[data-inbox-dismiss]";
@@ -80,7 +81,7 @@ export function useInboxHandOff({
   ownSendLeaving: (id: string) => boolean;
   paneRef: RefObject<HTMLElement | null>;
   paneScroller: () => HTMLElement | null;
-  paneSelection: Pick<PaneSelection, "id" | "nextAfterSelected">;
+  paneSelection: Pick<PaneSelection, "id" | "nextAfterSelected" | "retained">;
   reach: PhoneMore["reach"];
   /** Whether the Dismissed window still owns a focus request for a row, which it lands once it
    *  draws that row (`DismissedWindowHandle`'s `focusTarget`). A move of the focus meanwhile
@@ -88,8 +89,9 @@ export function useInboxHandOff({
   rowFocusPending: () => boolean;
   rows: () => readonly HTMLElement[];
   /** Whether a write of the reader's own is taking item `id` out of the list, or took it
-   *  (`takenByReader` in `Inbox.tsx`): the one cause this hand-off accepts for an item's loss. A
-   *  live press with no such record, such as a Reply out or a write Dispatch refused, is none. */
+   *  (`takenByReader` in `Inbox.tsx`): with a live Cancel of theirs on the item once the column no
+   *  longer shows it (`endedByReader`), what this hand-off accepts as the cause of an item's loss.
+   *  A live press with no such record, such as a Reply out or a write Dispatch refused, is none. */
   takenByReader: (id: string) => boolean;
 }) {
   const keyDismiss = useRef<WritePress>(null);
@@ -122,10 +124,12 @@ export function useInboxHandOff({
     readingHandOff.current = null;
   }, []);
 
+  // The item can leave a commit before the next pane is drawn.
+  const nextItemOf = (place: PanePlace) =>
+    paneSelection.id === place.id ? paneSelection.nextAfterSelected() : paneSelection.id;
+
   const nextPaneControl = (place: PanePlace, target: HandOff["target"]) => {
-    // The item can leave a commit before the next pane is drawn.
-    const next =
-      paneSelection.id === place.id ? paneSelection.nextAfterSelected() : paneSelection.id;
+    const next = nextItemOf(place);
     const row = next === undefined ? undefined : byId.get(next);
     if (
       next !== undefined &&
@@ -173,6 +177,12 @@ export function useInboxHandOff({
     }
     const remaining = rows();
     if (remaining.length === 0) return listScroller.current ?? inboxRef.current;
+    // An item the column kept past its list stood at no row: the row the column moves to is its
+    // place now.
+    const next = place.kind === "pane" && place.index < 0 ? nextItemOf(place) : undefined;
+    const moved =
+      next === undefined ? undefined : remaining.find((row) => row.dataset.inboxRow === next);
+    if (moved !== undefined && inSightNow(moved, new Map())) return moved;
     const clips = new Map<Element, boolean>();
     const start = Math.min(Math.max(place.index, 0), remaining.length - 1);
     for (let at = start; at >= 0; at -= 1) {
@@ -227,9 +237,16 @@ export function useInboxHandOff({
           place.container !== paneRef.current ||
           !byId.has(place.id);
     if (!gone) return false;
-    // Only a write of the reader's own takes the item (`takenByReader`). Another write's removal
-    // leaves the focus on the body, whatever press of theirs is live.
-    if (itemId === undefined || !takenByReader(itemId)) {
+    // Only a write of the reader's own takes the item (`takenByReader`), or their Cancel of a
+    // change that let go of an item the column drew past its list (`endedByReader`), once the
+    // column no longer shows it (`retained`). Another write's removal leaves the focus on the body,
+    // whatever press of theirs is live, save a Cancel on that item while its press lives.
+    const shown = paneSelection.retained();
+    const ended =
+      itemId !== undefined &&
+      endedByReader(itemId) &&
+      (shown === undefined || rowId(shown) !== itemId);
+    if (itemId === undefined || !(takenByReader(itemId) || ended)) {
       passiveLoss.current = pressOfWrite();
       return true;
     }

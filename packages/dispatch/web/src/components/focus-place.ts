@@ -31,11 +31,12 @@ import { ROW_SELECTOR } from "./row-marker";
  * `focusAfterPin`), which keeps a pin made from the row holding the focus until the commit that
  * draws it. The Inbox's reading column, row and empty-list hand-offs move the focus only on a
  * record of the reader's own act that took the row or moved the selection (`Inbox.tsx`'s
- * `takenByReader` and `readerStep`, and its own Send's `tookRow`), so a press alone hands nothing
- * on. A hold on what answers the press keeps it live (`holdHandOff`) - a hold over a write
- * holds the press that write began under (`pressOfWrite`), never a later press of the reader's -
- * and so does its control's own hold, up to the write deadline and only until a hold on what
- * answers the press has begun: a control still held once that hold has ended says only that
+ * `takenByReader` and `readerStep`, its own Send's `tookRow`, and `reader-ends.ts`'s record of a
+ * Cancel of a change, the act that lets go of a row the column kept for that change), so a press
+ * alone hands nothing on. A hold on what answers the press keeps it live (`holdHandOff`) - a hold
+ * over a write holds the press that write began under (`pressOfWrite`), never a later press of the
+ * reader's - and so does its control's own hold, up to the write deadline and only until a hold on
+ * what answers the press has begun: a control still held once that hold has ended says only that
  * there is nothing left to do. Where no hold on what answers the press begins - a step of
  * `StepButton` or `Pager` that leaves its control held with no page to go to - its control's own
  * hold keeps the press live up to the write deadline. A Tab that moves the focus inside the region
@@ -1650,16 +1651,17 @@ export function pressOfWrite(): WritePress {
  *  hold of a press that has ended, or of none, does nothing: a later press of the reader's is
  *  never kept live by an earlier write's hold. Every hold on what answers a write begins one: the
  *  control held while the write is out and through the commit after its answer
- *  (`useHeldThroughAnswer`), begun in the commit that draws the write; through the re-read that
- *  draws what the write changed (`useReadBound`) and until the update that carries the write is
- *  drawn (`useHoldUntilDrawn`), each begun as the write's answer comes, of the press the write
- *  began under; and through the whole run of a project List action (`issues-table-actions.ts`'s
- *  `perform`). So the row or the form that what answers the write takes away is still the
- *  press's doing (`causedByReader`). A refusal answers a press as a write does: a project List
- *  action refused with no write begins one and ends it at once with the refusal
- *  (`issues-table-actions.ts`'s `moveTo`), so the press's control, which its press leaves held
- *  with nothing to do, keeps it live no longer. Answers what ends the hold; ending it again does
- *  nothing. */
+ *  (`useHeldThroughAnswer`), begun in the commit that draws the write, and only of the press its
+ *  caller passes where the control was first drawn after its write began; through the re-read
+ *  that draws what the write changed (`useReadBound`) and until the update that carries the
+ *  write is drawn (`useHoldUntilDrawn`), each begun as the write's answer comes, of the press the
+ *  write began under; and through the whole run of a project List action
+ *  (`issues-table-actions.ts`'s `perform`). So the row or the form that what answers the write
+ *  takes away is still the press's doing (`causedByReader`). A refusal answers a press as a write
+ *  does: a project List action refused with no write begins one and ends it at once with the
+ *  refusal (`issues-table-actions.ts`'s `moveTo`), so the press's control, which its press leaves
+ *  held with nothing to do, keeps it live no longer. Answers what ends the hold; ending it again
+ *  does nothing. */
 export function holdHandOff(press?: WritePress): () => void {
   const held = press === undefined ? armed : pressOf(press);
   return held === null ? () => undefined : held.hold();

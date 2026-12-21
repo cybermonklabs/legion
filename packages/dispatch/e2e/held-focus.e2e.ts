@@ -676,13 +676,13 @@ test("Thread card Mark read keeps keyboard focus during its write", async ({ pag
   );
 });
 
-// SLOW(>=2s): Open the Later band and the snoozed question's reading pane.
+// SLOW(>=2s): Open the Snoozed band and the snoozed question's reading pane.
 test("Un-snooze keeps keyboard focus during its write", async ({ page }) => {
   const { ask, issue } = await seedAsk();
   await snoozeAsk(ask.id, new Date(Date.now() + 24 * 3600_000).toISOString());
   await page.goto("/");
   await button(page, /^Snoozed \(1\)/).press("Enter");
-  await expect(inboxRow(page, ask.id), "Un-snooze: Later contains the seeded ask").toBeVisible();
+  await expect(inboxRow(page, ask.id), "Un-snooze: Snoozed contains the seeded ask").toBeVisible();
   const head = await askControls(page, ask.id);
   await checkPress(
     button(head, new RegExp(`^Un-snooze ${issue.key}`)),

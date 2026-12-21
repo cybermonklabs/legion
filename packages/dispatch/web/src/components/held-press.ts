@@ -11,7 +11,14 @@
  * The hold through a write's answer keeps that press live (`holdHandOff`).
  * A control held with nothing to do keeps no press live (`armHandOff`).
  */
-import { type ChangeEvent, type KeyboardEvent, type MouseEvent, useEffect, useState } from "react";
+import {
+  type ChangeEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { takesText } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
@@ -133,7 +140,13 @@ export function heldField(held: boolean): {
  * it uses the press armed when the first commit drawing `pending` runs its effects, the one that
  * started the write, and stays on that press however the reader presses again while the write is
  * out. The hand-off reads the going of what the press held as the press's doing
- * (`causedByReader`). With nothing armed, the hold arms nothing.
+ * (`causedByReader`). With nothing armed, the hold arms nothing. A control first drawn while its
+ * `pending` is already true - a dialog opened while another press's write is out, a control a row
+ * or a head draws again after the selection moved - did not see its write begin, and the press
+ * armed then, where one is, need not be the one that started it: it holds only the press its
+ * caller passes, and none where its caller passes none, until that period ends. A control drawn
+ * again mid-write with no new press so lets that write's press go; its landing then leaves the
+ * focus where an update's would.
  */
 export function useHeldThroughAnswer(pending: boolean, press?: WritePress): boolean {
   const [answering, setAnswering] = useState(false);
@@ -143,6 +156,10 @@ export function useHeldThroughAnswer(pending: boolean, press?: WritePress): bool
     return () => setAnswering(false);
   }, [pending]);
   const held = pending || answering;
-  useEffect(() => (held ? holdHandOff(press) : undefined), [held, press]);
+  // Whether the period now held was already running when this control was first drawn.
+  const begunBefore = useRef(pending);
+  if (!held) begunBefore.current = false;
+  const holds = press !== undefined ? press : begunBefore.current ? null : undefined;
+  useEffect(() => (held ? holdHandOff(holds) : undefined), [held, holds]);
   return held;
 }

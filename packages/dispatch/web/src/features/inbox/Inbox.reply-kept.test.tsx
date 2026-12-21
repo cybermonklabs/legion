@@ -16,13 +16,14 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAskAnswers,
   answerInboxDismisses,
   answerIssueComments,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { Ask, Comment, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import type { Ask, Comment, InboxRow, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { composerNameOf } from "../conversation/composer-names";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1019,7 +1020,8 @@ test("beside the list, a question whose own Answer is out when a read drops it k
  * Dispatch lists the reader's own answered question `ask-done` as a thread row
  * (`reply:ask-done`) above the open question `ask-b`, and the column opens the thread row from the
  * address. `leave` has the replies read leave the thread out, as once the reader dismissed it in
- * another tab.
+ * another tab, and `reopen` has the ask's read say it is open again, as once another session opens
+ * the question again.
  */
 function ownAnsweredAskThread() {
   const open = inboxIssue(NEXT, "CORE-2", "Which format?");
@@ -1043,9 +1045,10 @@ function ownAnsweredAskThread() {
   ];
   const sent = Promise.withResolvers<Comment>();
   const reply = answerIssueComments().mockReturnValue(sent.promise);
+  const asks: InboxRow[] = [open, settled];
   const mocks = [
     spyOn(api, "getInbox").mockResolvedValue([open]),
-    mockAskReads([open, settled]),
+    mockAskReads(asks),
     mockIssueReads(),
     spyOn(api, "listMyReplies").mockImplementation(
       async (): Promise<MyRepliesResponse> => ({
@@ -1061,6 +1064,14 @@ function ownAnsweredAskThread() {
   return {
     leave: async (client: QueryClient) => {
       threadRows = [];
+      await act(async () => {
+        await client.invalidateQueries();
+      });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      await afterFrameAndTasks();
+    },
+    reopen: async (client: QueryClient) => {
+      asks[1] = { ...settled, state: "open" };
       await act(async () => {
         await client.invalidateQueries();
       });
@@ -1173,6 +1184,43 @@ test("beside the list, an answered question's thread kept for a change of its re
     expect(within(screen.getByTestId("inbox-pane")).getByTestId(`ask-${NEXT}`)).toBeTruthy();
     expect(screen.queryByText(LEFT_LINE)).toBeNull();
   } finally {
+    unmount();
+    width();
+    reads.restore();
+  }
+});
+
+// The thread's card holds the reply box only while its ask is settled (`takesReply`): another
+// session that opens the question again takes the box away from the reader typing in it. No act of
+// theirs took it, and no press of theirs is live, so the focus falls to the body and nothing
+// scrolls, though the column keeps the thread for the reply under way.
+test("beside the list, an answered question's thread kept for the reply typed in its box, whose box another session's reopening takes away, leaves the focus on the body and scrolls nothing", async () => {
+  const user = userEvent.setup();
+  const width = widenToReadingPane();
+  const reads = ownAnsweredAskThread();
+  const { queryClient, unmount } = renderInbox(buildInboxPath({ item: "reply:ask-done" }));
+  const scrolls: WatchedScroll[] = [];
+  let stopWatching = () => {};
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const box = await within(pane).findByRole("textbox", { name: "Reply" });
+    await user.click(box);
+    await user.keyboard("Raise it");
+    await reads.leave(queryClient);
+    expect(rowIds()).toEqual([NEXT]);
+    expect(screen.getByTestId("inbox-pane")).toBe(pane);
+    expect(box).toHaveFocus();
+
+    stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+    await reads.reopen(queryClient);
+    expect({
+      box: box.isConnected,
+      kept: screen.getByTestId("inbox-pane") === pane,
+      onBody: document.activeElement === document.body,
+      scrolls,
+    }).toEqual({ box: false, kept: true, onBody: true, scrolls: [] });
+  } finally {
+    stopWatching();
     unmount();
     width();
     reads.restore();

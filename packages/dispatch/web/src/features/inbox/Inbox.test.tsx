@@ -14511,6 +14511,75 @@ test("a snooze from the column's head moves its row into Snoozed once it lands a
   }
 });
 
+// The same snooze, with the reader back on its question by a click after the selection moved:
+// the column's head is drawn again while the snooze is out, its Snooze held, and the click that
+// drew it sent nothing. So once the snooze lands and moves the row the click focused into
+// Snoozed, past the frame and the task that click lives, no press of the reader's is live: the
+// focus falls to the body, and nothing scrolls.
+test("a snooze from the column's head that lands after the reader clicked away and back, the head that click drew again held, leaves the focus on the body and scrolls nothing", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+  ];
+  let served: InboxRow[] = rows;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const landing = Promise.withResolvers<void>();
+  const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
+    await landing.promise;
+    served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
+    return { snoozed_until: until };
+  });
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox("/?group=waiting-on");
+  const scrolls: WatchedScroll[] = [];
+  let stopWatching = () => {};
+
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await pickIn(
+      user,
+      () => within(pane).getByLabelText("Snooze CORE-1: Which approach?"),
+      "Tomorrow"
+    );
+    await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));
+
+    await user.click(shortRow("ask-b"));
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    await user.click(shortRow("ask-a"));
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    expect(shortRow("ask-a")).toHaveFocus();
+    expect(
+      within(screen.getByTestId("inbox-pane")).getByLabelText("Snooze CORE-1: Which approach?")
+    ).toHaveAttribute("aria-disabled", "true");
+    await afterFrameAndTasks();
+
+    stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+    await act(async () => {
+      landing.resolve();
+      await landing.promise;
+    });
+    await waitFor(() => expect(headings()).toEqual(["Waiting on you (1)", "Snoozed (1)"]));
+    await afterFrameAndTasks();
+    expect({
+      onBody: document.activeElement === document.body,
+      rows: rowIds(),
+      scrolls,
+      selected: selectedIds(),
+    }).toEqual({ onBody: true, rows: ["ask-b"], scrolls: [], selected: ["ask-b"] });
+  } finally {
+    stopWatching();
+    unmount();
+    narrow();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+    snoozeAsk.mockRestore();
+  }
+});
+
 // A hand-on the column's card makes is the list's write, not the card's: moving the selection
 // takes the card away, and the row stays where the reader saw it while the write is out, though
 // the optimistic `waiting_on_person` takes it out of the reader's own list, with `Handing on…`
