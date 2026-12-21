@@ -720,6 +720,16 @@
       "test": "TestLean_ReviewCompletion_failureReturnsBeforeReview"
     },
     {
+      "name": "Workflow.Witnesses.Round.raw_review_return_uses_rerun_place",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewReturnControls/raw_review_return_uses_rerun_place"
+    },
+    {
+      "name": "Workflow.Witnesses.Round.review_return_does_not_use_merge_place",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewReturnControls/review_return_does_not_use_merge_place"
+    },
+    {
       "name": "Workflow.Witnesses.Round.unbacked_approval_cleared",
       "module": "Cores.Workflow.Witnesses.Round",
       "test": "TestLean_ReviewCompletion_unbackedApprovalCleared"

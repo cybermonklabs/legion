@@ -360,6 +360,32 @@ theorem returns_before_merge_refuted : ¬ ReturnBeforeReview returnBeforeMerge :
   unfold ReturnBeforeReview
   decide +kernel
 
+def reviewReturnAt (steps : List LineStep) (merge review : Int64) : State :=
+  let t := { task "a" steps merge with reruns := [review] }
+  { issue [t] [run "a" review Reviewer 2] with pullRequest := pull "h2" MergeStateClean }
+
+/-- The raw core accepts an explicitly supplied line the loader never constructs: the merge comes
+before another plan step (`corerun/workflowcore/line.go:15–16,37–41`). -/
+theorem raw_review_return_uses_rerun_place :
+    let s := reviewReturnAt [implementer, merger, tester, reviewer, tester] 2 4
+    let r := { completion VerdictFail with entry := 2, returnTo := 3 }
+    let out := step s (NewReport 200 r)
+    (¬ r.returnTo < (s.tasks.getD 0 default).«at») ∧
+      out.2.all (fun f => f.kind != EffectRefuse) = true ∧ (out.1.tasks.getD 0 default).«at» = r.returnTo := by
+  decide +kernel
+
+/-- With the merge last, a return between the review and merge is refused while an earlier place
+is accepted. The merge place is not the validation bound. -/
+theorem review_return_does_not_use_merge_place :
+    let s := reviewReturnAt [implementer, reviewer, tester, merger] 4 2
+    let r := { completion VerdictFail with entry := 2, returnTo := 3 }
+    let refused := step s (NewReport 200 r)
+    let allowed := step s (NewReport 200 { r with returnTo := 1 })
+    r.returnTo < (s.tasks.getD 0 default).«at» ∧
+      refused.2.map (·.refuse.code) = ["RETURN_REFUSED"] ∧
+      allowed.2.all (fun f => f.kind != EffectRefuse) = true ∧ (allowed.1.tasks.getD 0 default).«at» = 1 := by
+  decide +kernel
+
 def UnbackedApprovalCleared (discard : Stepping → Task → Bool × Stepping) : Prop :=
   let s := atMerge { yes := true, head := "h2" }
   let (discarded, st) := discard (stepping s) (s.tasks.getD 0 default)
@@ -817,6 +843,8 @@ theorem broad_recovery_clear_plant_refuted : ¬ CarryClearsOnlyForUnavailable cl
 #print axioms old_owner_recovery_queues
 #print axioms carry_clears_only_for_unavailable
 #print axioms checked_owner_recovery_changes_old_mark
+#print axioms raw_review_return_uses_rerun_place
+#print axioms review_return_does_not_use_merge_place
 #print axioms broad_recovery_clear_plant_refuted
 
 end Workflow.Witnesses.Round
