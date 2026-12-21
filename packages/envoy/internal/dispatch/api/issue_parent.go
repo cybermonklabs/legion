@@ -441,13 +441,14 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, named 
 // lockPatchOwnersAndParent does with the parent. Each attempt changing is 409 PARENT_CONTENDED,
 // with nothing applied.
 func lockPatchOwnersAndChain(ctx context.Context, tx pgx.Tx, key string, wholeChain bool, named ...string) ([]string, error) {
-	rows := make([]string, 0, len(named)+1)
+	rows := make([]string, 0, len(named)+2)
 	for range parentLockAttempts {
 		parent, closed, chain, err := readLockChain(ctx, tx, key, wholeChain)
 		if err != nil {
 			return nil, err
 		}
-		rows = append(rows[:0], named...)
+		rows = append(rows[:0], key)
+		rows = append(rows, named...)
 		lockedWholeChain := wholeChain || closed
 		switch {
 		case lockedWholeChain:
@@ -459,7 +460,7 @@ func lockPatchOwnersAndChain(ctx context.Context, tx pgx.Tx, key string, wholeCh
 		if err != nil {
 			return nil, err
 		}
-		if err := lockIssueWriteOwners(ctx, attempt, append(rows, key)); err != nil {
+		if err := lockIssueWriteOwners(ctx, attempt, rows); err != nil {
 			_ = attempt.Rollback(ctx)
 			return nil, err
 		}

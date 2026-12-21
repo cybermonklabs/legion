@@ -787,9 +787,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	// R24, while it holds in some project, judges the plan of every write of the status or the
-	// parent (parentStatusConflictOf): a close of an issue of such a project, and a move under a
-	// closed issue that one of such a project holds.
 	if s.deps.ParentStatusRule.On() {
 		conflict, err := parentStatusConflictOf(ctx, tx, plan, s.deps.ParentStatusRule, callerProject)
 		if err != nil {
