@@ -20,6 +20,7 @@ import {
   useEnvoyStackDirectory,
 } from "@legion/envoy-client/test/envoy-stack"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { hostTool } from "@legion/test-fixtures/host-tools"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Server, Subprocess } from "bun"
@@ -1183,6 +1184,9 @@ async function viaDaemon<T>(body: (home: Home) => Promise<T>) {
 }
 
 async function setup() {
+  // The hook's Bun timeout is setupBound (`beforeAll(setup, setupBound)`), and the stacks' starts
+  // wait through the shared wait, which ends by the same guard.
+  useRowGuard(setupBound)
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
   codexVersion = (await checked([codex, "--version"])).trim()
   // The check names the old binary as the empty string in every case but `own-process`.
