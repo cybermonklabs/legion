@@ -34,7 +34,6 @@ func signsOff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) inta
 	return result
 }
 
-// lastStartOf is the newest start of role in key's outbox, failing where there is none.
 func lastStartOf(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) record.SuperviseRequest {
 	t.Helper()
 	starts := roleStartsOf(t, pool, key, role)
@@ -49,6 +48,9 @@ func lastStartOf(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) 
 // of the step the owner accepted, which is the reviewer's only in today's order; and a planner after
 // the implementer moves the task on into Legion's own retro. The twin of each: the default steps,
 // the plan an issue that ran with no plan rows takes at the upgrade (seedAt), stay as today.
+//
+// The sign-off pair keeps the steps and the open child the same so a guard that ignores
+// the plan source fails one of the two cases.
 func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 	t.Parallel()
 	t.Run("a: the reviewer after the owner's acceptance is told the implementer's report", func(t *testing.T) {
@@ -79,19 +81,37 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 		}
 	})
 
-	t.Run("a: a parent whose child still runs is refused its sign-off", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := stepEngine(nil)
-		root := stepRoot(t, pool, phase.Admitted)
-		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "acceptance:owner", "reviewer")
-		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		stepChild(t, pool, "LEGION-209", phase.Implementing, nil)
-		if result := signsOff(t, pool, engine, root.Key); refusalCode(result) != "SIGNOFF_CHILD_IN_WORKFLOW" {
-			t.Fatalf("the sign-off of a parent whose child runs = %+v, want SIGNOFF_CHILD_IN_WORKFLOW", result.Refusal)
-		}
-		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
-	})
+	for _, tc := range []struct {
+		name        string
+		defaultPlan bool
+		refusal     string
+		want        phase.Phase
+		place       record.TaskPlace
+	}{
+		{"a: the owner plan signs off while its child runs", false, "", phase.Reviewing, stepPlace(3)},
+		{"a: the default task cannot sign off while its child runs", true, "SIGNOFF_CHILD_IN_WORKFLOW", phase.Accepting, stepPlace(2)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			root := stepRoot(t, pool, phase.Admitted)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "acceptance:owner", "reviewer")
+			if tc.defaultPlan {
+				useDefaultPlanSource(t, pool, root.Key, root.Generation)
+			}
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			child := stepChild(t, pool, "LEGION-209", phase.Implementing, nil)
+
+			if result := signsOff(t, pool, engine, root.Key); refusalCode(result) != tc.refusal {
+				t.Fatalf("sign-off refusal while %s runs = %+v, want code %q", child.Key, result.Refusal, tc.refusal)
+			}
+			assertWalksAt(t, pool, engine, root.Key, tc.want, tc.place)
+			if got := issueOf(t, pool, engine, child.Key); got.Phase != phase.Implementing {
+				t.Fatalf("after sign-off %s stands in %s, want implementing", child.Key, got.Phase)
+			}
+		})
+	}
 
 	t.Run("b: the tester after the owner's acceptance of a review is told the review", func(t *testing.T) {
 		pool := migratedPool(t)

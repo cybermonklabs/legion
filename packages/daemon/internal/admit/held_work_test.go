@@ -115,28 +115,46 @@ func workStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 }
 
 // The fifth path that resumes work, a re-admission's promotion (startMidPhaseMembers), read
-// against the two holds of an owner's plan (workflow's TestAStoppedTaskAndAHeldParentGetNoWork
-// reads the other four). A member held in either has no owner, since held has no role
+// against two holds (workflow's TestAStoppedTaskAndAHeldParentGetNoWork reads the other four):
+// the owner's stop and a retro held by a root that rests on the parent's approval.
+// A member held in either has no owner, since held has no role
 // (record.Issue.RunWorkerAt), so no phase worker of it is started and no start carries it work; a role of it
 // that has run comes back with no task, as each held member's does today. Nor does its step start
 // again: the stopped task's step, task a's step 2, ended stopped when its owner stopped it, and it
-// stays so until a later version of the plan starts the task again, and a parent held for its
-// children has started no retro (workflow's StartStepRecord). The twin is the same tree on the
-// default plan its seed writes: its member held from testing by a failed claim and its member in
-// retro each start their step again, and the one in retro gets its implementer's phase work, as today.
+// stays so until a later version of the plan starts the task again, and a parent held for a
+// resting root has started no retro (workflow's StartStepRecord). The control has neither hold.
+// Its member held from testing by a failed claim and its member in retro each start their step
+// again, and the one in retro gets its implementer's phase work.
 func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 	t.Parallel()
-	t.Run("a stopped task and a parent held for its children", func(t *testing.T) {
+	t.Run("a stopped task and a parent held for a resting root", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		planByOwner(t, pool, heldTesting, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 		stopByOwner(t, pool, admission, engine, heldTesting)
-		planByOwner(t, pool, inRetro, record.TaskPlace{Kind: record.PlaceRetro})
-		holdForChildren(t, pool, inRetro)
+		planByOwner(t, pool, inRetro, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
+		parent := issue(t, pool, inRetro)
+		parent.Phase, parent.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+		putIssue(t, pool, parent)
+		const resting = "LEGION-11"
+		root := quietRootRecord(resting, "V", phase.Retro)
+		root.ViewOf = inRetro
+		putIssue(t, pool, root)
+		seedLifecycle(t, pool, resting)
+		seedGate(t, pool, record.DesignGate{Issue: resting, ArtifactID: "resting-spec", LatestVersion: 1,
+			EverOpened: true, RestsOn: []string{inRetro}})
 		holds := map[string]record.Hold{}
 		for _, key := range []string{heldTesting, inRetro} {
 			holds[key] = *issue(t, pool, key).Hold
 		}
 		closeFinishingTree(t, pool, admission, engine)
+		assertHeldForChildren(t, pool, inRetro, "before reopening the tree")
+		assertStepWrites(t, pool, inRetro)
+		inTx(t, pool, func(tx pgx.Tx) {
+			roots, err := record.RestingRoots(t.Context(), tx, record.NewStore(), inRetro)
+			if err != nil || len(roots) != 1 || roots[0].Key != resting {
+				t.Fatalf("roots resting on %s before promotion = %+v, %v; want %s", inRetro, roots, err, resting)
+			}
+		})
 		reopenFinishingTree(t, pool, admission, engine)
 
 		if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Lingers() {
@@ -160,7 +178,7 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 		}
 	})
 
-	t.Run("the same tree on the default plan its seed writes, as today", func(t *testing.T) {
+	t.Run("the default tasks resume in the absence of those holds", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		closeFinishingTree(t, pool, admission, engine)
 		reopenFinishingTree(t, pool, admission, engine)

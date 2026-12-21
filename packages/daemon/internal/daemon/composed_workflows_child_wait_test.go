@@ -189,40 +189,6 @@ func composedDefaultChildWait(t *testing.T) {
 	composedCapture(t, "child-wait-default-readiness.json", map[string]any{
 		"parent": r.key, "phase": after.Phase, "task": wait.Owner.String(), "held_phase": wait.Start, "child": child, "ended": ended,
 	})
-
-	// A later owner's plan keeps default and adds an independent task. In an owner's plan no task
-	// waits on an unbound child, so the saved testing start goes back to work and the new task
-	// starts, both while the child stays open.
-	artifact := r.document("plan.md", textPlan(step.task, "", "Wire the instrument console with the calibration data.")+"\n"+
-		r.planText(tasksPlan{order: []string{"independent"}, steps: map[string]string{"independent": "implementer:extra"}}))
-	status, answer := r.registerPlan(artifact, 1) // The default plan is version zero.
-	if status != http.StatusOK {
-		t.Fatalf("registering the owner plan that keeps default beside an independent task returned %d %s", status, answer)
-	}
-	r.requireOpenChild(child)
-	if wait := r.issueRecord().ChildrenWait; wait != nil && wait.Owner.String() == "independent" &&
-		wait.Start == phase.Implementing && r.startsOf("independent") == 0 {
-		t.Fatalf("child-wait independent start: %s held the new independent task at implementing with no start", child)
-	}
-	started := map[string]*stepClaimant{}
-	steps := map[string]taskStep{}
-	for len(steps) < 2 {
-		agent, next := r.nextStepOn("the independent task's implementation and the kept default task's testing")
-		want := map[string]string{step.task: string(phase.Testing), "independent": string(phase.Implementing)}[next.task]
-		if _, again := steps[next.task]; again || next.phase != want {
-			t.Fatalf("with %s open the owner's plan gave %s/%s, want %s/testing and independent/implementing once each", child, next.task, next.phase, step.task)
-		}
-		started[next.task], steps[next.task] = agent, next
-	}
-	r.requireOpenChild(child)
-	later := r.issueRecord()
-	if later.Generation != after.Generation || later.ChildrenWait != nil {
-		t.Fatalf("after the owner's plan %s is at generation %d with wait %+v, want generation %d and no wait", r.key, later.Generation, later.ChildrenWait, after.Generation)
-	}
-	composedCapture(t, "child-wait-default-later-plan.json", map[string]any{
-		"parent": r.key, "child": child, "plan_version": 1, "task": steps["independent"].task, "claim": started["independent"].token,
-		"default_task": steps[step.task].task, "default_phase": steps[step.task].phase, "default_claim": started[step.task].token,
-	})
 }
 
 func composedExplicitChildWait(t *testing.T) {

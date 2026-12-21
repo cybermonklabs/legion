@@ -58,7 +58,6 @@ The handler fixture producer separately exercises the manifests at 16, at 17 and
 
 The child-wait case files an ordinary child through `dispatch issue`.
 The default task finishes its running implementation on the same claim and entry, then waits before testing.
-The owner then registers a plan that keeps default and adds an independent task: default goes back to its saved testing start and the new task starts, both while the child remains open, in the same issue run.
 On a separate parent with an explicit multi-task plan, adding an independent task starts it without a child wait.
 The explicit plan can finish testing and merge, but the issue's close reports the open child.
 The first control makes every prospective task wait and must fail at the new independent task's start.

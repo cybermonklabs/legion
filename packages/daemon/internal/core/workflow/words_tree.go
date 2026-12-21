@@ -160,7 +160,7 @@ func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild
 	}
 	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
-		" It holds no admission slot while it waits. Legion refuses request_backward_move and sign_off (%[2]s). The owner can use stop_task to discard the saved default start."+
+		" It holds no admission slot while it waits. Legion refuses request_backward_move, sign_off and stop_task (%[2]s)."+
 		" %[3]s",
 		parent, waitingOnChildren, childrenLeave, back)
 }

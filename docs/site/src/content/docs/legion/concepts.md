@@ -156,7 +156,7 @@ Tasks in a plan the architect registered do not wait on children that the plan d
 After its first step, the default task waits in `awaiting_children`.
 It releases its admission slot, and Dispatch shows the issue as `in_progress`.
 The daemon refuses `sign_off`, `request_backward_move` and `stop_task` for the waiting work (`WAITING_ON_CHILDREN`).
-A plan the architect registers ends the wait before the children finish: the default task, if the plan keeps it, goes back to its saved start, and each new task starts by its own needs.
+A plan the architect registers that keeps the default task ends its wait before the children finish: the task goes back to its saved start.
 When the children finish, the daemon gives the task back its saved start.
 A held retro or merge starts where it waited. A held test, review or acceptance returns to the first step after implementation unless the task's pull request merged into the issue's default branch.
 Parent checking uses the pushed parent head merged with the needed base tip in the tester's or reviewer's private checkout.
