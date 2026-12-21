@@ -116,6 +116,7 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		fault.NATSAsync:                   {fault.NATSBoundary, fault.Log},
 		fault.NATSStreamGet:               {fault.NATSBoundary, fault.Controller},
 		fault.NATSConsumerGet:             {fault.NATSBoundary, fault.Controller},
+		fault.NATSConsumerCreate:          {fault.NATSBoundary, fault.Controller},
 		fault.NATSConsumerDelete:          {fault.NATSBoundary, fault.Controller},
 		fault.NATSMessageGet:              {fault.NATSBoundary, fault.Controller},
 		fault.NATSAckProgress:             {fault.NATSBoundary, fault.Controller},

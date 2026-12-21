@@ -551,6 +551,10 @@ type SessionInfo struct {
 	State     SessionState `json:"state"`
 	MachineID string       `json:"machine_id"`
 	Host      string       `json:"host"`
+	// MachineLabel is the machine a person finds the session under, as its registration named it
+	// (SubscribeRequest.MachineLabel): a list groups the session under it, else under Host. No
+	// delivery reads it. Absent for a session whose registration named none.
+	MachineLabel string `json:"machine_label,omitempty"`
 	// TmuxPlace is where the session's process sits in tmux, as its last registration reported
 	// it. Absent, rather than null, for a session in no pane: a cluster whose sessions run
 	// outside tmux adds no bytes to any row of this list.
@@ -725,6 +729,11 @@ type SubscribeRequest struct {
 	// machine id the listener records, which is its own. No delivery reads it. Empty for a
 	// session whose plugin predates this field.
 	Host string `json:"host,omitempty"`
+	// MachineLabel is envoy-client's ENVOY_MACHINE_LABEL: the machine a person finds the session
+	// under where its launch names one that is neither Host nor the listener's machine id, such as
+	// one name for every session pod of one owner. No delivery reads it. Empty for a session whose
+	// launch names none, which a list groups under Host, and for a plugin that predates the field.
+	MachineLabel string `json:"machine_label,omitempty"`
 	// TmuxPlace is where the session's process sits in tmux, as its own client read it from the
 	// tmux server it is under (packages/envoy-client's readTmuxPlace). No delivery reads it.
 	// Absent for a session in no pane, and for one whose plugin predates the field.

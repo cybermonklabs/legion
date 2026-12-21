@@ -141,6 +141,7 @@ var subscribeFieldClasses = map[string]subscribeFieldClass{
 	"capabilities":              fieldFullPathCause,
 	"self_subscribed":           fieldRidesEntryWrite,
 	"host":                      fieldRidesEntryWrite,
+	"machine_label":             fieldRidesEntryWrite,
 	"tmux_place":                fieldRidesEntryWrite,
 	"plugin":                    fieldRidesEntryWriteWhileConsumer,
 	"plugin_version":            fieldRidesEntryWriteWhileConsumer,
