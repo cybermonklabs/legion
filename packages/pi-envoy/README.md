@@ -30,7 +30,7 @@ It claims the sessions it writes as Oh My Pi's SQL store does: a second process 
 session moves to a new one, and a process whose lease another took over has its writes refused.
 It keeps a session's images in the store, so a session resumed on another machine gets them back;
 an image larger than the store takes or serves is not stored or not restored, and a warning names
-it and its size.
+it and its size. A session file over the store's 64 MiB limit is refused, and the error names it.
 
 `omp-session-import` reads a JSON object on standard input with `url` and `files`.
 Each file has a destination `path`, a local `file`, `mtimeMs` in whole milliseconds, and optional `title`,

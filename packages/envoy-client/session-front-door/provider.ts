@@ -1,6 +1,6 @@
 import type { BrokerEnvironment } from "@legion/cipher-client/environment";
 import { FrontDoorBlobTier, isBlobHash, namedBlobHashes } from "./blobs";
-import { FrontDoorClient, FrontDoorError, FrontDoorTransportError } from "./client";
+import { FrontDoorClient, FrontDoorError, FrontDoorTransportError, fileTooLarge } from "./client";
 import {
   type ClaimingStorage,
   type Fence,
@@ -142,6 +142,8 @@ class FrontDoorBackend {
       return await this.#request<T>(op, body);
     } catch (error) {
       if (!(error instanceof FrontDoorError)) throw error;
+      const tooLarge = fileTooLarge(error, refusal.path);
+      if (tooLarge) throw tooLarge;
       const { path, existingPath = path, fences = [] } = refusal;
       if (error.status === 409 && error.code === "LEASE_LOST") {
         const lostPath = path ?? fences[0]?.file;

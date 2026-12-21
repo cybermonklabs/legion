@@ -571,6 +571,35 @@ describe("front-door backend", () => {
     expect(doorCalls).toBe(0);
   });
 
+  test("a session file over the store's limit is a refusal naming the file; a listing bound is a plain refusal", async () => {
+    const big = "/sessions/2026-12-20T10-00-00-000Z_big.jsonl";
+    const fileTooLarge = () =>
+      Response.json(
+        { code: "FILE_TOO_LARGE", message: "FILE_TOO_LARGE", path: big },
+        { status: 413 }
+      );
+    const { storage } = await client((op) => {
+      if (op === "/v1/read" || op === "/v1/append") return fileTooLarge();
+      if (op === "/v1/index") {
+        return Response.json({ code: "TOO_MANY_ROWS", message: "TOO_MANY_ROWS" }, { status: 413 });
+      }
+      throw new Error(`unexpected operation ${op}`);
+    });
+    const read = await storage.readFull(big).catch((error: unknown) => error);
+    expect(read).toBeInstanceOf(Error);
+    expect((read as Error).message).toContain(big);
+    expect((read as Error).message).toContain("64 MiB");
+    expect((read as Error).cause).toMatchObject({ status: 413, code: "FILE_TOO_LARGE" });
+    const append = await storage
+      .appendBatch(big, ['{"more":true}\n'], 10)
+      .catch((error: unknown) => error);
+    expect((append as Error).message).toContain(big);
+    const listing = await storage
+      .loadIndex({ dirs: ["/sessions/"], paths: [] })
+      .catch((error: unknown) => error);
+    expect(listing).toMatchObject({ status: 413, code: "TOO_MANY_ROWS" });
+  });
+
   test("refuses a redirect, and sends nothing where it points", async () => {
     let elsewhere = 0;
     const other = Bun.serve({

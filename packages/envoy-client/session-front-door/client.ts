@@ -40,6 +40,24 @@ export class FrontDoorTransportError extends Error {
   }
 }
 
+/**
+ * The front door's refusal of a session file over its 64 MiB limit, as an error naming the file
+ * (`path` in its answer, else `fallbackPath`), or none when `error` is any other. Its message keeps
+ * the code first, as every refusal's does, so a reader of the importer's line still finds it.
+ */
+export function fileTooLarge(error: unknown, fallbackPath?: string): Error | undefined {
+  if (!(error instanceof FrontDoorError) || error.status !== 413) return undefined;
+  if (error.code !== "FILE_TOO_LARGE") return undefined;
+  const path = typeof error.detail.path === "string" ? error.detail.path : fallbackPath;
+  const file = path === undefined ? "a session file" : `session file ${path}`;
+  return new Error(
+    `FILE_TOO_LARGE: ${file} is over the session store's 64 MiB limit for one file`,
+    {
+      cause: error,
+    }
+  );
+}
+
 export class FrontDoorClient {
   readonly #baseUrl: string;
   readonly #credential: RequestCredential;

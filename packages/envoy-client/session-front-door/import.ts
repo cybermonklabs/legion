@@ -1,8 +1,8 @@
 import { constants, createReadStream } from "node:fs";
 import { open, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { FRONT_DOOR_BLOB_LIMIT_BYTES, isBlobHash, tooLargeNotice } from "./blobs";
-import { FrontDoorClient, FrontDoorError, FrontDoorTransportError } from "./client";
+import { FRONT_DOOR_BLOB_LIMIT_BYTES, isBlobHash, isBlobTooLarge, tooLargeNotice } from "./blobs";
+import { FrontDoorClient, FrontDoorError, FrontDoorTransportError, fileTooLarge } from "./client";
 
 type ImportFile = {
   path: string;
@@ -164,7 +164,7 @@ async function prove(
       progress.storedImages.push(hash);
     } catch (error) {
       if (answerLost(error)) progress.unknownImages.push(hash);
-      if (!(error instanceof FrontDoorError) || error.status !== 413) throw error;
+      if (!isBlobTooLarge(error)) throw error;
       process.stderr.write(`omp-session-import: ${tooLargeNotice(hash, data.byteLength)}\n`);
       unproven.push(hash);
     }
@@ -243,7 +243,8 @@ function partial(error: unknown, message: string) {
 try {
   await run();
 } catch (error) {
-  const message = error instanceof Error ? error.message : String(error);
+  const message =
+    fileTooLarge(error)?.message ?? (error instanceof Error ? error.message : String(error));
   if (!progress.reached && !(error instanceof FrontDoorError)) {
     // Nothing of the import left this process, so the store holds none of it.
     process.stdout.write(`${JSON.stringify({ code: "NOT_SENT", message })}\n`);

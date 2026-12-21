@@ -41,6 +41,16 @@ function batches<T>(items: readonly T[], size: number): T[][] {
 /** The largest blob the session front door takes (its contract, section 3c); the database takes more. */
 export const FRONT_DOOR_BLOB_LIMIT_BYTES = 32 * 1024 * 1024;
 
+/**
+ * Whether `error` is the front door refusing an image for its size. Asked only of an upload or a
+ * read of images, where a front door from before BLOB_TOO_LARGE answers TOO_LARGE for the same.
+ * Its other 413s, a session file over its limit or a listing over its bound, are no image's size.
+ */
+export function isBlobTooLarge(error: unknown): error is FrontDoorError {
+  if (!(error instanceof FrontDoorError) || error.status !== 413) return false;
+  return error.code === "BLOB_TOO_LARGE" || error.code === "TOO_LARGE";
+}
+
 /** The line a session's user is shown for a blob the front door refused for its size. */
 export function tooLargeNotice(hash: string, bytes: number): string {
   return `Session image ${hash} (${bytes} bytes) is larger than the session store takes, so it is not stored there and will not be restored when this session is resumed on another machine.`;
@@ -224,7 +234,7 @@ export class FrontDoorBlobTier {
         blobs: [{ hash, data: data.toString("base64"), mimeType }],
       });
     } catch (error) {
-      if (!(error instanceof FrontDoorError) || error.status !== 413) throw error;
+      if (!isBlobTooLarge(error)) throw error;
       this.#queued.delete(hash);
       if (!this.#tooLarge.has(hash)) {
         this.#tooLarge.add(hash);
@@ -292,7 +302,7 @@ export class FrontDoorBlobTier {
       try {
         answer = await this.calls.call("blob-read", { hashes: left, maxBytes: BLOB_READ_BYTES });
       } catch (error) {
-        if (!(error instanceof FrontDoorError) || error.status !== 413) throw error;
+        if (!isBlobTooLarge(error)) throw error;
         const [only] = left;
         if (left.length > 1 || only === undefined) {
           for (const hash of left) await this.#readSome([hash], sizes, visit);

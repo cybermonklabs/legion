@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { natsBrokerStandIns } from "../src/__tests__/broker-stand-ins";
+import { tooLargeNotice, unservedNotice } from "./blobs";
 import { frontDoor } from "./front-door-fixture";
 import { fakePostmortem, loadProvider, testHost } from "./host-fixture";
 
@@ -34,6 +35,8 @@ function blobStore() {
   let readLimit = Number.POSITIVE_INFINITY;
   /** A refusal the next write answers instead of its own, as a faulty or hostile store might. */
   let plantedRefusal: Body | undefined;
+  /** A 413 code each upload and read answers, as a listing bound would: no image's size. */
+  let otherTooLarge: string | undefined;
   const owned = (hash: string) => [...refs.values()].some((named) => named.has(hash));
   const answer = (call: Call, response: Response) => {
     call.status = response.status;
@@ -59,8 +62,9 @@ function blobStore() {
         }
         const sent = body.blobs as { hash: string; data: string }[];
         const decoded = sent.map(({ hash, data }) => ({ hash, data: Buffer.from(data, "base64") }));
+        if (otherTooLarge) return refuse(call, 413, otherTooLarge);
         if (decoded.some(({ data }) => data.length > blobLimit))
-          return refuse(call, 413, "TOO_LARGE");
+          return refuse(call, 413, "BLOB_TOO_LARGE");
         if (decoded.some(({ hash, data }) => sha256(data) !== hash)) {
           return refuse(call, 400, "BAD_REQUEST");
         }
@@ -83,8 +87,9 @@ function blobStore() {
         );
       case "blob-read": {
         const held = hashes.filter((hash) => owned(hash) && blobs.has(hash));
+        if (otherTooLarge) return refuse(call, 413, otherTooLarge);
         if (held.some((hash) => (blobs.get(hash)?.length ?? 0) > readLimit)) {
-          return refuse(call, 413, "TOO_LARGE");
+          return refuse(call, 413, "BLOB_TOO_LARGE");
         }
         return answer(
           call,
@@ -167,6 +172,9 @@ function blobStore() {
     storage,
     failStores(count: number) {
       storeFailures = count;
+    },
+    refuseTooLarge(code: string) {
+      otherTooLarge = code;
     },
     limitBlobs(bytes: number) {
       blobLimit = bytes;
@@ -422,6 +430,45 @@ describe("front-door blob tier", () => {
     ]);
   });
 
+  test("an older front door's TOO_LARGE on an upload or a read is still an image's size", async () => {
+    const store = blobStore();
+    const { data, hash } = image();
+    const { storage, tier, host } = await store.storage();
+    // Before BLOB_TOO_LARGE, the front door answered TOO_LARGE, which on these two is an image's size.
+    store.refuseTooLarge("TOO_LARGE");
+    tier.store(hash, data, undefined);
+    await storage.writeFull("/sessions/a.jsonl", naming(hash), 1);
+    expect(store.files.get("/sessions/a.jsonl")).toBe(naming(hash));
+    const stored = image("stored before");
+    store.blobs.set(stored.hash, stored.data);
+    store.refs.set("/sessions/b.jsonl", new Set([stored.hash]));
+    await tier.read([stored.hash], async () => {});
+    expect(host.warned).toEqual([
+      tooLargeNotice(hash, data.length),
+      unservedNotice(stored.hash, stored.data.length),
+    ]);
+  });
+
+  test("a 413 that is not about an image's size is a plain refusal, with no image notice", async () => {
+    const store = blobStore();
+    const { data, hash } = image();
+    const { storage, tier, host } = await store.storage();
+    store.refuseTooLarge("TOO_MANY_ROWS");
+    tier.store(hash, data, undefined);
+    // The image did not land, so no transcript naming it is written.
+    await expect(storage.writeFull("/sessions/a.jsonl", naming(hash), 1)).rejects.toThrow(hash);
+    expect(store.bodies("write")).toEqual([]);
+    // Reads of a stored image refused so stop, rather than skip it as one too large to serve.
+    store.blobs.set(hash, data);
+    store.refs.set("/sessions/b.jsonl", new Set([hash]));
+    await expect(tier.read([hash], async () => {})).rejects.toMatchObject({
+      status: 413,
+      code: "TOO_MANY_ROWS",
+    });
+    expect(host.warned).toEqual([]);
+    expect(host.logged.filter((line) => line.message.includes("for its size"))).toEqual([]);
+  });
+
   test("a blob the store refuses for its size is left out, its user told once, and the write goes on", async () => {
     const store = blobStore();
     const big = image("a large screenshot");
@@ -432,7 +479,7 @@ describe("front-door blob tier", () => {
     await storage.writeFull("/sessions/b.jsonl", naming(big.hash), 2);
     // One try: a size refusal is not tried again, nor sent again as proof from this machine.
     expect(store.sequence()).toEqual([
-      "blob-store 413 TOO_LARGE",
+      "blob-store 413 BLOB_TOO_LARGE",
       "write 409 BLOB_PROOF_REQUIRED",
       "write 200",
       "write 409 BLOB_PROOF_REQUIRED",
