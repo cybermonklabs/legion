@@ -327,12 +327,12 @@ func (e *Engine) FactOpen(ctx context.Context) bool {
 // verifying or released it (putScope): the copy of its phase and hold, and, where that phase is
 // another than the copy names, the phase's Dispatch status, its write queued, and the run's mark, as
 // a move's write of the issue does.
-func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, taskFinished bool) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
 	}
-	_, err = e.putScope(ctx, tx, &s)
+	_, err = e.putScopeWithFinish(ctx, tx, &s, taskFinished)
 	return err
 }
 

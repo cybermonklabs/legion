@@ -1067,11 +1067,15 @@ func (e *Engine) TaskStepScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 // s's task sets that state on s's walk before it calls, and every writer of an own state of the
 // issue sets it on s's issue (moveTask), so the derivation reads what the caller wrote.
 func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.Issue, error) {
+	return e.putScopeWithFinish(ctx, tx, s, false)
+}
+
+func (e *Engine) putScopeWithFinish(ctx context.Context, tx pgx.Tx, s *TaskScope, taskFinished bool) (record.Issue, error) {
 	at, hold, stored, err := e.tasksStanding(ctx, tx, *s)
 	if err != nil {
 		return record.Issue{}, err
 	}
-	return e.putScopeAt(ctx, tx, s, at, hold, stored, nil)
+	return e.putScopeAt(ctx, tx, s, at, hold, stored, nil, taskFinished)
 }
 
 // putScopeAt is putScope's write of the issue once its standing is read (tasksStanding): at and
@@ -1082,7 +1086,7 @@ func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.
 // run's mark (record.Issue.TakenBack) where that phase carries a run. The copy is written by the
 // one writer (putStanding), and s holds the issue as written and the plan read. A caller that has
 // a move reason (arrive) passes it for the status write, even if the phase does not change.
-func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan, moveReason *string) (record.Issue, error) {
+func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan, moveReason *string, taskFinished bool) (record.Issue, error) {
 	issue := s.issue
 	enterWait, judgeChange := false, false
 	if at == phase.Done && InWorkflow(issue) && issue.Phase != phase.Verifying {
@@ -1122,7 +1126,7 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 	}
 	s.issue, s.plan = written, stored
 	if judgeChange {
-		finished := moveReason != nil || s.walk.State.StepsPassed()
+		finished := moveReason != nil || taskFinished
 		if err := e.judgeOpenChange(ctx, tx, written, nil, finished); err != nil {
 			return record.Issue{}, err
 		}

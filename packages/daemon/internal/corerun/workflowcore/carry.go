@@ -1110,7 +1110,7 @@ func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
 	if err := c.store.MoveTask(ctx, tx, m.line.task.ID, m.line.taskPlace(m.at), recordState(m.state)); err != nil {
 		return err
 	}
-	return c.flow.PutTaskStanding(ctx, tx, issue, m.line.task.Task)
+	return c.flow.PutTaskStanding(ctx, tx, issue, m.line.task.Task, false)
 }
 
 // lastReport is the report of the step at the core's place from, the one a move from there left,

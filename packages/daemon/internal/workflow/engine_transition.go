@@ -418,7 +418,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 		}
 		left = stood.Phase
 	}
-	written, err := e.putScopeAt(ctx, tx, s, at, held, stored, &said)
+	written, err := e.putScopeAt(ctx, tx, s, at, held, stored, &said, false)
 	if err != nil {
 		return "", record.Issue{}, err
 	}
