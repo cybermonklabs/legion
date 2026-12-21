@@ -314,7 +314,6 @@ var revokeRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.RevokeRules
 	"Workflow.RevokeRules.revocable_iff",
 	"Workflow.RevokeRules.returnAttested_claims",
 	"Workflow.RevokeRules.no_rerun_at_failing_head",
-	"Workflow.RevokeRules.onMain_refused",
 	"Workflow.RevokeRules.doneState_passed",
 	"Workflow.RevokeRules.returnedInput_running",
 	"Workflow.RevokeRules.entry_keeps",
@@ -344,10 +343,6 @@ func TestLean_RevokeRules_returnAttested_claims(t *testing.T) {
 
 func TestLean_RevokeRules_no_rerun_at_failing_head(t *testing.T) {
 	revokeRules.Check(t, "Workflow.RevokeRules.no_rerun_at_failing_head")
-}
-
-func TestLean_RevokeRules_onMain_refused(t *testing.T) {
-	revokeRules.Check(t, "Workflow.RevokeRules.onMain_refused")
 }
 
 func TestLean_RevokeRules_doneState_passed(t *testing.T) {
@@ -458,8 +453,7 @@ var witnessesRevokeInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.W
 	"Workflow.Witnesses.RevokeInputs.done_input_revoked",
 	"Workflow.Witnesses.RevokeInputs.verifying_input_revoked",
 	"Workflow.Witnesses.RevokeInputs.on_main_input_skipped",
-	"Workflow.Witnesses.RevokeInputs.all_on_main_refused",
-	"Workflow.Witnesses.RevokeInputs.all_on_main_refused_rule",
+	"Workflow.Witnesses.RevokeInputs.all_on_main_stands",
 	"Workflow.Witnesses.RevokeInputs.done_again_through_finishAttested")
 
 func TestLean_Witnesses_RevokeInputs_done_input_revoked(t *testing.T) {
@@ -474,12 +468,8 @@ func TestLean_Witnesses_RevokeInputs_on_main_input_skipped(t *testing.T) {
 	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.on_main_input_skipped")
 }
 
-func TestLean_Witnesses_RevokeInputs_all_on_main_refused(t *testing.T) {
-	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.all_on_main_refused")
-}
-
-func TestLean_Witnesses_RevokeInputs_all_on_main_refused_rule(t *testing.T) {
-	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.all_on_main_refused_rule")
+func TestLean_Witnesses_RevokeInputs_all_on_main_stands(t *testing.T) {
+	witnessesRevokeInputs.Check(t, "Workflow.Witnesses.RevokeInputs.all_on_main_stands")
 }
 
 func TestLean_Witnesses_RevokeInputs_done_again_through_finishAttested(t *testing.T) {
@@ -1770,8 +1760,11 @@ func TestLean_MergedRejectionRules_tellRejection_rule(t *testing.T) {
 }
 
 var faultsMergedReturns = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergedReturns",
+	"Workflow.Faults.MergedReturns.contracts",
 	"Workflow.Faults.MergedReturns.facts",
 	"Workflow.Faults.MergedReturns.lengths",
+	"Workflow.Faults.MergedReturns.today_fires",
+	"Workflow.Faults.MergedReturns.refusal_fires",
 	"Workflow.Faults.MergedReturns.controls",
 	"Workflow.Faults.MergedReturns.refutes_ownTester",
 	"Workflow.Faults.MergedReturns.refutes_ownReviewer",
@@ -1779,7 +1772,29 @@ var faultsMergedReturns = leanlink.NewTheorems("../../lean", "Cores.Workflow.Fau
 	"Workflow.Faults.MergedReturns.refutes_attesterMerged",
 	"Workflow.Faults.MergedReturns.refutes_inputsMerged",
 	"Workflow.Faults.MergedReturns.refutes_closedPull",
+	"Workflow.Faults.MergedReturns.refutes_refusal_main",
+	"Workflow.Faults.MergedReturns.refutes_refusal",
 	"Workflow.Faults.MergedReturns.refutes_rule")
+
+func TestLean_Faults_MergedReturns_contracts(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.contracts")
+}
+
+func TestLean_Faults_MergedReturns_today_fires(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.today_fires")
+}
+
+func TestLean_Faults_MergedReturns_refusal_fires(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.refusal_fires")
+}
+
+func TestLean_Faults_MergedReturns_refutes_refusal_main(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.refutes_refusal_main")
+}
+
+func TestLean_Faults_MergedReturns_refutes_refusal(t *testing.T) {
+	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.refutes_refusal")
+}
 
 func TestLean_Faults_MergedReturns_facts(t *testing.T) {
 	faultsMergedReturns.Check(t, "Workflow.Faults.MergedReturns.facts")
@@ -1901,7 +1916,12 @@ var faultsOnMainOutside = leanlink.NewTheorems("../../lean", "Cores.Workflow.Fau
 	"Workflow.Faults.OnMainOutside.revocable_rule",
 	"Workflow.Faults.OnMainOutside.facts",
 	"Workflow.Faults.OnMainOutside.controls",
-	"Workflow.Faults.OnMainOutside.refutes")
+	"Workflow.Faults.OnMainOutside.refutes",
+	"Workflow.Faults.OnMainOutside.refutes_refusal")
+
+func TestLean_Faults_OnMainOutside_refutes_refusal(t *testing.T) {
+	faultsOnMainOutside.Check(t, "Workflow.Faults.OnMainOutside.refutes_refusal")
+}
 
 func TestLean_Faults_OnMainOutside_revocable_rule(t *testing.T) {
 	faultsOnMainOutside.Check(t, "Workflow.Faults.OnMainOutside.revocable_rule")

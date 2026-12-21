@@ -429,6 +429,13 @@ theorem EnterMain.stateSet {a : Stepping} {t t' : Task} (ht : EnterMain a t) (hs
 theorem KeepsMain.emit {a x : Stepping} {f : Effect} (h : KeepsMain a x) : KeepsMain a (emit x f).2 := by
   rw [emit_eq]; exact KeepsMain.mk h rfl
 
+/-- The record of a defect of work on main (`recordDefect`): one emitted effect. -/
+theorem KeepsMain.recordDefect {a x : Stepping} {t : Task} {failed role head summary record key : String}
+    {allOnMain : Bool} (h : KeepsMain a x) :
+    KeepsMain a (recordDefect x t failed role head summary record key allOnMain) := by
+  unfold Workflow.recordDefect
+  first | exact KeepsMain.emit h | (split; exact KeepsMain.emit h)
+
 theorem KeepsMain.spend {a x : Stepping} {r : Report} (h : KeepsMain a x) : KeepsMain a (spend x r) :=
   KeepsMain.mk h rfl
 
@@ -1147,6 +1154,14 @@ theorem KeepsMain.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} 
          | exact TaskMain.waitOff (hp.task ti) rfl rfl rfl rfl (by rw [hcl]; decide)
          | exact KeepsMain.enter_at hp hti' rfl (TaskMain.waitOff (hp.task ti) rfl rfl rfl rfl (by rw [hcl]; decide)))
 
+/-- A failure that goes on as after a pass (`goesOnFailed`): the move on of the task at `ti`, which stands at a step of
+its line that is no merge. -/
+theorem KeepsMain.goesOnFailed {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : KeepsMain a x) (hok : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true)
+    (hph : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase ≠ Merging) :
+    KeepsMain a (goesOnFailed x ti c n w) :=
+  KeepsMain.moveOn h hok hph
+
 /-- The end of a hold as a refusal (`endHold`): the task, its wait cleared and its pass count raised, in its state and
 with its own pull request's facts, entered again at its place. -/
 theorem KeepsMain.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsMain a x)
@@ -1261,9 +1276,14 @@ theorem KeepsMain.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
   exact forIn_inv (KeepsMain a) (KeepsMain.waitAttestation h hph) fun _ _ p hp => KeepsMain.tellInputHead hp
 
 /-- A return of the step's own task `ti`, which stands in the list: it writes the task at an earlier place, waiting
-for nothing, its state kept, where the attested work claims nothing. -/
+for nothing, its state kept, where the attested work claims nothing; where the task's work is on main, it records the
+task's defect and moves the task on (`goesOnFailed`), which reads that the task stands at a step of its line that is no
+merge (`hmv`). -/
 theorem KeepsMain.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
-    {n : Notice} {w : StepRecord} (h : KeepsMain a x) (hti : ti < x.s.tasks.length) :
+    {n : Notice} {w : StepRecord} (h : KeepsMain a x) (hti : ti < x.s.tasks.length)
+    (hmv : onMain (x.s.tasks.getD ti default) = true →
+      (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true ∧
+        (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase ≠ Merging) :
     KeepsMain a (returnWork x ti rt c reason n w) := by
   have hr : KeepsMain a (Workflow.returnAttested x ti c).2 := KeepsMain.returnAttested h
   have hti' : ti < (Workflow.returnAttested x ti c).2.s.tasks.length := by rw [hr.2.2.1, ← h.2.2.1]; exact hti
@@ -1274,6 +1294,12 @@ theorem KeepsMain.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
     | (show TaskMain a.s (taskIndex a.s.tasks _).1 _
        rw [← hr.index, Rows.taskIndex_nodup hr.nodup hti']
        exact TaskMain.waitOff (hr.task ti) rfl rfl rfl rfl (by kmn_dec))
+    | (have he : (Workflow.returnAttested x ti c).2 = x :=
+         returnAttested_false (by simpa using ‹¬ (Workflow.returnAttested x ti c).1 = true›)
+       have hon := ‹onMain ((Workflow.returnAttested x ti c).2.s.tasks.getD ti default) = true›
+       rw [he] at hon
+       rw [DoneOnly.recordDefect_tasks, he]
+       first | exact (hmv hon).1 | exact (hmv hon).2)
 
 theorem KeepsMain.releaseHeldRetro {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]
@@ -1320,7 +1346,8 @@ theorem KeepsMain.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : 
     · rw [ite_eq_left c2]
       obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape R.2 (x.s.tasks.getD ti default) row rr.other
       exact KeepsMain.openRound (KeepsMain.same hR (by simp only [Id.run_pure, hs]))
-    · rw [ite_eq_right c2]; exact KeepsMain.returnWork hR (by rw [htR]; exact hti)
+    · rw [ite_eq_right c2]
+      exact KeepsMain.returnWork hR (by rw [htR]; exact hti) fun _ => ⟨by rw [htR]; exact hok, by rw [htR]; exact hph⟩
   · rw [ite_eq_right c1]
     by_cases c3 : (rr.outcome == RoundOutcome.roundApproved) = true
     · rw [ite_eq_left c3]

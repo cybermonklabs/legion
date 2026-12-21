@@ -121,7 +121,7 @@ def lateReport : Report :=
     commit := "c1", summary := "review", body := "{\"review\":1}", record := "rec-rev",
     version := 1, session := "s-rev" }
 
-/-- The control: the same state with the row completed, so the report is not late and the refusal still holds. -/
+/-- The control: the same state with the row completed, so the report is not late. -/
 def currentState : State :=
   { lateState with
     tasks := [aTask, { cTask with wait := "" }],
@@ -138,16 +138,18 @@ theorem facts :
     attestCode lateState cTask reviewerRow reviewerRun lateReport true true = "" := by
   decide +kernel
 
-/-- The controls: the copy takes the late report, whose step records it, asks the read of `c`'s own head (no read of it
-stands for the inputs it needs now, main's #9982 rule 2: `c` holds no `head:c`) and rejoins the task with no refusal;
-the same state with the row completed is still refused, by the copy as by the old rule, and the step refuses it; and
-with `a`'s pull request open the late report is taken by both. -/
+
+/-- The copy takes the late report; its current counterpart also stands and records the defect of `a`.
+With `a`'s pull request open the late report is taken by both the copy and the old rule. -/
 theorem controls :
-    ((step lateState (NewReport 200 lateReport)).2.map (·.kind)) = [EffectReportStep, EffectReadInputs, EffectJoin] ∧
-    ((step currentState (NewReport 200 lateReport)).2.map (fun f => (f.kind, f.refuse.code))) =
-      [(EffectRefuse, "FAILED_INPUTS_ON_MAIN")] ∧
+    ((step lateState (NewReport 200 lateReport)).2.map (·.kind)) =
+      [EffectReportStep, EffectReadInputs, EffectJoin] ∧
+    (((step currentState (NewReport 200 lateReport)).2.filter (fun f => f.kind == EffectRecordDefect)).map
+      (fun f => f.defect.task)) = ["a"] ∧
+    (rowAt (step currentState (NewReport 200 lateReport)).1.rows "c" 1 Reviewer).decision.state =
+      DecisionChangesRequested ∧
     attestCode currentState { cTask with wait := "" } { reviewerRow with completed := 50 } reviewerRun lateReport
-      true false = "FAILED_INPUTS_ON_MAIN" ∧
+      true false = "" ∧
     attestCodeOld currentState { cTask with wait := "" } { reviewerRow with completed := 50 } reviewerRun lateReport
       true false = "FAILED_INPUTS_ON_MAIN" ∧
     attestCode { lateState with tasks := [{ aTask with pullState := PullRequestOpen }, cTask] } cTask reviewerRow

@@ -49,14 +49,15 @@ theorem Still.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (
 /-- A taken report that moves its task keeps every property each of rule 17's writes and moves keeps. -/
 theorem ReachAt.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (f : Effect), K st → K (emit st f).2)
     (hmove : ∀ st c n w, Pre s t r st → K st → K (moveOn st (Case.index s r) c n w))
-    (hret : ∀ st c reason n w, Pre s t r st → K st → K (returnWork st (Case.index s r) r.returnTo c reason n w))
+    (hret : ∀ st rt c reason n w, (rt = r.returnTo ∨ rt = 0) → Pre s t r st → K st →
+      K (returnWork st (Case.index s r) rt c reason n w))
     (hround : ∀ st row before at' c n w, Pre s t r st → K st →
       K (settleRound st (Case.index s r) row before at' c n w))
     {st : Stepping} (h : ReachAt s t r st) : K st := by
   induction h with
   | pre h => exact hpre _ h
   | moveOn c n w hp => exact hmove _ c n w hp (hpre _ hp)
-  | returnWork c reason n w hp => exact hret _ c reason n w hp (hpre _ hp)
+  | returnWork rt c reason n w hrt hp => exact hret _ rt c reason n w hrt hp (hpre _ hp)
   | settleRound row before at' c n w hp => exact hround _ row before at' c n w hp (hpre _ hp)
   | plain f _ _ ih => exact hplain _ f ih
   | ite _ _ iha ihb => split <;> assumption
@@ -65,8 +66,8 @@ theorem ReachAt.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st
 `Moves` holds of a current report, and the settle keep.** -/
 theorem taken_keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (f : Effect), K st → K (emit st f).2)
     (hmove : Current s r → Moves s r → ∀ st c n w, Pre s t r st → K st → K (moveOn st (Case.index s r) c n w))
-    (hret : Current s r → Moves s r → ∀ st c reason n w, Pre s t r st → K st →
-      K (returnWork st (Case.index s r) r.returnTo c reason n w))
+    (hret : Current s r → Moves s r → ∀ st rt c reason n w, (rt = r.returnTo ∨ rt = 0) → Pre s t r st → K st →
+      K (returnWork st (Case.index s r) rt c reason n w))
     (hround : Current s r → Moves s r → ∀ st row before at' c n w, Pre s t r st → K st →
       K (settleRound st (Case.index s r) row before at' c n w))
     (hsettle : ∀ st, K st → K (settleAttestations st)) (h : Taken s r) :

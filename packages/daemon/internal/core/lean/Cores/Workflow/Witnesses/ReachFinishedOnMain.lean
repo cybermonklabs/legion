@@ -124,7 +124,7 @@ def testerRank (x : String) : Nat := if x = "b" then 1 else 0
 `Kept`; `b` is done, on main and uncovered, and no rule moves it; `a` has no next move. -/
 theorem witness_stuck :
     Stalls.Stalls testerOnMain [] 300 [] [] inputAgain ∧ factOf step testerOnMain [] 300 [] [] = testerOnMain ∧
-      Progress.Kept testerOnMain ∧ attesterCovered testerOnMain mainTester = false ∧
+      Progress.Kept testerOnMain ∧ attesterCovered testerOnMain mainTester "a" = false ∧
       taskAttested testerOnMain "a" = false ∧
       FinishedAttesterUncovered testerOnMain ∧ onMain mainTester = true := by
   have hc : factOf step testerOnMain [] 300 [] [] = testerOnMain := by decide +kernel
@@ -406,8 +406,8 @@ theorem route_stalls :
       closeFact step r5 700 [] [] = r5 ∧
       FinishedAttesterUncovered r5 ∧ r5.evidence = [bPassA, cPassA] ∧ (r5.tasks.getD 0 default).state = TaskPassed ∧
       readStands r5 (r5.tasks.getD 0 default) = true ∧ onMain (r5.tasks.getD 1 default) = true ∧
-      (r5.tasks.getD 1 default).state = TaskDone ∧ attesterCovered r5 (r5.tasks.getD 1 default) = false ∧
-      attesterCovered r5 (r5.tasks.getD 2 default) = true ∧ taskAttested r5 "a" = false :=
+      (r5.tasks.getD 1 default).state = TaskDone ∧ attesterCovered r5 (r5.tasks.getD 1 default) "a" = false ∧
+      attesterCovered r5 (r5.tasks.getD 2 default) "a" = true ∧ taskAttested r5 "a" = false :=
   ⟨⟨r4_inv.1, r4_inv.2, acts5_ok, by decide +kernel, by decide +kernel, by decide +kernel, a_no_move⟩,
     by inv_dec rank, by decide +kernel, by decide +kernel,
     ⟨r5.tasks.getD 0 default, r5.tasks.getD 1 default, (r5.tasks.getD 0 default).id, by decide +kernel,

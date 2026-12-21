@@ -43,7 +43,7 @@ def copyEnd : List Effect := (settleAttestations enterCase).effects.filter (·.k
 /-- The rule's move clause binds `x`, no gate is read, and the copy enters place 2 with owe_task, open, the
 phase-finished notice and end_step. -/
 theorem enter_facts :
-    SettleAttest.MovesOn enterCase.s (enterCase.s.tasks.getD 0 default) ∧
+    SettleAttest.MovesOn enterCase.s (settleAt enterCase 0).s (enterCase.s.tasks.getD 0 default) ∧
     ¬ GateRead (enterCase.s.tasks.getD 0 default) ∧
     ((settleAttestations enterCase).s.tasks.getD 0 default).«at» = 2 ∧
     (settleAttestations enterCase).effects.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
@@ -98,7 +98,7 @@ def firstOnlyOut : Stepping :=
     effects := (settleAttestations twoCase).effects.filter (fun e => e.kind == EffectEndStep || e.notice.task != "y") }
 
 theorem firstOnly_facts :
-    SettleAttest.MovesOn twoCase.s (twoCase.s.tasks.getD 1 default) ∧
+    SettleAttest.MovesOn twoCase.s (settleAt twoCase 1).s (twoCase.s.tasks.getD 1 default) ∧
     ¬ GateRead (twoCase.s.tasks.getD 1 default) ∧
     ((settleAttestations twoCase).s.tasks.getD 1 default).state = TaskPassed ∧
     (firstOnlyOut.s.tasks.getD 1 default).wait = WaitAttestation ∧
@@ -138,13 +138,11 @@ is neither. -/
 theorem junkOut_is_not_a_settle :
     ¬ AttestationsSettled completeCase junkOut ∧ ¬ SettleMovesFor (patched completeCase junkOut) := by
   have hlen : (finishedTasks completeCase.s).length = 1 := by decide +kernel
-  have hL : ∀ k, k < 1 →
-      ¬ (RejoinsIdle completeCase.s (completeCase.s.tasks.getD k default) ∨
-        RejoinsWaiting completeCase.s (completeCase.s.tasks.getD k default)) ∧
-      ¬ SettleAttest.MovesOn completeCase.s (completeCase.s.tasks.getD k default) := by decide +kernel
+  have hL : ∀ k, k < 1 → LeftByRule completeCase.s (completeCase.s.tasks.getD k default) := by decide +kernel
   have key : SettleChain completeCase junkOut → False := by
     intro hc
-    obtain ⟨-, -, -, -, -, l, hl, hf⟩ := (chain_left hc (fun k hk => hL k (by rw [hlen] at hk; exact hk))).2
+    obtain ⟨-, -, -, -, -, l, hl, hf⟩ :=
+      (chain_left hc (fun k hk => left_by_rule (hL k (by rw [hlen] at hk; exact hk)))).2
     have hl' : l = junkOut.effects := by simpa [completeCase] using hl.symm
     rcases hf _ (by rw [hl']; exact List.mem_singleton_self _) with h | h <;> exact absurd h (by decide)
   refine ⟨?_, fun h => ?_⟩

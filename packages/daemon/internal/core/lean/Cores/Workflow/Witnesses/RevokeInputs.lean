@@ -7,9 +7,10 @@ import Cores.Workflow.RevokeRules
 LEGION's decision of 2026-12-16 16:46Z, refined at 16:49Z (INFRA-3570): a failure of a task that implements nothing, at
 a step that attests inputs, revokes each failed input whose steps passed and whose own pull request did not merge
 (`revocable`): it goes back to its last implementation step and is entered there, and the attester waits for
-attestation. A failure every failed input of which is on main by its own pull request is refused
-(FAILED_INPUTS_ON_MAIN), and nothing changes. No Go test of this rule exists yet on infra-3570/daemon-cutover
-(94c0e888), so the cases are this module's own; `local/input-return-for-go.md` gives them to the Go.
+attestation. A failure every failed input of which is on main stands (INFRA-3570 spec v129 R7): it records a defect of
+each failed input, sends nothing back, and the attester goes on as after a pass. No Go test of this rule exists yet on
+infra-3570/daemon-cutover (94c0e888), so the cases are this module's own; `local/input-return-for-go.md` gives them to
+the Go.
 
 The fixture is `Witnesses/DoneInputs.integrationOverDone`: the integration task `t` implements nothing, reads `a` and
 `c`, and runs one tester step that attests both. `inputs` sets each input's state and own pull request.
@@ -19,9 +20,8 @@ The fixture is `Witnesses/DoneInputs.integrationOverDone`: the integration task 
 - `verifying_input_revoked`: the same with `a` verifying.
 - `on_main_input_skipped`: `t` fails naming `a` and `c`, both done, `a`'s own pull request merged: `a` stays as it was,
   `c` goes back, `t` waits.
-- `all_on_main_refused`: both inputs' own pull requests merged: the report is refused, 409 FAILED_INPUTS_ON_MAIN, the
-  state as it was but for the effect allocator; `all_on_main_refused_rule` reads the same through
-  `RevokeRules.onMain_refused`.
+- `all_on_main_stands`: both inputs' own pull requests merged: the report stands, a defect of `a` and of `c` recorded,
+  neither sent back, and `t` goes past its one step, its count of returns unchanged.
 - The failure that holds no failed input still falls to `returnPlace`: `Witnesses/NoFailedInputs.own_step_runs_again`.
 - `done_again_through_finishAttested`: after `done_input_revoked`, `a`'s implementer passes at `a2`: `a` ends passed, not
   done (only `finishAttested` makes it done once its attestation is complete), and `t` rejoins.
@@ -83,8 +83,9 @@ theorem on_main_input_skipped :
     (taskIn onMainOut.1 "c").pass = 1 ∧ (taskIn onMainOut.1 "t").wait = WaitAttestation ∧
     owedAt onMainOut.2 "a" 1 = (false, false) ∧ owedAt onMainOut.2 "c" 1 = (true, false) ∧
     owedAt onMainOut.2 "t" 1 = (false, false) ∧
-    onMainOut.2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
-    (onMainOut.2.getD 0 default).owe.failed.input = "c" := by
+    onMainOut.2.map (·.kind) = [EffectRecordDefect, EffectOweTask, EffectOpen, EffectEndStep] ∧
+    (onMainOut.2.getD 0 default).defect.task = "a" ∧ (onMainOut.2.getD 0 default).defect.allOnMain = false ∧
+    (onMainOut.2.getD 1 default).owe.failed.input = "c" := by
   decide +kernel
 
 /-- Both inputs' own pull requests merged. -/
@@ -92,22 +93,18 @@ def allOnMain : State := inputs TaskDone TaskDone PullRequestMerged PullRequestM
 
 def allOnMainOut : State × List Effect := step allOnMain (NewReport 200 tReport)
 
-theorem all_on_main_refused :
-    AttestRefused allOnMain tReport ∧
-    AttestRules.attestCode allOnMain (Case.task allOnMain tReport) (Case.row allOnMain tReport)
-      (Case.entry allOnMain tReport) tReport (Case.current allOnMain tReport) (Case.late allOnMain tReport) =
-      "FAILED_INPUTS_ON_MAIN" ∧
-    allOnMainOut.1 = { allOnMain with lastEffect := allOnMain.lastEffect + 1 } ∧
-    allOnMainOut.2.map (·.kind) = [EffectRefuse] ∧ (allOnMainOut.2.getD 0 default).refuse.status = 409 ∧
-    (allOnMainOut.2.getD 0 default).refuse.code = "FAILED_INPUTS_ON_MAIN" ∧
-    (allOnMainOut.2.getD 0 default).refuse.words = onMainWords "t" ["a", "c"] := by
+theorem all_on_main_stands :
+    Taken allOnMain tReport ∧ Current allOnMain tReport ∧ Case.late allOnMain tReport = false ∧
+    namedFailed allOnMain (Case.task allOnMain tReport)
+      { Case.row allOnMain tReport with verdict := tReport.verdict, failedTasks := tReport.failedTasks } = ["a", "c"] ∧
+    onMainFailure allOnMain ["a", "c"] = true ∧
+    allOnMainOut.2.all (fun f => f.kind != EffectRefuse) = true ∧
+    allOnMainOut.1.applied = putApplied allOnMain.applied { key := tReport.key, report := tReport.body } ∧
+    (allOnMainOut.2.filter (fun f => f.kind == EffectRecordDefect)).map (fun f => f.defect.task) = ["a", "c"] ∧
+    taskIn allOnMainOut.1 "a" = taskIn allOnMain "a" ∧ taskIn allOnMainOut.1 "c" = taskIn allOnMain "c" ∧
+    (taskIn allOnMainOut.1 "t").pass = 0 ∧ owedAt allOnMainOut.2 "a" 1 = (false, false) ∧
+    owedAt allOnMainOut.2 "c" 1 = (false, false) := by
   decide +kernel
-
-/-- The same refusal read through `onMain_refused`, which holds of every state: nothing changes but the allocator. -/
-theorem all_on_main_refused_rule : Refused allOnMain 409 "FAILED_INPUTS_ON_MAIN" (report allOnMain 200 tReport) := by
-  obtain ⟨hA, hc, -⟩ := all_on_main_refused
-  obtain ⟨hJ, hcl, hl, hR, hF, -⟩ := hA
-  exact onMain_refused hJ hcl hl hR hF hc
 
 /-- `a`'s implementer passes at `a2` after `done_input_revoked`. -/
 def aPass : Report := { (default : Report) with
@@ -135,12 +132,8 @@ info: 'Workflow.Witnesses.RevokeInputs.verifying_input_revoked' depends on axiom
 info: 'Workflow.Witnesses.RevokeInputs.on_main_input_skipped' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms on_main_input_skipped
-/-- info: 'Workflow.Witnesses.RevokeInputs.all_on_main_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms all_on_main_refused
-/--
-info: 'Workflow.Witnesses.RevokeInputs.all_on_main_refused_rule' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms all_on_main_refused_rule
+/-- info: 'Workflow.Witnesses.RevokeInputs.all_on_main_stands' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms all_on_main_stands
 /--
 info: 'Workflow.Witnesses.RevokeInputs.done_again_through_finishAttested' depends on axioms: [propext,
  Classical.choice,

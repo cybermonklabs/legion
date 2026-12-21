@@ -1635,6 +1635,14 @@ theorem moves_engineTellStuckMergeState {s : State} {y : Stepping} {t : Task} {r
   repeat' split
   all_goals first | exact h | exact h.congr (by frame_rfl) rfl
 
+/-- The architect's tell of a stuck round writes the engine's tells alone (`engineTellStuckReview`). -/
+theorem moves_engineTellStuckReview {s : State} {y : Stepping} {t : Task} {r : Round} {said : String}
+    (h : Moves s y.s) : Moves s (engineTellStuckReview y t r said).s := by
+  unfold engineTellStuckReview
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals first | exact h | exact h.congr (by frame_rfl) rfl
+
 /-- A round stuck otherwise clears a deferral on the row and tells the architect alone (`engineStuckRound`). -/
 theorem moves_engineStuckRound {s : State} {y : Stepping} {t : Task} {row : Row} {before r : Round}
     {answered : Bool} {said : String} (h : Moves s y.s) :
@@ -1642,7 +1650,11 @@ theorem moves_engineStuckRound {s : State} {y : Stepping} {t : Task} {row : Row}
   unfold engineStuckRound
   dsimp only [Id.run, pure, bind]
   repeat' split
-  all_goals first | exact h | exact h.congr (by frame_rfl) rfl
+  all_goals first
+    | exact h
+    | exact h.congr (by frame_rfl) rfl
+    | exact moves_engineTellStuckReview h
+    | exact moves_engineTellStuckReview (h.congr (by frame_rfl) rfl)
 
 /-- A failed input returned to its last implementation step, idle (`engineReturnAttested`); the engine enters it. -/
 theorem moves_return {s : State} {b : Stepping} {ii : Nat} (h : Moves s b.s)

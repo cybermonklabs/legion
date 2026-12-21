@@ -119,15 +119,15 @@ theorem stepAt_ok_of_standing {T : Task} {X : Phase} (h : standing T = X) (hX : 
 def Moves (s : State) (r : Report) : Prop :=
   (Case.task s r).state = TaskRunning ∧ (stepAt (Case.task s r) (Case.task s r).«at»).2 = true
 
-/-- `C5Reach.ReachAt` with what each move needs: the task runs at a step of its line, and a return names a task not on
-main. -/
+/-- `C5Reach.ReachAt` with what each move needs: the task runs at a step of its line. A return of a task on main
+returns the inputs it names, or records the task's own defect and goes on (R7). -/
 inductive MReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | pre {st : Stepping} : C5Reach.Pre s t r st → MReach s t r st
   | moveOn {st : Stepping} (c : Handoff) (n : Notice) (w : StepRecord) : Moves s r → C5Reach.Pre s t r st →
       MReach s t r (moveOn st (Case.index s r) c n w)
-  | returnWork {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) : Moves s r →
-      onMain (Case.task s r) = false → C5Reach.Pre s t r st →
-      MReach s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
+  | returnWork {st : Stepping} (rt : Int64) (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
+      Moves s r → C5Reach.Pre s t r st →
+      MReach s t r (returnWork st (Case.index s r) rt c reason n w)
   | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Moves s r → C5Reach.Pre s t r st →
       MReach s t r (settleRound st (Case.index s r) row before at' c n w)
@@ -155,6 +155,11 @@ theorem mfinishes_settle' {s : State} {t : Core.Time} {r : Report} {st : Steppin
 theorem MReach.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f : Effect}
     (h : MReach s t r st) (hq : Quiet f) : MReach s t r (emit st f).2 := MReach.plain f hq h
 
+
+/-- The move on of a failure that names only work on main (R7) is a move on. -/
+theorem MReach.goesOnFailed {s : State} {t : Core.Time} {r : Report} {st : Stepping} (c : Handoff) (n : Notice)
+    (w : StepRecord) (hm : Moves s r) (hp : C5Reach.Pre s t r st) :
+    MReach s t r (goesOnFailed st (Case.index s r) c n w) := MReach.moveOn c n _ hm hp
 /-- A task that stands at the phase of a step, and has not passed, runs at a step of its line. -/
 theorem moves_of_standing {s : State} {r : Report} (hp : ((Case.task s r).state == TaskPassed) = false)
     (h : standing (Case.task s r) = Planning ∨ standing (Case.task s r) = Retro ∨
@@ -209,14 +214,19 @@ elab "mreach_step" : tactic => do
     let inner := match x with
       | .proj _ _ e => e
       | _ => x.appArg!
-    let f ← Term.exprToSyntax inner.appArg!
-    if pre then `(tactic| refine C5Reach.Pre.plain' (f := $f) ?_ (Workflow.quiet_of rfl))
-    else `(tactic| refine MReach.plain' (f := $f) ?_ (Workflow.quiet_of rfl))
+    if inner.getAppFn.constName? == some ``Workflow.recordMergedDefects then
+      if pre then `(tactic| apply C5Reach.Pre.mergedDefects)
+      else `(tactic| (apply MReach.pre; apply C5Reach.Pre.mergedDefects))
+    else
+      let f ← Term.exprToSyntax inner.appArg!
+      if pre then `(tactic| refine C5Reach.Pre.plain' (f := $f) ?_ (Workflow.quiet_of rfl))
+      else `(tactic| refine MReach.plain' (f := $f) ?_ (Workflow.quiet_of rfl))
   let ctor ← (match n, pre with
     | some ``ite, true => `(tactic| apply C5Reach.Pre.ite)
     | some ``ite, false => `(tactic| refine mreach_ite (fun _ => ?_) (fun _ => ?_))
     | some ``Prod.snd, _ => plainStep
     | some ``Workflow.moveOn, false => `(tactic| apply MReach.moveOn)
+    | some ``Workflow.goesOnFailed, false => `(tactic| apply MReach.goesOnFailed)
     | some ``Workflow.returnWork, false => `(tactic| apply MReach.returnWork)
     | some ``Workflow.settleRound, false => `(tactic| apply MReach.settleRound)
     | _, false => `(tactic| apply MReach.pre)
@@ -248,25 +258,6 @@ theorem moves_of_two {s : State} {r : Report} (hg : ((Case.task s r).state == Ta
   · exact moves_of_one hg h hp
   · exact moves_of_one hg h hq
 
-/-- A current failure of a task's own test or step that the copy takes names a task not on main: the fixed copy
-refuses it otherwise (`ownOnMainFailure`, LEGION's rules of 2026-12-17 22:52Z and 2026-12-18 00:51Z). -/
-theorem notMerged_of_fail {s : State} {r : Report} (hR : ¬ RefusedLater s r) (hC : Case.current s r = true)
-    (hs : (standing (Case.task s r) == Testing || standing (Case.task s r) == StepPhase) = true)
-    (hv : (r.verdict == VerdictFail) = true) : onMain (Case.task s r) = false := by
-  cases hm : onMain (Case.task s r)
-  · rfl
-  · exfalso
-    apply hR
-    refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_))))
-    have hO : Case.current s r = true ∧ AttestRules.OwnOnMain (Case.task s r) (Case.row s r) r := by
-      simp only [Bool.or_eq_true, beq_iff_eq] at hs hv
-      exact ⟨hC, hm, Or.inl ⟨hs, hv⟩⟩
-    show AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
-      (Case.late s r) ≠ ""
-    unfold AttestRules.attestCode
-    split
-    · decide
-    · exact absurd hO ‹_›
 
 set_option maxHeartbeats 1000000 in
 /-- A taken report of the task's current run: an `MReach` stepping, settled. -/
@@ -294,7 +285,6 @@ theorem report_mfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
     | exact moves_of_one g3 ‹_› (by decide)
     | exact moves_of_two g3 ‹_› (by decide) (by decide)
     | skip
-  all_goals exact notMerged_of_fail hR fc ‹_› ‹_›
 
 set_option maxHeartbeats 1000000 in
 /-- A taken report that is not of the task's current run: rule 17's writes alone, settled. -/
@@ -376,12 +366,9 @@ theorem mreach_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
   | moveOn c n w hm hp =>
     obtain ⟨hti, hl, hok, hN⟩ := move_facts hc hO hm hp
     exact KeepsMerged.moveOn (pre_keeps hc.1 hp) hti hl hok hN
-  | returnWork c reason n w hm hnm hp =>
-    obtain ⟨hti, -, -, -⟩ := move_facts hc hO hm hp
-    have hk := pre_keeps hc.1 hp
-    refine KeepsMerged.returnWork hk hti (Bool.eq_false_iff.2 fun e => ?_)
-    have := onMain_follows (hk.task _).1 e
-    exact absurd (this.symm.trans hnm) (by decide)
+  | returnWork rt c reason n w hm hp =>
+    obtain ⟨hti, hl, hok, hN⟩ := move_facts hc hO hm hp
+    exact KeepsMerged.returnWork' (pre_keeps hc.1 hp) hti hl hok hN
   | settleRound row before at' c n w hm hp =>
     obtain ⟨hti, hl, hok, hN⟩ := move_facts hc hO hm hp
     exact KeepsMerged.settleRound (pre_keeps hc.1 hp) hti hl hok hN
@@ -486,47 +473,6 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     | exact (pr_facts hc ‹_› ‹_›).2.2.1
     | exact (pr_facts hc ‹_› ‹_›).2.2.2
     | exact onMain_false_of_guard ‹_›
-
-/-- R7's refusal in the copy: a current report it judges, which is not a late review, whose failure names only tasks on
-main, is refused (the fixed `attestationOf`: `onMainFailure` on the names `attestationReport` settles on, LEGION
-2026-12-17 22:48Z, narrowed to a report that is not late on 2026-12-18 17:14Z). -/
-theorem report_refuses_main {s : State} {t : Core.Time} {r : Report} (hJ : Workflow.Judged s r)
-    (hC : Workflow.Current s r) (hl : Case.late s r = false) (hn : failureNames s r ≠ [])
-    (hall : ∀ id ∈ failureNames s r, onMain (taskOf s.tasks id).1 = true) :
-    Refusal s r (report s t r) := by
-  have hRL : RefusedLater s r := by
-    refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_))))
-    have fc : Case.current s r = true := hC
-    have hg : s.attests = true ∧ isStepPlace (Case.task s r) (Case.task s r).«at» = true := by
-      revert hn
-      unfold failureNames
-      cases s.attests <;> cases isStepPlace (Case.task s r) (Case.task s r).«at» <;> simp
-    have hthird : true = true ∧ s.attests = true ∧ isStepPlace (Case.task s r) (Case.task s r).«at» = true :=
-      ⟨rfl, hg.1, hg.2⟩
-    have hnames : failureNames s r =
-        AttestRules.Names (attestedInputs s (Case.task s r) (Case.task s r).«at») (Case.row s r) r := by
-      unfold failureNames
-      simp only [hg.1, hg.2, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
-    have hall' : AttestRules.AllOnMain s
-        (AttestRules.Names (attestedInputs s (Case.task s r) (Case.task s r).«at») (Case.row s r) r) := by
-      rw [← hnames]; exact ⟨hn, hall⟩
-    have hM : Case.late s r = false ∧ AttestRules.AllOnMain s
-        (AttestRules.Names (attestedInputs s (Case.task s r) (Case.task s r).«at») (Case.row s r) r) := ⟨hl, hall'⟩
-    show AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
-      (Case.late s r) ≠ ""
-    unfold AttestRules.attestCode
-    rw [fc]
-    repeat' split
-    all_goals first
-      | decide
-      | assumption
-      | exact absurd hM ‹_›
-      | exact absurd hall' ‹_›
-      | exact absurd hthird ‹_›
-      | simp_all
-  rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
-  · rw [hw]; unfold Refusal; exact ⟨Or.inr rfl, _, rfl, rfl⟩
-  · rw [hw]; unfold Refusal; exact ⟨Or.inl rfl, _, rfl, rfl⟩
 
 end MergedNeverBack
 

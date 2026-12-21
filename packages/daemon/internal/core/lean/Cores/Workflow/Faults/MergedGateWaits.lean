@@ -32,7 +32,7 @@ def todayGate (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
     if u.id != t.id && !inputDone u then
       return (false, st)
   return (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
-    attesterCovered st.s t && containsAttestationHeads st.s t, st)
+    attesterCovered st.s t t.id && containsAttestationHeads st.s t, st)
 
 def stallCase : Stepping := { s := mergedLacking, effects := [], «at» := 100 }
 

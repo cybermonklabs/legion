@@ -31,7 +31,7 @@ def endOnly : Effect :=
 def stationary : Stepping :=
   { before with s.lastEffect := 1, effects := [endOnly] }
 
-theorem normal_case : MovesOn before.s (before.s.tasks.getD 0 default) ∧
+theorem normal_case : MovesOn before.s (settleAt before 0).s (before.s.tasks.getD 0 default) ∧
     ¬ GateRead (before.s.tasks.getD 0 default) := by
   decide +kernel
 

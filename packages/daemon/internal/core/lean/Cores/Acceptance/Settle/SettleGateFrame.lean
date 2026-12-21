@@ -54,7 +54,8 @@ def gateBase : Stepping :=
 moves on by the rule, the gate is read and shut, and `m` still waits for attestation. -/
 theorem base_facts :
     (settlePass gateBase).s = gateBase.s ∧ (settlePass gateBase).effects = [] ∧
-    SettleAttest.MovesOn gateBase.s (gateBase.s.tasks.getD 0 default) ∧ GateRead (gateBase.s.tasks.getD 0 default) ∧
+    SettleAttest.MovesOn gateBase.s (settleAt gateBase 0).s (gateBase.s.tasks.getD 0 default) ∧
+    GateRead (gateBase.s.tasks.getD 0 default) ∧
     ¬ GateOpensAt (settleAt gateBase 0) 0 := by
   decide +kernel
 

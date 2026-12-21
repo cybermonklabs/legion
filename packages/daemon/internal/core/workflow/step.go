@@ -183,6 +183,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
 	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
 	row.Completed, row.FailedTasks = at, slices.Clone(r.FailedTasks)
+	row.ReportKey, row.MainFailureRecorded, row.MainFailureNoRun = "", false, false
+	row.MainFailureEntry, row.MainFailureAttempt = 0, 0
 	if endsRetro {
 		row.Rating, row.Reason = r.Rating, r.Reason
 	}
@@ -225,6 +227,14 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		st.settleAttestations()
 		return st.s, st.effects
 	}
+	// A later current report supersedes the earlier run's rejoin guard, not its report or defect.
+	for i := range st.s.Rows {
+		prior := &st.s.Rows[i]
+		if prior.Task == t.ID && prior.Place < t.At && prior.MainFailureRecorded {
+			prior.ReportKey, prior.MainFailureRecorded, prior.MainFailureNoRun = "", false, false
+			prior.MainFailureEntry, prior.MainFailureAttempt = 0, 0
+		}
+	}
 	ended, worked := endingOf(s, t, stands, row, entry)
 	pr := s.PullRequest
 	switch stands {
@@ -245,10 +255,23 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		case VerdictPass:
 			st.moveOn(ti, carried, ended, worked)
 		case VerdictFail:
-			st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
+			if st.recordMergedDefects(t, row, r) {
+				st.goesOnFailed(ti, carried, ended, worked)
+			} else {
+				st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
+			}
 		}
 	case Reviewing:
-		st.settleRound(ti, row, before, at, carried, ended, worked)
+		switch {
+		case st.recordMergedDefects(t, row, r):
+			st.goesOnFailed(ti, carried, ended, worked)
+		case onMain(t) && len(namedFailed(st.s, t, row)) > 0:
+			// No round can send back work on main (rejectedAttestation): the failure returns the
+			// inputs it names that are not on main, as at a test.
+			st.returnWork(ti, 0, carried, "", ended, worked)
+		default:
+			st.settleRound(ti, row, before, at, carried, ended, worked)
+		}
 	}
 	if stands == Retro && r.Rating != 0 {
 		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
@@ -312,12 +335,22 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
+// goesOnFailed moves the task at index ti on as a pass would (moveOn), its run ending failed,
+// returning nowhere: a failure that names only work already on main holds no task, its defects
+// recorded (recordMergedDefects, R7).
+func (st *stepping) goesOnFailed(ti int, carried Handoff, ended Notice, worked StepRecord) {
+	worked.Result = ResultFailed
+	st.moveOn(ti, carried, ended, worked)
+}
+
 // returnWork sends the work of the task at index ti back to the place returnPlace names, with
 // reason for its task, telling the owner the step it left finished (ended), and ends that step's run
 // failed, returning to that place (worked). A task that attests inputs returns the inputs its
 // failure failed instead (returnAttested), its run ending failed, returning nowhere, where it was not
-// already waiting for attestation. That comes before returnPlace. The core counts no review round:
-// the record's counts are the engine's.
+// already waiting for attestation. That comes before returnPlace. A task whose work is already on
+// main never returns (R7): where its failure returns none of its inputs, the defect of its own work
+// is recorded and it goes on as after a pass. The core counts no review round: the record's counts
+// are the engine's.
 //
 // returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
 // task stands at; returnWork keeps target != 0 as a precondition it does not reach. A return to
@@ -334,6 +367,18 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		return
 	}
 	t := st.s.Tasks[ti]
+	if onMain(t) {
+		// The failure holds no task: its defect is recorded and the row marked, as a failure that
+		// names only work on main is (recordMergedDefects), so no settle rejoins t for it.
+		row := rowAt(st.s.Rows, t.ID, t.At, worked.Role)
+		entry, ran := entryRun(st.s.Runs, t.ID, t.At, worked.Role)
+		st.recordDefect(t, t.ID, worked.Role, defectHead(carried.Head, t), carried.Summary, worked.Record, row.ReportKey, true)
+		row.MainFailureRecorded, row.MainFailureNoRun = true, !ran
+		row.MainFailureEntry, row.MainFailureAttempt = entry.Entry, t.JoinAttempt
+		st.s.Rows = putRow(st.s.Rows, row)
+		st.goesOnFailed(ti, carried, ended, worked)
+		return
+	}
 	target := returnPlace(t, returnTo)
 	if target == 0 {
 		return

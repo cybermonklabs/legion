@@ -1,5 +1,6 @@
-import Cores.Workflow.MergedNeverBackStep
+import Cores.Workflow.MergedFailureStandsStep
 import Cores.Workflow.Faults.OnMainOutside
+import Cores.Workflow.Faults.MergedFailureRefusedPlant
 
 /-!
 # MergedSentBack: three steps that send work on main back or take a failure of main, refuted by the guarantee
@@ -16,17 +17,22 @@ into the answer: the same trick as `RevokeOnMain.skipOut`.
   The plant's settle rejoins `i`: running, a join asked, its count raised. The decision made that rejoin the rule, as
   main's engine has it (`workflow/attestation.go:672-677` at 689380f4): the plant's answer is now the copy's own, and
   it meets the guarantee, `i` not sent back from its rejoin (`rejoins_control`).
-- `dropsMainFailure` (R7's refusal): `t`'s tester fails naming `a` and `c`, each on main by its own pull request. The
-  plant takes the report and does nothing: no refusal. It sends nothing back, so only the refusal half of the
-  guarantee (`MergedFailureRefused`) refutes it.
+- `dropsMainFailure` (R7's standing failure): `t`'s tester fails naming `a` and `c`, each on main by its own pull
+  request. The plant takes the report and does nothing: no refusal and no defect. It sends nothing back, so only the
+  standing half of the guarantee (`MergedFailureStands`: one defect of each named task) refutes it.
+- `refusing` (`Faults/MergedFailureRefusedPlant`, #10082's rule 14c) at the same input: the copy before INFRA-3570's
+  spec v129 R7 refused that failure (FAILED_INPUTS_ON_MAIN), recording nothing. The no-refusal clause of
+  `MergedFailureStands` refutes it (`refuses_main_refuted`); `copy_takes_main` is the copy's answer, the failure taken,
+  a defect of `a` and of `c` recorded, `t` gone on as after a pass.
 - `returnsOutside` (`Faults/OnMainOutside`, SeveralMerges' trace): `a` is done and a person merged its branch to main
   outside its own pull request, which stays open (`passedHeadOnMain`); `t`'s tester fails naming `a`. The plant reads
   "on main" as the own pull request alone, so `a` goes back to its implementation step, its count of returns 1.
 
 Each input meets the one contract the statement reads (`Rows.Contract`). Each `fires` theorem is the control that the
 plant's answer fails the half of the guarantee that refutes it; each `copy_` theorem is the control that the copy's own
-answer on the same input keeps the merged task, or refuses the failure, so the plant differs from the copy; `control` is
-the copy meeting the guarantee over every event (`step_merged_never_back`).
+answer on the same input keeps the merged task and takes the failure (INFRA-3570 spec v129 R7: no refusal, its defects
+recorded, the step's task gone on as after a pass), so the plant differs from the copy; `control` is the copy meeting
+the guarantee over every event (`step_merged_never_back`).
 -/
 
 namespace Workflow.Faults.MergedSentBack
@@ -101,11 +107,14 @@ theorem returns_fires :
     ¬ NoneSentBack (ownTester PullRequestMerged) returnsOut := by
   decide +kernel
 
-/-- The copy refuses the failure (FAILED_INPUTS_ON_MAIN) and keeps `b`. -/
+/-- The copy takes the failure (R7) and keeps `b`: no refusal, the defect of `b` recorded, `b` gone on as after a pass. -/
 theorem copy_keeps_own :
     NoneSentBack (ownTester PullRequestMerged) (step (ownTester PullRequestMerged) testerEvent) ∧
-    (step (ownTester PullRequestMerged) testerEvent).2.map (fun f => (f.kind, f.refuse.code)) =
-      [(EffectRefuse, "FAILED_INPUTS_ON_MAIN")] := by
+    (step (ownTester PullRequestMerged) testerEvent).2.all (fun f => f.kind != EffectRefuse) = true ∧
+    ((step (ownTester PullRequestMerged) testerEvent).2.filter (fun f => f.kind == EffectRecordDefect)).map
+      (fun f => f.defect.task) = ["b"] ∧
+    GoesOnAsPass ((ownTester PullRequestMerged).tasks.getD 0 default)
+      ((step (ownTester PullRequestMerged) testerEvent).1.tasks.getD 0 default) := by
   decide +kernel
 
 theorem returns_refuted : ¬ StepMergedNeverBack returnsMerged := by
@@ -206,33 +215,60 @@ def dropsMainFailure (s : State) (e : Event) : State × List Effect :=
 theorem drops_at : dropsMainFailure mainFailure mainFailureEvent = dropsOut := by
   simp only [dropsMainFailure, and_self, ↓reduceIte]
 
-/-- The plant fires: the report is judged and current, it is no late review, its failure names `a` and `c`, both
-merged to main, and the plant neither refuses it nor sends any task back. -/
+/-- The plant fires: the report is taken and current, it is no late review, its failure names `a` and `c`, both merged
+to main, and the plant sends no task back and records no defect. -/
 theorem drops_fires :
-    Workflow.Judged mainFailure tReport ∧ Workflow.Current mainFailure tReport ∧
-    Case.late mainFailure tReport = false ∧
-    failureNames mainFailure tReport = ["a", "c"] ∧
-    (∀ id ∈ failureNames mainFailure tReport, onMain (taskOf mainFailure.tasks id).1 = true) ∧
+    Workflow.Taken mainFailure tReport ∧ Workflow.Current mainFailure tReport ∧
+    Case.late mainFailure tReport = false ∧ SortedUniqueRows mainFailure ∧ SortedUniqueEvidence mainFailure ∧
+    reportedFailureNames mainFailure tReport = ["a", "c"] ∧
+    (∀ id ∈ reportedFailureNames mainFailure tReport, onMain (taskOf mainFailure.tasks id).1 = true) ∧
     NoneSentBack mainFailure dropsOut ∧ dropsOut.2 = [] := by
   decide +kernel
 
-/-- The copy refuses the failure (FAILED_INPUTS_ON_MAIN): its state as it was but for the effect allocator, the key not
-spent. -/
-theorem copy_refuses_main :
-    (step mainFailure mainFailureEvent).1 = { mainFailure with lastEffect := mainFailure.lastEffect + 1 } ∧
-    (step mainFailure mainFailureEvent).2.map (fun f => (f.kind, f.refuse.code)) =
+/-- #10082's refusal at the same input fires: the state as it was but for the effect allocator, the key not spent, one
+refusal FAILED_INPUTS_ON_MAIN. -/
+theorem refuses_main_fires :
+    (Faults.MergedFailureRefusedPlant.refusing mainFailure mainFailureEvent).1 =
+      { mainFailure with lastEffect := mainFailure.lastEffect + 1 } ∧
+    (Faults.MergedFailureRefusedPlant.refusing mainFailure mainFailureEvent).2.map (fun f => (f.kind, f.refuse.code)) =
       [(EffectRefuse, "FAILED_INPUTS_ON_MAIN")] := by
+  decide +kernel
+
+/-- The copy takes the failure (R7): no refusal, its key applied, a defect of `a` and of `c`, nothing sent back, and `t`
+gone on as after a pass. -/
+theorem copy_takes_main :
+    (step mainFailure mainFailureEvent).2.all (fun f => f.kind != EffectRefuse) = true ∧
+    (step mainFailure mainFailureEvent).1.applied =
+      putApplied mainFailure.applied { key := tReport.key, report := tReport.body } ∧
+    ((step mainFailure mainFailureEvent).2.filter (fun f => f.kind == EffectRecordDefect)).map
+      (fun f => f.defect.task) = ["a", "c"] ∧
+    NoneSentBack mainFailure (step mainFailure mainFailureEvent) ∧
+    GoesOnAsPass (mainFailure.tasks.getD 2 default) ((step mainFailure mainFailureEvent).1.tasks.getD 2 default) := by
   decide +kernel
 
 theorem drops_refuted : ¬ StepMergedNeverBack dropsMainFailure := by
   intro h
-  obtain ⟨hJ, hC, hl, hn, hall, -, hnil⟩ := drops_fires
-  have hR := (h _ mainFailureEvent mainFailure_contract).2 rfl hJ hC hl
-    (by show failureNames mainFailure tReport ≠ []; rw [hn]; decide) hall
-  rw [drops_at] at hR
-  obtain ⟨-, f, hf, -⟩ := hR
-  rw [hnil] at hf
-  exact absurd hf (by simp)
+  obtain ⟨hT, hC, hl, hsr, hse, hn, hall, -, hnil⟩ := drops_fires
+  have hS := (h _ mainFailureEvent mainFailure_contract).2 rfl hT hC hl hsr hse
+    (by show reportedFailureNames mainFailure tReport ≠ []; rw [hn]; decide) hall
+  have hb := (hS.2.1 "a" (by show "a" ∈ reportedFailureNames mainFailure tReport; rw [hn]; simp)).1
+  rw [drops_at, hnil] at hb
+  simp at hb
+
+/-- R7 refutes #10082's refusal at the same input: the failure of `a` and `c`, both on main, must stand. -/
+theorem refuses_main_refuted : ¬ StepMergedNeverBack Faults.MergedFailureRefusedPlant.refusing := by
+  intro h
+  obtain ⟨hT, hC, hl, hsr, hse, hn, hall, -, -⟩ := drops_fires
+  have hS := (h _ mainFailureEvent mainFailure_contract).2 rfl hT hC hl hsr hse
+    (by show reportedFailureNames mainFailure tReport ≠ []; rw [hn]; decide) hall
+  have href := hS.1.1
+  have hk := refuses_main_fires.2
+  cases hout : (Faults.MergedFailureRefusedPlant.refusing mainFailure mainFailureEvent).2 with
+  | nil => rw [hout] at hk; cases hk
+  | cons f l =>
+    rw [hout] at hk
+    simp only [List.map_cons, List.cons.injEq, Prod.mk.injEq] at hk
+    exact href f (by rw [hout]; exact List.mem_cons_self) hk.1.1
 
 /-! ## A person's merge outside the own pull request (`Faults/OnMainOutside`) -/
 
@@ -267,11 +303,12 @@ theorem outside_fires :
   decide +kernel
 
 open Workflow.Faults.OnMainOutside in
-/-- The copy refuses the failure (FAILED_INPUTS_ON_MAIN) and keeps `a`. -/
+/-- The copy takes the failure (R7) and keeps `a`: no refusal, the defect of `a` recorded. -/
 theorem copy_keeps_outside :
     NoneSentBack onMainCase (step onMainCase (NewReport 200 failsA)) ∧
-    (step onMainCase (NewReport 200 failsA)).2.map (fun f => (f.kind, f.refuse.code)) =
-      [(EffectRefuse, "FAILED_INPUTS_ON_MAIN")] := by
+    (step onMainCase (NewReport 200 failsA)).2.all (fun f => f.kind != EffectRefuse) = true ∧
+    ((step onMainCase (NewReport 200 failsA)).2.filter (fun f => f.kind == EffectRecordDefect)).map
+      (fun f => f.defect.task) = ["a"] := by
   decide +kernel
 
 theorem outside_refuted : ¬ StepMergedNeverBack returnsOutside := by
@@ -288,9 +325,15 @@ theorem outside_refuted : ¬ StepMergedNeverBack returnsOutside := by
 #guard_msgs in #print axioms rejoins_control
 /-- info: 'Workflow.Faults.MergedSentBack.drops_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms drops_refuted
-/-- info: 'Workflow.Faults.MergedSentBack.copy_refuses_main' depends on axioms: [propext, Classical.choice, Quot.sound]
+/-- info: 'Workflow.Faults.MergedSentBack.refuses_main_fires' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms copy_refuses_main
+#guard_msgs in #print axioms refuses_main_fires
+/-- info: 'Workflow.Faults.MergedSentBack.copy_takes_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms copy_takes_main
+/--
+info: 'Workflow.Faults.MergedSentBack.refuses_main_refuted' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms refuses_main_refuted
 /-- info: 'Workflow.Faults.MergedSentBack.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
 /-- info: 'Workflow.Faults.MergedSentBack.outside_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/

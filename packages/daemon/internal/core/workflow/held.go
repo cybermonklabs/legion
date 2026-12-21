@@ -104,9 +104,10 @@ func mainHead(t Task, pr PullRequest) string {
 
 // applyOnMain ends the hold of a task whose work is on main by applying the task's step as work on
 // main (R7: no more work is asked of a merged task). The task at ti moves on as a report's move does,
-// and its passed head is the head on main. A changed head clears PassedHeadOnMain; the loader
-// currently leaves that field false. The held commit, on no merged head, stays in the implementer's
-// row and the run's end (worked.Commit), where the close's loader reads it as an unmerged head.
+// and its passed head is the head on main. A changed head clears PassedHeadOnMain, which the loader
+// sets only while its base's ancestry holds that same head. The held commit, on no merged head,
+// stays in the implementer's row and the run's end (worked.Commit), where the close's loader reads
+// it as an unmerged head.
 func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Notice, worked StepRecord, head string) {
 	st.s.MovedAt = at
 	st.moveOn(ti, carried, ended, worked)

@@ -259,10 +259,12 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
       (fun _ hM _ c n w hq hk => by
         obtain ⟨m1, m2, m3, -⟩ := moved_task hc hM hq
         exact parts.moveOn P _ _ c n w hk m1 m2 m3)
-      (fun hC hM _ c reason n w hq hk => by
+      (fun hC hM _ rt c reason n w hrt hq hk => by
         obtain ⟨m1, m2, m3, m4⟩ := moved_task hc hM hq
-        exact parts.returnWork P _ _ _ c reason n w hk m1 m2 m3
-          (fun hr => stepAt_before m3 hr (by rw [m4]; exact returnTo_lt hc hC hr)))
+        refine parts.returnWork P _ _ rt c reason n w hk m1 m2 m3 (fun hr => ?_)
+        rcases hrt with rfl | rfl
+        · exact stepAt_before m3 hr (by rw [m4]; exact returnTo_lt hc hC hr)
+        · exact absurd hr (by decide))
       (fun _ hM _ row before at' c n w hq hk => by
         obtain ⟨m1, m2, m3, -⟩ := moved_task hc hM hq
         exact parts.settleRound P _ _ row before at' c n w hk m1 m2 m3)

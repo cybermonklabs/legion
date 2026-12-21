@@ -6,8 +6,10 @@ import Cores.Workflow.Rows.Fixtures
 
 The re-check of row 5 built step functions that meet `ReturnRule` while getting the start wrong: `wrongReturnStarts`
 owes the start at another place, role, claim and entry, its open dropped; `duplicateReturnStarts` owes every start
-twice. `Faults/ReviewReturnRefused.lean` refuses each by `ReturnWhole`. `fixing` is the fixture they run on: task `b`
-of `LEG-7` at its fixer's step 2, after its coder's step 1, both of the type implementation, before its implementer.
+twice. `ReturnRule` fixes the whole output of a task whose work is already on main (R7: its defect recorded, it goes on
+as after a pass), so each mutant is the copy's `returnWork` there and corrupts only the return of a task whose work is
+not on main. `Faults/ReviewReturnRefused.lean` refuses each by `ReturnWhole`. `fixing` is the fixture they run on: task
+`b` of `LEG-7` at its fixer's step 2, after its coder's step 1, both of the type implementation, before its implementer.
 -/
 
 namespace Workflow.Faults.ReviewReturnSol
@@ -32,9 +34,18 @@ def wrongPayload (e : Effect) : Effect :=
                                 movedBack := false, failed := default },
            «open» := default }
 
+/-- The return branch of a conclusion `ReturnRule` and the `ReturnExact` statements share, read where the task's work
+is not on main: the refusals run on fixtures whose task is not on main. -/
+theorem offMain {m : Bool} {A B : Prop} (h : (m = true ∧ A) ∨ (m = false ∧ B)) (hm : m = false) : B := by
+  rcases h with ⟨h1, -⟩ | ⟨-, h2⟩
+  · rw [hm] at h1
+    cases h1
+  · exact h2
+
+/-- The copy's return where the task's work is on main; elsewhere every effect's start corrupted. -/
 def wrongReturnStarts : ReturnFn := fun st ti rt c reason ended worked =>
   let out := returnWork st ti rt c reason ended worked
-  { out with effects := out.effects.map wrongPayload }
+  if onMain (st.s.tasks.getD ti default) then out else { out with effects := out.effects.map wrongPayload }
 
 theorem wrong_count (id : String) (l : List Effect) :
     (l.map wrongPayload).countP (isStart id) = l.countP (isStart id) := by
@@ -46,9 +57,16 @@ theorem wrong_ends {l : List Effect} {d : Int64} (h : EndsFailed l d) : EndsFail
 
 theorem wrong_starts_satisfy_return_rule : ReturnRule wrongReturnStarts := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hd, hp, hs, hc0, he, hn⟩ :=
-    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  refine ⟨hd, hp, ?_, hc0, wrong_ends he, ?_⟩
+  simp only []
+  rcases return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt with
+    ⟨hm, hout⟩ | ⟨hm, hd, hp, hs, hc0, he, hn⟩
+  · exact Or.inl ⟨hm, (ite_eq_left hm).trans hout⟩
+  have hW : wrongReturnStarts st ti rt c reason ended worked =
+      { returnWork st ti rt c reason ended worked with
+        effects := (returnWork st ti rt c reason ended worked).effects.map wrongPayload } :=
+    ite_eq_right (Bool.eq_false_iff.mp hm)
+  rw [hW]
+  refine Or.inr ⟨hm, hd, hp, ?_, hc0, wrong_ends he, ?_⟩
   · change starts _ st < ((returnWork st ti rt c reason ended worked).effects.map wrongPayload).countP (isStart _)
     rw [wrong_count]
     exact hs
@@ -119,15 +137,23 @@ theorem duplicate_last {l : List Effect} {e : Effect} (hl : l.getLast? = some e)
       · rw [List.getLast?_cons_of_ne_nil hne]
         exact hi
 
+/-- The copy's return where the task's work is on main; elsewhere every start owed twice. -/
 def duplicateReturnStarts : ReturnFn := fun st ti rt c reason ended worked =>
   let out := returnWork st ti rt c reason ended worked
-  { out with effects := duplicateStarts out.effects }
+  if onMain (st.s.tasks.getD ti default) then out else { out with effects := duplicateStarts out.effects }
 
 theorem duplicate_starts_satisfy_return_rule : ReturnRule duplicateReturnStarts := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hd, hp, hs, hc0, ⟨e, he, hek, her, hed⟩, hn⟩ :=
-    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  refine ⟨hd, hp, ?_, hc0, ⟨e, duplicate_last he hek, hek, her, hed⟩, ?_⟩
+  simp only []
+  rcases return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt with
+    ⟨hm, hout⟩ | ⟨hm, hd, hp, hs, hc0, ⟨e, he, hek, her, hed⟩, hn⟩
+  · exact Or.inl ⟨hm, (ite_eq_left hm).trans hout⟩
+  have hW : duplicateReturnStarts st ti rt c reason ended worked =
+      { returnWork st ti rt c reason ended worked with
+        effects := duplicateStarts (returnWork st ti rt c reason ended worked).effects } :=
+    ite_eq_right (Bool.eq_false_iff.mp hm)
+  rw [hW]
+  refine Or.inr ⟨hm, hd, hp, ?_, hc0, ⟨e, duplicate_last he hek, hek, her, hed⟩, ?_⟩
   · change starts _ st < (duplicateStarts _).countP (isStart _)
     rw [duplicate_count]
     change count _ _ < count _ _ at hs

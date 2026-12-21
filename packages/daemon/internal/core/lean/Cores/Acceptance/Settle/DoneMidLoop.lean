@@ -39,7 +39,7 @@ def midOut : Stepping :=
 theorem mid_facts :
     ¬ AttestationComplete midCase.s (midCase.s.tasks.getD 0 default) ∧
     ((finishedTasks midCase.s).getD 0 default).state = TaskPassed ∧
-    SettleAttest.MovesOn midCase.s (midCase.s.tasks.getD 1 default) ∧
+    SettleAttest.MovesOn midCase.s (settleAt midCase 1).s (midCase.s.tasks.getD 1 default) ∧
     ¬ GateRead (midCase.s.tasks.getD 1 default) ∧
     ((settleAttestations midCase).s.tasks.getD 0 default).state = TaskPassed ∧
     ((settleAttestations midCase).s.tasks.getD 1 default).state = TaskPassed ∧

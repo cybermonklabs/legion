@@ -33,7 +33,7 @@ def openGateCase : Stepping :=
     effects := [], «at» := 0 }
 
 theorem gate_facts :
-    SettleAttest.MovesOn openGateCase.s (openGateCase.s.tasks.getD 0 default) ∧
+    SettleAttest.MovesOn openGateCase.s (settleAt openGateCase 0).s (openGateCase.s.tasks.getD 0 default) ∧
     GateRead (openGateCase.s.tasks.getD 0 default) ∧
     ((settleAttestations openGateCase).s.tasks.getD 0 default).«at» = 2 ∧
     (settleAttestations openGateCase).effects.map (·.kind) =

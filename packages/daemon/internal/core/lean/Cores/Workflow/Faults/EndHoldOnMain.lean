@@ -1,5 +1,5 @@
 import Cores.Workflow.HeldCompletion
-import Cores.Workflow.MergedNeverBackStep
+import Cores.Workflow.MergedFailureStandsStep
 
 /-!
 # EndHoldOnMain: the hold's end as a refusal of a task on main, and a guarantee that excepts it

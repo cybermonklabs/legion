@@ -725,11 +725,11 @@ func TestLean_Faults_RerunWithdrawsOwe_control_here(t *testing.T) {
 }
 
 var saMergedNeverBackStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergedNeverBackStep",
-	"Workflow.step_merged_never_back", "Workflow.run_merged_never_back",
+	"Workflow.step_none_sent_back", "Workflow.run_merged_never_back",
 	"Workflow.step_flag_at_loaded_head", "Workflow.run_flag_at_loaded_head", "Workflow.run_merged_stays")
 
-func TestLean_step_merged_never_back(t *testing.T) {
-	saMergedNeverBackStep.Check(t, "Workflow.step_merged_never_back")
+func TestLean_step_none_sent_back(t *testing.T) {
+	saMergedNeverBackStep.Check(t, "Workflow.step_none_sent_back")
 }
 func TestLean_run_merged_never_back(t *testing.T) {
 	saMergedNeverBackStep.Check(t, "Workflow.run_merged_never_back")
@@ -765,7 +765,8 @@ var saMergedSentBack = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults
 	"Workflow.Faults.MergedSentBack.returns_fires", "Workflow.Faults.MergedSentBack.returns_refuted",
 	"Workflow.Faults.MergedSentBack.copy_keeps_own", "Workflow.Faults.MergedSentBack.rejoins_control",
 	"Workflow.Faults.MergedSentBack.drops_fires", "Workflow.Faults.MergedSentBack.drops_refuted",
-	"Workflow.Faults.MergedSentBack.copy_refuses_main", "Workflow.Faults.MergedSentBack.control",
+	"Workflow.Faults.MergedSentBack.refuses_main_fires", "Workflow.Faults.MergedSentBack.copy_takes_main",
+	"Workflow.Faults.MergedSentBack.refuses_main_refuted", "Workflow.Faults.MergedSentBack.control",
 	"Workflow.Faults.MergedSentBack.outside_fires", "Workflow.Faults.MergedSentBack.outside_refuted",
 	"Workflow.Faults.MergedSentBack.copy_keeps_outside")
 
@@ -831,8 +832,14 @@ func TestLean_Faults_MergedSentBack_drops_fires(t *testing.T) {
 func TestLean_Faults_MergedSentBack_drops_refuted(t *testing.T) {
 	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.drops_refuted")
 }
-func TestLean_Faults_MergedSentBack_copy_refuses_main(t *testing.T) {
-	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.copy_refuses_main")
+func TestLean_Faults_MergedSentBack_refuses_main_fires(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.refuses_main_fires")
+}
+func TestLean_Faults_MergedSentBack_copy_takes_main(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.copy_takes_main")
+}
+func TestLean_Faults_MergedSentBack_refuses_main_refuted(t *testing.T) {
+	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.refuses_main_refuted")
 }
 func TestLean_Faults_MergedSentBack_control(t *testing.T) {
 	saMergedSentBack.Check(t, "Workflow.Faults.MergedSentBack.control")

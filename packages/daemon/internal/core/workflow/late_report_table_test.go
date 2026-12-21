@@ -39,14 +39,18 @@ func lateReportState(completed, aMerged bool) State {
 	}
 }
 
-// Row 7 refuses a current report whose failure names only work on main, and takes a late one as main
-// takes it: the copy's Faults/LateReportTaken.lean controls, case by case. The late report of a
-// failure of merged a is taken (its step is recorded, nothing refused); the same report once the row completed is
-// current and refused FAILED_INPUTS_ON_MAIN, alone; and with a's pull request open the late report is taken. The
-// whole effect list of each is the copy's to answer (TestStepAgreesWithLean/late_report_of_merged_input_taken).
+// Row 7 takes a current report whose failure names only work on main as standing, recording a defect
+// of that work (R7), and takes a late one as main takes it, recording none: the copy's
+// Faults/LateReportTaken.lean controls, case by case, with R7's answer for the current report. The
+// late report of a failure of merged a is taken (its step is recorded, no defect, nothing refused);
+// the same report once the row completed is current: it is taken, a's defect is recorded and c's step
+// ends; and with a's pull request open the late report is taken. The late report's whole effect list
+// is the copy's to answer (TestStepAgreesWithLean/late_report_of_merged_input_taken).
 //
-// The fault it catches is row 7's refusal reaching a late report (ClassifyC's row 5a.1).
-func TestRowSevenRefusesACurrentReportOfMergedWorkAndTakesALateOne(t *testing.T) {
+// The faults it catches are R7's defect reaching a late report, whose failure the review already took
+// (ClassifyC's row 5a.1 was the refusal reaching it), and a current report of merged work refused or
+// recording no defect.
+func TestRowSevenTakesACurrentReportOfMergedWorkWithItsDefectAndALateOneWithout(t *testing.T) {
 	t.Parallel()
 	report := Report{Key: "rev-late", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1,
 		Commit: "c1", Summary: "review", Body: `{"review":1}`, Record: "rec-rev", Version: 1,
@@ -54,27 +58,25 @@ func TestRowSevenRefusesACurrentReportOfMergedWorkAndTakesALateOne(t *testing.T)
 	for _, tc := range []struct {
 		name               string
 		completed, aMerged bool
-		code               string
+		// step is the effect that records the report's step where it is taken; defect says a's
+		// defect is recorded.
+		step   EffectKind
+		defect bool
 	}{
-		{name: "late, a merged after its return", aMerged: true},
-		{name: "control: current, a merged", completed: true, aMerged: true, code: "FAILED_INPUTS_ON_MAIN"},
-		{name: "control: late, a still open"},
+		{name: "late, a merged after its return", aMerged: true, step: EffectReportStep},
+		{name: "control: current, a merged", completed: true, aMerged: true, step: EffectEndStep, defect: true},
+		{name: "control: late, a still open", step: EffectReportStep},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, effects := Step(lateReportState(tc.completed, tc.aMerged), NewReport(200, report))
-			var kinds []EffectKind
-			code := ""
-			for _, e := range effects {
-				kinds = append(kinds, e.Kind)
-				if e.Kind == EffectRefuse {
-					code = e.Refuse.Code
-				}
+			kinds := effectKinds(effects)
+			defects := recordedDefects(effects)
+			if slices.Contains(kinds, EffectRefuse) || !slices.Contains(kinds, tc.step) {
+				t.Fatalf("the report's effects = %v, want it taken, its step recorded by %s", kinds, tc.step)
 			}
-			taken := code == "" && slices.Contains(kinds, EffectReportStep)
-			refusedAlone := code != "" && len(kinds) == 1
-			if code != tc.code || tc.code == "" && !taken || tc.code != "" && !refusedAlone {
-				t.Fatalf("the report's effects = %v (refusal %q), want refusal %q, and the report's step where it is taken", kinds, code, tc.code)
+			if recorded := len(defects) == 1 && defects[0].Task == "a"; recorded != tc.defect || !recorded && len(defects) != 0 {
+				t.Fatalf("the report recorded the defects %+v, want a's defect %t", defects, tc.defect)
 			}
 		})
 	}

@@ -90,7 +90,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	lines := linesOf(stored)
 	for _, l := range lines {
-		task, err := c.task(ctx, tx, *issue, l)
+		task, err := c.task(ctx, tx, *issue, stored, l)
 		if err != nil {
 			return workflow.State{}, err
 		}
@@ -117,6 +117,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.Runs, err = c.runs(ctx, tx, *issue, lines, s.Tasks, e.Report.Claim); err != nil {
 		return workflow.State{}, err
 	}
+	dropStartedNoRunMarks(s.Rows, s.Runs)
 	if s.Entries, err = c.entries(ctx, tx, issue.Key); err != nil {
 		return workflow.State{}, err
 	}
@@ -248,10 +249,12 @@ func reportTask(s workflow.State, r workflow.Report) string {
 // task is l's task as the core reads it: its line, place and standing, its counts of returns, the
 // owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
 // waits for, whether a running task's join wait has no task_branch row of the issue's generation and
-// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head
-// of its own pull request, and whether it merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge).
-func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
+// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), the state and head
+// of its own pull request, whether it merged into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge), and
+// whether its base holds its passed head (PassedHeadOnMain): the base that pull request records,
+// else the one stored, the issue's plan, gives (record.StoredPlan.TaskBase, record.PlanTask.HeldOnBase).
+func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
 		return workflow.Task{}, err
@@ -282,6 +285,16 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+	}
+	// The base holds the passed head while the answer of the read of the base is of the task's base
+	// now, the branch this pull request targets where the record holds its base, else the plan's
+	// (record.StoredPlan.TaskBase), and of the task's passed head.
+	if l.task.PassedHead != "" && l.task.PassedHeadOnBase == l.task.PassedHead {
+		base, err := stored.TaskBase(issue, l.task.Task, pr)
+		if err != nil {
+			return workflow.Task{}, err
+		}
+		t.PassedHeadOnMain = l.task.HeldOnBase(issue.Repo, base)
 	}
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, t.State == workflow.TaskHeldForChildren); err != nil {
 		return workflow.Task{}, err
@@ -520,7 +533,7 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 		}
 		place := l.rowPlace(row)
 		own[key{l.task.Task, place, row.Role}] = true
-		if read, ok := rowAt(l, place, row); ok {
+		if read, ok := rowAt(l, place, row, issue.Generation); ok {
 			rows = append(rows, read)
 		}
 	}
@@ -530,7 +543,7 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 				if l.role(p) != row.Role || own[key{l.task.Task, p, row.Role}] {
 					continue
 				}
-				if read, ok := rowAt(l, p, row); ok {
+				if read, ok := rowAt(l, p, row, issue.Generation); ok {
 					rows = append(rows, read)
 				}
 			}
@@ -544,15 +557,34 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 
 // rowAt is row as the core reads it at place of l, false where place is no place of l or the row
 // holds nothing the core reads.
-func rowAt(l line, place int64, row record.PhaseRow) (workflow.Row, bool) {
+func rowAt(l line, place int64, row record.PhaseRow, generation uint64) (workflow.Row, bool) {
 	if place == 0 {
 		return workflow.Row{}, false
 	}
 	read := workflow.Row{Task: l.task.Task, Place: place, Role: string(row.Role), Claim: string(row.Claim),
 		Commit: row.HandoffCommit, Verdict: row.Verdict, Summary: row.Summary, Record: row.HandoffRecord,
 		Version: int64(row.HandoffVersion), Report: row.HandoffReport, Session: row.HandoffSession, Completed: TimeOf(row.CompletedAt),
-		Decision: decisionOf(row.Decision), ReviewedHead: row.ReviewedHead, Reviews: reviewsOf(row.Reviews)}
+		Decision: decisionOf(row.Decision), ReviewedHead: row.ReviewedHead, Reviews: reviewsOf(row.Reviews),
+		ReportKey: row.HandoffKey}
+	if row.MainFailureDefectID != 0 && row.MainFailureGeneration == int64(generation) &&
+		row.MainFailureTask == l.task.Task && row.MainFailurePlace == place && row.HandoffKey != "" {
+		read.MainFailureRecorded = true
+		read.MainFailureEntry, read.MainFailureAttempt, read.MainFailureNoRun = row.MainFailureEntry, row.MainFailureAttempt, row.MainFailureNoRun
+	}
 	return read, !reflect.DeepEqual(read, workflow.Row{Task: read.Task, Place: read.Place, Role: read.Role})
+}
+
+// dropStartedNoRunMarks clears the mark of a failure recorded while its step had no run once that
+// step has a run: the run is not the one the failure was recorded for.
+func dropStartedNoRunMarks(rows []workflow.Row, runs []workflow.Run) {
+	for i := range rows {
+		row := &rows[i]
+		if row.MainFailureNoRun && slices.ContainsFunc(runs, func(r workflow.Run) bool {
+			return r.Task == row.Task && r.Place == row.Place && r.Role == row.Role
+		}) {
+			row.MainFailureRecorded, row.MainFailureNoRun, row.MainFailureEntry, row.MainFailureAttempt = false, false, 0, 0
+		}
+	}
 }
 
 // signOffRows is the row of each owner's acceptance that signOffs, the sign-offs the record holds

@@ -151,6 +151,9 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 				if err := e.store.SetPassedHead(ctx, tx, issue.Key, issue.Generation, w.Task, head); err != nil {
 					return err
 				}
+				if err := record.EnqueueBaseAncestryRead(ctx, tx, e.store, issue.Key, issue.Generation, e.now()); err != nil {
+					return err
+				}
 			}
 			task, _ := s.plan.TaskOf(w.Task)
 			if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, w.Task, head, task.JoinedInputs); err != nil {
