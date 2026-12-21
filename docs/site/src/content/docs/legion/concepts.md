@@ -776,6 +776,14 @@ Legion uses GitHub's own review mechanisms rather than labels:
   refused `HANDOFF_NOT_CURRENT_STEP`: no task moves and no completion fact is recorded, its key
   stays unspent, and the worker ends its turn without completing. The daemon tells the claim of a
   plan's task it owes nothing.
+- **A completion while its task waits for its join** is refused (`HANDOFF_JOIN_WAITING`) and
+  changes nothing; its key stays unspent. A step that waits for the join of its task's needs has no
+  run until that join ends, so a completion of it is of a run from before the join: a run a rejoin
+  ended, or the run of a task that was stopped, removed from the plan and given again. The workflow
+  refuses such a completion wherever the issue stands at the step it reports, whatever the step's
+  type and whether the plan attests; a completion of another step of the task is answered as the
+  item above says, and one of a step the task already left as any such completion. The worker ends
+  its turn without completing, and the step's next task comes once the join ends.
 - **An implementer's completion without an eligible own pull request** is refused (`HANDOFF_NO_PULL_REQUEST`).
   For an open pull request, the head must match the completion's commit.
   An eligible recorded merge of the change's own pull request can permit completion.

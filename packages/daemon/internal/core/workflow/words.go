@@ -63,6 +63,14 @@ func notCurrentStepWords(role, task, issue string, at int64, stands Phase) strin
 		role, place, of) + NotCurrentStepInstruction
 }
 
+func joinWaitingWords(issue, task string) string {
+	work := issue
+	if task != "" {
+		work = fmt.Sprintf("task %s of %s", task, issue)
+	}
+	return fmt.Sprintf("%s waits for its join, so its step has no run until the join ends: this completion is of a run from before the join, and it reports no step that stands. Nothing was recorded; end this turn without completing", work)
+}
+
 func unraisedEntryWords(issue, role string, p Phase, current, serving int64) string {
 	return fmt.Sprintf("this completion is of entry %d of phase %s of %s, and the %s's phases row is on entry %d: the daemon raises that entry in the transaction that composes the entry's task, so no task it hands out carries an entry above it. Nothing was recorded; end this turn without completing and tell the architect",
 		serving, p, issue, role, current)

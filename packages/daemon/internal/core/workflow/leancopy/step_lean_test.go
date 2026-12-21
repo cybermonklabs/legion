@@ -2239,7 +2239,7 @@ var stepRules = []string{
 	"refuse INVALID_RETURN_TO",
 	"refuse HANDOFF_ALREADY_RECORDED", "refuse HANDOFF_NO_RUN", "refuse HANDOFF_STALE_GENERATION",
 	"refuse ACCEPTANCE_IS_SIGN_OFF", "refuse HANDOFF_NOT_CURRENT_PHASE", "refuse HANDOFF_NOT_THE_STEPS_WORKER",
-	"refuse HANDOFF_RUN_SUPERSEDED", "refuse HANDOFF_NOT_CURRENT_STEP",
+	"refuse HANDOFF_RUN_SUPERSEDED", "refuse HANDOFF_NOT_CURRENT_STEP", "refuse HANDOFF_JOIN_WAITING",
 	"refuse HANDOFF_STALE_ENTRY", "refuse TREE_LINGERING", "refuse RETURN_REFUSED",
 	"refuse HANDOFF_HEAD_MERGED_FORWARD", "refuse FAILED_TASKS_UNEXPECTED", "refuse FAILED_TASKS_NEED_FAILURE",
 	"refuse FAILED_TASK_INVALID", "refuse FAILED_TASKS_REQUIRED", "refuse FAILED_TASKS_NEED_REJECTION",
@@ -4350,6 +4350,57 @@ func stepCases() []stepCase {
 			events: []workflow.Event{settleFixpointPasses(), workflow.NewSettle(5)},
 			check:  settleFixpointLeft(1, 1, workflow.TaskRunning, workflow.WaitJoin),
 		},
+		{
+			// Rule 9b, the copy's JoinWaitingRules and Faults/LateReportJoinWait.lean: x waits for its join at its
+			// planner's step, and its planner completes the run from before the join. The report is refused 409
+			// HANDOFF_JOIN_WAITING, its key unspent, x still waiting for its join at place 1. A core without the rule
+			// takes it and moves x to place 2 with no wait and joined head "".
+			name:   "join_wait_late_report_refused",
+			start:  lateJoinWait(),
+			events: []workflow.Event{workflow.NewReport(200, lateJoinReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				x := states[0].Tasks[1]
+				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Status != 409 ||
+					effects[0][0].Refuse.Code != "HANDOFF_JOIN_WAITING" || len(states[0].Applied) != 0 ||
+					x.At != 1 || x.Wait != workflow.WaitJoin {
+					t.Errorf("the late report of x's planner answered %+v, leaving applied %+v and x at %d waiting %q; "+
+						"want one refusal 409 HANDOFF_JOIN_WAITING, its key unspent, x at 1 waiting for its join",
+						effects[0], states[0].Applied, x.At, x.Wait)
+				}
+			},
+		},
+		{
+			// The control (Faults/LateReportJoinWait.control_open): the same facts while the run is open and x waits
+			// for nothing. The report is taken: x at place 2.
+			name:   "join_wait_control_open_run_taken",
+			start:  lateJoinOpen(),
+			events: []workflow.Event{workflow.NewReport(200, lateJoinReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				for _, f := range effects[0] {
+					if f.Kind == workflow.EffectRefuse {
+						t.Errorf("the report of x's open run was refused %+v; want it taken", f.Refuse)
+					}
+				}
+				if x := states[0].Tasks[1]; x.At != 2 || len(states[0].Applied) != 1 {
+					t.Errorf("the report of x's open run left x at %d and applied %+v; want x at 2 and its key spent",
+						x.At, states[0].Applied)
+				}
+			},
+		},
+		{
+			// The control of a stopped task (Faults/LateReportJoinWait.control_stopped): x held, as the core reads a
+			// stopped task, with no wait. Its planner's report is refused 409 HANDOFF_NOT_CURRENT_PHASE, spent.
+			name:   "join_wait_control_stopped_refused",
+			start:  lateJoinStopped(),
+			events: []workflow.Event{workflow.NewReport(200, lateJoinReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse ||
+					effects[0][0].Refuse.Code != "HANDOFF_NOT_CURRENT_PHASE" || len(states[0].Applied) != 1 {
+					t.Errorf("the stopped x's planner report answered %+v, leaving applied %+v; want one refusal 409 "+
+						"HANDOFF_NOT_CURRENT_PHASE, its key spent", effects[0], states[0].Applied)
+				}
+			},
+		},
 	}
 }
 
@@ -4451,6 +4502,44 @@ func settleFixpointLeft(step, task int, state workflow.TaskState, wait string) f
 			t.Fatalf("the settle left %s %s, wait %q; want %s, wait %q", x.ID, x.State, x.Wait, state, wait)
 		}
 	}
+}
+
+// lateJoinWait is the copy's Faults/LateReportJoinWait.lateWait: a is done at head-a; x needs a and stands at place 1,
+// its planner's step, running and waiting for its join at attempt 1 with no joined head; the run of x's planner at
+// entry 1 is in the record and not open.
+func lateJoinWait() workflow.State {
+	input := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "ia", Implements: true}
+	planner := workflow.LineStep{Phase: workflow.Planning, Role: workflow.Planner, Claim: "p"}
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}
+	return workflow.State{Issue: "L-1", Generation: 3, Owner: "L-1/architect", RunningAgentsKnown: true, LastEffect: 4,
+		Tasks: []workflow.Task{
+			{ID: "a", Line: []workflow.LineStep{input}, At: 1, State: workflow.TaskDone, PassedHead: "head-a"},
+			{ID: "x", Line: []workflow.LineStep{planner, impl}, At: 1, State: workflow.TaskRunning, Needs: []string{"a"},
+				Wait: workflow.WaitJoin, JoinAttempt: 1}},
+		Runs: []workflow.Run{{Task: "x", Place: 1, Role: workflow.Planner, Claim: "p", Entry: 1, Given: true,
+			Phase: workflow.Planning}},
+	}
+}
+
+// lateJoinOpen is lateJoinWait with the run of x's planner open and x waiting for nothing.
+func lateJoinOpen() workflow.State {
+	s := lateJoinWait()
+	s.Tasks[1].Wait = ""
+	s.OpenRuns = []workflow.OpenRun{{Generation: 3, Task: "x", Place: 1, Role: workflow.Planner, Claim: "p", Entry: 1}}
+	return s
+}
+
+// lateJoinStopped is lateJoinWait with x stopped: held, as the core reads a stopped task, and waiting for nothing.
+func lateJoinStopped() workflow.State {
+	s := lateJoinWait()
+	s.Tasks[1].State, s.Tasks[1].Wait = workflow.TaskHeld, ""
+	return s
+}
+
+// lateJoinReport is the completion of x's planner's run, entry 1 of generation 3.
+func lateJoinReport() workflow.Report {
+	return workflow.Report{Key: "planner-late", Claim: "p", Role: workflow.Planner, Task: "x", Generation: 3, Serving: 3,
+		Entry: 1, Record: "rec-plan", Version: 1, Session: "s-p", Body: "plan"}
 }
 
 // mergedUnreadHead is #9982's state: a is done at head-a; c needs a, passed at head-c, its record only

@@ -363,18 +363,18 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8, l9⟩ := RefusedLater.bools hR
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     rw [hsite] at l2
-    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
+    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8 l9
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
       takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, l9, fwk]
     simp only [apply_ite Id.run, Id.run_pure, apply_ite report.settleStep]
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
@@ -419,6 +419,9 @@ marked spent adds (r.Key, r.Body) to Applied ...; an unspent one does not"):
 
 - rule 4 (doc.go:442), the architect: 409 ACCEPTANCE_IS_SIGN_OFF, spent;
 - rules 5 and 6 (doc.go:443-445), r's scope no task of the state, or T passed: 409 HANDOFF_NOT_CURRENT_PHASE, spent;
+- rule 9b, a current report of a task that waits for its join (`JoinWaiting`): 409 HANDOFF_JOIN_WAITING, unspent. It
+  comes before rules 11 to 16, so each of their clauses below reads a report rule 9b passes (`¬ JoinWaiting`); rule 10
+  reads only a report that is not current, which rule 9b never refuses;
 - rule 10 (doc.go:465-469), neither current nor left its phase: 409 HANDOFF_NOT_CURRENT_PHASE, spent;
 - rule 11 (doc.go:472), Lingers: 409 TREE_LINGERING, spent;
 - rule 13 (doc.go:475-477): 409 RETURN_REFUSED, spent;
@@ -434,20 +437,23 @@ def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop 
   (Serves s r → r.role ≠ Architect → (taskIndex s.tasks (scopeTask s r)).2 = true →
     (Case.task s r).state = TaskPassed → RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
   (Judged s r → ¬ Current s r → ¬ Left s r → RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
-  (Judged s r → Current s r ∨ Left s r → s.lingers = true → RefusedSpent s r "TREE_LINGERING" out) ∧
-  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ReturnRefused s r →
+  (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = true →
+    RefusedSpent s r "TREE_LINGERING" out) ∧
+  (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = false → ReturnRefused s r →
     RefusedSpent s r "RETURN_REFUSED" out) ∧
-  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ForwardFenced s r →
-    RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" out) ∧
-  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
-    AttestationRefused s r → Refused s 409 (AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r
+  (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = false → ¬ ReturnRefused s r →
+    ForwardFenced s r → RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" out) ∧
+  (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = false → ¬ ReturnRefused s r →
+    ¬ ForwardFenced s r → AttestationRefused s r →
+    Refused s 409 (AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r
       (Case.current s r) (Case.late s r)) out) ∧
-  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
-    ¬ AttestationRefused s r → BodyMismatch s r →
+  (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = false → ¬ ReturnRefused s r →
+    ¬ ForwardFenced s r → ¬ AttestationRefused s r → BodyMismatch s r →
     Refused s 400 (if Takes s r then "HANDOFF_REPORT_REQUIRED" else "HANDOFF_REPORT_UNEXPECTED") out) ∧
-  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
-    ¬ AttestationRefused s r → ¬ BodyMismatch s r → RatingMismatch s r →
-    Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out)
+  (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = false → ¬ ReturnRefused s r →
+    ¬ ForwardFenced s r → ¬ AttestationRefused s r → ¬ BodyMismatch s r → RatingMismatch s r →
+    Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out) ∧
+  (Judged s r → JoinWaiting s r → Refused s 409 "HANDOFF_JOIN_WAITING" out)
 
 /-- Clause 5b. Where the run's task runs at the run's place and waits for nothing (`runsFreeAt`), it sends the
 entry again: it resends an already owed entry without opening a second obligation, else it owes it. Where that task
@@ -1129,14 +1135,14 @@ def RepeatsReceipt : Prop :=
   (newestReceipt s.receipts r.claim r.commit).generation ≠ 0 ∧
   (newestReceipt s.receipts r.claim r.commit).generation = s.generation
 
-/-- Group 1, rule 14a: rules 10 to 13 pass a current report, and the merge forward's fence refuses it. -/
+/-- Group 1, rule 14a: rules 9b and 10 to 13 pass a current report, and the merge forward's fence refuses it. -/
 def Fenced : Prop :=
-  Judged s r ∧ Current s r ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧ ForwardFenced s r
+  Judged s r ∧ Current s r ∧ ¬ JoinWaiting s r ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧ ForwardFenced s r
 
-/-- Group 1, rule 14c: rules 10 to 14a pass, and the inputs the step attests refuse the report. -/
+/-- Group 1, rule 14c: rules 9b and 10 to 14a pass, and the inputs the step attests refuse the report. -/
 def AttestRefused : Prop :=
-  Judged s r ∧ (Current s r ∨ Left s r) ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧ ¬ ForwardFenced s r ∧
-    AttestationRefused s r
+  Judged s r ∧ (Current s r ∨ Left s r) ∧ ¬ JoinWaiting s r ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧
+    ¬ ForwardFenced s r ∧ AttestationRefused s r
 
 instance : Decidable (Valid s r) := by unfold Valid; infer_instance
 instance : Decidable (Passing s t r) := by unfold Passing; infer_instance
@@ -1420,20 +1426,21 @@ theorem clause5b {s : State} {t : Core.Time} {r : Report} (h : StaleEntryBehind 
 
 theorem clause_fenced {s : State} {t : Core.Time} {r : Report} (h : Fenced s r) :
     RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" (report s t r) := by
-  obtain ⟨hJ, hc, hl, hRet, hF⟩ := h
+  obtain ⟨hJ, hc, hjw, hl, hRet, hF⟩ := h
   have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
   have fe := hJ.entry_bools
   have fc : Case.current s r = true := hc
+  have hj := joinWaiting_bool_not hjw hc
   have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
   have hw := returnBool_not hRet
   rw [hsite] at hw
   have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = true := by
     simpa only [ForwardFenced, fc] using hF
   have hrep : ∃ w, report s t r = refuseSpent { s, effects := [], «at» := t } r "HANDOFF_HEAD_MERGED_FORWARD" w := by
-    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl, hF']
+    navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hj, hl, hF']
     exact ⟨_, rfl⟩
   obtain ⟨w, hw'⟩ := hrep
   rw [hw']
@@ -1442,7 +1449,7 @@ theorem clause_fenced {s : State} {t : Core.Time} {r : Report} (h : Fenced s r) 
 theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : AttestRefused s r) :
     Refused s 409 (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
       (Case.late s r)).2.1 (report s t r) := by
-  obtain ⟨hJ, hcl, hl, hRet, hF, hAt⟩ := h
+  obtain ⟨hJ, hcl, hjw, hl, hRet, hF, hAt⟩ := h
   have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
   have fwk := OfTheWorker.bool hJ.1
@@ -1451,6 +1458,7 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
   have hw := returnBool_not hRet
   by_cases hc : Current s r
   · have fc : Case.current s r = true := hc
+    have hj := joinWaiting_bool_not hjw hc
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     rw [hsite] at hw
     have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
@@ -1463,7 +1471,7 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
           (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
           (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.2 := by
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl, hF',
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hj, hl, hF',
         hAt']
     rw [hrep]
     simp only [Case.late, fc, Bool.true_and]
@@ -1489,8 +1497,9 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
 /-- Clause 6 (clause 10 of the statement): an invalid report gets the refusal the first rule that answers it names. -/
 theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : InvalidOutcome s r (report s t r) := by
   refine ⟨fun hS ha => ?_, fun hS ha hf => ?_, fun hS ha hf hp => ?_, fun hJ hc hlf => ?_,
-    fun hJ hcl hl => ?_, fun hJ hcl hl hRet => ?_, fun hJ hcl hl hRet hF => ?_, fun hJ hcl hl hRet hF hAt => ?_,
-    fun hJ hcl hl hRet hF hAt hB => ?_, fun hJ hcl hl hRet hF hAt hB hRat => ?_⟩
+    fun hJ hcl hjw hl => ?_, fun hJ hcl hjw hl hRet => ?_, fun hJ hcl hjw hl hRet hF => ?_,
+    fun hJ hcl hjw hl hRet hF hAt => ?_, fun hJ hcl hjw hl hRet hF hAt hB => ?_,
+    fun hJ hcl hjw hl hRet hF hAt hB hRat => ?_, fun hJ hW => ?_⟩
   -- rule 4: the architect
   · have f0 := Fresh.bools hS.1
     navigate [↓ite_serves hS, f0, beq_iff_eq.mpr ha]
@@ -1521,7 +1530,8 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     have fe := hJ.entry_bools
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl]
+      have hj := joinWaiting_bool_not hjw hc
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hj, hl]
       exact refused_spent s t r _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
@@ -1536,9 +1546,10 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     obtain ⟨hp, hw⟩ := returnBool hRet
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
+      have hj := joinWaiting_bool_not hjw hc
       have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
       rw [hsite] at hw
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl, hp, hw]
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hj, hl, hp, hw]
       exact refused_spent s t r _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
@@ -1549,11 +1560,11 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
       exact refused_spent s t r _ _
   -- rule 14a: the merge forward's fence, which reads only a current report
   · by_cases hc : Current s r
-    · exact clause_fenced ⟨hJ, hc, hl, hRet, hF⟩
+    · exact clause_fenced ⟨hJ, hc, hjw, hl, hRet, hF⟩
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       simp [ForwardFenced, fc, mergedForwardRefusal] at hF
   -- rule 14c: the inputs the step attests
-  · exact AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸ clause_attestRefused ⟨hJ, hcl, hl, hRet, hF, hAt⟩
+  · exact AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸ clause_attestRefused ⟨hJ, hcl, hjw, hl, hRet, hF, hAt⟩
   -- rule 15: the report's body
   · have f0 := Fresh.bools hJ.1.1.1.1
     obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
@@ -1563,6 +1574,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     have hw := returnBool_not hRet
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
+      have hj := joinWaiting_bool_not hjw hc
       have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
       rw [hsite] at hw
       have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
@@ -1576,7 +1588,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
             r.body == "") = true := by
           rw [takes_bool.mpr hT]; simpa only [Bool.true_and, beq_iff_eq] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hj, hl,
           hF', hAt', hb']
         exact refused_refuse s t _ _ _
       · have hb1 : ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role &&
@@ -1585,7 +1597,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
             r.body != "") = true := by
           rw [takes_false hT]; simpa only [Bool.not_false, Bool.true_and, bne_iff_ne] using hb
         simp only [hT, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hj, hl,
           hF', hAt', hb1, hb2]
         exact refused_refuse s t _ _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
@@ -1626,6 +1638,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     obtain ⟨hb1, hb2⟩ := body_bools_not hB
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
+      have hj := joinWaiting_bool_not hjw hc
       have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
       rw [hsite] at hw
       have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
@@ -1642,7 +1655,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
           simp only [Bool.and_eq_true, beq_iff_eq] at hr
           exact hr.1.1
         simp only [hE, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hj, hl,
           hF', hAt', hb1, hb2, hr]
         exact refused_refuse s t _ _ _
       · have hE : ¬ EndsRetro s r := by
@@ -1650,7 +1663,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
           simp only [Bool.and_eq_true, Bool.not_eq_true', beq_eq_false_iff_ne, bne_iff_ne] at hr2
           exact hr2.1 h.2
         simp only [hE, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
+        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hj, hl,
           hF', hAt', hb1, hb2, hr1, hr2]
         exact refused_refuse s t _ _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
@@ -1671,6 +1684,9 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl,
         hF', hAt', hb1, hb2, hrr]
       exact refused_refuse s t _ _ _
+  -- rule 9b: a current report of a task that waits for its join
+  · rw [report_joinWaiting hJ hW]
+    exact refused_refuse s t _ _ _
 
 
 
@@ -9941,12 +9957,15 @@ def EndsRetro : Prop := Current s r ∧ stands s r = Retro
 /-- Rule 16 refuses r (doc.go:516-517). -/
 def RatingMismatch : Prop := EndsRetro s r ∧ r.rating = 0 ∧ r.mustRate = true ∨ ¬ EndsRetro s r ∧ r.rating ≠ 0
 
-/-- Rules 10 to 16 refuse r; rule 12 is no rule, since no task stops (doc.go:473-474). -/
+/-- Rule 9b (doc.go): r is current and T waits for its join (Wait is join). -/
+def JoinWaiting : Prop := Current s r ∧ (task s r).wait = WaitJoin
+
+/-- Rules 9b and 10 to 16 refuse r; rule 12 is no rule, since no task stops (doc.go:473-474). -/
 def RefusedLater : Prop :=
   ¬ Current s r ∧ ¬ Left s r ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
-  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r
+  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r ∨ JoinWaiting s r
 
-/-- An invalid report: rules 4 to 6, or, past rule 8, rules 10 to 16. -/
+/-- An invalid report: rules 4 to 6, or, past rules 8 and 9a, rules 9b and 10 to 16. -/
 def Invalid : Prop :=
   Serves s r ∧ (r.role = Architect ∨ ¬ Found s r ∨ (task s r).state = TaskPassed) ∨
   Judged s r ∧ RefusedLater s r
@@ -10021,9 +10040,11 @@ theorem endsRetro_iff : EndsRetro s r ↔ Workflow.EndsRetro s r := by
   simp only [EndsRetro, Workflow.EndsRetro, current_iff, stands_eq]
 theorem ratingMismatch_iff : RatingMismatch s r ↔ Workflow.RatingMismatch s r := by
   simp only [RatingMismatch, Workflow.RatingMismatch, endsRetro_iff]
+theorem joinWaiting_iff : JoinWaiting s r ↔ Workflow.JoinWaiting s r := by
+  simp only [JoinWaiting, Workflow.JoinWaiting, current_iff, task_eq]
 theorem refusedLater_iff : RefusedLater s r ↔ Workflow.RefusedLater s r := by
   simp only [RefusedLater, Workflow.RefusedLater, current_iff, left_iff, returnRefused_iff, forwardFenced_iff,
-    attestationRefused_iff, bodyMismatch_iff, ratingMismatch_iff]
+    attestationRefused_iff, bodyMismatch_iff, ratingMismatch_iff, joinWaiting_iff]
 theorem invalid_iff : Invalid s r ↔ Workflow.Invalid s r := by
   simp only [Invalid, Workflow.Invalid, serves_iff, found_iff, task_eq, judged_iff, refusedLater_iff,
     Bool.not_eq_true]
@@ -10074,12 +10095,13 @@ def RepeatsReceipt : Prop :=
   (newestReceipt s.receipts r.claim r.commit).generation = s.generation
 
 /-- Rule 14a's case. -/
-def Fenced : Prop := Judged s r ∧ Current s r ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧ ForwardFenced s r
+def Fenced : Prop :=
+  Judged s r ∧ Current s r ∧ ¬ JoinWaiting s r ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧ ForwardFenced s r
 
 /-- Rule 14c's case. -/
 def AttestRefused : Prop :=
-  Judged s r ∧ (Current s r ∨ Left s r) ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧ ¬ ForwardFenced s r ∧
-    AttestationRefused s r
+  Judged s r ∧ (Current s r ∨ Left s r) ∧ ¬ JoinWaiting s r ∧ s.lingers = false ∧ ¬ ReturnRefused s r ∧
+    ¬ ForwardFenced s r ∧ AttestationRefused s r
 
 /-- Rule 17 (doc.go:536-538): implementing, GitHubUnread, and the pull request open at another head. -/
 def HeldImplementation : Prop :=
@@ -10111,19 +10133,21 @@ def InvalidOutcome (out : State × List Effect) : Prop :=
   (Serves s r → r.role ≠ Architect → Found s r → (task s r).state = TaskPassed →
     RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
   (Judged s r → ¬ Current s r → ¬ Left s r → RefusedSpent s r "HANDOFF_NOT_CURRENT_PHASE" out) ∧
-  (Judged s r → Current s r ∨ Left s r → s.lingers = true → RefusedSpent s r "TREE_LINGERING" out) ∧
-  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ReturnRefused s r →
+  (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = true →
+    RefusedSpent s r "TREE_LINGERING" out) ∧
+  (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = false → ReturnRefused s r →
     RefusedSpent s r "RETURN_REFUSED" out) ∧
-  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ForwardFenced s r →
-    RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" out) ∧
-  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
-    AttestationRefused s r → Refused s 409 (attestCode s r) out) ∧
-  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
-    ¬ AttestationRefused s r → BodyMismatch s r →
+  (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = false → ¬ ReturnRefused s r →
+    ForwardFenced s r → RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" out) ∧
+  (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = false → ¬ ReturnRefused s r →
+    ¬ ForwardFenced s r → AttestationRefused s r → Refused s 409 (attestCode s r) out) ∧
+  (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = false → ¬ ReturnRefused s r →
+    ¬ ForwardFenced s r → ¬ AttestationRefused s r → BodyMismatch s r →
     Refused s 400 (if Takes s r then "HANDOFF_REPORT_REQUIRED" else "HANDOFF_REPORT_UNEXPECTED") out) ∧
-  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
-    ¬ AttestationRefused s r → ¬ BodyMismatch s r → RatingMismatch s r →
-    Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out)
+  (Judged s r → Current s r ∨ Left s r → ¬ JoinWaiting s r → s.lingers = false → ¬ ReturnRefused s r →
+    ¬ ForwardFenced s r → ¬ AttestationRefused s r → ¬ BodyMismatch s r → RatingMismatch s r →
+    Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out) ∧
+  (Judged s r → JoinWaiting s r → Refused s 409 "HANDOFF_JOIN_WAITING" out)
 
 end Steps
 
@@ -10142,10 +10166,10 @@ theorem mergedRejected_iff : MergedRejected s t r ↔ Workflow.MergedRejected s 
 theorem repeatsReceipt_iff : RepeatsReceipt s r ↔ Workflow.RepeatsReceipt s r := by
   simp only [RepeatsReceipt, Workflow.RepeatsReceipt, named_getD, standing_rule]
 theorem fenced_iff : Fenced s r ↔ Workflow.Fenced s r := by
-  simp only [Fenced, Workflow.Fenced, judged_iff, current_iff, returnRefused_iff, forwardFenced_iff]
+  simp only [Fenced, Workflow.Fenced, judged_iff, current_iff, joinWaiting_iff, returnRefused_iff, forwardFenced_iff]
 theorem attestRefused_iff : AttestRefused s r ↔ Workflow.AttestRefused s r := by
-  simp only [AttestRefused, Workflow.AttestRefused, judged_iff, current_iff, left_iff, returnRefused_iff,
-    forwardFenced_iff, attestationRefused_iff]
+  simp only [AttestRefused, Workflow.AttestRefused, judged_iff, current_iff, left_iff, joinWaiting_iff,
+    returnRefused_iff, forwardFenced_iff, attestationRefused_iff]
 theorem heldImplementation_iff : HeldImplementation s r ↔ Workflow.HeldImplementation s r := by
   simp only [HeldImplementation, Workflow.HeldImplementation, stands_eq]
 theorem stuck_iff : Stuck s t r ↔ Workflow.Stuck s t r := by
@@ -10163,7 +10187,7 @@ theorem invalidOutcome_iff (out : State × List Effect) :
     InvalidOutcome s r out ↔ Workflow.InvalidOutcome s r out := by
   simp only [InvalidOutcome, Workflow.InvalidOutcome, serves_iff, found_iff, task_eq, judged_iff, current_iff,
     left_iff, returnRefused_iff, forwardFenced_iff, attestationRefused_iff, attestCode_eq, bodyMismatch_iff,
-    takes_iff, ratingMismatch_iff, endsRetro_iff, Bool.not_eq_true]
+    takes_iff, ratingMismatch_iff, endsRetro_iff, joinWaiting_iff, Bool.not_eq_true]
 
 end StepsEqual
 
@@ -10459,6 +10483,8 @@ end Workflow
 #guard_msgs in #print axioms Workflow.ReportRule.endsRetro_iff
 /-- info: 'Workflow.ReportRule.ratingMismatch_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.ReportRule.ratingMismatch_iff
+/-- info: 'Workflow.ReportRule.joinWaiting_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.ReportRule.joinWaiting_iff
 /-- info: 'Workflow.ReportRule.refusedLater_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.ReportRule.refusedLater_iff
 /-- info: 'Workflow.ReportRule.invalid_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/

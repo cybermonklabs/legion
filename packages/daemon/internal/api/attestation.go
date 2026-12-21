@@ -36,6 +36,10 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 // core holds it to, never the entry the claim serves: a claim still on the entry before, whose
 // completion at the recorded head the core takes, would otherwise send a read no core accepts
 // (INFRA-9239).
+//
+// A completion of a task whose step waits for its join is the workflow core's to judge: a current
+// one is refused HANDOFF_JOIN_WAITING, unspent, and one of a step the task left is judged as any
+// report of a step its task left. So this read neither refuses it nor reads GitHub for it.
 func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, head string, role claim.Role) (*intake.AttestationRead, bool) {
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
@@ -50,6 +54,9 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 	task, _ := p.plan.TaskOf(p.task)
 	row, run := p.roleRow(role), p.roleEntry(role)
 	if intake.LateAttestationReport(p.plan, p.task, place.Position, row, run, head) {
+		return nil, true
+	}
+	if task.StepWait == record.StepWaitJoin {
 		return nil, true
 	}
 	if task.StepWait != record.StepWaitNone {

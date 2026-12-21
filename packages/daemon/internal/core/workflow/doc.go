@@ -494,6 +494,13 @@
 //     phase its start recorded, else the phase of its place on its task's line; phase(T) where
 //     r.Claim is "", no run is found, or it records no phase and its place is off the line. current
 //     says reported is phase(T). 9a: not Placed (below): refuse 409 HANDOFF_NOT_CURRENT_STEP; unspent.
+//     9b. current, and T waits for its join (Wait is join): refuse 409 HANDOFF_JOIN_WAITING;
+//     unspent. A step that waits for its join has no run until the join ends, so a report 9a passes
+//     there is of a run from before the join (a run a rejoin ended, or the run of a task that was
+//     stopped, removed and given again); taken, it would move T out of its wait with no joined head.
+//     Whatever the step's type and whether the plan attests. 9a comes first: a report of another
+//     place or another run is refused HANDOFF_NOT_CURRENT_STEP whether or not T waits. Rule 10
+//     reads only a report that is not current, so the two never meet.
 //  10. Not current: the report left its phase where (stoodAt(T) is at') the merger reports at
 //     verifying while MergerOwed, or else at' is not admitted, some role works at' (a running
 //     task's step there, or a step held for its children there) and r.Role is none of them; and in

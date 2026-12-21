@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `legion` tool's text names the refusal `HANDOFF_JOIN_WAITING`: the worker's task waits for
+  its join, so its step has no run until the join ends and the completion is of a run from before
+  the join; nothing is recorded, and the worker ends its turn without completing.
+time: 2026-12-20T06:55:41Z
+custom:
+    Issue: INFRA-6532

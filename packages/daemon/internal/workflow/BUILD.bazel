@@ -303,6 +303,7 @@ go_test(
         "join_wait_move_test.go",
         "kept_approval_cleared_test.go",
         "kept_prompt_rows_test.go",
+        "late_completion_test.go",
         "late_pull_request_test.go",
         "late_redelivery_test.go",
         "late_report_merged_input_test.go",

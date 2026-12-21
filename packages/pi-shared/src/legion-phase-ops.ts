@@ -649,7 +649,10 @@ export function legionToolDescription(host: {
     `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), ` +
     "HANDOFF_NOT_CURRENT_STEP (this completion is not of your task's own current run at the step it stands at: a run of another " +
     "of its steps, a role its line has no step for, or a step whose start waits for its agent, and no completion fact " +
-    `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), the implementer's completion of implementing with no open ` +
+    `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), ` +
+    "HANDOFF_JOIN_WAITING (your task waits for its join, so its step has no run until the join ends and this completion is of " +
+    "a run from before the join; nothing was recorded: end this turn without completing), the implementer's completion of " +
+    "implementing with no open " +
     "pull request on its task's branch (`legion/<issue>` for the task that holds the issue's own branch) and none recorded " +
     "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: for an open one at another head, which " +
     "the refusal names, with `<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +

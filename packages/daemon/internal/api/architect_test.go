@@ -62,6 +62,9 @@ type factRecorder struct {
 	mu      sync.Mutex
 	facts   []intake.Fact
 	refusal *intake.Refusal
+	// unspent, with refusal, answers the refusal as one the handler leaves unspent, so
+	// intake.ApplyFact takes the fact's key mark back.
+	unspent bool
 	// err, when set, is every apply's answer instead: the handler fails, so the fact's transaction
 	// rolls back (intake.ApplyFact) and the fact is not among facts.
 	err error
@@ -86,7 +89,7 @@ func (r *factRecorder) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (int
 		return intake.Result{}, r.err
 	}
 	r.facts = append(r.facts, fact)
-	result := intake.Result{Refusal: r.refusal}
+	result := intake.Result{Refusal: r.refusal, Unspent: r.refusal != nil && r.unspent}
 	if r.refusal == nil {
 		switch fact.(type) {
 		case intake.DefectReport:

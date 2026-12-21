@@ -106,8 +106,8 @@ theorem all_on_main_refused :
 /-- The same refusal read through `onMain_refused`, which holds of every state: nothing changes but the allocator. -/
 theorem all_on_main_refused_rule : Refused allOnMain 409 "FAILED_INPUTS_ON_MAIN" (report allOnMain 200 tReport) := by
   obtain ⟨hA, hc, -⟩ := all_on_main_refused
-  obtain ⟨hJ, hcl, hl, hR, hF, -⟩ := hA
-  exact onMain_refused hJ hcl hl hR hF hc
+  obtain ⟨hJ, hcl, hjw, hl, hR, hF, -⟩ := hA
+  exact onMain_refused hJ hcl hjw hl hR hF hc
 
 /-- `a`'s implementer passes at `a2` after `done_input_revoked`. -/
 def aPass : Report := { (default : Report) with

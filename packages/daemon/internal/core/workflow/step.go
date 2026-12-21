@@ -138,6 +138,12 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuse(409, "HANDOFF_NOT_CURRENT_STEP", notCurrentStepWords(r.Role, t.ID, s.Issue, t.At, stands))
 	}
 	current := reported == stands
+	// A step that waits for its join has no run until the join ends, so a current report of its task
+	// is of a run from before the join; taken, it would move the task out of its wait with no joined
+	// head (rule 9b).
+	if current && t.Wait == WaitJoin {
+		return st.refuse(409, "HANDOFF_JOIN_WAITING", joinWaitingWords(s.Issue, t.ID))
+	}
 	if !current && !leftItsPhase(s, t, row, entry, r) {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
 	}

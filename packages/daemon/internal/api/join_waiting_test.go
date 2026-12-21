@@ -1,0 +1,236 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+// joinWaitingKey is the issue joinWaitingFixture records.
+const joinWaitingKey = "LEGION-211"
+
+// A line of task c in joinWaitingFixture: whose step's worker completes, and where c stands.
+type joinWaitingLine string
+
+const (
+	// joinWaitingPlanner: c's planner's step, its only step, which attests nothing; the issue in
+	// planning. A report the workflow judges current.
+	joinWaitingPlanner joinWaitingLine = "planner"
+	// joinWaitingReviewer: c's reviewer's step, its only step, which attests c's needs where the plan
+	// attests; the issue in reviewing. A report the workflow judges current.
+	joinWaitingReviewer joinWaitingLine = "reviewer"
+	// joinWaitingLeft: the tester's step of c's line `reviewer tester`, at place 2, while c stands at
+	// its reviewer's step with the issue in reviewing, as the rejoin that sends a task back to its
+	// first attesting place leaves it. A report of a step c left, which the workflow judges not current.
+	joinWaitingLeft joinWaitingLine = "left"
+)
+
+// joinWaitingFixture records joinWaitingKey on a plan that attests where attests holds and on one
+// that does not otherwise: task a implements and passed at source-a, and task c, which needs a,
+// stands at its first step. A worker's live claim runs the step of c that line names, on entry 1.
+// Where waits holds, that run ended and c's step waits for its join (record.Store.WaitForJoin), as
+// a rejoin, or a stopped, removed and re-added task, leaves it, and the claim runs no other run,
+// the open run the issue's seed gave it ended too: the run its completion reports
+// (record.Store.RunOfClaim) is c's ended run, which the fixture checks. Otherwise the run is open
+// and the step waits for nothing. It answers the harness, whose server logs to the returned log,
+// the facts it records, and the worker's completion of that run, its grant minted.
+func joinWaitingFixture(t *testing.T, attests, waits bool, line joinWaitingLine) (*harness, *lockedLog, *factRecorder, HandoffCompleteRequest) {
+	t.Helper()
+	logged := &lockedLog{}
+	h, facts := newHandoffHarnessWith(t, newHandoffGitHub(t), nil, nil, func(o *Options) {
+		o.Log = slog.New(slog.NewTextHandler(logged, nil))
+	})
+	const key = joinWaitingKey
+	role, place, ran, stands, word, verdict := claim.RolePlanner, 1, phase.Planning, phase.Planning, "plan", ""
+	steps := []record.PlanStep{
+		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer-a"},
+	}
+	switch line {
+	case joinWaitingLeft:
+		role, place, ran, stands, word, verdict = claim.RoleTester, 2, phase.Testing, phase.Reviewing, "test", "pass"
+		steps = append(steps,
+			record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: string(claim.RoleReviewer), Type: plan.TypeReview, Agent: claim.Agent(claim.RoleReviewer)},
+			record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 2, Role: string(claim.RoleTester), Type: plan.TypeTesting, Agent: claim.Agent(claim.RoleTester)})
+	case joinWaitingReviewer:
+		role, ran, stands, word = claim.RoleReviewer, phase.Reviewing, phase.Reviewing, "review"
+		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: string(claim.RoleReviewer), Type: plan.TypeReview, Agent: claim.Agent(claim.RoleReviewer)})
+	default:
+		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "c", Position: 1, Role: string(claim.RolePlanner), Type: plan.TypePlanning, Agent: claim.Agent(claim.RolePlanner)})
+	}
+	seedIssueAt(t, h, key, stands)
+	records := record.NewStore()
+	ctx := context.Background()
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: time.Now()}
+		tasks := []record.PlanTask{
+			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, State: record.TaskPassed, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+			{Issue: key, Generation: 1, Task: "c", PlanVersion: 1, Needs: []string{"a"}, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.MarkRunStarted(ctx, tx, key, 1, key, time.Now(), attests); err != nil {
+			return err
+		}
+		return records.SetPassedHead(ctx, tx, key, 1, "a", "source-a")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	worker := newLiveClaim(t, h, key, role)
+	var run record.Run
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		started := time.Now()
+		var err error
+		run, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"), record.TaskPlace{Kind: record.PlaceStep, Position: place}, record.RunStart{
+			Claim: worker.token, StartedAt: started, Entry: record.RunEntry{Entry: 1, Task: "Work step " + fmt.Sprint(place) + " of c."},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()),
+					Task: ref.Task().String(), Step: ref.Position(), Kind: ref.Kind(), Role: string(role),
+					Agent: string(worker.token), Generation: ref.Generation(), StartedAt: &started}
+			},
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	worker.worksTask(t, supervise.RequestDeliver{ID: "outbox:" + run.Kept.ID, Task: run.Entry.Task, Phase: ran,
+		Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: run.Role, PlanTask: run.Ref.Task().String()})
+	if waits {
+		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			open, err := records.OpenRuns(ctx, tx, []string{key})
+			if err != nil {
+				return err
+			}
+			for _, other := range open {
+				if other.Claim != worker.token {
+					continue
+				}
+				if _, _, err := records.EndRun(ctx, tx, other.Ref, ""); err != nil {
+					return err
+				}
+			}
+			if _, err := records.WaitForJoin(ctx, tx, key, 1, "c", time.Now()); err != nil {
+				return err
+			}
+			reported, found, err := records.RunOfClaim(ctx, tx, key, 1, worker.token)
+			if err != nil {
+				return err
+			}
+			if !found || reported.Ref != run.Ref || reported.Mark == record.RunOpen {
+				return fmt.Errorf("the run the %s's completion reports is %+v (found %t), mark %s; want c's ended run %+v", role, reported.Ref, found, reported.Mark, run.Ref)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("setup: end the runs of the %s's claim and wait for c's join: %v", role, err)
+		}
+	}
+	req := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "Worked c.", Verdict: verdict, Commit: "head-c",
+		Report: worker.report(word, 1)}
+	return h, logged, facts, req
+}
+
+// joinWaitingRefusal is the workflow core's answer to a current completion of c while c waits for
+// its join (its rule 9b), as the harness's applier stands in for it.
+var joinWaitingRefusal = &intake.Refusal{Status: http.StatusConflict, Code: "HANDOFF_JOIN_WAITING",
+	Message: "task c of " + joinWaitingKey + " waits for its join, so its step has no run until the join ends: " +
+		"this completion is of a run from before the join, and it reports no step that stands. Nothing was recorded; " +
+		"end this turn without completing"}
+
+// The completion route leaves a completion of a task whose step waits for its join to the workflow
+// core: the route refuses none of them and reads GitHub for none, and writes no row before the core
+// answers. The harness's applier stands in for the core and answers what it answers (workflow's
+// TestLateCompletion* tests): a current report refused HANDOFF_JOIN_WAITING, unspent; a report of a
+// step the task left refused HANDOFF_NOT_CURRENT_PHASE, spent; the control taken. Every row the
+// request changes is then the intake's mark of the fact's key (processed_events), which an unspent
+// refusal takes back.
+//   - The planner's completion of c's step, which attests nothing, while c waits for its join.
+//   - The reviewer's completion of c's step, an attesting step where the plan attests: the route's
+//     ATTESTATION_WAITING read (readAttestation) leaves a join wait to the core.
+//   - The tester's completion of c's tester's step, after c went back to its reviewer's step to wait
+//     for its join: a report of a step c left, which keeps the core's answer and its spent key.
+//
+// The control is the planner's completion while its run is open and c's step waits for nothing.
+//
+// Every answer, a refusal or not, writes one line `api: handoff completion answered` (handoffComplete)
+// naming the issue, the task the completion was read against and the code it was answered with, so
+// each refused report is one log line that names its issue and its task.
+//
+// The faults it catches: a route that refuses a join wait itself (ATTESTATION_WAITING, where the
+// core answers), a route that writes before the core judges, and an answer line without the task.
+func TestACompletionOfATaskWaitingForItsJoinIsTheWorkflowsToJudge(t *testing.T) {
+	for _, attests := range []bool{true, false} {
+		name := "a plan that attests"
+		if !attests {
+			name = "a plan that does not attest"
+		}
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name    string
+				line    joinWaitingLine
+				role    claim.Role
+				waits   bool
+				refusal *intake.Refusal
+				unspent bool
+				changed []string
+			}{
+				{"the planner's step waits for its join", joinWaitingPlanner, claim.RolePlanner, true,
+					joinWaitingRefusal, true, nil},
+				{"the reviewer's step waits for its join", joinWaitingReviewer, claim.RoleReviewer, true,
+					joinWaitingRefusal, true, nil},
+				{"a report of the tester's step c left, while c waits for its join", joinWaitingLeft, claim.RoleTester, true,
+					&intake.Refusal{Status: http.StatusConflict, Code: "HANDOFF_NOT_CURRENT_PHASE",
+						Message: "the tester does not run phase reviewing of " + joinWaitingKey + "; this completion changed nothing"},
+					false, []string{"processed_events"}},
+				{"control: the run is open and the step waits for nothing", joinWaitingPlanner, claim.RolePlanner, false,
+					nil, false, []string{"processed_events"}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					h, logged, facts, req := joinWaitingFixture(t, attests, tc.waits, tc.line)
+					facts.refusal, facts.unspent = tc.refusal, tc.unspent
+					before := testdb.TableRows(t, h.store.Pool())
+					answer := h.complete(req)
+					changed := testdb.ChangedTables(before, testdb.TableRows(t, h.store.Pool()))
+					recorded := facts.recorded()
+					t.Logf("the %s's completion: status %d, %d facts applied; tables changed: %v", tc.role, answer.Code, len(recorded), changed)
+					if tc.refusal == nil {
+						completion(t, answer)
+					} else {
+						refusedSaying(t, answer, tc.refusal.Status, tc.refusal.Code, tc.refusal.Message)
+					}
+					if len(recorded) != 1 {
+						t.Fatalf("the completion applied %d facts; want its one completion, which the workflow judges", len(recorded))
+					}
+					if fact, ok := recorded[0].(intake.HandoffComplete); !ok || fact.Task != "c" || fact.Role != tc.role || fact.AttestationRead != nil {
+						t.Fatalf("the completion applied %#v; want the %s's completion of task c, with no attestation read", recorded[0], tc.role)
+					}
+					if !slices.Equal(changed, tc.changed) {
+						t.Fatalf("the completion changed the rows of %q; want %q: the route writes nothing before the workflow, and only a taken or spent answer keeps the key's mark", changed, tc.changed)
+					}
+					code := `code=""`
+					if tc.refusal != nil {
+						code = "code=" + tc.refusal.Code
+					}
+					if lines := logged.lines(`msg="api: handoff completion answered"`, "issue="+joinWaitingKey+" ", " task=c ", code); len(lines) != 1 {
+						t.Fatalf("the answer lines naming issue %s, task c and %s are %q; want one. The log:\n%s", joinWaitingKey, code, lines, logged.String())
+					}
+				})
+			}
+		})
+	}
+}

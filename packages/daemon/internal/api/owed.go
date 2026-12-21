@@ -203,13 +203,14 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // has moved past (HANDOFF_STALE_ENTRY), of a phase the role does not work
 // (HANDOFF_NOT_CURRENT_PHASE), of a run a refused start the core owes supersedes
 // (HANDOFF_RUN_SUPERSEDED: the workflow core's rule 7a, whose refused starts belong to a plan's
-// task) or of a run that is not its task's own current run at the step the task stands at
-// (HANDOFF_NOT_CURRENT_STEP: rule 9a, which can refuse only a plan's task at a step). The route
-// reads rules 7a and 9a through the core's own test, coreworkflow.StepStands, where each can refuse
-// (completionPosition.stands says why nowhere else). The other way does not hold, and it is not
-// wanted: the route also records a completion that arrives after the daemon moved the issue out of
-// the role's phase (the workflow core's left-phase rule), and a phase the daemon ended is not
-// reminded (R8).
+// task), of a run that is not its task's own current run at the step the task stands at
+// (HANDOFF_NOT_CURRENT_STEP: rule 9a, which can refuse only a plan's task at a step), or of a task
+// whose step waits for its join (HANDOFF_JOIN_WAITING: rule 9b), since such a step is no running
+// step (record.RunningOf). The route reads rules 7a and 9a through the core's own test,
+// coreworkflow.StepStands, where each can refuse (completionPosition.stands says why nowhere else).
+// The other way does not hold, and it is not wanted: the route also records a completion that
+// arrives after the daemon moved the issue out of the role's phase (the workflow core's left-phase
+// rule), and a phase the daemon ended is not reminded (R8).
 //
 // A step is owed only by its stored run's claim. A keyed agent can work a run of another
 // role, and an owner can work an implementer's retro; stepRole reads that immutable run role.

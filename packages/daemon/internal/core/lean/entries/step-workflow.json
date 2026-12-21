@@ -87,6 +87,8 @@
       "Cores.Workflow.Faults.FirstStartRejoin",
       "Cores.Workflow.Faults.OnMainStaleJoinSkips",
       "Cores.Workflow.Faults.OnMainWaitingPasses",
+      "Cores.Workflow.JoinWaitingRules",
+      "Cores.Workflow.Faults.LateReportJoinWait",
       "Cores.Workflow.HeldRelease",
       "Cores.Workflow.Faults.HeldReleaseEarly",
       "Cores.Workflow.Fact",
@@ -8310,6 +8312,51 @@
       "name": "Workflow.ReviewHandler.handler_cases",
       "module": "Cores.Workflow.ReviewHandler",
       "test": "TestLean_ReviewHandler_handler_cases"
+    },
+    {
+      "name": "Workflow.JoinWaitingRules.join_waiting_refused",
+      "module": "Cores.Workflow.JoinWaitingRules",
+      "test": "TestLean_JoinWaitingRules_join_waiting_refused"
+    },
+    {
+      "name": "Workflow.JoinWaitingRules.join_wait_kept",
+      "module": "Cores.Workflow.JoinWaitingRules",
+      "test": "TestLean_JoinWaitingRules_join_wait_kept"
+    },
+    {
+      "name": "Workflow.JoinWaitingRules.join_waiting_refused_step",
+      "module": "Cores.Workflow.JoinWaitingRules",
+      "test": "TestLean_JoinWaitingRules_join_waiting_refused_step"
+    },
+    {
+      "name": "Workflow.JoinWaitingRules.not_current_not_join_waiting",
+      "module": "Cores.Workflow.JoinWaitingRules",
+      "test": "TestLean_JoinWaitingRules_not_current_not_join_waiting"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.case_holds",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_case_holds"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.route_plant",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_route_plant"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.route",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_route"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.route_attests",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_route_attests"
+    },
+    {
+      "name": "Workflow.Faults.LateReportJoinWait.control_stopped",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "test": "TestLean_Faults_LateReportJoinWait_control_stopped"
     }
   ],
   "faults": [
@@ -10611,6 +10658,16 @@
       "test": "TestLean_Faults_AttestationReleasable_refutes",
       "valid": "Workflow.Faults.AttestationReleasable.releasable_differs",
       "valid_test": "TestLean_Faults_AttestationReleasable_releasable_differs"
+    },
+    {
+      "id": "late-report-join-wait-taken",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.LateReportJoinWait",
+      "refutes": "Workflow.JoinWaitingRules.join_waiting_refused_step",
+      "witness": "Workflow.Faults.LateReportJoinWait.refutes",
+      "test": "TestLean_Faults_LateReportJoinWait_refutes",
+      "valid": "Workflow.Faults.LateReportJoinWait.control_open",
+      "valid_test": "TestLean_Faults_LateReportJoinWait_control_open"
     }
   ]
 }

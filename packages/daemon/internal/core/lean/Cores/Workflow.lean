@@ -188,6 +188,8 @@ import Cores.Workflow.Faults.FinishOwed
 import Cores.Workflow.Faults.StaleJoinUnrejoined
 import Cores.Workflow.Faults.AttestationReleasable
 import Cores.Workflow.LackingOnce
+import Cores.Workflow.JoinWaitingRules
+import Cores.Workflow.Faults.LateReportJoinWait
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

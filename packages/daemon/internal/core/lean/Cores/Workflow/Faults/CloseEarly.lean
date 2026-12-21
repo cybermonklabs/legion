@@ -72,6 +72,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if reported == stands && !reportPlaced s t place r then
     return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
   let current := reported == stands
+  if current && t.wait == WaitJoin then
+    return refuse st 409 "HANDOFF_JOIN_WAITING" (joinWaitingWords s.issue t.id)
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
