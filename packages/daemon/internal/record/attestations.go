@@ -363,7 +363,9 @@ func (s *Postgres) SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, 
 
 // PutAttestation writes one attestation into task_attestations, replacing the row of its key only
 // with an attempt and entry not below the row's, and queues its write onto Dispatch
-// (AttestationRecord) in tx where the row changed, so Dispatch holds what the daemon holds.
+// (AttestationRecord) in tx where the row changed, so Dispatch holds what the daemon holds. It
+// names the attesting run's step record: a carried run gives a verdict in a generation it did not
+// start in, so the run is read in a's generation or the latest earlier one that holds it.
 func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation) error {
 	if a.SourceHead == "" || a.ReadHead == "" || a.Position < 1 || (a.Verdict != "pass" && a.Verdict != "fail" && a.Verdict != "read") {
 		return fmt.Errorf("record attestation of task %s by %s: missing head, step or verdict", a.Task, a.Attester)
@@ -372,10 +374,10 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 			task_block_id, attester_block_id, step_id, publication_pulls)
 		select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, target.block_id, attester.block_id,
 			coalesce((select r.record->>'id' from step_starts r
-				where (r.issue, r.generation, r.task, r.kind, r.place, r.entry) = ($1,$2,$4,'step',$5,$6)
+				where r.issue = $1 and r.generation <= $2 and (r.task, r.kind, r.place, r.entry) = ($4,'step',$5,$6)
 					and (r.block_id = attester.block_id or r.block_id = '' and r.entry > 0)
 					and r.role = step.role and ($12 = '' or r.record->>'id' = $12)
-				order by (r.block_id = attester.block_id) desc, r.starts desc limit 1), ''), '[]'::jsonb
+				order by (r.block_id = attester.block_id) desc, r.generation desc, r.starts desc limit 1), ''), '[]'::jsonb
 		from (values ($1::text, $2::bigint, $3::text, $4::text, $5::int)) as key(issue, generation, task, attester, position)
 		left join plan_tasks target on (target.issue, target.generation, target.task) = (key.issue, key.generation, key.task)
 		left join plan_tasks attester on (attester.issue, attester.generation, attester.task) = (key.issue, key.generation, key.attester)
@@ -591,15 +593,13 @@ const noQueuedAttestationBatchSQL = `not exists (select 1 from outbox o
 		and coalesce(o.payload->>'attester_block_id', '') = a.attester_block_id)`
 
 // QueueOpenAttestations sends the current verdicts of open issues without rerunning their steps.
-// A verdict can be present locally without a Dispatch write, for example after a rollback. Skip
-// keys with a pending batch, which the outbox already orders before later writes of that key.
-// Once the batch is gone, a replay can repair a missing Dispatch record without changing a fact
-// Dispatch already holds. It returns the number of outbox rows, not the number of verdicts.
+// Skip verdicts without a step record and keys with a pending batch. A replay can repair a missing
+// Dispatch record without changing a fact Dispatch already holds. The count is of outbox rows.
 func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error) {
 	rows, err := tx.Query(ctx, `select a.issue, a.generation, a.task, a.attester, a.position, a.entry, a.attempt,
 			a.source_head, a.read_head, a.verdict, a.report, a.task_block_id, a.attester_block_id, a.step_id
 		from task_attestations a join issues i on i.key = a.issue and i.generation = a.generation`+currentAttestationTasks+`
-		where i.project = $1 and i.phase <> 'done'
+		where i.project = $1 and i.phase <> 'done' and a.step_id <> ''
 			and `+noQueuedAttestationBatchSQL+`
 		order by a.issue, a.generation, a.task, a.attester, a.position`, project)
 	if err != nil {

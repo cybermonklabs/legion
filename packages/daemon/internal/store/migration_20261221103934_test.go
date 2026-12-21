@@ -6,7 +6,8 @@ import (
 )
 
 const AttestationPullsVersion = 20261221103934
-const AttestationBlockIdentityVersion = 20261221105704
+
+const attestationPullsRelease = "the release that freezes attestation heads at launch"
 
 func TestTheAttestationPullsMigrationLeavesEarlierRunsUnrecorded(t *testing.T) {
 	t.Parallel()
@@ -25,7 +26,7 @@ func TestTheAttestationPullsMigrationLeavesEarlierRunsUnrecorded(t *testing.T) {
 	if got := rowsAsText(t, st, snapshot); !slices.Equal(got, []string{"[]"}) {
 		t.Fatalf("snapshot of a run that names no heads = %q, want []", got)
 	}
-	back := wayBackOf(t, AttestationPullsVersion, "the release that freezes attestation heads at launch")
+	back := wayBackOf(t, AttestationPullsVersion, attestationPullsRelease)
 	execAll(t, st, back, back)
 	if got := columnShape(t, st, "step_starts", "attestation_pulls"); got != "" {
 		t.Fatalf("attestation_pulls after the way back = %q, want no column", got)
@@ -54,7 +55,7 @@ func TestTheWayBackRemovesPublicationHistoryButKeepsTheVerdict(t *testing.T) {
 		 source_head, read_head, verdict, report, publication_pulls)
 		 values ('LEGION-1', 1, 'a', 'c', 1, 2, 3, 'source', 'read', 'fail', '',
 		 '[{"repo":"acme/widgets","pull_request":42,"head":"read"}]')`)
-	back := wayBackOf(t, AttestationPullsVersion, "the release that freezes attestation heads at launch")
+	back := wayBackOf(t, AttestationPullsVersion, attestationPullsRelease)
 	execAll(t, st, back, back)
 	if got := columnShape(t, st, "task_attestations", "publication_pulls"); got != "" {
 		t.Fatalf("publication_pulls after the way back = %q, want no column", got)

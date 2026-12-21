@@ -285,6 +285,20 @@ func TestAPlanWriteAtTheSameVersionFillsMissingTaskMetadata(t *testing.T) {
 		},
 	}
 	want := putPlan(t, pool, legacy, minute(0))
+	otherDocument := legacy
+	otherDocument.Document.ArtifactID = uuid.NewString()
+	otherDocument.Tasks = []PlanTask{
+		{ID: "a", BlockID: uuid.NewString(), Steps: []string{"implementer"}},
+		{ID: "c", BlockID: uuid.NewString(), Steps: []string{"tester"}, Attesters: &[]PlanAttester{}},
+	}
+	unchanged := len(planLog(t, pool, legacy.ID))
+	putPlan(t, pool, otherDocument, minute(1))
+	if got := heldPlan(t, pool, legacy.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the same version of another document left %+v, want %+v", got, want)
+	}
+	if after := len(planLog(t, pool, legacy.ID)); after != unchanged {
+		t.Fatalf("the same version of another document appended %d tuples, want none", after-unchanged)
+	}
 	aBlock, cBlock := uuid.NewString(), uuid.NewString()
 	identified := legacy
 	identified.Tasks = []PlanTask{

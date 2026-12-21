@@ -28,7 +28,8 @@ const savedStartColumns = `select count(*)::text from information_schema.columns
 // The additive snapshot migration leaves legacy text unknown and first-start provenance false,
 // rather than inferring either. Its way back discards only selection and provenance metadata, not
 // saved work or other rows; its roll forward restores unknown/false defaults. The fixture
-// applies the later schema needed by the current record readers.
+// applies the later agent-wait, attestation pull and block identity migrations before seeding,
+// since the current plan and run readers name their columns.
 func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
