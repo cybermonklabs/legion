@@ -1,0 +1,438 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const (
+	revisionModel      = "revision-implementation-model"
+	revisionFirstModel = "revision-original-model"
+)
+
+func newRevisionRig(t *testing.T) *tasksRig {
+	t.Helper()
+	proof := newLiveProofOn(t, workflowNATS(t))
+	proof.cfg.Models = []string{revisionFirstModel, revisionModel}
+	r := newTasksPodRig(t, &proof, false)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	r.boot()
+	r.registerArchitects()
+	r.worker(claim.RoleArchitect).walksSteps.Store(true)
+	r.worker(claim.RoleArchitect).turnsAtArrival.Store(true)
+	r.keepSessionFile(r.key, r.worker(claim.RoleArchitect).session)
+	return r
+}
+
+func giveRevision(t *testing.T, r *tasksRig, artifact, text string, wantVersion int) (int, string) {
+	t.Helper()
+	if got := r.document("plan.md", text); got != artifact {
+		t.Fatalf("version %d wrote another artifact %s, want the same plan %s", wantVersion, got, artifact)
+	}
+	return r.registerPlan(artifact, wantVersion)
+}
+
+func startRevisionPlan(t *testing.T, r *tasksRig, text string, first ...phase.Phase) string {
+	t.Helper()
+	artifact := r.document("plan.md", text)
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("version 1: register_plan = %d %s, want 200", status, body)
+	}
+	want := phase.Implementing
+	if len(first) != 0 {
+		want = first[0]
+	}
+	r.openGate(want)
+	return artifact
+}
+
+func takeRevision(t *testing.T, r *tasksRig, artifact, text string, version int) {
+	t.Helper()
+	if status, body := giveRevision(t, r, artifact, text, version); status != http.StatusOK {
+		t.Fatalf("version %d: register_plan = %d %s, want 200", version, status, body)
+	}
+}
+
+func revisionPrompt(r *tasksRig, task string, p phase.Phase) (*stepClaimant, taskStep) {
+	r.t.Helper()
+	return r.stepWhere(fmt.Sprintf("task %s in %s", task, p), func(s taskStep) bool {
+		return s.task == task && s.phase == string(p)
+	})
+}
+
+func revisionRun(t *testing.T, r *tasksRig, task string, role claim.Role) record.Run {
+	t.Helper()
+	run, err := store.ReadOnly(t.Context(), r.st.Pool(), "read the open revision attempt", func(ctx context.Context, tx pgx.Tx) (record.Run, error) {
+		runs, err := record.NewStore().OpenRuns(ctx, tx, []string{r.key})
+		if err != nil {
+			return record.Run{}, err
+		}
+		var found record.Run
+		for _, run := range runs {
+			if run.Ref.Task().String() == task && run.Role == role && run.Ref.Kind() == record.PlaceStep {
+				if found.Mark == record.RunOpen {
+					return record.Run{}, fmt.Errorf("two open attempts of task %s with role %s: %v and %v", task, role, found.Ref, run.Ref)
+				}
+				found = run
+			}
+		}
+		return found, nil
+	})
+	if err != nil || run.Mark != record.RunOpen {
+		t.Fatalf("read the open %s attempt of task %s: %+v, %v", role, task, run, err)
+	}
+	return run
+}
+
+func assertRevisionKeepsRun(t *testing.T, r *tasksRig, before record.Run, agent *stepClaimant) {
+	t.Helper()
+	after := revisionRun(t, r, before.Ref.Task().String(), before.Role)
+	if after.Ref != before.Ref || after.Claim != before.Claim || after.Entry.Entry != before.Entry.Entry ||
+		!after.StartedAt.Equal(before.StartedAt) || r.d.claim(agent.token).Session != agent.session {
+		t.Fatalf("revision interrupted attempt %+v: now %+v and claim session %q", before, after, r.d.claim(agent.token).Session)
+	}
+}
+
+func revisionRole(name, kind, model string) string {
+	return fmt.Sprintf(":::plan_role{#%s type=%q model=%q}\nWork on the issue's next step.\n:::\n\n", name, kind, model)
+}
+
+func TestRegisterPlanVersionsRunTheApprovedChangeCheck(t *testing.T) {
+	t.Parallel()
+	r := newRevisionRig(t)
+	v1 := tasksPlan{order: []string{"a", "g", "k", "z"}, needs: map[string][]string{"g": {"a"}, "k": {"a"}, "z": {"g", "k"}},
+		steps: map[string]string{"a": "implementer tester", "g": "implementer reviewer", "k": "tester", "z": "implementer reviewer"}}
+	artifact := startRevisionPlan(t, r, r.planText(v1))
+	implementer, a := revisionPrompt(r, "a", phase.Implementing)
+	first := revisionRun(t, r, "a", claim.RoleImplementer)
+	launch := lastLaunch(t, r.rt, implementer.token)
+	v2 := tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
+		steps: map[string]string{"a": "implementer tester", "f": "implementer reviewer", "g": "implementer tester", "z": "implementer reviewer"}}
+	takeRevision(t, r, artifact, r.planText(v2), 2)
+	f, fFirst := revisionPrompt(r, "f", phase.Implementing)
+	states := r.taskStates()
+	if states["f"] != record.TaskRunning || states["g"] != record.TaskWaiting {
+		t.Fatalf("version 2: F must run while G still waits, tasks = %v", states)
+	}
+	if _, exists := states["k"]; exists {
+		t.Fatalf("version 2: K was not removed, tasks = %v", states)
+	}
+	v2.steps["a"] = "revision-implementer reviewer tester"
+	role := revisionRole("revision-implementer", "implementation", revisionModel)
+	takeRevision(t, r, artifact, role+r.planText(v2), 3)
+	assertRevisionKeepsRun(t, r, first, implementer)
+	if current := lastLaunch(t, r.rt, implementer.token); current.BootToken != launch.BootToken || current.Model != launch.Model {
+		t.Fatalf("version 3 relaunched A's implementer or changed its model: before %q, after %q", launch.Model, current.Model)
+	}
+	r.implement(implementer, a)
+	reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
+	r.requestChanges(reviewer, review)
+	second, again := revisionPrompt(r, "a", phase.Step)
+	if spec := lastLaunch(t, r.rt, second.token); spec.Role != "revision-implementer" || spec.Model != revisionModel {
+		t.Fatalf("version 3: A's next implementation runs as %s on %q, want revision-implementer on %s", spec.Role, spec.Model, revisionModel)
+	}
+	r.implementFiles(second, again, map[string]string{"a.txt": "A's implementation after the failed review.\n"})
+	reviewer, review = revisionPrompt(r, "a", phase.Reviewing)
+	oldReview := revisionRun(t, r, "a", claim.RoleReviewer)
+
+	v2.steps["a"] = "revision-implementer tester"
+	fourth := role + r.planText(v2)
+	takeRevision(t, r, artifact, fourth, 4)
+	tester, test := revisionPrompt(r, "a", phase.Testing)
+	assertRemovedRevisionAttempt(t, r, artifact, oldReview, reviewer, review)
+	r.test(tester, test)
+	r.implement(f, fFirst)
+	f, fReview := revisionPrompt(r, "f", phase.Reviewing)
+	r.review(f, fReview)
+	g, gFirst := revisionPrompt(r, "g", phase.Implementing)
+	r.implement(g, gFirst)
+	g, gTest := revisionPrompt(r, "g", phase.Testing)
+	r.test(g, gTest)
+	var kStarts int
+	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from step_starts where issue = $1 and task = 'k'`, r.key).Scan(&kStarts); err != nil || kStarts != 0 {
+		t.Fatalf("version 2: read K's starts = %d, %v; want no starts", kStarts, err)
+	}
+
+	ref := func(task string) string { return "dispatch://" + r.key + "/artifact/plan-md#b-" + task }
+	fifth := fourth + fmt.Sprintf(`:::plan_task{#p steps="implementer" merges="true"}
+Work P.
+:::
+
+:::plan_task{#q steps="implementer" merges="true"}
+Work Q.
+:::
+
+:::plan_task{#tp steps="tester" needs=%q attests=%q}
+Attest P.
+:::
+
+:::plan_task{#tq steps="tester" needs=%q attests=%q}
+Attest Q.
+:::
+`, ref("p")+" "+ref("q"), ref("p"), ref("p")+" "+ref("q"), ref("q"))
+	status, body := giveRevision(t, r, artifact, fifth, 5)
+	var refusal api.PlanRefusal
+	if err := json.Unmarshal([]byte(body), &refusal); err != nil {
+		t.Fatalf("version 5: decode register_plan = %d %s: %v", status, body, err)
+	}
+	if status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 {
+		t.Fatalf("version 5: register_plan = %d %s, want only the wait-cycle refusal", status, body)
+	}
+	reason := strings.ToLower(refusal.Reasons[0].Reason)
+	if !strings.Contains(reason, "cycle") {
+		t.Fatalf("version 5 named no wait cycle: %s", body)
+	}
+	words := strings.FieldsFunc(reason, func(r rune) bool { return r < 'a' || r > 'z' })
+	for _, task := range []string{"p", "q", "tp", "tq"} {
+		if !slices.Contains(words, task) {
+			t.Fatalf("version 5's wait cycle does not name %s: %s", task, body)
+		}
+	}
+	for _, task := range []string{"p", "q", "tp", "tq"} {
+		if _, exists := r.taskStates()[task]; exists {
+			t.Fatalf("refused version 5 left task %s recorded", task)
+		}
+	}
+}
+
+func assertRemovedRevisionAttempt(t *testing.T, r *tasksRig, artifact string, before record.Run, agent *stepClaimant, step taskStep) {
+	t.Helper()
+	if c := r.d.claim(agent.token); c.Session != agent.session {
+		t.Fatalf("removing A's review lost the reviewer's session: claim has %q, want %q", c.Session, agent.session)
+	}
+	messages := func() []listenerPublish {
+		var matched []listenerPublish
+		for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(agent.token)) {
+			if strings.Contains(published.Message, "removed") && strings.Contains(published.Message, "ended") {
+				matched = append(matched, published)
+			}
+		}
+		return matched
+	}
+	testwait.Eventually(t, "the notice ending A's removed review", func() bool { return len(messages()) > 0 })
+	req := api.HandoffCompleteRequest{Summary: "late review of the removed attempt", Commit: r.repo.Head(t, step.branch), Report: r.report(agent.session, "review")}
+	if status, body := r.complete(agent, req); status >= 200 && status < 300 {
+		t.Fatalf("a late report for removed attempt %v was taken: %d %s", before.Ref, status, body)
+	}
+	var mark string
+	if err := r.st.Pool().QueryRow(t.Context(), `select run from step_starts where issue = $1 and generation = $2
+		and task = $3 and kind = 'step' and place = $4 and starts = $5`, r.key, before.Ref.Generation(), before.Ref.Task().String(),
+		before.Ref.Position(), before.Ref.Starts()).Scan(&mark); err != nil || mark != "ended" {
+		t.Fatalf("the removed attempt %v stands %q, %v; want ended", before.Ref, mark, err)
+	}
+	if got := messages(); len(got) != 1 || got[0].DedupeKey == "" {
+		t.Fatalf("removing A's step from %s sent %+v; want one reasoned notice with a retry key", artifact, got)
+	}
+	agent.endTurn()
+}
+
+func TestRegisterPlanRevisesFutureStepsAndNextAttempt(t *testing.T) {
+	t.Parallel()
+	t.Run("append a future reviewer while the implementer runs", func(t *testing.T) {
+		r := newTasksRig(t, false)
+		artifact := startRevisionPlan(t, r, planOf("implementer", "tester"))
+		worker, step := revisionPrompt(r, "a", phase.Implementing)
+		active := revisionRun(t, r, "a", claim.RoleImplementer)
+		takeRevision(t, r, artifact, planOf("implementer", "reviewer", "tester"), 2)
+		assertRevisionKeepsRun(t, r, active, worker)
+		r.implement(worker, step)
+		reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
+		r.review(reviewer, review)
+		tester, test := revisionPrompt(r, "a", phase.Testing)
+		r.test(tester, test)
+	})
+	t.Run("the replacement key takes effect after a return", func(t *testing.T) {
+		r := newTasksRig(t, false)
+		artifact := startRevisionPlan(t, r, planOf("implementer:old", "reviewer"))
+		worker, step := revisionPrompt(r, "a", phase.Implementing)
+		active := revisionRun(t, r, "a", claim.RoleImplementer)
+		const nextText = "Write the revised implementation."
+		text := strings.Replace(planOf("implementer:new", "reviewer", "tester"), "Make the change the issue asks for.", nextText, 1)
+		takeRevision(t, r, artifact, text, 2)
+		assertRevisionKeepsRun(t, r, active, worker)
+		r.implement(worker, step)
+		reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
+		if !strings.Contains(review.text, nextText) {
+			t.Fatalf("the first review lacks the new text: %q", review.text)
+		}
+		r.requestChanges(reviewer, review)
+		next, reopened := revisionPrompt(r, "a", phase.Implementing)
+		if next.token == worker.token || !strings.Contains(reopened.text, nextText) {
+			t.Fatalf("next attempt kept the old agent or text: the claim is %s, the task is %q", next.token, reopened.text)
+		}
+	})
+	t.Run("the tie keeps the running step rather than the completed step", func(t *testing.T) {
+		r := newTasksRig(t, false)
+		artifact := startRevisionPlan(t, r, planOf("implementer", "tester"))
+		implementer, work := revisionPrompt(r, "a", phase.Implementing)
+		r.implement(implementer, work)
+		tester, _ := revisionPrompt(r, "a", phase.Testing)
+		active := revisionRun(t, r, "a", claim.RoleTester)
+		takeRevision(t, r, artifact, planOf("tester", "implementer", "reviewer"), 2)
+		assertRevisionKeepsRun(t, r, active, tester)
+	})
+}
+
+func TestALostSessionAfterARevisionRelaunchesWithTheAttemptsRole(t *testing.T) {
+	t.Parallel()
+	r := newRevisionRig(t)
+	impl, probe := claim.RoleImplementer, claim.Role("probe")
+	text := func(model, taskText string) string {
+		return revisionRole(string(probe), "testing", model) + strings.Replace(planOf("implementer", string(probe)), "Make the change the issue asks for.", taskText, 1)
+	}
+	artifact := startRevisionPlan(t, r, text(revisionFirstModel, "Test the original plan."))
+	implementer, work := revisionPrompt(r, "a", phase.Implementing)
+	if lastLaunch(t, r.rt, implementer.token).Role != impl {
+		t.Fatal("the first step did not launch the implementer")
+	}
+	r.implement(implementer, work)
+	worker, _ := revisionPrompt(r, "a", phase.Step)
+	before := revisionRun(t, r, "a", probe)
+	if got := lastLaunch(t, r.rt, worker.token); got.Model != revisionFirstModel || got.Role != probe {
+		t.Fatalf("old attempt launched as %s on %s", got.Role, got.Model)
+	}
+	const revised = "Test the revised plan."
+	takeRevision(t, r, artifact, text(revisionModel, revised), 2)
+	assertRevisionKeepsRun(t, r, before, worker)
+	r.loseSession(worker)
+	fresh, prompt := revisionPrompt(r, "a", phase.Step)
+	if spec := lastLaunch(t, r.rt, fresh.token); spec.Model != revisionFirstModel || spec.Role != probe ||
+		fresh.session == worker.session || !strings.Contains(prompt.text, revised) {
+		t.Fatalf("lost-session launch = role %s model %q session %s, prompt %q; want old role/model and new session/text", spec.Role, spec.Model, fresh.session, prompt.text)
+	}
+	if after := revisionRun(t, r, "a", probe); before.Ref != after.Ref {
+		t.Fatalf("a lost session created another attempt: %v became %v", before.Ref, after.Ref)
+	}
+}
+
+func TestRegisterPlanEndsOnlyARemovedRunningStep(t *testing.T) {
+	t.Parallel()
+	t.Run("remove the open review", func(t *testing.T) {
+		r := newTasksRig(t, false)
+		artifact := startRevisionPlan(t, r, planOf("implementer", "reviewer", "tester"))
+		implementer, work := revisionPrompt(r, "a", phase.Implementing)
+		r.implement(implementer, work)
+		reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
+		before := revisionRun(t, r, "a", claim.RoleReviewer)
+		takeRevision(t, r, artifact, planOf("implementer", "tester"), 2)
+		_, _ = revisionPrompt(r, "a", phase.Testing)
+		assertRemovedRevisionAttempt(t, r, artifact, before, reviewer, review)
+	})
+	t.Run("keep the other member of the join", func(t *testing.T) {
+		r := newTasksRig(t, false)
+		artifact := startRevisionPlan(t, r, planOf("implementer", "reviewer+tester"))
+		implementer, work := revisionPrompt(r, "a", phase.Implementing)
+		r.implement(implementer, work)
+		reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
+		tester, test := revisionPrompt(r, "a", phase.Testing)
+		removed := revisionRun(t, r, "a", claim.RoleReviewer)
+		kept := revisionRun(t, r, "a", claim.RoleTester)
+		takeRevision(t, r, artifact, planOf("implementer", "tester"), 2)
+		assertRevisionKeepsRun(t, r, kept, tester)
+		assertRemovedRevisionAttempt(t, r, artifact, removed, reviewer, review)
+		r.test(tester, test)
+	})
+}
+
+func TestRegisterPlanRevisionSurvivesBacklogPauseAndTodo(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	p := tasksPlan{
+		order: []string{"a", "b", "z"},
+		needs: map[string][]string{"z": {"a", "b"}},
+		steps: map[string]string{"a": "planner implementer reviewer", "b": "planner implementer reviewer", "z": "tester"},
+	}
+	firstText := r.planText(p)
+	artifact := startRevisionPlan(t, r, firstText, phase.Planning)
+	for _, task := range []string{"a", "b"} {
+		planner, _ := revisionPrompt(r, task, phase.Planning)
+		req := api.HandoffCompleteRequest{Summary: "planned " + task, Report: r.report(planner.session, "plan")}
+		if status, body := r.complete(planner, req); status != http.StatusOK {
+			t.Fatalf("complete planner of task %s: %d %s", task, status, body)
+		}
+		planner.endTurn()
+	}
+	a, work := revisionPrompt(r, "a", phase.Implementing)
+	b, _ := revisionPrompt(r, "b", phase.Implementing)
+	working := revisionRun(t, r, "a", claim.RoleImplementer)
+	quiet := revisionRun(t, r, "b", claim.RoleImplementer)
+	owner := r.worker(claim.RoleArchitect)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop",
+		map[string]string{"grantId": owner.grant(), "issue": r.key, "task": "a"}, false)
+	if status >= 200 && status < 300 {
+		t.Fatalf("the former stop_task route took the owner's call: %d %s", status, body)
+	}
+	assertRevisionKeepsRun(t, r, working, a)
+	assertRevisionKeepsRun(t, r, quiet, b)
+	const revisedText = "Review the implementation against the revised task."
+	second := strings.Replace(firstText, "Write a.txt, the work of task a.", revisedText, 1)
+	takeRevision(t, r, artifact, second, 2)
+	assertRevisionKeepsRun(t, r, working, a)
+	assertRevisionKeepsRun(t, r, quiet, b)
+	r.implement(a, work)
+	reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
+	if !strings.Contains(review.text, revisedText) {
+		t.Fatalf("review did not receive the text from version 2: %q", review.text)
+	}
+	reviewing := revisionRun(t, r, "a", claim.RoleReviewer)
+	third := strings.Replace(second, `#a steps="planner implementer reviewer"`, `#a steps="planner implementer:next reviewer"`, 1)
+	if third == second {
+		t.Fatal("the fixture failed to change A's implementer")
+	}
+	takeRevision(t, r, artifact, third, 3)
+	assertRevisionKeepsRun(t, r, reviewing, reviewer)
+	assertRevisionKeepsRun(t, r, quiet, b)
+
+	before := r.repo.Head(t, review.branch)
+	if before == "" || before != r.lasts["a"] {
+		t.Fatalf("before the pause A's pushed work is %s, but GitHub holds %s", r.lasts["a"], before)
+	}
+	reviewer.endTurn()
+	b.endTurn()
+	personStatus := func(status string) {
+		t.Helper()
+		var changed createdIssue
+		r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": status}, http.StatusOK, &changed)
+		testwait.Eventually(t, "the person's "+status+" event", func() bool {
+			return readIssue(t, r.st.Pool(), r.key).LastDispatchSeq >= changed.LastSeq
+		})
+	}
+	personStatus("backlog")
+	testwait.Eventually(t, "the backlog pause and release of A's admission slot", func() bool {
+		issue := readIssue(t, r.st.Pool(), r.key)
+		return issue.DispatchStatus == "backlog" && !record.KeepsSlot(*issue)
+	})
+	if got := r.repo.Head(t, review.branch); got != before {
+		t.Fatalf("the backlog move wrote %s on A's branch at %s", got, before)
+	}
+	r.d.stop()
+	rebindHeldPorts(t, &r.cfg)
+	for token, c := range r.claims {
+		r.ended[token] = true
+		c.closeConn()
+	}
+	r.boot()
+	personStatus("todo")
+	_, resumed := revisionPrompt(r, "a", phase.Reviewing)
+	_, sibling := revisionPrompt(r, "b", phase.Implementing)
+	if !strings.Contains(resumed.text, revisedText) || resumed.place != 3 || sibling.place != 2 ||
+		r.took("a", phase.Planning) != 1 || r.took("a", phase.Implementing) != 1 {
+		t.Fatalf("todo did not resume both tasks where they paused: resumed %v", r.walkedLines())
+	}
+}

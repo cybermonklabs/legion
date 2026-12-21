@@ -119,6 +119,47 @@ func stepOf(t *testing.T, handler http.Handler, issue, id string) model.StepReco
 	return steps[index]
 }
 
+func TestPlanRevisionShowsRetainedAttemptUnderItsCurrentDefinition(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createTestIssue(t, handler, "LEG", "Revise steps while a reviewer runs")
+	daemon, document := daemonSessionOf("LEG"), uuid.NewString()
+	planID := uuid.NewString()
+	give := func(version int, task map[string]any) {
+		t.Helper()
+		putPlanRecordOK(t, handler, issue, planID, map[string]any{
+			"actor": daemon, "generation": 1, "source": "owner", "artifact_id": document, "version": version,
+			"tasks": []map[string]any{task},
+		})
+	}
+	give(1, map[string]any{"id": "a", "steps": []string{"implementer", "reviewer:old"}})
+	run := startRun(t, handler, "LEG", issue, "a", "reviewer", 2, 1, stepStart)
+	if got := stepsTasks(readSteps(t, handler, issue)); len(got) != 1 ||
+		!slices.Equal(got[0].Planned, []string{"1 implementer not started", "2 reviewer:old running"}) {
+		t.Fatalf("before the revision, steps = %+v; want the review running at its original position", got)
+	}
+
+	// The published run places differ from the order of the selected definitions.
+	give(2, map[string]any{"id": "a", "steps": []string{"implementer", "auditor:new", "tester"}, "step_places": []int{1, 2, 3}})
+	give(3, map[string]any{"id": "a", "steps": []string{"auditor:new", "reviewer:other", "tester"}, "step_places": []int{2, 4, 3}})
+	want := []string{"1 auditor:new running", "2 reviewer:other not started", "3 tester not started"}
+	if got := stepsTasks(readSteps(t, handler, issue)); len(got) != 1 || !slices.Equal(got[0].Planned, want) ||
+		!slices.Equal(got[0].Runs, []string{run}) {
+		t.Fatalf("after the revisions, steps = %+v; want %v and only original run %s", got, want, run)
+	}
+	if got := stepOf(t, handler, issue, run); got.Step != 2 || got.Role != "reviewer" || got.EndedAt != nil {
+		t.Fatalf("revision rewrote historical attempt %+v; want the original open review at place 2", got)
+	}
+	putStepOK(t, handler, issue, run, map[string]any{
+		"actor": daemon, "task": "a", "step": 2, "generation": 1, "kind": "step", "role": "reviewer",
+		"ended_at": stepEnd, "result": "passed",
+	})
+	want[0] = "1 auditor:new passed"
+	if got := stepsTasks(readSteps(t, handler, issue)); len(got) != 1 || !slices.Equal(got[0].Planned, want) {
+		t.Fatalf("after the retained review passed, steps = %+v; want %v", got, want)
+	}
+}
+
 // A start and then an end of one run, as the daemon writes them, read back by a person: one task,
 // one record holding the start's fields and the end's, and its attempt. The end's answer is the
 // record as the read lists it.

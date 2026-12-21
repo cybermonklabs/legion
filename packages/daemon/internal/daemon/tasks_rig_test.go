@@ -1282,6 +1282,11 @@ func (r *tasksRig) workOf(task string) map[string]string {
 // (repairJoin), commits the task's work, pushes the branch, opens its pull request against the
 // base its task names, writes its handoff record and completes.
 func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
+	r.t.Helper()
+	r.implementFiles(c, step, r.workOf(step.task))
+}
+
+func (r *tasksRig) implementFiles(c *stepClaimant, step taskStep, files map[string]string) {
 	t := r.t
 	t.Helper()
 	at := r.local(r.key, step.dir)
@@ -1297,7 +1302,7 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 	if step.task == "d" && step.place == 1 {
 		r.repairJoin(step)
 	}
-	for path, content := range r.workOf(step.task) {
+	for path, content := range files {
 		if err := os.WriteFile(filepath.Join(at, path), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}

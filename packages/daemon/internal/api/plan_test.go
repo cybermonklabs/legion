@@ -440,6 +440,50 @@ func TestRegisterPlanNamesTheActEachRunningTaskStandsAt(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanNamesAllRunningAndWaitingSteps(t *testing.T) {
+	h, _, statuses := planHarness(t)
+	const key = "LEGION-208"
+	seedAWaitsForTheTester(t, h, key)
+	architect := newLiveClaim(t, h, key, claim.RoleArchitect)
+	statuses.givePlan(planDoc, 2,
+		needing(taskBlock("a", "tester"), "x"),
+		taskBlock("m", "implementer tester"),
+		taskBlock("x", "implementer"),
+		needing(taskBlock("z", "reviewer"), "a m"))
+
+	response := registerPlan(h, architect.grant(t), key, planDoc, 2)
+	if response.Code != http.StatusOK {
+		t.Fatalf("register the revision: %d %s", response.Code, response.Body)
+	}
+	var answer struct {
+		Plan struct {
+			Tasks []struct {
+				ID    string `json:"id"`
+				Fates []struct {
+					Place int    `json:"place"`
+					Role  string `json:"role"`
+					State string `json:"state"`
+				} `json:"stepFates"`
+			} `json:"tasks"`
+		} `json:"plan"`
+	}
+	decodeInto(t, response, &answer)
+	var running, waiting bool
+	for _, task := range answer.Plan.Tasks {
+		for _, step := range task.Fates {
+			switch {
+			case task.ID == "a" && step.Place == 1 && step.Role == "tester":
+				waiting = step.State == "waiting"
+			case task.ID == "m" && step.Place == 2 && step.Role == "tester":
+				running = step.State == "running"
+			}
+		}
+	}
+	if !running || !waiting {
+		t.Fatalf("revision answered %s; want m's tester at place 2 running and a's tester at place 1 waiting", response.Body)
+	}
+}
+
 // servedVersion is version 1 of the document artifactID as the real client
 // (dispatch.HTTPClient.PlanDocument) reads it from a Dispatch that answers with status and the
 // fixture name, an answer under packages/contracts/fixtures/dispatch-version-blocks that a real
