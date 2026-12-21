@@ -38,6 +38,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -8314,6 +8315,78 @@ func TestIdentifierInventoryCountsCasesThatFailBeforeComparison(t *testing.T) {
 	}
 }
 
+// TestIdentifierInventoryListsEachCompatRuleFailureWithItsText holds the inventory to recording a
+// compatibility-list rule that did not hold with its message's text beside the message's digest,
+// and to listing each text with its rule, records, cases and cases by family, in summary.json and
+// in the listing the run logs, so no rule failure reads as covered by its digest alone. A lone-CR
+// value and a protected value in the text are each replaced by a digest of their word.
+func TestIdentifierInventoryListsEachCompatRuleFailureWithItsText(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	inv, err := newIdentifierDifferenceInventory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const protectedWord = "acmefixtureperson"
+	inv.protect(protectedWord)
+	lone := "ICRLEFTTOKEN\rICRRIGHTTOKEN"
+	const said = "the reread replay holds 2 rows of the comment, want 1"
+	msg := fmt.Sprintf("compat rule WB-4b wire check failed: %s for %q owned by %s", said, lone, protectedWord)
+	const live = "TestIdentifierRefusalsLive/"
+	for _, name := range []string{live + "reply-controls/reply-comment-v1/kept/compare-w-to-b/replay", live + "reply-controls/reply-comment-v2/kept/compare-w-to-b/replay", live + "r4/replay"} {
+		f := &fakeInventoryT{name: name, failed: true}
+		inv.recordComparison(inv.bind(f, "compare"), "answers", "replay", false, &identifierComparisonResult{Mode: compareWToB, Differences: []string{msg}})
+		f.end()
+	}
+	sum, err := inv.writeSummary(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256HexString(msg)[:16]
+	raw, err := os.ReadFile(filepath.Join(dir, idRefInventoryDifferencesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec identifierDifferenceRecord
+	if err := json.Unmarshal([]byte(strings.SplitN(string(raw), "\n", 2)[0]), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Kind != idRefInventoryCompatRuleKind || rec.MessageSHA256 != digest || !strings.Contains(rec.Message, said) || !strings.Contains(rec.Message, "WB-4b") {
+		t.Errorf("a compat-rule record must carry its text beside its digest %s: %+v", digest, rec)
+	}
+	if len(sum.CompatRuleFailures) != 1 {
+		t.Fatalf("the summary must list the one text the rule failed with: %+v", sum.CompatRuleFailures)
+	}
+	if f := sum.CompatRuleFailures[0]; f.Rule != "WB-4b" || f.MessageSHA256 != digest || f.Message != rec.Message || f.Count != 3 || f.CaseCount != 3 ||
+		!maps.Equal(f.CasesByFamily, map[string]int{"reply-controls": 2, "r4": 1}) {
+		t.Errorf("the listed failure must name its rule, digest, text, records, cases and cases by family: %+v", *f)
+	}
+	lines := strings.Join(sum.compatRuleLines(), "\n")
+	for _, want := range []string{"compat-rule failures: 1 texts", "WB-4b message_sha256=" + digest, "3 records in 3 cases", "cases by family r4=1 reply-controls=2", said} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("the listing must hold %q:\n%s", want, lines)
+		}
+	}
+	var written struct {
+		Failures []identifierCompatRuleFailure `json:"compat_rule_failures"`
+	}
+	data, err := os.ReadFile(filepath.Join(dir, idRefInventorySummaryFile))
+	if err != nil || json.Unmarshal(data, &written) != nil || len(written.Failures) != 1 || !strings.Contains(written.Failures[0].Message, said) {
+		t.Errorf("summary.json must hold each failure's text for the wrapper to print (err=%v): %+v", err, written.Failures)
+	}
+	for _, file := range []string{idRefInventoryDifferencesFile, idRefInventorySummaryFile} {
+		data, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range []string{"ICRLEFTTOKEN", "ICRRIGHTTOKEN", protectedWord} {
+			if bytes.Contains(data, []byte(value)) {
+				t.Errorf("%s holds a lone-CR side or a protected value (sha256=%s)", file, sha256HexString(value)[:16])
+			}
+		}
+	}
+}
+
 type fakeInventoryT struct {
 	name     string
 	failed   bool
@@ -10040,6 +10113,9 @@ type identifierDifferenceRecord struct {
 	Left          identifierInventorySide  `json:"left"`
 	Right         identifierInventorySide  `json:"right"`
 	MessageSHA256 string                   `json:"message_sha256"`
+	// Message is a compat-rule record's text (messageTextLocked), so a rule that failed is read by
+	// what it said and never by its digest alone.
+	Message string `json:"message,omitempty"`
 }
 
 type identifierInventoryCaseRecord struct {
@@ -10218,6 +10294,21 @@ type identifierInventoryGroup struct {
 	caseSet    map[string]bool
 }
 
+// identifierCompatRuleFailure is one text a compatibility-list rule failed with over the run: the
+// rule, the message's digest and its text as a record prints it (messageTextLocked), how many
+// records and cases hold it, the first 50 of those cases, and its cases by family
+// (identifierInventoryFamily).
+type identifierCompatRuleFailure struct {
+	Rule          string         `json:"rule"`
+	MessageSHA256 string         `json:"message_sha256"`
+	Message       string         `json:"message"`
+	Count         int            `json:"count"`
+	CaseCount     int            `json:"case_count"`
+	Cases         []string       `json:"cases"`
+	CasesByFamily map[string]int `json:"cases_by_family"`
+	caseSet       map[string]bool
+}
+
 type identifierInventorySummary struct {
 	Record                      string                                                     `json:"record"`
 	CompatList                  string                                                     `json:"compat_list"`
@@ -10237,6 +10328,7 @@ type identifierInventorySummary struct {
 	ControlsByMode              map[identifierComparisonMode]int                           `json:"controls_by_mode"`
 	UnattributedCases           int                                                        `json:"unattributed_cases"`
 	Groups                      []*identifierInventoryGroup                                `json:"difference_groups"`
+	CompatRuleFailures          []*identifierCompatRuleFailure                             `json:"compat_rule_failures"`
 	Files                       map[string]string                                          `json:"files_sha256"`
 	WriteErrors                 int                                                        `json:"write_errors"`
 	MixedBuild                  identifierMixedBuildSummary                                `json:"mixed_build"`
@@ -10278,6 +10370,7 @@ type identifierDifferenceInventory struct {
 	notCompared                 map[string]int
 	failedByFamily              map[string]int
 	groups                      map[string]*identifierInventoryGroup
+	compatFailures              map[string]*identifierCompatRuleFailure
 	casesWithUncomparedAreas    int
 	casesByUncomparedArea       map[string]int
 	comparisonsByUncomparedArea map[string]int
@@ -10366,6 +10459,7 @@ func newIdentifierDifferenceInventory(dir string) (*identifierDifferenceInventor
 		modes:                       map[identifierComparisonMode]*identifierInventoryModeCounts{},
 		controls:                    map[identifierComparisonMode]int{},
 		groups:                      map[string]*identifierInventoryGroup{},
+		compatFailures:              map[string]*identifierCompatRuleFailure{},
 		unattributed:                map[uint64]*identifierInventoryCase{},
 		mixedBuild:                  identifierMixedBuildSummary{Entries: map[string]int{}},
 	}
@@ -10452,6 +10546,9 @@ func identifierInventoryStart(t *testing.T, run map[string]string) {
 		t.Logf("difference inventory %s: %d W-to-B comparisons, %d unexplained differences in %d groups; %d cases compared, %d not compared %v; summary sha256=%s",
 			inv.dir, sum.Comparisons, sum.Differences, len(sum.Groups), sum.CasesCompared, sum.CasesNotCompared, sum.NotComparedByReason, sum.Files[idRefInventorySummaryFile])
 		t.Logf("difference inventory: families not complete, by cases that failed before comparison: %s", sum.familiesNotComplete())
+		for _, line := range sum.compatRuleLines() {
+			t.Logf("difference inventory: %s", line)
+		}
 		t.Logf("difference inventory: %d cases have uncompared areas; cases by area=%v; comparisons by area=%v (not no-difference evidence); cases by area compared=%v; %d W-to-B comparisons without a label",
 			sum.CasesWithUncomparedAreas, sum.CasesByUncomparedArea, sum.ComparisonsByUncomparedArea, sum.CasesByAreaCompared, sum.ComparisonsWithoutLabel)
 		for _, mode := range slices.Sorted(maps.Keys(sum.Modes)) {
@@ -11352,11 +11449,56 @@ func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventor
 			Right:         inv.sideLocked("B", fact.Right, fact.Location),
 			MessageSHA256: sha256HexString(msg)[:16],
 		}
+		if fact.Kind == idRefInventoryCompatRuleKind {
+			rec.Message = inv.messageTextLocked(msg)
+			inv.compatFailureLocked(rec, msg)
+		}
 		inv.writeLineLocked(inv.diffs, rec)
 		inv.groupLocked(rec)
 		tally.differences++
 		inv.differences++
 	}
+}
+
+// compatFailureLocked lists rec, a compat-rule record of msg, under its rule and message digest,
+// with its text and case.
+func (inv *identifierDifferenceInventory) compatFailureLocked(rec identifierDifferenceRecord, msg string) {
+	f := inv.compatFailures[rec.MessageSHA256]
+	if f == nil {
+		rule := ""
+		if id := idRefInventoryCompatRuleRe.FindStringSubmatch(msg); id != nil {
+			rule = id[1]
+		}
+		f = &identifierCompatRuleFailure{Rule: rule, MessageSHA256: rec.MessageSHA256, Message: rec.Message, caseSet: map[string]bool{}}
+		inv.compatFailures[rec.MessageSHA256] = f
+	}
+	f.Count++
+	f.caseSet[rec.CaseID] = true
+}
+
+// messageTextLocked is msg as a record prints it: its text, with each word that holds a lone CR,
+// raw or escaped, or a protected value (holdsProtectedLocked) in place of a digest of that word, as
+// a location's segments are (locationLocked). A word ends at a space, a quote, a comma, a
+// semicolon or a bracket; a CR does not end one, so the two sides of a lone-CR value stay one word.
+func (inv *identifierDifferenceInventory) messageTextLocked(msg string) string {
+	var out strings.Builder
+	word := func(w string) {
+		if strings.ContainsRune(w, '\r') || strings.Contains(w, `\r`) || strings.Contains(strings.ToLower(w), `\u000d`) || inv.holdsProtectedLocked(w) {
+			out.WriteString("#" + sha256HexString(w)[:12])
+			return
+		}
+		out.WriteString(w)
+	}
+	start := 0
+	for i, r := range msg {
+		if strings.ContainsRune(" \t\n\"'`,;()[]{}<>", r) {
+			word(msg[start:i])
+			out.WriteRune(r)
+			start = i + utf8.RuneLen(r)
+		}
+	}
+	word(msg[start:])
+	return out.String()
 }
 
 // comparisonRecordLocked is res's comparison record under label, with its areas and bindings and no
@@ -11570,6 +11712,23 @@ func (s identifierInventorySummary) familiesNotComplete() string {
 	return strings.Join(parts, " ")
 }
 
+// compatRuleLines is the listing of the run's compatibility-list rule failures, one line for each
+// text a rule failed with: the rule, the message digest, its records and cases, its cases by family
+// and the text itself, so no failure is read by its digest alone. The wrapper prints the same lines
+// from summary.json.
+func (s identifierInventorySummary) compatRuleLines() []string {
+	lines := []string{fmt.Sprintf("compat-rule failures: %d texts", len(s.CompatRuleFailures))}
+	for _, f := range s.CompatRuleFailures {
+		families := make([]string, 0, len(f.CasesByFamily))
+		for _, family := range slices.Sorted(maps.Keys(f.CasesByFamily)) {
+			families = append(families, fmt.Sprintf("%s=%d", family, f.CasesByFamily[family]))
+		}
+		lines = append(lines, fmt.Sprintf("compat-rule failure %s message_sha256=%s: %d records in %d cases; cases by family %s; text %q",
+			f.Rule, f.MessageSHA256, f.Count, f.CaseCount, strings.Join(families, " "), f.Message))
+	}
+	return lines
+}
+
 func (inv *identifierDifferenceInventory) notComparedCase(caseID, reason, detail string) {
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
@@ -11675,6 +11834,28 @@ func (inv *identifierDifferenceInventory) writeSummary(run map[string]string) (i
 		}
 		return strings.Compare(a.Location+a.Kind+a.Detail, b.Location+b.Kind+b.Detail)
 	})
+	sum.CompatRuleFailures = make([]*identifierCompatRuleFailure, 0, len(inv.compatFailures))
+	for _, f := range inv.compatFailures {
+		f.CaseCount = len(f.caseSet)
+		f.CasesByFamily = map[string]int{}
+		for id := range f.caseSet {
+			f.CasesByFamily[identifierInventoryFamily(id)]++
+		}
+		f.Cases = slices.Sorted(maps.Keys(f.caseSet))
+		if len(f.Cases) > 50 {
+			f.Cases = f.Cases[:50]
+		}
+		sum.CompatRuleFailures = append(sum.CompatRuleFailures, f)
+	}
+	slices.SortFunc(sum.CompatRuleFailures, func(a, b *identifierCompatRuleFailure) int {
+		if c := strings.Compare(a.Rule, b.Rule); c != 0 {
+			return c
+		}
+		if a.Count != b.Count {
+			return b.Count - a.Count
+		}
+		return strings.Compare(a.MessageSHA256, b.MessageSHA256)
+	})
 	for _, f := range []*os.File{inv.diffs, inv.comparisonRecords, inv.cases} {
 		if err := f.Close(); err != nil && inv.writeErr == nil {
 			inv.writeErr = err
@@ -11706,8 +11887,9 @@ func (inv *identifierDifferenceInventory) writeSummary(run map[string]string) (i
 }
 
 // identifierFallbackFact records a difference no check describes structurally (configuration
-// and compatibility-rule failures): its location when the message starts with one, and only the
-// message digest otherwise.
+// and compatibility-rule failures): its location when the message starts with one. A
+// compatibility-rule failure's record also carries the message's text (recordComparison), and any
+// other only its digest.
 func identifierFallbackFact(msg string) identifierDifferenceFact {
 	rest, prefix := msg, ""
 	for {
@@ -11730,10 +11912,14 @@ func identifierFallbackFact(msg string) identifierDifferenceFact {
 		loc = prefix + token
 	}
 	if id := idRefInventoryCompatRuleRe.FindStringSubmatch(rest); id != nil {
-		return identifierDifferenceFact{Kind: "compat-rule", Location: loc, Detail: "compatibility-list rule " + id[1] + " did not hold (message digest only)"}
+		return identifierDifferenceFact{Kind: idRefInventoryCompatRuleKind, Location: loc, Detail: "compatibility-list rule " + id[1] + " did not hold"}
 	}
 	return identifierDifferenceFact{Kind: "unclassified", Location: loc, Detail: "difference without a structured check (message digest only)"}
 }
+
+// idRefInventoryCompatRuleKind is the kind of a record of a compatibility-list rule that did not
+// hold, which carries its message's text beside its digest (recordComparison).
+const idRefInventoryCompatRuleKind = "compat-rule"
 
 // idRefInventoryCompatRuleRe finds the compatibility-list entry a rule failure names: "compat rule
 // WB-4 ..." from the comparator, "(WB-4)" from a header check.
