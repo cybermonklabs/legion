@@ -116,7 +116,7 @@ func TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence(t *testing.T)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := r.PutWithin(ctx, victim, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
+	if _, _, err := r.PutWithin(ctx, victim, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
 		t.Fatalf("register %s over the record republished at %d: %v", victim, stored, err)
 	}
 	if _, own, err := r.StoredByWriter(context.Background(), victim); err != nil || !own {
@@ -216,7 +216,7 @@ func TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge(t *testing.T) {
 			r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 			ctx := testwait.Context(t)
 			const victim, mark = "ses_edge_launder", "mark-chosen-by-the-writer"
-			if _, err := r.PutWithin(ctx, victim, SessionEntry{MachineID: "edge-a", Projects: []string{"OUT"}, Delivery: DeliveryConsumer}); err != nil {
+			if _, _, err := r.PutWithin(ctx, victim, SessionEntry{MachineID: "edge-a", Projects: []string{"OUT"}, Delivery: DeliveryConsumer}, nil); err != nil {
 				t.Fatalf("register %s: %v", victim, err)
 			}
 			body, err := json.Marshal(map[string]any{
@@ -235,7 +235,7 @@ func TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge(t *testing.T) {
 				t.Fatalf("precondition: StoredByWriter over the RePublished record = %t, %v; want false", own, err)
 			}
 			// The clear reads a message the server wrote at the key, so it writes nothing: no error.
-			if err := r.ClearRepositoryGap(ctx, victim, mark); err != nil {
+			if err := r.ClearRepositoryGap(ctx, victim, mark, nil); err != nil {
 				t.Fatalf("clear %s's gap over a RePublished record: %v", victim, err)
 			}
 			after, own, err := r.StoredByWriter(ctx, victim)
@@ -247,7 +247,7 @@ func TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge(t *testing.T) {
 			}
 			// The set over a server-written record is the missing error, so the relay gives its
 			// withheld event back rather than acknowledging it against a laundered record.
-			if err := r.SetRepositoryGap(ctx, victim, "a-new-mark"); !errors.Is(err, nats.ErrKeyNotFound) {
+			if err := r.SetRepositoryGap(ctx, victim, "a-new-mark", nil); !errors.Is(err, nats.ErrKeyNotFound) {
 				t.Errorf("SetRepositoryGap over a RePublished record = %v, want it refused as a missing entry", err)
 			}
 			if _, own, err := r.StoredByWriter(ctx, victim); err != nil || own {
@@ -479,7 +479,7 @@ func TestPutClearingGapKeepsAWritersGapMarkThatLandsOnALostRace(t *testing.T) {
 	// so that write loses the compare-and-swap and the loop reads the leader again.
 	var raced bool
 	seam := &raceOnFirstUpdate{KeyValue: r.watcher.KV().Legacy(), before: func() {
-		if err := other.SetRepositoryGap(ctx, sessionID, "relay-mark"); err != nil {
+		if err := other.SetRepositoryGap(ctx, sessionID, "relay-mark", nil); err != nil {
 			t.Errorf("land the relay's gap mark: %v", err)
 		}
 		raced = true
@@ -522,7 +522,7 @@ func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *t
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	const sessionID, mark = "ses_clear_gap_cached", "relay-mark"
-	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 3}); err != nil {
+	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 3}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	body, err := json.Marshal(map[string]any{"session_id": sessionID, "machine_id": "edge-a", "updated_at": time.Now().UnixMilli(),
@@ -541,10 +541,10 @@ func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *t
 	// cache.
 	live := SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e2",
 		ConsumerStart: 7, ClientInstanceID: "instance-live", Capabilities: []string{"aside"}, Title: "live"}
-	if _, err := other.PutWithin(ctx, sessionID, live); err != nil {
+	if _, _, err := other.PutWithin(ctx, sessionID, live, nil); err != nil {
 		t.Fatalf("the writer's registration: %v", err)
 	}
-	if err := other.SetRepositoryGap(ctx, sessionID, mark); err != nil {
+	if err := other.SetRepositoryGap(ctx, sessionID, mark, nil); err != nil {
 		t.Fatalf("the relay's mark: %v", err)
 	}
 	waitFor(t, 5*time.Second, func() bool {
@@ -613,7 +613,7 @@ func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *tes
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	const sessionID = "ses_clear_foreign"
-	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
+	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	foreign := SessionEntry{SessionID: "ses_someone_else", MachineID: "edge-a", Projects: []string{"PRIV"},
@@ -647,7 +647,7 @@ func TestPutClearingGapDecidesFromEachPassRecord(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	const sessionID = "ses_clear_perpass"
-	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 5}); err != nil {
+	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 5}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	var raced bool
@@ -699,7 +699,7 @@ func TestPutClearingGapAnswersNoRecordOverNoneAndOverOneNamingNoKey(t *testing.T
 	}
 	requireNoOwnRecord(t, prior, own, "over no record at all")
 
-	if _, err := r.PutWithin(ctx, noKey, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
+	if _, _, err := r.PutWithin(ctx, noKey, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
 		t.Fatalf("register %s: %v", noKey, err)
 	}
 	restore := r.SetStoredByWriterSeamForTest(noKey, SessionEntry{MachineID: "edge-a", Projects: []string{"PUB"}, ClientInstanceID: "instance-no-key",
@@ -757,7 +757,7 @@ func TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			const sessionID = "ses_clear_every_write_lost"
-			registered, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", SelfSubscribed: true, Projects: []string{"PRIV"}, ClientInstanceID: "instance-kept"})
+			_, registered, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", SelfSubscribed: true, Projects: []string{"PRIV"}, ClientInstanceID: "instance-kept"}, nil)
 			if err != nil {
 				t.Fatalf("register %s: %v", sessionID, err)
 			}
@@ -807,7 +807,7 @@ func TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses(t *testing.T) {
 	ctx := testwait.Context(t)
 	carried := func(sessionID, names string) string {
 		t.Helper()
-		if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
+		if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
 		body, err := json.Marshal(map[string]any{"session_id": names, "machine_id": "edge-a", "updated_at": time.Now().UnixMilli(),
@@ -820,7 +820,7 @@ func TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses(t *testing.T) {
 			t.Fatalf("plain put at %s: %v", sessionID, err)
 		}
 		awaitApplied(t, r, sessionID, revision)
-		if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}); err != nil {
+		if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
 			t.Fatalf("re-register %s: %v", sessionID, err)
 		}
 		stored, own, err := r.StoredByWriter(ctx, sessionID)

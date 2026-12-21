@@ -19,6 +19,16 @@ EVENT_STORE = [
     "TestOneRecordThroughTheListener",
 ]
 
+# The writer inventory's tests (production_terms_test.go): they run go list -deps -export over the
+# listener's packages and type-check internal/session, internal/store and cmd/listener from source,
+# so listener_writer_inventory_test runs them with the declared go and module proxy over the tree
+# of the declared files.
+# keep
+WRITER_INVENTORY = [
+    "TestEveryWriterOfTheSessionInterestAndKnownBucketsHasATerm",
+    "TestTheWriterInventoryRefusesAWriteThroughAHeadNoChunkWriteIsHanded",
+]
+
 go_library(
     name = "listener_lib",
     srcs = [
@@ -56,6 +66,8 @@ go_library(
         "proxy_port.go",
         "publish_in_process.go",
         "recipients.go",
+        "registration_memory.go",
+        "registration_path.go",
         "relay_socket.go",
         "relay_socket_caller.go",
         "relay_socket_queue.go",
@@ -78,6 +90,7 @@ go_library(
         "session_delivery.go",
         "session_filter_fence.go",
         "session_relay.go",
+        "session_rewrites.go",
         "session_successors.go",
         "shutdown_wait.go",
         "starting_gate.go",
@@ -333,7 +346,8 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
-    # the callers of bus.WithCredentialWait.
+    # the callers of bus.WithCredentialWait, and TestEveryRepairLeftToTheNextRegistrationHasACause
+    # reads the Go files of cmd/listener, internal/session, internal/store and internal/bus.
     "//packages/envoy:tree",
 ]
 
@@ -375,6 +389,7 @@ go_test(
         "confirmed_test.go",
         "consumer_hold_test.go",
         "consumer_naming_test.go",
+        "consumer_repair_rewrite_test.go",
         "current_registration_test.go",
         "cut_rewatch_test.go",
         "daemon_caller_test.go",
@@ -446,6 +461,16 @@ go_test(
         "healthz_readyz_gate_test.go",
         "healthz_readyz_test.go",
         "healthz_role_view_test.go",
+        "heartbeat_admission_test.go",
+        "heartbeat_causes_test.go",
+        "heartbeat_delivery_test.go",
+        "heartbeat_fields_test.go",
+        "heartbeat_last_seen_test.go",
+        "heartbeat_logging_test.go",
+        "heartbeat_parity_test.go",
+        "heartbeat_reads_test.go",
+        "heartbeat_retention_test.go",
+        "heartbeat_states_test.go",
         "heartbeat_wiring_test.go",
         "heartbeat_writes_test.go",
         "held_answer_test.go",
@@ -518,7 +543,19 @@ go_test(
         "pod_grace_period_test.go",
         "pod_startup_probe_test.go",
         "port_refusal_test.go",
+        "production_check_counters_probe_test.go",
+        "production_check_counters_repair_rows_test.go",
+        "production_check_counters_rig_test.go",
+        "production_check_counters_rows_test.go",
         "production_check_counters_test.go",
+        "production_check_counters_window_test.go",
+        "production_terms_handles_test.go",
+        "production_terms_inventory_test.go",
+        "production_terms_loader_test.go",
+        "production_terms_plants_test.go",
+        "production_terms_rig_test.go",
+        "production_terms_rows_test.go",
+        "production_terms_test.go",
         "proxy_port_test.go",
         "publish_in_process_reconnect_test.go",
         "publish_in_process_test.go",
@@ -546,10 +583,19 @@ go_test(
         "refilling_test.go",
         "register_stores_moved_test.go",
         "registration_budget_test.go",
+        "registration_causes_consumer_plants_test.go",
+        "registration_causes_faults_test.go",
+        "registration_causes_plants_test.go",
+        "registration_causes_rig_test.go",
+        "registration_causes_test.go",
+        "registration_causes_wire_test.go",
+        "registration_fields_test.go",
         "registration_known_record_test.go",
         "registration_leaderless_test.go",
         "registration_left_out_log_test.go",
         "registration_loss_test.go",
+        "registration_memory_test.go",
+        "registration_mentions_test.go",
         "relay_detach_wait_test.go",
         "relay_restart_closed_test.go",
         "relay_socket_caller_test.go",
@@ -695,6 +741,12 @@ go_test(
         "session_relock_test.go",
         "session_resume_past_end_test.go",
         "session_resume_test.go",
+        "session_rewrites_async_test.go",
+        "session_rewrites_clock_rows_test.go",
+        "session_rewrites_filter_rows_test.go",
+        "session_rewrites_observers_test.go",
+        "session_rewrites_rig_test.go",
+        "session_rewrites_test.go",
         "session_standin_test.go",
         "session_state_test.go",
         "session_stop_hang_up_test.go",
@@ -740,11 +792,12 @@ go_test(
         "write_routes_frozen_bus_test.go",
     ],
     # The race targets' last group and every test no group names (test_groups.bzl), less
-    # EVENT_STORE, which event_store_containers_test runs; the other groups are
-    # listener_group1_test's to listener_group4_test's.
+    # EVENT_STORE, which event_store_containers_test runs, and WRITER_INVENTORY, which
+    # listener_writer_inventory_test runs; the other groups are listener_group1_test's to
+    # listener_group4_test's.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + EVENT_STORE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + EVENT_STORE + WRITER_INVENTORY),
     ],  # keep
     data = _LISTENER_TEST_DATA,  # keep
     deadline = 1800,  # keep
@@ -752,8 +805,8 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    # Its inner keeps no args, so the groups (go_test_part's shared) run this one race binary with
-    # their own args, compiled and linked once.
+    # Its inner keeps no args, so the groups and listener_writer_inventory_test (go_test_part's
+    # shared) run this one race binary with their own args, compiled and linked once.
     shared_inner = True,  # keep
     # resources:memory: its race binary's resident memory reached 4.7 GB in a test-arm64 leg, so
     # Bazel reserves that much of the runner's memory while it runs.
@@ -833,6 +886,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testparallel",
         "//packages/envoy/topology",
         "@com_authelia_provider_oauth2//handler/rfc9449",
@@ -880,8 +934,10 @@ go_tagged_test(
     tags = [],
 )
 
-# The first four race groups (test_groups.bzl), each running listener_test's race binary (shared);
-# listener_test runs the last group and every test no group names, apart from the go list guards.
+# The first four race groups (test_groups.bzl), each running listener_test's race binary (shared).
+# listener_test runs the last group and every test no group names but EVENT_STORE and
+# WRITER_INVENTORY, which event_store_containers_test and listener_writer_inventory_test run; the go
+# list guards compile in listener_source_guards_test.
 # keep
 go_test_part(
     name = "listener_group1_test",
@@ -982,6 +1038,37 @@ go_test(
         "source_tree",
     ],
     deps = ["//packages/envoy/testcheckout"],
+)
+
+# WRITER_INVENTORY, in listener_test's race binary (shared), with the declared go and module proxy
+# in the tree of the declared files (source_tree, testcheckout): listener_test's data, the
+# listener's sources (guards_go_srcs) and the workspace and module files (the go tool's
+# //:go_work). Run in listener_test, these tests ran the runner's go over the runner's module
+# cache and the live checkout, so a module the runner had not downloaded (a raised ygo replace)
+# failed them in the sandbox. Here the tree of @go_module_proxy is their one module source, and a
+# change to a go.mod or go.sum re-keys them. They start no server.
+# keep
+go_test_part(
+    name = "listener_writer_inventory_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(WRITER_INVENTORY),
+    ],
+    data = [":guards_go_srcs"],
+    deadline = 900,
+    services = [],
+    shared = True,
+    # resources:memory: in three uncached runs on a 4-CPU build pod, a hosted runner's size, the
+    # test, the five copies of its binary it starts and their go list compiles raised the pod's used
+    # memory (MemTotal less MemAvailable, the page cache of the files they copy and write included)
+    # by at most 3,524 MiB; this is that and a tenth more, rounded up. listener_test's 5000 is its
+    # own run of the race binary over its other tests.
+    tags = ["resources:memory:3900"],
+    tools = [
+        "go",
+        "source_tree",
+    ],
 )
 
 # The listener's sources and those of every package of this repository it imports, which

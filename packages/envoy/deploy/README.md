@@ -420,12 +420,12 @@ the address it is bound to, in either mode: the port the kernel chose for `PORT=
 inherited socket, and `[::]:<port>` for a listener on every interface (`ENVOY_LISTEN_HOST=0.0.0.0`).
 A harness reads its port there, with `jq -r 'select(.msg == "envoy-listener listening") | .addr'`.
 
-Each registration reaching `answerRegistration`'s final HTTP 200 boundary emits one structured INFO event:
+Each registration reaching its final HTTP 200 boundary emits one structured INFO event, on both of the route's paths: `answerRegistration`'s on the full path, and the route's own on the unchanged path, which answers a heartbeat that changed nothing with one session-entry write:
 `msg="listener registration accepted"`, `outcome="accepted"`, and numeric `status=200`.
 Repeated successful requests, including heartbeats, each emit an event, so these events count completed registrations, not distinct sessions or new consumers.
 An admitted registration with warnings emits the event too, including when the known-session bucket is not open or a refused record write leaves the same principal recorded.
 Refusals emit no success event, including a principal admission refusal, an unanswered final known-session write, a late principal-record conflict and the store's own refusal.
-The `listener subscribe` message is emitted at the same successful boundary and includes the registration's host and client-instance fields.
+The `listener subscribe` message is emitted at the same successful boundary and includes the registration's host and client-instance fields, at INFO on the full path and at DEBUG on the unchanged path.
 The success event adds no credential, private payload, subject or session identifier; the logger's existing machine and process fields identify its emitter.
 This observation changes no registration response, side-effect order, storage or delivery behavior and does not prevent timeouts.
 
