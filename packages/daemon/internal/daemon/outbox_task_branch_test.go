@@ -54,11 +54,20 @@ type plannedTask struct {
 }
 
 // plannedRows is the rows of version of the plan of taskBranchIssue that gives tasks, each waiting
-// at no act with one implementer step.
+// at no act with one implementer step. Where more than one of tasks is needed by no other, the plan
+// ends with z, waiting, which needs each of those: its one task that no task needs, as intake
+// requires (record.HoldPlanSinks). The rig starts only tasks, never z.
 func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.PlanStep) {
 	issue := taskBranchIssue
 	var rows []record.PlanTask
 	var steps []record.PlanStep
+	shape := make([]stepplan.Task, len(tasks))
+	for i, task := range tasks {
+		shape[i] = stepplan.Task{ID: task.id, Needs: task.needs}
+	}
+	if sinks := stepplan.Sinks(shape); len(sinks) > 1 {
+		tasks = append(slices.Clone(tasks), plannedTask{id: "z", needs: sinks})
+	}
 	for _, task := range tasks {
 		role, kind := "implementer", task.stepType
 		if kind == "" {
