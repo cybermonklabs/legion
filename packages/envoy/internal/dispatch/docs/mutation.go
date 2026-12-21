@@ -643,13 +643,17 @@ func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, a
 // The stored text is judged as an upload of it would be by the batch that wrote it, against
 // g.before, the text the document was stored as before the write, where that tree was inside the
 // schema (batchWrite.judgeStored). A write that leaves the text as it was stores nothing to judge.
-// It judges the tree as written, not its spelling (spelled): a shape markdown spells reads back in
-// its faithful spelling and is taken, and a node no markdown spells is judged in the bytes the
-// release before writes it in (writeSearches.lossyAsBaseBytes), the text before it too, so the
-// write is refused exactly where, and in the words in which, that release refuses it. A block the
-// work bound or the hold bound left in its nearest spelling is judged as the spelling stores it
-// (boundedAsStored): a bound refuses nothing, and that release writes no part of such a block
-// faithful, so its bytes in the two spellings at once judge text neither release stores.
+// It judges the tree as written, not its spelling (spelled), whether or not the spelling lost
+// anything: the spelling's tree is what its rendering reads back as (pmdoc.DocumentSpelling.Tree),
+// so a misread no writer spells, such as an emptied task item, already stands in it, and judging
+// it would take the misread as written. A spelling the hold path stored with nothing lost is
+// judged as it stores it, as the hold bound's. A shape markdown spells reads back in its faithful
+// spelling and is taken, and a node no markdown spells is judged in the bytes the release before
+// writes it in (writeSearches.lossyAsBaseBytes), the text before it too, so the write is refused
+// exactly where, and in the words in which, that release refuses it. A block the work bound or the
+// hold bound left in its nearest spelling is judged as the spelling stores it (boundedAsStored): a
+// bound refuses nothing, and that release writes no part of such a block faithful, so its bytes in
+// the two spellings at once judge text neither release stores.
 func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID string, g growth, written renderedTree, spelled *stagedSpelling, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
 	if err := refuseGrowth(g); err != nil {
 		return nil, err
@@ -658,8 +662,11 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 	var excused []pmdoc.StoredMisread
 	if judge != nil && !g.unchanged {
 		judged, stored, previous := written.tree, written.markdown, g.before
-		if spelled.changed() {
+		switch {
+		case spelled.changed():
 			judged = boundedAsStored(spelled.written, spelled.spelling)
+		case spelled != nil && spelled.spelling.Held == nil:
+			judged = spelled.written
 		}
 		stored, previous, err := s.searchesOf(ctx).judgedTexts(prior, judged, spelled.changed(), stored, previous)
 		if err != nil {
