@@ -155,10 +155,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
   It takes one leg for each BUILD_LEG_TARGETS labels, at least one, at most BUILD_MAX_LEGS and at
   most one for each package; each package's labels go to one leg, where their dependencies
   overlap, the packages dealt largest first onto the leg with the fewest labels (the lower on a
-  tie). An empty change, and every other route, gives the one empty build-parts/1.txt. On a pull
-  request's run that selected a test, it writes selection-snapshot.json too, the snapshot
-  ci.yaml's selection-report job sends Dispatch: every test of the graph, those this run runs and
-  the rest (write_selection_snapshot). It appends
+  tie). An empty change, and every other route, gives the one empty build-parts/1.txt. A pull request
+  whose selection job has a check run writes selection-snapshot.json even when no test is selected.
+  The selection-report job sends Dispatch the snapshot: every test of the graph, those this run
+  runs and the rest (write_selection_snapshot). It appends
   to $GITHUB_OUTPUT the five outputs ci.yaml reads: `legs=<JSON>`, each test job's leg numbers,
   from which the job builds its matrix; `timeouts=<JSON>`, each leg's time limit by
   `<job>-<leg>`, which its timeout-minutes reads; `ordinary-timeouts=<JSON>`, each leg's test step

@@ -28,7 +28,7 @@ build_tools() {
   bazel build --config=ci --keep_going --build_event_json_file="$events" "${labels[@]}" || true
   for name; do
     label=${ci_bazel_tools[$name]}
-    binary=$(jq -rs --arg label "$label" '
+    if ! binary=$(jq -rs --arg label "$label" '
       def files($sets):
         $sets[.id] | .files[]?, (.fileSets[]? | files($sets));
       (map(select(.id.namedSet) | {key: .id.namedSet.id, value: .namedSetOfFiles})
@@ -40,11 +40,15 @@ build_tools() {
           $outputs[0] | [.pathPrefix[]?, .name] | join("/")
         else error("expected one default output for " + $label)
         end
-    ' "$events")
-    if [ -n "$binary" ]; then
-      if [ -z "$execution_root" ]; then execution_root=$(bazel info --config=ci execution_root); fi
-      install -m 0755 "$execution_root/$binary" "$dir/$name"
+    ' "$events") || [ -z "$binary" ]; then
+      continue
     fi
+    if [ -z "$execution_root" ]; then execution_root=$(bazel info --config=ci execution_root); fi
+    if [ ! -f "$execution_root/$binary" ]; then
+      printf 'build-ci-report-tool: output for %s is missing: %s\n' "$name" "$binary" >&2
+      continue
+    fi
+    install -m 0755 "$execution_root/$binary" "$dir/$name"
   done
 }
 

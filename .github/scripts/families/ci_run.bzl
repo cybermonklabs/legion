@@ -36,6 +36,15 @@ def ci_run_targets():
         env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
 
+    harness_test(
+        name = "build_ci_report_tool_test",
+        src = "build-ci-report-tool.test.sh",
+        data = [
+            "build-ci-report-tool.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: ci-graph.sh, the build graph a leg makes for the tests that read it, over
     # scratch repositories and a stand-in Bazel: the tree record and the sorted rules, the same
     # bytes and digests from one tree, --env's three lines and what moves the tree digest, a GIT_DIR

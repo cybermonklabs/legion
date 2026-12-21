@@ -128,7 +128,8 @@ So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job 
   A harness that runs several Go packages may write `test.outputs/go-test.jsonl`; the reporter uses the package and test name together so two packages cannot supply the same case.
   An invocation with no build events, or partial or contradictory ones, is reported as UNKNOWN and sends nothing: never a pass.
   A target with missing or unreadable case evidence is named as UNKNOWN.
-  The reporter omits that target's attempts and summaries and sends the other targets.
+  The reporter withholds that target only if every attempt and summary is `PASSED`; otherwise it sends the attempts and summaries without cases.
+  A `FLAKY` target with unreadable cases is sent, and Dispatch can count its `FLAKY` summary as a target pass even without case results.
   A target Bazel never ran (an aborted result) is left out and named on standard error, and the run's summary line counts it.
 
 - `bazel-results-check-run-unit`: directories that report under the job's check-run name instead of `unit`, one per line.
