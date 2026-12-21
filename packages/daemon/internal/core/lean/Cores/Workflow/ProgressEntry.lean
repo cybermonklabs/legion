@@ -840,14 +840,17 @@ theorem waitsOne_sub {a b : State} (h : WaitsOnePerTask a) (hs : b.agentWaiters.
   exact List.Nodup.sublist (List.Sublist.map _ (List.Sublist.filter _ hs)) h
 
 /-- What one held start per task reads of the waits: each one's task and generation. -/
-theorem tasksOfGen_eq (g : Int64) : ∀ l : List AgentWaiter,
-    (l.filter fun w => w.generation == g).map (·.task) =
-      (l.map fun w => (w.task, w.generation)).filterMap fun k => if k.2 == g then some k.1 else none
-  | [] => rfl
-  | w :: l => by
-    by_cases hg : (w.generation == g) = true
-    · simp [List.filter_cons, List.filterMap_cons, hg, tasksOfGen_eq g l]
-    · simp [List.filter_cons, List.filterMap_cons, hg, tasksOfGen_eq g l]
+theorem filterTasks_congr (g : Int64) : ∀ (l l' : List AgentWaiter),
+    l'.map (fun x => (x.task, x.generation)) = l.map (fun x => (x.task, x.generation)) →
+    (l'.filter fun x => x.generation == g).map (·.task) = (l.filter fun x => x.generation == g).map (·.task)
+  | [], [], _ => rfl
+  | [], _ :: _, h => by simp at h
+  | _ :: _, [], h => by simp at h
+  | w :: l, w' :: l', h => by
+    simp only [List.map_cons, List.cons.injEq, Prod.mk.injEq] at h
+    obtain ⟨⟨h1, h2⟩, h3⟩ := h
+    have ih := filterTasks_congr g l l' h3
+    cases hc : w.generation == g <;> simp [List.filter_cons, h1, h2, hc, ih]
 
 /-- A held start rewritten in place with its task and generation (`setAgentWaitFailure`) keeps one held start per
 task. -/
@@ -855,14 +858,14 @@ theorem waitsOne_set {a : State} {j : Nat} {w : AgentWaiter} (h : WaitsOnePerTas
     (ht : w.task = (a.agentWaiters.getD j default).task)
     (hg : w.generation = (a.agentWaiters.getD j default).generation) :
     WaitsOnePerTask { a with agentWaiters := a.agentWaiters.set j w } := by
-  have hk : (a.agentWaiters.set j w).map (fun w => (w.task, w.generation)) =
-      a.agentWaiters.map (fun w => (w.task, w.generation)) := by
+  have hk : (a.agentWaiters.set j w).map (fun x => (x.task, x.generation)) =
+      a.agentWaiters.map (fun x => (x.task, x.generation)) := by
     rw [List.map_set]
     conv => rhs; rw [← C5Frames.set_getD_self a.agentWaiters j, List.map_set]
     simp only [ht, hg]
   unfold WaitsOnePerTask at h ⊢
   dsimp only
-  rw [tasksOfGen_eq, hk, ← tasksOfGen_eq]
+  rw [filterTasks_congr _ _ _ hk]
   exact h
 
 /-- A held start put among waits none of whose held starts is of its task (`waitAgent`'s put, after its withdrawals)
@@ -1751,8 +1754,8 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
           u.«at» = (a.tasks.getD i default).«at») ∨ (u.reruns ≠ [] → standing u = Merging) := by
       first
         | exact Or.inl ⟨rfl, rfl, rfl⟩
-        | exact Or.inr fun h => absurd rfl h
-        | (left; exact ⟨by simp_all, by simp_all, by simp_all⟩)) : Core Q b := by
+        | exact Or.inr fun h => (h rfl).elim
+        | (left; exact ⟨by subst_vars; rfl, by subst_vars; rfl, by subst_vars; rfl⟩)) : Core Q b := by
   obtain ⟨-, -, h6, h7, h8, h9, h11⟩ := h.contract.parts
   have hN : (a.tasks.map (·.id)).Nodup := h.contract.nodup
   have hkey : b.tasks.map key3 = a.tasks.map key3 := by
@@ -1897,8 +1900,8 @@ theorem putTask_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps 
           u.«at» = (st.s.tasks.getD i default).«at») ∨ (u.reruns ≠ [] → standing u = Merging) := by
       first
         | exact Or.inl ⟨rfl, rfl, rfl⟩
-        | exact Or.inr fun h => absurd rfl h
-        | (left; exact ⟨by simp_all, by simp_all, by simp_all⟩)) :
+        | exact Or.inr fun h => (h rfl).elim
+        | (left; exact ⟨by subst_vars; rfl, by subst_vars; rfl, by subst_vars; rfl⟩)) :
     Keeps Q { st with s.tasks := putTask st.s.tasks i u } := by
   refine h.step (grows_of_eq rfl rfl) fun hI => Or.inr ?_
   exact core_task (invAt_iff.mp hI).1 hi rfl (by same_rfl) hid hl hn (hh hI) hal (ho hI) hPQ
@@ -2064,7 +2067,7 @@ theorem owe_fresh_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps 
       exact le_succ_of_le hle hp
     · rw [heq]
       exact Int64.le_refl _
-  · left
+  · refine Or.inl ?_
     rw [owe_eq]
     exact ⟨_, List.mem_append_right _ List.mem_cons_self, Or.inr ⟨rfl, i64_not_le hp⟩⟩
 
@@ -2788,6 +2791,7 @@ theorem oweFailedFrom_tags (effects : List Effect) (from_ : Nat) (id : String) (
     change List.map tag (effects.set k _) = _
     rw [List.map_set]
     conv => rhs; rw [← C5Frames.set_getD_self effects k, List.map_set]
+    all_goals simp only [tag]
 
 /-! ## The axioms check -/
 

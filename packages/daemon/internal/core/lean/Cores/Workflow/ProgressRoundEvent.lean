@@ -753,8 +753,9 @@ def SiteBSettle : Prop :=
     (st.s.tasks.getD ti default).state = TaskPassed → roundStands (st.s.tasks.getD ti default) = true →
     ProgressEntry.Keeps P (settleRound st ti row by_ at' c n w)
 
-/-- The pass of a rerun (`ProgressReport.settleRound_keeps`'s `hPass`), pending S3's Go 1d26d7c0 mirror. -/
-def PassKeeps : Prop :=
+/-- The pass of a rerun (`ProgressReport.settleRound_keeps`'s and `ProgressReport.reportKeeps`' `hPass`, word for word),
+pending S3's Go 1d26d7c0 mirror. Reducible, so that a hypothesis of it instantiates as theirs does. -/
+abbrev PassKeeps : Prop :=
   ∀ {P : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st →
     ti < st.s.tasks.length → (st.s.tasks.getD ti default).state = TaskRunning →
     (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
