@@ -42,6 +42,9 @@
     "machine_id": {
       "type": "string"
     },
+    "machine_label": {
+      "type": "string"
+    },
     "roles": {
       "items": {
         "type": "string"

@@ -26,6 +26,7 @@ export type AgentRow = Pick<
   | "dir"
   | "host"
   | "machine_id"
+  | "machine_label"
   | "roles"
   | "session_id"
   | "title"

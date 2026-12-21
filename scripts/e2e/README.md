@@ -1,13 +1,15 @@
 # Live proofs
 
 Each script and shared helper owns one document in [`docs/`](docs/).
-A new script or helper gets a document of its own there rather than a section of this index, and its link here goes next to the entry of the script or helper it is most like.
+A new script or helper gets a document of its own there and adds no entry here, so that two changes which add different proofs touch no common line.
+The entries below are the documents this index named when it stopped growing, kept so that a link to an entry's anchor still lands; [`docs/`](docs/) holds every document, these and the ones added since.
 
 ## The layout command
 
 `bun scripts/semantic-line-breaks.ts scripts/e2e/README.md $(find scripts/e2e/docs -type f -name '*.md')` checks the layout of this index and of every document, untracked ones among them, and `--write` fixes it.
 The older command that [the overview](docs/overview.md) names, `bun scripts/semantic-line-breaks.ts scripts/e2e/README.md`, checks only this index, now that each document is a file of its own.
 `bun test scripts/semantic-line-breaks.guides.test.ts` checks the index and every document as well.
+`bun test --timeout=60000 scripts/frozen-indexes.test.ts` refuses a new entry here, and checks that every link of the index, and every link of a document that names a file under `scripts/e2e/`, lands.
 
 ## [Overview](docs/overview.md)
 
@@ -44,16 +46,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [dispatch-live-stop.sh](docs/dispatch-live-stop.md)
 
 ### [Real Claude browser checks](docs/dispatch-live-stop.md#real-claude-browser-checks)
-
-## [held-in-flight-limit.sh](docs/held-in-flight-limit.md)
-
-## [upgrade-row.sh](docs/upgrade-row.md)
-
-### [upgrade-row-r2.ts](docs/upgrade-row-r2.md)
-
-## [claude-served-rows.sh](docs/claude-served-rows.md)
-
-## [claude-served-load.sh](docs/claude-served-load.md)
 
 ## [envoy-session-states.sh](docs/envoy-session-states.md)
 
@@ -116,8 +108,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [claude-plugin-layout-kind.sh](docs/claude-plugin-layout-kind.md)
 
 ## [automatic-upgrade-kind.sh](docs/automatic-upgrade-kind.md)
-
-## [upgrade-row-kind.sh](docs/upgrade-row-kind.md)
 
 ## [tar-pin.sh](docs/tar-pin.md)
 
@@ -337,21 +327,9 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
 
-## [envoy-session-recovery.ts](docs/envoy-session-recovery.md)
-
 ## [claude-bridge-stop.sh](docs/claude-bridge-stop.md)
 
 ### [Negative controls](docs/claude-bridge-stop.md#negative-controls)
-
-## [claude-bridge-redelivery.sh](docs/claude-bridge-redelivery.md)
-
-### [Negative control](docs/claude-bridge-redelivery.md#negative-control)
-
-## [guest-power-loss.sh](docs/guest-power-loss.md)
-
-### [Negative controls](docs/guest-power-loss.md#negative-controls)
-
-## [claude-crash-recovery.sh](docs/claude-crash-recovery.md)
 
 ## [with-managed-settings.sh](docs/with-managed-settings.md)
 

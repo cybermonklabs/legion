@@ -212,9 +212,9 @@ func (m *rowKModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		m.end(r, "aborted")
 		return
 	}
-	event, _ := anthropicHead(w, model)
-	if m.awaitRelease(req.Context(), r.LastUserTokens, func() { event("ping", `{"type":"ping"}`) }) {
-		anthropicTail(event, "end_turn", anthropicText(text))
+	stream := anthropicHead(w, model)
+	if m.awaitRelease(req.Context(), r.LastUserTokens, stream.Ping) {
+		anthropicTail(stream, "end_turn", anthropicText(text))
 		m.end(r, "answered")
 		return
 	}

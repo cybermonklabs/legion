@@ -3,6 +3,8 @@ package claudebridge
 import (
 	"slices"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
 // The bridge reports held Sends through heldreport.go. It clears an attempt only after durable
@@ -627,7 +629,7 @@ func (b *bridge) closeHeld() {
 	b.endHeld()
 	bound := b.exitBound
 	if bound == nil {
-		bound = b.cfg.clock().After(heldCloseTimeout)
+		bound = b.cfg.clock().After(programbound.Of(&heldCloseTimeoutBound))
 	}
 	b.cfg.Held.Close(bound)
 }

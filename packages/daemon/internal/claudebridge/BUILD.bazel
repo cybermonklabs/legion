@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
+# gazelle:build_tags e2e
+
 go_library(
     name = "claudebridge",
     srcs = [
@@ -46,6 +48,7 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
         "//packages/envoy/tlstimeout",
@@ -67,6 +70,7 @@ go_test(
     srcs = [
         "acked_settled_test.go",
         "background_result_test.go",
+        "bounds_test.go",
         "bridge_stop_test.go",
         "bridge_test.go",
         "capture_coverage_test.go",
@@ -144,9 +148,11 @@ go_test(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
