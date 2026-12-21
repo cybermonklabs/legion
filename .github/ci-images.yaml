@@ -153,8 +153,9 @@ images:
     digest: sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
 
   # The NATS the clustered hub runs, nats-server 2.15.4: testnats.HubImage, which the natslive
-  # tests run Envoy on, and the NATS server of the event store's container tests
-  # (//packages/envoy/internal/dispatch/telemetry:telemetry_containers_test), which load it.
+  # tests run Envoy on, and the NATS server of the event store's container tests (the
+  # telemetry_containers_*_test parts of //packages/envoy/internal/dispatch/telemetry), which
+  # load it.
   - upstream: docker.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
     tag: nats-2.15.4-alpine-fa092d22
     digest: sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
