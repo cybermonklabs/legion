@@ -306,6 +306,11 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         setProps(next: Record<string, unknown>) {
           Object.assign(editor.viewProps, next);
         },
+        // The fake holds no plugins, so a prop is read from its own props alone.
+        someProp(name: string, read: (value: unknown) => unknown) {
+          const value = editor.viewProps[name];
+          return value === undefined || value === null ? undefined : read(value);
+        },
         state: {
           doc: { descendants() {} },
           schema,
