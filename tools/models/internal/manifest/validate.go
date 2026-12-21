@@ -359,7 +359,7 @@ func (v validator) model(ctx context.Context, m object) error {
 	if err != nil {
 		return err
 	}
-	faults, err := v.faults(ctx, m, props)
+	faults, err := v.faults(ctx, m, props, dir)
 	if err != nil {
 		return err
 	}
@@ -554,7 +554,10 @@ type property struct {
 	temporal, goTest           bool
 	depths                     []string
 }
-type fault struct{ name, violates, stage, timeout string }
+type fault struct {
+	name, violates, stage, timeout string
+	tests                          []string
+}
 
 func (p property) routing() Property {
 	goTest := ""
@@ -678,7 +681,7 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 	return props, nil
 }
 
-func (v validator) faults(ctx context.Context, m object, props []property) ([]fault, error) {
+func (v validator) faults(ctx context.Context, m object, props []property, dir string) ([]fault, error) {
 	items, err := v.array(m, "faults", "faults")
 	if err != nil {
 		return nil, err
@@ -692,7 +695,7 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 	var faults []fault
 	for i, item := range items {
 		field := fmt.Sprintf("faults[%d]", i)
-		f, err := v.fields(item, field, "name patch violates", "stage timeout")
+		f, err := v.fields(item, field, "name patch violates", "stage timeout tests")
 		if err != nil {
 			return nil, err
 		}
@@ -704,7 +707,12 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 			return nil, v.error(field+".violates", "must name a hold or witness property of this model")
 		}
 		p := props[slices.IndexFunc(props, func(p property) bool { return p.name == name })]
-		if p.kind == "witness" && p.stage == "simulate" {
+		var tests []string
+		if f.has("tests") {
+			if tests, err = v.faultTests(m, f, field, dir, p); err != nil {
+				return nil, err
+			}
+		} else if p.kind == "witness" && p.stage == "simulate" {
 			return nil, v.error(field+".violates", "witness fault "+f.text("name")+" requires exhaustive, but property "+name+" permits only simulate")
 		}
 		if f.has("stage") {
@@ -753,9 +761,76 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 		if err := v.checkPatch(ctx, path); err != nil {
 			return nil, v.error(field+".patch", err.Error())
 		}
-		faults = append(faults, fault{name: f.text("name"), violates: name, stage: f.text("stage"), timeout: f.text("timeout")})
+		faults = append(faults, fault{name: f.text("name"), violates: name, stage: f.text("stage"), timeout: f.text("timeout"), tests: tests})
 	}
 	return faults, nil
+}
+
+// faultTests checks a test-stage fault's tests: Quint runs declared in the model's quint.tests,
+// which the test stage runs on the patched model. Such a fault has no search, so no stage or
+// timeout.
+func (v validator) faultTests(m object, f object, field, dir string, p property) ([]string, error) {
+	if m.text("kind") != "quint" || p.goTest {
+		return nil, v.error(field+".tests", "a fault with tests runs the Quint tests of a Quint property")
+	}
+	for _, key := range []string{"stage", "timeout"} {
+		if f.has(key) {
+			return nil, v.error(field+"."+key, "a fault with tests runs in the test stage, with no search to bound")
+		}
+	}
+	items, err := v.array(f, "tests", field+".tests")
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, v.error(field+".tests", "expected a non-empty array")
+	}
+	declared := make(set)
+	files, _ := m.obj("quint").get("tests").([]any)
+	for _, file := range files {
+		path, ok := file.(string)
+		if !ok {
+			continue
+		}
+		source, err := ReadSource(filepath.Join(dir, path))
+		if err != nil {
+			return nil, v.error("quint.tests", err.Error())
+		}
+		for name := range QuintRuns(source) {
+			declared[name] = true
+		}
+	}
+	seen := make(set)
+	tests := make([]string, 0, len(items))
+	for j, item := range items {
+		if err := v.unique(item, seen, fmt.Sprintf("%s.tests[%d]", field, j), identPattern); err != nil {
+			return nil, err
+		}
+		name := item.(string)
+		if !declared[name] {
+			return nil, v.error(fmt.Sprintf("%s.tests[%d]", field, j), name+" is not a run declared in quint.tests")
+		}
+		tests = append(tests, name)
+	}
+	return tests, nil
+}
+
+// QuintRuns names the runs that Quint source declares at the top level of its modules. Like
+// quintDefinitions, it reads declarations offline and is no substitute for Quint's parser.
+func QuintRuns(source []byte) map[string]bool {
+	tokens := quintTokens.FindAllString(quintComments.ReplaceAllString(string(source), " "), -1)
+	runs, scope := map[string]bool{}, 0
+	for i, token := range tokens {
+		switch {
+		case token == "{":
+			scope++
+		case token == "}":
+			scope--
+		case scope == 1 && token == "run" && i+1 < len(tokens) && identPattern.matches(tokens[i+1]):
+			runs[tokens[i+1]] = true
+		}
+	}
+	return runs
 }
 
 func (v validator) checkPatch(ctx context.Context, path string) error {
