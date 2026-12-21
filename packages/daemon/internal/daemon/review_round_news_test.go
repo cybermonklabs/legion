@@ -326,7 +326,7 @@ func TestAReviewStepsNewsOnlyTaskEndsWithTheCommitItsRowHolds(t *testing.T) {
 				t.Fatalf("the news-only starts = %v, want the critic's", got)
 			}
 
-			machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: reconcileRoot,
+			machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: reconcileRoot,
 				Issue: reconcileRoot, Role: reviewStepRole, State: supervise.StateIdle, Generation: 1,
 				Session: "ses-q", SessionFile: "/sessions/agent.jsonl", GivenEntry: 1}, "")
 			if err != nil {
