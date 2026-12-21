@@ -260,6 +260,7 @@ go_library(
         "result_roles_named.go",
         "results.go",
         "results_as_of.go",
+        "results_check_words.go",
         "results_ci.go",
         "results_comparison.go",
         "results_currency.go",

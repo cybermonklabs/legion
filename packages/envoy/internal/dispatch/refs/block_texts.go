@@ -17,6 +17,8 @@ type BlockVersion struct {
 	// Text is the block's whole text at the version: the latest text recorded at or before it.
 	// It is nil when the version does not hold the block.
 	Text *string
+	// TextVersion is the version that recorded Text, or 0 when Text is nil.
+	TextVersion int
 	// RemovedVersion is the latest version that recorded the block deleted, or 0.
 	RemovedVersion int
 }
@@ -31,19 +33,24 @@ func BlockTextAt(ctx context.Context, q store.Queryer, artifactID, blockID strin
 		return BlockVersion{}, nil
 	}
 	var read BlockVersion
-	var earliest, removed *int
+	var earliest, recorded, removed *int
 	if err := q.QueryRow(ctx, `
+		with held as (
+			select text, version from document_block_texts where artifact_id = $1 and block_id = $2 and version <= $3
+			order by version desc limit 1
+		)
 		select exists (select 1 from artifact_versions where artifact_id = $1 and number = $3),
 		       exists (select 1 from document_indexed_versions where artifact_id = $1 and version = $3),
 		       (select min(version) from document_indexed_versions where artifact_id = $1),
-		       (select text from document_block_texts where artifact_id = $1 and block_id = $2 and version <= $3
-		        order by version desc limit 1),
+		       (select text from held), (select version from held),
 		       `+removedAtSQL("$1", "$2")+`
-	`, artifactID, blockID, version).Scan(&read.Exists, &read.Indexed, &earliest, &read.Text, &removed); err != nil {
+	`, artifactID, blockID, version).Scan(&read.Exists, &read.Indexed, &earliest, &read.Text, &recorded, &removed); err != nil {
 		return BlockVersion{}, fmt.Errorf("read block %q of %s at version %d: %w", blockID, artifactID, version, err)
 	}
 	if !read.Indexed {
 		read.Text = nil
+	} else if read.Text != nil && recorded != nil {
+		read.TextVersion = *recorded
 	}
 	if earliest != nil {
 		read.Earliest = *earliest

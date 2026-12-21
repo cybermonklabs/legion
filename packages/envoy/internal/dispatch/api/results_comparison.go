@@ -148,6 +148,7 @@ func (s *server) resultsNow() time.Time {
 // request alone (answers, carried).
 type comparisonReader struct {
 	server *server
+	words  checkWordsMemo
 	// readOnly is whether the request the reader reads for was made with a read-only credential
 	// (model.Credential.ReadOnly), read once when the reader is made from the caller the read-only
 	// gate put on the request's context (refuseLimitedToken): the gate puts every caller that can
@@ -411,14 +412,8 @@ const noDefaultBranchNamed = ""
 // each carrying its retraction where one stands against it (loadCheckResultRetractions).
 //
 // The two facts a result states are kept apart and read apart. Where its commit stands is one
-// question, answered against the bases, and whether the check's words moved is another,
-// answered by the digest and the changed version the result recorded beside those the check
-// carries now: the words moved when the digests differ and the versions differ too. A check's
-// changed version moves with every change of its words. The one case where its digest moves
-// while its changed version stays is refs.BlockIndexing.KeepRespelled keeping a block whose text
-// recorded at that version another renderer version spelled and which reads as its text now, the
-// same words in a new spelling. A result at the compared commit under an older wording is both,
-// and one word for both would hide which of the two a reader is looking at.
+// question, answered against the bases, and whether the check's words moved is another.
+// A change of branches can change the first answer without changing the second.
 func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) {
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.headCI[check.BlockID]
@@ -427,7 +422,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	c.prefetchDefaultBranch(ctx, *check, compared)
 	for index := range check.Results {
 		result := &check.Results[index]
-		moved := checkWordsMoved(check, result)
+		moved := c.words.checkWordsMoved(ctx, c.server.deps.Store.Pool, check, result)
 		result.CheckWordsMoved = &moved
 		stands := c.commitStands(ctx, *check, compared, *result)
 		result.CommitStands = &stands
@@ -509,14 +504,6 @@ func fetchSideBySide(ctx context.Context, count int, fetch func(ctx context.Cont
 		})
 	}
 	_ = group.Wait()
-}
-
-// checkWordsMoved reports whether check's words moved after result was recorded: both the digest
-// and the changed version differ, so a check that another renderer version spelled and whose
-// version stayed (refs.BlockIndexing.KeepRespelled) reads false. A read at a cut leaves it out
-// (checksAtTheCut).
-func checkWordsMoved(check *displaymodel.CheckBlock, result *displaymodel.CheckResult) bool {
-	return check.SHA256 != result.CheckSHA256 && check.Version != result.CheckVersion
 }
 
 // comparedWith returns a check's bases, memoized by issue, when, repository scope and, for a

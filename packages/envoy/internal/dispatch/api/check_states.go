@@ -741,7 +741,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
-	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue)}
+	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue), pool: c.pool}
 	for _, head := range heads {
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
 	}
@@ -779,11 +779,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 	}
 
-	open := placement.place(checks, nil)
+	open := placement.place(ctx, checks, nil)
 	for index, subject := range subjects {
 		placed := open
 		if !subject.current {
-			placed = placement.place(checks, &subject)
+			placed = placement.place(ctx, checks, &subject)
 		}
 		head := headStates{repo: subject.repo, head: subject.head, checks: make([]string, 0, len(reads[index].checks))}
 		for _, pr := range subject.pullRequests {
@@ -1039,6 +1039,8 @@ type checkStateBasis struct {
 type checkStatesPlacement struct {
 	ownRepo string
 	bases   []checkStateBasis
+	pool    queryer
+	words   checkWordsMemo
 }
 
 // resultRepo is the repository result's commit is taken to be of.
@@ -1058,13 +1060,13 @@ func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head str
 // place is checks with each result placed, by block id: for the subjects open pull requests are
 // at where former is nil, and for the former head former alone otherwise. Each result also says
 // whether the check's words moved since it was recorded (checkWordsMoved).
-func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *checkStateSubject) map[string]displaymodel.CheckBlock {
+func (p *checkStatesPlacement) place(ctx context.Context, checks []displaymodel.CheckBlock, former *checkStateSubject) map[string]displaymodel.CheckBlock {
 	placed := make(map[string]displaymodel.CheckBlock, len(checks))
 	for _, check := range checks {
 		results := slices.Clone(check.Results)
 		for index := range results {
 			result := &results[index]
-			moved := checkWordsMoved(&check, result)
+			moved := p.words.checkWordsMoved(ctx, p.pool, &check, result)
 			stands := model.CommitOtherCommit
 			switch {
 			case former != nil:

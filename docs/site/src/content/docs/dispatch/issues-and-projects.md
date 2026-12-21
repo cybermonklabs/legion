@@ -398,8 +398,9 @@ agents using it stop working at once.
   or the reason there is nothing to compare with, which is that the issue has no pull request
   and no branch, or that Dispatch could not read the repository. Each result carries the whole
   commit, the reading its role recorded, whether that commit is one of the compared commits, and
-  whether the check's words moved after the result was recorded. A retracted result shows as
-  retracted with its reason, and counts as no evidence.
+  whether the check's words moved after the result was recorded. Adding, changing or removing only
+  the check's `branches` does not move its words. A retracted result shows as retracted with its
+  reason, and counts as no evidence.
 - **Plan** is the issue's plan document, the plan review's approval, and each plan task the
   document marks, with the requirements that task serves and the tasks it needs.
 - **Steps** lists each task of the issue: first the tasks of the issue's newest plan, in the plan's

@@ -1,0 +1,7 @@
+# Needs a PostgreSQL 18 test server with pgvector and pg_textsearch; set DISPATCH_TEST_DATABASE_URL.
+# The attribute guard is GREEN at the base: only its planted fault should make it red.
+# The unit test depends on the new helper, so this script reports BUILD-FAILED at the base.
+# For an assertion-level red, adapt the same raw block inputs to the base's digest and version decision.
+go packages/envoy/internal/dispatch/api ^TestAResultCountsAfterOnlyItsChecksBranchesChange$ packages/envoy/internal/dispatch/api/results_words_moved_test.go
+go packages/envoy/internal/dispatch/api ^TestAnyOtherChangeOfACheckMovesItsWords$ packages/envoy/internal/dispatch/api/results_words_moved_test.go
+go packages/envoy/internal/dispatch/api ^TestCheckBlockIgnoresOnlyTheBranchesAttribute$ packages/envoy/internal/dispatch/api/results_check_words_unit_test.go

@@ -33,6 +33,12 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 
 - [Merge-state reads](../../../../docs/site/src/content/docs/dispatch/server/merge-state-reads.md)
 
+## Which check results still count
+
+A change to a check's `branches` changes which pull requests it applies to, not what its results prove.
+The results routes and the check-state settler use the same comparison of the check's words.
+If neither the result's digest nor its version matches and the earlier block text is missing, the result cannot supply a standing pass.
+
 ## Sections that moved
 
 Each heading from here to "Build and run" is a section this README held, at the level and in the order it had here, so an old link to that section still lands here; its link points at the section's new home.
