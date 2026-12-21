@@ -105,9 +105,8 @@ const (
 	StepWaitAttestation StepWait = "attestation"
 	// StepWaitVerifying is a passed task, or a running task that waited for its attestation, whose
 	// rejoin or return the verifying of another task of its plan holds: nothing re-attests until
-	// that verifying ends in a close or a next change, and then the workflow core's settle gives the
-	// task its wait back (attestation for a running task, none for a passed one) and rejoins or
-	// returns it where it still would (the core's workflow.WaitVerifying and releaseVerifying).
+	// that verifying ends. The core's releaseVerifying clears the wait of a passed task and
+	// restores the attestation wait of a running task so the attestation pass can rejoin it.
 	StepWaitVerifying StepWait = "verifying"
 )
 
