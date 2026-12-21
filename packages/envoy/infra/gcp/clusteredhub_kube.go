@@ -32,8 +32,8 @@ const (
 	// (clusteredHubMetricRelabeling).
 	clusteredHubKeptConsumerMark = "__tmp_kept_consumer"
 	// clusteredHubMaxFileStoreAnnotation, on the hub's pod template, holds JetStream's
-	// max_file_store (maxFileStoreGb). nats-server v2.15.1 refuses a reload that lowers it
-	// (server/reload.go:1845-1885), and a reload is all or nothing against the options the server
+	// max_file_store (maxFileStoreGb). nats-server v2.15.4 refuses a reload that lowers it
+	// (server/reload.go:2517-2557), and a reload is all or nothing against the options the server
 	// runs with, so after one lower limit in nats.conf every later reload is refused too, a users
 	// change in auth.conf among them. A store change therefore rolls the pods, each starting on the
 	// new nats.conf (the StatefulSet is applied after the ConfigMap), as a session-user change does;

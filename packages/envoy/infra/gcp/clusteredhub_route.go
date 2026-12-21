@@ -33,24 +33,25 @@ const (
 //
 // The order holds because nats-server reads a variable of nats.conf from its own environment at
 // each load: a nats.conf that names $NATS_ROUTE_URLS before the container holds it fails every
-// reload ("variable reference for 'NATS_ROUTE_URLS' on line … can not be found", v2.15.1
-// conf/parse.go), every later one of a user change included, and a pod that restarts on it exits
-// 1. So env is finished on every pod, which the apply's wait for the StatefulSet's roll shows,
-// before routes; and every server opens its routes with the credential, which routes' reload
-// gives, before authorization refuses a route without one. Each stage is its own apply.
+// reload ("variable reference for 'NATS_ROUTE_URLS' on line … can not be found", v2.15.4
+// conf/parse.go:390), every later one of a user change included, and a pod that restarts on it
+// exits 1. So env is finished on every pod, which the apply's wait for the StatefulSet's roll
+// shows, before routes; and every server opens its routes with the credential, which routes'
+// reload gives, before authorization refuses a route without one. Each stage is its own apply.
 //
-// A reload accepts a change to the cluster block but its host or port (reload.go:1710-1737), and
-// it closes only the routes the server accepted that now fail the credential check (reload.go:
-// 2367-2376), and an accepted route that duplicates one the server's own routes name is marked as
-// one it opened itself, which the check skips (route.go:2484-2530). So a process that joined as a
-// route during env or routes keeps the routes the hub's servers opened to it, and once
-// authorization applies it can read the password: one INFO naming another server with
-// auth_required makes a server dial that address as an implicit route with the route user and
-// password (route.go:702-713, :1092-1094). Authorization fences a process that tries to join after
-// it and not one that joined before, so once authorization is on every pod the rollout runs
-// `envoy-infra routes check` (package routes): each pod's /routez against the pods' IPs and server
-// ids, each pod's log from the reload that loaded authorization against the pods' IPs, its route
-// port's INFO for auth_required, and no failed reload (docs/nats-hub.md, Route authorization).
+// A reload accepts a change to the cluster block but its host or port (reload.go:2361-2364,
+// :3650-3658 at v2.15.4), and it closes only the routes the server accepted that now fail the
+// credential check (reload.go:3148-3157), and an accepted route that duplicates one the server's
+// own routes name is marked as one it opened itself, which the check skips (route.go:2490-2560).
+// So a process that joined as a route during env or routes keeps the routes the hub's servers
+// opened to it, and once authorization applies it can read the password: one INFO naming another
+// server with auth_required makes a server dial that address as an implicit route with the route
+// user and password (route.go:706-717, :1102-1104). Authorization fences a process that tries to
+// join after it and not one that joined before, so once authorization is on every pod the rollout
+// runs `envoy-infra routes check` (package routes): each pod's /routez against the pods' IPs and
+// server ids, each pod's log from the reload that loaded authorization against the pods' IPs, its
+// route port's INFO for auth_required, and no failed reload (docs/nats-hub.md, Route
+// authorization).
 var clusteredHubRouteStageNames = [...]string{
 	routeStageEnv:           "env",
 	routeStageRoutes:        "routes",

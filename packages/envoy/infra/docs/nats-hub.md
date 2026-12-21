@@ -319,6 +319,22 @@ user and the session user are named by their inputs in the same refusals, as
 as the listener's user repeating it, as `listener "<h>": name repeats users[<index>]`, naming
 `users`, since that entry is the one to rename.
 
+Last, a hub refuses a user whose publish rules admit either stream barrier,
+`notifications.envoy.hold.barrier` or `notifications.envoy.mailbox.hold.barrier`, which only the
+held operator publishes, or either flow-control form of the context records,
+`$JS.FC.KV_envoy_context_records.>` and `$JS.FC._.*.KV_envoy_context_records.>`, as
+`users[1]: its publish rules admit notifications.envoy.hold.barrier, notifications.envoy.mailbox.hold.barrier, $JS.FC.KV_envoy_context_records.>, $JS.FC._.*.KV_envoy_context_records.>, which every static user of the hub must be refused: deny each explicitly in publish.deny`,
+naming the listener's input or `sessionUser` for those two users. An allow that overlaps one of
+them passes beside an explicit deny of each it admits, judged by nats-server's own matcher: a deny
+that covers only part of a subject leaves the rest of it admitted. Every user the hub builds from a
+kind passes; a `permissions` user that publishes `>` needs all four denies (the example in
+[A NATS hub, in YAML](#a-nats-hub-in-yaml)). So every render a hub applies, and the one a refused
+reload leaves a server on, refuses all four to every static user. No hub refuses a user over the
+three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`,
+`$KV.envoy_role_leases.hold.barrier` and `$KV.envoy_role_leases.accounts.moved`, which the held
+operator alone writes; `envoy-infra barrier-read --role-lease-keys` refuses a user that admits one
+(the module README's [`envoy-infra barrier-read` and `step-read`](../README.md#envoy-infra-barrier-read-and-step-read)).
+
 ### The auth service
 
 With `authCallout`, the server admits every client that is not one of its users through the auth
@@ -430,14 +446,16 @@ work, is to admit Dispatch's hub-admission proof only on a request that carries 
 admit a listener only in required privacy mode. A change that brings
 the hub to what `privateProjects` demands (the callout, no session user, no client user beside the
 auth service's) reaches a running server only when that server restarts: it changes `auth_callout`,
-its `auth_users` or `no_auth_user`, and nats-server 2.15.1 refuses that whole reload, the tag that
-comes with it included. On `gcp:ClusteredNatsHub` each pod takes such a change as the pod roll
-restarts that pod (below), and until then it keeps its old `no_auth_user`, seeded users and tags.
+its `auth_users` or `no_auth_user`, and nats-server 2.15.4 refuses that whole reload, the tag that
+comes with it included (`server/reload.go:2639-2650`, `:2680-2689`). On `gcp:ClusteredNatsHub`
+each pod takes such a change as the pod roll restarts that pod (below), and until then it keeps
+its old `no_auth_user`, seeded users and tags.
 The tag alone arrives sooner. When it is the only change in `auth.conf`, as when `privateProjects`
 is set or removed on a hub that already has the callout and the auth service's user alone, the
 reloader's reload adds it to (or removes it from) a pod before the roll restarts that pod, and that
-reload closes each client the auth service named, which reconnects through the callout
-([A reload, not a replacement](#a-reload-not-a-replacement)). Beside `privateProjects` the chart
+reload closes each client the auth service admitted to that pod, since nats-server 2.15.4 closes
+every callout connection on a reload that changes the server tags, and each reconnects through the
+callout ([A reload, not a replacement](#a-reload-not-a-replacement)). Beside `privateProjects` the chart
 waits on the hub pods' NetworkPolicy, so no pod takes the tag, by reload or by restart, before the
 policy that closes 8222 is applied. On `gcp:NatsHub` the VM takes the demands and the tag when the
 group replaces the VM. Turn on Dispatch's `DISPATCH_PRIVATE_PROJECTS` only after the hub's
@@ -974,6 +992,14 @@ The release that adds `$JS.API.STREAM.NAMES` to the listener grant adds that sub
 `listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a
 hub to it replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A
 clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that adds the stream barriers' deny adds `notifications.envoy.hold.barrier` and
+`notifications.envoy.mailbox.hold.barrier` to the publish deny of every set built on the listener
+grant, `ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
+`HostPermissions`, `DispatchPermissions` and `EdgePermissions`, and of the auth service's kinds
+built on them; that changes the rendered users of every hub with a `listener`, a `machineId`, a
+`listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it replaces its VM once,
+with the outage below, and a hub with none of them keeps its VM. A clustered hub rolls its pods
+once instead ([The stream barriers' release](#the-stream-barriers-release)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -1058,6 +1084,30 @@ it makes only an absent bucket, leaves a bucket that is there as it is, and need
 stopped. The pull request that
 removes the listener users' create grant at the cutover deletes the flag and this paragraph.
 
+### The stream barriers' release
+
+The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit either stream barrier or either flow-control form of the context records without an explicit deny of each ([The hub's users](#the-hubs-users)).
+So before a hub's pin moves to it, give each hand-written `permissions` user whose allow covers one of the four, such as one that publishes `>`, an explicit deny of each.
+The upgrade:
+
+- replaces each `gcp:NatsHub` VM that renders a user built on the listener grant, once, with the outage above;
+
+- leaves each `aws:NatsService` task as it is, since that service renders only the rules the deployment writes into its `authorization`;
+
+- rolls each `gcp:ClusteredNatsHub` once, one pod at a time, whatever its users, through the pod template's new annotation `envoy-infra.sjawhar.dev/deny-render` ([A reload, not a replacement](#a-reload-not-a-replacement)): each client reconnects at least once, and at most once per server.
+
+Take the auth service's release first, then the hub's pin: the hub's roll then restarts every pod after the auth service answers with the denies.
+Where the hub's pin moved first, run a rollout restart of the hub's pods once the auth service's rollout has ended, `kubectl -n <namespace> rollout restart statefulset/<n>`.
+`envoy-infra barrier-read` refuses the hub until one of the two has happened, and names that restart (the module README's [`envoy-infra barrier-read` and `step-read`](../README.md#envoy-infra-barrier-read-and-step-read)).
+
+The way back.
+Rolling a clustered hub's pin back below this release, before any stack's `ENVOY_NOTIFICATIONS` captures a barrier subject, restores the earlier render with one more roll, since the pod template loses the annotation.
+End such a rollback with a rollout restart of the hub's pods; the instruction is no proof that a restart occurred.
+A hub rolled back past this release and forward again before that roll reached every pod keeps a pod that never left this release's revision, which Kubernetes reuses with its hash when the StatefulSet goes forward, so `barrier-read` passes that pod though its deny rests on reloads alone.
+That is accepted for the two barrier subjects only, also past the first hold, since a stored barrier message moves no floor; retirement and every other subject need a forced and observed restart, or a proof read from the live configuration.
+Once a stack's `ENVOY_NOTIFICATIONS` captures a barrier subject, roll neither the hub's pin nor the auth service back below this release until that capture is removed: the deny is what keeps every identity but the held operator off the barriers.
+And never roll the auth service back below this release while any hub's render carries a layout step's tag (`accountLayout`): an earlier auth service reads no tag and places every client in the one account `BROKER_NATS_ACCOUNT` names, `$G` by default, which has lost JetStream under a layout step.
+
 ## What a first Google Cloud deployment proves
 
 The unit tests run the hub under Pulumi's mocks, check its cloud-config against the golden, and
@@ -1134,8 +1184,9 @@ tailnet auth key from a secret config value. `example-hub`, `example-project`, t
 `example.invalid` images and each `<...>` are placeholders for your own values. Its users are
 `example-host-a`, the host whose listener [the module's YAML example](../README.md#yaml)
 runs; `example-operator`, a client with permissions of its own, which publishes every subject but
-the two stream barriers and both flow-control forms of the context records, each of which the hub
-refuses every static user unless it denies them explicitly; and `example-dispatch`, the user
+those its seven denies name: the two stream barriers and both flow-control forms of the context records, each of which
+the hub refuses every static user unless it denies them explicitly, and the three role-lease keys,
+which `envoy-infra barrier-read --role-lease-keys` holds every static user to; and `example-dispatch`, the user
 `envoy-dispatch` shares with its listener. It runs a listener of its own, whose seed is in the secret `example-hub-listener-seed`, and admits a client presenting no
 credential as `example-sessions`. The users' public keys are the placeholders `core`'s tests use,
 and the listener's and the session user's are placeholders too: put in the ones
@@ -1188,6 +1239,9 @@ resources:
                 - "notifications.envoy.mailbox.hold.barrier"
                 - "$JS.FC.KV_envoy_context_records.>"
                 - "$JS.FC._.*.KV_envoy_context_records.>"
+                - "$KV.envoy_role_leases.dropped.rebuilt.>"
+                - "$KV.envoy_role_leases.hold.barrier"
+                - "$KV.envoy_role_leases.accounts.moved"
             subscribe:
               allow: [">"]
               deny: ["$SYS.>"]
@@ -1310,26 +1364,28 @@ rather than replacing them, and the chart's config reloader beside each server, 
 file. No server restarts: on three local nats-server 2.15.1 processes with the real reloader
 0.24.0, a client kept its connection id with zero reconnects while a user was added (it could then
 connect) and removed (it was then refused), and every server's PID stayed the same. That client
-was a static user. Beside a callout, every reload, whatever it changes, also decides each callout
-connection again (`server/reload.go:1651-1654`, `:1706-1707`, `:2091-2093`): a client the auth
-service named, which Envoy's auth service does for every client it admits, names no configured
-user, so the reload closes it and it reconnects through the callout
-(`server/auth_callout.go:326-333`; `server/reload.go:2291-2299`, `:2349-2352`, `:2398-2432`), and
-an unnamed client that presented no user name or nkey goes through the callout again on its live
-connection (`server/reload.go:2354-2358`). Static users, the auth service's own among them, keep
-their connections. The chart's own checksum annotation, which would restart the pods on any change
-to the ConfigMap, is off.
+was a static user. nats-server 2.15.4 decides each static user's connection again against the
+reloaded users: it closes one whose entry is gone or now names another account, and holds every
+other to its entry's new grant (`server/reload.go:3058-3068`, `:3118-3145`, `:3181-3224`).
 
-The session user is the exception. nats-server 2.15.1 refuses a whole reload that changes
-`no_auth_user`, logging `config reload not supported for NoAuthUser`, and keeps the users it had,
-so a new session user takes effect only when a server restarts. The hub therefore writes the
+A callout connection keeps the grant the auth service gave it across a reload.
+nats-server 2.15.4 skips its authorization check on a reload and closes it only when its account is gone from the new configuration (`server/reload.go:3124-3145`, `:3192-3199`), or when the reload changes what decides which clients go to the callout: the server tags, a static user's or nkey's key or account, or `no_auth_user` (`calloutInputsChanged`, `server/reload.go:2702-2704`, `:3228-3265`; closed at `:3058-3068`, `:3118-3121`).
+A connection it closes reconnects through the callout, which decides it again.
+So a change of the grant the auth service answers reaches no callout connection that is already open, and no reload, even one every server took, shows the grant a callout connection holds.
+Static users, the auth service's own among them, keep their connections while their entries stay.
+The chart's own checksum annotation, which would restart the pods on any change to the ConfigMap, is off.
+
+The session user is the exception. nats-server 2.15.4 refuses a whole reload that sets or changes
+`no_auth_user`, logging `config reload not supported for NoAuthUser`, and keeps the users it had
+(`server/reload.go:2639-2650`), so a new session user takes effect only when a server restarts. The hub therefore writes the
 session user's public key into the hub pods' annotation `envoy-infra.sjawhar.dev/no-auth-user`
 (absent without a session user): adding, removing or changing the session user changes the pod
 template, and the StatefulSet replaces its pods one at a time, each server restarting on its own
 claim while the other two serve. Without `authCallout`, any other users change leaves the pod
-template as it was; while `authCallout` is set, a users change that adds, removes or rekeys a user
-rolls the pods too (the callout, below), and only a change of a grant, or of a name, which is only
-a comment beside its key, leaves the template as it was. A users change made in the same update as
+template as it was, unless it adds or drops a deny (the deny digest, below); while `authCallout`
+is set, a users change that adds, removes or rekeys a user rolls the pods too (the callout, below),
+and only a change of an allow, or of the name of a user with no deny, which is only a comment
+beside its key, leaves the template as it was. A users change made in the same update as
 a session-user change applies, with it, as each pod restarts. The roll must start from the new
 `auth.conf`: a pod restarted on the old file keeps the old session user, and the reload that later
 brings the new file is refused. The same holds for the store's roll below, from the new
@@ -1338,9 +1394,9 @@ brings the new file is refused. The same holds for the store's roll below, from 
 apply the StatefulSet only after the ConfigMap, with or without a session user, and a ConfigMap
 update that fails stops the update before any pod rolls.
 
-The file store's limit is the second exception. nats-server 2.15.1 refuses a reload that lowers
+The file store's limit is the second exception. nats-server 2.15.4 refuses a reload that lowers
 `max_file_store`, logging `config reload not supported for decreasing jetstream max memory and
-store`, and a reload is all or nothing against the options the server runs with: once `nats.conf`
+store` (`server/reload.go:2517-2557`), and a reload is all or nothing against the options the server runs with: once `nats.conf`
 holds a lower limit, every later reload is refused too, a users change in `auth.conf` among them,
 until the server restarts. The local cluster test shows it: with a lower `max_file_store` written
 beside a new user, the reload was refused and the user was refused too, and the restarted server
@@ -1353,36 +1409,90 @@ file would keep the old limit, and the reload that later lowers it would be refu
 reload after it. A disk growth whose limit follows `diskSizeGb` therefore rolls the pods too,
 unless `maxFileStoreGb` holds the limit the hub runs with (the README's disk-growth steps).
 
-The callout is the third exception. nats-server 2.15.1 refuses a whole reload that adds, removes or
-changes `auth_callout`, logging `config reload not supported for AuthCallout`
+The callout is the third exception. nats-server 2.15.4 refuses a whole reload that adds, removes or
+changes `auth_callout`, logging `config reload not supported for AuthCallout` (`server/reload.go:2680-2689`)
 (`gcp/clusteredhub_callout_live_test.go` measures it, with a grant change on the same server as the
 control that reloads), and `auth_users` lists every user's key, so adding or removing a user changes
 it too, as does a clustered listener's move between a seed and `natsAudience`, which adds or removes
 its key. The ping lines that follow the authorization block beside a callout (the README's
 [NATS authorization](../README.md#nats-authorization)) come and go only with that block, so the one
-reload of them the server would take is an edit of their value (`server/reload.go:1751-1754`).
-`pingIntervalOption.Apply` only logs (`server/reload.go:670-672`), and `setPingTimer` reads the
-interval when it re-arms (`client.go:6037-6050`), so each connection would take such an edit at
+reload of them the server would take is an edit of their value (`server/reload.go:2419-2422`).
+`pingIntervalOption.Apply` only logs (`server/reload.go:1171-1173`), and `setPingTimer` reads the
+interval when it re-arms (`client.go:6280-6300`), so each connection would take such an edit at
 its timer's next re-arm, within one interval of 20 s. The hub writes the SHA-256 of `auth.conf`'s
 callout lines, `core.Authorization.CalloutLines()` (the `auth_callout` block, which has no
-`timeout` line, the ping lines and, beside `privateProjects`, the server tag), into the hub pods'
-annotation `envoy-infra.sjawhar.dev/auth-callout` (absent without `authCallout`), which rolls the
-pods, by the same depends-on order as the session user's roll, on a change of any of them: a pod
-restarted on the old `auth.conf` would keep the old callout, and the reload that later brings the
-new one would be refused. nats-server also reloads `server_tags` (`server/reload.go:360-366`,
-`:1698-1699`), so a change of the tag alone reaches a pod by its reloader before the roll restarts
-it, and that reload, like every reload, decides each callout connection again (above). The roll
+`timeout` line, the ping lines and the server tags, `privateProjects`' and the layout step's),
+into the hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout` (absent without
+`authCallout`), which rolls the pods, by the same depends-on order as the session user's roll, on
+a change of any of them: a pod restarted on the old `auth.conf` would keep the old callout, and
+the reload that later brings the new one would be refused. nats-server also reloads `server_tags`
+(`server/reload.go:381-391`, `:2343-2344`), so a change of the tags alone reaches a pod by its
+reloader before the roll restarts it, and that reload closes every callout connection of that
+pod, which reconnects through the callout (above). The roll
 is there so that every server takes a change of these lines at one known moment, its pod's restart,
 after the ConfigMap is applied; a reload comes when the kubelet updates the mounted file, which
 nothing orders. The ping lines are in the digest so that every server applies an edit of them at
 that moment, with every connection's timer started fresh. The routes' own ping in
 `nats.conf`'s `cluster` block
 ([below](#two-ports-guarded-by-the-networkpolicy-alone)) appears and goes with the callout, so it
-always arrives with a roll. A change of a user's grant or name alone leaves the lines and the pods
-as they were, and the reloader applies it. A
+always arrives with a roll.
+
+The deny digest is the fourth exception. The hub writes into the hub pods' annotation
+`envoy-infra.sjawhar.dev/deny-render` the SHA-256 of what `auth.conf` denies
+(`core.DenyRenderDigestOf`): each user with a publish or subscribe deny, by its account, its name
+and those entries, then the layout step its `server_tags` name, then whether the text is the held
+render ([The held render](#the-held-render)). nats-server would reload each of these, but a reload
+proves neither that every server took a new deny, since a refused reload leaves a server on the old
+file while the ConfigMap holds the new one, nor that a callout connection took a new grant, since
+it keeps the grant it was given (above). So a render that adds or drops a deny of any user,
+renames a user that has one, changes the layout step, or enters or leaves the held render rolls the
+pods, by the same depends-on order, and each pod restarts on that render, its callout clients
+reconnecting through the auth service. `envoy-infra barrier-read` holds every pod to the template
+of the StatefulSet's update revision, and that template to this digest of the `auth.conf` the
+ConfigMap holds (the module README's
+[`envoy-infra barrier-read` and `step-read`](../README.md#envoy-infra-barrier-read-and-step-read)).
+
+A change of a user's allow alone, or of the name of a user with no deny, leaves the lines, the
+digest and the pods as they were, and the reloader applies it. A
 `gcp:NatsHub` needs none of this: its configuration is the instance template's `user-data`
-(`gcp/natshub.go:807`), and the group replaces its VM on a new template (`PROACTIVE`, `REPLACE`,
-`RECREATE`: `gcp/natshub.go:834-840`), so any configuration change restarts its server already.
+(`gcp/natshub.go:907`), and the group replaces its VM on a new template (`PROACTIVE`, `REPLACE`,
+`RECREATE`: `gcp/natshub.go:934-940`), so any configuration change restarts its server already.
+
+### The account layout
+
+`accountLayout` names the layout step the hub's `auth.conf` declares.
+Unset, the hub renders one account's users, as it did before the input existed, with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names, as before; only the hold census's user sits apart, in `$SYS`, and only while the writer hold is held.
+`first-hold` and `containment` each render that step's accounts block, in place of the users' block, from the step's declaration in `packages/envoy/natslayout`: each account under a comment saying why it stands apart, with its JetStream, its exports and its imports, the hub's static users in the callout's account `CLIENTS`, the `auth_callout` block naming `account: "CLIENTS"`, and after the ping lines the server tag `envoy-layout-<step>`, in one `server_tags` line beside `envoy-private-projects` with `privateProjects`.
+nats-server copies the tag into each authorization request, and the auth service places each client where that server's step places it, so while a hub rolls from one step to the next, each server's connections follow its own step (the broker's settings, "The Envoy hub's NATS auth service").
+A step needs `authCallout`, since it places every client the callout admits.
+
+`accountLayoutEdgeMachines` lists the machine ids of the edge listeners whose inbox prefixes the step's delivery exports name.
+Set it from the same edge-listener list as the broker's `BROKER_NATS_SERVICES`, its `edge-listener` entries, so each edge listener the auth service admits has its exports.
+It is refused without `accountLayout`.
+
+Before it writes a step's text, the renderer runs the layout's verifier (`packages/envoy/natslayout/verify`) on that step's declaration with the grants of the hub's static users, and then its own check of the service imports the text holds, read back with nats-server's parser; a refusal of either names `accountLayout` with each rule and subject it refuses, and the hub renders nothing.
+At the containment step the verifier judges `natslayout/reviewed`'s cut writer sets, the grants each planned cut leaves its writers, not the rendered listener grants, which hold more until those cuts land; the change that makes the cuts switches it to the rendered grants.
+The step's tag is one of the callout's lines and the step enters the deny digest, so a change of `accountLayout` rolls the pods ([A reload, not a replacement](#a-reload-not-a-replacement)).
+`envoy-infra step-read` runs first in each step's apply (the module README's [`envoy-infra barrier-read` and `step-read`](../README.md#envoy-infra-barrier-read-and-step-read)).
+A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
+
+### The held render
+
+`heldRender: true` renders the held render, which the writer hold applies for a hold's length: each static writer with no stop path of its own holds a held grant, which makes no JetStream request and acknowledges nothing.
+
+- The session user holds `natsgrant.HeldSession()`, the session grant without its `_INBOX.>` publish.
+
+- A `daemon` user holds `natsgrant.HeldDaemon()`: it publishes only `_ENVOY_HELD.none`, a subject nothing uses, and keeps its subscribe.
+
+- A `permissions` user whose publish allow overlaps `$JS.API.>` or `$JS.ACK.>`, as an allow of `>` does, holds `natsgrant.HeldAPI` of its rules: each allow entry under either prefix removed, the denies `$JS.API.>` and `$JS.ACK.>` added after its own, and every other entry kept.
+  An edge listener rendered as such a user is held too, though its supervisor could stop it: its kind does not tell it apart.
+
+- A `listener`, `machineId`, `listenerMachineId` or `dispatchMachineId` user keeps its grant, since the hold stops those clients another way, and so does a `permissions` user whose allow overlaps neither prefix.
+
+The held render writes one comment line after the header, `# envoy-infra held render: each static writer holds its held grant until the release render`, which enters the deny digest, so applying the held render and applying the release render, `heldRender` unset or `false`, each roll the pods; the release render gives every held grant back.
+Without `heldRender` the text is byte for byte what it was before the input existed.
+It refuses a user whose kind it does not know, naming `heldRender` and the user, since it cannot tell whether that user has a stop path; every user the hub builds carries its kind.
+With a layout step, the verifier judges the held grants.
 
 <a id="two-ports-guarded-by-the-networkpolicy-alone"></a>
 
@@ -1484,46 +1594,36 @@ route without one. Measured on three local servers of nats-server 2.15.1, a thre
 written every 20 ms throughout, the `routes` reloads and then the `authorization` reloads, one
 server at a time 20 s apart, split no mesh and lost no acknowledged write.
 
-On a hub that also runs an `authCallout`, each server's accepted reload closes every connection the
-auth service admitted to that server, and each such client reconnects through the auth service. The
-auth service names each user in its answer, which nats-server keeps as the connection's username
-(nats-server 2.15.1 `server/auth_callout.go:325-334`). Every reload counts the `users` option as
-changed, whatever the file holds (`server/reload.go:1651-1654`, `:1706-1707`), and that option is
-an authorization change (`usersOption` embeds `authOption`, `server/reload.go:387-389`, `:308-310`),
-so each of the `routes` and `authorization` reloads runs `reloadAuthorization`
-(`server/reload.go:2067-2068`, `:2091-2092`), which finds no configured user of that name and
-closes the client (`server/reload.go:2413-2431`, closed at `:2350-2352`), with no log line at the
-hub's default level, since nats-server logs a client's close at debug (`server/client.go:2133`).
-The client then reconnects and the callout runs again. This closes every callout client, not
-only one the service would now refuse, and it happens on every accepted reload of a hub with a
-callout, a reload of an unchanged file and any account layout included (measured on nats-server
-2.15.1 with the hub's own render; a reload whose answer names no user keeps its clients, the
-control). A reload that changes the `auth_callout` block itself is refused instead (`config reload
-not supported for AuthCallout`). A reload reconnects a callout client even though it reconnects no
-static user whose configured entry is unchanged, because the callout, not the configuration, names
-the callout client's user.
+On a hub that also runs an `authCallout`, the `routes` and `authorization` reloads keep every
+connection the auth service admitted. They change only `nats.conf`'s `cluster` block, and
+nats-server 2.15.4 closes a callout connection on a reload only when its account is gone, or when
+the reload changes the server tags, a static user's or nkey's key or account, or `no_auth_user`
+(`server/reload.go:2702-2704`, `:3192-3199`, `:3228-3265`); every other callout connection keeps
+the grant it was given, and every static user whose entry is unchanged keeps its connection
+([A reload, not a replacement](#a-reload-not-a-replacement)). A reload that changes the
+`auth_callout` block itself is refused instead (`config reload not supported for AuthCallout`).
 
-So each of the three stages costs every callout client on the hub at least one reconnect, and up to
-one for each of the three servers. Each server's reload closes only its own clients (nats-server
-2.15.1 `server/reload.go:2291-2299`), so on the three-server hub a client a reload closes can
-reconnect through the hub's client Service to a server that has not reloaded yet and be closed there
-too: up to one reconnect per server per reload, for any reload, not only these stages. This count is
-read from the nats-server source and the hub's three-server layout, not measured on three servers.
-`env` rolls the pods one at a time, which drops each pod's clients as it restarts it; `routes` and
-`authorization` are each one reload per server, when that server's reloader sees the new file. The
-auth service must be answering before each stage's reload or roll: a reconnecting client is admitted
-again only if the callout answers within the hub's budget (the authorization timeout, 2 s by
-default, within which the service answers in 1.5 s, above), so if the service is down when a stage
-lands, every callout session on the hub stays closed until it answers. The stage order does not
-change. A rollout that runs before the callout is turned on avoids the reloads' reconnects, since no
-callout connection exists yet; its `env` roll still reconnects every client, as any roll does.
+So of the three stages only `env` reconnects clients: it rolls the pods one at a time, which drops
+each pod's clients as it restarts it, and each callout client reconnects through the auth service.
+`routes` and `authorization` are each one reload per server, when that server's reloader sees the
+new file, and reconnect no client. The auth service must be answering before `env`'s roll: a
+reconnecting client is admitted again only if the callout answers within the hub's budget (the
+authorization timeout, 2 s by default, within which the service answers in 1.5 s, above), so if the
+service is down when `env` restarts a pod, every callout session of that pod stays closed until it
+answers. The stage order does not change. A rollout that runs before the callout is turned on still
+reconnects every client at `env`, as any roll does. A reload that does close callout connections,
+such as one that changes the server tags alone, closes only that server's own
+(`server/reload.go:3058-3068`), so on the three-server hub such a client can reconnect through the
+hub's client Service to a server that has not reloaded yet and be closed there too: up to one
+reconnect per server for each such change. This count is read from the nats-server source and the
+hub's three-server layout, not measured on three servers.
 
 A reload closes only the routes the server accepted that now fail the credential check, never one
-it opened itself (`server/reload.go:2367-2376`, `route.go:2484-2530`). So a process that joined as
-a route during `env` or `routes` keeps the routes the hub's servers opened to it, and once
-`authorization` applies it can read the password: it sends one INFO naming another server with
-`auth_required: true`, and the server that reads it dials that address as an implicit route with
-the user `route` and the route password (`route.go:702-713`, `:1092-1094`). Measured on local
+it opened itself (nats-server 2.15.4 `server/reload.go:3148-3157`, `route.go:2490-2560`). So a
+process that joined as a route during `env` or `routes` keeps the routes the hub's servers opened
+to it, and once `authorization` applies it can read the password: it sends one INFO naming another
+server with `auth_required: true`, and the server that reads it dials that address as an implicit
+route with the user `route` and the route password (`route.go:706-717`, `:1102-1104`). Measured on local
 servers of nats-server 2.15.1 in this change's review: after the `authorization` reload, the hub's
 server dialed the address such a process named with the user and the password; without the reload
 it sent no credential. So `authorization` fences a process that tries to join after it, and not one
@@ -1818,7 +1918,7 @@ stages runs it.
 
 Lowering `stage` below `routes`, or removing `routeAuthorization` from a hub at `routes` or
 `authorization`, makes each server log every route URL it removes with the route password in it
-(nats-server 2.15.1 `server/reload.go:543`). So after such a rollback, or a failed reload, treat
+(nats-server 2.15.4 `server/reload.go:595`). So after such a rollback, or a failed reload, treat
 the old password as read by whoever can read the hub's logs, and change it. A new value under the
 same Secret key reaches no running pod: a container reads a `secretKeyRef` only when it starts, so
 the `env` apply would do nothing. A second sync entry for the same Secret Manager secret does not
@@ -1841,8 +1941,8 @@ the password. The forward step from `env` to `routes` logs one `Removed route` l
 connection the server opened to a URL it replaces, the URL as `nats.conf` named it before, with no
 user and no password: the new URLs, `$NATS_ROUTE_URLS`, carry the user and the password and name
 each pod by its absolute name, where the chart's named it `<n>-<i>.<n>-headless:6222`, and a reload
-compares route URLs whole (`urlsAreEqual`, `reflect.DeepEqual`, `server/util.go:178-180`;
-`reload.go:530-543`), so it removes every old URL.
+compares route URLs whole (`urlsAreEqual`, `reflect.DeepEqual`, nats-server 2.15.4
+`server/util.go:187-189`; `reload.go:582-596`, `:3670-3694`), so it removes every old URL.
 Measured on three local servers: 8, 4 and 0 such lines. No forward stage logs the password.
 
 The password holds letters and digits only, a letter first, and at least 32 characters. It is

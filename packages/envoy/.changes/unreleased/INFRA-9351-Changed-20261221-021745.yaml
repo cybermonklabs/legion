@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  Every grant built on the listener grant (`Listener`, `ListenerHost`, `WebhookListener`,
+  `WebhookListenerHost`, `Edge`, `Dispatch` and `Host`, and the hub's `ListenerPermissions` and the
+  sets built on it) denies the two stream barriers, `notifications.envoy.hold.barrier` and
+  `notifications.envoy.mailbox.hold.barrier`, which the held operator alone publishes; the held
+  operator gains them, the agent-input cut and `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`. Every
+  grant `natsgrant` builds denies each flow-control form of the context records and each role-lease
+  key its publish allow overlaps, but the held operator's own held rows on a key; at this release no
+  built grant's allow overlaps either. `gcp:NatsHub` and `gcp:ClusteredNatsHub` refuse a static user
+  whose publish rules admit a stream barrier or a flow-control form without an explicit deny of
+  each: give a hand-written `permissions` user that publishes `>` those four denies before moving
+  the pin. A clustered hub's pod template gains `envoy-infra.sjawhar.dev/deny-render`, the digest
+  of its render's denies, step and held render, so this release rolls each clustered hub once and a
+  later change of a deny rolls it again; move the auth service first, then the hub's pin, or else
+  restart the hub's pods once the auth service has rolled out. A `gcp:NatsHub` that renders a user
+  built on the listener grant replaces its VM once; an `aws:NatsService` is unchanged. A clustered
+  hub's chart values are refused where they could give JetStream a domain.
+time: 2026-12-21T02:17:45Z
+custom:
+  Issue: INFRA-9351

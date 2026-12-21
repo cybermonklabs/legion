@@ -456,7 +456,7 @@ func (r rotatedLog) Log(ctx context.Context, pod string) ([]byte, error) {
 // 127.0.0.1 (on the Linux kernel's loopback whatever address is dialed, under gVisor because it is
 // the address dialed), not from the peer's route address, so the address a hub server would see on
 // a pod network is the one the peer advertises, which the hub's other servers then dial as an
-// implicit route (nats-server 2.15.1 server/route.go:859-871). A reload onto
+// implicit route (nats-server 2.15.4 server/route.go:863-876). A reload onto
 // authorization closes the routes a server accepted, so the peer's own routes close there; the
 // ones the hub's servers dialed stay. Its client and monitoring ports listen at a loopback address
 // of its own (testport.LoopbackIP), apart from the route address the rows name it by, so a client

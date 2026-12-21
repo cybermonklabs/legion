@@ -84,11 +84,11 @@ const calloutPingLines = "# a replica of the auth service that answers nothing i
 	"ping_max: 2\n"
 
 // privateProjectsTagLines are the lines a callout adds after the ping lines beside
-// PrivateProjects: the server tag natsgrant.PrivateProjectsServerTag. nats-server v2.15.1 reads
-// server_tags (server/opts.go:1803) and copies the server's tags into each authorization request
-// it sends the auth service (claim.Server.Tags = s.getOpts().Tags, server/auth_callout.go:377). The
+// PrivateProjects: the server tag natsgrant.PrivateProjectsServerTag. nats-server v2.15.4 reads
+// server_tags (server/opts.go:1914) and copies the server's tags into each authorization request
+// it sends the auth service (claim.Server.Tags = s.getOpts().Tags, server/auth_callout.go:536). The
 // request's server claim also carries the server's name, host, id, version, cluster and xkey
-// (auth_callout.go:367-373, :383), and none of those says how the hub was rendered, so the tag is
+// (auth_callout.go:526-532, :542), and none of those says how the hub was rendered, so the tag is
 // how a request can show that its hub was rendered with PrivateProjects. The auth service does not
 // read it yet: its private-hub admission, which is to admit Dispatch's hub-admission proof and hold
 // every listener to required privacy mode only on a request that carries the tag
@@ -98,15 +98,15 @@ const calloutPingLines = "# a replica of the auth service that answers nothing i
 // rolls no hub.
 //
 // The lines are part of CalloutLines, so the clustered hub rolls its pods when the tag comes or
-// goes (CalloutLines says why). nats-server also reloads server_tags (server/reload.go:360-366,
-// :1698-1699), so a change of the tag alone reaches a running server whose file is reloaded, as
-// the clustered hub's reloader does, before any restart. Each reload, whatever it changes, decides
-// every callout connection again: it always reloads the users (reload.go:1651-1654, :1706-1707,
-// :2091-2093). A client the auth service named carries that name and no nkey
-// (auth_callout.go:326-333), so it names no configured user, and the reload closes it; it
-// reconnects through the callout (reload.go:2291-2299, :2349-2352, :2398-2432). Envoy's auth
-// service names each client it admits. An unnamed client that presented no user name or nkey goes
-// through the callout again on its live connection (reload.go:2354-2358).
+// goes (CalloutLines says why). nats-server also reloads server_tags (server/reload.go:381-391,
+// :2343-2344), so a change of the tag alone reaches a running server whose file is reloaded, as
+// the clustered hub's reloader does, before any restart. A reload that changes the tags, the
+// static users' keys or accounts, or no_auth_user closes every connection the callout admitted
+// (calloutInputsChanged, reload.go:2702-2704, :3228-3265; closed at :3058-3068, :3118-3121), and
+// each reconnects through the callout. Any other reload keeps a callout connection with the grant
+// it was given: it skips that connection's authorization, and closes it only when its account is
+// gone (reload.go:3124-3145, :3192-3199), so a reload never shows that a callout connection holds
+// the grant the auth service answers now.
 const privateProjectsTagLines = privateProjectsTagComment + "server_tags: [\"" + natsgrant.PrivateProjectsServerTag + "\"]\n"
 
 // privateProjectsTagComment is privateProjectsTagLines' comment line, which a private hub's step
@@ -238,20 +238,20 @@ func serviceGrantRefusal(u User) (field, entry string, wide bool) {
 // CalloutLines is every line Render's text holds because of the callout, "" without one, for an
 // authorization Validate accepts: the auth_callout block inside the authorization block, then the
 // ping lines and, beside PrivateProjects, the server tag's lines that end the text (calloutParts,
-// which Render writes from too). nats-server v2.15.1 refuses a whole reload that changes its
+// which Render writes from too). nats-server v2.15.4 refuses a whole reload that changes its
 // callout ("config reload not supported for AuthCallout": server/reload.go diffOptions has no case
-// for it), so a server takes a changed block only when it restarts. The ping lines come and go
-// only with that block, so the one reload of them the server would take is an edit of
-// calloutPingLines itself (reload.go:1751-1754), which each connection applies when its timer next
-// re-arms, within one interval of 20 s (reload.go:670-672 only logs; client.go:6037-6050). A change
-// of the server tag alone does reload, and each reload decides every callout connection again
-// (privateProjectsTagLines). A component that reloads its servers rolls them when this text
-// changes, so every server takes a change at one known moment, its restart, after the component
-// has written the new text (the clustered hub's ConfigMap), with each connection's timer started
-// fresh; a reload of the tag comes whenever the file on a server changes (the kubelet's update of
-// a mounted ConfigMap), which nothing orders. The clustered hub's pin of its routes' ping (gcp
-// clusteredHubCluster) appears and goes with the callout, so it always arrives with such a roll.
-// auth_users is in it, so a keyed user added or removed changes it.
+// for it and refuses it at :2680-2689), so a server takes a changed block only when it restarts.
+// The ping lines come and go only with that block, so the one reload of them the server would take
+// is an edit of calloutPingLines itself (reload.go:2419-2422), which each connection applies when
+// its timer next re-arms, within one interval of 20 s (reload.go:1171-1173 only logs;
+// client.go:6280-6300). A change of the server tag alone does reload, and closes every callout
+// connection (privateProjectsTagLines). A component that reloads its servers rolls them when this
+// text changes, so every server takes a change at one known moment, its restart, after the
+// component has written the new text (the clustered hub's ConfigMap), with each connection's timer
+// started fresh; a reload of the tag comes whenever the file on a server changes (the kubelet's
+// update of a mounted ConfigMap), which nothing orders. The clustered hub's pin of its routes'
+// ping (gcp clusteredHubCluster) appears and goes with the callout, so it always arrives with such
+// a roll. auth_users is in it, so a keyed user added or removed changes it.
 func (a Authorization) CalloutLines() string {
 	block, tail := a.calloutParts()
 	return block + tail

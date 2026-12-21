@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+  `gcp:ClusteredNatsHub` takes `accountLayout`, `accountLayoutEdgeMachines` and `heldRender`.
+  Unset, the hub renders as before. `accountLayout: first-hold` or `containment` renders that
+  step's accounts block from `packages/envoy/natslayout`'s declaration, once the layout's verifier
+  (`natslayout/verify`) passes it, with the callout's account `CLIENTS` and the server tag
+  `envoy-layout-<step>`; it needs `authCallout`, and `accountLayoutEdgeMachines` lists the edge
+  listeners whose inbox prefixes the step's exports name. `heldRender: true` gives each static
+  writer with no stop path its held grant for a hold's length: the session user, each `daemon` user
+  and each `permissions` user whose allow overlaps `$JS.API.>` or `$JS.ACK.>`. A change of either
+  rolls the hub's pods. The auth service places each client where the step its server's tags name
+  places it, refusing `layout_unknown` a step it does not carry, and admits, only while the writer
+  hold is held, the operator's `hold-census` user into `$SYS` with the census's `CONNZ`, `ACCOUNTZ`
+  and `KICK` requests alone, and one `operator-<account word>` user per store account of the
+  server's step, with the held rows of that account's streams. `packages/envoy/natscensus` reads
+  every declared server's connections and accounts through that census user.
+  `envoy-infra barrier-read` and `envoy-infra step-read` are read-only prerequisite checks of a
+  clustered hub stack before a barrier capture and a layout step: every static user refuses the
+  stream barriers and both flow-control forms, the auth service runs `--auth-floor`, a commit of
+  `main`, or a later commit, and the hub's pods run the render its ConfigMap holds (`barrier-read`), or the
+  step's render and its plugin release pass the same rules (`step-read`). `barrier-read
+  --role-lease-keys` also holds every static user to the three role-lease keys. A pass proves
+  prerequisites only, never effective flow-control protection. They exit 0 on a pass, 1 on a
+  refusal and 2 on a usage error.
+time: 2026-12-21T02:17:44Z
+custom:
+  Issue: INFRA-9351

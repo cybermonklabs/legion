@@ -329,7 +329,7 @@ func (l *ClusteredHubListenerArgs) Annotate(a infer.Annotator) {
 // letters and digits only, a letter first, and at least 32 characters, which rules the boolean
 // words out. The component never sees it, so its minter holds it to that. Lowering stage below routes,
 // or removing routeAuthorization from routes or authorization, makes each server log every route
-// URL it removes, password included (nats-server 2.15.1 server/reload.go:543, "Removed route %v"),
+// URL it removes, password included (nats-server 2.15.4 server/reload.go:595, "Removed route %v"),
 // so the password must be changed after such a rollback. A new secretKey, or a new value under it,
 // reaches each pod as it starts, and at authorization a pod on a password its peers do not hold
 // has no route to them, so secretKey changes only with stage env in the same apply, and the

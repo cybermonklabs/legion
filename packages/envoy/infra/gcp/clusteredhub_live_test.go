@@ -1810,7 +1810,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		return nil
 	})
 	// The first refusal may be from an automatic reload between the two file replacements.
-	// nats-server v2.15.1 handles SIGHUP reloads serially (server/signal.go: handleSignals),
+	// nats-server v2.15.4 handles SIGHUP reloads serially (server/signal.go: handleSignals),
 	// so require another refusal after both files are in place before checking the users change.
 	storeRefusals = restarted.count(storeRefusal)
 	require.NoError(t, restarted.proc.Cmd.Process.Signal(syscall.SIGHUP))
