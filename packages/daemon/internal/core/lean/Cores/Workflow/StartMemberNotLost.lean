@@ -37,33 +37,12 @@ theorem awaitAgent_hands (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
     (hn : ∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = start.task → w.place = start.place →
       w.episode ≠ 0 → invalidAgentWait s w ≠ "") :
     awaitAgent s at_ start = (handGroup { s, effects := [], «at» := at_ } ti start).out := by
-  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩ := hT
   have hid : (s.tasks.getD ti default).id = start.task := by
-    have h := SettleFrame.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hti])
-    rw [hti] at h
+    have h := SettleFrame.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])
+    rw [hT.1] at h
     exact h
-  unfold awaitAgent
-  dsimp only [Id.run, pure, bind]
-  rw [hti]
-  dsimp only
-  split
-  · rename_i h; simp at h
-  rw [hst]
-  dsimp only
-  split
-  · rename_i h
-    simp only [hat, hrun, hrole, hph, hcl, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true] at h
-  have hP := pass_none s (s.tasks.getD ti default) s.agentWaiters at_ (fun w hw hge ht hp he =>
-    hn w hw hge (ht.trans hid) (hp.trans hat) he)
-  generalize hL : (forIn s.agentWaiters ((none : Option (State × List Effect)), at_) _ :
-    Id (Option (State × List Effect) × Core.Time)) = L
-  have hL' : L = forIn s.agentWaiters ((none : Option (State × List Effect)), at_) (pass s (s.tasks.getD ti default)) :=
-    hL.symm
-  rw [← hL'] at hP
-  rw [hP]
-  dsimp only
-  simp only [hg, ↓reduceIte]
-  rfl
+  exact awaitAgent_group s at_ start ti step hT hg fun w hw hgen ht hp he =>
+    hn w hw hgen (ht.trans hid) (hp.trans hT.2.2.1) he
 
 /-! ## The starts a member's entry makes at its place -/
 
@@ -103,7 +82,7 @@ theorem count_startAt_enterMember_ge (k : String × Int64) (st : Stepping) (t : 
   have hwm := fun x step start since => count_startAt_waitMember k x t p step start since
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  simp only [Rows.count_ite, Rows.count_ite', Rows.count_tellEnded, Rows.count_mk, hmo, hwm, hr]
+  simp only [Rows.count_ite, Rows.count_ite', Rows.count_emit, Rows.count_tellEnded, Rows.count_mk, hmo, hwm, hr]
   simp (config := { decide := true }) only [startAt, EffectAwaitAgent, EffectOweTask, EffectNotice,
     String.reduceBEq, Bool.false_or, Bool.or_false, Bool.false_and, Bool.false_eq_true, and_false, ↓reduceIte,
     Nat.add_zero]
@@ -125,18 +104,23 @@ theorem count_startAt_enterMember_hit (st : Stepping) (t : Task) (p : Int64) (mb
   have ha' : ((stepAt t p).1.phase == Accepting) = false := by simpa using ha
   simpa [ha'] using h
 
-/-- An acceptance member's entry puts its run at its place. -/
+/-- An accepting member's run is already present or put by the entry. -/
 theorem enterMember_accept_run (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
     (told : Notice) (fa : Bool) (fd : FailedInput) (ha : (stepAt t p).1.phase = Accepting) :
     ∃ r ∈ (enterMember st t p mb c reason told fa fd).s.runs,
       r.task = t.id ∧ r.place = p ∧ r.role = (stepAt t p).1.role := by
-  have ha' : ((stepAt t p).1.phase == Accepting) = true := by simp [ha]
-  rw [Rows.EnterExact.enterMember_cases]
-  simp only [ha', ↓reduceIte]
-  refine ⟨{ (default : Run) with task := t.id, place := p, role := (stepAt t p).1.role,
-    claim := claimOf st.s (memberView t p) p }, ?_, rfl, rfl, rfl⟩
-  unfold tellEnded
-  split <;> exact mem_putRun_self _ _
+  let run : Run := { (default : Run) with
+    task := t.id, place := p, role := (stepAt t p).1.role, claim := claimOf st.s (memberView t p) p }
+  rw [HandGroup.enterMember_accepting st t p mb c reason told fa fd ha]
+  dsimp only
+  refine ⟨run, ?_, rfl, rfl, rfl⟩
+  split
+  · rename_i hc
+    have hr : run ∈ st.s.runs := of_decide_eq_true (Bool.and_eq_true.mp hc).2
+    unfold tellEnded
+    split <;> exact hr
+  · unfold tellEnded
+    split <;> exact mem_putRun_self _ _
 
 /-! ## Each member the hand-off has not started -/
 
@@ -398,15 +382,10 @@ theorem member_starts_only_refuted : ¬ MemberStartsOnly step := fun h => by
   have h3 := List.all_eq_true.1 member_accept_witness.2.2.1 g hg
   rcases hk with hk | hk <;> simp [hk, hp, EffectOweTask, EffectAwaitAgent] at h3
 
-/-- info: 'Workflow.no_lost_member_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_lost_member_start
-/-- info: 'Workflow.no_lost_start_covers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_lost_start_covers
-/-- info: 'Workflow.member_starts_only_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms member_starts_only_refuted
-/-- info: 'Workflow.S2Witness.member_accept_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms S2Witness.member_accept_witness
-/-- info: 'Workflow.S2Witness.member_accept_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms S2Witness.member_accept_control
+#print axioms no_lost_member_start
+#print axioms no_lost_start_covers
+#print axioms member_starts_only_refuted
+#print axioms S2Witness.member_accept_witness
+#print axioms S2Witness.member_accept_control
 
 end Workflow

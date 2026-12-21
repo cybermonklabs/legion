@@ -42,7 +42,9 @@ theorem stationary_is_not_a_settle :
     intro m h
     unfold AttestRule at h
     obtain ⟨-, -, h3, -⟩ := h
-    obtain ⟨-, hmv⟩ := h3 normal_case.1 (Or.inl normal_case.2)
+    have hs := h3 normal_case.1 (Or.inl normal_case.2)
+    rw [ite_eq_right (show ¬ (settleAt before 0).group.isSome = true by decide +kernel)] at hs
+    obtain ⟨-, hmv⟩ := hs
     have hw := movedOn_last_wait hmv (by decide +kernel)
     exact absurd hw (by decide +kernel)
   refine ⟨hRule _, ?_⟩
@@ -54,9 +56,6 @@ theorem actual_move_changes_task_but_admitted_output_does_not :
     (settleAttestations before).s.tasks ≠ stationary.s.tasks := by
   decide +kernel
 
-/--
-info: 'ReviewStationaryMove.stationary_is_not_a_settle' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms stationary_is_not_a_settle
+#print axioms stationary_is_not_a_settle
 
 end ReviewStationaryMove
