@@ -31,6 +31,13 @@ func TestAPatchOfAnotherCountIsReported(t *testing.T) {
 	}
 }
 
+func TestOnlyOneInsertMaySetTheOfflineSeedsRoute(t *testing.T) {
+	t.Parallel()
+	const seed = "github.com/sjawhar/envoy/going/eval"
+	analysistest.Run(t, analysistest.TestData(), issueroute.Analyzer, seed)
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "gone"), issueroute.Analyzer, seed)
+}
+
 // issueroute.Writer is a file of the module, packages/envoy, so a PATCH that was moved or renamed
 // fails here rather than leaving the rule a file it never reads.
 func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
