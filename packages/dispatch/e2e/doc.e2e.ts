@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { Version } from "@legion/contracts";
 
 import {
   createComment,
@@ -190,8 +191,7 @@ test("reading a document gives its headings ids without versioning it or crediti
   }
 });
 
-// @pr: The two-context race at the heart of the editor: two people edit one spec, see each other's text and cursor, and settle one version.
-test("two users edit the same spec, see each other's text and cursor, and settle one version attributed to both @pr", async ({
+test("two users edit the same spec, see each other's text and cursor, and each version up to the first that holds both texts is attributed to both", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -230,26 +230,42 @@ test("two users edit the same spec, see each other's text and cursor, and settle
     await expect(cursorLabel(alicePage, "bob")).toBeVisible();
     await expect(cursorLabel(bobPage, "alice")).toBeVisible();
 
+    // The server cuts a version once the room's updates have been quiet for its settle delay
+    // (`DISPATCH_TEST_SETTLE_DELAY`, `e2e/run-server.sh`) and credits every connected peer with
+    // each update, so the typing can land in several automatic versions. The row checks each
+    // version after 1 up to the first that holds both texts.
+    const upToBothTexts = async (): Promise<Version[]> => {
+      const versions = ((await getArtifact(artifactId)).versions ?? []).filter(
+        ({ number }) => number > 1
+      );
+      for (const [index, { number }] of versions.entries()) {
+        const { markdown } = await getArtifactVersion(artifactId, number);
+        if (markdown.includes("hello from alice") && markdown.includes("hello from bob")) {
+          return versions.slice(0, index + 1);
+        }
+      }
+      return [];
+    };
+    let automatic: Version[] = [];
     await expect
-      .poll(() =>
-        getArtifact(artifactId).then((artifact) =>
-          (artifact.versions ?? [])
-            .find(({ number }) => number === 2)
-            ?.authors?.map(({ id }) => id)
-            .sort()
-        )
+      .poll(
+        async () => {
+          automatic = await upToBothTexts();
+          return automatic.length;
+        },
+        { message: "a version after 1 that holds both people's text" }
       )
-      .toEqual(["alice", "bob"]);
-    await expect
-      .poll(() =>
-        getArtifact(artifactId).then((artifact) =>
-          (artifact.versions ?? []).find(({ number }) => number === 2)
-        )
-      )
-      .toMatchObject({ named: false, number: 2, summary: null });
-    await expect
-      .poll(() => getArtifactVersion(artifactId, 2).then(({ markdown }) => markdown))
-      .toContain("hello from alice");
+      .toBeGreaterThan(0);
+    expect(automatic.map(({ number }) => number)).toEqual(
+      Array.from({ length: automatic.length }, (_, index) => index + 2)
+    );
+    for (const version of automatic) {
+      expect(version).toMatchObject({ named: false, summary: null });
+      expect(
+        version.authors?.map(({ id }) => id).sort(),
+        `the people version ${version.number} is attributed to`
+      ).toEqual(["alice", "bob"]);
+    }
   } finally {
     await bob.close();
     await alice.close();
