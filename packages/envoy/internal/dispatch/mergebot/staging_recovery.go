@@ -17,8 +17,8 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	restart, setup, test := false, false, false
 	var setupWorks []string
 	for _, job := range jobs {
-		// Neither the required scan nor the evidence relay can request recovery on its own.
-		if stagingVerdictIgnores(job.Name) {
+		// A failure of the required scan is the members' own text, not a reason to restart.
+		if job.Name == PrivateNamesCheck {
 			continue
 		}
 		if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
@@ -63,7 +63,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	}
 	works := setupWorks
 	for _, job := range jobs {
-		if stagingVerdictIgnores(job.Name) {
+		if job.Name == PrivateNamesCheck {
 			continue
 		}
 		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled || lostStagingRunner(job) ||

@@ -2483,6 +2483,21 @@ class SelectionSnapshot(unittest.TestCase):
         self.assertNotIn("//a:graph_audit_test", snapshot["reached"])
         self.assertIn("//a:graph_audit_test", snapshot["not_selected"])
 
+    def test_staging_push_reports_an_explicit_empty_selection(self):
+        label = "//a:ordinary_only_test"
+        graph = Graph({label: {"kind": "sh_test", "tags": ["merge-group-excluded"]}})
+        ref = "refs/heads/automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
+        args = ["select", "--route", "group", "--base", graph.base, "--out", str(graph.out)]
+        result = graph.run(args, event="push", ref=ref, extra={**self.PRODUCER, "DISPATCH_STAGING_MEMBERS": "true"})
+        self.assertEqual(result.returncode, 0, graph.stderr)
+        snapshots = self.snapshot(graph)
+        self.assertEqual(len(snapshots or []), 1, "completed selection with no tests must still report")
+        snapshot = snapshots[0]
+        self.assertEqual((snapshot["tested_tree"], snapshot["base"]), (SHA, graph.base))
+        self.assertEqual(snapshot["reached"], [])
+        self.assertEqual(snapshot["not_selected"], [label])
+        self.assertEqual(snapshot["producer"]["check_run_id"], 97)
+
     def test_no_snapshot_off_a_pull_request_or_with_nothing_selected_or_no_check_run(self):
         for name, kwargs in (
                 ("group", {"route": "group", "event": "merge_group", "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),

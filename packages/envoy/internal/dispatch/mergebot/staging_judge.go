@@ -20,8 +20,21 @@ const StagingRunEvent = "push"
 // SelectionReportJob publishes evidence but does not test the staging.
 const SelectionReportJob = "selection-report"
 
-func stagingVerdictIgnores(name string) bool {
-	return name == PrivateNamesCheck || name == SelectionReportJob
+// stagingJobViews separates test work from the advisory relay. An unfinished relay still makes
+// the jobs listing incomplete, but its outcome never enters the verdict or recovery.
+func stagingJobViews(jobs []RunJob, head string) ([]RunJob, RunState) {
+	relayPending := false
+	tests := slices.DeleteFunc(jobs, func(job RunJob) bool {
+		if job.Name != SelectionReportJob {
+			return false
+		}
+		relayPending = relayPending || job.Status != "completed"
+		return true
+	})
+	if relayPending {
+		return tests, RunIncomplete
+	}
+	return tests, judgeRun(tests, head)
 }
 
 // judgeRun reads a staging run's verdict as main's ruleset reads a merge group's: ci-ok, once, at
@@ -34,7 +47,7 @@ func judgeRun(jobs []RunJob, head string) RunState {
 		if job.Status != "completed" {
 			return RunIncomplete
 		}
-		if stagingVerdictIgnores(job.Name) {
+		if job.Name == PrivateNamesCheck {
 			continue
 		}
 		class := cievidence.Conclusion(job.Conclusion).Class()

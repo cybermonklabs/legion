@@ -432,9 +432,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if err != nil {
 		return false, errors.Join(completionErr, err)
 	}
+	jobs, state := stagingJobViews(jobs, s.SHA)
 	var failedJobs []FailedJob
 	if slices.ContainsFunc(jobs, func(job RunJob) bool {
-		return job.Name != SelectionReportJob && job.FailedInSetupStep
+		return job.FailedInSetupStep
 	}) {
 		failures, err := readRunFailures(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1}, cache)
 		if err != nil {
@@ -459,7 +460,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if completionErr != nil || pushRun.ID == 0 {
 		return false, completionErr
 	}
-	state := judgeRun(jobs, s.SHA)
 	switch cievidence.Conclusion(pushRun.Conclusion).Class() {
 	case cievidence.ClassFail:
 		// A run GitHub ended failed is red, whatever its jobs listing shows: a run that failed
@@ -476,9 +476,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	// A timed-out job, or a test that failed where the run's groups run, is red even when a
 	// cancellation left the gates without a result: neither a restart nor a pass can erase it.
 	if slices.ContainsFunc(jobs, func(job RunJob) bool {
-		if job.Name == SelectionReportJob {
-			return false
-		}
 		conclusion := cievidence.Conclusion(job.Conclusion)
 		return conclusion.IsExactTimeout() || conclusion.IsExactFailure() && job.FailedInGroupsStep
 	}) {
@@ -512,7 +509,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		// Attribution repeats the annotation read. A later refusal must not
 		// erase a timeout already observed by this transition's jobs read.
 		for _, job := range jobs {
-			if job.Name != SelectionReportJob && cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
+			if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
 				cause.Unknown = fmt.Sprintf("job %q exceeded its execution time limit", job.Name)
 				break
 			}
@@ -569,12 +566,12 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	case CauseRunsAgain:
 		var works []string
 		for _, job := range jobs {
-			if job.Name != SelectionReportJob && cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
+			if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
 				works = append(works, job.Name)
 			}
 		}
 		for _, failure := range failedJobs {
-			if failure.Name != SelectionReportJob && failure.SetupOnly {
+			if failure.SetupOnly {
 				works = append(works, failure.Name)
 			}
 		}

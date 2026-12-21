@@ -169,6 +169,7 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		{"ci-ok alone", []RunJob{job(CIOKCheck, "success")}, RunGreen},
 		{"failed private names", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "failure")}, RunGreen},
 		{"failed selection relay", []RunJob{job(CIOKCheck, "success"), job("selection-report", "failure")}, RunGreen},
+		{"unfinished selection relay", []RunJob{job(CIOKCheck, "success"), {Name: "selection-report", Status: "in_progress"}}, RunIncomplete},
 		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure"), job(PrivateNamesCheck, "success")}, RunRed},
 		{"dispatch gates", []RunJob{job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "success")}, RunIncomplete},
 		{"push-mode gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success")}, RunIncomplete},
@@ -177,7 +178,7 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		{"two ci-ok jobs", []RunJob{job(CIOKCheck, "success"), job(CIOKCheck, "success")}, RunIncomplete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := judgeRun(tc.jobs, "sha"); got != tc.want {
+			if _, got := stagingJobViews(tc.jobs, "sha"); got != tc.want {
 				t.Fatalf("judgeRun = %s, want %s", got, tc.want)
 			}
 		})
@@ -188,6 +189,7 @@ func TestStagingRecoveryIgnoresSelectionRelaySetupFailure(t *testing.T) {
 	jobs := []RunJob{{Name: CIOKCheck, Status: "completed", Conclusion: "success"},
 		{Name: "selection-report", CheckRunID: 7, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1}}
 	failures := []FailedJob{{Name: "selection-report", CheckRunID: 7, SetupOnly: true}}
+	jobs, _ = stagingJobViews(jobs, "sha")
 	if got := recoveryOf(jobs, failures); got.Restart || len(got.Works) != 0 {
 		t.Fatalf("selection relay alone requested recovery: %+v", got)
 	}

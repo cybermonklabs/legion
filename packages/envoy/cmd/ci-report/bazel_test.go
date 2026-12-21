@@ -604,6 +604,21 @@ func TestStagingBazelReportsNameEachMember(t *testing.T) {
 			})
 		}
 	}
+	for _, tc := range []struct{ name, trailers, message string }{
+		{"malformed", "Merge-bot-member: 30 " + want[0].Head, "invalid Merge-bot-member line"},
+		{"repeated", fmt.Sprintf("Merge-bot-member: #30 %s\nMerge-bot-member: #30 %s", want[0].Head, want[1].Head), "distinct positive pull request number"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			git(t, repo, "commit", "-q", "--allow-empty", "-m", "invalid staging\n\n"+tc.trailers)
+			bad := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+			stub := newDispatchStub(t, storedAnswer)
+			got := runBazel(t, bazelReport{results: []string{invocation}, unit: recordedUnit, commit: bad, project: "ACME",
+				getenv: bazelEnv(stub.url, "GITHUB_EVENT_NAME", "push", "GITHUB_REF", ref, "DISPATCH_STAGING_MEMBERS", "true")})
+			if got.code != 2 || len(stub.requests()) != 0 || !strings.Contains(got.stderr, tc.message) {
+				t.Fatalf("invalid member lines: exit %d, requests %d, stderr %q", got.code, len(stub.requests()), got.stderr)
+			}
+		})
+	}
 }
 
 // TestBazelSelectionRefusesIncompleteOrRepeatedSnapshots gives the reporter a selection file it

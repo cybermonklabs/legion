@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	targetReportPath    = "/api/v2/projects/" + actionsProject + "/ci-targets"
-	selectionReportPath = "/api/v2/projects/" + actionsProject + "/ci-selections"
-	reportedTarget      = "//example:checks_test"
+	targetReportPath        = "/api/v2/projects/" + actionsProject + "/ci-targets"
+	selectionReportPath     = "/api/v2/projects/" + actionsProject + "/ci-selections"
+	reportedTarget          = "//example:checks_test"
+	unreportedStagingTarget = "//example:unreported_test"
 )
 
 func targetReportBody(commit string) map[string]any {
@@ -133,7 +134,9 @@ func storeStagingReportPair(t *testing.T, members []citarget.GroupMember) *actio
 	}
 	report := targetReportBody(commit)
 	selection := selectionReportBody(commit, commit, "")
-	selection["reached"], selection["not_selected"] = []string{reportedTarget}, []string{}
+	selection["universe"] = append(selection["universe"].([]any),
+		map[string]any{"label": unreportedStagingTarget, "tags": []string{}})
+	selection["reached"], selection["not_selected"] = []string{reportedTarget, unreportedStagingTarget}, []string{}
 	if len(members) != 0 {
 		report["members"] = members
 		selection["members"] = members
@@ -173,8 +176,16 @@ func TestStagingReportRoutesKeepMembersForTheVerifiedRun(t *testing.T) {
 			t.Fatalf("member %+v: evidence %+v, error %v; want one report and selection with members %+v", member, evidence, err, members)
 		}
 		reached, found, err := cireports.GroupReachedTargets(t.Context(), rig.database.Pool, run, member)
-		if err != nil || !found || !slices.Equal(reached, []string{reportedTarget}) {
-			t.Fatalf("member %+v reached %v (found=%t, error=%v), want only %s", member, reached, found, err, reportedTarget)
+		if err != nil || !found || len(reached) != 2 || !slices.Contains(reached, reportedTarget) || !slices.Contains(reached, unreportedStagingTarget) {
+			t.Fatalf("member %+v reached %v (found=%t, error=%v), want both the reported and unreported targets", member, reached, found, err)
+		}
+		missing, _, err := cireports.GroupEvidenceAt(t.Context(), rig.database.Pool, run, member, unreportedStagingTarget)
+		if err != nil || len(missing.Reports) != 0 || len(missing.Selections) != 1 {
+			t.Fatalf("member %+v read unreported evidence %+v (%v), want selection without a target report", member, missing, err)
+		}
+		answer := citarget.DeriveAt(missing, commit, citarget.Selector{Target: unreportedStagingTarget})
+		if answer.State != citarget.StateNoResult {
+			t.Fatalf("member %+v unreported reached target = %+v, want no result, not not_selected", member, answer)
 		}
 	}
 }
