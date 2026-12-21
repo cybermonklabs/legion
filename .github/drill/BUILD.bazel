@@ -1,0 +1,18 @@
+load("//bazel/sh:defs.bzl", "deadline_test")
+
+# The drill's scratch-only package (never merged): its canary test spawn, which
+# .github/scripts/ci-leg.sh runs on its own before and under declared-inputs-drill.sh's rules.
+# requires-network keeps it on the runner's network, where the rules apply, and makes it external.
+deadline_test(
+    name = "sandbox_canary",
+    src = "sandbox-canary.sh",
+    data = ["//:bazel_pins"],
+    tags = ["requires-network"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
