@@ -575,7 +575,7 @@ theorem reach_back {Z : Stepping} {S : State} (hF : FixRel Z S) {a x : String}
     · exact Or.inr hU
 
 /-- The work `S` reads of a waiting task stands on `Z`, where it stands on `S`. -/
-theorem workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.stepRow Zs v = rowHere s v)
+theorem workStands_of {s : State} {Zs : State} {v : Task} (h : Workflow.stepRow Zs v = rowHere s v)
     (hns : ¬ WorkUnstood s v) : SettleAttest.WorkStandsDoc Zs v := by
   unfold SettleAttest.WorkStandsDoc
   rw [h]
@@ -591,7 +591,7 @@ theorem workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.step
   · exact Or.inl hc
 
 /-- The work `S` reads of a waiting task does not stand on `Z`, where it does not stand on `S`. -/
-theorem not_workStands_of {s : State} {Zs : State} {v : Task} (h : SettleAttest.stepRow Zs v = rowHere s v)
+theorem not_workStands_of {s : State} {Zs : State} {v : Task} (h : Workflow.stepRow Zs v = rowHere s v)
     (hu : WorkUnstood s v) : ¬ SettleAttest.WorkStandsDoc Zs v := by
   unfold SettleAttest.WorkStandsDoc
   rw [h]
@@ -612,9 +612,9 @@ theorem stepAt_of_waiting {s : State} (hI : Inv s) {v : Task} (hv : v ∈ s.task
 
 /-- The row of an attesting task's step reads alike on `Z`. -/
 theorem FixRel.stepRow {Z : Stepping} {S : State} (hF : FixRel Z S) {v : Task} (hv : v ∈ S.tasks)
-    (ha : Attesting v) : SettleAttest.stepRow Z.s v = rowHere S v := by
+    (ha : Attesting v) : Workflow.stepRow Z.s v = rowHere S v := by
   obtain ⟨j, -, hSj, -⟩ := hF.attesting hv ha
-  unfold SettleAttest.stepRow rowHere
+  unfold Workflow.stepRow rowHere
   have := hF.rowAt (j := j) (hSj ▸ ha) v.«at» (stepAt v v.«at»).1.role
   rw [hSj] at this
   exact this.symm
@@ -713,7 +713,8 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
         firstAttesting_ok v (line_pos_of_attesting hI hv.1 hv.2.2) (hI.1.1.2.2 v hv.1)
       -- the waiting rejoin takes an attester on main too (`Step.lean:500`): at the fixpoint it does not stand here
       have hmv : SettleAttest.MovesOn Z.s v :=
-        ⟨hws, fun h => Bool.false_ne_true ((hrule.2.1 (Or.inr ⟨h.1, hws, h.2⟩)).symm.trans hfaV),
+        ⟨hws, fun h => Bool.false_ne_true
+          ((hrule.2.1 (SettleAttest.Rejoins.waiting ⟨h.1, hws, h.2⟩)).symm.trans hfaV),
           fun _ h => by rw [hon] at h; exact absurd h (by decide)⟩
       obtain ⟨hg, hshut⟩ := hrule.2.2 hmv
       refine hX.mainGateWaits ⟨v, hv.1, hv.2.1, hon, hrun, hwt, hg.1, hcov, ?_⟩
@@ -782,7 +783,8 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     rw [hZj] at r1 r2 r3
     have hfa := firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
     rw [hfa] at r2
-    exact ⟨r1, fun h => absurd (r2 (Or.inl h)) (by decide), fun h => absurd (r2 (Or.inr h)) (by decide), r3⟩
+    exact ⟨r1, fun h => absurd (r2 (SettleAttest.Rejoins.idle h)) (by decide),
+      fun h => absurd (r2 (SettleAttest.Rejoins.waiting h)) (by decide), r3⟩
   intro t ht hF0 ha
   refine Classical.byContradiction fun hno => ?_
   have noRead : ¬ ReadDue S t := fun h => hno (Or.inl h)
@@ -798,7 +800,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   -- the join `Z` reads of a ready join of `S`, and the row of its step
   have joinZ : (joinInputs S.tasks t).2 = true → joinInputs Z.s.tasks t = joinInputs S.tasks t :=
     hF.joinInputs_eq hI ht
-  have hrowZ : SettleAttest.stepRow Z.s t = rowHere S t := hF.stepRow ht ha
+  have hrowZ : Workflow.stepRow Z.s t = rowHere S t := hF.stepRow ht ha
   -- waiting for its attestation with its join ready: outside the stalls, the rule moves it on, since its work stands,
   -- it is not rejoined, and its review's approval is at its pull request's head
   have movesZ : t.state = TaskRunning → t.wait = WaitAttestation → (joinInputs S.tasks t).2 = true →

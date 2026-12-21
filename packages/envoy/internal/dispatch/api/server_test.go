@@ -262,6 +262,8 @@ type testServerOptions struct {
 	// routes' own) is the deployment with no model configured, where a run is recorded and its
 	// stream carries the no-model-configured error.
 	answerer Answerer
+	// answerModel is the model the answerer asks, which the capability route names.
+	answerModel string
 	// goingFrozenSearch is the card's frozen seeding search (Deps.GoingFrozenSearch); nil, as a
 	// deployment has it, seeds every card from the local search.
 	goingFrozenSearch *GoingFrozenSearch
@@ -681,6 +683,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentPublisher:           agentPublisher,
 		Embedder:                 options.embedder,
 		Answerer:                 options.answerer,
+		AnswerModel:              options.answerModel,
 		GoingFrozenSearch:        options.goingFrozenSearch,
 		Files:                    options.files,
 		LargeFileStorage:         options.largeFileStorage,
