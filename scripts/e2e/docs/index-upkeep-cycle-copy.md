@@ -28,7 +28,7 @@ Then the writer runs `--mix` at `--scale` for the whole run, `sampler.py` reads 
 The server's own cycle must rebuild each HNSW index that the retired-index list does not name, the three per-kind graphs, and complete its cleanup within `--cycle-limit` of the cycle's due time, which the record holds once the cycle's first statement starts (`cycle_within_limit`), and the writer must commit every row it offered over the run (`writer_rates`).
 The cycle's record lists the HNSW indexes it judged (`wanted`).
 A copy whose `setup.json` still records an index the retired-index list names is refused before the writer starts, naming the index: the driver did not drop it first, so the copy would not start as production stands.
-The record also names the smallest judged graph at the cycle's first statement (`smallest_wanted`), the one the server rebuilds first, with every index's size read then, and the cycle's duration from its due time to its cleanup's end (`cycle_seconds`).
+The record also names the smallest judged graph at the cycle's first statement (`smallest_wanted`), the one the server rebuilds first, with every index's size read then, the cycle's duration from its due time to its cleanup's end (`cycle_seconds`), and whether that cleanup completed (`cleanup_completed`); a cleanup that had not completed when the wait gave up, `--cycle-limit` and 30 minutes after the server started, leaves the duration a lower bound, ending at the give-up.
 The run records each rebuild's and the cleanup's line, the indexes' sizes, the table's counters, the database's size and the write-ahead log's position before and after the cycle, the writer's rates and the sampler's readings.
 Size the PostgreSQL sidecar's data disk for the copy, its graphs rebuilt beside the old ones and the write-ahead log, and its memory for the server's build setting; a run at a lower `--live-rows` on a smaller sidecar passes `--build-workers 0` and a `--build-memory` that fits.
 A build with workers takes one shared-memory segment of its whole build memory, whatever the index's size, so at the measured setting (4 workers and 44 GB) the sidecar must hold a 44 GiB segment: give it `--postgres-setting dynamic_shared_memory_type=sysv` and memory for the segment, since the runner's default `posix` keeps those segments in a `/dev/shm` of 1 GiB and every build would end at once with SQLSTATE 53100.
@@ -44,9 +44,9 @@ Then the same run, on a fresh copy each, against two servers that must fail `cyc
 A control that fails otherwise, or passes, fails the run, as does a head run that fails.
 
 Beside them, the same run against the wrong build `cleanup-first`, which runs the cleanup vacuum before the rebuilds: with nothing rebuilt it starts the cleanup, whose completion ends the cycle, so it rebuilds no graph.
-It is a measurement, not a control: it runs within `--cycle-limit`, and `measurements/cleanup-first.json` and the run's verdict hold its verdict and its cycle's duration, from its due time to its cleanup's end, whatever they are.
+It is a measurement, not a control: it runs within `--cycle-limit`, and `measurements/cleanup-first.json` and the run's verdict hold its verdict, its cycle's duration from its due time to its cleanup's end and whether that cleanup completed, whatever they are; a cleanup that did not complete leaves the duration a lower bound.
 That duration, the cleanup on graphs not yet rebuilt, says whether the cycle's order still matters on `embeddings` without `embeddings_cosine`.
-Only its lost evidence fails the run.
+A measurement run that recorded no cycle, so measured nothing, fails the run, as does its lost evidence.
 
 ## The port
 

@@ -40,9 +40,11 @@ const WarmUp = 2 * time.Minute
 // completed within CycleLimit of the cycle's due time (cycle_within_limit), with the writer
 // committing every row it offered over the run (writer_rates). Each rebuild's and the cleanup's
 // line, the indexes judged, the smallest of them at the cycle's first statement (smallestWanted),
-// the cycle's duration, the sizes before and after, and the database's and the write-ahead log's
-// growth are recorded. A server whose cycle starts with its cleanup, such as the wrong build
-// cleanup-first, is judged and recorded the same way.
+// the cycle's duration and whether its cleanup completed, the sizes before and after, and the
+// database's and the write-ahead log's growth are recorded. A cleanup that has not completed when
+// the wait gives up, CycleLimit and 30 minutes after the server starts, leaves the duration a lower
+// bound, ending at that give-up. A server whose cycle starts with its cleanup, such as the wrong
+// build cleanup-first, is judged and recorded the same way.
 func (h Harness) CycleCopy(ctx context.Context, o CycleCopyOptions) (err error) {
 	if !o.Copy.Migrated {
 		return errors.New("cf-cycle-copy builds its copy in the migrated embeddings table")
@@ -137,7 +139,8 @@ func (h Harness) CycleCopy(ctx context.Context, o CycleCopyOptions) (err error) 
 	afterCycle, readErr := h.copyReading(ctx)
 	recordErr := h.record("cycle", map[string]any{
 		"due": due, "cleanup_ended": ended, "cycle_seconds": ended.Sub(due).Seconds(), "cycle_limit": o.CycleLimit.String(),
-		"rebuilt": rebuilt, "wanted": want, "smallest_wanted": smallest,
+		"cleanup_completed": cleanup.Field("outcome") == string(indexupkeep.OutcomeCompleted),
+		"rebuilt":           rebuilt, "wanted": want, "smallest_wanted": smallest,
 		"indexes_at_first_statement": atFirst, "cleanup": cleanup,
 		"rebuild_lines": after(p, 0, indexupkeep.LineRebuild, "public.embeddings"),
 		"refusals":      len(after(p, 0, indexupkeep.LineRefused, "public.embeddings")),
