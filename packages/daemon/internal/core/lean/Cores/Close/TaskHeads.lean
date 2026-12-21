@@ -1,3 +1,6 @@
+import Lean.Elab.BuiltinEvalCommand
+import Lean.Util.CollectAxioms
+
 /-!
 # Open task heads at the automatic close gate
 
@@ -58,17 +61,25 @@ def closeOnChecks (f : Facts) : Bool := (unmergedTaskHeads f).isEmpty
 def NoCloseOverUnproved (judge : Facts → Bool) : Prop :=
   ∀ f h, h ∈ f.openTaskHeads → headOnDefault f h = false → judge f = false
 
-private theorem isEmpty_false_of_mem {h : Head} {hs : List Head} (member : h ∈ hs) :
-    hs.isEmpty = false := by
-  cases member <;> rfl
+private theorem filter_not_empty_of_mem {p : Head → Bool} {h : Head} {hs : List Head}
+    (member : h ∈ hs) (kept : p h = true) : (hs.filter p).isEmpty = false := by
+  induction member with
+  | head _ => rw [List.filter, kept]
+  | tail x _ ih =>
+    cases hx : p x with
+    | false => simpa only [List.filter, hx] using ih
+    | true => rw [List.filter, hx]
 
 theorem no_close_over_unproved : NoCloseOverUnproved closeOnChecks := by
   intro f h opened missing
-  have held : h ∈ unmergedTaskHeads f :=
-    List.mem_filter.mpr ⟨opened, congrArg Bool.not missing⟩
-  exact isEmpty_false_of_mem held
+  exact filter_not_empty_of_mem (p := fun x => !(headOnDefault f x))
+    opened (congrArg Bool.not missing)
 
-/-- info: 'Close.TaskHeads.no_close_over_unproved' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms no_close_over_unproved
+-- Lean's test allows the standard axioms. This proof additionally excludes classical choice.
+open Lean in
+run_cmd do
+  for axiom in ← collectAxioms ``no_close_over_unproved do
+    unless axiom == ``propext || axiom == ``Quot.sound do
+      throwError "the close guard uses an unexpected axiom: {axiom}"
 
 end Close.TaskHeads
