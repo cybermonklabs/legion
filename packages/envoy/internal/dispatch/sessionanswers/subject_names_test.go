@@ -83,10 +83,12 @@ func quoted(value *string) string {
 // TestEachReaderOfARecordedNameReadsBothForms plants one session's delivery twice, a person's
 // comment whose comment.created event the outbox recorded under the session's old-form agent
 // subject and another recorded under its form under project TEST, as a build that writes the
-// project-token forms records
-// it. The answers read (List) lists both, each read the same way; and the answers window's
-// sessions (answerswindow.SessionsQuery, through which Read chooses its subjects) name the session
-// once, never TEST.<session>, with both deliveries counted in the window.
+// project-token forms records it. The answers read (List) lists both, each read the same way; and
+// the answers window's sessions (answerswindow.SessionsQuery, through which Read chooses its
+// subjects) name the session once, never TEST.<session>, with both deliveries counted in the
+// window. An after read (Changes) names changed, as List renders them, a copy in each form of two
+// comments more: one the outbox published to the session after the read's cursor, below the
+// cursor's event (touchedQuery's destination arm), and one written after the cursor.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -149,6 +151,30 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	}
 	if chosen.Most.Session != session || chosen.Most.InWindow != 2 {
 		t.Errorf("the answers window chooses %+v as the session with the most deliveries, want %s with 2", chosen.Most, session)
+	}
+
+	late := make([]*writtenComment, len(forms))
+	for index := range forms {
+		late[index] = f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The flaky test is fixed.", at: f.now.Add(-30 * time.Minute)})
+		f.commentCreated(late[index])
+		f.exec(`update events set published_at = null, published_destinations = '{}' where type = 'comment.created' and payload->>'id' = $1`, late[index].ID)
+	}
+	f.send()
+	cursor := f.position(t)
+	wanted := make([]model.SessionAnswerRef, 0, 2*len(forms))
+	for index, form := range forms {
+		f.exec(`update events set published_at = now(), published_destinations = array[$2, $3] where type = 'comment.created' and payload->>'id' = $1`,
+			late[index].ID, late[index].owner.topicStem+"comment.created", form)
+		next := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Take the next flaky test.", at: f.now.Add(-20 * time.Minute)})
+		f.commentCreated(next, form)
+		wanted = append(wanted, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: late[index].ID},
+			model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: next.ID})
+	}
+	f.send()
+	change := f.changesSince(t, session, cursor)
+	f.requireChanged(t, session, change.Changed, wanted...)
+	if len(change.Removed) > 0 {
+		t.Errorf("the after read names %v removed, want none", change.Removed)
 	}
 }
 

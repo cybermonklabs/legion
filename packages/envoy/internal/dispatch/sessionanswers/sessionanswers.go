@@ -512,9 +512,10 @@ func List(ctx context.Context, pool *store.Pool, session string, since time.Time
 
 // sessionForms is every form of session's agent subject a build records (subjectnames.AgentForms):
 // the old form, the form under no project and the form under each project the projects table
-// holds, read once for the read that binds them.
-func sessionForms(ctx context.Context, pool *store.Pool, session string) ([]string, error) {
-	rows, err := pool.Query(ctx, `select key from projects order by key`)
+// holds, read once for the read that binds them, through db: List's pool, or an after read's
+// transaction (Changes).
+func sessionForms(ctx context.Context, db store.Queryer, session string) ([]string, error) {
+	rows, err := db.Query(ctx, `select key from projects order by key`)
 	if err != nil {
 		return nil, fmt.Errorf("read the projects: %w", err)
 	}
