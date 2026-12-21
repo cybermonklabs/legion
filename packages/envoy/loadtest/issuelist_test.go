@@ -2427,6 +2427,24 @@ func TestTheV2FormsEnumerateConcreteValuesWithoutSchedulingThem(t *testing.T) {
 	}
 }
 
+// writeIssueListHarness writes script, which holds issue-list-run.sh's definitions, as run.sh in
+// work, beside a copy of run-common.sh, which those definitions source from their own directory.
+func writeIssueListHarness(t *testing.T, work, script string) string {
+	t.Helper()
+	common, err := os.ReadFile("job/run-common.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "run-common.sh"), common, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(work, "run.sh")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestTheV2SetAsideRetainsVisibilityInputs(t *testing.T) {
 	source, err := os.ReadFile(heapOnlyScript)
 	if err != nil {
@@ -2477,11 +2495,7 @@ chmod +x "$lt/run-step.sh"
 export LOADTEST_ROOT
 load_step
 `
-			scriptPath := filepath.Join(work, "run.sh")
-			if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command("bash", scriptPath)
+			cmd := exec.Command("bash", writeIssueListHarness(t, work, script))
 			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_OUTPUT="+tc.output, "TEST_STATUS="+strconv.Itoa(tc.status))
 			output, runErr := cmd.CombinedOutput()
 			var exit *exec.ExitError
@@ -2573,11 +2587,7 @@ v2_explain_report
 jq -r '[.priority_gate.reads[] | select(.fills == "done" and .referred)] | length' "$out/explain-v2.json"
 jq -r .priority_gate.verdict "$out/explain-v2.json"
 `
-			scriptPath := filepath.Join(work, "run.sh")
-			if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command("bash", scriptPath)
+			cmd := exec.Command("bash", writeIssueListHarness(t, work, script))
 			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_ELAPSED="+tc.elapsed, "TEST_STATUS="+tc.status, "TEST_LOST="+tc.lost)
 			output, err := cmd.CombinedOutput()
 			if err != nil {
