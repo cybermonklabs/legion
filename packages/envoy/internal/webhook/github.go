@@ -290,7 +290,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		switch event {
 		case "status", "repository_ruleset":
 			if githubAppWebhook(targetType, targetID, options.statusApp) {
-				items = contracts.GithubEnvelopes(input, trigger)
+				if item, ok := contracts.GithubReadinessEnvelope(input); ok {
+					items = []contracts.Envelope{item}
+				}
 			}
 		default:
 			items = contracts.GithubEnvelopes(input, trigger)

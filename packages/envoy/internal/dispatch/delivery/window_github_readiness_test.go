@@ -158,11 +158,11 @@ func readinessDelivery(t *testing.T, event string, body map[string]any) *contrac
 	if err != nil {
 		t.Fatal(err)
 	}
-	deliveries := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: event, Body: body, Raw: raw}, "")
-	if len(deliveries) != 1 {
-		t.Fatalf("GitHub %s emitted %d normalized envelopes, want one", event, len(deliveries))
+	delivery, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: event, Delivery: event, Body: body, Raw: raw})
+	if !ok {
+		t.Fatalf("the configured App did not emit a GitHub %s observation", event)
 	}
-	return &deliveries[0]
+	return &delivery
 }
 
 func testGitHubReadinessCoverage(t *testing.T) {

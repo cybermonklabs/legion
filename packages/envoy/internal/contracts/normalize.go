@@ -45,6 +45,24 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 	}
 }
 
+// GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
+// webhook. Only that route calls it; the ordinary GitHub event normalizer leaves these kinds out.
+func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
+	if input.Event != "status" && input.Event != "repository_ruleset" {
+		return Envelope{}, false
+	}
+	owner, repo := githubRepo(input.Body)
+	item := GithubEnvelope(input)
+	if item.Payload == "" || owner == "unknown" || repo == "unknown" {
+		return Envelope{}, false
+	}
+	item.Topic = GithubSubject(owner, repo, GitHubAuthorityKindRepository)
+	if input.Event == "repository_ruleset" && input.Raw != nil {
+		item.GithubEvent, item.GithubBody = input.Event, string(input.Raw)
+	}
+	return item, true
+}
+
 // The two workflow files whose runs Dispatch records the results of, as GitHub's path names each
 // (workflow_run.path): CIResultsPath is the reusable workflow whose jobs run the checks and upload
 // their reports, run on a schedule at main or called, and CIResultsPushPath is its caller on a push
@@ -773,8 +791,6 @@ var githubEventKinds = map[string]string{
 	"pull_request_review":           "review",
 	"pull_request_review_comment":   "comment",
 	"merge_group":                   "merge_group",
-	"repository_ruleset":            GitHubAuthorityKindRepository,
-	"status":                        GitHubAuthorityKindRepository,
 	GitHubAuthorityKindRepository:   GitHubAuthorityKindRepository,
 	GitHubAuthorityKindInstallation: GitHubAuthorityKindInstallation,
 	GitHubAuthorityKindInstallationRepositories: GitHubAuthorityKindInstallationRepositories,
