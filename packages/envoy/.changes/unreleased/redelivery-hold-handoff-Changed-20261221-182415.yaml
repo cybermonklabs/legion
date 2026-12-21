@@ -28,25 +28,29 @@ body: |-
   `duty_passes` row of that lease, and the row of the earlier sweep's 108-second period, to
   9999-12-31: an earlier process that takes the lease after the holder was killed finds its period
   served and skips, however long that takes. It then carries the earlier sweep's limits into the
-  bucket's `hold` and opens the bucket's `gate` (`<hook>.gate` for a named hook: `until`, `holder`
-  and `epoch`, the Postgres transaction id of the take) for 45 seconds, again every 10 seconds
-  after it has checked that its session still holds the lease. The listener's sweep sends GitHub
-  nothing unless the gate stays open more than 25 seconds (`githubapp.RequestTimeout` and five
-  more), and logs `webhook redelivery gate closed: ...` at INFO for each sweep it holds. A gate
-  write that finds a later `epoch` writes nothing, so a holder that lost the lease cannot open a
-  gate its successor wrote. At SIGTERM the holder hands the lease back: it closes the gate, waits
-  22 seconds for a request the listener sent under it, carries the listener's `hold` into the
-  backoff's scope, lowers the fence to the end of that hold or to now, and only then gives the
-  lease back (`dispatch: webhook redelivery gate: handed the earlier sweep back its lease`). A
-  holder that is killed leaves the fence up: no earlier sweep runs until a Dispatch of this release
-  takes the lease again or `envoy-dispatch redelivery-handoff` hands it back by hand. The command
-  takes the lease (it waits `--wait`, 30 seconds, while another session holds it, and then refuses
-  naming that session), and makes the same hand-back; `--read` prints the lease's holder, the
-  fence, the gate, the listener's hold and the rate limits, and changes nothing. The lease pool
-  keeps a connection for the gate. The listener's sweep runs only while a Dispatch of this release
-  holds the lease: with none for about 20 seconds it stops, and it pauses for about half a minute
-  while a rollout of Dispatch moves the lease. A rollout and a rollback need no order between
-  Dispatch and the listener's `ENVOY_WEBHOOK_REDELIVERY`.
+  bucket's `hold` and opens the bucket's `gate` (`<hook>.gate` for a named hook: `until`,
+  `last_until`, the latest `until` it was ever opened to, which a close keeps, `holder` and `epoch`,
+  the Postgres transaction id of the take) for 30 seconds, again every 2 seconds after it has
+  checked that its session still holds the lease. The listener's sweep sends GitHub nothing unless
+  the gate stays open more than 25 seconds (`githubapp.RequestTimeout` and five more), and logs
+  `webhook redelivery gate closed: ...` at INFO for each sweep it holds. A gate write that finds a
+  later `epoch` writes nothing, so a holder that lost the lease cannot open a gate its successor
+  wrote. At SIGTERM the holder writes no more gates and hands the lease back: it closes the gate,
+  waits until every request the listener can have sent under it has ended, however long the
+  listener's read of the gate took (the latest `until` less 25 seconds, plus 20 for the request and
+  3 for its strike and the clocks' offset: at most 28 seconds after SIGTERM), carries the
+  listener's `hold` into the backoff's scope, lowers the fence to the end of that hold or to now,
+  and only then gives the lease back (`dispatch: webhook redelivery gate: handed the earlier sweep
+  back its lease`, with `drained_until`). A holder that is killed leaves the fence up: no earlier
+  sweep runs until a Dispatch of this release takes the lease again or `envoy-dispatch
+  redelivery-handoff` hands it back by hand. The command takes the lease (it waits `--wait`, 30
+  seconds, while another session holds it, and then refuses naming that session), and makes the
+  same hand-back; `--read` prints the lease's holder, the fence, the gate, the listener's hold and
+  the rate limits, and changes nothing. The lease pool keeps a connection for the gate. The
+  listener's sweep runs only while a Dispatch of this release holds the lease: with none for about
+  5 seconds it stops, and it pauses for about half a minute while a rollout of Dispatch moves the
+  lease. A rollout and a rollback need no order between Dispatch and the listener's
+  `ENVOY_WEBHOOK_REDELIVERY`.
 time: 2026-12-21T18:24:15Z
 custom:
   Issue: INFRA-3663

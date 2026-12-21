@@ -102,14 +102,36 @@ func (s *Sweeper) limitHeld(context.Context) error {
 const gateKey = "gate"
 
 // GateState is the hook's gate as Dispatch writes it: Until is when the gate closes, the zero time
-// for a gate Dispatch closed; Holder names the Dispatch process that wrote it; and Epoch is the
-// Postgres transaction id that process drew when it took the lease, which grows with every take,
-// so a writer that finds a later Epoch knows another process took the lease after it and writes
-// nothing. A sweep reads Until alone.
+// for a gate Dispatch closed; LastUntil is the latest Until any write of this gate opened it to,
+// which every write keeps, a close too, so a hand-back after any close still knows how long a
+// request sent under the gate can run (LastSendEnd); Holder names the Dispatch process that wrote
+// it; and Epoch is the Postgres transaction id that process drew when it took the lease, which
+// grows with every take, so a writer that finds a later Epoch knows another process took the lease
+// after it and writes nothing. A sweep reads Until alone.
 type GateState struct {
-	Until  time.Time `json:"until"`
-	Holder string    `json:"holder"`
-	Epoch  int64     `json:"epoch"`
+	Until     time.Time `json:"until"`
+	LastUntil time.Time `json:"last_until"`
+	Holder    string    `json:"holder"`
+	Epoch     int64     `json:"epoch"`
+}
+
+// LastSendEnd is the moment by which every request a sweep that waits for the gate started under
+// any Until this gate was opened to has ended, its answer read, on the clock of the writers that
+// wrote those Untils; the zero time for a gate never opened. A sweep starts a request at s only
+// while s + gateSendBound < Until for an Until it read (limitHeld), however long that read took,
+// and githubapp.RequestTimeout bounds the request and the read of its answer, so the request ends
+// by Until - gateSendBound + RequestTimeout, five seconds before that Until. The latest Until is
+// LastUntil once a close has written the gate, else Until. It leaves out the strike that answer
+// writes after it and the offset between the sweep's clock and the writer's: the caller adds them.
+func (g GateState) LastSendEnd() time.Time {
+	latest := g.Until
+	if g.LastUntil.After(latest) {
+		latest = g.LastUntil
+	}
+	if latest.IsZero() {
+		return time.Time{}
+	}
+	return latest.Add(githubapp.RequestTimeout - gateSendBound())
 }
 
 // gateSendBound is how far ahead of the gate's Until a sweep that waits for the gate stops
