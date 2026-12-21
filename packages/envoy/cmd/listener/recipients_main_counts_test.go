@@ -17,16 +17,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// update has the recipient-count, wake-envelope and send-answer fixture tests write what they
-// computed rather than compare it. Their commands name the test with -run, so each writes its own
-// fixture: TestRecipientCountsEqualMainsOverOneThousandPublishes writes
-// testdata/recipient-counts-at-main.json, run at the baseline commit testdata/README.md names with
-// the files it names copied in, since the file holds main's counts;
-// TestTheProjectWakeFixtureIsTheListenersEnvelope writes
-// packages/contracts/fixtures/legion-wake-envelopes.json, run at this tree, as the README beside
-// that file says; TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored writes
-// testdata/send-maybe-stored-answers.json, run at this tree. Each README has its command.
-var update = flag.Bool("update", false, "write the fixture of the test -run names instead of comparing with it: testdata/recipient-counts-at-main.json, at the baseline commit testdata/README.md names, packages/contracts/fixtures/legion-wake-envelopes.json, as legion-wake-envelopes.README.md beside it says, or testdata/send-maybe-stored-answers.json")
+// update has the recipient-count and listener-answer fixture tests write what they computed rather
+// than compare it. Their commands name the test with -run, so each writes its own fixture:
+// TestRecipientCountsEqualMainsOverOneThousandPublishes writes testdata/recipient-counts-at-main.json,
+// run at the baseline commit testdata/README.md names with the files it names copied in, since the
+// file holds main's counts; TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored and
+// TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer write the listener's answers to
+// Dispatch, testdata/send-maybe-stored-answers.json and testdata/stalled-session-read-answer.json,
+// run at this tree. testdata/README.md has each command.
+var update = flag.Bool("update", false, "write the fixture of the test -run names instead of comparing with it: testdata/recipient-counts-at-main.json, at the baseline commit testdata/README.md names, or testdata/send-maybe-stored-answers.json or testdata/stalled-session-read-answer.json, at this tree")
 
 // recipientCountsAtMain holds the recipient counts the listener's main branch answered, at the
 // commit testdata/README.md names, for the publishes of recipientCountCases.

@@ -56,7 +56,7 @@ func (r *issueRestore) planRestores(ctx context.Context, work []graphcensus.Rest
 				"issue", r.issue, "ask", item.Ask)
 			continue
 		}
-		restore := &restoredBlock{work: item, row: row, id: item.BlockID, indexed: r.askBlocks[*row.BlockArtifactID][*row.BlockID]}
+		restore := &restoredBlock{work: item, row: row, id: item.BlockID}
 		switch item.Shape {
 		case graphcensus.RestoreReturns:
 			if *row.BlockArtifactID != r.spec.id {
@@ -94,7 +94,7 @@ func (r *issueRestore) planRestores(ctx context.Context, work []graphcensus.Rest
 				r.decline(declined)
 				continue
 			}
-			restore.from = item.Address
+			restore.from, restore.indexed = item.Address, r.askBlocks[r.decisions.id][item.BlockID]
 		}
 		if r.specBlocks[item.BlockID] || r.specRowHolds(item.BlockID, row.ID) {
 			id, err := r.freshBlockID(ctx)
