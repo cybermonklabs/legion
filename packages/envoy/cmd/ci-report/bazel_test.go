@@ -408,6 +408,58 @@ func TestBazelReporterNeverPassesAnUnreadableInvocation(t *testing.T) {
 	}
 }
 
+// TestBazelReporterLeavesOutATargetTheTestFiltersSkipped gives the reporter the recorded invocation
+// with a test target the run's test filters left out, as a pull request's leg leaves out a long or
+// an external test (ci-leg.sh's fast filters): Bazel built it and posted its targetConfigured and
+// targetCompleted events, and no test result or summary of it (testdata/filtered-target, captured
+// from Bazel). The reporter sends the recorded report unchanged and exits 0: the target holds no
+// row, so Dispatch reads no result for it, never a pass. The control: the same target with a summary
+// Bazel posted and no result is UNKNOWN, so the reporter did read the target's events.
+func TestBazelReporterLeavesOutATargetTheTestFiltersSkipped(t *testing.T) {
+	t.Parallel()
+	filtered := string(readFixture(t, "testdata/filtered-target/events.jsonl"))
+	if !strings.Contains(filtered, `"targetCompleted"`) || strings.Contains(filtered, `"testResult"`) || strings.Contains(filtered, `"testSummary"`) {
+		t.Fatal("the captured events of the filtered target are not its targetConfigured and targetCompleted alone")
+	}
+	events := string(readFixture(t, filepath.Join(recordedInvocation, "bep.json")))
+	lastEvent := events[strings.LastIndex(strings.TrimSuffix(events, "\n"), "\n")+1:]
+	if strings.Contains(events, "//bazel/sh:test_path_test") {
+		t.Fatal("the recorded invocation already names the filtered target")
+	}
+	summary := `{"id":{"testSummary":{"label":"//bazel/sh:test_path_test","configuration":{"id":"bd83b514ba35aad3d5094c8a0ebb14f050b1f7aa1194f1949bd24e86821350ad"}}},"testSummary":{"overallStatus":"PASSED"}}` + "\n"
+	for _, row := range []struct {
+		name, added string
+		want        line
+		code        int
+	}{
+		{name: "filtered", added: filtered, code: 0,
+			want: line{Check: "Bazel report 1 of ordinary", Test: recordedUnit, Outcome: "reported", ResultID: "report-1"}},
+		{name: "summarized with no result", added: filtered + summary, code: 1,
+			want: line{Check: "Bazel report of ordinary", Test: recordedUnit, Outcome: "unknown",
+				Why: "UNKNOWN: %s: Bazel summarizes //bazel/sh:test_path_test with no test result of it, so no target of this invocation is reported"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			directory := invocationCopy(t, "ordinary")
+			replaceEntry(t, directory, "bep.json", strings.TrimSuffix(events, lastEvent)+row.added+lastEvent)
+			stub := newDispatchStub(t, storedAnswer)
+			got := runBazel(t, bazelReport{results: []string{directory}, unit: recordedUnit, commit: recordedCommit, project: "ACME", getenv: bazelEnv(stub.url)})
+			want := row.want
+			if want.Why != "" {
+				want.Why = fmt.Sprintf(want.Why, directory)
+			}
+			expectLines(t, got.stdout, []line{want})
+			requests := stub.requests()
+			if got.code != row.code {
+				t.Errorf("exit %d after %d requests, want %d; stderr:\n%s", got.code, len(requests), row.code, got.stderr)
+			}
+			if row.code == 0 && (len(requests) != 1 || !bytes.Equal(bodies(requests), readFixture(t, recordedTargetsGolden))) {
+				t.Errorf("the invocation with a filtered target sent %d requests, not the recorded report alone:\n%s", len(requests), bodies(requests))
+			}
+		})
+	}
+}
+
 // TestBazelTargetReportsUseDeclaredConfigurations reads the recorded invocation with each declared
 // --config set: the report's configuration is the set less ci, sorted, as citarget.ConfigurationKey
 // writes it, in the batch and in its JSON member.
