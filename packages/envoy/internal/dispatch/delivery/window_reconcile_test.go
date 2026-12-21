@@ -134,6 +134,7 @@ type windowTestGitHub struct {
 	nodeRefused map[int]string
 	omitDirect  map[int]bool // omit the alias entirely, without a GraphQL error
 	beforeQuery func()
+	beforeList  func()
 	beforeQueue func()
 	// beforeQueueOf, when set, is called with the repository's name as each read of its merge queue
 	// arrives, after beforeQueue and outside the fake's lock.
@@ -288,18 +289,23 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if strings.Contains(body.Query, "statusCheckRollup") {
-			t.Error("the window reconcile asked GitHub for a check rollup")
+		if strings.Contains(strings.ReplaceAll(strings.ReplaceAll(body.Query,
+			"readinessHead:statusCheckRollup", ""), "readinessMerge:statusCheckRollup", ""), "statusCheckRollup") {
+			t.Error("a legacy reconcile read asked GitHub for a check rollup")
 		}
 		if reads, writers := strings.Count(body.Query, "latestOpinionatedReviews("), strings.Count(body.Query, "writersOnly:true"); reads != writers {
 			t.Errorf("the window reconcile read reviews %d times and asked for the writers' alone %d times: %s", reads, writers, body.Query)
 		}
 		state.mu.Lock()
 		beforeQuery, beforeQueue, beforeQueueOf, beforeDirect, beforeDirectContext, beforeDirectOf, holdReviews := state.beforeQuery, state.beforeQueue, state.beforeQueueOf, state.beforeDirect, state.beforeDirectContext, state.beforeDirectOf, state.holdReviews
+		beforeList := state.beforeList
 		queueOf := state.nameWithOwner(body.Variables)
 		state.mu.Unlock()
 		if beforeQuery != nil {
 			beforeQuery()
+		}
+		if beforeList != nil && strings.Contains(body.Query, "pullRequests(states:OPEN") {
+			beforeList()
 		}
 		if beforeQueue != nil && strings.Contains(body.Query, "mergeQueue") {
 			beforeQueue()

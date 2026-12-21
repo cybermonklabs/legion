@@ -11,6 +11,7 @@ go_library(
         "decisions.go",
         "evaluator.go",
         "evaluator_state.go",
+        "github_readiness.go",
         "head_checks.go",
         "model.go",
         "queuecap.go",

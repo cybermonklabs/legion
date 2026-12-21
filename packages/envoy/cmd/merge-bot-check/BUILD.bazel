@@ -17,6 +17,7 @@ go_library(
         "untouched.go",
         "verdict_time.go",
         "verdict_time_collect.go",
+        "verdict_time_population.go",
         "verdict_time_rules.go",
         "writer.go",
     ],

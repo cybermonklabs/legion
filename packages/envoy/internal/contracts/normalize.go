@@ -773,6 +773,8 @@ var githubEventKinds = map[string]string{
 	"pull_request_review":           "review",
 	"pull_request_review_comment":   "comment",
 	"merge_group":                   "merge_group",
+	"repository_ruleset":            GitHubAuthorityKindRepository,
+	"status":                        GitHubAuthorityKindRepository,
 	GitHubAuthorityKindRepository:   GitHubAuthorityKindRepository,
 	GitHubAuthorityKindInstallation: GitHubAuthorityKindInstallation,
 	GitHubAuthorityKindInstallationRepositories: GitHubAuthorityKindInstallationRepositories,
@@ -1223,6 +1225,15 @@ func githubPayload(event string, body map[string]any) string {
 		}
 		markLegionFooter(data, reviewBody)
 		addCappedBody(data, reviewBody)
+	case "repository_ruleset":
+		if nestedString(body, "repository_ruleset", "target") == "branch" {
+			data = map[string]string{"kind": "policy", "repo": repo, "action": action}
+		}
+	case "status":
+		if sha, name, state, at := stringValue(body["sha"]), stringValue(body["context"]), stringValue(body["state"]), stringValue(body["created_at"]); sha != "" && name != "" && state != "" && at != "" {
+			data = map[string]string{"kind": "readiness_status", "repo": repo, "sha": sha,
+				"context": name, "state": state, "created_at": at}
+		}
 	case "pull_request":
 		data = map[string]string{
 			"kind":     "pr",

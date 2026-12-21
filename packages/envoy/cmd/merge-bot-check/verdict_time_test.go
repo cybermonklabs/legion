@@ -136,8 +136,8 @@ type standInShape struct {
 // verdictTimeStandIn serves a fixture's facts as GitHub and Dispatch answer them. The repository
 // activity comes in two cursor pages; a fork's activity comes in one page. The journal answers
 // each day's rows alone. The event log answers newest first, at most limit events below before. An
-// issue's pull request is a member of GET /api/v1/issues/{key} alone, as Dispatch answers it: GET
-// /api/v2/issues/{key} (IssueReadV2) carries none. Each ruleset is listed with its newest version's
+// issue's pull request list is served separately from repository population. Each ruleset is
+// listed with its newest version's
 // time and answers that version as it stands; its history holds all its versions.
 func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape, byEnded *atomic.Int64) *httptest.Server {
 	t.Helper()
@@ -208,21 +208,13 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 				return
 			}
 			write(map[string]any{"items": eventLogPage(t, fixture["events"].([]any), shape.pagedEvents, query), "total": nil, "limit": 1000, "offset": 0})
-		case strings.HasPrefix(path, "/api/v2/issues/"):
-			write(map[string]any{"key": strings.TrimPrefix(path, "/api/v2/issues/")})
-		case strings.HasPrefix(path, "/api/v1/issues/"):
-			key := strings.TrimPrefix(path, "/api/v1/issues/")
-			// The members come in the real answer's order, with a member between progress and
-			// the pull request, which comes only where the issue has one, then the artifacts.
-			answer := struct {
-				Key          string         `json:"key"`
-				Progress     map[string]any `json:"progress"`
-				ReviewState  string         `json:"review_state"`
-				PullRequest  any            `json:"pull_request,omitempty"`
-				CommentCount int            `json:"comment_count"`
-				Artifacts    []any          `json:"artifacts"`
-			}{Key: key, Progress: map[string]any{}, ReviewState: "open", PullRequest: fixture["issue_pulls"].(map[string]any)[key], CommentCount: 2, Artifacts: []any{}}
-			write(answer)
+		case strings.HasPrefix(path, "/api/v2/issues/") && strings.HasSuffix(path, "/pull-requests"):
+			key := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"), "/pull-requests")
+			items := []any{}
+			if p := fixture["issue_pulls"].(map[string]any)[key]; p != nil {
+				items = append(items, p)
+			}
+			write(map[string]any{"items": items, "total": len(items), "limit": 200, "offset": 0})
 		case path == "/repos/acme/widgets/rulesets":
 			if query.Get("includes_parents") != "true" || query.Get("targets") != "branch" {
 				t.Errorf("the rulesets are read with %q, want includes_parents=true and targets=branch", r.URL.RawQuery)
@@ -263,15 +255,16 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 				}
 			}
 			http.NotFound(w, r)
-		case path == "/search/issues":
-			open := strings.Contains(query.Get("q"), "is:open")
+		case path == "/repos/acme/widgets/pulls":
+			state := query.Get("state")
 			items := []any{}
 			for _, p := range pulls {
-				if pull := p.(map[string]any); (pull["closed_at"] == nil) == open {
-					items = append(items, map[string]any{"number": pull["number"]})
+				if pull := p.(map[string]any); (pull["closed_at"] == nil) == (state == "open") {
+					items = append(items, map[string]any{"number": pull["number"], "state": state,
+						"created_at": pull["created_at"], "closed_at": pull["closed_at"], "updated_at": fixture["day"].(string) + "T23:59:59Z"})
 				}
 			}
-			write(map[string]any{"total_count": len(items), "incomplete_results": false, "items": items})
+			write(items)
 		case path == "/repos/acme/widgets/activity":
 			if query.Get("after") == "" {
 				w.Header().Set("Link", fmt.Sprintf(`<%s/repos/acme/widgets/activity?after=cursor-2&per_page=100>; rel="next"`, server.URL))
@@ -476,7 +469,7 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 			if changes, _ := recorded["workflow_changes"].([]any); len(changes) != 2 {
 				t.Errorf("the workflow changes were not recorded: %v", recorded["workflow_changes"])
 			}
-			pull := recorded["issue_pulls"].(map[string]any)
+			pull := recorded["issue_associations"].(map[string]any)
 			if _, ok := pull["ACME-99"]; !ok || pull["ACME-12"] == nil {
 				t.Errorf("issue pull requests not recorded: %v", pull)
 			}
@@ -622,30 +615,68 @@ func labelEvent(kind string, at time.Time, app int64) issueEvent {
 	return e
 }
 
-// TestReadIssuePullReadsOnlyAsFarAsThePullRequest holds the issue read to the start of the v1
-// answer: each case's text after the point where the read must stop is no JSON, so a read that
-// went on would fail.
-func TestReadIssuePullReadsOnlyAsFarAsThePullRequest(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, answer, pull, err string
-	}{
-		{"a pull request", `{"key":"ACME-1","progress":{"done":1},"pull_request":{"repo":"acme/widgets","number":7,"state":"open"},nope`, "acme/widgets#7", ""},
-		{"members between progress and the pull request", `{"key":"ACME-1","progress":{},"review_state":"x","approval_gate":[1],"pull_request":{"repo":"acme/widgets","number":7},nope`, "acme/widgets#7", ""},
-		{"none before the artifacts", `{"key":"ACME-1","progress":{},"comment_count":3,"artifacts":[nope`, "", ""},
-		{"an answer that ends with no artifacts", `{"key":"ACME-1","progress":{},"comment_count":3}`, "", "the answer ends with no artifacts, so it cannot say whether the issue has a pull request"},
-		{"another issue's answer", `{"key":"ACME-2","progress":{},"artifacts":[nope`, "", `the answer is of issue "ACME-2"`},
-		{"no key", `{"progress":{},"artifacts":[nope`, "", `the answer is of issue ""`},
-		{"no object", `[`, "", "invalid JSON"},
-	} {
-		pull, err := readIssuePull(json.NewDecoder(strings.NewReader(tc.answer)), "ACME-1")
-		got := ""
-		if pull != nil {
-			got = fmt.Sprintf("%s#%d", pull.Repo, pull.Number)
-		}
-		if got != tc.pull || errorText(err) != tc.err {
-			t.Errorf("%s: pull %q, error %q; want %q, %q", tc.name, got, errorText(err), tc.pull, tc.err)
-		}
+func TestVerdictIssuePullsReadsEveryPage(t *testing.T) {
+	for _, mode := range []string{"complete", "truncated", "repeated"} {
+		t.Run(mode, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path != "/api/v2/issues/ACME-1/pull-requests" {
+					t.Errorf("association read used %s", req.URL.Path)
+					http.NotFound(w, req)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				offset, _ := strconv.Atoi(req.URL.Query().Get("offset"))
+				if offset == 200 && mode == "truncated" {
+					fmt.Fprint(w, `{"items": [], "total":201,"limit":200,"offset":200}`)
+					return
+				}
+				items := make([]issuePull, min(200, 201-offset))
+				for i := range items {
+					items[i] = issuePull{Repo: "acme/widgets", Number: offset + i + 1}
+				}
+				if offset == 200 && mode == "repeated" {
+					items[0].Number = 1
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": 201, "limit": 200, "offset": offset})
+			}))
+			defer server.Close()
+			c := apiClient{http: server.Client(), dispatch: server.URL}
+			pulls, err := c.verdictIssuePulls(t.Context(), "ACME-1")
+			if mode == "complete" {
+				if err != nil || len(pulls) != 201 || pulls[200].Number != 201 {
+					t.Fatalf("last page absent: %d pulls, %v", len(pulls), err)
+				}
+			} else if err == nil {
+				t.Fatalf("%s page was accepted as complete", mode)
+			}
+		})
+	}
+}
+
+func TestVerdictIssueAssociationUsesTheEventTime(t *testing.T) {
+	r := verdictTimeRecord{Repo: "acme/widgets", IssueAssociations: map[string][]issuePull{
+		"ACME-1": {{Repo: "acme/widgets", Number: 12}},
+	}}
+	var move dispatchEvent
+	if err := json.Unmarshal([]byte(`{"type":"issue.pull_request_attribution_changed","created_at":"2026-12-07T10:00:00Z",
+		"payload":{"repo":"acme/widgets","number":7,"from":"ACME-1","to":null}}`), &move); err != nil {
+		t.Fatal(err)
+	}
+	r.Events = []dispatchEvent{move}
+	moves := r.associationMoves()
+	at := move.CreatedAt.Add(-time.Second)
+	numbers, read := r.issuesAt(moves, at, []string{"ACME-1"})
+	slices.Sort(numbers)
+	if !read || !slices.Equal(numbers, []int{7, 12}) {
+		t.Fatalf("before unlink: %v, read=%v; want both pull requests", numbers, read)
+	}
+	numbers, read = r.issuesAt(moves, move.CreatedAt, []string{"ACME-1"})
+	if !read || !slices.Equal(numbers, []int{12}) {
+		t.Fatalf("after unlink: %v, read=%v; want the still linked pull request", numbers, read)
+	}
+	moves[0].Payload.From = nil
+	if _, read := r.issuesAt(moves, at, []string{"ACME-1"}); read {
+		t.Fatal("an incomplete historical move was treated as a complete association")
 	}
 }
 
@@ -658,7 +689,7 @@ func TestVerdictTimeReadsUnknownWhereTheRecordCannotSay(t *testing.T) {
 		name, unknown string
 		edit          func(*verdictTimeRecord)
 	}{
-		{"an issue's pull request unread", "the pull request of ACME-12 unread", func(r *verdictTimeRecord) { delete(r.IssuePulls, "ACME-12") }},
+		{"an issue's pull requests unread", "the pull requests of ACME-12 unread", func(r *verdictTimeRecord) { delete(r.IssuePulls, "ACME-12") }},
 		{"a ruleset version with no state", "ruleset 12331919 version 1 holds no state", func(r *verdictTimeRecord) { r.Rulesets[0].Versions[0].State = nil }},
 	} {
 		r := readFixture[verdictTimeRecord](t, "verdict-time", "pass")
