@@ -68,6 +68,35 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 	}
 }
 
+func TestSessionAnswersAtACutIgnoreUnreadablePendingPublication(t *testing.T) {
+	t.Parallel()
+	rig := newAsOfRig(t)
+	issue := createInteractionIssue(t, rig.handler, "ANS", "Private publication", "The issue's spec.")
+	f := &answersFixture{handler: rig.handler, database: rig.database, deps: rig.deps, issue: issue.Key}
+	seedMember(t, f.database, f.deps, "bob", "full", "")
+	ask := f.ask(t, answersSession, "Which database backs the private queue?")
+	f.answer(t, ask, []string{"Postgres"}, "Postgres", nil)
+	makeAnswersProjectPrivate(t, f)
+	rig.settle(t)
+	cut := databaseCut(t, f.database)
+	f.publishOutbox(t)
+
+	target := withAsOf(t, "/api/v1/agents/"+answersSession+"/answers", cut)
+	member := dispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice")
+	if absent := member.Header().Get(contracts.DispatchAsOfAbsentHeader); member.Code != http.StatusOK ||
+		absent != "/items,/total" {
+		t.Fatalf("member's read: status=%d absent=%q body=%s, want publication unknown", member.Code, absent, member.Body)
+	}
+	nonmember := dispatchRequest(t, f.handler, http.MethodGet, target, nil, "bob")
+	if absent := nonmember.Header().Get(contracts.DispatchAsOfAbsentHeader); nonmember.Code != http.StatusOK || absent != "" {
+		t.Fatalf("nonmember's read: status=%d absent=%q body=%s, want an empty list", nonmember.Code, absent, nonmember.Body)
+	}
+	list := decodeBody[model.SessionAnswersResponse](t, nonmember)
+	if list.Items == nil || len(list.Items) != 0 || list.Total != 0 {
+		t.Fatalf("nonmember's read: %s, want an empty list", nonmember.Body)
+	}
+}
+
 func TestSessionAnswersUseTheConversationFilesOwnerRule(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{})

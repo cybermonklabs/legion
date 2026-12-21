@@ -474,8 +474,8 @@ func TestCommandAnswersRespectTheCut(t *testing.T) {
 
 // Each statement of the read at a cut can use the same destination index as the present read, but
 // with both bounds of the window: the read of the publication evidence (cutPublicationQuery) and
-// the read of the items (cutQuery). The evidence reads events alone, so where it leaves the items
-// unknown, List answers ErrPublicationAtCutUnknown with no item lookups, even when the log is busy.
+// the read of the items (cutQuery). A server viewer can read all projects and sessions, so the
+// evidence needs no owner lookups for such a viewer.
 func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -504,11 +504,10 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	for _, statement := range []struct {
 		name, sql string
 		args      []any
-		// evidence is whether the statement is the read of the publication evidence, which
-		// reads no relation but events.
+		// evidence is true for the statement that can answer the server viewer from events alone.
 		evidence bool
 	}{
-		{"cutPublicationQuery", cutPublicationQuery, []any{since, topic, cut.Time()}, true},
+		{"cutPublicationQuery", cutPublicationQuery, []any{since, topic, cut.Time(), serverVisibility}, true},
 		{"cutQuery", cutQuery, []any{session, since, topic, cut.Time(), serverVisibility}, false},
 	} {
 		bound, err := asof.Bind(statement.sql, cut)

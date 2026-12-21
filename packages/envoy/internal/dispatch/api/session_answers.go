@@ -67,7 +67,7 @@ func timedAnswersReads(latency *sessionanswers.Latency, handler http.HandlerFunc
 // the cut less 72 hours, and a since older than the cut less 7 days is refused. A since later
 // than the cut answers no items, since nothing after the cut exists at it, so an agent host's own
 // poll under a token that carries a cut is answered and not refused. If publication evidence is
-// missing for an event that names this session, the answer leaves out items and total together.
+// missing for a readable item that reached this session, the answer leaves out items and total.
 // Otherwise the answer leaves out the question of each item's ask whose wording at the cut no
 // record gives (sessionAnswersAtTheCut), after max_chars has cut the list. A read at a cut carries
 // no cursor.

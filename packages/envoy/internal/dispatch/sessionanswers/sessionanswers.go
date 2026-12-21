@@ -167,25 +167,34 @@ func currentQuery(commandOutcomes bool) string {
 	), ` + itemSources(presentAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$4") + itemOrder
 }
 
-// cutPublicationQuery reads whether the items at the cut $3 are unknown: whether an event of the
-// destination arm, created since $1 with the session's topic $2 in its published_destinations,
-// has a published_at that is not at or before the cut. The outbox stops changing an event's
-// destinations once it sets published_at, but nothing dates a destination before that. An
-// ask.resolved that is no decline (declinedResolution) is no item of the arm, so it leaves
-// nothing unknown. destination_events holds only what those two tests read of each event: its
-// type, its resolution and its published_at. The events shadow supplies the upper created_at
-// bound. destination_events is materialized, so the planner plans it to read every row, and it
-// reads the arm's events through the destination index. An exists over the events themselves is
-// planned to stop at its first row: it reads the window's events by time, and where none
-// matches, as in most reads, all of them.
+// A delivery of a readable item can leave the list unknown at a cut: once the outbox adds a
+// destination, it cannot say whether it reached that destination before it settled the event.
+// Keep the destination scan materialized so even when no row qualifies PostgreSQL uses the
+// destination index rather than walking the window by time and looking for an early match.
 var cutPublicationQuery = `
 	with destination_events as materialized (
-		select e.type, e.payload->'resolution' as resolution, e.published_at` + destinationPredicate("$1", "$2") + `
+		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution, e.published_at
+		` + destinationPredicate("$1", "$2") + `
 	)
 	select exists (
-		select 1 from destination_events
+		select 1 from destination_events x
 		where (type <> 'ask.resolved' or ` + declinedResolution + `)
 		  and (published_at <= $3::timestamptz) is not true
+		  and (` + access.ViewerFlag("$4", "all") + ` or case
+		    when x.type in ('ask.answered', 'ask.resolved') then exists (
+		      select 1 from asks a` + askOwnerJoins + `
+		      where a.id::text = x.id and ` + readableOwner("$4") + `
+		    )
+		    when x.type = 'comment.created' then exists (
+		      select 1 from comments c` + commentOwnerJoins + `
+		      where c.id::text = x.id and ` + readableOwner("$4") + `
+		    )
+		    when x.type in ('message.created', 'message.answered') then exists (
+		      select 1 from messages m
+		      left join issues i on i.key = m.issue_key
+		      where m.id::text = x.id and ` + readableIssueMessage("$4") + `
+		    )
+		    else false end)
 	)`
 
 // cutQuery is query at the cut $4, which List reads only where cutPublicationQuery answers
@@ -491,7 +500,7 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 	var err error
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		var unknown bool
-		row := pool.QueryRow(ctx, cutPublicationQuery, since, topic, cut.Time())
+		row := pool.QueryRow(ctx, cutPublicationQuery, since, topic, cut.Time(), seen)
 		if err := row.Scan(&unknown); err != nil {
 			return nil, fmt.Errorf("read session %q answers: %w", session, err)
 		}
