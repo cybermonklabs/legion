@@ -11,7 +11,7 @@ import {
 } from "@legion/contracts";
 
 import { clockWords } from "../../lib/clock-words";
-import { NO_MODEL_WORDS } from "./answer-status";
+import { ANSWER_WITHDRAWN_WORDS, MODEL_UNREACHABLE_WORDS, NO_MODEL_WORDS } from "./answer-status";
 
 /** Where a run stands: none started yet (idle), working, waiting for the person's approval of its
  *  plan, done, stopped at a pause the server offers Continue on (`stopped_bound`: at a bound of
@@ -129,7 +129,7 @@ const FAILURE_WORDS: Readonly<
     text: "This conversation grew too long for the model to read.",
   },
   MODEL_CALL_TIME: { text: "The model took too long to answer." },
-  MODEL_FAILED: { text: "Dispatch could not reach the model." },
+  MODEL_FAILED: { text: MODEL_UNREACHABLE_WORDS },
   MODEL_REFUSED: { text: "The model refused to answer." },
   MODEL_REPLY_TOO_LARGE: { text: "The model's reply was too long to read." },
 };
@@ -144,7 +144,7 @@ export type Withdrawal = "read_deleted" | "run_deleted";
  *  its blocks, and offers no next step. A run its own delete withdrew keeps its plan's card beside
  *  it, which shows no word of the post it deleted. */
 export const WITHDRAWN_WORDS: Readonly<Record<Withdrawal, string>> = {
-  read_deleted: "Dispatch withdrew this answer because a comment or message it read was deleted.",
+  read_deleted: ANSWER_WITHDRAWN_WORDS,
   run_deleted:
     "Dispatch withdrew this answer because this run deleted a comment or message it read.",
 };

@@ -85,9 +85,19 @@ for (const [name, text] of [
       await page.keyboard.press(`${await modKey(page)}+k`);
       const bar = page.getByRole("dialog", { name: "Search" });
       const box = bar.getByRole("combobox", { name: "Search" });
+      const posted =
+        name === "brief"
+          ? page.waitForRequest(
+              (request) =>
+                new URL(request.url()).pathname === "/api/v2/going-requests" &&
+                request.method() === "POST"
+            )
+          : undefined;
       await box.fill("quasar");
       if (name === "brief") {
         await expect(bar.getByText('No results for "quasar"', { exact: true })).toBeVisible();
+        // The short answer does not need a keyword hit or the still-held full search.
+        await posted;
         wholeSearch.resolve();
       }
       const hit = bar.locator(`[id^="search-option-issue-${issue.key}"]`);

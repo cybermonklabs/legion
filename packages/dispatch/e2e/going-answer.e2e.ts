@@ -72,6 +72,52 @@ test("a pause asks once and the stop button cancels the real server request", as
   }
 });
 
+test("Stop cancels the run when the held creation response arrives", async ({ browser }) => {
+  test.skip(process.env.DISPATCH_E2E_MODELS !== "fake", "requires the stand-in answer model");
+  await createIssue({ project: "CORE", title: "Quasar sightings log" });
+  await setModelRules([
+    {
+      model,
+      reply: {
+        held: true,
+        text: JSON.stringify({ answer: "The log has the sightings.", block: { kind: "none" } }),
+      },
+    },
+  ]);
+  const context = await asUser(browser, "alice");
+  const accepted = Promise.withResolvers<string>();
+  const release = Promise.withResolvers<void>();
+  try {
+    const page = await context.newPage();
+    const bar = await openBar(page);
+    await page.route(`**${requestPath}`, async (route) => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(201);
+      const { id } = (await response.json()) as { id: string };
+      accepted.resolve(id);
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    await bar.getByRole("combobox", { name: "Search" }).fill(question);
+    const id = await accepted.promise;
+    const cancelled = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `${requestPath}/${id}/cancellation` &&
+        response.request().method() === "PUT"
+    );
+    await bar.getByRole("combobox", { name: "Search" }).press("Escape");
+    await expect(bar.getByTestId("going-answer")).toHaveAttribute("data-state", "stopped");
+    release.resolve();
+    const response = await cancelled;
+    expect(response.status()).toBe(200);
+    expect(response.request().postDataJSON()).toEqual({ reason: "stopped" });
+  } finally {
+    release.resolve();
+    await releaseModelCalls();
+    await context.close();
+  }
+});
+
 test("typing again replaces the card's answer", async ({ browser }) => {
   test.skip(process.env.DISPATCH_E2E_MODELS !== "fake", "requires the stand-in answer model");
   await createIssue({ project: "CORE", title: "Quasar sightings log" });

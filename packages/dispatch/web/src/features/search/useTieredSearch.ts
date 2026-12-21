@@ -27,6 +27,8 @@ export interface TieredSearch {
   readonly search: UseQueryResult<SearchResponse>;
   /** The pause tier's refusal for the current query, even when keyword rows are still shown. */
   readonly wholeError: Error | null;
+  /** The words have reached their typing pause, even if neither search has answered. */
+  readonly paused: boolean;
   /** Whether the box has moved on from the words the answer in hand was asked for, so the hits
    *  the list would show are of a query the reader has already typed past. */
   readonly waiting: boolean;
@@ -139,6 +141,7 @@ export function useTieredSearch({
   });
   return {
     asked: debouncedQuery,
+    paused: ready && restedQuery === words,
     // The fused order once the pause's search of the query in hand has answered, and the
     // keyword order until then.
     search: restedQuery === words && meaning.data !== undefined ? meaning : keywords,

@@ -16,12 +16,13 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { projectsQuery, whoAmIQuery } from "../../api/queries";
+import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
 import { ControlRow, type FilterTriggerProps } from "../../components/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -91,13 +92,11 @@ import {
   stepActive,
 } from "./search-model";
 import { useBarScope } from "./useBarScope";
-import { useGoingBar } from "./useGoingBar";
+import type { CardTrial } from "./useGoingBar";
 import { useTieredSearch } from "./useTieredSearch";
 
-// The renderer belongs to the answer, not to opening or typing in the search bar.
-const AnswerPanel = lazy(() =>
-  import("../going/card/AnswerPanel").then(({ AnswerPanel }) => ({ default: AnswerPanel }))
-);
+// Mount the answer reader only when the typing pause asks for a card.
+const GoingCard = lazy(() => import("./GoingCard"));
 
 const emptyResults: SearchResult[] = [];
 const emptyProjects: Project[] = [];
@@ -685,6 +684,7 @@ function PaletteDialog({
   // speak of one search.
   const {
     asked,
+    paused,
     search,
     waiting: waitingForQuery,
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
@@ -702,19 +702,28 @@ function PaletteDialog({
   const keyOrTitle =
     /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) ||
     results.some((result) => searchResultTitle(result)?.toLowerCase() === needle);
-  const answerCard = useGoingBar({
-    context: scope.context,
-    enabled: queryEnabled && !keyOrTitle,
-    login: whoAmI.data?.login,
-    project: filters.project ?? "",
-    words: searchText,
-  });
-  const stopAnswer = answerCard.stoppable
-    ? () => {
-        answerCard.stopAnswer();
-        inputRef.current?.focus();
-      }
-    : undefined;
+  const configured = useQuery(goingCapabilityQuery()).data?.answer.configured;
+  const answerAllowed = queryEnabled && !keyOrTitle;
+  const login = whoAmI.data?.login;
+  const project = filters.project ?? "";
+  const cardInput = useRef({ context: scope.context, words: searchText });
+  cardInput.current = { context: scope.context, words: searchText };
+  const trial = useMemo<CardTrial | undefined>(
+    () =>
+      answerAllowed && paused && configured === true && login !== undefined
+        ? { input: cardInput, login, project, words: searchText, started: performance.now() }
+        : undefined,
+    [answerAllowed, paused, configured, login, project, searchText]
+  );
+  const [stoppedBeforeDraw, setStoppedBeforeDraw] = useState<CardTrial>();
+  const stopAnswer = () => {
+    if (trial === undefined || trial.stopped) return false;
+    if (trial.stop !== undefined) return trial.stop();
+    trial.stopped = true;
+    setStoppedBeforeDraw(trial);
+    return true;
+  };
+  const focusSearch = () => inputRef.current?.focus();
   // An action whose label the query starts (every action, while the query is empty) is the one
   // the reader is typing, and it heads the list. One that holds the query further in (`issue` in
   // `Close issue`, `status` in `Move card to the next status`) is a coincidence of words: it is
@@ -969,10 +978,9 @@ function PaletteDialog({
     if (inputMethodKey(event)) {
       return;
     }
-    if (event.key === "Escape" && answerCard.stoppable) {
+    if (event.key === "Escape" && stopAnswer()) {
       event.preventDefault();
       event.stopPropagation();
-      answerCard.stopAnswer();
       return;
     }
     if (scope.handleKey(event)) {
@@ -1057,35 +1065,39 @@ function PaletteDialog({
           <div className={`shrink-0 border-b ${borderDefault}`}>
             <SearchOperators inUse={operators} />
           </div>
-          {answerCard.answersOff ? (
+          {answerAllowed && configured === false ? (
             <p className={barNoteClassName} data-testid="going-cannot-answer" role="status">
               {NO_MODEL_WORDS}
             </p>
           ) : null}
-          {answerCard.answer !== undefined ? (
+          {trial === undefined ? null : (
             <Suspense
               fallback={
-                <section aria-busy="true" aria-label="Answer" className="shrink-0 px-3 py-2">
-                  <p className={barNoteClassName} data-testid="going-answer-status" role="status">
-                    Answering…
+                <section aria-label="Answer" className="shrink-0 px-3 py-2">
+                  <p className={barNoteClassName} role="status">
+                    {stoppedBeforeDraw === trial ? "You stopped this answer." : "Answering…"}
                   </p>
-                  {stopAnswer === undefined ? null : (
-                    <button onClick={stopAnswer} type="button">
+                  {stoppedBeforeDraw === trial ? null : (
+                    <button
+                      onClick={() => {
+                        stopAnswer();
+                        focusSearch();
+                      }}
+                      type="button"
+                    >
                       Stop
                     </button>
                   )}
                 </section>
               }
             >
-              <AnswerPanel
-                answer={answerCard.answer}
-                onOpenInPanel={undefined}
-                onPaint={answerCard.recordPaintedAnswer}
-                onStop={stopAnswer}
-                stale={false}
+              <GoingCard
+                focusSearch={focusSearch}
+                key={`${trial.project}\0${trial.login}\0${trial.words}`}
+                trial={trial}
               />
             </Suspense>
-          ) : null}
+          )}
           {rows.length === 0 ? null : (
             // Its options are out of the tab order (the arrows in the search box move through
             // them), and Firefox makes a box that scrolls a Tab stop of its own, so the list is

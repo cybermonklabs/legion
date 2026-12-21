@@ -23,59 +23,33 @@ import { MarkdownBody } from "../../refs/MarkdownBody";
 import { nodeRouteFromHref } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
-import { failureWords } from "../run-states";
+import { ANSWER_WITHDRAWN_WORDS, MODEL_UNREACHABLE_WORDS, NO_MODEL_WORDS } from "../answer-status";
 import { useWaitWords } from "../useWaitWords";
 import { answerSettled, type GoingAnswer } from "./useGoingAnswer";
 
 const noteClassName = `text-xs ${textMutedOnSurface}`;
 
-/** The run's failure (`run-states.ts`) that each failure of the short answer is, by the code its
- *  `error` frame carries: the model failed or refused, the Dispatch has no answering model, or
- *  the answer is withdrawn, as a comment or an issue message it read was deleted since, which a
- *  run reads in the same words (`WITHDRAWN_WORDS`). */
-const RUN_FAILURES: Readonly<Record<string, string>> = {
-  [GOING_ERROR_ANSWER_FAILED]: "MODEL_FAILED",
-  [GOING_ERROR_ANSWER_WITHDRAWN]: GOING_ERROR_ANSWER_WITHDRAWN,
-  [GOING_ERROR_NO_MODEL_CONFIGURED]: "NO_MODEL",
-};
-
-/** The one next step a failed short answer offers where the card offers Open in panel: the run
- *  of the words, which that button starts. */
-const FULL_ANSWER_STEP = "Ask for the full answer.";
-
-/** The failures of the short answer the card says in its own sentence, rather than a run's
- *  (`failureWords`), by the code its `error` frame carries, and whether the full answer is its step.
- *  The run's window ended while a model call waited on its reply, which only a model service
- *  that does not reply reaches (`GOING_ERROR_ANSWER_DID_NOT_ARRIVE`), and a run's
- *  `MODEL_CALL_TIME` words would say that one model call passed its own time. The window ended
- *  with no model call waiting (`GOING_ERROR_SERVER_BUSY`): asking again answers it once
- *  Dispatch has room, so it offers no full answer. */
-const CARD_FAILURES: Readonly<Record<string, { readonly text: string; readonly step: boolean }>> = {
-  [GOING_ERROR_ANSWER_DID_NOT_ARRIVE]: { step: true, text: "The model did not reply." },
-  [GOING_ERROR_SERVER_BUSY]: {
-    step: false,
-    text: "Dispatch was too busy to finish this answer. Ask again.",
-  },
+const FAILURE_WORDS: Readonly<Record<string, string>> = {
+  [GOING_ERROR_ANSWER_DID_NOT_ARRIVE]: "The model did not reply.",
+  [GOING_ERROR_ANSWER_FAILED]: MODEL_UNREACHABLE_WORDS,
+  [GOING_ERROR_ANSWER_WITHDRAWN]: ANSWER_WITHDRAWN_WORDS,
+  [GOING_ERROR_NO_MODEL_CONFIGURED]: NO_MODEL_WORDS,
+  [GOING_ERROR_SERVER_BUSY]: "Dispatch was too busy to finish this answer. Ask again.",
 };
 
 /** The note of an answer the person stopped. */
 const STOPPED_WORDS = "You stopped this answer.";
 
-/**
- * A failed short answer in the reader's words (design v3, rules 1 and 7), by the code its `error`
- * frame carries: why, in the sentence a run's same failure says (`failureWords`), or in the card's own
- * where the model did not reply or Dispatch was too busy, then, where the card `offered` Open in
- * panel, its one next step, the full answer. A code this page does not know, one a later Dispatch
- * added, is said in words too, never as the code. A Dispatch with no answering model says the one
- * sentence of state 13 and offers no step, as a run does.
- */
-function errorText(code: string, offered: boolean): string {
-  const own = CARD_FAILURES[code];
-  const reason = RUN_FAILURES[code];
-  const words = reason === undefined ? undefined : failureWords(reason);
-  if (words?.noModel === true) return words.text;
-  const text = own?.text ?? words?.text ?? "Dispatch could not write a short answer.";
-  return offered && own?.step !== false ? `${text} ${FULL_ANSWER_STEP}` : text;
+function note(kind: string, words: string, role?: "status" | "alert"): ReactNode {
+  return (
+    <p
+      className={role === "alert" ? `text-xs ${dangerText}` : noteClassName}
+      data-testid={`going-answer-${kind}`}
+      role={role}
+    >
+      {words}
+    </p>
+  );
 }
 
 /** What the server did to the answer, in the reader's words: `dropped` pieces of it - a link, an
@@ -139,33 +113,81 @@ function issueOf(href: string): string | undefined {
  * once, and the answer, which is in no live region, is not read out again; the panel is not busy
  * while it shows, as nothing more of it is coming.
  */
-export function AnswerPanel({
-  answer,
-  children,
-  onOpenInPanel,
-  onPaint,
-  onStop,
-  stale,
-}: {
+interface AnswerViewProps {
   readonly answer: GoingAnswer;
   readonly children?: ReactNode;
-  /** Submits the words in the box as a run in the panel; undefined where the card offers none,
-   *  as the bar passes it for a `stale` answer. */
-  readonly onOpenInPanel: (() => void) | undefined;
   readonly onPaint?: () => void;
-  /** Stops the answer to the words in the box and cancels its run: the card's Stop. The bar
-   *  passes it only while that answer can be stopped - asked or streaming - and undefined
-   *  otherwise, so the card offers no Stop on an answer that has settled, or on the last answer
-   *  drawn again. On a `stale` answer it stops the newer run the pause asked in its place. */
   readonly onStop: (() => void) | undefined;
-  /** Whether `answer` answers words the person has typed past. */
+}
+
+interface AnswerPresentation {
+  readonly stale?: boolean;
+  readonly intro?: ReactNode;
+  readonly action?: ReactNode;
+  readonly errorStep?: string | undefined;
+}
+
+export function AnswerPanel({
+  onOpenInPanel,
+  stale,
+  ...view
+}: AnswerViewProps & {
+  readonly onOpenInPanel: (() => void) | undefined;
   readonly stale: boolean;
 }): ReactNode {
-  useLayoutEffect(() => onPaint?.(), [onPaint]);
-  const answering = !stale && !answerSettled(answer);
-  // A Dispatch with no answering model says its one sentence and offers no step.
+  const { answer } = view;
   const offered = onOpenInPanel !== undefined && answer.error !== GOING_ERROR_NO_MODEL_CONFIGURED;
-  const stoppable = onStop !== undefined;
+  return (
+    <ShortAnswerPanel
+      {...view}
+      presentation={{
+        stale,
+        errorStep:
+          offered && answer.error !== GOING_ERROR_SERVER_BUSY
+            ? " Ask for the full answer."
+            : undefined,
+        intro: (
+          <>
+            {answer.replayed ? (
+              <p className={`mb-2 ${noteClassName}`} data-testid="going-answer-replayed">
+                Your last question: “{answer.words}”
+              </p>
+            ) : null}
+            {stale ? (
+              <p className={`mb-2 ${noteClassName}`} data-testid="going-answer-stale" role="status">
+                Answer to your earlier words: “{answer.words}”
+                {answerSettled(answer) ? null : ", stopped before it finished"}
+              </p>
+            ) : null}
+          </>
+        ),
+        action: offered ? (
+          <button
+            className={secondaryButtonCompact}
+            data-testid="going-answer-open"
+            onClick={onOpenInPanel}
+            type="button"
+          >
+            Open in panel
+          </button>
+        ) : null,
+      }}
+    />
+  );
+}
+
+export function ShortAnswerPanel({
+  answer,
+  children,
+  onPaint,
+  onStop,
+  presentation,
+}: AnswerViewProps & { readonly presentation?: AnswerPresentation }): ReactNode {
+  useLayoutEffect(() => onPaint?.(), [onPaint]);
+  const stale = presentation?.stale === true;
+  const actions =
+    onStop !== undefined || (presentation?.action !== undefined && presentation.action !== null);
+  const answering = !stale && !answerSettled(answer);
   return (
     <section
       aria-busy={answering}
@@ -179,16 +201,17 @@ export function AnswerPanel({
           list of sources never pushes them out of reach. Its padding keeps a link's focus ring
           clear of the box's edge, which would clip it. */}
       <div
-        className={`max-h-[28vh] overflow-y-auto px-3 pt-3 text-sm ${offered || stoppable ? "pb-1" : "pb-3"}`}
+        className={`max-h-[28vh] overflow-y-auto px-3 pt-3 text-sm ${actions ? "pb-1" : "pb-3"}`}
         data-testid="going-answer-body"
       >
-        <AnswerBody answer={answer} offered={offered} stale={stale}>
+        {presentation?.intro}
+        <AnswerBody answer={answer} errorStep={presentation?.errorStep} stale={stale}>
           {children}
         </AnswerBody>
       </div>
-      {offered || stoppable ? (
+      {actions ? (
         <div className="flex justify-end gap-2 px-3 pt-1 pb-3">
-          {stoppable ? (
+          {onStop === undefined ? null : (
             <button
               className={secondaryButtonCompact}
               data-testid="going-answer-stop"
@@ -201,17 +224,8 @@ export function AnswerPanel({
             >
               Stop
             </button>
-          ) : null}
-          {offered ? (
-            <button
-              className={secondaryButtonCompact}
-              data-testid="going-answer-open"
-              onClick={onOpenInPanel}
-              type="button"
-            >
-              Open in panel
-            </button>
-          ) : null}
+          )}
+          {presentation?.action}
         </div>
       ) : null}
     </section>
@@ -221,17 +235,15 @@ export function AnswerPanel({
 function AnswerBody({
   answer,
   children,
-  offered,
+  errorStep,
   stale,
 }: {
   readonly answer: GoingAnswer;
   readonly children?: ReactNode;
-  /** Whether the card offers Open in panel, the step a failure names. */
-  readonly offered: boolean;
+  readonly errorStep?: string | undefined;
   readonly stale: boolean;
 }): ReactNode {
   const follow = useFollowInPlace();
-  const stopped = stale && !answerSettled(answer);
   // What the line of the wait says while the answer to the words in the box waits on a 429 whose
   // time has not passed.
   const wait = useWaitWords(!stale && !answerSettled(answer) ? answer.waitingUntil : undefined);
@@ -260,28 +272,13 @@ function AnswerBody({
   // answer to another element: only the wrapper's classes change.
   return (
     <>
-      {answer.replayed ? (
-        <p className={`mb-2 ${noteClassName}`} data-testid="going-answer-replayed">
-          Your last question: “{answer.words}”
-        </p>
-      ) : null}
-      {stale ? (
-        <p className={`mb-2 ${noteClassName}`} data-testid="going-answer-stale" role="status">
-          Answer to your earlier words: “{answer.words}”
-          {stopped ? ", stopped before it finished" : null}
-        </p>
-      ) : null}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: Only the links in the answer are interactive. */}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: Enter on a link produces its own click. */}
       <div
         className={stale ? `rounded-lg border border-dashed px-3 py-2 ${borderStrong}` : undefined}
         onClick={follow}
       >
-        {!answerSettled(answer) && answer.text === "" ? (
-          <p className={noteClassName} data-testid="going-answer-status" role="status">
-            Answering…
-          </p>
-        ) : null}
+        {!answerSettled(answer) && answer.text === "" ? note("status", "Answering…", "status") : null}
         {answer.text === "" ? null : (
           // The answer carries the ✦ the line on top marks the agent's own words with, so it
           // reads as the agent's answer and not as one more hit (design v3, state 1).
@@ -341,55 +338,30 @@ function AnswerBody({
           </ul>
         )}
         <div className="mt-2 space-y-1">
-          {wait === undefined ? null : (
-            <p className={noteClassName} data-testid="going-answer-wait" role="status">
-              {wait}
-            </p>
-          )}
-          {answer.none ? (
-            <p className={noteClassName} data-testid="going-answer-none" role="status">
-              no answer found
-            </p>
-          ) : null}
-          {answer.cut === undefined ? null : (
-            <p className={noteClassName} data-testid="going-answer-cut">
-              answer cut to {answer.cut} words
-            </p>
-          )}
-          {answer.changed === undefined ? null : (
-            <p className={noteClassName} data-testid="going-answer-changed">
-              {changedText(answer.changed)}
-            </p>
-          )}
-          {answer.replaced ? (
-            <p className={noteClassName} data-testid="going-answer-replaced">
-              Dispatch replaced the first answer.
-            </p>
-          ) : null}
-          {restsOnNothing ? (
-            <p className={noteClassName} data-testid="going-answer-no-source">
-              This answer rests on no source.
-            </p>
-          ) : null}
-          {answer.state === "stopped" ? (
-            <p className={noteClassName} data-testid="going-answer-stopped" role="status">
-              {answer.stopFailed ? "Your stop did not reach Dispatch." : STOPPED_WORDS}
-            </p>
-          ) : null}
-          {answer.error === undefined ? null : (
-            <p className={`text-xs ${dangerText}`} data-testid="going-answer-error" role="alert">
-              {errorText(answer.error, offered)}
-            </p>
-          )}
-          {answer.unreachable === undefined ? null : (
-            <p
-              className={`text-xs ${dangerText}`}
-              data-testid="going-answer-unreachable"
-              role="alert"
-            >
-              Could not ask for an answer: {answer.unreachable}
-            </p>
-          )}
+          {wait === undefined ? null : note("wait", wait, "status")}
+          {answer.none ? note("none", "no answer found", "status") : null}
+          {answer.cut === undefined ? null : note("cut", `answer cut to ${answer.cut} words`)}
+          {answer.changed === undefined ? null : note("changed", changedText(answer.changed))}
+          {answer.replaced ? note("replaced", "Dispatch replaced the first answer.") : null}
+          {restsOnNothing ? note("no-source", "This answer rests on no source.") : null}
+          {answer.state === "stopped"
+            ? note(
+                "stopped",
+                answer.stopFailed ? "Your stop did not reach Dispatch." : STOPPED_WORDS,
+                "status"
+              )
+            : null}
+          {answer.error === undefined
+            ? null
+            : note(
+                "error",
+                (FAILURE_WORDS[answer.error] ?? "Dispatch could not write a short answer.") +
+                  (errorStep ?? ""),
+                "alert"
+              )}
+          {answer.unreachable === undefined
+            ? null
+            : note("unreachable", `Could not ask for an answer: ${answer.unreachable}`, "alert")}
         </div>
       </div>
     </>
