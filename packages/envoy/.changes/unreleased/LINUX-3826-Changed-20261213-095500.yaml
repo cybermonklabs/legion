@@ -27,8 +27,9 @@ body: |-
   conversation) first draws the replies whose Markdown reaches 18,000 characters, about two
   screens of the widest layout, and at most 40, through the reply a link names or the first
   unread one it opens at and as much text past it; before the first paint it draws more while the
-  place of the replies still to draw would be in view, then 40 more in each frame after, below
-  the replies already drawn. A key that moves the view, finds or selects in the thread's scroller,
+  place of the replies still to draw would be in view, then in each frame after as many more as
+  reach 18,000 characters, at most 40, below the replies already drawn. A key that moves the view,
+  finds or selects in the thread's scroller,
   a key with Control, Meta or Alt held, a press, wheel or touch in the thread's scroller, a scroll
   that nears the replies still to draw, the fold's control and any new answer of the thread draw
   every reply at once, before the browser acts.
@@ -59,10 +60,10 @@ body: |-
   window, or `ambiguous_scroll` with its limit for a scroll that cannot be told from the
   browser's scroll anchoring. An act made before that paint, which cannot have brought the
   element in, keeps its time marked `before_paint: true` as no cause.
-  A return of focus to a pressed control (a menu, a picker, a copy button, the approval chip), the
-  composer, an answer form and Enter in the Inbox list bring their target into view through the
-  page's own scroll. A target out of view lands at the nearest edge of the view rather than
-  centred.
+  Inside the Inbox's reading column, a return of focus to a pressed control (a menu, a picker, a
+  copy button, the approval chip), the composer, an answer form and Enter in the Inbox list bring
+  their target into view through the page's own scroll, and a target out of view lands at the
+  nearest edge of the view rather than centred; elsewhere those focus moves are unchanged.
 time: 2026-12-13T09:55:00Z
 custom:
     Issue: LINUX-3826
