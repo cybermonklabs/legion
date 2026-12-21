@@ -718,8 +718,8 @@ func putIssueRoleHoldersFrom[A any](
 				select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at
 				from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[]) as u(role, session, claim, works_step, recorded_at)
 			)
-			insert into issue_role_holders (issue_key, role, session, recorded_at)
-			select $1::text, f.role, f.session, f.recorded_at
+			insert into issue_role_holders (issue_key, role, session, recorded_at, daemon_proven)
+			select $1::text, f.role, f.session, f.recorded_at, true
 			from unnest($7::text[], $8::text[], $9::timestamptz[]) as f(role, session, recorded_at)
 		`, issue, sessRoles, sessSessions, sessClaims, sessWorks, sessAts, foldRoles, foldSessions, foldAts); err != nil {
 			s.writeHandlerError(w, r, err)
