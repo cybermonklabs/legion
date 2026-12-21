@@ -1,4 +1,13 @@
--- Null keeps the default target selection for plans written without attests.
--- This migration carries no way back: the previous daemon ignores this column, and dropping it
--- would lose the owner's explicit selection when the new daemon starts again.
+-- A null plan_tasks.attests leaves the default selection from needs in place; a list stores the
+-- task's explicit attests targets.
+--
+-- The release before this one names each plan_tasks column it reads and writes, so it boots
+-- with attests still in place. The way back runs with every daemon on the database stopped.
+-- It costs each task's explicit attests list: after a roll forward, the task attests the work
+-- selected by all its needs until its owner gives a plan version with the list again.
+--
+-- begin;
+-- alter table plan_tasks drop column if exists attests;
+-- delete from schema_version where version = 20261221101726;
+-- commit;
 alter table plan_tasks add column attests text[];
