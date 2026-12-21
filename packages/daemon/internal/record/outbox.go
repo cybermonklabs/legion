@@ -171,14 +171,8 @@ const (
 // daemon released that the answer loop does not answer for it (agent_message). It also runs the
 // two reads of GitHub that come before a message: the read before a merge-queue removal's message
 // (merge_queue_read), and the second read of a head a first read found conflicting, whose
-// confirmation is what writes a merge forward's messages (conflict_confirm). It is a lane of its
-// own because the board lane's architect notices are ordered among themselves and one of them
-// waits for as long as its architect holds no role (the daemon's errNoticeWaits): a worker told
-// that its open children ended its phase, a role given the words a hook fired on a move back or
-// the cap's prompt, told that its pull request left the merge queue, asked to merge the base
-// forward or to hold while that merge runs, asked to get ready for the replacement of its pod, or
-// given a message that came for it while it was released must hear it while that is news, not
-// after whatever the architect that owns its issue is owed.
+// confirmation writes the merge-forward messages (conflict_confirm). Role messages run apart
+// from the board lane so a notice waiting for an architect cannot delay a worker's delivery.
 // The claim lane runs the release of an issue's Dispatch claim (claim_release) on a lane of its
 // own, because that row may wait up to an hour on a holder that has not stopped, and an hour of
 // waiting on one issue's claim must delay no status write and no notice of that same issue, which

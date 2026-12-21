@@ -97,8 +97,7 @@ func retroHoldOf(s State, t Task) (retroHold, bool) {
 	if !at {
 		return retroHold{}, false
 	}
-	// An old held/children row keeps its release condition until it is migrated.
-	merged := t.State != TaskHeldForChildren && ownPullMerged(s.PullRequest)
+	merged := t.State != TaskHeldForChildren && mergedToMain(s.PullRequest)
 	if code, names, holds := acceptanceHoldOf(s, merged); holds {
 		return retroHold{code: code, names: names, before: before}, true
 	}
@@ -160,11 +159,7 @@ func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 func (st *stepping) childrenHold(t Task, from Phase) bool {
 	s := st.s
 	return len(s.OpenChildren) > 0 && childwait.StartPhase(string(from)) &&
-		ChildCanHoldStart(s.ExplicitPlan, ownPullMerged(s.PullRequest), s.ChildrenWait.Start != "", t.Line[t.At-1].Phase)
-}
-
-func ownPullMerged(pr PullRequest) bool {
-	return pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
+		ChildCanHoldStart(s.ExplicitPlan, mergedToMain(s.PullRequest), s.ChildrenWait.Start != "", t.Line[t.At-1].Phase)
 }
 
 // ChildCanHoldStart is the rule for a start not yet owed. The shell calls it
@@ -173,10 +168,8 @@ func ChildCanHoldStart(explicitPlan, ownPullMerged, waiting bool, to Phase) bool
 	return childwait.Needed(explicitPlan, ownPullMerged) && !waiting && childwait.StartPhase(string(to))
 }
 
-// awaitChildren holds t's start at its place on the issue's wait on its open children. The moment
-// of the wait outlives it: every run started before it ran up to a phase the wait stopped, and the
-// return starts that work again on an entry of its own, so no such run reports its phase. The owner
-// is told the wait in place of the step's end (ended), since no phase starts.
+// awaitChildren saves a start instead of entering its phase.
+// A nonterminal return can repeat a prior step, so older runs cannot report across that wait.
 func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, ended Notice, open []OpenChild) {
 	s := st.s
 	step := t.Line[t.At-1]
@@ -192,8 +185,7 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.s.ChildrenWait = ChildrenWait{Owner: t.ID, Start: step.Phase, Reason: childrenWaitReason(s.Issue, cause, open),
 		Since: st.at, Children: children}
-	// A terminal wait will not repeat any of the steps that preceded it.
-	if step.Phase != Retro && step.Phase != Merging {
+	if !childwait.TerminalPhase(string(step.Phase)) {
 		st.s.ChildrenWaitedAt = st.at
 		if slices.ContainsFunc(st.s.Runs, func(run Run) bool { return !run.BeforeWait }) {
 			st.s.Runs = slices.Clone(st.s.Runs)

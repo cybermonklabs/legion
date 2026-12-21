@@ -15,3 +15,6 @@ func StartPhase(p string) bool {
 	}
 	return false
 }
+
+// TerminalPhase reports whether the saved start follows the task's final step.
+func TerminalPhase(p string) bool { return p == "retro" || p == "merging" }

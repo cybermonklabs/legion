@@ -74,7 +74,7 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 	if from == phase.AwaitingChildren {
 		return nil
 	}
-	if (!childwait.StartPhase(string(hold.Start)) && !record.TerminalChildStart(hold.Start)) || hold.Task == "" || hold.Cause == "" || len(hold.Open) == 0 {
+	if (!childwait.StartPhase(string(hold.Start)) && !childwait.TerminalPhase(string(hold.Start))) || hold.Task == "" || hold.Cause == "" || len(hold.Open) == 0 {
 		return fmt.Errorf("a new child wait of %s needs a held start, task, cause and open children; got %q with a task of %d bytes, cause %q and %d open children",
 			issue.Key, hold.Start, len(hold.Task), hold.Cause, len(hold.Open))
 	}
@@ -238,14 +238,10 @@ func (e *Engine) childrenHolding(ctx context.Context, tx pgx.Tx, issue record.Is
 // childrenHoldingStart reads the children only if the core allows this start to wait.
 func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, to phase.Phase,
 	pr *record.PullRequest) ([]record.OpenChild, error) {
-	if !coreworkflow.ChildCanHoldStart(ownerPlan(stored), record.IssueMerged(pr), issue.WaitsOnChildren(), coreworkflow.Phase(to)) {
+	if !coreworkflow.ChildCanHoldStart(stored.Explicit(), record.IssueMerged(pr), issue.WaitsOnChildren(), coreworkflow.Phase(to)) {
 		return nil, nil
 	}
 	return e.childrenOpen(ctx, tx, issue, nil)
-}
-
-func ownerPlan(stored *record.StoredPlan) bool {
-	return stored != nil && stored.Version.Source == record.PlanSourceOwner
 }
 
 // childrenHoldingTaskStart reads the open Dispatch children that hold a start of this task at to,
@@ -389,17 +385,18 @@ func openChildNames(open []record.OpenChild) string {
 // architect's levers are the children: the notice names no move of a child under another started
 // issue, which would make that issue wait too (dispatch://INFRA-3320 R11).
 func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, returns childrenReturn) record.Notice {
-	reason := fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. The default task waits for these open children: %s.",
-		parent, returns.Held.named(), hold.Cause, openChildNames(hold.Open)) + childCycleSentences(hold.Open)
-	back := returnClause(returns)
-	reason += fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
-		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
-		" It holds no admission slot while it waits. Legion refuses request_backward_move and sign_off (%[2]s). The owner can use stop_task to discard the saved default start."+
-		" %[3]s",
-		parent, waitingOnChildren, childrenLeave, back)
-	if record.TerminalChildStart(hold.Start) {
+	var reason string
+	if childwait.TerminalPhase(string(hold.Start)) {
 		reason = fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. The default task waits for this included work: %s. It starts there once the work finishes. ",
 			parent, returns.Held.named(), hold.Cause, openChildNames(hold.Open)) + childrenLeave
+	} else {
+		reason = fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. The default task waits for these open children: %s.",
+			parent, returns.Held.named(), hold.Cause, openChildNames(hold.Open)) + childCycleSentences(hold.Open)
+		reason += fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
+			" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+
+			" It holds no admission slot while it waits. Legion refuses request_backward_move and sign_off (%[2]s). The owner can use stop_task to discard the saved default start."+
+			" %[3]s",
+			parent, waitingOnChildren, childrenLeave, returnClause(returns))
 	}
 	return record.Notice{Kind: AwaitingChildrenNoticeKind, Role: claim.RoleArchitect, Phase: from, Summary: hold.Summary, Verdict: hold.Verdict, Reason: reason}
 }
@@ -582,7 +579,7 @@ func (e *Engine) returnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if c.starts {
 		return nil
 	}
-	if ownerPlan(c.back.plan) {
+	if c.back.plan.Explicit() {
 		return e.notice(ctx, tx, issue.Key, record.Notice{Kind: AwaitingChildrenNoticeKind, Role: claim.RoleArchitect, Phase: phase.AwaitingChildren,
 			Reason: fmt.Sprintf("%s resumed the held acceptance step of task %s. This task waits for your sign-off, not for unbound children.", issue.Key, c.back.walk.Task)})
 	}
@@ -596,18 +593,17 @@ func (e *Engine) returnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 }
 
 // ReconcileChildrenWait releases a legacy owner-plan wait at the saved step.
-// A default task keeps its wait until its children finish.
 func (e *Engine) ReconcileChildrenWait(ctx context.Context, tx pgx.Tx, issue record.Issue, open []record.OpenChild) (bool, error) {
 	c, err := e.ownerStart(ctx, tx, issue)
 	if err != nil {
 		return false, err
 	}
-	if record.TerminalChildStart(c.held.Start) {
+	if childwait.TerminalPhase(string(c.held.Start)) {
 		pr, err := e.scopePullRequestRow(ctx, tx, c.back)
 		if err != nil {
 			return false, err
 		}
-		hold, err := e.acceptanceHeld(ctx, tx, issue, ownerPlan(c.back.plan), pr)
+		hold, err := e.acceptanceHeld(ctx, tx, issue, c.back.plan.Explicit(), pr)
 		if err != nil || hold.code != "" {
 			return false, err
 		}
@@ -616,7 +612,7 @@ func (e *Engine) ReconcileChildrenWait(ctx context.Context, tx pgx.Tx, issue rec
 		}
 		return true, nil
 	}
-	if len(open) > 0 && !ownerPlan(c.back.plan) {
+	if len(open) > 0 && !c.back.plan.Explicit() {
 		return e.KeepWaitChildren(ctx, tx, issue, open)
 	}
 	if err := e.returnFromChildren(ctx, tx, issue, c); err != nil {
@@ -689,7 +685,7 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack) error {
 	back := s
 	back.issue.SetChildrenWait(nil)
 	returns := w.childrenReturn(held.Start)
-	explicit := ownerPlan(s.plan)
+	explicit := s.plan.Explicit()
 	rebuilt := !explicit && !c.prMerged() && returns.Past
 	to := held.Start
 	// The run's task goes where the return goes, as a move into that phase moves it: an issue with

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// ChildrenFirstCandidates selects admitted issues whose gate is open and whose tree can run.
-// Only a default integration task can wait for children after this selection.
 func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string {
 	byKey := make(map[string]Issue, len(issues))
 	for _, issue := range issues {
@@ -39,8 +37,6 @@ func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string
 	return keys
 }
 
-// StartedParents selects started issues whose child facts a later boundary or an existing wait can read.
-// This selection does not stop work or decide whether a task needs those children.
 func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 	keys := make([]string, 0, len(issues))
 	for _, issue := range issues {
@@ -57,8 +53,6 @@ func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 	return keys
 }
 
-// readChildWaits batches the reads for prospective first starts, active issues, and legacy
-// waits before retro. Only the first-start read needs the plan source here.
 func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, held []string, facts LineFacts,
 	pass *passChain,
 ) (childrenFirst, started, retroHeld map[string]ChildWait, err error) {

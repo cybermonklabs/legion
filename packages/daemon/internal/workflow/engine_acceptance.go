@@ -140,17 +140,6 @@ func (h acceptanceHold) refusal(key string) (intake.Result, bool) {
 	return refused(h.code, fmt.Sprintf(text, key, h.names)), true
 }
 
-// acceptanceHeld reads the three holds on issue's acceptance and on its close, in R8's order, and
-// answers the first that holds; each later one is read only when the one before it holds nothing.
-// First, an issue beneath it in its own tree whose work has still to happen (record.WorkBeneath,
-// SIGNOFF_CHILD_IN_WORKFLOW): a child in verifying has merged its work and holds no acceptance
-// (D10), though close_root, which ends the tree, refuses on it first (OpenBeneath). Then a root
-// of any tree whose design-gate step rests on its approval and is still in the workflow
-// (record.RestingRoots, SIGNOFF_RESTING_ROOT_IN_WORKFLOW): the checks
-// of the issues under an ancestor prove its requirements together, so it is accepted only after
-// them. Then a Dispatch child of it that is still open, one that runs as a tree of its own included
-// (childrenOpen, SIGNOFF_CHILD_OPEN). A root that rests on the issue's approval and is a Dispatch
-// child of it is named by the resting-root rule first. The core reads the same rules for sign-off.
 func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, explicit bool, pr *record.PullRequest) (acceptanceHold, error) {
 	children := childwait.Needed(explicit, record.IssueMerged(pr))
 	var members []record.Issue
@@ -220,12 +209,10 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return waits[issue.Key].Open, err
 }
 
-func (e *Engine) completionChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
-	if members == nil {
-		var err error
-		if members, err = e.treeMembers(ctx, tx, issue); err != nil {
-			return nil, err
-		}
+func (e *Engine) completionChildren(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, error) {
+	members, err := e.treeMembers(ctx, tx, issue)
+	if err != nil {
+		return nil, err
 	}
 	open, err := e.childrenOpen(ctx, tx, issue, members)
 	if err != nil {
@@ -356,7 +343,7 @@ func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold, ended claim.Role, reports []record.PhaseRow) error {
 	if held.code != signOffRestingRoot {
-		open, err := e.completionChildren(ctx, tx, s.issue, nil)
+		open, err := e.completionChildren(ctx, tx, s.issue)
 		if err != nil {
 			return err
 		}

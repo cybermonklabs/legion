@@ -567,6 +567,8 @@ type StoredPlan struct {
 	TaskAttestations bool
 }
 
+func (p *StoredPlan) Explicit() bool { return p != nil && p.Version.Source == PlanSourceOwner }
+
 // TaskOf is the task of p whose id is id, and whether p holds one: a nil plan, of a generation with
 // no plan rows, holds none.
 func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
@@ -1538,8 +1540,6 @@ func newestOwnerPlanVersion(ctx context.Context, store Store, tx pgx.Tx, issue I
 	return PlanVersion{}, nil
 }
 
-// EarlierPlanForFirstStep selects a fallback plan when the current run has no plan.
-// A next change cannot take a plan for work that already merged.
 func EarlierPlanForFirstStep(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (PlanVersion, error) {
 	if OnNextChange(issue) {
 		return PlanVersion{}, nil
@@ -1879,7 +1879,6 @@ func (s *Postgres) HasPlan(ctx context.Context, tx pgx.Tx, issue string, generat
 	return has, nil
 }
 
-// CurrentPlanVersions reads only the version in force of each requested issue's current generation.
 func (s *Postgres) CurrentPlanVersions(ctx context.Context, tx pgx.Tx, issues []string) (map[string]PlanVersion, error) {
 	rows, err := tx.Query(ctx, `select p.* from issues i
 		cross join lateral (select `+planVersionColumns+` from issue_plans

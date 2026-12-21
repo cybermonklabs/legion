@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -39,7 +40,7 @@ func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, s TaskScope, to phase
 	if to != w.afterSteps() || len(steps) == 0 || steps[len(steps)-1] == phase.Accepting {
 		return acceptanceHold{}, nil
 	}
-	return e.acceptanceHeld(ctx, tx, s.issue, ownerPlan(s.plan), pr)
+	return e.acceptanceHeld(ctx, tx, s.issue, s.plan.Explicit(), pr)
 }
 
 // retroHeldNotice tells the owner of parent that Legion holds it before its retro while held, the
@@ -152,7 +153,7 @@ func (e *Engine) heldParentWaitOf(ctx context.Context, tx pgx.Tx, parent record.
 	if err != nil {
 		return heldParentWait{}, err
 	}
-	held, err := e.acceptanceHeld(ctx, tx, parent, ownerPlan(stored), nil)
+	held, err := e.acceptanceHeld(ctx, tx, parent, stored.Explicit(), nil)
 	if err != nil || held.code != "" {
 		return heldParentWait{parent: parent, from: from, held: held}, err
 	}
@@ -244,7 +245,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, fmt.Errorf("start the held retro of %s: no task of its plan is held for the issues beneath it", parent.Key)
 	}
 	s := scopes[at]
-	held, err := e.acceptanceHeld(ctx, tx, parent, ownerPlan(s.plan), nil)
+	held, err := e.acceptanceHeld(ctx, tx, parent, s.plan.Explicit(), nil)
 	if err != nil {
 		return false, err
 	}
@@ -315,7 +316,7 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 	from := phase.Held
 	var pull taskPull
 	var readmission *record.Readmission
-	if wait := parent.ChildrenWait; wait != nil && wait.Owner == s.taskID && record.TerminalChildStart(wait.Start) {
+	if wait := parent.ChildrenWait; wait != nil && wait.Owner == s.taskID && childwait.TerminalPhase(string(wait.Start)) {
 		from = phase.AwaitingChildren
 		readmission = wait.Readmission
 		pull, err = e.savedPull(ctx, tx, s, wait.TaskPull)

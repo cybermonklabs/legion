@@ -76,7 +76,7 @@ export const LegionInstant = timestamp.regex(
  * deployment or a role of the issue's plan. `awaiting_person` is a root that keeps its admission
  * slot while its architect waits on a person's answer (`waitingOn` on the issue record).
  * `awaiting_children` means the default task has a start held for its open children. The issue
- * keeps no slot and shows `in_progress`. It returns to the held start once the children finish.
+ * keeps no slot and shows `in_progress`.
  * A held retro or merge starts where it waited. For a held test, review or acceptance, it
  * returns to the first step after implementation unless its pull request merged.
  * Filing a child does not cancel a start already queued or interrupt a running step.

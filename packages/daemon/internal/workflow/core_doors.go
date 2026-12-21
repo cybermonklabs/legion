@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -450,11 +451,12 @@ func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	readChildren := e.childrenOpen
-	if record.TerminalChildStart(start) {
-		readChildren = e.completionChildren
+	var open []record.OpenChild
+	if childwait.TerminalPhase(string(start)) {
+		open, err = e.completionChildren(ctx, tx, issue)
+	} else {
+		open, err = e.childrenOpen(ctx, tx, issue, nil)
 	}
-	open, err := readChildren(ctx, tx, issue, nil)
 	if err != nil {
 		return err
 	}

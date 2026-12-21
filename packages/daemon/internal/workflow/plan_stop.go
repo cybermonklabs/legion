@@ -188,22 +188,8 @@ func heldStepRole(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScop
 	return roles[0], nil
 }
 
-// stopRefusal is the refusal of a stop of s's task where it stands (TaskScope.standsAt), and nil
-// where the stop's hold can stand there. No hold is from awaiting_person or awaiting_children: the
-// issues table refuses such a hold (issues_held_from_check). A root that waits on a person before
-// its first step stands in awaiting_person, and the table refuses a wait's columns outside it
-// (issues_awaiting_shape), so its task cannot stop there, and the owner changes it with a later
-// version of its plan, or stops it once the person has answered (TaskAwaitsPerson). The task of a
-// parent that waits in awaiting_children cannot stop there either (WAITING_ON_CHILDREN): the task
-// whose start the parent's wait holds stands there, whatever its other tasks do. The owner's
-// stop_task of a parent in awaiting_children is refused before it comes this far, with the open
-// children named (waitingRefusal), and its stop of the wait's owner while another task of the
-// parent runs ends the wait first (taskStopped), so this refusal, which reads no children, answers
-// a stop the daemon makes itself, which ends no wait: at its boot, a parent may wait there with no
-// child of it open, until the next admission pass takes it back (ReturnFromChildren). The stop's
-// hold is from the phase the task stands at, as stopTask writes it, and every other phase a task
-// of the workflow stands at is one a hold can be from, a held task's among them: the phase its
-// hold is from, or its retro for a parent held for its children.
+// A stop cannot write a hold from awaiting_person or awaiting_children: issues_held_from_check
+// refuses either phase. Discarding a saved child start clears the wait before reaching here.
 func stopRefusal(s TaskScope) *intake.Refusal {
 	at, issue, task := s.standsAt(), s.issue, s.walk.Task
 	if at == phase.AwaitingPerson {
@@ -341,7 +327,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	}
 	w := target.walk
 	disposes := target.at() == phase.AwaitingChildren
-	if disposes && ownerPlan(stored) && !othersRun(issue.Key, stored, w.Task) {
+	if disposes && stored.Explicit() && !othersRun(issue.Key, stored, w.Task) {
 		return e.waitingRefusal(ctx, tx, *issue, w, actStopTask, claim.RoleArchitect)
 	}
 	if refusal := intake.FinishedTask(issue.Key, w.Task, w.State, intake.StopOfTask); refusal != nil {
@@ -354,8 +340,6 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if lingers {
 		return refusedLingering(*issue, fmt.Sprintf("the owner's stop of task %s", w.Task)), nil
 	}
-	// An explicit owner stop can discard the default task's saved start.
-	// It stops the task at the held step. There is no worker to stop.
 	if disposes {
 		target.issue.SetChildrenWait(nil)
 	}

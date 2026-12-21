@@ -69,7 +69,6 @@ func (e *Engine) passOverEarlierOwners(ctx context.Context, tx pgx.Tx, issue rec
 	return earlier, nil
 }
 
-// groupOf reads the issue's recorded plan assignment, not the current project configuration.
 func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.Assignment, error) {
 	rows, err := e.store.AssignmentsFor(ctx, tx, []string{issue})
 	if err != nil {
@@ -129,7 +128,6 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return e.takeFirstPlan(ctx, tx, issue, stored, earlier)
 }
 
-// ownersPlanForFirstStep loads the fallback selected by the same rule as admission.
 func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.StoredPlan, error) {
 	version, err := record.EarlierPlanForFirstStep(ctx, e.store, tx, issue)
 	if err != nil || version.Source == "" {

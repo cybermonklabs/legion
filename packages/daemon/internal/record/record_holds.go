@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -285,15 +286,8 @@ type ChildrenWait struct {
 	Readmission *Readmission
 }
 
-func TerminalChildStart(start phase.Phase) bool {
-	return start == phase.Retro || start == phase.Merging
-}
-
-// SetChildrenWait writes or clears the saved start and its task identity together.
-// A nonterminal wait marks ChildrenWaitedAt, which outlives release and fences late reports.
-// A deferred retro or merge supersedes no earlier step and leaves that fence unchanged.
 func (i *Issue) SetChildrenWait(wait *ChildrenWait) {
-	if wait != nil && i.ChildrenWait == nil && !TerminalChildStart(wait.Start) {
+	if wait != nil && i.ChildrenWait == nil && !childwait.TerminalPhase(string(wait.Start)) {
 		since := wait.Since
 		i.ChildrenWaitedAt = &since
 	}

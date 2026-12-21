@@ -3,6 +3,8 @@ package workflow
 import (
 	"fmt"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 )
 
 // The words the architect's texts over children carry, which record.StatusNotTakenYet,
@@ -146,7 +148,7 @@ func startNamed(t Task, place int64) string {
 }
 
 func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild) string {
-	if p := t.Line[t.At-1].Phase; p == Retro || p == Merging {
+	if childwait.TerminalPhase(string(t.Line[t.At-1].Phase)) {
 		return fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. The default task waits for this included work: %s. It starts there once the work finishes. ",
 			parent, startNamed(t, t.At), cause, openChildNames(open)) + childrenLeave
 	}

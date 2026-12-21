@@ -53,7 +53,6 @@ const DefaultPlanGroup = "default"
 
 func (a Assignment) UsesDefaultPlan() bool { return a.Plan == DefaultPlanGroup }
 
-// PlanGroupOf reads the first recorded assignment that sets the issue's plan, or the zero row.
 func PlanGroupOf(rows []Assignment) Assignment {
 	for _, row := range rows {
 		if row.Plan != "" {
