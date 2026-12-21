@@ -84,3 +84,14 @@ test("a thread's result is its own element in the reading column", () => {
   expect(document.getElementById("words")?.closest(result)).not.toBeNull();
   expect(document.getElementById("head")?.closest(result)).toBeNull();
 });
+
+test("an Agent thread's result holds the line after the thread saying its session is not listed, and another thread's holds nothing of it", () => {
+  document.body.innerHTML = `
+    <section id="inbox-pane">
+      <div class="contents"><div data-inbox-thread="thread-1"><p id="words">A reply</p></div></div>
+      <div data-inbox-thread-ended="thread-1" id="ended">Not in the live session list — it may have ended.</div>
+    </section>`;
+  const ended = document.getElementById("ended");
+  expect(ended?.closest(inboxOpenResultSelector("thread-1", "thread"))).not.toBeNull();
+  expect(ended?.closest(inboxOpenResultSelector("thread-2", "thread"))).toBeNull();
+});

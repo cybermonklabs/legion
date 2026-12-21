@@ -1771,10 +1771,32 @@ const rootOnlyAgentThread: ThreadCase = {
   turn: '[data-inbox-thread-turn="message-1"]',
 };
 
-// Where the registry answers without the thread's session, its answer draws the line saying the
-// session is not listed, and nothing else: the open waited for that answer, so it ends at the
-// line's paint.
-test("an Agent thread whose registry answers without its session ends its open at the paint of the line saying so", async () => {
+/** The Agent thread with two follow-ups of the reader's under its root, so no session's byline is
+ *  drawn to settle. */
+const followedAgentThread: ThreadCase = {
+  ...rootOnlyAgentThread,
+  seed: (client) =>
+    client.setQueryData(agentMessagesQuery("planner").queryKey, [
+      {
+        message: message("message-1", "Have a look at the build"),
+        replies: [
+          message("reply-1", "And at the deploy", {
+            created_at: "2026-10-12T01:00:00Z",
+            in_reply_to: "message-1",
+          }),
+          message("reply-2", "And at its logs", {
+            created_at: "2026-10-12T02:00:00Z",
+            in_reply_to: "message-1",
+          }),
+        ],
+      } satisfies MessageRead,
+    ]),
+};
+
+/** Opens `thread` while the registry's read is held and paints its turns at 160; the registry then
+ *  answers without the session, `drawn` reads the page once the line saying so is drawn, the line
+ *  paints at 260, and the open must end at that paint. */
+async function endsAtTheEndedLine(thread: ThreadCase, drawn: () => void): Promise<void> {
   const answer = Promise.withResolvers<void>();
   const real = Element.prototype.getBoundingClientRect;
   restores.push(
@@ -1793,7 +1815,7 @@ test("an Agent thread whose registry answers without its session ends its open a
         : real.call(this);
     })
   );
-  const opened = openThread(rootOnlyAgentThread, new QueryClient(NO_RETRY));
+  const opened = openThread(thread, new QueryClient(NO_RETRY));
   const ended = () => document.querySelector<HTMLElement>('[data-testid="agent-session-ended"]');
   try {
     await onRealTurns(() => opened.targets().length > 0, "the thread's paint targets", {
@@ -1807,6 +1829,7 @@ test("an Agent thread whose registry answers without its session ends its open a
       each: opened.advance,
     });
     expect(opened.paint.mark).not.toHaveBeenCalled();
+    drawn();
     const line = opened.targets().filter((target) => !turns.includes(target));
     opened.paint.now.mockReturnValue(270);
     opened.paint.emit([
@@ -1820,6 +1843,25 @@ test("an Agent thread whose registry answers without its session ends its open a
   } finally {
     opened.restore();
   }
+}
+
+// Where the registry answers without the thread's session, its answer draws the line saying the
+// session is not listed, and nothing else: the open waited for that answer, so it ends at the
+// line's paint.
+test("an Agent thread whose registry answers without its session ends its open at the paint of the line saying so", async () => {
+  await endsAtTheEndedLine(rootOnlyAgentThread, () => {});
+});
+
+// The line is no reply box: under Newest first, which puts the reply box under the root, it still
+// follows the whole thread, as it does outside an Inbox result.
+test("under Newest first an Agent thread's line saying its session is not listed follows its last reply, and the open ends at the line's paint", async () => {
+  window.localStorage.setItem(userPreferenceStorageKey("alice", "inbox.thread-order"), "newest");
+  await endsAtTheEndedLine(followedAgentThread, () => {
+    const drawnInOrder = [
+      ...document.querySelectorAll('[data-inbox-thread-turn], [data-testid="agent-session-ended"]'),
+    ].map((drawn) => drawn.getAttribute("data-inbox-thread-turn") ?? "the line");
+    expect(drawnInOrder).toEqual(["message-1", "reply-2", "reply-1", "the line"]);
+  });
 });
 
 /** A read comment thread whose oldest reply, by the session, folds behind **Show 1 earlier

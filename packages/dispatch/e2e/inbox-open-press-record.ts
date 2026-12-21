@@ -68,7 +68,7 @@ export type Sequence = (typeof SEQUENCES)[number];
  */
 export function pressResultSelector(id: string, target: "thread" | "ask", block?: string): string {
   if (target === "thread") {
-    return `#inbox-pane [data-inbox-thread="${id}"], ${pressEndedLineClause(id)}`;
+    return `#inbox-pane :is([data-inbox-thread="${id}"], [data-inbox-thread-ended="${id}"]), ${pressEndedLineClause(id)}`;
   }
   const approval = `[data-inbox-approval-question="${id}"]`;
   return `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], ${approval}, [data-inbox-request-state="${id}"], [data-inbox-decision="${id}"]), #inbox-pane:has(${approval}) > header, ${pressBlockClause(id, block)}, ${pressRequestStateClause(id)}`;
@@ -102,16 +102,16 @@ export function pressRequestStateClause(id: string): string {
 }
 
 /**
- * The line where `main` says the Agent thread `id`'s session is not in the live list, which it
- * draws outside the thread, after the box around it (`QuotableText`'s): the pane shows one
- * result, so the line is the one in the pane that holds the thread. Only while the pane holds no
- * candidate line, a text box the candidate draws inside the thread, so the candidate's result is
- * the application's. Named through the pane rather than as the box's next sibling: happy-dom,
- * which the lab's unit rows run the probe in, misreads a `:has()` followed by a combinator in a
- * later part of a selector list.
+ * The line after the Agent thread `id` where `main` says its session is not in the live list,
+ * which it marks with nothing of the Inbox's: the pane shows one result, so the line is the one in
+ * the pane that holds the thread. The candidate draws its line in the same place and marks it
+ * (`data-inbox-thread-ended`), so there this names the line the application's result holds.
+ * Named through the pane rather than as the next sibling of the box around the thread
+ * (`QuotableText`'s): happy-dom, which the lab's unit rows run the probe in, misreads a `:has()`
+ * followed by a combinator in a later part of a selector list.
  */
 export function pressEndedLineClause(id: string): string {
-  return `#inbox-pane:has([data-inbox-thread="${id}"]):not(:has([data-testid="agent-session-ended"][data-inbox-open-text])) [data-testid="agent-session-ended"]`;
+  return `#inbox-pane:has([data-inbox-thread="${id}"]) [data-testid="agent-session-ended"]`;
 }
 
 /** The holder kinds the application times in the pane's head (`INBOX_OPEN_HOLDER_KINDS`). */
