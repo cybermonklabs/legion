@@ -455,6 +455,12 @@ func (st *stepping) reviewOn(ti int, rv Review) {
 	if rv.ByApp && rv.Entry != 0 && ran && rv.Entry != entry.Entry {
 		return
 	}
+	// An App review of the reviewer's rerun at the merge names the rerun's entry: one that names
+	// none, as a claim serving no task of the rerun or a replay of its submission does, cannot
+	// decide it.
+	if rv.ByApp && reviewRerun(t) && (rv.Entry == 0 || !ran) {
+		return
+	}
 	if !rv.ByApp && rv.Submitted != 0 && entry.RaisedAt != 0 && rv.Submitted+answerSkew < entry.RaisedAt {
 		return
 	}
