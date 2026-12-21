@@ -237,7 +237,9 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 // turn's completion is the retro's report (api's servedRetroRun, on the record's entry). A retro
 // the close or the move into merging opened instead (Entry 0) is sent its own task of no phase,
 // and a task of the retro phase does not stand, though that retro's run is open, so the agent is
-// not handed the retro twice.
+// not handed the retro twice. The task stands only on the claim of the retro's own agent
+// (record.RunRetro.Agent): another claim of the role, a second agent of another task among them,
+// works no step of that retro.
 func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
 	if at == phase.Retro {
 		retro, err := records.RunRetro(ctx, tx, issue, generation)
@@ -245,7 +247,7 @@ func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue st
 			return false, err
 		}
 		if retro != nil && retro.Open() {
-			return retro.Entry > 0, nil
+			return retro.Entry > 0 && retro.Agent == token, nil
 		}
 	}
 	return records.StepStands(ctx, tx, issue, generation, token, at)
