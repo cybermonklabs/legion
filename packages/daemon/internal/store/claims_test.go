@@ -439,13 +439,13 @@ func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
-	branch := runtime.StartAt{Bookmark: "legion/LEGION-213", Base: "main", MergedHead: strings.Repeat("c", 40)}
+	branch := supervise.StartAt{Bookmark: "legion/LEGION-213", Base: "main", MergedHead: strings.Repeat("c", 40)}
 	queued := at(1)
-	starting := supervise.Delivery{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch}}
+	starting := supervise.Delivery{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: branch}
 	if err := store.PutDelivery(ctx, c.Token, starting); err != nil {
 		t.Fatalf("put the delivery %s: %v", starting.ID, err)
 	}
-	if got := onlyClaim(t, store).Pending; got == nil || got.ID != starting.ID || got.StartAt.StartAt != branch {
+	if got := onlyClaim(t, store).Pending; got == nil || got.ID != starting.ID || got.StartAt != branch {
 		t.Fatalf("the delivery read back = %+v, want %s with the start %+v", got, starting.ID, branch)
 	}
 
@@ -454,7 +454,7 @@ func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
 	if _, err := store.pool.Exec(ctx, `update pending_task_deliveries set start_at = $2::jsonb where claim_token = $1`, string(c.Token), earlier); err != nil {
 		t.Fatalf("write the start as an earlier release wrote it: %v", err)
 	}
-	if got := onlyClaim(t, store).Pending; got == nil || got.ID != starting.ID || got.StartAt.StartAt != branch {
+	if got := onlyClaim(t, store).Pending; got == nil || got.ID != starting.ID || got.StartAt != branch {
 		t.Fatalf("the delivery an earlier release wrote read back = %+v, want %s with the start %+v", got, starting.ID, branch)
 	}
 
@@ -462,7 +462,7 @@ func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
 	if err := store.PutDelivery(ctx, c.Token, plain); err != nil {
 		t.Fatalf("put the delivery %s: %v", plain.ID, err)
 	}
-	if got := onlyClaim(t, store).Pending; got == nil || got.ID != plain.ID || got.StartAt.StartAt != (runtime.StartAt{}) {
+	if got := onlyClaim(t, store).Pending; got == nil || got.ID != plain.ID || got.StartAt != (supervise.StartAt{}) {
 		t.Fatalf("the delivery read back = %+v, want %s with no start", got, plain.ID)
 	}
 }
