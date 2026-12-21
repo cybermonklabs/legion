@@ -16,8 +16,8 @@ it withdraws is the owe of a run of its task, role and entry, so of a run at the
 A `Settle` (`settle`, `Step.lean:960-963`) runs the settle of the attestations (`ProgressReport`), the run end, the
 release of a retro held for children (`releaseHeldRetro`, which moves no task where none is held, `NoHolds`), the join
 of the carried joins (`joinCarried`, which writes only a task's `joinUnqueued` and emits,
-`SettleKeeps.joinedAgain_joinCarried`) and the last pass (`returnLacking`, a return or a rejoin of each task it reads);
-`eventKeeps_settle_of` reduces it to what those moves keep.
+`SettleKeeps.joinedAgain_joinCarried`) and the last pass (`returnLacking`, a return, a rejoin or the tell of a stall at
+the merge's gate of each task it reads); `eventKeeps_settle_of` reduces it to what those moves keep.
 -/
 
 namespace Workflow.ProgressSettle
@@ -361,8 +361,19 @@ theorem lastImplementation_step {P : List (String × Int64)} {st : Stepping} (h 
     (stepAt (st.s.tasks.getD k default) (lastImplementation (st.s.tasks.getD k default))).2 = true :=
   ((Rows.lastImplementation_spec _ (h.1.1.2.2 _ (getD_mem hk))).1 h0).1
 
+/-- The tell of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) keeps the invariant: it writes a told
+record and emits the architect's notice, or changes nothing where that record stands, so it keeps every field the
+invariant reads and only adds effects. -/
+theorem tellGateStalled_keeps {P : List (String × Int64)} {st : Stepping} (h : ProgressEntry.Keeps P st) (t : Task) :
+    ProgressEntry.Keeps P (tellGateStalled st t) := by
+  unfold Workflow.tellGateStalled
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · exact ProgressEntry.Keeps.fr h ((ProgressEntry.fr_told _ _).trans (ProgressEntry.fr_emit _ _))
+
 /-- **The settle's last pass keeps the invariant**, given what a return (`returnMoved`, the copy's `returnInput`) and a
-rejoin (`rejoinAttester`) keep. -/
+rejoin (`rejoinAttester`) keep; the tell of a stall at the merge's gate keeps it (`tellGateStalled_keeps`). -/
 theorem returnLacking_keeps_of
     (hRM : ∀ (Q : List (String × Int64)) (st : Stepping) (id : String) (why : FailedInput), ProgressEntry.Keeps Q st →
       (taskIndex st.s.tasks id).1 < st.s.tasks.length →
@@ -394,9 +405,11 @@ theorem returnLacking_keeps_of
           decide
       exact hRM P b t.id _ hb hlt h0
     · split
-      · by_cases hl : (taskIndex b.s.tasks t.id).1 < b.s.tasks.length
-        · exact hRJ P b _ hb hl
-        · rw [rejoinAttester_past b _ (Nat.le_of_not_lt hl)]; exact hb
+      · split
+        · exact tellGateStalled_keeps hb t
+        · by_cases hl : (taskIndex b.s.tasks t.id).1 < b.s.tasks.length
+          · exact hRJ P b _ hb hl
+          · rw [rejoinAttester_past b _ (Nat.le_of_not_lt hl)]; exact hb
       · exact hb
 
 /-! ## `Settle` -/

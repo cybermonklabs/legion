@@ -484,6 +484,13 @@ theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
   ok_unfold [Workflow.rejoinAttester]
   repeat' adds_step
 
+/-- The tell of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) puts a told record and emits the
+architect's notice, no run-end effect, or changes nothing where that record stands; it owes no task. -/
+theorem AddsOwes.tellGateStalled {a x : Stepping} {t : Task} (h : AddsOwes a x) :
+    AddsOwes a (tellGateStalled x t) := by
+  ok_unfold [Workflow.tellGateStalled]
+  repeat' adds_step
+
 /-- No step record a step ends with is `stopped` (`NoStop`): `endingOf` ends a step passed, failed or unset. -/
 theorem endingOf_not_stopped (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) :
     (endingOf s t stands row entry).2.result ≠ ResultStopped := by
@@ -590,7 +597,8 @@ theorem AddsOwes.returnMoved {a p : Stepping} {id : String} {why : FailedInput} 
     AddsOwes.mk hq rfl rfl
   exact AddsOwes.markAgentWait (AddsOwes.oweFailedFrom (AddsOwes.enter h1) hlen)
 
-/-- The return pass of a `Settle` emits no run-end effect and owes a task only by an owe; its rejoin owes none. -/
+/-- The return pass of a `Settle` emits no run-end effect and owes a task only by an owe; its rejoin and its tell of a
+stall at the merge's gate owe none. -/
 theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -601,7 +609,9 @@ theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a 
     split
     · exact AddsOwes.returnMoved hp
     · split
-      · exact AddsOwes.rejoinAttester hp
+      · split
+        · exact AddsOwes.tellGateStalled hp
+        · exact AddsOwes.rejoinAttester hp
       · exact hp
 
 /-! ## The clause -/

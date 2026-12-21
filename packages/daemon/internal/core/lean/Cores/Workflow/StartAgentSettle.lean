@@ -12,8 +12,9 @@ of a `Settle` and of a `SettleStart`, where it held before:
 - `joinCarried` marks a join queued: the task keeps every field a live start is read from.
 - `settleAttestations` makes passed tasks done (no done task runs), asks an attester to rejoin (it waits for its join
   and owes nothing), or moves a task on (`moveOn`).
-- `returnLacking` returns a task to its last implementation step (`returnInput_keeps`, a move's entry) or rejoins an
-  attester (it waits for its join and owes nothing).
+- `returnLacking` returns a task to its last implementation step (`returnInput_keeps`, a move's entry), rejoins an
+  attester (it waits for its join and owes nothing), or tells the stall of a task at its merge's gate (a told record
+  and a notice alone).
 -/
 
 namespace Workflow
@@ -273,6 +274,15 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) : Calm x.s (rejoinAttester x ti).s
     · have hf := (List.mem_filter.1 ho).2
       simp [hot] at hf
 
+/-- The tell of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) writes a told record and emits the
+architect's notice, or changes nothing where that record stands: no task, owed start or occupant changes. -/
+theorem tellGateStalled_calm (x : Stepping) (t : Task) : Calm x.s (tellGateStalled x t).s := by
+  unfold Workflow.tellGateStalled
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Calm.refl _
+  · exact calm_of_tasks rfl rfl rfl rfl (fun _ h => h)
+
 /-- The settle of the attestations keeps the invariant, where every move on keeps it. -/
 theorem settleAttestations_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
@@ -324,7 +334,8 @@ theorem index_lt_of_implementation {l : List Task} {i : Nat} (h : lastImplementa
   exact lastImplementation_default
 
 /-- The settle's last pass keeps the invariant: each task it returns is entered at its last implementation step as a
-failed input's return enters it (`returnInput_keeps`), and each attester it rejoins waits for its join, owed nothing. -/
+failed input's return enters it (`returnInput_keeps`), each attester it rejoins waits for its join, owed nothing, and
+each stall at a merge's gate it tells writes no task (`tellGateStalled_calm`). -/
 theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (returnLacking st).s := by
   rw [returnLacking_eq]
   split
@@ -341,7 +352,9 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
       rw [← returnInput_moved]
       exact returnInput_keeps _ _ _ _ _ (index_lt_of_implementation hi) hq
     · split
-      · exact calm_keeps (rejoin_calm q _) hq
+      · split
+        · exact calm_keeps (tellGateStalled_calm q t) hq
+        · exact calm_keeps (rejoin_calm q _) hq
       · exact hq
 
 /-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the

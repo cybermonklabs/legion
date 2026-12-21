@@ -487,6 +487,15 @@ theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (r
   ok_unfold [Workflow.rejoinAttester]
   repeat' rf_step
 
+/-- The tell of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) writes a told record and a notice alone,
+or nothing where that record stands. -/
+theorem Rf.tellGateStalled {st : Stepping} {t : Task} (h : Rf X G st) : Rf X G (tellGateStalled st t) := by
+  unfold Workflow.tellGateStalled
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  · exact rf_emit h
+
 theorem Rf.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Rf X G st) : Rf X G (takeMerge st t line claim n) := by
   ok_unfold [Workflow.takeMerge]
@@ -563,8 +572,8 @@ theorem Rf.joinCarried {st : Stepping} (h : Rf X G st) : Rf X G (joinCarried st)
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' rf_step
 
-/-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, and writes
-no open run. -/
+/-- The settle's last pass returns tasks through `returnInput`, tells a stall at the merge's gate through
+`tellGateStalled`, and rejoins the other tasks it takes through `rejoinAttester`, and writes no open run. -/
 theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking st) := by
   rw [returnLacking_eq]
   split
@@ -575,7 +584,9 @@ theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking
     · rw [← returnInput_moved]
       exact Rf.returnInput hy
     · split
-      · exact Rf.rejoinAttester hy
+      · split
+        · exact Rf.tellGateStalled hy
+        · exact Rf.rejoinAttester hy
       · exact hy
 
 /-! ## Every event -/

@@ -623,16 +623,18 @@ theorem joinsSoFar_step (C : Stepping) (k : Nat) (hk : k < C.s.tasks.length) :
           tasks := putTask (joinsSoFar C k).s.tasks k { C.s.tasks[k] with joinUnqueued := false } }
         { C.s.tasks[k] with joinUnqueued := false } =
         carriedJoin (joinStateAt C.s k) { C.s.tasks[k] with joinUnqueued := false } := by
-      refine carriedJoin_congr ?_ rfl rfl _
-      simp only [joinsSoFar, joinStateAt, putTask, take_set_step C.s.tasks k hk, hT, hjt]
+      apply carriedJoin_congr
+      · simp only [joinsSoFar, joinStateAt, putTask, take_set_step C.s.tasks k hk, hT, hjt]
+      · rfl
+      · rfl
     obtain ⟨hn, hl⟩ := numbered_append C.s.lastEffect (carriedJoinsTo C.s k)
       (carriedJoin (joinStateAt C.s k) { C.s.tasks[k] with joinUnqueued := false })
-    rw [hc, if_pos hj]
+    rw [hc, ite_eq_left hj]
     simp only [joinsSoFar, emit_eq, putTask, take_set_step C.s.tasks k hk, hT, hJ, hn, hl, hjt, List.append_assoc]
   · have hJ : carriedJoinsTo C.s (k + 1) = carriedJoinsTo C.s k := by
       simp only [carriedJoinsTo, hgd, hj, ↓reduceIte, List.append_nil]
     have hjt : joinedTask C.s.tasks[k] = C.s.tasks[k] := by simp only [joinedTask, hj, ↓reduceIte]
-    rw [if_neg hj]
+    rw [ite_eq_right hj]
     simp only [joinsSoFar, hJ]
     rw [hT, hjt, ← List.drop_eq_getElem_cons hk]
 

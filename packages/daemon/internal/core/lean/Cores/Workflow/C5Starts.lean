@@ -785,6 +785,12 @@ theorem KeepsStarts.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsStarts 
   ok_unfold [Workflow.rejoinAttester]
   repeat' keeps_step
 
+/-- The tell of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) writes a told record and a notice alone. -/
+theorem KeepsStarts.tellGateStalled {a x : Stepping} {t : Task} (h : KeepsStarts a x) :
+    KeepsStarts a (tellGateStalled x t) := by
+  ok_unfold [Workflow.tellGateStalled]
+  repeat' keeps_step
+
 theorem KeepsStarts.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : KeepsStarts a x) : KeepsStarts a (moveOn x ti c n w) := by
   ok_unfold [Workflow.moveOn]
@@ -897,7 +903,9 @@ theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : Keeps
     split
     · exact KeepsStarts.returnMoved hp
     · split
-      · exact KeepsStarts.rejoinAttester hp
+      · split
+        · exact KeepsStarts.tellGateStalled hp
+        · exact KeepsStarts.rejoinAttester hp
       · exact hp
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`): each failed

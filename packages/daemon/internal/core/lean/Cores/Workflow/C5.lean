@@ -1520,6 +1520,12 @@ theorem Ok.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ok 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' ok_step
 
+/-- The tell of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) puts a told record and emits the
+architect's notice, a quiet effect, or changes nothing where that record stands. -/
+theorem Ok.tellGateStalled {st : Stepping} {t : Task} (h : Ok s e A st) : Ok s e A (tellGateStalled st t) := by
+  ok_unfold [Workflow.tellGateStalled]
+  repeat' ok_step
+
 theorem Ok.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} (h : Ok s e A st) :
     Ok s e A (keepAttestations st ti r kept) := by
   ok_unfold [Workflow.keepAttestations]
@@ -2620,8 +2626,9 @@ theorem Ok.returnMoved {p : Stepping} {id : String} {why : FailedInput} (h : Ok 
        exact ⟨_, stands_put' (taskIndex_self hl) rfl⟩)
     | (exfalso; simp_all)
 
-/-- A `Settle`'s last pass: each task it returns enters at its last implementation (`InputReturnEntry`), and each task
-it rejoins (LEGION's decision of 2026-12-17 08:05Z) is rejoined as the attestation settle rejoins a task. -/
+/-- A `Settle`'s last pass: each task it returns enters at its last implementation (`InputReturnEntry`), each task
+it rejoins (LEGION's decision of 2026-12-17 08:05Z) is rejoined as the attestation settle rejoins a task, and each
+task stalled at its merge's gate is told, not rejoined (`tellGateStalled`, INFRA-6532). -/
 theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle) :
     Ok s e A (returnLacking st) := by
   rw [returnLacking_eq]
@@ -2644,7 +2651,9 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
         exact hcond.2
       exact Ok.returnMoved hp h0 fun _ => ⟨Or.inr he, hat⟩
     · split
-      · exact Ok.rejoinAttester hp (Or.inr he) hat hal
+      · split
+        · exact Ok.tellGateStalled hp
+        · exact Ok.rejoinAttester hp (Or.inr he) hat hal
       · exact hp
 
 theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A st)
@@ -2827,6 +2836,8 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
     repeat' split
     all_goals refine ⟨_, rfl, ?_, fun _ => ?_⟩
     all_goals first
+      | with_reducible exact Ok.queueAttestationRead hx
+      | with_reducible exact hxi'.same_step (SettleFrame.same_queue _ _ _)
       | exact hx
       | exact Ok.rejoinAttester hx hev hsa hsl
       | exact Ok.moveOn hx hmv
@@ -2837,6 +2848,7 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
     repeat' split
     all_goals refine ⟨_, rfl, ?_, fun hd' => absurd hd' hd⟩
     all_goals first
+      | with_reducible exact Ok.queueAttestationRead hx
       | exact hx
       | exact Ok.rejoinAttester hx hev hsa hsl
       | exact Ok.moveOn hx (fun hd' => absurd hd' hd)
