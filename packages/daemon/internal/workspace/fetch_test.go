@@ -45,7 +45,7 @@ func TestGitHubFailureClassification(t *testing.T) {
 		{"first 403", access + "The requested URL returned error: 403", false, true},
 		{"pack 403", "error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403\nfatal: expected flush after ref listing", false, true},
 		{"authentication refused", "fatal: Authentication failed for 'https://github.com/acme/widgets/'", false, true},
-		{"repository not found", "fatal: repository 'https://github.com/acme/widgets/' not found", false, true},
+		{"repository not found", "remote: Repository not found.\nfatal: repository 'https://github.com/acme/widgets/' not found\n", false, true},
 		{"no credential reached git", "fatal: could not read Username for 'https://github.com': terminal prompts disabled", false, false},
 		{"gnutls certificate", access + "server certificate verification failed.", false, false},
 		{"openssl certificate", access + "SSL certificate problem: unable to get local issuer certificate", false, false},
