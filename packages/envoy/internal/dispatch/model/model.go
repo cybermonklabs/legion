@@ -3810,6 +3810,14 @@ func OwedMentionAttemptSQL(row string) string {
 	return `(` + mentionAttemptPastClaimLapseSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
 }
 
+// OwnerlessCommentSQL is true of the comments row named alias when it has no issue and no
+// document: a post a later release writes to one session, which this build answers no route of,
+// resolves no node of and sends nothing of. Each Dispatch statement that tells such a comment
+// apart spells it here, so none of them can come to a different answer.
+func OwnerlessCommentSQL(alias string) string {
+	return `(` + alias + `.issue_key is null and ` + alias + `.artifact_id is null)`
+}
+
 // A later release keeps direct messages as comments and writes delivery rows this build never
 // writes. While both serve one database - through that release's rollout, and after a rollback to
 // this build - each sender of this build leaves such a row to that release: it sends, settles,
@@ -3826,7 +3834,7 @@ func OwedMentionAttemptSQL(row string) string {
 // comments. A post that release writes in a thread it moved onto an issue or a document has its
 // comment.created, so this build relays its comment intent as one of its own.
 func laterReleasePostSQL(id string) string {
-	return `(coalesce((select later_post.issue_key is null and later_post.artifact_id is null
+	return `(coalesce((select ` + OwnerlessCommentSQL("later_post") + `
 			from comments later_post where later_post.id = ` + id + `), false)
 		or (coalesce((select true from messages later_message where later_message.id = ` + id + `), false)
 			and coalesce((select false from events later_event
@@ -3834,40 +3842,43 @@ func laterReleasePostSQL(id string) string {
 				limit 1), true)))`
 }
 
-// commentIntentNamesSQL is true when a comment intent names attempt of post: the later release
-// mirrors its own attempt of a post it carried into comments to the message side and sends it
-// under that comment intent's key, so a send of this build under the message's key would hand the
-// post over twice.
-func commentIntentNamesSQL(post, attempt string) string {
+const (
+	commentIntentKindsSQL = `('comment')`
+	messageIntentKindsSQL = `('message', 'broadcast')`
+)
+
+// intentNamesSQL is true when an intent of a kind among kinds, an SQL list, names attempt of post:
+// the later release mirrors an attempt of a post to the other side, comment or message, and the
+// attempt is sent under the intent of the side it came from, so a send of this build under the
+// mirror's own key would hand the post over twice.
+func intentNamesSQL(kinds, post, attempt string) string {
 	return `coalesce((select true from delivery_intents later_intent
-		where later_intent.post_kind = 'comment' and later_intent.post_id = ` + post + `
+		where later_intent.post_kind in ` + kinds + ` and later_intent.post_id = ` + post + `
 		  and later_intent.attempt = ` + attempt + ` limit 1), false)`
 }
 
 // LaterReleaseIntentSQL is true of the delivery_intents row named row when it is a comment intent
 // of a post the later release wrote (laterReleasePostSQL), or a message or broadcast intent whose
-// attempt a comment intent names (commentIntentNamesSQL): the one a Retry of this build in the
-// attempt's own mode commits over a pending attempt of that release, which that release sends.
+// attempt a comment intent names (intentNamesSQL): the one a Retry of this build in the attempt's
+// own mode commits over a pending attempt of that release, which that release sends.
 func LaterReleaseIntentSQL(row string) string {
-	return `((` + row + `.post_kind = 'comment' and ` + laterReleasePostSQL(row+`.post_id`) + `)
-		or (` + row + `.post_kind <> 'comment' and ` + commentIntentNamesSQL(row+`.post_id`, row+`.attempt`) + `))`
+	return `((` + row + `.post_kind in ` + commentIntentKindsSQL + ` and ` + laterReleasePostSQL(row+`.post_id`) + `)
+		or (` + row + `.post_kind in ` + messageIntentKindsSQL + ` and ` + intentNamesSQL(commentIntentKindsSQL, row+`.post_id`, row+`.attempt`) + `))`
 }
 
 // LaterReleaseCommentAttemptSQL is true of the comment_deliveries row named row when its comment
 // is a post the later release wrote (laterReleasePostSQL), or when a message or broadcast intent
-// names its attempt: that release mirrors an attempt of a message of this build to the comment
-// side, and this build's message relay sends it under that intent.
+// names its attempt (intentNamesSQL): that release mirrors an attempt of a message of this build
+// to the comment side, and this build's message relay sends it under that intent.
 func LaterReleaseCommentAttemptSQL(row string) string {
 	return `(` + laterReleasePostSQL(row+`.comment_id`) + `
-		or coalesce((select true from delivery_intents later_intent
-			where later_intent.post_kind in ('message', 'broadcast') and later_intent.post_id = ` + row + `.comment_id
-			  and later_intent.attempt = ` + row + `.attempt limit 1), false))`
+		or ` + intentNamesSQL(messageIntentKindsSQL, row+`.comment_id`, row+`.attempt`) + `)`
 }
 
 // LaterReleaseMessageAttemptSQL is true of the message_deliveries row named row when a comment
-// intent names its attempt (commentIntentNamesSQL), whether or not its claim has lapsed.
+// intent names its attempt (intentNamesSQL), whether or not its claim has lapsed.
 func LaterReleaseMessageAttemptSQL(row string) string {
-	return commentIntentNamesSQL(row+`.message_id`, row+`.attempt`)
+	return intentNamesSQL(commentIntentKindsSQL, row+`.message_id`, row+`.attempt`)
 }
 
 // MentionResumedSQL is true of a pending mention attempt the outbox waits for no longer: it was

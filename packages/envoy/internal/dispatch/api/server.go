@@ -1439,10 +1439,6 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// decoded, and put back as the bytes the keyed layer fingerprints (decode_v2.go).
 		handler = s.readV2Body(decoder, handler)
 	}
-	// Inside the prefix layer and a write's checks below, outside the body's decoder, the keyed
-	// layer and the handler: a comment with no issue and no document is refused before any of the
-	// route reads it or its body (refuseOwnerlessComment).
-	handler = s.refuseOwnerlessComment(route, handler)
 	if route.Method != http.MethodGet {
 		// A write made for a run of the command bar: the one reader of its header, inside the
 		// checks below, so a caller they refuse is told that first, and outside the keyed
@@ -1455,6 +1451,13 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// the same intent sent again without the header would be answered the key reused.
 		handler = s.withinGoingRun(handler, keyedWrite)
 		handler = s.gateDelegatedWrite(route, decoder, handler)
+	}
+	// Inside the prefix layer and a write's checks below, outside the delegated-write gate, the run
+	// check, the body's decoder, the authority gates, the keyed layer and the handler: a comment
+	// with no issue and no document is refused before any of the route reads it, its body or its
+	// Idempotency-Key (refuseOwnerlessComment).
+	handler = s.refuseOwnerlessComment(route, handler)
+	if route.Method != http.MethodGet {
 		// Outside the keyed layer and the upload's spool, so a write to another project's
 		// object, into another session's own rows, or by a machine's credential that names no
 		// person claims no idempotency key and costs no body (withinProjectScope,

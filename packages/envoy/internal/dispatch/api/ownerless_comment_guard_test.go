@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -175,28 +176,15 @@ var ownerlessReaders = []struct {
 	{"an agent", func(request *http.Request) { request.Header.Set("Authorization", "Bearer agent-token") }},
 }
 
-// sendAs is method path as caller, with body as JSON where it is not nil, asking for display trees,
-// so an answer that gives a text gives its tree too.
-func sendAs(handler http.Handler, method, path string, body any, caller func(*http.Request)) *httptest.ResponseRecorder {
-	var content *strings.Reader
-	if body == nil {
-		content = strings.NewReader("")
-	} else {
-		data, _ := json.Marshal(body)
-		content = strings.NewReader(string(data))
-	}
-	request := httptest.NewRequest(method, path, content)
-	caller(request)
-	request.Header.Set("Content-Type", "application/json")
+// readAs is GET path as reader, asking for display trees, so an answer that gives a text gives its
+// tree too.
+func readAs(handler http.Handler, path string, reader func(*http.Request)) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodGet, path, nil)
+	reader(request)
 	request.Header.Set(displayTreesHeader, "1")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
-}
-
-// readAs is GET path as reader (sendAs).
-func readAs(handler http.Handler, path string, reader func(*http.Request)) *httptest.ResponseRecorder {
-	return sendAs(handler, http.MethodGet, path, nil, reader)
 }
 
 // requireNoOwnerlessText fails where answer holds a text of the ownerless thread.
@@ -339,13 +327,15 @@ func answerMembers(t *testing.T, answer *httptest.ResponseRecorder) []string {
 // also at a time after the fixture was written. Under a token of that session that names a project,
 // each write is refused 403 PROJECT_SCOPE first, the project check answering a comment of no project
 // before the guard, and each read 403 THREAD_FORBIDDEN, which the /api/v2 document lists on each
-// operation of /api/v2. A key sent again is refused again rather than replayed. No row of the
-// database but the proofs and the token use a credential's check records differs once every refused
-// request has answered, request_keys holds no row under a key sent, and a write of a comment on an
-// issue under a key sent with the post is answered as a new one. A whole id no row has and a short
-// id only the post or the reply holds are each answered the 404 the route's table entry names. The
-// thread routes whose {id} names a thread of no kind, PUT /api/v1/me/threads/{id}/read and the read
-// and write of a thread's mark, answer the ownerless thread as they answer the control on the issue;
+// operation of /api/v2. A write under its own credential that names, in Dispatch-Going-Run, a run
+// no one recorded is refused 403 THREAD_FORBIDDEN too, the guard answering before the run check's
+// 404. A key sent again is refused again rather than replayed. No row of the database but the
+// proofs and the token use a credential's check records differs once every refused request has
+// answered, request_keys holds no row under a key sent, and a write of a comment on an issue under
+// a key sent with the post is answered as a new one. A whole id no row has and a short id only the
+// post or the reply holds are each answered the 404 the route's table entry names. The thread
+// routes whose {id} names a thread of no kind, PUT /api/v1/me/threads/{id}/read and the read and
+// write of a thread's mark, answer the ownerless thread as they answer the control on the issue;
 // the answers of the session the post mentions list the post whole; and every other route whose
 // pattern holds {id}, sent either ownerless id, answers no text of the thread. No answer but that
 // list holds any text of the thread.
@@ -497,6 +487,21 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 				requireOwnerlessRefused(t, step.name+" of "+id+" under "+send.under, tour.send(t, step.route, request, key),
 					http.StatusForbidden, send.code)
 			}
+			if read {
+				continue
+			}
+			// A run no one recorded, which the run check answers 404 GOING_REQUEST_NOT_FOUND: the
+			// guard runs outside that check and answers first.
+			request := step.request.withID(id)
+			request.Header = request.Header.Clone()
+			if request.Header == nil {
+				request.Header = http.Header{}
+			}
+			request.Header.Set(contracts.GoingRunHeader, uuid.NewString())
+			key := "ownerless-guard-" + uuid.NewString()
+			keys = append(keys, key)
+			requireOwnerlessRefused(t, step.name+" of "+id+" naming a run no one recorded", tour.send(t, step.route, request, key),
+				http.StatusForbidden, "THREAD_FORBIDDEN")
 		}
 	}
 	keyed := slices.IndexFunc(walk, func(step ownerlessWalkStep) bool {
@@ -638,8 +643,45 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	}
 }
 
-// The reads of the reference graph skip a comment that has no issue and no document, as they skip a
-// direct message: a reference to or from it, or to or from its block past the event log's cut,
+// A delegated write of a comment that has no issue and no document, on each route of a comment the
+// delegated-write gate holds, is refused 403 DELEGATION_ONLY_TOKEN by the project check before the
+// gate reads its body and before the guard: a delegation-only token names exactly one project, and
+// such a comment belongs to none. The body sent is no JSON, which the gate answers 400 INVALID_JSON
+// once it reads it, as it answers the same write of a comment on an issue of the token's project.
+func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T) {
+	t.Parallel()
+	rig := newDelegationAPIRig(t)
+	own := seedProject(t, rig.brokerTokenRig, "ACME", "Ownerless delegation")
+	ownerless := seededID(t, rig.brokerTokenRig, "comment", "/api/v1/issues/"+own.issue+"/comments", map[string]any{"body": "A post to one session."})
+	seedExec(t, rig.database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	seedExec(t, rig.database, "the comment with no owner", `update comments set issue_key = null, artifact_id = null where id = $1`, ownerless)
+	send := func(route apiRoute, id string) *httptest.ResponseRecorder {
+		request := rig.caller.presenting(t, route.Method, strings.Replace(route.Pattern, "{id}", id, 1), rig.token, nil)
+		request.Body, request.ContentLength = io.NopCloser(strings.NewReader("{")), 1
+		request.Header.Set("Content-Type", "application/json")
+		return rig.serve(request)
+	}
+	gated := 0
+	for _, route := range rig.served.routes() {
+		if route.Delegation == "" || route.IDs == nil || route.IDs.Kind != "comment" {
+			continue
+		}
+		gated++
+		name := route.Method + " " + route.Pattern
+		if refused := send(route, ownerless); refused.Code != http.StatusForbidden || gateRefusalOf(refused).Code != delegationOnlyCode {
+			t.Errorf("%s of the comment with no owner: %d %s, want 403 %s", name, refused.Code, refused.Body.String(), delegationOnlyCode)
+		}
+		if control := send(route, own.comment); control.Code != http.StatusBadRequest || gateRefusalOf(control).Code != "INVALID_JSON" {
+			t.Errorf("%s of the comment on the issue: %d %s, want 400 INVALID_JSON", name, control.Code, control.Body.String())
+		}
+	}
+	if gated == 0 {
+		t.Fatal("the delegated-write gate holds no route of a comment")
+	}
+}
+
+// The reads of the reference graph skip a comment that has no issue and no document, its node and
+// its blocks: a reference to or from it, or to or from its block past the event log's cut,
 // under the key of the issue it was written on or a key no issue holds, answers 404 on /api/v1 and
 // /api/v2. The backlinks of the comment whose block it cites, of that block, of the issue and of the
 // document it cites, and the references the issue's and the document's own routes read, list no

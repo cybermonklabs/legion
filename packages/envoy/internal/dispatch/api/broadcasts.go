@@ -299,19 +299,16 @@ type broadcastRecovery struct {
 // as they stand, with the send's own exclusions, under the send's own 201 - answered at once, as
 // the send was. It sends nothing: each copy's delivery intent committed with the broadcast, and
 // the outbox relays it. A broadcast whose copies a later build wrote as comments with no message
-// side is refused 503 RECOVERY_UNREADABLE (laterBuildBroadcast, writeReplayError): answered with
-// no recipient, it would let the caller send it again under a new key.
+// side is refused 503 RECOVERY_UNREADABLE (laterBuildBroadcast, recoveryReplayAnswer): answered
+// with no recipient, it would let the caller send it again under a new key.
 func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point broadcastRecovery, _ []byte) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
 	}
 	ctx := r.Context()
-	if later, err := s.laterBuildBroadcast(ctx, point.BroadcastID); err != nil || later {
-		if err == nil {
-			err = laterBuildRecovery()
-		}
-		s.writeReplayError(w, r, err)
+	if err := s.laterBuildBroadcast(ctx, point.BroadcastID); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	read, err := s.readBroadcast(ctx, who, point.BroadcastID, wantsDisplayTrees(r))
@@ -326,11 +323,12 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 	WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: read, Excluded: excluded})
 }
 
-// laterBuildBroadcast reports whether broadcast id has a copy only a later build wrote: no message
-// carries it, and a comment does. That build links a copy to its broadcast by comments.broadcast_id,
-// a column this build's schema lacks until that build's migration adds it, so the catalog is read
-// first and the column named only where it exists; that build's index of it serves the probe.
-func (s *server) laterBuildBroadcast(ctx context.Context, id string) (bool, error) {
+// laterBuildBroadcast refuses broadcast id where it has a copy only a later build wrote: no message
+// carries it, and a comment does (laterBuildRecovery). That build links a copy to its broadcast by
+// comments.broadcast_id, a column this build's schema lacks until that build's migration adds it,
+// so the catalog is read first and the column named only where it exists; that build's index of it
+// serves the probe.
+func (s *server) laterBuildBroadcast(ctx context.Context, id string) error {
 	pool := s.deps.Store.Pool
 	var messaged, linked bool
 	if err := pool.QueryRow(ctx, `
@@ -338,16 +336,19 @@ func (s *server) laterBuildBroadcast(ctx context.Context, id string) (bool, erro
 		       exists (select 1 from pg_attribute
 		               where attrelid = 'public.comments'::regclass and attname = 'broadcast_id' and not attisdropped)
 	`, id).Scan(&messaged, &linked); err != nil {
-		return false, fmt.Errorf("read the copies of broadcast %s: %w", id, err)
+		return fmt.Errorf("read the copies of broadcast %s: %w", id, err)
 	}
 	if messaged || !linked {
-		return false, nil
+		return nil
 	}
 	var copied bool
 	if err := pool.QueryRow(ctx, `select exists (select 1 from comments where broadcast_id = $1)`, id).Scan(&copied); err != nil {
-		return false, fmt.Errorf("read the comment copies of broadcast %s: %w", id, err)
+		return fmt.Errorf("read the comment copies of broadcast %s: %w", id, err)
 	}
-	return copied, nil
+	if copied {
+		return laterBuildRecovery()
+	}
+	return nil
 }
 
 // resolveBroadcastSessions reads each selected session's own record from the session store,

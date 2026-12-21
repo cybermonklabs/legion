@@ -1306,8 +1306,10 @@ func (s *server) answerHeldKey(
 				stored = nil
 			}
 		}
+		// The mark goes on before the replay runs, since the layers inside it read it
+		// (nameWriteRecipients); its writer takes it off an answer that replays nothing.
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		route.replay(w, r, held, stored)
+		route.replay(recoveryReplayAnswer{ResponseWriter: w, version: requestAPIVersion(r)}, r, held, stored)
 	case keyAnswered:
 		s.replayAnswer(w, r, route, held)
 	case keyInFlight:
@@ -1321,6 +1323,28 @@ func (s *server) answerHeldKey(
 	}
 	return true
 }
+
+// recoveryReplayAnswer is the writer a recovery replay answers on (answerHeldKey). Its answer
+// carries Idempotency-Replayed, but a refusal of RECOVERY_UNREADABLE does not: its point names a
+// post a later build wrote, so it replays nothing, and a client reads a refusal so marked as the
+// key's verdict where this one asks it to send the request again under the same key.
+type recoveryReplayAnswer struct {
+	http.ResponseWriter
+	version apiVersion
+}
+
+// writeJSON is the hook WriteJSON takes, which writeError writes every refusal through.
+func (a recoveryReplayAnswer) writeJSON(status int, body any) {
+	if refusal, ok := body.(errorBody); ok {
+		if name, _, _ := codePair(a.version, apicode.RecoveryUnreadable); refusal.Code == name {
+			a.Header().Del(contracts.IdempotencyReplayedHeader)
+		}
+	}
+	WriteJSON(a.ResponseWriter, status, body)
+}
+
+// Unwrap is the writer it wraps, for http.ResponseController and the access log's recorder.
+func (a recoveryReplayAnswer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
 
 // answerDrainedRepeat answers a repeat whose key a first request still running held when it
 // arrived (requestKeyInFlight), from that key alone (answerFromKeyAlone), since a body that takes a

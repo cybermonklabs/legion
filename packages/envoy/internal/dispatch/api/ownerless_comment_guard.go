@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // refuseOwnerlessComment is the layer of every route whose {id} names a comment (an idRoute of kind
@@ -22,9 +23,10 @@ import (
 // outside its conversation (readableThreadAs).
 //
 // It runs inside the prefix layer, so it reads the comment a short id names, and inside a write's
-// login, sign-in, session and project checks, which answer such a write first; outside the body's
-// decoder, the keyed layer and the handler, so it reads no body and claims no key. An id that is no
-// uuid and a comment no row holds pass on to the route, which answers them as it does any other.
+// login, sign-in, session and project checks, which answer such a write first; outside the
+// delegated-write gate, the run check, the body's decoder, the authority gates, the keyed layer and
+// the handler, so it reads no body and looks up no key. An id that is no uuid and a comment no row
+// holds pass on to the route, which answers them as it does any other.
 // Nothing moves a comment to another owner, so the owner this reads is the one the route reads. It
 // reads public's table, so a read at a cut reads the present row, as the project check does.
 func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -38,9 +40,8 @@ func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc
 			return
 		}
 		var ownerless bool
-		err := s.deps.Store.Pool.QueryRow(r.Context(), `
-			select issue_key is null and artifact_id is null from public.comments where id = $1
-		`, id).Scan(&ownerless)
+		err := s.deps.Store.Pool.QueryRow(r.Context(),
+			`select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1`, id).Scan(&ownerless)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 		case err != nil:
