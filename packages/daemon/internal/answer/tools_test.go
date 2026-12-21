@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -267,10 +268,19 @@ func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
 			r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.Answer = bound }))
 			reaped := make(chan struct{})
 			var exitPID, exitStatus int
+			var startTicks string
 			var reap sync.Once
 			start := r.engine.start
 			r.engine.start = func(cmd *exec.Cmd) (func(), error) {
 				done, err := start(cmd)
+				if err != nil {
+					return nil, err
+				}
+				if raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid), "stat")); err == nil {
+					// The kernel's field 22 is the independent expectation for the waited child.
+					fields := strings.Fields(string(raw)[strings.LastIndexByte(string(raw), ')')+1:])
+					startTicks = fields[19]
+				}
 				return func() {
 					done()
 					exitPID, exitStatus = cmd.ProcessState.Pid(), cmd.ProcessState.ExitCode()
@@ -312,13 +322,13 @@ func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
 			var exits int
 			for row := range strings.SplitSeq(strings.TrimSpace(answerLog.String()), "\n") {
 				var event struct {
-					Message   string    `json:"msg"`
-					Question  string    `json:"question"`
-					Session   string    `json:"session"`
-					ChildKind string    `json:"child_kind"`
-					PID       int       `json:"pid"`
-					Started   time.Time `json:"process_started_at"`
-					Status    *int      `json:"exit_status"`
+					Message    string `json:"msg"`
+					Question   string `json:"question"`
+					Session    string `json:"session"`
+					ChildKind  string `json:"child_kind"`
+					PID        int    `json:"pid"`
+					StartTicks string `json:"process_start_ticks"`
+					Status     *int   `json:"exit_status"`
 				}
 				if err := json.Unmarshal([]byte(row), &event); err != nil {
 					t.Fatal(err)
@@ -328,7 +338,7 @@ func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
 				}
 				exits++
 				if event.Question != req.Question.ID || event.Session != req.Agent.Session || event.ChildKind != "omp" ||
-					event.PID != exitPID || event.PID <= 0 || event.Started.IsZero() || event.Status == nil || *event.Status != exitStatus {
+					event.PID != exitPID || event.PID <= 0 || event.StartTicks != startTicks || event.Status == nil || *event.Status != exitStatus {
 					t.Errorf("child exit record %+v does not identify the reaped Oh My Pi (pid %d, status %d)", event, exitPID, exitStatus)
 				}
 			}
