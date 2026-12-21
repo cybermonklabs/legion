@@ -465,28 +465,20 @@ def tree_checks_targets():
         tags = ["no-sandbox"],
     )
 
-    # Biome checks supported sources with their nested configurations and ignore files.
-    # //:bun_install_inputs decides node_modules: the CLI, and the dependency manifests and type
-    # declarations that the project scan of noImportCycles and noFloatingPromises reads.
-    # Biome lowercases extensions; the Bazel suffixes do not cover files with upper-case extensions.
-    # A runfiles copy under .cache would hide nested Biome configurations.
-    biome = KINDS["biome"]
-    tree_files(
-        name = "check_biome_tree_files",
-        srcs = ["//:biome_tree"],
-        name_suffixes = biome.name_suffixes,
-        names = biome.names,
-        paths = [
-            "biome.json",
-            "package.json",
-        ],
-    )
+    # Job test-arm64: "Check the whole tree with Biome". Its data is every file Biome checks, with
+    # their nested configurations and ignore files (//:biome_tree), and //:bun_install_inputs, which
+    # decides node_modules: the CLI, and the dependency manifests and type declarations that the
+    # project scan of noImportCycles and noFloatingPromises reads. Biome lowercases extensions; the
+    # Bazel suffixes do not cover files with upper-case extensions. It stays in the checkout: a
+    # runfiles copy under .cache would hide nested Biome configurations.
+    # resources:memory: its processes held 3,137 MB at once (run 50601219288's test-arm64 (4), its
+    # leg's `ci-leg: machine` line at 08:30:06Z), with a tenth more (INFRA-6469).
     harness_test(
         name = "check_biome_tree",
         src = "check-biome-tree.sh",
         checkout = True,
         data = [
-            ":check_biome_tree_files",
+            "//:biome_tree",
             "//:bun_install_inputs",
         ],
         tags = [
