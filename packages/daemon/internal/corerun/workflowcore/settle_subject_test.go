@@ -16,9 +16,10 @@ import (
 // that stands at its merge's gate, so the move into its merge takes a merge already made and owes no
 // merger start. The Lean copy states it as the loader's contract on a Settle's state
 // (Cores/Workflow/MergedGate.lean GatePullLoaded; Faults/MergedGateUnloaded.lean breaks it). With no
-// such task and none held for its children, it loads the pull request of a task that runs at its
-// merge with stale steps, so the start of the first that the settle owes names why the approval
-// reset (core/workflow's oweCarriedReruns).
+// such task and none held for its children, it loads the pull request of a task whose merge a
+// replacement pull request took (workflow.ReplacedAtMerge), so the settle's reset of that task
+// writes the replacement's approval and tells its merger (core/workflow's resetForReplacement). A
+// task with stale steps and no replacement needs none: its reruns carry their own reason.
 func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 	t.Parallel()
 	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Implements: true}
@@ -29,9 +30,12 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 	running := atGate
 	running.Wait = ""
 	held := workflow.Task{ID: "h", Line: []workflow.LineStep{impl, merge}, At: 2, State: workflow.TaskHeldForChildren}
-	rerun := workflow.Task{ID: "r", Line: []workflow.LineStep{impl, merge}, At: 2, State: workflow.TaskRunning, Reruns: []int64{1}}
-	atMerge := rerun
-	atMerge.Reruns = nil
+	replaced := workflow.Task{ID: "r", Line: []workflow.LineStep{impl, merge}, At: 2, State: workflow.TaskRunning,
+		PullState: workflow.PullRequestOpen, PullRepo: "o/r", PullNumber: 8, MergePull: 7}
+	bound := replaced
+	bound.MergePull = 8
+	rerun := bound
+	rerun.Reruns, rerun.RerunWhy = []int64{1}, "a review was dismissed"
 	for _, c := range []struct {
 		name  string
 		tasks []workflow.Task
@@ -42,9 +46,10 @@ func TestTheSettleLoadsThePullRequestOfTheTaskAtItsMergeGate(t *testing.T) {
 		{name: "a task held for its children", tasks: []workflow.Task{done, held}, want: "h", ok: true},
 		{name: "the task at its merge gate before a held task", tasks: []workflow.Task{held, atGate}, want: "m", ok: true},
 		{name: "a task at its last step that waits for nothing", tasks: []workflow.Task{done, running}, want: "", ok: false},
-		{name: "a task at its merge with stale steps", tasks: []workflow.Task{done, rerun}, want: "r", ok: true},
-		{name: "the task held for its children before a task with stale steps", tasks: []workflow.Task{rerun, held}, want: "h", ok: true},
-		{name: "a task at its merge with no stale step", tasks: []workflow.Task{done, atMerge}, want: "", ok: false},
+		{name: "a task whose merge a replacement took", tasks: []workflow.Task{done, replaced}, want: "r", ok: true},
+		{name: "the task held for its children before a replaced one", tasks: []workflow.Task{replaced, held}, want: "h", ok: true},
+		{name: "a task at its merge on its own pull request", tasks: []workflow.Task{done, bound}, want: "", ok: false},
+		{name: "a task at its merge with stale steps and no replacement", tasks: []workflow.Task{done, rerun}, want: "", ok: false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

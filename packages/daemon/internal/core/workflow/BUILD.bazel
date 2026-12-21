@@ -35,6 +35,7 @@ go_test(
         "approval_bool_step_test.go",
         "approval_fail_input_test.go",
         "approval_readmit_rerun_test.go",
+        "approval_replacement_test.go",
         "approval_rerun_agents_test.go",
         "approval_reset_rerun_test.go",
         "attest_wait_owed_test.go",

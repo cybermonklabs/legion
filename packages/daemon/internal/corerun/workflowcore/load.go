@@ -31,7 +31,8 @@ import (
 // open runs of every generation (OpenRuns), whether its tree runs nothing yet for a cause other
 // than its linger (TreeWaits, read from the tree's root at each Load, never kept), its waits for an
 // agent (AgentWaiters), and, for a settle, the pull request of its task at its merge's gate, else of
-// its task held before its retro, else of its task at its merge with stale steps (settleSubject); and,
+// its task held before its retro, else of its task whose merge a replacement pull request took
+// (settleSubject); and,
 // from what the runner keeps, the tasks still owed and the last effect id minted. Applied is left
 // empty: the runner
 // answers every spent key before the step, so the key of the event it loads for is never one the
@@ -253,9 +254,11 @@ func mergeContract(tasks []workflow.Task) error {
 // settleSubject is the task whose pull request a Settle loads as the state's (State.PullRequest): a
 // task that waits at its merge's gate (workflow.WaitsAtMergeGate), so that the move into its merge
 // takes a merge already made and owes no merger start (the copy's MergedGate.GatePullLoaded); else
-// a task held for its children; else a task that runs at its merge with stale steps (Task.Reruns),
-// so that the start of the first, which the settle owes where nothing starts it, tells why its
-// approval reset (the core's oweCarriedReruns reads the state's ResetWhy).
+// a task held for its children; else a task whose merge a replacement pull request took
+// (workflow.ReplacedAtMerge), so that the settle's reset of that task (the core's
+// resetForReplacement) writes the replacement's approval and tells its merger. The reason a stale
+// step's start is told is the task's own (Task.RerunWhy), so a task with stale steps needs no pull
+// request loaded for it.
 func settleSubject(tasks []workflow.Task) (string, bool) {
 	if i := slices.IndexFunc(tasks, workflow.WaitsAtMergeGate); i >= 0 {
 		return tasks[i].ID, true
@@ -263,10 +266,7 @@ func settleSubject(tasks []workflow.Task) (string, bool) {
 	if i := slices.IndexFunc(tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
 		return tasks[i].ID, true
 	}
-	if i := slices.IndexFunc(tasks, func(t workflow.Task) bool {
-		return t.State == workflow.TaskRunning && len(t.Reruns) > 0 && t.At >= 1 && t.At <= int64(len(t.Line)) &&
-			t.Line[t.At-1].Phase == workflow.Merging
-	}); i >= 0 {
+	if i := slices.IndexFunc(tasks, workflow.ReplacedAtMerge); i >= 0 {
 		return tasks[i].ID, true
 	}
 	return "", false
@@ -318,10 +318,12 @@ func reportTask(s workflow.State, r workflow.Report) string {
 
 // task is l's task as the core reads it: its line, place and standing, its counts of returns, the
 // owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
-// waits for, whether a running task's join wait has no task_branch row of the issue's generation and
-// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head
-// of its own pull request, and whether it merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge).
+// waits for, its stale steps that run again at its merge with why they are owed (Task.Reruns,
+// RerunWhy) and the pull request its merge stands on (Task.MergePull), whether a running task's join
+// wait has no task_branch row of the issue's generation and the task's attempt to make it
+// (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head of its own pull request, and
+// whether it merged into another issue's branch (record.PullRequest.MergedIntoIssueBase, which the
+// engine decides when it records the merge).
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
@@ -339,8 +341,9 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.JoinedInputs, _, _ = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	if len(l.task.Reruns) > 0 {
-		t.Reruns = slices.Clone(l.task.Reruns)
+		t.Reruns, t.RerunWhy = slices.Clone(l.task.Reruns), l.task.RerunWhy
 	}
+	t.MergePull = int64(l.task.MergePull)
 	// The record's wait of a task at its merge whose first rerun waits for its agent is that rerun's
 	// wait (rerunWait, agentWaiters): the task itself waits for nothing (CHECK's runner contract:
 	// the task stays at its merge, running, wait "").

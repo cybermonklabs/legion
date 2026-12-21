@@ -1,0 +1,194 @@
+package workflow
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The reviews of PR #11469 (INFRA-3570 S3): a replacement pull request at a task's merge is a reset
+// of its own, and each stale step is told why its own task's reruns are owed.
+
+// rpWhy is why task a owes the review round of o/r#8, which replaced o/r#7 at its merge (replacedWhy).
+const rpWhy = "pull request o/r#8 replaced pull request o/r#7 and holds no approval of its own"
+
+// rpHold is the merger's hold on o/r#8 where its approval reads no for why.
+func rpHold(why string) string {
+	return "Do not merge pull request o/r#8 now: its approval reads no (" + why + "); a review that approves the head sets it to yes."
+}
+
+// rpAtMerge is task a at its merge (place 6) as abAtMerge leaves it, its own pull request now o/r#8
+// at head, opened on its branch after o/r#7, the pull request its merge stood on (Task.MergePull),
+// closed unmerged. o/r#8 holds no approval and no reason, as the loader reads a fresh row.
+func rpAtMerge(head string, change func(*State)) State {
+	replacement := abGitHub(head)
+	replacement.Number = 8
+	return with(abAtMerge(replacement), func(s *State) {
+		s.Tasks[0].PullState, s.Tasks[0].PullRepo, s.Tasks[0].PullNumber, s.Tasks[0].MergePull = PullRequestOpen, "o/r", 8, 7
+		if change != nil {
+			change(s)
+		}
+	})
+}
+
+// rpStart is the start among effects of task a's step at place for role, owed or held for its agent;
+// false where none.
+func rpStart(effects []Effect, role string, place int64) (Owe, bool) {
+	for _, f := range effects {
+		if (f.Kind == EffectOweTask || f.Kind == EffectAwaitAgent) && f.Owe.Task == "a" && f.Owe.Role == role && f.Owe.Place == place {
+			return f.Owe, true
+		}
+	}
+	return Owe{}, false
+}
+
+// rpMerger is each role message to the merger among effects.
+func rpMerger(effects []Effect) []string {
+	var told []string
+	for _, f := range effects {
+		if f.Kind == EffectRoleMessage && f.Message.Role == Merger {
+			told = append(told, f.Message.Body)
+		}
+	}
+	return told
+}
+
+// A task approved at its merge on o/r#7 whose own pull request is now o/r#8, opened on its branch
+// after #7 closed unmerged, at a head no review read (deep review of #11469, finding 3): #8 holds no
+// approval and no reason, so the merger's legacy exemption (tellMerger) told it nothing and nothing
+// owed a review. The replacement is a reset of its own (resetForReplacement): its approval reads
+// no, told why, the reviewer's step is owed in place, the merger is told to hold, and the task's
+// merge is bound to #8. The controls: the same pull request with no recorded reason, bound to it or
+// bound to none as before the upgrade, keeps the legacy exemption (no word to the merger, no
+// review owed), and a recorded reason on the same pull request tells the merger to hold.
+func TestAReplacementPullRequestAtTheMergeIsAResetOfItsOwn(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name      string
+		change    func(*State)
+		told      []string
+		why       string
+		reruns    []int64
+		mergePull int64
+	}{
+		{name: "a replacement with no reset reason", told: []string{rpHold(rpWhy)}, why: rpWhy, reruns: []int64{4}, mergePull: 8},
+		{name: "control: the same pull request, bound to it, with no reset reason", mergePull: 8,
+			change: func(s *State) { s.Tasks[0].MergePull = 8 }},
+		{name: "control: the same pull request, bound to none as before the upgrade",
+			change: func(s *State) { s.Tasks[0].MergePull = 0 }},
+		{name: "control: a recorded reset reason on the same pull request", told: []string{rpHold("x")}, why: "x", mergePull: 8,
+			change: func(s *State) { s.Tasks[0].MergePull, s.PullRequest.ResetWhy = 8, "x" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			start := rpAtMerge("h3", c.change)
+			got, effects := rrStep(t, start, abChange(start.PullRequest, "a push", false))
+			a := got.Tasks[0]
+			if told := rpMerger(effects); !slices.Equal(told, c.told) || got.PullRequest.Approval.Yes || got.PullRequest.ResetWhy != c.why ||
+				!slices.Equal(a.Reruns, c.reruns) || a.MergePull != c.mergePull {
+				t.Fatalf("the merger was told %q; approval yes %v, reason %q, reruns %v, merge on #%d; want told %q, approval no, reason %q, reruns %v, merge on #%d: %v",
+					told, got.PullRequest.Approval.Yes, got.PullRequest.ResetWhy, a.Reruns, a.MergePull, c.told, c.why, c.reruns, c.mergePull, effectKinds(effects))
+			}
+			owe, owed := rpStart(effects, Reviewer, 4)
+			if owed != (len(c.reruns) > 0) || owed && (!strings.Contains(owe.Reason, rpWhy) || a.RerunWhy != rpWhy) {
+				t.Fatalf("the reviewer's start at place 4 owed %v told %q, the reruns owed for %q; want owed %v told %q", owed, owe.Reason, a.RerunWhy,
+					len(c.reruns) > 0, rpWhy)
+			}
+		})
+	}
+}
+
+// After a re-admission the settle finds task a at its merge with the tester's step stale (Reruns
+// [3], owed because the head changed), its merge bound to o/r#7 and its own pull request now o/r#8
+// (quality review of #11469, finding 1), and no run of the new generation: #8 inherits neither #7's
+// reruns nor its reason. The settle resets the task for #8 (resetForReplacement): #8's review round
+// (the reviewer at place 4) is joined with the tester's stale step, the tester's start is told why #8
+// owes them, #8's approval reads no for that reason, its merger is told to hold, and the merge is
+// bound to #8. The control is the same task bound to #8 already: the settle starts the carried rerun
+// told the task's own reason, joins nothing and tells the merger nothing.
+func TestASettleResetsATaskWhoseMergeAReplacementTook(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name      string
+		mergePull int64
+		reason    string
+		reruns    []int64
+		why       string
+		told      []string
+	}{
+		{name: "a replacement of the merge's pull request", mergePull: 7, reason: rpWhy, reruns: []int64{3, 4}, why: rpWhy, told: []string{rpHold(rpWhy)}},
+		{name: "control: the merge bound to its own pull request", mergePull: 8, reason: abWhyNewWork, reruns: []int64{3}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			start := rpAtMerge("h3", func(s *State) {
+				s.Tasks[0].Reruns, s.Tasks[0].RerunWhy, s.Tasks[0].MergePull = []int64{3}, abWhyNewWork, c.mergePull
+				s.Runs = nil
+			})
+			got, effects := rrStep(t, start, NewSettle(300))
+			a := got.Tasks[0]
+			owe, owed := rpStart(effects, Tester, 3)
+			if !owed || !strings.Contains(owe.Reason, "Task a waits at its merge: "+c.reason+".") {
+				t.Fatalf("the tester's start at place 3 owed %v told %q; want it told %q: %v", owed, owe.Reason, c.reason, effectKinds(effects))
+			}
+			if told := rpMerger(effects); !slices.Equal(a.Reruns, c.reruns) || a.RerunWhy != c.reason || a.MergePull != 8 ||
+				got.PullRequest.ResetWhy != c.why || got.PullRequest.Approval.Yes || !slices.Equal(told, c.told) {
+				t.Fatalf("the settle left reruns %v owed for %q on #%d, the approval yes %v for %q, the merger told %q; want reruns %v owed for %q on #8, approval no for %q, told %q",
+					a.Reruns, a.RerunWhy, a.MergePull, got.PullRequest.Approval.Yes, got.PullRequest.ResetWhy, told, c.reruns, c.reason, c.why, c.told)
+			}
+		})
+	}
+}
+
+// Within one generation the tester's rerun passes while the state holds o/r#8, a replacement whose
+// row records no reason, and the reviewer's rerun is owed next (deep review of #11469): its start is
+// told why task a's own reruns are owed (Task.RerunWhy), never the reason of whichever pull request
+// the state loaded. The control loads a pull request whose recorded reason differs from the task's:
+// the start still names the task's.
+func TestAStaleStepIsToldWhyItsOwnTasksRerunsAreOwed(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, loaded string }{
+		{name: "the loaded pull request records no reason", loaded: ""},
+		{name: "control: the loaded pull request records another reason", loaded: abWhyDismissed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			start := rpAtMerge("h2", func(s *State) {
+				s.PullRequest.ResetWhy, s.PullRequest.MergerTold = c.loaded, "hold@h2"
+				s.Tasks[0].Reruns, s.Tasks[0].RerunWhy, s.Tasks[0].MergePull = []int64{3, 4}, abWhyNewWork, 8
+				s.Runs = append(s.Runs, run(3, Tester, cTester, 2))
+				s.LastEffect = 3
+			})
+			pass := testerPass()
+			pass.Key, pass.Entry = "tester-rerun", 2
+			_, effects := rrStep(t, start, NewReport(400, pass))
+			owe, owed := rpStart(effects, Reviewer, 4)
+			if !owed || !strings.Contains(owe.Reason, "Task a waits at its merge: "+abWhyNewWork+".") {
+				t.Fatalf("after the tester's rerun passed the reviewer's start at place 4 owed %v told %q; want it told %q: %v",
+					owed, owe.Reason, abWhyNewWork, effectKinds(effects))
+			}
+		})
+	}
+}
+
+// A request's reason is its own reset's (deep review of #11469, finding 4): a dismissal during the
+// reviewer's rerun resets the approval for a dismissal, and a later push of new work while the
+// approval already reads no makes the tester's pass stale too. The tester's start, and the approval's
+// reason, name the head move, not the dismissal before it.
+func TestEachResetTellsItsOwnCause(t *testing.T) {
+	t.Parallel()
+	s, _ := rrReviewerAfterHeadMove(t, abAtMerge(abYes("h2")))
+	s, _ = rrStep(t, s, abReview(s, abPerson(23, DecisionApproved, "h3")))
+	s, _ = rrStep(t, s, abReview(s, abPerson(23, ReviewDismissed, "h3")))
+	if s.PullRequest.Approval.Yes || s.PullRequest.ResetWhy != abWhyDismissed {
+		t.Fatalf("after the dismissal the approval reads yes %v for %q; want no for %q", s.PullRequest.Approval.Yes, s.PullRequest.ResetWhy, abWhyDismissed)
+	}
+	move := abChange(abGitHub("h4"), "synchronize", true)
+	move.At = 400
+	s, effects := rrStep(t, s, move)
+	owe, owed := rpStart(effects, Tester, 3)
+	if !owed || !strings.Contains(owe.Reason, "Task a waits at its merge: "+abWhyNewWork+".") || s.PullRequest.ResetWhy != abWhyNewWork {
+		t.Fatalf("after the push of new work the tester's start at place 3 owed %v told %q, the approval's reason %q; want both to name %q: %v",
+			owed, owe.Reason, s.PullRequest.ResetWhy, abWhyNewWork, effectKinds(effects))
+	}
+}

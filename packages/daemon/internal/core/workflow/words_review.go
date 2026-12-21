@@ -34,6 +34,14 @@ func rerunWords(t Task, why string) string {
 		"the merger can merge once the stale steps pass again.", t.ID, why)
 }
 
+// replacedWhy is why t, standing at its merge, owes the review round of its own pull request
+// (resetForReplacement): that pull request replaced the one its merge stood on (Task.MergePull) and
+// holds no approval of its own.
+func replacedWhy(t Task) string {
+	return fmt.Sprintf("pull request %s replaced pull request %s and holds no approval of its own",
+		prName(t.PullRepo, t.PullNumber), prName(t.PullRepo, t.MergePull))
+}
+
 func prName(repo string, number int64) string {
 	return fmt.Sprintf("%s#%d", repo, number)
 }

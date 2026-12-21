@@ -1202,9 +1202,13 @@ type Store interface {
 	// KeepWaitedStart writes what the start of the step at a running task's place, which waits for
 	// its join or its agent, kept for the start after the wait.
 	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error
-	// SetTaskReruns writes the places of the task's steps that run again in place at its merge
-	// (PlanTask.Reruns; INFRA-3570 S3), nil for none. The workflow core alone writes them.
-	SetTaskReruns(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reruns []int64) error
+	// SetTaskReruns writes the places of the task's steps that run again in place at its merge, and
+	// why they are owed (PlanTask.Reruns, RerunWhy; INFRA-3570 S3), nil and "" for none. The workflow
+	// core alone writes them.
+	SetTaskReruns(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reruns []int64, why string) error
+	// SetMergePull writes the pull request the task's merge stands on (PlanTask.MergePull; INFRA-3570
+	// S3), 0 for none. The workflow core alone writes it.
+	SetMergePull(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, number int) error
 	// KeepStartAtNoAct writes the reason and person's re-admission the next start of a task
 	// waiting at no act names, which that start reads from the task's row before moving it.
 	KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string, r *Readmission) error
