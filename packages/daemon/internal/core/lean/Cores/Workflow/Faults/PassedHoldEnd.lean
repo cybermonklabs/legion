@@ -87,24 +87,31 @@ theorem facts :
       refusedOut ≠ (PullRequestRules.recorded passedCase event.pullRequest, []) := by
   decide +kernel
 
+private theorem recorded_no_technical_follow_up :
+    let normal := (PullRequestRules.recorded passedCase event.pullRequest, ([] : List Effect))
+    PullRequestRules.technicalAfter passedCase event (PullRequestRules.readAsked 5 event.pullRequest normal) =
+      normal := by decide +kernel
+
 /-- The plant ends the hold of a passed task, which holds no completion. -/
 theorem refutes_passed_holds : ¬ PassedHolds endsPassed := by
   intro h
   obtain ⟨hc, ho, hn, hI, hp, -, -, -, -, -, -, -, hne⟩ := facts
   have hcr : event.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
-  have h1 := h passedCase 5 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hI hp
+  have h1 := h passedCase 5 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate)
+    (PullRequestRules.technicalOnly_empty hc) hn hI hp
   rw [show NewPullRequest 5 event.pullRequest = event from rfl, endsPassed_at] at h1
-  exact hne h1
+  exact hne (h1.trans recorded_no_technical_follow_up)
 
 /-- The plant's answer is not the rule's. -/
 theorem refutes_rule : ¬ PullRequestEventRule endsPassed := by
   intro h
   obtain ⟨hc, ho, hn, hI, hp, -, -, -, -, -, -, -, hne⟩ := facts
   have hcr : event.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
-  have hs := passed_holds passedCase 5 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hI hp
+  have hs := passed_holds passedCase 5 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate)
+    (PullRequestRules.technicalOnly_empty hc) hn hI hp
   have h1 := h passedCase event rfl hc
   rw [← pull_request_event_rule passedCase event rfl hc, endsPassed_at] at h1
-  exact hne (h1.trans hs)
+  exact hne ((h1.trans hs).trans recorded_no_technical_follow_up)
 
 /-- The controls: the copy answers `passedCase` with the pull request recorded and nothing more, owing no start and
 leaving `a` as it was; a running task's held completion still ends, the implementer owed again at its place with the

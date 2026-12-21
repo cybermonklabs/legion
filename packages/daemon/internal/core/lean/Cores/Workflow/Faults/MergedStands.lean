@@ -243,13 +243,15 @@ theorem site1_control :
 
 /-- The facts a site 5 refutation reads, for the plant `f` at a state `s` whose task `b` passed and its own pull
 request `pr`: the event is own, no review, and names `b`, at index 0, which stands at implementing and whose steps
-passed; and `f`'s answer is not the pull request recorded and nothing more. -/
+passed; and `f`'s answer differs from the recorded pull request followed by the rule's technical work. -/
 def Site5 (f : State → Event → State × List Effect) (s : State) (pr : PullRequest) (tells : Bool) : Prop :=
   PullRequestRules.Own s (prEvent pr tells).pullRequest ∧ (prEvent pr tells).pullRequest.cause ≠ CauseReview ∧
     PullRequestRules.namedTask s (prEvent pr tells).pullRequest = some 0 ∧
     standing (s.tasks.getD 0 default) = Implementing ∧
     stepsPassed (s.tasks.getD 0 default) = true ∧
-    f s (prEvent pr tells) ≠ (PullRequestRules.recorded s (prEvent pr tells).pullRequest, [])
+    f s (prEvent pr tells) ≠ PullRequestRules.technicalAfter s (prEvent pr tells)
+      (PullRequestRules.readAsked 200 (prEvent pr tells).pullRequest
+        (PullRequestRules.recorded s (prEvent pr tells).pullRequest, []))
 
 instance (f : State → Event → State × List Effect) (s : State) (pr : PullRequest) (tells : Bool) :
     Decidable (Site5 f s pr tells) := by unfold Site5; infer_instance
@@ -289,7 +291,7 @@ theorem refutes_of {f : State → Event → State × List Effect} {s : State} {p
     (hf : Site5 f s pr tells) : ¬ HeldCompletion.PassedHolds f := by
   intro h
   obtain ⟨ho, hc, hn, hI, hp, hne⟩ := hf
-  exact hne (h s 200 (prEvent pr tells).pullRequest 0 ho hc rfl hn hI hp)
+  exact hne (h s 200 (prEvent pr tells).pullRequest 0 ho hc rfl rfl hn hI hp)
 
 /-- Open at the passed head, `stepOld` moves the passed task. -/
 theorem refutes_open : ¬ HeldCompletion.PassedHolds stepOld := refutes_of site5_facts.1
@@ -308,7 +310,7 @@ theorem refutes_pull_request : ¬ PullRequestEventRule stepNoGuard := by
   obtain ⟨ho, hc, hn, hI, hp, hne⟩ := site5_facts.2.2.2.2.1
   have h1 := h (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl rfl
   rw [← pull_request_event_rule (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl rfl] at h1
-  exact hne (h1.trans (HeldCompletion.passed_holds _ 200 _ 0 ho hc rfl hn hI hp))
+  exact hne (h1.trans (HeldCompletion.passed_holds _ 200 _ 0 ho hc rfl rfl hn hI hp))
 
 /-- info: 'Workflow.Faults.MergedStands.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms controls

@@ -68,12 +68,14 @@ def mergingPull : PullRequest := (Witnesses.Round.atMerge (Witnesses.Round.appro
 def mergeRead : PullRequestEvent :=
   { task := "a", tells := false, cause := CauseMergeState, pullRequest := mergingPull }
 
-/-- What the old rule does at the fact `p` of the task at index 0 of `s`: `p` names it, its cause is one only the round
-reads, its round neither stands nor is held, and the old rule changes the state or emits an effect. -/
+/-- The event names the task at index 0, its round neither stands nor is held, and the old
+rule's answer differs from the technical work alone. -/
 def Fires (s : State) (p : PullRequestEvent) : Prop :=
   PullRequestRules.namedTask s p = some 0 ∧ roundOnly p.cause = true ∧
     roundStands (s.tasks.getD 0 default) = false ∧ roundHeld (s.tasks.getD 0 default) = false ∧
-    stepOld s (NewPullRequest 300 p) ≠ (s, [])
+    stepOld s (NewPullRequest 300 p) ≠ PullRequestRules.technicalAfter s (NewPullRequest 300 p)
+      (PullRequestRules.readAsked 300 p ((PullRequestRules.answeredBy s 300 p).s,
+        (PullRequestRules.answeredBy s 300 p).effects))
 
 instance (s : State) (p : PullRequestEvent) : Decidable (Fires s p) := by unfold Fires; infer_instance
 
