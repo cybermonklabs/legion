@@ -4790,7 +4790,8 @@ const (
 
 // repairsObligation says whether s sends a phase worker's open step obligation (the core's
 // debt, workflowcore.StepEntryRepairs) rather than the entry its claim is behind: its claim's
-// counters and pending delivery are no test of whether that debt is still owed.
+// counters and the task it holds of its phase are no test of whether that debt is still owed;
+// only a task or a start of the exact step entry is (phaseWorker.entryCovered).
 func (s entrySend) repairsObligation() bool {
 	return s == resendOpenStepEntry || s == judgeOpenReviewEntry
 }
@@ -5126,9 +5127,7 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		c := claimRun.Claim
 		checkLoss := (c == nil || c.State == supervise.StateFailed || c.State == supervise.StateQueued ||
 			c.State == supervise.StateSuspended) && workflow.OwedEntry(claimRun, held.root, held.role, held.run.Entry.Entry)
-		candidates = append(candidates, workflowcore.StepEntryCandidate{
-			Run: &held.run, Tree: held.root.Key, Phase: held.deliveryPhase, CheckLoss: checkLoss,
-		})
+		candidates = append(candidates, workflowcore.StepEntryCandidate{Run: &held.run, CheckLoss: checkLoss})
 	}
 	repairs, err := workflowcore.StepEntryRepairs(ctx, tx, a.store, a.project, candidates)
 	if err != nil {
@@ -5160,7 +5159,7 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 				continue
 			}
 			if repair.Ref.Episode != 0 {
-				if repair.Pending || held.entryCovered(run) {
+				if held.entryCovered(run) {
 					continue
 				}
 				send = resendOpenStepEntry
@@ -5251,7 +5250,8 @@ func (held *phaseWorker) currentEntry(c *record.RoleClaim) bool {
 }
 
 // entryCovered reads the current member's delivery, not another role or task
-// of the same claim. A joined member is queued under the phase of its lead.
+// of the same claim: the task the claim holds and still works, or a start queued
+// for it. A joined member is queued under the phase of its lead.
 func (held *phaseWorker) entryCovered(run record.RoleRun) bool {
 	entry := held.run.Entry.Entry
 	given := workflow.GivenEntry(run, held.role)
@@ -5266,6 +5266,13 @@ func (held *phaseWorker) entryCovered(run record.RoleRun) bool {
 			cmp.Or(gotBranch, claim.IssueBranch(held.issue.Key)) == branch
 	}
 	generation := held.issue.GenerationOf("start", held.role)
+	if c != nil && c.Pending != nil && c.PendingHasText && c.Tree == held.root.Key {
+		p := c.Pending
+		if p.StillWorked(generation, held.deliveryPhase, c.State) && cmp.Or(p.Role, c.Role) == held.role &&
+			(p.Entry == entry || p.PhaseAssignment && p.PhaseAssignmentEntry == entry) && matchesWork(p.PlanTask, p.Branch) {
+			return true
+		}
+	}
 	var lastStart, stop int64
 	if c != nil {
 		lastStart = c.LastStartRow

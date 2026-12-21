@@ -1,7 +1,6 @@
 package workflowcore
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -188,8 +186,6 @@ func (c composedCore) keepAcceptedRows(ctx context.Context, tx pgx.Tx, subject s
 // would send because its claim is behind.
 type StepEntryCandidate struct {
 	Run       *record.Run
-	Tree      string
-	Phase     phase.Phase
 	CheckLoss bool
 }
 
@@ -197,12 +193,12 @@ type StepEntryCandidate struct {
 // that the run's report or the core's loss policy leaves nothing to resend.
 // ReviewRound marks the obligation of a reviewer whose own completion stands on
 // the run: the review round judges it before any resend (internal/workflow's
-// Engine.JudgeOwedReview).
+// Engine.JudgeOwedReview). Whether the run's claim already holds that entry's
+// task is admission's to read from the claim it has (admit's entryCovered).
 type StepEntryRepair struct {
 	Ref          record.ObligationRef
 	Fresh        bool
 	Reason       string
-	Pending      bool
 	ReviewRound  bool
 	NoLegacySend bool
 }
@@ -232,17 +228,10 @@ func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, proj
 			generations = append(generations, int64(c.Run.Ref.Generation()))
 		}
 	}
-	rows, err := tx.Query(ctx, `select o.issue, o.subject, o.episode, k.kind, k.effect,
-		coalesce(p.phase, ''), coalesce(p.plan_task, ''), coalesce(p.branch, ''), coalesce(c.tree, '')
+	rows, err := tx.Query(ctx, `select o.issue, o.subject, o.episode, k.kind, k.effect
 		from unnest($2::text[], $3::bigint[]) s(issue, generation)
 		join core_live_obligations o on o.project = $1 and o.issue = s.issue and o.generation = s.generation
 		join core_effects k on k.core = o.core and k.subject = o.issue and k.id = o.episode
-		left join claims c on c.token = k.effect#>>'{Workflow,Owe,Claim}'
-		left join pending_task_deliveries p on p.claim_token = c.token and p.generation = o.generation
-			and p.task <> '' and not p.news_only and (p.confirmed_at is null or c.state = 'working')
-			and coalesce(nullif(p.role, ''), c.role) = k.effect#>>'{Workflow,Owe,Role}'
-			and (to_jsonb(p.entry) = k.effect#>'{Workflow,Owe,Entry}' or p.phase_assignment_id = p.delivery_id
-				and to_jsonb(p.phase_assignment_entry) = k.effect#>'{Workflow,Owe,Entry}')
 		where o.core = $4 and o.kind = $5 and k.kind in ('owe_entry', 'owe_task')
 		and not exists (select 1 from core_events d where d.core = o.core and d.subject = o.issue
 			and d.key = 'delivered:' || o.episode::text)`, project, issues, generations, Name, workflow.ObligationStep)
@@ -250,10 +239,9 @@ func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, proj
 		return nil, fmt.Errorf("read open step obligations of %s: %w", project, err)
 	}
 	type detail struct {
-		id                                composed.ID
-		effect                            workflow.Effect
-		issue, heldTask, heldBranch, tree string
-		heldPhase                         phase.Phase
+		id     composed.ID
+		effect workflow.Effect
+		issue  string
 	}
 	var plansNeeded map[string]struct{}
 	details, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (detail, error) {
@@ -261,7 +249,7 @@ func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, proj
 		var kind string
 		var d detail
 		d.id.Kind = workflow.ObligationStep
-		if err := row.Scan(&d.issue, &d.id.Subject, &d.id.Episode, &kind, &raw, &d.heldPhase, &d.heldTask, &d.heldBranch, &d.tree); err != nil {
+		if err := row.Scan(&d.issue, &d.id.Subject, &d.id.Episode, &kind, &raw); err != nil {
 			return d, err
 		}
 		var kept composed.WorkflowEffect
@@ -351,13 +339,9 @@ func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, proj
 		if matching == nil {
 			matching = make(map[composed.ID]match)
 		}
-		task := c.Run.Ref.Task().String()
-		pending := d.heldPhase != "" && d.heldPhase == c.Phase && d.tree == c.Tree &&
-			(d.heldTask == task || d.heldTask == "" && task == plan.DefaultTask) &&
-			cmp.Or(d.heldBranch, claim.IssueBranch(d.issue)) == c.Run.Branch
 		next := match{run: c.Run.Ref, role: claim.Role(o.Role), claim: claim.Token(o.Claim), noPlan: o.Task == "", started: c.Run.StartedAt,
 			repair: StepEntryRepair{
-				Ref: record.ObligationRef{Kind: d.id.Kind, Subject: d.id.Subject, Episode: d.id.Episode}, Fresh: o.Fresh, Pending: pending,
+				Ref: record.ObligationRef{Kind: d.id.Kind, Subject: d.id.Subject, Episode: d.id.Episode}, Fresh: o.Fresh,
 			}}
 		if d.effect.Kind == workflow.EffectOweEntry {
 			next.repair.Reason = o.Reason

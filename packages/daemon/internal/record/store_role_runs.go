@@ -208,7 +208,11 @@ func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Tok
 // retro) and the retro run and production check look the claim was left serving
 // (serving_retro_run, serving_check_look, serving_check_opened_at): their one reader is the
 // close's notice to a kept turn, which tells no turn of a retro or of an open look that its phase
-// work stops (workflow's phaseTurn).
+// work stops (workflow's phaseTurn). So are the plan task, the branch and the phase assignment the
+// task is of (plan_task, branch, phase_assignment_id read against the delivery id as the claim
+// store reads it, phase_assignment_entry), and whether its text is written (a nonempty task; the
+// text itself is not read): together they say the claim already holds the task of the exact step
+// entry an open step obligation owes (admit's entryCovered).
 //
 // The task is read as the entry it is of, the two moments of its handshake — queued when the
 // delivery was written, confirmed when a turn of the claim's worker took it — and whether a let-go
@@ -232,7 +236,8 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		d.claim_token is not null, coalesce(d.delivery_id, ''), coalesce(d.generation, 0), coalesce(d.phase, ''), coalesce(d.entry, 0),
 		coalesce(d.role, ''), d.queued_at, d.confirmed_at,
 		coalesce(d.interrupted, false), coalesce(d.news_only, false), coalesce(d.check_look, 0), d.check_opened_at, coalesce(d.look_id, ''),
-		coalesce(d.retro_run, 0)
+		coalesce(d.retro_run, 0), coalesce(d.task <> '', false), coalesce(d.plan_task, ''), coalesce(d.branch, ''),
+		coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0)
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token where c.token = any($1)`, tokens)
 	if err != nil {
 		return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
@@ -267,6 +272,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		// a claim that served no look has none, and the zero time left in its look is what says so.
 		var servingOpened *time.Time
 		var servingRetro, taskRetro uint64
+		var assignmentID string
 		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.SuspendedBy, &held.LastStartRow, &held.RetiredAtWriteMark,
 			&held.Role, &held.GivenEntry, &roleEntries, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
 			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &backgroundSince, &reminder,
@@ -274,7 +280,8 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 			&held.Session, &held.CompletedPhase.Session, &held.CompletedPhase.Generation, &held.CompletedPhase.Phase, &held.CompletedPhase.PlanTask, &held.CompletedPhase.Entry,
 			&held.WorkRevision, &held.CompletedPhase.Revision,
 			&pending, &task.ID, &task.Generation, &task.Phase, &task.Entry, &task.Role, &queued, &confirmed, &task.Interrupted, &task.NewsOnly,
-			&task.CheckLook.Look, &lookOpened, &task.LookID, &taskRetro); err != nil {
+			&task.CheckLook.Look, &lookOpened, &task.LookID, &taskRetro,
+			&held.PendingHasText, &task.PlanTask, &task.Branch, &assignmentID, &task.PhaseAssignmentEntry); err != nil {
 			return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
 		}
 		roles, err := supervise.DecodeRoleEntries(roleEntries)
@@ -321,6 +328,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 				task.CheckLook.OpenedAt = *lookOpened
 			}
 			task.RetroRun = supervise.RetroRun(taskRetro)
+			task.PhaseAssignment = assignmentID != "" && assignmentID == task.ID
 			held.Pending = &task
 		}
 		found(claim.Token(token), &held)
