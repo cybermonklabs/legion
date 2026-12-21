@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Dispatch contract defines the targeted `goal.wake` event and the goal-measures report.
+time: 2026-12-21T22:06:15Z
+custom:
+  Issue: INFRA-9410

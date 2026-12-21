@@ -92,6 +92,11 @@ func TestGoalWakeWorkerFiresEachTerminalSourceAndRepeatsOnlyUntilTheHolderWrites
 			t.Fatal(err)
 		}
 	}
+	// The initial probes ran while all five targets were still open.
+	// A previously ended PR is the positive control for the initial probe.
+	if err := service.sendDueGoalWakes(ctx, checkAt.Add(-2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	appendTerminal := func(owner, kind, id string) {
 		t.Helper()
 		tx, err := db.Pool.Begin(ctx)
@@ -110,6 +115,14 @@ func TestGoalWakeWorkerFiresEachTerminalSourceAndRepeatsOnlyUntilTheHolderWrites
 	appendTerminal(issue, "ask.answered", answerAsk)
 	appendTerminal(issue, "ask.resolved", resolveAsk)
 	appendTerminal("WK-2", "issue.closed", "WK-2")
+	// The close can commit after the initial wait probe, even when its event was
+	// timestamped earlier than the wait. The terminal row is authoritative now.
+	if _, err := db.Pool.Exec(ctx, `
+		update issues set status = 'done' where key = 'WK-2';
+		update plan_goal_wait_inputs set happened_at = happened_at - interval '1 hour' where kind = 'issue' and ref = 'WK-2';
+	`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Pool.Exec(ctx, `update pull_request_heads set state = 'merged' where number = 3;
 		update pull_request_heads set state = 'closed' where number = 4`); err != nil {
 		t.Fatal(err)

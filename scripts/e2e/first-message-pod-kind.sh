@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the first-message or released-architect goal-wake proof in a real kind issue pod.
+# Run first-message and released-architect goal-wake proofs in real kind issue pods.
 # Needs Docker, kubectl, curl, jq, bun, openssl and the head worker image by digest
 # (LEGION_E2E_IMAGE, else the image kind_sandbox_worker_image names for this head).
 # The live_rig_proof driver runs in that image on the kind network beside an isolated PostgreSQL.
@@ -14,16 +14,12 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
 . "$root/scripts/e2e/lib/kind-broker.sh"
-control=
+# shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
+. "$root/scripts/e2e/lib/run-verdict.sh"
 case "$#:${1:-}" in
-  0:) test_name=TestFirstMessageInIssuePod ;;
-  1:released-goal-wake) test_name=TestReleasedArchitectTakesItsGoalWakeInIssuePod ;;
-  1:released-goal-wake-wrong-item)
-    test_name=TestReleasedArchitectTakesItsGoalWakeInIssuePod
-    control=wrong-item
-    ;;
+  0: | 1:first-message | 1:released-goal-wake | 1:released-goal-wake-wrong-item) ;;
   *)
-    echo 'usage: first-message-pod-kind.sh [released-goal-wake | released-goal-wake-wrong-item]' >&2
+    echo 'usage: first-message-pod-kind.sh [first-message | released-goal-wake | released-goal-wake-wrong-item]' >&2
     exit 2
     ;;
 esac
@@ -41,9 +37,11 @@ mkdir -p "$base"
 work=$(mktemp -d "$base/first-message-pod.XXXXXXXX")
 evidence=${FIRST_MESSAGE_POD_EVIDENCE_DIR:-$(mktemp -d "$base/first-message-pod-evidence.XXXXXXXX")}
 mkdir -p "$evidence" "$work/tmp" "$work/storage"
+evidence=$(cd "$evidence" && pwd)
 pg="first-message-pod-pg-$$"
 cleanup() {
   local status=$?
+  status=$(run_status "$status")
   if [ "$status" -ne 0 ] && [ -n "$kind_cluster" ]; then
     kind_k -n legion logs --all-containers --prefix --tail=-1 -l legion.dev/project \
       >"$evidence/pod-logs.txt" 2>&1 || echo "could not read all pod logs" >&2
@@ -85,21 +83,78 @@ pg_max=$(docker exec "$pg" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres
 printf 'POSTGRES-MAX-CONNECTIONS %s\n' "$pg_max"
 host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
-docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
-  --cpus 4 --memory 8g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
-  "${git_mount[@]}" -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" \
-  -e HOME="$work" -e TMPDIR="$work/tmp" \
-  -e FIRST_MESSAGE_POD_EVIDENCE_DIR="$evidence" -e LEGION_OMP_PATH=/opt/omp/bin/omp \
-  -e LEGION_TEST_PG_DSN='postgres://postgres:pw@127.0.0.1:5432/postgres?sslmode=disable' \
-  -e LEGION_E2E_STREAM_HOST="$host" -e LEGION_E2E_IMAGE="$image" \
-  -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="kind-$kind_cluster" \
-  -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
-  -e LEGION_E2E_RACE="${LEGION_E2E_RACE:-}" \
-  -e LEGION_E2E_RELEASED_GOAL_WAKE_CONTROL="$control" \
-  -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$image" -c \
-  'set -euo pipefail; root=$1; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "first message issue pod" first-message-pod "^$2\$" "$FIRST_MESSAGE_POD_EVIDENCE_DIR" pass standin' \
-  first-message-pod "$root" "$test_name"
-# The proof went through the broker: the daemon registered at least one role's session there.
-registrations=$(kind_broker_registrations)
-[ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
-note "the broker wrote $registrations registrations of pods' sessions"
+registrations=0
+run_case() {
+  local name=$1 out=$2 prebuilt=${3:-} test_name control='' expect=pass count
+  if [ "$name" = first-message ]; then
+    test_name=TestFirstMessageInIssuePod
+  else
+    test_name=TestReleasedArchitectTakesItsGoalWakeInIssuePod
+    if [ "$name" = released-goal-wake-wrong-item ]; then
+      control=wrong-item
+      expect=fail
+    fi
+  fi
+  mkdir -p "$out"
+  note "$name: evidence in $out"
+  docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
+    --cpus 4 --memory 8g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
+    "${git_mount[@]}" -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" \
+    -e HOME="$work" -e TMPDIR="$work/tmp" \
+    -e FIRST_MESSAGE_POD_EVIDENCE_DIR="$out" -e LEGION_OMP_PATH=/opt/omp/bin/omp \
+    -e LEGION_TEST_PG_DSN='postgres://postgres:pw@127.0.0.1:5432/postgres?sslmode=disable' \
+    -e LEGION_E2E_STREAM_HOST="$host" -e LEGION_E2E_IMAGE="$image" \
+    -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
+    -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
+    -e LEGION_E2E_RACE="${LEGION_E2E_RACE:-}" \
+    -e LEGION_E2E_RELEASED_GOAL_WAKE_CONTROL="$control" \
+    -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$image" -c '
+      set -euo pipefail
+      root=$1 name=$2 test_name=$3 expect=$4 prebuilt=$5
+      . "$root/scripts/e2e/lib/live-rig.sh"
+      if [ -n "$prebuilt" ] && [ "$name" != first-message ]; then
+        export LIVE_RIG_PREBUILT="$prebuilt" LEGION_E2E_NATS_BIN="$prebuilt/nats-server"
+      fi
+      live_rig_proof "$name rig" "$name" "^$test_name\$" "$FIRST_MESSAGE_POD_EVIDENCE_DIR" "$expect" standin
+      if [ -n "$prebuilt" ] && [ "$name" = first-message ]; then
+        # Keep the builds before the rig removes its work directory at exit.
+        ln "$driver" "$prebuilt/driver"
+        ln "$work/envoy-listener" "$work/bin/nats-server" "$prebuilt/"
+        cp "$evidence/grants.json" "$prebuilt/grants.json"
+      fi
+    ' first-message-pod "$root" "$name" "$test_name" "$expect" "$prebuilt"
+  if [ "$expect" = fail ]; then
+    grep -qxF FAIL "$out/proof.log" &&
+      grep -qE -- "^--- FAIL: $test_name \(" "$out/proof.log" &&
+      grep -qE '^[[:blank:]]+released_goal_wake_kind_live_test\.go:[[:digit:]]+: wrong goal wake reached the continued session: item ' "$out/proof.log" ||
+      fail "$name did not fail at the wrong goal wake assertion; see $out/proof.log"
+    note "$name: expected assertion failed (wrong goal wake reached the continued session)"
+  fi
+  count=$(kind_broker_registrations)
+  [ "${count:-0}" -gt "$registrations" ] ||
+    fail "$name: the broker wrote no new pod session registration; see $evidence/fake-broker.log"
+  note "$name: the broker wrote $((count - registrations)) pod session registrations"
+  registrations=$count
+}
+
+clear_case_pods() {
+  # The next case gets the node's resources, not pods and volumes left by the previous daemon.
+  kind_k -n legion delete sandboxes --all --cascade=foreground --timeout=300s
+  kind_k -n legion delete pods,pvc --all --timeout=300s
+}
+
+if [ "$#" -eq 0 ]; then
+  mkdir "$work/rig-build"
+  run_case first-message "$evidence/first-message" "$work/rig-build"
+  clear_case_pods
+  run_case released-goal-wake-wrong-item "$evidence/released-goal-wake-wrong-item" "$work/rig-build"
+  clear_case_pods
+  run_case released-goal-wake "$evidence/released-goal-wake" "$work/rig-build"
+else
+  run_case "$1" "$evidence"
+  # The standalone control itself is a failing witness.
+  if [ "$1" = released-goal-wake-wrong-item ]; then
+    exit 1
+  fi
+fi
+run_end

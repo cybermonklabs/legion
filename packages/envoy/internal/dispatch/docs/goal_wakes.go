@@ -60,22 +60,24 @@ func (s *Service) goalWakePass(ctx context.Context) time.Time {
 }
 
 // Each input is removed in the statement that schedules its matching waits. The initial probe
-// handles items that commit after that statement, including waits on already-terminal targets.
+// handles items that commit later. A terminal event can have an earlier timestamp than a wait
+// whose first probe missed its commit; schedule another probe, not a stale terminal reason.
 const scheduleTerminalGoalWakes = `
 	with inputs as materialized (
 		select id, kind, ref, reason, happened_at from plan_goal_wait_inputs order by id limit $1 for update skip locked
 	), matches as (
 		select distinct on (g.goal_id, i.item_id, i.revision)
-			g.goal_id, i.issue_key, i.item_id, i.revision, n.reason
+			g.goal_id, i.issue_key, i.item_id, i.revision,
+			case when i.updated_at <= n.happened_at then n.reason end as reason
 		from inputs n join plan_owner_items i on i.waits_on->>'kind' = n.kind and i.waits_on->>'ref' = n.ref
 		join dispatch_goals g on g.issue_key = i.issue_key and g.ended_at is null
-		where i.state = 'waiting' and i.archived_at is null and i.updated_at <= n.happened_at
-		order by g.goal_id, i.item_id, i.revision, n.id
+		where i.state = 'waiting' and i.archived_at is null
+		order by g.goal_id, i.item_id, i.revision, (i.updated_at <= n.happened_at) desc, n.id
 	), queued as (
 		insert into plan_goal_wakes (goal_id, issue_key, item_id, revision, terminal, reason, due_at)
 		select goal_id, issue_key, item_id, revision, true, reason, $2 from matches
 		on conflict (goal_id, item_id, revision) where terminal do update set reason = excluded.reason
-		where plan_goal_wakes.event_id is null and plan_goal_wakes.reason is null
+		where plan_goal_wakes.event_id is null and plan_goal_wakes.reason is null and excluded.reason is not null
 	)
 	delete from plan_goal_wait_inputs i using inputs n where i.id = n.id`
 

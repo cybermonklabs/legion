@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Codex Dispatch tool recognizes `goal-measures` as a session command. Dispatch limits the report to issues visible to the caller.
+time: 2026-12-21T22:06:15Z
+custom:
+  Issue: INFRA-9410
