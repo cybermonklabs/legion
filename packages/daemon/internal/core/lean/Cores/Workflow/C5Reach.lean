@@ -382,7 +382,7 @@ theorem WaitOK.fields {t u : Task} (h : WaitOK s src t) (h1 : u.id = t.id) (h2 :
   rw [h1, h2]
   exact h hs hw
 
-theorem WaitOK.src {u : Task} (h : src u.id u.«at») : WaitOK s src u := fun _ _ => Or.inr h
+theorem WaitOK.of_src {u : Task} (h : src u.id u.«at») : WaitOK s src u := fun _ _ => Or.inr h
 
 theorem waitOK_default : WaitOK s src (default : Task) := WaitOK.of_state (by decide)
 
@@ -555,7 +555,7 @@ theorem SrcAt.put {a b : Stepping} {ti : Nat} {u : Task} (h : SrcAt s src a ti)
 theorem SrcAt.waitOK {a : Stepping} {ti : Nat} {u : Task} (h : SrcAt s src a ti)
     (hu : u.id = (a.s.tasks.getD ti default).id ∧ u.«at» = (a.s.tasks.getD ti default).«at») :
     ti < a.s.tasks.length → WaitOK s src u := fun hi =>
-  WaitOK.src (by rw [hu.1, hu.2]; exact h hi)
+  WaitOK.of_src (by rw [hu.1, hu.2]; exact h hi)
 
 theorem waits_waitAttestation {st : Stepping} {ti : Nat} (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) :
     Waits s src (waitAttestation st ti).s.tasks ∧ SrcAt s src (waitAttestation st ti) ti := by
