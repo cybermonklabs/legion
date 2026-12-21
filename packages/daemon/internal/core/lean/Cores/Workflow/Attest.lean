@@ -928,10 +928,12 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
     let mut head := row.commit
     if step.phase == Reviewing && row.decision.state == DecisionApproved then
       head := row.decision.head
+    if step.phase == Testing && row.serialKnown && row.testedHead != "" then
+      head := row.testedHead
     if head == "" && t.pullState != "" then
       head := t.pullHead
-    -- The loader's ancestry fact is about the passed head it read (WF-OM1): a new passed head drops it (INFRA-6532,
-    -- ProgressProof's control_flag_outlives_head).
+    -- The loader's ancestry fact is about the passed head it read (WF-OM1): a new passed head drops it
+    -- (ProgressProof's control_flag_outlives_head).
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }

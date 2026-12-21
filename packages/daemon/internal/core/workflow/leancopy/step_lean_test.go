@@ -510,6 +510,36 @@ func generateTesting(seed uint64) (workflow.State, []workflow.Event) {
 			Checks: []string{"unit"}, States: []workflow.CheckState{{Check: "unit", State: "no", Reason: "failed"}}}}
 	}
 
+	// One attesting run in four whose report already waits has a later run of the tester's step, and
+	// the states at the tested head pass: the decision at the first event settles the report's pending
+	// rows, which name the earlier entry.
+	firstCause := ""
+	if attesting && !reports && r.IntN(4) == 0 {
+		t.PullState, t.PullHead, t.PullReadAt, t.Wait = workflow.PullRequestOpen, commit, 0, ""
+		row := &s.Rows[len(s.Rows)-1]
+		row.Verdict, row.SerialKnown, row.TestedHead = "", true, commit
+		testedHead = commit
+		if !slices.ContainsFunc(s.Runs, func(run workflow.Run) bool { return run.Task == t.ID && run.Entry == 2 }) {
+			s.Runs = append(s.Runs, caseRun(t.ID, t.At, workflow.Tester, 2))
+		}
+		s.Tested = []workflow.TestedStates{{Task: t.ID, Repo: genRepo, Head: commit, FenceReached: true, SetKnown: true,
+			Checks: []string{"unit"}, States: []workflow.CheckState{{Check: "unit", State: "yes"}}}}
+		firstCause = workflow.CauseState
+	}
+
+	// One attesting run in three whose report already waits, of the rest, named no commit, and the pull
+	// request moved after the report, which a read shows: the states at the head the report tested pass,
+	// and the pass records that head, not the pull head now.
+	if attesting && !reports && firstCause == "" && r.IntN(3) == 0 {
+		t.PullState, t.PullHead, t.PullReadAt, t.Wait = workflow.PullRequestOpen, "h9", 250, ""
+		row := &s.Rows[len(s.Rows)-1]
+		row.Commit, row.Verdict, row.SerialKnown, row.TestedHead = "", "", true, commit
+		testedHead = commit
+		s.Tested = []workflow.TestedStates{{Task: t.ID, Repo: genRepo, Head: commit, FenceReached: true, SetKnown: true,
+			Checks: []string{"unit"}, States: []workflow.CheckState{{Check: "unit", State: "yes"}}}}
+		firstCause = workflow.CauseState
+	}
+
 	var events []workflow.Event
 	if reports {
 		events = append(events, workflow.NewReport(at, rep))
@@ -531,6 +561,9 @@ func generateTesting(seed uint64) (workflow.State, []workflow.Event) {
 		when += core.Time(1 + r.IntN(20))
 		cause := pick(workflow.CauseState, workflow.CauseHeadMove, workflow.CauseHeadRead, workflow.CauseHeadUnread,
 			workflow.CauseHeadUnread, workflow.CauseWaitBound, workflow.CauseWaitBound, "other")
+		if firstCause != "" {
+			cause, firstCause = firstCause, ""
+		}
 		var w workflow.TestingWait
 		if cause == workflow.CauseHeadUnread || cause == workflow.CauseWaitBound {
 			w = wait
@@ -2460,6 +2493,8 @@ var stepRules = []string{
 	"testing: another report's bound stays pending at a wait-bound",
 	"testing: a wait-bound after a later run of the step still decides its report",
 	"testing: a report taken while its task waits asks its bound", "testing: a wait-bound while the task waits tells the task-wait",
+	"testing: a states decision settles pending evidence of an earlier entry",
+	"testing: a states pass with no commit records the tested head, not the moved pull head",
 }
 
 // genWaitingTester is the core's waitingTester read from s: t runs at a step of testing and waits on
@@ -2528,6 +2563,10 @@ func testingReached(seen map[string]bool, before workflow.State, e workflow.Even
 		for i, a := range before.Evidence {
 			if a.Verdict == "" && after.Evidence[i].Verdict != "" {
 				seen["testing: pending evidence settled"] = true
+				if latest, ran := genLatest(before.Runs, a.Attester, a.Position, workflow.Tester); ran &&
+					before.Runs[latest].Entry > a.Entry && e.Kind == workflow.EventTesting {
+					seen["testing: a states decision settles pending evidence of an earlier entry"] = true
+				}
 			}
 		}
 	}
@@ -2566,6 +2605,10 @@ func testingReached(seen map[string]bool, before workflow.State, e workflow.Even
 		switch f.Step.Result {
 		case workflow.ResultPassed:
 			seen["testing: the states pass the step"] = true
+			if moved, held := genTask(after.Tasks, t.ID); held && row.Commit == "" && row.TestedHead != "" &&
+				t.PullHead != row.TestedHead && moved.JoinedHead == row.TestedHead {
+				seen["testing: a states pass with no commit records the tested head, not the moved pull head"] = true
+			}
 		case workflow.ResultFailed:
 			seen["testing: the states return the work"] = true
 			if row.ReturnTo > 0 && f.Step.ReturnedTo == row.ReturnTo {

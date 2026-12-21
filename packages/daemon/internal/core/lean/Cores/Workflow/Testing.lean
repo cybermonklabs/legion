@@ -263,13 +263,14 @@ def namedReturn (issue : String) (t : Task) (row : Row) : Int64 :=
   if row.returnTo <= 0 || returnRefusal issue t t.«at» Testing row.returnTo != "" then 0
   else row.returnTo
 
-/-- Go's `settleTesterEvidence`. -/
-def settleTesterEvidence (st : Stepping) (ti : Nat) (row : Row) (entry : Run) (fails : Bool) : Stepping := Id.run do
+/-- Go's `settleTesterEvidence`: it reads the attester's pending rows at the step of any entry, since only the standing
+report keeps rows pending there and a later run of the step, which leaves that report standing, has a later entry. -/
+def settleTesterEvidence (st : Stepping) (ti : Nat) (row : Row) (_entry : Run) (fails : Bool) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let mut st := st
   let mut i := 0
   for a in st.s.evidence do
-    if a.attester != t.id || a.position != t.«at» || a.entry != entry.entry || a.verdict != "" then
+    if a.attester != t.id || a.position != t.«at» || a.verdict != "" then
       i := i + 1
       continue
     let verdict :=
