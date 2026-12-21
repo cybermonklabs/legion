@@ -815,9 +815,9 @@ type TestHooks struct {
 	Applied func(ctx context.Context, source, eventID string, fact Fact)
 	// Transact is the transaction a test runs the fact in, in place of the runner's
 	// (store.TransactScoped); nil keeps the runner's. testpg.TransactUnserialized is the one a test
-	// gives to take away the pool's fact gate and the barrier the fact takes before its handlers, so
-	// only the identity lock can put a fact that keeps and a recorder in series up to a handler that
-	// asks for the barrier.
+	// gives to take away the pool's fact gate and the barrier throughout the fact's transaction,
+	// its handlers included, so only the identity lock can put a fact that keeps and a recorder in
+	// series.
 	Transact func(ctx context.Context, pool store.TxPool, write func(context.Context, pgx.Tx) error) error
 }
 

@@ -18,8 +18,8 @@ import (
 // core_subjects row. So an apply that waits on the barrier holds no row of the core and no
 // pull-request key. It is held where the apply's own transaction takes the barrier (a direct
 // apply, store.TransactScoped) and where the core's lock of the composition takes it (an apply in a
-// transaction the runner marked and that holds no barrier yet, testpg.TransactUnserialized, which
-// intake's test hook TestHooks.Transact runs a fact in).
+// transaction the runner marked and that holds no barrier yet, testpg.TransactNoBarrierYet). Neither
+// case runs in a waived transaction (testpg.TransactUnserialized), in which no take sends anything.
 func TestAComposedApplyWaitingOnTheBarrierHoldsNoRowOfTheCore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -31,7 +31,7 @@ func TestAComposedApplyWaitingOnTheBarrierHoldsNoRowOfTheCore(t *testing.T) {
 			return err
 		}},
 		{"an apply whose lock of the composition takes the barrier", func(ctx context.Context, r *rig, key string, e workflow.Event) error {
-			return testpg.TransactUnserialized(ctx, r.facts, func(ctx context.Context, tx pgx.Tx) error {
+			return testpg.TransactNoBarrierYet(ctx, r.facts, func(ctx context.Context, tx pgx.Tx) error {
 				_, err := r.runner().ApplyIn(ctx, tx, issueKey, key, workflowcore.Event(issueKey, e))
 				return err
 			})

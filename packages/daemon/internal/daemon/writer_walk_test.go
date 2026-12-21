@@ -75,10 +75,11 @@ func calleeName(call *ast.CallExpr) string {
 // barrier, and each problem: a call that takes the barrier inside a closure handed to a plain
 // transaction, which opens its own transaction around the take, outside the gate and the runner
 // (treelock refuses such a take at any depth, ErrNotRunner; the walk names the ones a closure makes
-// itself), a mark of a held record as the runner's anywhere but in the runner, a call of
-// treelock.HoldExclusiveForTests, which passes in a test binary and panics in production, and an
-// import of testpg (or a package under it), whose TakeExclusive and Held mark a record as the
-// runner's for a test's own transaction.
+// itself), a mark of a held record as the runner's anywhere but in the runner, a waiver of a held
+// record's barrier (treelock.Held.WaiveForTests) and a call of treelock.HoldExclusiveForTests, which
+// pass in a test binary and panic in production, and an import of testpg (or a package under it),
+// whose TakeExclusive, Held and unserialized transactions mark a record as the runner's for a
+// test's own transaction.
 func walkLockSites(module string) ([]lockSite, []string, error) {
 	list := exec.Command("git", append([]string{"ls-files", "-z"}, walkedPaths...)...)
 	list.Dir = module
@@ -143,6 +144,10 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 				}
 				if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "HoldExclusiveForTests" {
 					wrapped = append(wrapped, fmt.Sprintf("%s:%d %s: calls treelock.HoldExclusiveForTests, a test's holder of the barrier, which panics outside a test binary",
+						path, fset.Position(call.Pos()).Line, function))
+				}
+				if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "WaiveForTests" {
+					wrapped = append(wrapped, fmt.Sprintf("%s:%d %s: waives a held record's barrier (treelock.Held.WaiveForTests), which panics outside a test binary",
 						path, fset.Position(call.Pos()).Line, function))
 				}
 				if index, ok := barrierCalls[callee]; ok {

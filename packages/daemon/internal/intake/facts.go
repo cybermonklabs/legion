@@ -3919,9 +3919,10 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 // the fact's transaction. unnamed is the pull requests an earlier attempt of the fact recorded
 // without naming them, which this attempt takes the keys of with its own (ErrPullRequestKeyNotHeld).
 // A test may run the fact in a transaction of its own (TestHooks.Transact); the one that takes away
-// the barrier and the gate (testpg.TransactUnserialized) takes neither before the handlers, so only
-// the identity lock can put the fact in series with another up to its handlers, and a handler that
-// asks for the barrier, such as the workflow core's apply, takes it there, exclusive.
+// the barrier and the gate (testpg.TransactUnserialized) takes neither anywhere in the fact's
+// transaction, its handlers included, so only the identity lock puts the fact in series with
+// another: a handler that took the barrier after the identity lock would take the two in the
+// reverse of a normal fact's order.
 func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, unnamed []PullRequestLink, handlers []Handler,
 	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, error) {
 	// The fact's transaction names read committed rather than taking the database's default level:
