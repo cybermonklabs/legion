@@ -43,7 +43,8 @@ image=${image:-$(awk '/^# default-image: / {print $3; exit}' "$here/daemon-go-jo
 [[ $timeout = 0 || $timeout =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h)(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))*$ ]] || refuse '--timeout must be a Go duration'
 [[ $cpu =~ ^[0-9]+([.][0-9]+)?m?$ ]] || refuse '--cpu is not a quantity'
 [[ $memory =~ ^[0-9]+([.][0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$ ]] || refuse '--memory is not a quantity'
-[[ $disk =~ ^[1-9][0-9]*Gi$ ]] && [ "${disk%Gi}" -ge 3 ] || refuse '--disk must be whole GiB, at least 3Gi'
+# At most four digits, so the GiB count never overflows Bash's arithmetic or a Kubernetes quantity.
+[[ $disk =~ ^[1-9][0-9]{0,3}Gi$ ]] && [ "${disk%Gi}" -ge 3 ] || refuse '--disk must be whole GiB from 3Gi to 9999Gi'
 # The scratch volume takes the disk less 1 GiB for the role-private volume and 1 GiB for the
 # container's own writes and logs.
 scratch=$((${disk%Gi} - 2))Gi

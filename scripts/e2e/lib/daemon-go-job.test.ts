@@ -1595,16 +1595,35 @@ test("dry-run requests the measured defaults, a larger memory under --race, and 
   expect(render("defaults", [])).toEqual(shape("8", "14Gi", "20Gi", "18Gi"));
   expect(render("race", ["--race"])).toEqual(shape("8", "31Gi", "20Gi", "18Gi"));
   // --memory wins over the --race default whichever flag comes first.
-  expect(render("race-memory", ["--memory", "24Gi", "--race"])).toEqual(
+  expect(render("memory-race", ["--memory", "24Gi", "--race"])).toEqual(
     shape("8", "24Gi", "20Gi", "18Gi")
+  );
+  expect(render("race-memory", ["--race", "--memory", "24Gi"])).toEqual(
+    shape("8", "24Gi", "20Gi", "18Gi")
+  );
+  // The smallest and largest disk the client takes; scratch keeps 2 GiB out of each.
+  expect(render("smallest-disk", ["--disk", "3Gi"])).toEqual(shape("8", "14Gi", "3Gi", "1Gi"));
+  expect(render("largest-disk", ["--disk", "9999Gi"])).toEqual(
+    shape("8", "14Gi", "9999Gi", "9997Gi")
   );
   expect(render("larger", ["--cpu", "16", "--memory", "40Gi", "--disk", "50Gi"])).toEqual(
     shape("16", "40Gi", "50Gi", "48Gi")
   );
 });
 
-test("the client refuses a --disk that is not a whole number of GiB of at least 3", () => {
-  for (const disk of ["30G", "31.5Gi", "031Gi", "2Gi", "0Gi", "Gi"]) {
+test("the client refuses a --disk that is not a whole number of GiB from 3 to 9999", () => {
+  // 9223372036854775807Gi fits Bash's arithmetic, but Kubernetes caps it at the same byte count as
+  // its scratch volume, which would leave nothing outside scratch.
+  for (const disk of [
+    "30G",
+    "31.5Gi",
+    "031Gi",
+    "2Gi",
+    "0Gi",
+    "Gi",
+    "10000Gi",
+    "9223372036854775807Gi",
+  ]) {
     const result = run(
       "--ref",
       "HEAD",
@@ -1618,6 +1637,22 @@ test("the client refuses a --disk that is not a whole number of GiB of at least 
     expect(result.exitCode).toBe(2);
     expect(result.stderr.toString()).toContain("--disk must be whole GiB");
   }
+});
+
+test("the client refuses an empty --memory rather than taking a default", () => {
+  const result = run(
+    "--ref",
+    "HEAD",
+    "--step",
+    "packages/daemon:./internal/admit:TestFirst",
+    "--memory",
+    "",
+    "--race",
+    "--out",
+    "/nonexistent"
+  );
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toContain("--memory is not a quantity");
 });
 
 /**
