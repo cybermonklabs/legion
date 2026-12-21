@@ -47,12 +47,20 @@ const WORDS = DONE_WORDS.record;
 /** What the reading column of an answered ask is of. */
 const PANE_LABEL = "Selected answered ask";
 
-function PendingAnsweredCard({ answered, children }: { answered: AnsweredAsk; children: ReactNode }): ReactNode {
+function PendingAnsweredCard({
+  answered,
+  children,
+  dismissInHead,
+}: {
+  answered: AnsweredAsk;
+  children: ReactNode;
+  dismissInHead: boolean;
+}): ReactNode {
   const [newest] = answered.entries;
   return (
     <article className={ASK_CARD_FRAME}>
       <ThreadHead
-        dismissThread={answered.thread}
+        dismissThread={dismissInHead ? answered.thread : undefined}
         kind={rowType({ answered, kind: "answered" })}
         openPage={newest.ref}
         owner={newest.owner}
@@ -64,7 +72,10 @@ function PendingAnsweredCard({ answered, children }: { answered: AnsweredAsk; ch
   );
 }
 
-function answeredHead(answered: AnsweredAsk): AskCardHead {
+/** The card head of an answered ask. It draws Move to Inbox for a dismissed thread only where
+ *  `dismissInHead` says so: the drawer's card draws it under the thread, with Open and Mark read
+ *  (`ThreadCardControls`), so its head draws none. */
+function answeredHead(answered: AnsweredAsk, dismissInHead: boolean): AskCardHead {
   const thread = answered.thread;
   return {
     issue: { ...answered.entries[0].owner.issue, elementTiming: "inbox-content" },
@@ -74,7 +85,7 @@ function answeredHead(answered: AnsweredAsk): AskCardHead {
       resolved_priority: thread.resolved_priority ?? null,
     },
     actions: {
-      dismissThread: thread,
+      dismissThread: dismissInHead ? thread : undefined,
       oneQuestion: true,
       openPage: answered.entries[0].ref,
       snoozes: true,
@@ -90,22 +101,32 @@ function answeredHead(answered: AnsweredAsk): AskCardHead {
  * you page opened the same form under its row. A save closes the form, and the answers read puts
  * the new answer first.
  */
-function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
+function DoneAskCard({
+  answered,
+  dismissInHead,
+}: {
+  answered: AnsweredAsk;
+  dismissInHead: boolean;
+}): ReactNode {
   const view = useContext(DoneViewContext);
   const thread = useQuery(askThreadQuery(answered.id));
   const changing = view?.changing?.askId === answered.id ? view.changing : undefined;
   if (thread.isPending) {
-    return <PendingAnsweredCard answered={answered}><LoadingSkeleton label={WORDS.loadingAsk} /></PendingAnsweredCard>;
+    return (
+      <PendingAnsweredCard answered={answered} dismissInHead={dismissInHead}>
+        <LoadingSkeleton label={WORDS.loadingAsk} />
+      </PendingAnsweredCard>
+    );
   }
   if (thread.isError) {
     return (
-      <PendingAnsweredCard answered={answered}>
+      <PendingAnsweredCard answered={answered} dismissInHead={dismissInHead}>
         <p className={`text-sm ${dangerText}`}>{WORDS.askFailed} {thread.error.message}</p>
       </PendingAnsweredCard>
     );
   }
   const owner = answered.entries[0].owner.document;
-  const head = answeredHead(answered);
+  const head = answeredHead(answered, dismissInHead);
   return (
     <div data-answer-card={answered.id}>
       <PressedCard
@@ -370,7 +391,7 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
     <div className="contents" onClickCapture={keepPlace}>
       <PaneFrame head={null} label={PANE_LABEL}>
         <div data-inbox-pane-body="answered">
-          <DoneAskCard answered={answered} />
+          <DoneAskCard answered={answered} dismissInHead />
           {record}
         </div>
       </PaneFrame>
@@ -385,7 +406,8 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
  * reader has its thread dismissed and no press of Change answer is on for it, that thread as a
  * thread's card draws it (`ThreadBody`), the ask's card in it; the record; and the card's
  * controls: **Open**, the ask's own page, and with a dismissed thread the thread card's own
- * three, Open, Mark read and Move to Inbox (`ThreadCardControls`).
+ * three, Open, Mark read and Move to Inbox (`ThreadCardControls`). The card's head draws no
+ * second Move to Inbox, and the controls keep theirs while the ask's card cannot be read.
  */
 export function AnsweredCard({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
@@ -401,13 +423,9 @@ export function AnsweredCard({ answered }: { answered: AnsweredAsk }): ReactNode
     >
       <DoneActLine answered={answered} change={false} className="" />
       {thread === undefined || changeOn ? (
-        <DoneAskCard answered={answered} />
+        <DoneAskCard answered={answered} dismissInHead={false} />
       ) : (
-        <ThreadBody
-          askHead={answeredHead(answered)}
-          quote
-          thread={thread}
-        />
+        <ThreadBody askHead={answeredHead(answered, false)} quote thread={thread} />
       )}
       <DoneRecord answered={answered} />
       {thread === undefined ? (
