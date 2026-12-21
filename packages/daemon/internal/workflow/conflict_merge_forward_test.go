@@ -1716,8 +1716,12 @@ func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) 
 			seedClaimSession(t, pool, run.Claim, "ses-reviewer")
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 			landsMergeForward(t, pool)
-			if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Head != conflictHead || asked.Landed != forwardHead {
+			before := recordedPR(t, pool, "LEGION-208")
+			if asked := before.MergeForward; asked == nil || asked.Head != conflictHead || asked.Landed != forwardHead {
 				t.Fatalf("the record's merge forward = %+v, want head landed as %s", asked, forwardHead)
+			}
+			if before.HeadSHA != forwardHead || before.Approval != nil && before.Approval.Yes {
+				t.Fatalf("after the forward merge the head = %s, approval = %+v, want %s with no approval", before.HeadSHA, before.Approval, forwardHead)
 			}
 
 			report := reviewCompletionOfRun("LEGION-208", run, conflictHead, "pass")
@@ -1727,8 +1731,8 @@ func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) 
 				row.HandoffRecord != "review-1" || row.HandoffVersion != 1 || row.Decision != nil {
 				t.Fatalf("the reviewer's row = %+v, want its completion at %s naming review-1 with no new decision", row, conflictHead)
 			}
-			if pr := recordedPR(t, pool, "LEGION-208"); pr.HeadSHA != forwardHead || pr.Approval != nil {
-				t.Fatalf("the pull request = %+v, want the forward head kept and no approval written", pr)
+			if pr := recordedPR(t, pool, "LEGION-208"); !reflect.DeepEqual(pr, before) {
+				t.Fatalf("the late completion changed the pull request from %+v (approval %+v) to %+v (approval %+v)", before, before.Approval, pr, pr.Approval)
 			}
 			if got := issuePhase(t, pool); got != tc.at {
 				t.Fatalf("after the reviewer's late completion the issue is in %s, want %s", got, tc.at)

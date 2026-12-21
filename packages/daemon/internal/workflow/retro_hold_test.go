@@ -3,7 +3,6 @@ package workflow
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -293,6 +292,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()
 		seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
+		seedEntry(t, pool, "LEGION-208", claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "Review the parent's pull request."}, engine.now())
 		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 
 		approveReview(t, pool, engine)
@@ -569,10 +569,15 @@ func TestAReviewersCompletionHoldsAParentForItsChildren(t *testing.T) {
 
 	again := report
 	again.HandoffRecord = "review-again"
-	want := &intake.Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE",
-		Message: fmt.Sprintf("the reviewer does not run phase held of %s; this completion changed nothing", root.Key)}
-	if result := complete(t, pool, engine, "the reviewer's second report", again); !reflect.DeepEqual(result.Refusal, want) {
-		t.Fatalf("the reviewer's second report = %+v, want %+v", result.Refusal, want)
+	if result := complete(t, pool, engine, "the reviewer's second report", again); result.Refusal == nil ||
+		result.Refusal.Status != 409 || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
+		t.Fatalf("the reviewer's second report = %+v, want 409 HANDOFF_NOT_CURRENT_PHASE", result.Refusal)
+	}
+	if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {
+		t.Fatalf("the refused retry changed the hold: %+v", held)
+	}
+	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != report.HandoffRecord {
+		t.Fatalf("the refused retry changed the review report: %+v", row)
 	}
 }
 

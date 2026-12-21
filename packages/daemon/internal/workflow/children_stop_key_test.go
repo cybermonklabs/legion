@@ -138,7 +138,7 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 			ID: task, At: 1, State: coreworkflow.TaskRunning, Line: []coreworkflow.LineStep{{
 				Phase: coreworkflow.Reviewing, Role: coreworkflow.Reviewer, Claim: string(seededClaim(t, claim.RoleReviewer)),
 			}},
-		}}, Rows: []coreworkflow.Row{{Task: task, Place: 1, Role: coreworkflow.Reviewer, Commit: pr.Head}}}
+		}}, Rows: []coreworkflow.Row{{Task: task, Place: 1, Role: coreworkflow.Reviewer, Completed: 1, Commit: pr.Head}}}
 		_, effects := coreworkflow.Step(s, coreworkflow.NewPullRequest(1, coreworkflow.PullRequestEvent{
 			Task: task, PullRequest: pr, Cause: coreworkflow.CauseDeferredReviewExpired,
 		}))

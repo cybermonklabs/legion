@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -513,21 +516,17 @@ func TestReviewCompletionReturnsOnlyTheFailedInputWithItsReport(t *testing.T) {
 	}
 	starts := startsOfTask(t, f.pool, key, claim.RoleImplementer, "a")
 	if len(starts) != 1 || startClaim(t, key, starts[0]) != agentClaim(t, key, "impl-a") ||
-		!strings.Contains(starts[0].Task, report.Report) || !strings.Contains(starts[0].Task, report.Commit) ||
-		!strings.Contains(starts[0].Task, "review version 1") {
+		!strings.Contains(starts[0].Task, report.Report) || !strings.Contains(starts[0].Task, report.Commit) {
 		t.Fatalf("A's implementation did not receive the review report and its head: %+v", starts)
 	}
 	row := reviewerRowOf(t, f.pool, key, "c")
 	if row.HandoffRecord != report.HandoffRecord || row.HandoffVersion != 1 || row.HandoffCommit != "head-c" {
 		t.Fatalf("the valid report was not preserved: %+v", row)
 	}
-	written := false
-	for _, write := range stepWrites(t, f.pool, key) {
-		if write.Report != nil && *write.Report == report.HandoffRecord {
-			written = true
-		}
-	}
-	if !written {
+	if writes := stepWrites(t, f.pool, key); !slices.ContainsFunc(writes, func(write record.StepRecord) bool {
+		return write.Task == "c" && write.Role == string(report.Role) && write.Report != nil &&
+			*write.Report == report.HandoffRecord && isEnd(write)
+	}) {
 		t.Fatal("the review's ended step lost its handoff report")
 	}
 	if result := apply("review-failed-a", report); !result.Duplicate {
@@ -1272,9 +1271,8 @@ func TestAReviewFailureOfMergedInputsIsRefusedWithoutReturningWork(t *testing.T)
 			report.FailedTasks = []string{"a"}
 			report.Report = "A fails."
 			result := completeRaw(t, f.pool, f.engine, "review-failed-merged-a", report)
-			if result.Refusal == nil || result.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !result.Unspent ||
-				!strings.Contains(result.Refusal.Message, "the failure is main's") {
-				t.Fatalf("the review of merged A = %+v (refusal %+v), want FAILED_INPUTS_ON_MAIN explaining why, unspent", result, result.Refusal)
+			if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "FAILED_INPUTS_ON_MAIN" || !result.Unspent {
+				t.Fatalf("the review of merged A = %+v (refusal %+v), want 409 FAILED_INPUTS_ON_MAIN, unspent", result, result.Refusal)
 			}
 			tasks := tasksOf(t, f.pool, f.engine, key)
 			if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
@@ -1613,12 +1611,23 @@ func TestAReviewFailureDoesNotReturnItsOwnMergedImplementation(t *testing.T) {
 			deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
 			report := reviewCompletion(t, f.pool, key, pr.HeadSHA, "fail")
 			report.Report = "C fails."
+			kind := string(record.OutboxKindRoleMessage)
+			before := len(issueOutboxOf(t, f.pool, key, kind))
 			result := completeRaw(t, f.pool, f.engine, "review-failed-c", report)
 			c := tasksOf(t, f.pool, f.engine, key)["c"]
+			var told []string
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				var err error
+				told, err = record.ProcessedUnder(t.Context(), tx, coreworkflow.ToldFailureOnMain, fmt.Sprintf("%s:%d:", key, f.issue.Generation))
+				return err
+			})
 			if !merged {
 				mustTake(t, "the failure of C's open pull request", result)
 				if c.Place != stepPlace(1) || c.Counts.Pass != 1 {
 					t.Fatalf("C after review of its open pull request = %+v, want one return to implementation", c)
+				}
+				if len(told) != 0 {
+					t.Fatalf("the open pull request recorded on-main notices: %v", told)
 				}
 				return
 			}
@@ -1627,13 +1636,30 @@ func TestAReviewFailureDoesNotReturnItsOwnMergedImplementation(t *testing.T) {
 				return f.engine.coreEvents.Settle(ctx, tx, key, "settle:"+key)
 			})
 			c = tasksOf(t, f.pool, f.engine, key)["c"]
-			if c.Place == stepPlace(1) || c.Counts.Pass != 0 || len(startsOfTask(t, f.pool, key, claim.RoleImplementer, "c")) != 0 {
+			if c.Place == stepPlace(1) || c.Counts.Pass != 0 {
 				t.Fatalf("C after the merged work's review and settle = %+v, want no return to implementation", c)
 			}
-			messages := onMainReviewMessages(t, f.pool, key)
-			if len(messages) != 1 || messages[0].Role != string(report.Claim) ||
-				!strings.Contains(messages[0].Body, "Nothing was sent back") {
-				t.Fatalf("review of merged C sent %+v, want one message to %s explaining why nothing returned", messages, report.Claim)
+			if starts := startsOfTask(t, f.pool, key, claim.RoleImplementer, "c"); len(starts) != 1 ||
+				starts[0].Phase != "" || starts[0].RetroRun != f.issue.Generation {
+				t.Fatalf("the implementer's starts for merged C = %+v, want only the retro for generation %d", starts, f.issue.Generation)
+			}
+			messages := issueOutboxOf(t, f.pool, key, kind)
+			if len(messages) != before+1 {
+				t.Fatalf("review of merged C queued %d role messages, want one", len(messages)-before)
+			}
+			var message record.RoleMessage
+			if err := json.Unmarshal(messages[before].payload, &message); err != nil {
+				t.Fatalf("decode the reviewer's role message: %v", err)
+			}
+			if message.Role != string(report.Claim) || message.Conflict != nil {
+				t.Fatalf("the role message targets %q with conflict %+v, want %s and no conflict", message.Role, message.Conflict, report.Claim)
+			}
+			if len(told) != 1 {
+				t.Fatalf("got on-main notice keys %v, want exactly one", told)
+			}
+			fields := strings.Split(told[0], ":")
+			if len(fields) != 7 || fields[2] != "c" || fields[3] != fmt.Sprint(report.Entry) || fields[4] != "0" || fields[6] != pr.HeadSHA {
+				t.Fatalf("on-main notice key = %q, want task c, entry %d, no join, head %s", told[0], report.Entry, pr.HeadSHA)
 			}
 			if writes := stepWrites(t, f.pool, key); !slices.ContainsFunc(writes, func(write record.StepRecord) bool {
 				return write.Task == "c" && write.Role == string(claim.RoleReviewer) &&

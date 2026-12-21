@@ -345,12 +345,7 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 		name                    string
 		lowerDraft, higherDraft bool
 		wantPhase               phase.Phase
-		// wantStuck is the review-stuck notices the branch read sends, and ready the number of the
-		// reopened ready link the notice names. The workflow core tells a round stuck once for
-		// each linked pull request, head and cause (INFRA-3570 S3, N2), so the round that now waits
-		// on the reopened ready link tells it once, whichever link's row the read writes first; two
-		// reopened drafts leave nothing undecided, and the round reaches accepting. (The engine's
-		// round deduped that notice through its baseline, which S3 deleted.)
+		// The same head on both links must not hide which ready pull request held the round.
 		wantStuck int
 		ready     int
 	}{
@@ -363,10 +358,9 @@ func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
 			branch := claim.IssueBranch(root.Key)
 			a := intake.PullRequestLink{Repo: root.Repo, Number: 43}
 			b := intake.PullRequestLink{Repo: root.Repo, Number: 44}
-			mustSpend(t, "P's approval", apply("approve-own", reviewerReview(root.Repo, 42, headOne, "approved", 40)))
-			mustSpend(t, "reviewer completes", apply("review-complete", intake.HandoffComplete{
-				Issue: root.Key, Generation: root.Generation, Role: claim.RoleReviewer, Claim: reviewClaim,
-				Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1}))
+			entryOnOpenRun(t, pool, root.Key, placeOf("step", 4), record.RunEntry{Entry: 1, Task: "Review the open pull request #42."})
+			report := reviewCompletion(t, pool, root.Key, headOne, "pass")
+			mustSpend(t, "the reviewer's completion for #42", apply("review-complete", report))
 			if reviewer := phaseRowOf(t, pool, claim.RoleReviewer); !reviewer.Completed() || reviewer.HandoffCommit != headOne ||
 				reviewer.Decision == nil || reviewer.Decision.State != "approved" || reviewer.Decision.Head != headOne {
 				t.Fatalf("the reviewer's row = %+v, want its completion with P approved at %s", reviewer, headOne)

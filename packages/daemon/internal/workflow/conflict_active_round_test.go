@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -303,14 +304,24 @@ func TestADeferredTechnicalReadWaitsThroughADirtyAnswerWithMergeableNull(t *test
 	}
 }
 
-func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{
-		ConflictingHead: conflictHead, Mergeability: record.MergeabilityConflicting, MergeState: record.MergeStateDirty})
+func approvedConflictWaitingForGitHub(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pr := settledGreen("ci")
+	pr.ConflictingHead, pr.Mergeability, pr.MergeState = conflictHead, record.MergeabilityConflicting, record.MergeStateDirty
+	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", pr)
 	engine := readsAfter(time.Minute)
 	engine.cfg.ReadMergeState = func(PullRequestKey) {}
 	applyRefusingNothing(t, pool, engine, approvingConflictReview(t, pool))
+	if row := reviewerDecision(t, pool); row == nil || row.DeferredStuck == nil {
+		t.Fatalf("the approval left the decision %+v, want a deferred merge-state read", row)
+	}
+	return pool
+}
+
+func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := approvedConflictWaitingForGitHub(t)
 	bound := time.Minute + classify.NullMergeableTellAfter
 	applyRefusingNothing(t, pool, readsAfter(bound-time.Second), intake.EntrySweep{})
 	if got := noticeCount(t, pool, "review-stuck"); got != 0 {
@@ -322,8 +333,8 @@ func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 			t.Fatalf("review-stuck notices after the sweep at %s = %d, want one", at, got)
 		}
 	}
-	if got := reviewStuckNotices(t, pool); len(got) != 1 || got[0].Summary != "the wait for a merge-state answer expired" {
-		t.Fatalf("review-stuck notices after two sweeps = %+v, want one at the deadline", got)
+	if got := reviewStuckNotices(t, pool); len(got) != 1 || got[0].Phase != phase.Reviewing || got[0].Topic != notify.RoleTopicPrefix+string(reviewClaim) {
+		t.Fatalf("review-stuck notices after two sweeps = %+v, want one at the deadline with the reviewer's topic", got)
 	}
 	if got := reviewerDecision(t, pool); got == nil || got.DeferredStuck != nil || got.State != "approved" || got.Head != conflictHead {
 		t.Fatalf("the deadline left a decision = %+v, want the approval at %s without the deferral", got, conflictHead)
@@ -375,11 +386,8 @@ func standSerialReviewFixture(t *testing.T, pool *pgxpool.Pool, issue record.Iss
 func TestADeferredTechnicalReviewDoesNotExpireInUnrelatedTesting(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
-	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{
-		ConflictingHead: conflictHead, Mergeability: record.MergeabilityConflicting, MergeState: record.MergeStateDirty})
+	pool := approvedConflictWaitingForGitHub(t)
 	engine := readsAfter(time.Minute)
-	engine.cfg.ReadMergeState = func(PullRequestKey) {}
-	applyRefusingNothing(t, pool, engine, approvingConflictReview(t, pool))
 	before := reviewerDecision(t, pool)
 	issue := issueOf(t, pool, engine, key)
 	standSerialReviewFixture(t, pool, issue, phase.Testing)

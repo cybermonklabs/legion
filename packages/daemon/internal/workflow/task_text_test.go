@@ -368,10 +368,6 @@ func TestAMoveIntoAPhaseThatStartsNoWorkerComposesNoTask(t *testing.T) {
 	}
 }
 
-// Each earlier step of a task has its report line when a later step starts, in the two shapes in
-// which the row that holds the report is written again: a return to the implementer, whose next
-// run's report the reviewer reads, and a return by returnTo to the planner, whose new plan the
-// implementer and the tester read.
 func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("implementer reviewer, the review fails and the implementer runs again", func(t *testing.T) {
@@ -380,22 +376,41 @@ func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-		completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
-		completes(t, pool, engine, claim.RoleReviewer, "review", 1)
-
-		reviewRequestsChanges(t, pool, engine, root.Key)
-		again := lastStart(t, pool, root.Key, claim.RoleImplementer)
-		if !strings.Contains(again, " Task: a. Step 1 of 2: implementer.") || !strings.Contains(again, " Handoff: review version 1 (") {
-			t.Fatalf("the implementer's task after the return = %q, want step 1 with the failed review's report", again)
+		implement := func(id, marker string, version int) {
+			t.Helper()
+			fact := intake.HandoffComplete{Issue: root.Key, Generation: root.Generation, Role: claim.RoleImplementer,
+				Claim: wakeTokenOf(t, root.Key, claim.RoleImplementer), Summary: "done", Commit: "head",
+				HandoffRecord: id, HandoffVersion: version, Report: marker}
+			mustTake(t, "the implementer's report", complete(t, pool, engine, id, fact))
 		}
-		lacks(t, "returned implementer", again, "reported:")
-
-		completes(t, pool, engine, claim.RoleImplementer, "implement", 2)
-		reviewer := lastStart(t, pool, root.Key, claim.RoleReviewer)
-		if !strings.Contains(reviewer, " Task: a. Step 2 of 2: reviewer.") || !strings.Contains(reviewer, " Step 1 (implementer) reported: implement version 2.") {
-			t.Fatalf("the reviewer's task of the second round = %q, want step 2 naming the implementer's new report", reviewer)
+		checkReport := func(role claim.Role, id string, version, place int) {
+			t.Helper()
+			row := roleRowOf(t, pool, engine, root.Key, role)
+			if row.HandoffRecord != id || row.HandoffVersion != version || row.StepPlace != place {
+				t.Fatalf("%s's report row = %+v, want %s version %d at step %d", role, row, id, version, place)
+			}
 		}
-		lacks(t, "second round's reviewer", reviewer, "reported: implement version 1.")
+		const first = `{"marker":"widget-implementation-first"}`
+		const revised = `{"marker":"widget-implementation-revised"}`
+		const rejected = `{"marker":"widget-review-rejected"}`
+		implement("implement-1", first, 1)
+		report := reviewCompletion(t, pool, root.Key, "head", "fail")
+		report.Report = rejected
+		mustTake(t, "the reviewer's rejection", complete(t, pool, engine, "review-changes", report))
+		checkReport(claim.RoleReviewer, report.HandoffRecord, 1, 2)
+		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+		if again := lastStartOf(t, pool, root.Key, claim.RoleImplementer); again.PlanTask != "a" ||
+			again.Phase != phase.Implementing || !strings.Contains(again.Task, rejected) || strings.Contains(again.Task, first) {
+			t.Fatalf("the returned implementer got %+v, want task a with only the failed review's report", again)
+		}
+
+		implement("implement-2", revised, 2)
+		checkReport(claim.RoleImplementer, "implement-2", 2, 1)
+		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(2))
+		if reviewer := lastStartOf(t, pool, root.Key, claim.RoleReviewer); reviewer.PlanTask != "a" ||
+			reviewer.Phase != phase.Reviewing || !strings.Contains(reviewer.Task, revised) || strings.Contains(reviewer.Task, first) {
+			t.Fatalf("the second reviewer got %+v, want task a with the revised implementation report", reviewer)
+		}
 	})
 
 	t.Run("planner implementer tester, returnTo 1 returns the task to the planner", func(t *testing.T) {

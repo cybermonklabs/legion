@@ -110,12 +110,6 @@ var plannerCompletes = reviveMove{
 	},
 }
 
-// reviewerApproves is the review App's approval of the head the issue's pull request stands at,
-// its checks green and GitHub reporting it clean, which moves the issue to accepting: a phase
-// whose role is the architect, so no worker is started. The reviewer's claim is seeded under the
-// token the daemon starts the reviewer under (seedRoleClaim), and the daemon's record of the
-// approval names that claim (record.SubmittedReview): a review of the review App decides its round
-// only when the record names the reviewer's claim (the workflow core's reviewOn).
 var reviewerApproves = reviveMove{
 	name: "the reviewer's approval", from: phase.Reviewing, to: phase.Accepting,
 	seed: func(t *testing.T, pool *pgxpool.Pool, key string) {
@@ -129,15 +123,12 @@ var reviewerApproves = reviveMove{
 		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: reviewer})
 		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim"})
 		seedRoleClaim(t, pool, reviewer, key, claim.RoleReviewer, supervise.StateWorking, "")
+		seedEntry(t, pool, key, claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "Review the child's pull request."}, stepClock)
 	},
 	apply: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 		t.Helper()
-		reviewer, err := claim.NewToken("legion", key, claim.RoleReviewer)
-		if err != nil {
-			t.Fatalf("the reviewer token of %s: %v", key, err)
-		}
-		applyFacts(t, pool, engine)("approved-"+key, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 43, State: "approved",
-			CommitID: headOne, Author: testReviewApp, Body: "ship it", Submitted: submittedAt(reviewer, headOne, 0)})
+		mustTake(t, "the reviewer's completion of "+key, complete(t, pool, engine, "approved-"+key,
+			reviewCompletion(t, pool, key, headOne, "pass")))
 	},
 }
 
