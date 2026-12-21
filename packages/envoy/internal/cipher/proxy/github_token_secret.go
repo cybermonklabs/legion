@@ -157,29 +157,36 @@ func storedRefusal(secret routedSecret, scope, why string) *accountRefusal {
 
 // restWriteLanding is why a REST write on GitHub's API host is refused for its path and body, and
 // "" where it is not, with where else it lands, which GitHub is to say (storedLandingRefusal). The
-// path is folded first, as GitHub matches a path in any letter case (the installation token guard
-// of serveBound folds the same way), and the body is read once and put back for the call
-// (readBoundedBody):
+// path is folded first, so a fork or a generated repository in another letter case is checked
+// too; GitHub answers such a path (/Forks) 404, so the fold only adds refusals. The body is read
+// once and put back for the call (readBoundedBody):
 //   - a body the broker cannot read whole (past maxGraphQLBody) could name anything, and is refused;
+//   - so is a body that is no JSON object the broker reads: GitHub's parser takes what Go's does
+//     not (a /* */ comment), so such a body could name an account the broker never reads;
 //   - a JSON body that names an account in one of bodyAccountFields makes something in that
 //     account, so the account must be one the secret serves whole (an "OWNER/*" entry);
 //   - a fork (POST /repos/OWNER/REPO/forks) or a generated repository (…/generate) whose body names
 //     no such account, or that has no body, lands in the token owner's own account;
 //   - a branch update (PUT /repos/OWNER/REPO/pulls/N/update-branch) writes the pull request's head
-//     repository, as updatePullRequestBranch does;
+//     repository, as updatePullRequestBranch does. GitHub reads N by its leading digits (pulls/2abc
+//     is pull request 2), so an N that is not digits alone, or is past GraphQL's Int, which the
+//     broker's read cannot ask about, is refused;
 //   - the sub-issue routes (/repos/OWNER/REPO/issues/N/sub_issues, …/sub_issue and
 //     …/sub_issues/priority) write the issue the body's sub_issue_id names, which may be in another
 //     repository: GitHub is asked about it by its legacy node id (the base64 of "05:Issue<id>",
-//     which GitHub resolves), and a sub_issue_id that is no positive number is refused.
+//     which GitHub resolves), and a sub_issue_id that is no positive number is refused, as is a
+//     replace_parent, which moves the sub-issue from a parent the broker does not read.
 func restWriteLanding(r *http.Request, secret routedSecret) (string, storedWrite) {
 	var write storedWrite
 	parts := strings.Split(strings.Trim(fold.ASCII(r.URL.Path), "/"), "/")
 	repos := len(parts) >= 4 && parts[0] == "repos"
 	write.ownAccount = repos && len(parts) == 4 && (parts[3] == "forks" || parts[3] == "generate")
 	if repos && len(parts) == 6 && parts[3] == "pulls" && parts[5] == "update-branch" {
-		if number, err := strconv.ParseInt(parts[4], 10, 64); err == nil && number > 0 {
-			write.pull = &githubPull{owner: parts[1], name: parts[2], number: number}
+		number, err := strconv.ParseUint(parts[4], 10, 31)
+		if err != nil || number == 0 {
+			return "its path's pull request number " + strconv.Quote(parts[4]) + " is no number the broker reads, so the broker cannot tell which pull request's head it writes", storedWrite{}
 		}
+		write.pull = &githubPull{owner: parts[1], name: parts[2], number: int64(number)}
 	}
 	subIssue := repos && parts[3] == "issues" && (len(parts) == 6 && (parts[5] == "sub_issues" || parts[5] == "sub_issue") ||
 		len(parts) == 7 && parts[5] == "sub_issues" && parts[6] == "priority")
@@ -190,7 +197,7 @@ func restWriteLanding(r *http.Request, secret routedSecret) (string, storedWrite
 			return "its body is larger than the broker reads (1 MiB), so the broker cannot tell what it names", storedWrite{}
 		}
 		if len(body) > 0 && json.Unmarshal(body, &fields) != nil {
-			fields = nil
+			return "its body is no JSON object the broker reads, so the broker cannot tell what it names", storedWrite{}
 		}
 	}
 	for _, key := range bodyAccountFields {
@@ -207,6 +214,10 @@ func restWriteLanding(r *http.Request, secret routedSecret) (string, storedWrite
 		var issue int64
 		if json.Unmarshal(fields["sub_issue_id"], &issue) != nil || issue <= 0 {
 			return "its body's sub_issue_id is no issue id the broker reads, so the broker cannot tell which issue it writes", storedWrite{}
+		}
+		var replace bool
+		if raw, named := fields["replace_parent"]; named && (json.Unmarshal(raw, &replace) != nil || replace) {
+			return "its body's replace_parent moves the sub-issue from its current parent, which the broker does not read", storedWrite{}
 		}
 		write.others = append(write.others, base64.StdEncoding.EncodeToString([]byte("05:Issue"+strconv.FormatInt(issue, 10))))
 	}
@@ -551,13 +562,36 @@ var (
 )
 
 // nodeIDForm reports whether text is a GitHub node id of either form: one of today's whose packed
-// part is a MessagePack array, or a legacy one.
+// part is a MessagePack array, or a legacy one as GitHub reads it (legacyNodeIDText). Both are
+// tried, so a legacy id that also has today's form is read as either.
 func nodeIDForm(text string) bool {
 	if currentNodeID.MatchString(text) {
 		_, packed, _ := strings.Cut(text, "_")
 		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(packed, "="))
-		return err == nil && len(raw) > 0 && raw[0]&0xf0 == 0x90
+		if err == nil && len(raw) > 0 && raw[0]&0xf0 == 0x90 {
+			return true
+		}
 	}
-	legacy, err := base64.StdEncoding.DecodeString(text)
-	return err == nil && legacyNodeID.Match(legacy)
+	legacy, read := legacyNodeIDText(text)
+	return read && legacyNodeID.MatchString(legacy)
+}
+
+// legacyNodeIDText is text decoded as GitHub decodes a legacy node id (2026-12-21 probes of
+// node(id:)): the text before its first "=", with every byte outside standard base64's alphabet
+// dropped, decoded with no padding, a last lone character, which holds no whole byte, dropped
+// too. GitHub resolves an id written with dots, spaces, junk after its padding or no padding as it
+// resolves the id written plainly, so the broker reads it so too.
+func legacyNodeIDText(text string) (string, bool) {
+	text, _, _ = strings.Cut(text, "=")
+	kept := make([]byte, 0, len(text))
+	for i := range len(text) {
+		if c := text[i]; 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/' {
+			kept = append(kept, c)
+		}
+	}
+	if len(kept)%4 == 1 {
+		kept = kept[:len(kept)-1]
+	}
+	legacy, err := base64.RawStdEncoding.DecodeString(string(kept))
+	return string(legacy), err == nil
 }
