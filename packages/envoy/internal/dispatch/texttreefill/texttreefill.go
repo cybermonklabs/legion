@@ -97,9 +97,9 @@ const PoolSize = 2
 // takes one: the fill drains each batch's cursor before it stores anything, so it never asks for a
 // second connection while it holds one. That store.Pool serves under the shared pool's decorators
 // (store.WithSameDecorators). For the same reason a test process's connection budget keeps it at
-// one connection at least (store.Purpose.MinSize). The store.Pool also shares the shared pool's set
-// of the display-tree versions known to have a partition of text_trees
-// (store.WithTextTreeVersionsOf).
+// one connection at least (store.Purpose.MinSize). Its partitions are made and checked against the
+// database's one set of the display-tree versions known to have a partition of text_trees, which
+// Run is given (store.TextTreeVersions).
 var PoolPurpose = store.Purpose{Name: "display tree fill", Size: PoolSize, MinSize: 1, Settings: map[string]string{
 	"statement_timeout": strconv.FormatInt(store.StatementTimeout(StatementTimeout).Milliseconds(), 10),
 }}
@@ -401,7 +401,7 @@ func recordUnknownBuilds(ctx context.Context, pool *store.Pool) error {
 // process that serves the database and across restarts (duty.Exclusive, fillLease), at the pace
 // newPacer gives it on the wall clock, logging to the default logger. It runs until ctx ends, on a
 // pool of its own beside pool (PoolPurpose) at the size budget gives it, which it closes as it
-// returns.
+// returns, making and checking partitions against versions, the database's set of ensured versions.
 //
 // Its ticks are duty.RunLeased's, a ticker's of fillPeriod, the first at the moment it starts: a
 // deploy that ships a parser change begins storing the new version's trees as soon as a process
@@ -413,13 +413,13 @@ func recordUnknownBuilds(ctx context.Context, pool *store.Pool) error {
 // A process that must not fill - DISPATCH_TEXT_TREE_FILL=off, which cmd/dispatch reads at boot -
 // does not call Run. A pass it would have run is left where its cursor stands, and the next
 // process that runs Run takes the batch past that cursor.
-func Run(ctx context.Context, pool *store.Pool, budget store.Budget, leases duty.Leases, commit string) {
+func Run(ctx context.Context, pool *store.Pool, versions *store.TextTreeVersions, budget store.Budget, leases duty.Leases, commit string) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	purpose := store.NewPurposePool(pool, budget.Of(PoolPurpose))
 	defer purpose.Close()
 	pace := newPacer(clock.Real(), slog.Default())
 	duty.RunLeased(ctx, leases, fillLease, fillPeriod, duty.TickAtStart, func(ctx context.Context) {
-		pass(ctx, pool, purpose, pace, commit)
+		pass(ctx, pool, versions, purpose, pace, commit)
 	})
 }
 
@@ -428,21 +428,22 @@ func Run(ctx context.Context, pool *store.Pool, budget store.Budget, leases duty
 // version where it is, and a version is dropped only once the version this build reads has a tree
 // of every stored text. Every tick after the fill has finished runs the retention, because it is a
 // deploy of another build and not this pass's own work that leaves a version behind. It works
-// through purpose, under shared's decorators and with shared's set of ensured display-tree versions.
-func pass(ctx context.Context, shared *store.Pool, purpose *store.PurposePool, pace pacer, commit string) {
+// through purpose, under shared's decorators, and with versions, the database's set of ensured
+// display-tree versions.
+func pass(ctx context.Context, shared *store.Pool, versions *store.TextTreeVersions, purpose *store.PurposePool, pace pacer, commit string) {
 	opened, err := purpose.Open()
 	if err != nil {
 		pace.logger.Error("dispatch: display tree fill could not open its pool", "error", err)
 		return
 	}
-	fill := store.NewPool(opened, store.WithSameDecorators(shared), store.WithTextTreeVersionsOf(shared))
+	fill := store.NewPool(opened, store.WithSameDecorators(shared))
 	version := pmdoc.DisplayTreeVersionNow()
 	// The partition of this build's version is made, and repaired where a newer build's retention
 	// left it detach-pending, before the pass's first store: a store never repairs one
 	// (store.InsertTextTrees), since its FINALIZE waits for every older snapshot in the database.
 	// A repair another process holds the partition key for ends this pass, logged at INFO as an
 	// expected skip: that process repairs the partition, and the next pass tries again.
-	if err := store.EnsureTextTreePartition(ctx, fill, version); err != nil {
+	if err := store.EnsureTextTreePartition(ctx, fill, versions, version); err != nil {
 		switch {
 		case ctx.Err() != nil:
 		case errors.Is(err, store.ErrTextTreePartitionRepairBusy):
@@ -453,7 +454,7 @@ func pass(ctx context.Context, shared *store.Pool, purpose *store.PurposePool, p
 		return
 	}
 	started := pace.now()
-	done, err := fillVersion(ctx, fill, version, pace)
+	done, err := fillVersion(ctx, fill, versions, version, pace)
 	if err != nil {
 		if ctx.Err() == nil {
 			pace.logger.Error("dispatch: display tree fill", "error", err, "version", version,
@@ -509,7 +510,7 @@ type filled struct {
 // pass runs is at or after the bound and no batch of this pass takes it: the write that stored it
 // stored its tree, and a write by a process of the build before this one - which a rolling deploy
 // runs beside it - is stored by the first read of it, exactly as it was before this pass existed.
-func fillVersion(ctx context.Context, fill *store.Pool, version int, pace pacer) (filled, error) {
+func fillVersion(ctx context.Context, fill *store.Pool, versions *store.TextTreeVersions, version int, pace pacer) (filled, error) {
 	began := pace.now()
 	at, err := openCursor(ctx, fill, version)
 	if err != nil {
@@ -528,7 +529,7 @@ func fillVersion(ctx context.Context, fill *store.Pool, version int, pace pacer)
 	}
 	pace.logger.Info(fillBeganMessage, append([]any{"version", version, "through", at.through, "kind", at.kind},
 		progress.leftAttrs(0, 0)...)...)
-	table := texttrees.New(fill)
+	table := texttrees.New(fill, versions)
 	var done filled
 	started := began
 	for {

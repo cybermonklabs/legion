@@ -235,9 +235,10 @@ func TestApprovalRequestsCostAtMostTwentyFiveRoundTrips(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "APPRC", "Count the request", "A spec")
 	// A booted process has made the text_trees partition of its display-tree version before it
 	// serves a request (cmd/dispatch's ensureTextTreePartitionAtBoot), so its display-tree stores
-	// find that version in its pool's ensured set and send no catalog read. This server did not
-	// boot, so the test makes the partition on the traced pool, before the count.
-	if err := store.EnsureTextTreePartition(context.Background(), traced.Pool, pmdoc.DisplayTreeVersionNow()); err != nil {
+	// find that version in the database's ensured set and send no catalog read. This server did not
+	// boot, so the test makes the partition on the traced pool, with its store's set, before the
+	// count.
+	if err := store.EnsureTextTreePartition(context.Background(), traced.Pool, traced.TextTreeVersions(), pmdoc.DisplayTreeVersionNow()); err != nil {
 		t.Fatalf("make the partition of display-tree version %d: %v", pmdoc.DisplayTreeVersionNow(), err)
 	}
 	counter.take()

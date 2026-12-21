@@ -216,7 +216,7 @@ func TestTheSwapsRollbackLeavesTextTreesAsItWas(t *testing.T) {
 	if err := store.migrate(ctx, migrationsThrough(t, textTreesPartitionedVersion)); err != nil {
 		t.Fatalf("migrate through %d: %v", textTreesPartitionedVersion, err)
 	}
-	if err := EnsureTextTreePartition(ctx, store.Pool, 11); err != nil {
+	if err := EnsureTextTreePartition(ctx, store.Pool, store.TextTreeVersions(), 11); err != nil {
 		t.Fatalf("make the partition of version 11: %v", err)
 	}
 	insertTextTrees(t, store, 11, 1, "v11")
@@ -569,7 +569,7 @@ func TestTheSwapsRollbackMakesTextTreesAgainOnceRetentionDroppedTheLegacyPartiti
 	original := textTreesShape(t, openMigratedTestStore(t, textTreesLegacyCheckVersion-1))
 	store := openTestStore(t)
 	for _, version := range []int{12, 13, 14} {
-		if err := EnsureTextTreePartition(ctx, store.Pool, version); err != nil {
+		if err := EnsureTextTreePartition(ctx, store.Pool, store.TextTreeVersions(), version); err != nil {
 			t.Fatalf("make the partition of version %d: %v", version, err)
 		}
 	}
@@ -654,7 +654,7 @@ func TestARollbackByHandThenTheNextBootPartitionsTextTreesAgain(t *testing.T) {
 	if err := CheckTextTreesPartitioned(ctx, store.Pool, ""); err != nil {
 		t.Errorf("the boot's check refuses the table the next boot partitioned again: %v", err)
 	}
-	if err := InsertTextTrees(ctx, store.Pool, 12, func(ctx context.Context) error {
+	if err := InsertTextTrees(ctx, store.Pool, store.TextTreeVersions(), 12, func(ctx context.Context) error {
 		_, err := store.Pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('after the roll forward'), 0, 12, '\x7b7d')`)
 		return err
 	}); err != nil {

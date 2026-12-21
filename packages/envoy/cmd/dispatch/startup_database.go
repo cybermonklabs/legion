@@ -222,7 +222,7 @@ func (startup *startupState) openDatabase() {
 	// for textTreePartitionBootWindow; past that, or on any other error, the boot logs it and
 	// serves: the first store at this version makes a missing partition, and the display tree fill
 	// repairs a pending one before its first store.
-	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
+	if err := ensureTextTreePartitionAtBoot(ctx, database, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
 		slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
 	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
@@ -446,16 +446,17 @@ const textTreePartitionBootPause = 250 * time.Millisecond
 // partition of its version, before it serves anyway.
 const textTreePartitionBootFailedLine = "dispatch: make the display tree partition of this build's version; the first store at it makes a missing one, and the display tree fill repairs a pending one"
 
-// ensureTextTreePartitionAtBoot makes text_trees' partition of version (store.EnsureTextTreePartition)
-// before the process serves, repairing it where a newer build's retention left it detach-pending,
-// and tries again after each lock timeout (55P03) and each repair another process holds the
-// partition key for (store.ErrTextTreePartitionRepairBusy) until within has passed since it began;
-// it answers the error of its last try. The boot logs that error and serves: reads do not need the
-// partition, and the display tree fill makes or repairs it before its first store.
-func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, version int, within time.Duration) error {
+// ensureTextTreePartitionAtBoot makes text_trees' partition of version on database
+// (store.EnsureTextTreePartition, recording it in the database's set of ensured versions) before the
+// process serves, repairing it where a newer build's retention left it detach-pending, and tries
+// again after each lock timeout (55P03) and each repair another process holds the partition key for
+// (store.ErrTextTreePartitionRepairBusy) until within has passed since it began; it answers the
+// error of its last try. The boot logs that error and serves: reads do not need the partition, and
+// the display tree fill makes or repairs it before its first store.
+func ensureTextTreePartitionAtBoot(ctx context.Context, database *store.Store, version int, within time.Duration) error {
 	deadline := time.Now().Add(within)
 	for {
-		err := store.EnsureTextTreePartition(ctx, pool, version)
+		err := store.EnsureTextTreePartition(ctx, database.Pool, database.TextTreeVersions(), version)
 		retry := store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || errors.Is(err, store.ErrTextTreePartitionRepairBusy)
 		if err == nil || !retry || !time.Now().Before(deadline) {
 			return err

@@ -123,7 +123,7 @@ func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	const window = 1500 * time.Millisecond
 
 	began := time.Now()
-	err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, window)
+	err := ensureTextTreePartitionAtBoot(context.Background(), database, version, window)
 	took := time.Since(began)
 	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Errorf("the boot's ensure under a lock that outlasts its window answered %v, want the lock timeout 55P03", err)
@@ -145,7 +145,7 @@ func TestTheBootRepairsAPendingPartitionOnceAnotherProcessLetsGoOfTheKey(t *test
 	ctx := context.Background()
 	database := storetest.Open(t)
 	version := pmdoc.DisplayTreeVersionNow()
-	if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+	if err := store.EnsureTextTreePartition(ctx, database.Pool, database.TextTreeVersions(), version); err != nil {
 		t.Fatalf("make the partition of version %d: %v", version, err)
 	}
 	storetest.LeaveTextTreePartitionPending(t, database, fmt.Sprintf("text_trees_v%d", version))
@@ -217,7 +217,7 @@ func startBootEnsure(database *store.Store, version int) <-chan bootEnsure {
 	result := make(chan bootEnsure, 1)
 	began := time.Now()
 	go func() {
-		err := ensureTextTreePartitionAtBoot(context.Background(), database.Pool, version, textTreePartitionBootWindow)
+		err := ensureTextTreePartitionAtBoot(context.Background(), database, version, textTreePartitionBootWindow)
 		result <- bootEnsure{err, time.Since(began)}
 	}()
 	return result
@@ -258,7 +258,7 @@ func TestTheBootRepairsAPendingPartitionOnceAnOldSnapshotEnds(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	version := pmdoc.DisplayTreeVersionNow()
-	if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+	if err := store.EnsureTextTreePartition(ctx, database.Pool, database.TextTreeVersions(), version); err != nil {
 		t.Fatalf("make the partition of version %d: %v", version, err)
 	}
 	storetest.LeaveTextTreePartitionPending(t, database, fmt.Sprintf("text_trees_v%d", version))
@@ -308,7 +308,7 @@ func TestTheBootRepairsAPendingPartitionPastALockWaitAndThenAnOldSnapshot(t *tes
 	ctx := context.Background()
 	database := storetest.Open(t)
 	version := pmdoc.DisplayTreeVersionNow()
-	if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+	if err := store.EnsureTextTreePartition(ctx, database.Pool, database.TextTreeVersions(), version); err != nil {
 		t.Fatalf("make the partition of version %d: %v", version, err)
 	}
 	storetest.LeaveTextTreePartitionPending(t, database, fmt.Sprintf("text_trees_v%d", version))

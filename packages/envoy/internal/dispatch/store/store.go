@@ -14,6 +14,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -62,6 +63,22 @@ type Store struct {
 	// timers on a clocktest.Fake that it moves past the timer it waits out, so how long the machine
 	// takes decides nothing.
 	locking pgmigrate.Locking
+	// textTreeVersions is the database's set of display-tree versions known to have a partition of
+	// text_trees (TextTreeVersions), which Open makes; a Store a test builds by hand makes it at
+	// first use. An atomic pointer, so that callers racing to that first use share one set, and so
+	// that vet refuses a copy of a Store, which would split it.
+	textTreeVersions atomic.Pointer[TextTreeVersions]
+}
+
+// TextTreeVersions is the database's set of display-tree versions known to have a partition of
+// text_trees: every store of display trees and the display tree fill on this Store's database take
+// this one (InsertTextTrees, EnsureTextTreePartition).
+func (s *Store) TextTreeVersions() *TextTreeVersions {
+	if versions := s.textTreeVersions.Load(); versions != nil {
+		return versions
+	}
+	s.textTreeVersions.CompareAndSwap(nil, NewTextTreeVersions())
+	return s.textTreeVersions.Load()
 }
 
 // clk is the clock of lockMigrations' pause between two tries of the migration key, of the search
@@ -211,7 +228,9 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: NewPool(pool, options.pool...)}, nil
+	database := &Store{Pool: NewPool(pool, options.pool...)}
+	database.textTreeVersions.Store(NewTextTreeVersions())
+	return database, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in

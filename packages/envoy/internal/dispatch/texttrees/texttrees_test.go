@@ -36,7 +36,7 @@ func keyOf(text string, mode pmdoc.DisplayMode) texttrees.Key {
 // it.
 func TestAStoredTreeIsReadBackInAnArrayAsLongAsItsAllocation(t *testing.T) {
 	ctx := context.Background()
-	table := texttrees.New(storetest.Open(t).Pool)
+	table := texttrees.For(storetest.Open(t))
 	// A tree of 1,000 bytes: no size the runtime allocates, so its allocation is longer than it.
 	const frame = `{"type":"doc","text":""}`
 	tree := json.RawMessage(`{"type":"doc","text":"` + strings.Repeat("a", 1000-len(frame)) + `"}`)
@@ -65,7 +65,7 @@ func TestAStoredTreeIsReadBackInAnArrayAsLongAsItsAllocation(t *testing.T) {
 // a response carries: a read serves the stored bytes rather than reading the markdown again.
 func TestAStoredTreeIsReadBackAsTheTreeTheTextIsShownAs(t *testing.T) {
 	ctx := context.Background()
-	table := texttrees.New(storetest.Open(t).Pool)
+	table := texttrees.For(storetest.Open(t))
 	const body = "Check **this** before the deploy, in [staging](https://example.test)."
 	const question = "Ship the ~~draft~~ release today?"
 	if err := table.Store(ctx, pmdoc.DisplayLatest, body, question); err != nil {
@@ -99,7 +99,7 @@ func TestAStoredTreeIsReadBackAsTheTreeTheTextIsShownAs(t *testing.T) {
 func TestStoringATextAgainKeepsTheRowItHas(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	table := texttrees.New(database.Pool)
+	table := texttrees.For(database)
 	const body = "The *staging* run is green."
 	if err := table.Store(ctx, pmdoc.DisplayLatest, body); err != nil {
 		t.Fatalf("store the text: %v", err)
@@ -138,7 +138,7 @@ func TestStoringATextAgainKeepsTheRowItHas(t *testing.T) {
 func TestTheTwoModesOfOneTextAreTwoRows(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	table := texttrees.New(database.Pool)
+	table := texttrees.For(database)
 	const text = ":::ask{state=\"answered\"}\nIs it ready?\n:::\n"
 	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 		t.Fatalf("store the latest reading: %v", err)
@@ -171,7 +171,7 @@ func TestTheTwoModesOfOneTextAreTwoRows(t *testing.T) {
 // text has changed reads every text again rather than serving a tree the build before it made.
 func TestATreeStoredAtOneVersionIsNotReadAtAnother(t *testing.T) {
 	ctx := context.Background()
-	table := texttrees.New(storetest.Open(t).Pool)
+	table := texttrees.For(storetest.Open(t))
 	const text = "A tree the version before this one stored."
 	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 		t.Fatalf("store at this version: %v", err)
@@ -211,7 +211,7 @@ func TestATreeStoredAtOneVersionIsNotReadAtAnother(t *testing.T) {
 // (text.DispatchSpans ends such an address at its `)`).
 func TestATreeStoredBeforeALinkAddressEndedAtItsParenthesisIsReadAgain(t *testing.T) {
 	ctx := context.Background()
-	table := texttrees.New(storetest.Open(t).Pool)
+	table := texttrees.For(storetest.Open(t))
 	const text = `Mail \[w](dispatch://ACME-1)me@example.com now.`
 	key := keyOf(text, pmdoc.DisplayLatest)
 	old := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[` +
@@ -248,7 +248,7 @@ func TestATreeStoredBeforeALinkAddressEndedAtItsParenthesisIsReadAgain(t *testin
 func TestAnEmptyTextStoresNothing(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	table := texttrees.New(database.Pool)
+	table := texttrees.For(database)
 	if err := table.Store(ctx, pmdoc.DisplayLatest, ""); err != nil {
 		t.Fatalf("store an empty text: %v", err)
 	}
@@ -269,7 +269,7 @@ func TestAnEmptyTextStoresNothing(t *testing.T) {
 // that write itself.
 func TestATableWithNoPoolAnswersAnError(t *testing.T) {
 	ctx := context.Background()
-	table := texttrees.New(nil)
+	table := texttrees.For(nil)
 	if err := table.Store(ctx, pmdoc.DisplayLatest, "A text."); err == nil {
 		t.Error("the store on a table with no pool answered no error")
 	}
@@ -284,7 +284,7 @@ func TestATableWithNoPoolAnswersAnError(t *testing.T) {
 func TestStoreModesAndReadKeysSpanModesInOneRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	table := texttrees.New(database.Pool)
+	table := texttrees.For(database)
 	const docText = "Keep <!-- comment --> here."
 	const bodyText = "Drop <!-- comment --> here."
 	const shared = "Both <!-- comment --> modes."
@@ -337,7 +337,7 @@ func TestStoreModesAndReadKeysSpanModesInOneRoundTrip(t *testing.T) {
 // wait on each other for, and each store is bounded, so one held waiting fails the round rather
 // than the run.
 func TestOverlappingStoresInOppositeOrdersBothLand(t *testing.T) {
-	table := texttrees.New(storetest.Open(t).Pool)
+	table := texttrees.For(storetest.Open(t))
 	const rounds, size = 100, 64
 	for round := range rounds {
 		trees := make([]texttrees.ModeTree, size)
@@ -391,12 +391,12 @@ func partitionOf(t *testing.T, database *store.Store, text string, mode pmdoc.Di
 }
 
 // Two databases of one test process both store at one version, and both stores land: the set of
-// versions known to have a partition is each pool's, so the second database's first store makes its
-// own partition before its insert rather than trusting the first database's. Each test database is
-// cloned from a template migrated from empty, whose legacy partition covers no version, so every
-// database needs its own. The second database's statements are traced: an insert that Postgres
-// refuses for want of a partition (23514) would mean the store trusted a set it does not own and
-// landed only through the retry after the refusal.
+// versions known to have a partition is each database's (store.Store.TextTreeVersions), so the
+// second database's first store makes its own partition before its insert rather than trusting the
+// first database's. Each test database is cloned from a template migrated from empty, whose legacy
+// partition covers no version, so every database needs its own. The second database's statements
+// are traced: an insert that Postgres refuses for want of a partition (23514) would mean the store
+// trusted a set it does not own and landed only through the retry after the refusal.
 func TestTwoDatabasesOfOneProcessBothStoreAtOneVersion(t *testing.T) {
 	ctx := context.Background()
 	first, second := storetest.Open(t), storetest.Open(t)
@@ -407,7 +407,7 @@ func TestTwoDatabasesOfOneProcessBothStoreAtOneVersion(t *testing.T) {
 		store *store.Store
 		pool  *store.Pool
 	}{{first, first.Pool}, {second, tracedSecond}} {
-		if err := texttrees.New(database.pool).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
+		if err := texttrees.New(database.pool, database.store.TextTreeVersions()).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 			t.Fatalf("store in database %d: %v", index+1, err)
 		}
 		table, held := partitionOf(t, database.store, text, pmdoc.DisplayLatest, pmdoc.DisplayTreeVersionNow())
@@ -428,7 +428,7 @@ func TestAStoreAtAVersionWithNoPartitionMakesItAndLandsThere(t *testing.T) {
 	restore := pmdoc.SetDisplayTreeVersionForTest(version)
 	defer restore()
 	const text = "A text read at a version nothing has stored yet."
-	if err := texttrees.New(database.Pool).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
+	if err := texttrees.For(database).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
 		t.Fatalf("store at version %d: %v", version, err)
 	}
 	if table, held := partitionOf(t, database, text, pmdoc.DisplayLatest, version); !held || table != fmt.Sprintf("text_trees_v%d", version) {
@@ -463,7 +463,7 @@ func TestAStoreWhosePartitionWasDroppedMakesItAgainAndStoresOnceMore(t *testing.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	refused := &noPartitionInserts{}
-	table := texttrees.New(storetest.Traced(t, database.Pool, refused, nil))
+	table := texttrees.New(storetest.Traced(t, database.Pool, refused, nil), database.TextTreeVersions())
 	version := pmdoc.DisplayTreeVersionNow()
 	if err := table.Store(ctx, pmdoc.DisplayLatest, "The first text, which makes the partition."); err != nil {
 		t.Fatalf("store the first text: %v", err)

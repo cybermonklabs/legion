@@ -69,7 +69,7 @@ func tracedFill(t *testing.T, database *store.Store, fake *clocktest.Fake, step 
 	if err != nil {
 		t.Fatalf("open the display tree fill's pool: %v", err)
 	}
-	return store.NewPool(opened, store.WithSameDecorators(traced), store.WithTextTreeVersionsOf(traced)), tracer
+	return store.NewPool(opened, store.WithSameDecorators(traced)), tracer
 }
 
 // restRecorder is the rest of a pass on a fake clock: it records each rest it is asked for, with
@@ -124,7 +124,7 @@ func TestTheFillRestsAsLongAsEachBatchRanSoItStoresAtMostHalfItsUnpacedRate(t *t
 	rests := newRestRecorder(fake)
 	started := fake.Now()
 
-	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow(), rests.pace(discard))
+	done, err := fillVersion(ctx, fill, database.TextTreeVersions(), pmdoc.DisplayTreeVersionNow(), rests.pace(discard))
 	if err != nil {
 		t.Fatalf("fill the seeded texts: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestTheFillLogsTheRowsLeftItsRateAndItsTimeLeft(t *testing.T) {
 	var logs logtest.Buffer
 	rests := newRestRecorder(fake)
 
-	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow(), rests.pace(slog.New(slog.NewJSONHandler(&logs, nil))))
+	done, err := fillVersion(ctx, fill, database.TextTreeVersions(), pmdoc.DisplayTreeVersionNow(), rests.pace(slog.New(slog.NewJSONHandler(&logs, nil))))
 	if err != nil || !done.finished {
 		t.Fatalf("fill the seeded texts: finished=%v, %v", done.finished, err)
 	}
@@ -219,7 +219,7 @@ func TestAFillStoppedInItsRestResumesWhereItStopped(t *testing.T) {
 	stopped := newRestRecorder(fake)
 	stopped.stop = func(rests int) bool { return rests == 1 }
 
-	first, err := fillVersion(ctx, fill, version, stopped.pace(discard))
+	first, err := fillVersion(ctx, fill, database.TextTreeVersions(), version, stopped.pace(discard))
 	if err != nil {
 		t.Fatalf("the stopped pass: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestAFillStoppedInItsRestResumesWhereItStopped(t *testing.T) {
 		t.Fatalf("the table holds %v after the stopped pass, want the 4 trees of its two batches at version %d", counts, version)
 	}
 
-	again, err := fillVersion(ctx, fill, version, newRestRecorder(fake).pace(discard))
+	again, err := fillVersion(ctx, fill, database.TextTreeVersions(), version, newRestRecorder(fake).pace(discard))
 	if err != nil {
 		t.Fatalf("the pass after the stop: %v", err)
 	}

@@ -221,7 +221,7 @@ func (startup *startupState) startStoreLoops() {
 		slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
 	} else {
 		// Timer that stays.
-		go texttreefill.Run(ctx, database.Pool, startup.budget, textTreeFillLeases, buildCommit)
+		go texttreefill.Run(ctx, database.Pool, database.TextTreeVersions(), startup.budget, textTreeFillLeases, buildCommit)
 	}
 	// Freeze HNSW heaps before wraparound autovacuum is due, with no index pass.
 	// The worker owns one counted direct connection, not a shared request connection.
