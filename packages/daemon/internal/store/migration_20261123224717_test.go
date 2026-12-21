@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -93,7 +94,7 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	// release's write of an issue (record.Postgres.PutStanding, recordtest.SeedAt) names the
 	// issue's own state (issues.issue_state) and its seed writes runs of the step-run row
 	// (20261207052831), neither of which this schema holds.
-	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := Transact(pg.InClass(ctx, pg.ClassFacts), store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range seed {
 			if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, parent, phase, generation, status, dispatch_status, rank,
 				handed_over, linger_until, last_dispatch_seq, repo, default_branch, github_repo)

@@ -7,8 +7,8 @@
  *  clock past them, not after that much real time. A fault the row ends - a stand-in that holds its
  *  answer, a trigger that holds the insert - holds the Define until the row lets it go, once the
  *  page's clock has moved the case's seconds (`HOLD_MS`). The fault Dispatch ends, the insert (e)
- *  and (h) hold, ends at the server's own bound on a Define, which the harness shortens to 30 s
- *  (DISPATCH_TEST_DEFINE_BOUND; e2e/run-server.sh says why 30 s). What the page records - its
+ *  and (h) hold, ends at the server's own bound on a Define, which the harness shortens to 10 s
+ *  (DISPATCH_TEST_DEFINE_BOUND; e2e/run-server.sh says why 10 s). What the page records - its
  *  keydowns, what it draws and what it sends - is on the page's clock; what the stand-in, Postgres
  *  and this process record is on the real one; each check compares times of one clock. */
 import { writeFile } from "node:fs/promises";
@@ -856,9 +856,10 @@ export async function checkDefineEnds(
       await delay(POLL_MS);
     }
     if (answerSeen !== undefined) {
-      // The real time from the first keydown to the read that first held the answer: what (e) and
-      // (h) need to stay under the server's own bound on a Define, which ends their insert
-      // (DISPATCH_TEST_DEFINE_BOUND, e2e/run-server.sh). The report carries it as an annotation.
+      // The real time from the first keydown to the read that first held the answer, which the
+      // server's own bound on a Define (DISPATCH_TEST_DEFINE_BOUND, e2e/run-server.sh) stays five
+      // times above in every row: it ends (e)'s and (h)'s insert only after their page answered,
+      // and it ends no hold a row lets go itself. The report carries it as an annotation.
       attached.answerAfterRealMs = answerSeen - pressedReal;
       testInfo.annotations.push({
         description: String(answerSeen - pressedReal),

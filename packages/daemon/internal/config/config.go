@@ -9,12 +9,32 @@
 // also refuses what a pod could not run with: the `runtime.kubernetes` block's own values, and the
 // keys outside it every pod needs.
 //
-// Load resolves path keys against the file's directory and keeps them as paths. It checks that
-// the prompt files in `role_prompt_files` can be read and are not blank, but keeps no words.
-// Boot and `legion config check` (daemon.CheckStart) read the other files the configuration names
-// too, including the owners' plan guidance (`plan_guidance`, Config.ReadPlanGuidance) and the
-// prompt files of hooks and of roles the deployment defines. The daemon reads instructions, the
-// plan guidance and role prompt files again at each launch, so an edit needs no restart.
+// Load resolves path keys against the file's directory and keeps them as paths:
+// `instructions`, `plan_guidance`, `private_name_rules_file`, `envoy_token_file`,
+// `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`, `nats_daemon_service_token_file`,
+// `operator_token_file`, `hooks[].prompt_file`, `roles.<name>.prompt_file`,
+// `role_prompt_files` and `runtime.kubernetes.kubeconfig`. It checks that the prompt files in
+// `role_prompt_files` can be read and are not blank, but keeps no words. Boot and
+// `legion config check` (daemon.CheckStart) read the other files too, through ReadSecretPointer,
+// Config.ReadInstructions, Config.ReadPlanGuidance, ReadHookPrompt, ReadRolePrompt, the daemon's
+// read of the private-name rule file (internal/daemon's launchSecrets), and the runtime's client.
+// The daemon reads instructions, the owners' plan guidance and role prompt files again at each
+// launch, so an edit needs no restart. `answers.conversation_store.dsn_file` and
+// `runtime.tmux.session_dsn_file` are resolved and kept as paths too, and no daemon code reads
+// them yet. `answers.routes_file`, the agents' Oh My Pi model-routes file, is resolved the same
+// way and read by Load and LoadForValidation alike, for the names of its providers, which every
+// key of `answers.providers` must be (resolveAnswers): a configuration that sets it loads only
+// where that file is, and no other daemon code reads it yet. A model provider's key
+// (`answers.providers.<provider>`'s `api_key_file` or `api_key_command`) is read at none of these.
+// For an answer, Oh My Pi reads it at the answer's first model call and again after a 401, and runs
+// `api_key_command` under its own environment in an empty directory of the answer engine's own, so
+// a key command names its program and its files by absolute path and takes its inputs as
+// arguments; for web_search, the daemon reads it again on each search (AnswerCredential.Read).
+// The load keeps `api_key_file`, as it keeps `answers.routes_file`,
+// `answers.conversation_store.dsn_file`, `runtime.tmux.session_dsn_file` and each entry of
+// `runtime.tmux.pi_config_files`, as an absolute path: an absolute one as written, and a relative
+// one resolved against the file's directory, and against the working directory too where the file
+// is named by a relative path.
 package config
 
 import (
@@ -34,6 +54,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
 
@@ -239,17 +260,12 @@ type Config struct {
 	DispatchURL       string
 	DispatchTokenFile string
 	// DispatchTokenBroker is `dispatch_token_broker`: the daemon's Dispatch credential is its own
-	// pod identity, traded at the secrets broker, rather than the bearer DispatchTokenFile names,
-	// which is "" whenever this is true (resolveDispatchTokenBroker). Only `runtime: kubernetes`
-	// takes it, and only beside DispatchURL and runtime.kubernetes.agent_secrets.exchange_audience.
-	// The loader reads no environment, so it decides nothing about that trade: boot makes it.
+	// machine identity, traded at the secrets broker, and never the bearer DispatchTokenFile names.
+	// Under `runtime: kubernetes` DispatchTokenFile is "" whenever this is true, and the setting
+	// needs runtime.kubernetes.agent_secrets.exchange_audience; under `runtime: tmux` it needs
+	// DispatchTokenFile, the bearer every pane presents (resolveDispatchTokenBroker). The loader
+	// reads no environment, so it decides nothing about that trade: boot makes it.
 	DispatchTokenBroker bool
-	// ControllerOnlyExchange is `controller_only_exchange` in effect: only the daemon-launched
-	// controller's pod carries the exchange identity and trades it for its own Dispatch credential,
-	// while issue pods and the daemon keep their existing credentials. It is false beside
-	// DispatchTokenBroker, under which every role trades its own already
-	// (resolveControllerOnlyExchange).
-	ControllerOnlyExchange bool
 	// DispatchTokenTransitionFile is `dispatch_token_transition_file`, a path like
 	// DispatchTokenFile and "" when the file names none: the file holding the shared Dispatch
 	// token a launch into a pod built before DispatchTokenBroker was on gets. The daemon never
@@ -298,9 +314,11 @@ type Config struct {
 	// number of minutes rather than of hours because the bound is tens of minutes (readMinutes),
 	// and no deployment may set it under its floor (minWorkerSilence, checkWorkerSilence).
 	WorkerSilence time.Duration
-	// WorkerBackground is the age that triggers an architect notice for a running activity
-	// report or a working-copy adoption hold (`worker_background_hours`, default four hours).
-	// The notice does not prompt a worker or release the hold. The key must exceed WorkerSilence.
+	// WorkerBackground is the age that triggers an architect notice for background work a session
+	// has reported running in every report since it began (supervise.Claim's
+	// ActivityBackgroundSince), or for a working-copy adoption hold (`worker_background_hours`,
+	// default four hours). The notice does not prompt a worker or release the hold. The key must
+	// exceed WorkerSilence.
 	WorkerBackground time.Duration
 	// PodUpdateMaxOpenRounds is how many issues may hold an open pod-update round at once
 	// (`pod_update_max_open_rounds`), and PodUpdateRoundsPerMinute how many rounds one sweep may
@@ -309,7 +327,6 @@ type Config struct {
 	// fall back on, and nil is how a sweep reads "open as many as the fleet needs".
 	PodUpdateMaxOpenRounds   *int
 	PodUpdateRoundsPerMinute *int
-	ReviewRoundCap           int
 	// ControllerWakeInterval is the period of the daemon's `tick` controller wake
 	// (`controller_wake_interval_seconds`, an hour by default); when a tick wakes the controller is
 	// admission's rule (admit.Admission.wakeController and its callers). The same tick runs the
@@ -351,6 +368,12 @@ type Config struct {
 	// WorkerBackends is `worker_backends`: the phase-worker roles that run on a backend other than
 	// Oh My Pi, by role; a role it leaves out runs on Oh My Pi (BackendFor).
 	WorkerBackends map[claim.Role]runtime.Backend
+	// Answers is the `answers` block, settled: the model loop that answers a question to an agent
+	// that is not running, from its own conversation. Nil while the loop is off: the file sets no
+	// block, or sets one that names no model provider or no conversation store its runtime needs,
+	// or sets one beside `dispatch_token_broker: true`, and the loader then adds the warning that
+	// says why (resolveAnswers). The daemon then answers nothing, as before the block existed.
+	Answers *Answers
 	// RoleConfigFiles is `role_config_files`: the Oh My Pi settings overlays one role names in its
 	// PI_CONFIG_FILES and no other role does, by role, each after the overlays every role names
 	// (runtime.tmux.pi_config_files, or runtime.kubernetes.pod.env's PI_CONFIG_FILES); a role it
@@ -388,6 +411,14 @@ type Config struct {
 	// (leakguard.Manifest). The zero Setting is a deployment that runs no shared leak check of its
 	// own (resolveLeakCheck).
 	LeakCheck leakguard.Setting
+	// ConsumerNames is `consumer_names`: how the daemon names its durable consumers. An absent key,
+	// one with no value (null) and `fixed` are the fixed names legion-go-<project>-<kind>, and
+	// `fresh` a fresh physical name at each creation behind the selection record of
+	// intake_consumers (intake.ConsumerSpec.Names). Any other value refuses the load, naming it, an
+	// empty string included: only an absent key or one with no value is the default. The listener
+	// reads its own choice from ENVOY_CONSUMER_NAMES; the daemon reads its settings from this file
+	// alone, and never that variable.
+	ConsumerNames consumernames.Mode
 	// Hooks is `hooks`: the deployment's own prompts, each put in front of named roles every
 	// Every moves back of the moves it selects. DefaultHooks() while the file names no key, and
 	// empty where it writes `hooks: []`, which runs none. A `prompt_file` is resolved against
@@ -399,6 +430,12 @@ type Config struct {
 	// a project still sets such a key (readProject's `deploys`): the key is accepted and warned
 	// about rather than refused, since the deployment that writes it releases on its own schedule
 	// (docs/solutions/envoy/a-setting-another-repositorys-deployment-sets-is-removed-in-two-releases-pr2674.md).
+	// After them comes at most one more: the line saying the answer loop is off because the file
+	// sets `answers` beside `dispatch_token_broker: true` (answersOffUnderBroker), or names no
+	// model provider (answersOffWithNoProvider) or, naming one, no connection to the conversation
+	// store (answersOff). Under the broker it is the broker line alone; when both of the others are
+	// missing it is the provider line alone, which then names both (resolveAnswers). It comes last
+	// since the loader settles `answers` only once it has read every key.
 	// `legion start` logs each before any other work this boot does with the configuration, and
 	// `legion config check` prints each right after its OK line, so an operator reads the
 	// same sentence either way.
@@ -445,12 +482,13 @@ const (
 	// minWorkerSilence is the floor under `worker_silence_minutes` (checkWorkerSilence). It is a
 	// floor against the longest wait a healthy worker takes in which nothing crosses the wire,
 	// so that to the daemon it reads exactly like silence: the worker's own phase reminder. A
-	// worker that answers a reminder with a WAITING line is reminded again only after
-	// DEFAULT_STALL_LIMITS.waitingMs (`packages/pi-shared/src/stall-limits.ts`), 15 minutes, and
+	// worker that ends a turn without completing its phase is reminded again only after
+	// DEFAULT_STALL_LIMITS.reminderMs (`packages/pi-shared/src/stall-limits.ts`), 5 minutes, and
 	// records no step in between. A bound at or below that would have the daemon send a second
 	// task for work the worker already holds, to a worker whose own reminder is about to start a
-	// turn. 16 minutes is the first whole minute past it.
-	minWorkerSilence = 16 * time.Minute
+	// turn. 6 minutes is the first whole minute past it. A worker that waits longer declares the
+	// wait, which the silence sweep reads apart from this bound.
+	minWorkerSilence = 6 * time.Minute
 
 	// defaultWorkerBackground is `worker_background_hours`'s default (Config.WorkerBackground):
 	// four hours is several times the longest background-work hold the reading this work was
@@ -477,12 +515,6 @@ const (
 	// failed at a resume was 4.6 days old, and 72 hours is below it by 38 hours
 	// (dispatch://INFRA-2045 R3).
 	defaultControllerSessionMaxAge = 72 * time.Hour
-
-	// DefaultReviewRoundCap is `review_round_cap`'s default (Config.ReviewRoundCap). It is exported
-	// for a test that builds its Config by hand: the daemon API contract takes a positive cap
-	// alone (packages/contracts/src/legion-api.ts), so a pane's `legion` tool refuses every state
-	// read of a daemon whose cap is 0.
-	DefaultReviewRoundCap = 3
 )
 
 // tossedKeys are the settings that no longer exist, mapped to why. A file carrying one is refused
@@ -503,10 +535,12 @@ var tossedKeys = map[string]string{
 // own text (Config.Warnings, readKeys), which boot logs and `legion config check`
 // prints, so the operator reads what the refusal would have said and the daemon runs.
 var warnedKeys = map[string]string{
-	"max_fix_attempts":           "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and prompts each agent of the task's planning, implementation, testing and review steps to stop the rounds, agree one new plan at the root cause and work through it together in one pass, once for each value the cap holds, sends the architect a pr-blocked notice at that round and at each counted round after it, and the work goes on (dispatch://INFRA-956 R4)",
+	"max_fix_attempts":           "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml (dispatch://INFRA-956 R4)",
+	"review_round_cap":           "nothing counts review rounds any more, and no cap posts, notices or prompts on them: the role prompts carry what a task that keeps coming back needs, and the architect decides when to stop; remove review_round_cap from legion.yaml (INFRA-3570)",
 	"pod_update_retask_hours":    "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
 	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
+	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
 }
 
 // migrationKeys are the keys refused with a migration message, mapped to that message verbatim.
@@ -568,7 +602,6 @@ type fileConfig struct {
 	// DispatchTokenTransitionFile `dispatch_token_transition_file`.
 	DispatchTokenBroker         *bool
 	DispatchTokenTransitionFile *string
-	ControllerOnlyExchange      *bool
 	Projects                    map[string]Project
 	Gates                       *Gates
 	GitHubApps                  *GitHubApps
@@ -592,8 +625,8 @@ type fileConfig struct {
 	// how resolve tells an absent key from a number and leaves Config's own pointer nil.
 	PodUpdateMaxOpenRounds   *int
 	PodUpdateRoundsPerMinute *int
-	ReviewRoundCap           *int
 	Controller               *string
+	ConsumerNames            *string
 	ControllerP0             *bool
 	Capabilities             *Capabilities
 	Durations                map[string]int
@@ -601,6 +634,7 @@ type fileConfig struct {
 	Roles                    []Role
 	RoleTypes                []plan.Type
 	WorkerBackends           map[claim.Role]runtime.Backend
+	Answers                  *answersFile
 	RoleConfigFiles          map[claim.Role][]string
 	RolePromptFiles          map[claim.Role]string
 	Models                   []string
@@ -1180,6 +1214,20 @@ func websocketURL(raw string) bool {
 // key's shape is refused by the key alone (shapelessWord): url.Parse takes a scheme of letters,
 // digits, "+", "-" and ".", which a lower-case token pasted before a `://` is.
 func dispatchBase(value, key string) (string, error) {
+	base, err := httpBase(value, key)
+	if err != nil {
+		return "", err
+	}
+	if strings.HasSuffix(base, "/mcp") {
+		return "", fmt.Errorf("%s must be the dispatch service base URL, not the /mcp endpoint", key)
+	}
+	return base, nil
+}
+
+// httpBase is a base URL an HTTP client appends paths to: an http or https scheme, a host, no
+// query or fragment, and its trailing slashes dropped (trimmedBase). A scheme of no key's shape is
+// refused by the key alone (shapelessWord), so a pasted token before a `://` is never printed.
+func httpBase(value, key string) (string, error) {
 	parsed, err := validURL(value, key)
 	if err != nil {
 		return "", err
@@ -1190,14 +1238,7 @@ func dispatchBase(value, key string) (string, error) {
 		}
 		return "", fmt.Errorf("%s must be http or https, not %q", key, parsed.Scheme)
 	}
-	base, err := trimmedBase(parsed, key)
-	if err != nil {
-		return "", err
-	}
-	if strings.HasSuffix(base, "/mcp") {
-		return "", fmt.Errorf("%s must be the dispatch service base URL, not the /mcp endpoint", key)
-	}
-	return base, nil
+	return trimmedBase(parsed, key)
 }
 
 // readStrings reads a sequence of non-empty strings, in order and with repeats — the shipped
@@ -1596,7 +1637,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		StalledTreeNotice:    6 * time.Hour,
 		WorkerSilence:        defaultWorkerSilence,
 		WorkerBackground:     defaultWorkerBackground,
-		ReviewRoundCap:       DefaultReviewRoundCap,
 		// The two controller replacement bounds take their defaults here and the file's number,
 		// 0 among them, below.
 		ControllerTurnBound:     defaultControllerTurnBound,
@@ -1684,16 +1724,15 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveDispatchTokenBroker(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
-	if err := resolveControllerOnlyExchange(file, &cfg); err != nil {
-		return Config{}, err
-	}
 
 	if file.Kubernetes != nil {
 		if err := resolveKubernetes(file, configDir, &cfg); err != nil {
 			return Config{}, err
 		}
 	}
-	cfg.Runtime.Tmux = resolveTmux(file.Tmux, configDir)
+	if cfg.Runtime.Tmux, err = resolveTmux(file.Tmux, configDir); err != nil {
+		return Config{}, err
+	}
 	if err := checkProviderKeyFiles(file); err != nil {
 		return Config{}, err
 	}
@@ -1792,7 +1831,13 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveLeakCheck(file, env, &cfg); err != nil {
 		return Config{}, err
 	}
+	if err := resolveConsumerNames(file, &cfg); err != nil {
+		return Config{}, err
+	}
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
+		return Config{}, err
+	}
+	if err := resolveAnswers(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
 	cfg.Hooks = settleHooks(file.Hooks, configDir)
@@ -1854,6 +1899,26 @@ func resolveControllerLaunch(file fileConfig, cfg *Config) error {
 	if k := file.Kubernetes; k != nil && cfg.ControllerLaunch != ControllerLaunchDaemon && k.Pod.ControllerServiceAccount != "" {
 		return errors.New("runtime.kubernetes.pod.controller_service_account names the ServiceAccount of the pod of the controller the daemon launches, and controller: operator launches none: set controller: daemon or drop the key")
 	}
+	return nil
+}
+
+// resolveConsumerNames settles `consumer_names` as every creator reads its mode
+// (consumernames.ParseMode): `fixed` when the file names none or names the key with no value
+// (null), which readString reads as unset. A key the file names as an empty string is refused, as
+// any other value that is neither mode is, although ParseMode reads "" as fixed: only an absent key
+// or one with no value is the default. The refusal names the file's key, not ParseMode's
+// environment variable, since the daemon reads no variable for it.
+func resolveConsumerNames(file fileConfig, cfg *Config) error {
+	if file.ConsumerNames == nil {
+		cfg.ConsumerNames = consumernames.ModeFixed
+		return nil
+	}
+	raw := *file.ConsumerNames
+	mode, err := consumernames.ParseMode(raw)
+	if raw == "" || err != nil {
+		return fmt.Errorf("consumer_names must be 'fixed' or 'fresh' (got %q)", raw)
+	}
+	cfg.ConsumerNames = mode
 	return nil
 }
 
@@ -1960,7 +2025,7 @@ func checkWorkerSilence(cfg Config) error {
 	if cfg.WorkerSilence >= minWorkerSilence {
 		return nil
 	}
-	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that answers its reminder with a WAITING line is quiet for the 15m that reply buys before the reminder comes again (DEFAULT_STALL_LIMITS.waitingMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
+	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
 		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence)
 }
 

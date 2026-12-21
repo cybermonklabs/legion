@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // ancestorAccepting writes LEGION-100's record at accepting, whose status is needs_review, with
@@ -222,7 +224,7 @@ func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t 
 			})
 		}}
 
-		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
 			if err := intake.SerializeFacts(ctx, tx); err != nil {
 				return err
 			}

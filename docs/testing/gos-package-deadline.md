@@ -10,7 +10,7 @@ go test -timeout 20m ./internal/dispatch/api
 
 A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
-CI runs that package under `-race` as three test targets in the `test-arm64` legs, `api_test`, `api_group1_test` and `api_group2_test`, each with a hard deadline of 900 seconds (`deadline = 900` in `packages/envoy/internal/dispatch/api/BUILD.bazel`);
+CI runs that package under `-race` as one race binary in eight shards in the `test-arm64` legs, `api_test` and `api_test_shard_2` to `api_test_shard_8`, each with a hard deadline of 900 seconds (`deadline = 900` in `packages/envoy/internal/dispatch/api/BUILD.bazel`);
 its source-guard tests run by name as targets of their own in the same legs.
 `docs` runs under `-race` as three test targets in the same legs, `docs_test`, `docs_group1_test` and `docs_group2_test`, each with a hard deadline of 3,600 seconds (`deadline = 3600` in `packages/envoy/internal/dispatch/docs/BUILD.bazel`).
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
@@ -103,7 +103,8 @@ Those six targets split the package's tests by name:
 each `daemon_group<N>_test` runs one group of `packages/daemon/internal/daemon/test_groups.bzl` by its `-test.run`, and `daemon_test` skips those five groups, so it runs the last group and every test no group names.
 A test you add needs no edit of that file, since `daemon_test` runs it.
 A test you rename or delete that a group names needs the same edit in `test_groups.bzl`:
-rule 1 of `.github/scripts/go_name_lists.py`, which the `targets` job runs, fails on a name the package does not declare.
+rule 1 of `.github/scripts/go_name_lists.py`, which `.github/scripts/graph-checks.sh` runs in leg 1 of `test-arm64` (or in `targets` on the routes with no arm64 leg), fails on a name the package does not declare.
+A test you move to another group leaves the one it was in: rule 5 fails a name two groups list, or one a group runs that `daemon_test`'s skip does not take, since CI would run it twice.
 `.github/ci-notes/ci-job-daemon-go.md`, "Why internal/daemon's tests run in three legs", says how the groups are balanced, the six targets they now are among them.
 The figures below were measured while these steps were the `test` job's.
 On CI's runners, while the plain step still ran it, it took at most 625 s there over the 49 green main `test` jobs of 2026-11-01 to 2026-11-03, and up to 733.581 s in the jobs whose race step timed out (job 125688799071).

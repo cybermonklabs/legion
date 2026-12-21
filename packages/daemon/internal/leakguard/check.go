@@ -39,8 +39,10 @@ const (
 	checkWantsStdin    = 4 // the gh call reads standard input; buffer it and ask again
 )
 
-// whyNoCheck is the setup failure of a call that found no shared check at all.
-const whyNoCheck = "the shared public leak check could not be found"
+// WhyNoCheck is the setup failure of a call that found no shared check at all. It is exported
+// so that a caller that resolves the machine's check itself, and finds none, refuses the call
+// with the same words before the guard is handed any check.
+const WhyNoCheck = "the shared public leak check could not be found"
 
 // whyOtherCheck is the setup failure of a call whose check is found and is not the deployment's
 // (CheckerVar): its manifest digest (Manifest) is another one, or cannot be read.
@@ -126,10 +128,11 @@ func (g *Guard) Resolve() (string, error) {
 }
 
 // unusableOnPath is the first file of the check's name on an entry of searchPath that lookpath.On
-// passed over — a dangling link, a file with no execute bit, a directory — or "" where no entry
-// holds anything of that name. lookpath.On reads the entries it searches, absolute and non-empty,
-// so this reads the same ones. Such a file is somebody's install of the check that does not run,
-// which is a broken setup and not a check named nowhere.
+// passed over — a dangling link, a file with no execute bit, a directory, any other file that is
+// no regular one — or "" where no entry holds anything of that name. lookpath.On reads the
+// entries it searches, absolute and non-empty, so this reads the same ones. Such a file is
+// somebody's install of the check that does not run, which is a broken setup and not a check
+// named nowhere.
 func unusableOnPath(searchPath string) string {
 	for _, dir := range filepath.SplitList(searchPath) {
 		if dir == "" || !filepath.IsAbs(dir) {
@@ -213,7 +216,7 @@ func (r sharedRun) remove() {
 // deployment that runs no shared leak check of its own (Setting.Configured) refuses no write for
 // the check's absence, and the write gets the rest of the guard, the visibility read and the
 // private-name pass. Under a deployment that names one, and wherever a check is named but cannot
-// be resolved, the answer is the setup failure whyNoCheck, which refuses the write.
+// be resolved, the answer is the setup failure WhyNoCheck, which refuses the write.
 //
 // Under a deployment's manifest digest the check found must be that check too: the manifest digest
 // of its four files (readHeldCheck: the launcher script, the program, the must-pass lines and the
@@ -247,7 +250,7 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 		if NoneNamed(err) && checker == "" {
 			return sharedRun{}, nil
 		}
-		return sharedRun{}, &SetupFailure{What: what, Why: whyNoCheck, Err: err}
+		return sharedRun{}, &SetupFailure{What: what, Why: WhyNoCheck, Err: err}
 	}
 	if checker == "" {
 		return sharedRun{path: check}, nil

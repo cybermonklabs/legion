@@ -23,6 +23,7 @@ type documentTestHooks interface {
 	ResidentRooms() []string
 	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error)
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
+	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
@@ -30,6 +31,7 @@ type documentTestHooks interface {
 	ReadTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 	PauseTaskProgressWorker(ctx context.Context) (docs.TaskProgressWorkerState, error)
 	ResumeTaskProgressWorker() (docs.TaskProgressWorkerState, error)
+	SchemaRechecks() (docs.SchemaRecheckCounts, error)
 }
 
 // liveWriteParkedWait is how long GET .../_test/live-write-pauses/{point} waits for a write to
@@ -125,6 +127,38 @@ func (s *server) getRoomCounters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, counters)
+}
+
+// getSchemaRechecks answers {"passes": n, "closed": n, "live_window_ms": n}: the passes this
+// process's schema-admission re-check made since it started, the writable document sockets they
+// closed, and the live window that paces them (docs.Service.SchemaRechecks).
+func (s *server) getSchemaRechecks(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	counts, err := hooks.SchemaRechecks()
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, counts)
+}
+
+// getYjsState answers {"live": base64, "stored": base64}: this process's live room of the
+// document as an encoded Yjs state, and the state a fresh load of its stored history decodes to
+// (docs.Service.YjsState), each null where there is none.
+func (s *server) getYjsState(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	state, err := hooks.YjsState(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, state)
 }
 
 // holdPersistenceInput is the body of POST /api/v1/artifacts/{id}/_test/hold-persistence.

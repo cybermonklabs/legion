@@ -473,9 +473,8 @@ func linesBeforeServing(logged, msg string) []string {
 }
 
 // The boot proves each role App's key with GitHub's App-level read of its installations, GET
-// /app/installations under the App's JWT, once for each App, and mints no token for any owner: a
-// project works in each repository both role Apps reach, so no owner's installation is the boot's
-// to prove. A refusal of that read stops the boot, naming the App; an App with no installation
+// /app/installations under the App's JWT, once for each App, and mints no token for any owner.
+// A refusal of that read stops the boot, naming the App; an App with no installation
 // boots, and one WARN line names it, since an operator may install it once the daemon is up. The
 // token source here refuses every mint, of a write lease or a read lease, and the boot comes up
 // all the same.

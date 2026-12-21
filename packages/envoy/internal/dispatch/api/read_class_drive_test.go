@@ -106,6 +106,9 @@ var issueMapReadStatement = statementOf(`\bwith\s+recursive\s+map_subtree\s+as\b
 
 var inboxCountsStatement = statementOf(`\bselect\s+coalesce\(a\.author->>'kind',\s*''\)`)
 
+// searchEngineReadingStatement is the search's reading of its query (searchEngineReadingSQL).
+var searchEngineReadingStatement = statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*` + regexp.QuoteMeta(searchWebsearchText) + `\)\s+as\s+full\)`)
+
 // readRowDrives is the drive of every read row of the table (readWritesNothing), keyed
 // "GET <pattern>", as a route names itself: the request that shows the row writes nothing a read may
 // not write and answers a read-only token as it answers that token's writer.
@@ -186,6 +189,8 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bfrom\s+merge_bot_stagings\b`)},
 	"GET /api/v2/merge-bot/tree-checks": {target: "/api/v2/merge-bot/tree-checks?repo=" + driveWindowRepo + "&day=2026-12-07",
 		statement: statementOf(`\bfrom\s+merge_bot_tree_checks\b`)},
+	"GET /api/v2/merge-bot/journal": {target: "/api/v2/merge-bot/journal?repo=" + driveWindowRepo + "&day=2026-12-07",
+		statement: statementOf(`\bfrom\s+merge_bot_merges\b`)},
 	"GET /api/v1/ci-reconcile/passes": {target: "/api/v1/ci-reconcile/passes", statement: statementOf(`\bci_reconcile_passes\b`)},
 	"GET /api/v1/me/agent-tokens":     {target: "/api/v1/me/agent-tokens", statement: statementOf(`\bfrom\s+agent_read_tokens\s+where\s+owner\s*=\s*\$1\b`)},
 	"GET /api/v1/users":               {target: "/api/v1/users", statement: statementOf(`\bselect\s+email\s+from\s+people\s+order\s+by\s+email\b`)},
@@ -266,6 +271,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/me/asks/waiting-count": {target: "/api/v1/me/asks/waiting-count", statement: inboxCountsStatement},
 	"GET /api/v1/me/asks/by-session":    {target: "/api/v1/me/asks/by-session", statement: inboxCountsStatement},
 	"GET /api/v1/me/answers":            {target: "/api/v1/me/answers", statement: statementOf(`\bwith\s+answered\s+as\b`)},
+	"GET /api/v1/me/agreements":         {target: "/api/v1/me/agreements", statement: statementOf(`\bfrom\s+answer_agreements\s+g\b`)},
 	// Every credential this row's drive sends is a token, which names no verified browser
 	// principal, so the route refuses it before it reads anything of the account.
 	"GET /api/v1/me/github-account": {target: "/api/v1/me/github-account", status: http.StatusForbidden,
@@ -276,9 +282,9 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/me/replies": {target: "/api/v1/me/replies?state=inbox", statement: statementOf(`\bfrom\s+user_threads\s+u\b`),
 		alsoStatement: gateVersionProbe,
 		volatile:      []volatileMember{{"as_of", readTime}}},
-	"GET /api/v1/search": {target: "/api/v1/search?q=drive", statement: statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*\$1\)\s+as\s+full\)`),
+	"GET /api/v1/search": {target: "/api/v1/search?q=drive", statement: searchEngineReadingStatement,
 		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
-	"GET /api/v1/search/results": {target: "/api/v1/search/results?q=drive", statement: statementOf(`\bfrom\s+\(select\s+websearch_to_tsquery\('english',\s*\$1\)\s+as\s+full\)`),
+	"GET /api/v1/search/results": {target: "/api/v1/search/results?q=drive", statement: searchEngineReadingStatement,
 		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
 	"GET /api/v1/search-records": {target: "/api/v1/search-records?real_callers=true&from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z",
 		statement: statementOf(`\bfrom\s+search_records\s+r\s+where\b`)},
@@ -310,7 +316,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/agents/{session_id}/artifacts":        {target: "/api/v1/agents/$session/artifacts", statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+session_id\s*=\s*\$1\b`)},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {target: "/api/v1/agents/$session/artifacts/$fileSlug", statement: statementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": {target: "/api/v1/agents/$session/artifacts/$fileSlug/versions/1",
-		statement: statementOf(`\bselect\s+content,\s*mime,\s*sha256,\s*size\s+from\s+artifact_versions\b`)},
+		statement: statementOf(`\bselect\s+content,\s*mime,\s*sha256,\s*size\b.*?\bfrom\s+artifact_versions\b`)},
 	"GET /api/v1/broadcasts":             {target: "/api/v1/broadcasts", statement: statementOf(`\bb\.id::text,\s*b\.author,\s*b\.body\b`)},
 	"GET /api/v1/broadcasts/{id}":        {target: "/api/v1/broadcasts/$broadcast", statement: statementOf(`\bfrom\s+broadcasts\s+where\s+id\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}/asks":      {target: "/api/v1/issues/$issue/asks?thread=1", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`)},
@@ -371,9 +377,13 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/signins":                  {target: "/api/v1/signins", fromMemory: noBroker, status: http.StatusNotFound},
 	"GET /api/v1/credentials/capabilities": {target: "/api/v1/credentials/capabilities", fromMemory: noBroker},
 	"GET /api/v1/artifacts/_test/rooms":    {target: "/api/v1/artifacts/_test/rooms", fromMemory: testHookRead},
+	"GET /api/v1/artifacts/_test/schema-rechecks": {target: "/api/v1/artifacts/_test/schema-rechecks",
+		fromMemory: testHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/ask-attributes": {target: "/api/v1/artifacts/$spec/_test/ask-attributes",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/room-counters": {target: "/api/v1/artifacts/$spec/_test/room-counters",
+		fromMemory: documentHookRead, status: http.StatusNotFound},
+	"GET /api/v1/artifacts/{id}/_test/yjs-state": {target: "/api/v1/artifacts/$spec/_test/yjs-state",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/live-write-pauses/after-commit?wait=100ms",
 		fromMemory: documentHookRead, status: http.StatusNotFound},

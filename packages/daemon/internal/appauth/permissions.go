@@ -83,7 +83,7 @@ var writePermissions = map[AppRole]map[string]string{
 }
 
 // readPermissions is the read set: what a read lease asks GitHub for, each permission at read. It
-// is what a controller needs of every repository its App is installed on, which it works none of
+// is what a controller needs of each repository of its project, which it works none of
 // (ControllerCredential), and what the provisioning token takes of the issue's own repository,
 // which a clone, a fetch and a repository cache only read (implementTokens,
 // internal/daemon). A mint asks for what the installation is granted of this set, at read
@@ -94,10 +94,10 @@ var writePermissions = map[AppRole]map[string]string{
 // docs/deployment.md gives names this set (deployment_doc_test.go holds it to it).
 //
 // The set is the most a read lease holds, and the only thing that holds it: the lease reaches
-// every repository its installation holds, as every token this package mints does, so what
-// keeps a reading lease from writing is that each permission of the set is a read, and that the
-// set names nothing beside them. A permission the installation is granted none of is left out
-// of the request rather than minted. Each permission is here for a reason of its own:
+// the repositories it names, as every token this package mints does, so what keeps a reading
+// lease from writing is that each permission of the set is a read, and that the set names nothing
+// beside them. A permission the installation is granted none of is left out of the request rather
+// than minted. Each permission is here for a reason of its own:
 //
 // contents:read is a clone, a fetch and a read of a file: a pod's repository is cloned and
 // fetched with it, and a controller reads the code of each repository of its project through it.

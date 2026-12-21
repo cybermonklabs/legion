@@ -606,12 +606,15 @@ const deadlineInterval = 100 * time.Millisecond
 // failed attempt's return from its retry: the reading that cancels the wait
 // (deadlineCancelTimeout, 1 s), the close of the watch's connection (watchCloseTimeout, 1 s) and
 // the holders' diagnosis after the attempt has returned (LockTimeout, 5 s, and
-// diagnosisCleanupTimeout, 1 s), 8 s in all. The rollback of the attempt's transaction comes on
-// top: one round trip on the attempt's open connection, of a transaction the cancel has already
-// aborted, which no constant of this package bounds, since the transaction is the caller's. A
-// failed concurrent build or drop has no transaction: ExecNonTransactional gives its session's
-// settings back within diagnosisCleanupTimeout more. Dispatch then closes its connection under a
-// bound of its own; the broker keeps its connection until the migration run ends.
+// diagnosisCleanupTimeout, 1 s), 8 s in all. A reading the watch takes once a reading's row has
+// said the backend was signalled, while the runner's statement has yet to return, ends at the
+// watch's stop (watch.run), so the stop waits out no second reading. The rollback of the
+// attempt's transaction comes on top: one round trip on the attempt's open connection, of a
+// transaction the cancel has already aborted, which no constant of this package bounds, since the
+// transaction is the caller's. A failed concurrent build or drop has no transaction:
+// ExecNonTransactional gives its session's settings back within diagnosisCleanupTimeout more.
+// Dispatch then closes its connection under a bound of its own; the broker keeps its connection
+// until the migration run ends.
 const deadlineCleanup = deadlineCancelTimeout + watchCloseTimeout + LockTimeout + diagnosisCleanupTimeout
 
 // errNegativeRetryBudget is what RetryLockTimeouts and RetryVersionTableLockTimeouts, before their
@@ -1071,11 +1074,12 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 				sent()
 			}
 			// pgx sends a call with no arguments as one simple Query, which runs every statement of
-			// its text, and each text here holds one: a migration's own, which concurrentIndex
-			// refused for more than one statement before the session was touched
+			// its text, and each text here holds one: a migration's own, which scanConcurrentIndex
+			// refused for any token after the statement's semicolon before the session was touched
 			// (execNonTransactional); an IndexBuild's, which IndexBuild.migration writes from two
 			// sanitized identifiers and its caller's Definition; and the drop of a build's leftover,
-			// which dropOwnLeftover writes from one sanitized identifier.
+			// which dropOwnLeftover writes from one sanitized identifier. Postgres refuses CREATE
+			// INDEX CONCURRENTLY in a query string of several statements too (SQLSTATE 25001).
 			_, err = conn.Exec(statementCtx, migration.SQL)
 		} else {
 			_, err = conn.Exec(ctx, migration.SQL)
@@ -1215,8 +1219,8 @@ func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial 
 }
 
 // diagnosisQuery reads, for one session, what an operator chasing it needs: its activity, from
-// pg_stat_activity, beside every lock it holds or waits for, from pg_locks. It is printed in
-// cmd/dispatch/README.md ("Database migrations") for running by hand against a live database.
+// pg_stat_activity, beside every lock it holds or waits for, from pg_locks. The store's README
+// documents the operator's diagnostic query for running by hand against a live database.
 const diagnosisQuery = `
 	select a.state, a.xact_start, a.backend_xid::text, a.wait_event_type, a.wait_event, a.query,
 		l.locktype, l.mode, l.granted, l.relation::regclass::text
@@ -1415,15 +1419,21 @@ func sessionList(sessions []Session) string {
 
 // LockTimeoutError is a migration that gave up waiting for a lock, when its lock_timeout ran out
 // or, once its attempt would take the run past its retry budget, when the lock watch cancelled
-// the wait (RunDeadline). A transactional migration rolled back; a concurrent build or drop may
-// have left an INVALID index, which the next attempt, or the next start, drops, and a build then
-// builds again.
+// the wait (RunDeadline). A transactional migration rolled back; a concurrent build may have left
+// an INVALID index, which the next attempt, or the next start, drops, and a build then builds
+// again; a concurrent drop may have left its index INVALID, which the next attempt drops.
 type LockTimeoutError struct {
 	Migration        string
 	NonTransactional bool
-	// Drop reports that the timed-out statement was a marked migration's concurrent drop of an
-	// index (ExecNonTransactional sets it), not a concurrent build or the drop of a build's leftover.
+	// Drop reports that the timed-out statement was a concurrent drop of an index, a marked
+	// migration's (ExecNonTransactional sets it) or ExecIndexDrop's, not a concurrent build or the
+	// drop of a build's leftover.
 	Drop bool
+	// CallerRetries reports that the timed-out statement's caller tries it again itself, later
+	// (ExecIndexDrop sets it, for the drop of an index a release retires), so the text names the
+	// statement by its own Migration name rather than as a migration, and says it is tried again
+	// rather than that the service must start again.
+	CallerRetries bool
 	// FirstLock reports that the timeout ended the runner's SHARE UPDATE EXCLUSIVE first lock
 	// (FirstLockTimeout) rather than one of the migration's own statements.
 	FirstLock bool
@@ -1462,8 +1472,15 @@ func (e *LockTimeoutError) Error() string {
 		next = "the next start"
 	}
 	effect := " and applied nothing"
-	if e.NonTransactional {
+	switch {
+	case e.NonTransactional && e.Drop:
+		effect = "; a concurrent drop may have left the index INVALID; " + next + " drops it"
+	case e.NonTransactional:
 		effect = "; a concurrent build or drop may have left an INVALID index; " + next + " drops that leftover, and a build then builds the index again"
+	}
+	subject := "migration " + e.Migration
+	if e.CallerRetries {
+		subject = e.Migration
 	}
 	bound := fmt.Sprintf("%s unless the migration sets its own", e.Timeout)
 	switch {
@@ -1479,13 +1496,13 @@ func (e *LockTimeoutError) Error() string {
 		ended = fmt.Sprintf("when the lock watch cancelled the wait, which would have taken the run's timed-out attempts and pauses past its retry budget of %s, while it waited for that lock under its lock_timeout (%s)", e.RetryBudget, bound)
 	}
 	if e.Wait == nil {
-		fmt.Fprintf(&b, "migration %s gave up waiting for a lock %s%s; the lock watch did not see which lock", e.Migration, ended, effect)
+		fmt.Fprintf(&b, "%s gave up waiting for a lock %s%s; the lock watch did not see which lock", subject, ended, effect)
 		if e.WatchErr != nil {
 			fmt.Fprintf(&b, " (%v)", e.WatchErr)
 		}
 		fmt.Fprintf(&b, ". Find the transactions open longer than that: select pid, usename, application_name, state, xact_start, query from pg_stat_activity where xact_start < now() - interval '%d milliseconds' order by xact_start", e.Timeout.Milliseconds())
 	} else {
-		fmt.Fprintf(&b, "migration %s gave up waiting for %s on %s %s%s", e.Migration, e.Wait.Mode, e.Wait.Object, ended, effect)
+		fmt.Fprintf(&b, "%s gave up waiting for %s on %s %s%s", subject, e.Wait.Mode, e.Wait.Object, ended, effect)
 		if len(e.Wait.Holders) > 0 {
 			fmt.Fprintf(&b, "; it was queued behind %s", sessionList(e.Wait.Holders))
 		}
@@ -1505,9 +1522,12 @@ func (e *LockTimeoutError) Error() string {
 	for _, diagnosis := range e.Diagnoses {
 		b.WriteString("; " + diagnosis)
 	}
-	if e.RunDeadline {
+	switch {
+	case e.RunDeadline:
 		fmt.Fprintf(&b, "; the run's retry budget is spent, and the next start tries the migration again: %v", e.Err)
-	} else {
+	case e.CallerRetries:
+		fmt.Fprintf(&b, "; end the holder or let it finish; the drop is tried again later: %v", e.Err)
+	default:
 		fmt.Fprintf(&b, "; end the holder or let it finish, then start the service again: %v", e.Err)
 	}
 	return b.String()
@@ -1620,7 +1640,8 @@ const watchCloseTimeout = 1 * time.Second
 // Under a run's budget (Locking.ForRun), a timer on the same Clock fires at the attempt's cut
 // itself (budgetCut), not at the next tick. Each earlier reading, including its dial, is bounded
 // by the cut. From the cut on, readings run cancelWaitQuery, first at once and then every
-// min(watchInterval, deadlineInterval), each bounded by deadlineCancelTimeout.
+// min(watchInterval, deadlineInterval), each bounded by deadlineCancelTimeout; once one's row has
+// said it signalled the backend, the stop ends those after it too.
 type watch struct {
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -1634,13 +1655,35 @@ type watch struct {
 	// the recorded wait, taken just after a reading that was not held back.
 	// Only the watch's goroutine touches it.
 	heldBack bool
+	// signallingBound, where a test sets it (withSignallingBound), bounds each cutting reading
+	// taken before a reading's row has said the backend was signalled, in place of
+	// deadlineCancelTimeout, and is read as each such reading starts: a bound read then, such as
+	// what is left of the test's own deadline. Those are the readings that may be the one that
+	// signals, and the ones the stop does not end. Nil, as in production, leaves every cutting
+	// reading at deadlineCancelTimeout.
+	signallingBound func() time.Duration
+}
+
+// watchOption sets a field of a watch before its goroutine starts.
+type watchOption func(*watch)
+
+// withSignallingBound gives a watch its signallingBound. A test that needs the signalling
+// reading's row, which only a row can carry, sets it to what is left of its own deadline, since a
+// loaded database can answer that reading after deadlineCancelTimeout. A watch without it keeps
+// that bound: TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop's first reading, which
+// never has its row, must end on it, with an error, before the test's give-up.
+func withSignallingBound(bound func() time.Duration) watchOption {
+	return func(w *watch) { w.signallingBound = bound }
 }
 
 // startWatch starts a watch of backend pid, reading every interval on c, which from cut on cancels
 // each reader-holding wait it sees (cancelWaitQuery) where cuts is true.
-func startWatch(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool) *watch {
+func startWatch(ctx context.Context, c clock.Clock, interval time.Duration, dial func(context.Context) (*pgx.Conn, func(), error), pid uint32, cut time.Time, cuts bool, opts ...watchOption) *watch {
 	ctx, cancel := context.WithCancel(ctx)
 	w := &watch{cancel: cancel, done: make(chan struct{})}
+	for _, opt := range opts {
+		opt(w)
+	}
 	go w.run(ctx, c, interval, dial, pid, cut, cuts)
 	return w
 }
@@ -1664,15 +1707,25 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 		}
 	}
 	defer closeConn()
+	// backendSignalled is true once a cutting reading's row has said it signalled the backend. Only
+	// the watch's goroutine touches it. Unlike w.cancelled, a cutting Scan that failed does not set
+	// it: that query may never have reached Postgres, and the reading after it may be the one that
+	// signals.
+	backendSignalled := false
 	// read takes one reading with query on queryCtx (and dials on dialCtx where the watch has no
 	// connection yet); cancels says the query is cancelWaitQuery, whose last column says whether
-	// it signalled the backend. A cutting reading's queryCtx is detached from the watch's own
-	// cancel and bounded by deadlineCancelTimeout, so the stop that follows a fast cancel (Postgres
-	// answers the runner's statement before the reading's row is read) does not abort the Scan that
-	// says the backend was signalled. A cutting reading that fails after its query was sent
-	// (its bound ran out, or the transport broke) may have signalled the backend, so it counts as a
-	// cancel: the runner's 57014 that follows is then the cut, with the last wait the watch read,
-	// and not a plain error that names no lock.
+	// it signalled the backend. Until a reading's row has said so (backendSignalled), a cutting
+	// reading's queryCtx is detached from the watch's own cancel and bounded by
+	// deadlineCancelTimeout, so the stop that follows a fast cancel (Postgres answers the runner's
+	// statement before the reading's row is read) does not abort the Scan that says the backend was
+	// signalled. A cutting reading that fails after its query was sent (its bound ran out, or the
+	// transport broke) may have signalled the backend, so it counts as a cancel: the runner's 57014
+	// that follows is then the cut, with the last wait the watch read, and not a plain error that
+	// names no lock. Once a row has said the backend was signalled, a later cutting reading reads
+	// the wait again, and signals again while the backend still waits; but the stop comes only once
+	// the runner's statement has returned, when nothing is left to signal, so such a reading runs
+	// on the watch's own context: the stop ends it, rather than wait its bound out past what
+	// deadlineCleanup counts, and the watch records no error for it.
 	read := func(dialCtx, queryCtx context.Context, query string, cancels bool) {
 		if conn == nil {
 			dialed, given, err := dial(dialCtx)
@@ -1688,23 +1741,32 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 			return
 		}
 		if cancels && queryCtx.Err() != nil {
-			// The dial used the reading's bound up: nothing was sent, so nothing was signalled.
-			w.err = queryCtx.Err()
+			// The dial used the reading's bound up, or the stop ended a reading on the watch's own
+			// context after the check above: nothing was sent, so nothing was signalled, and only
+			// the bound running out is a watch failure.
+			if ctx.Err() == nil {
+				w.err = queryCtx.Err()
+			}
 			return
 		}
 		var wait LockWait
-		var signalled bool
+		var signals bool
 		columns := []any{&wait.LockType, &wait.Mode, &wait.Object, &wait.Holders}
 		if cancels {
-			columns = append(columns, &signalled)
+			columns = append(columns, &signals)
 		}
 		err := conn.QueryRow(queryCtx, query, pid).Scan(columns...)
 		switch {
 		case err == nil:
 			w.observe(&wait)
-			w.cancelled = w.cancelled || signalled
+			w.cancelled = w.cancelled || signals
+			backendSignalled = backendSignalled || signals
 		case errors.Is(err, pgx.ErrNoRows):
 			w.observe(nil)
+		case cancels && backendSignalled && ctx.Err() != nil:
+			// A reading after a row said the backend was signalled, which the stop ended: it lost
+			// nothing.
+			closeConn()
 		case cancels:
 			w.cancelled = true
 			w.err = err
@@ -1749,9 +1811,17 @@ func (w *watch) run(ctx context.Context, c clock.Clock, interval time.Duration, 
 		ticks.Took()
 		switch {
 		case cutting:
-			readingEnd := time.Now().Add(deadlineCancelTimeout)
+			bound := deadlineCancelTimeout
+			if !backendSignalled && w.signallingBound != nil {
+				bound = w.signallingBound()
+			}
+			readingEnd := time.Now().Add(bound)
 			dialCtx, cancelDial := context.WithDeadline(ctx, readingEnd)
-			queryCtx, cancelQuery := context.WithDeadline(context.WithoutCancel(ctx), readingEnd)
+			queryParent := context.WithoutCancel(ctx)
+			if backendSignalled {
+				queryParent = ctx
+			}
+			queryCtx, cancelQuery := context.WithDeadline(queryParent, readingEnd)
 			read(dialCtx, queryCtx, cancelWaitQuery, true)
 			cancelQuery()
 			cancelDial()

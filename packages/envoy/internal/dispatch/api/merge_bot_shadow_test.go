@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -492,8 +493,12 @@ func TestTheShadowReportNamesACIRunTheBotStarted(t *testing.T) {
 func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.T) {
 	t.Parallel()
 	priority := 2
-	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0"}
-	public := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", Priority: &priority, BoardRank: "a1"}
+	privateOwn := deliveryrank.Base{Issue: "PRIV-7", Project: "PRIV", Board: "a0", CreatedAt: shadowDay, Private: true}
+	publicOwn := deliveryrank.Base{Issue: "PUB-3", Project: "PUB", Board: "a1", CreatedAt: shadowDay}
+	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0",
+		Ranked: deliveryrank.Ranked{Own: privateOwn, Effective: privateOwn}}
+	public := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", Priority: &priority, BoardRank: "a1",
+		Ranked: deliveryrank.Ranked{Own: publicOwn, Effective: publicOwn}}
 	records := &shadowRecords{
 		groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), Size: 10, Mode: mergebot.ModePrint,
 			Members: []mergebot.Member{{Number: 21, Head: "h21", Rank: private}, {Number: 22, Head: "h22", Rank: public}},
@@ -523,7 +528,7 @@ func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t 
 		if !reflect.DeepEqual(group.Members[0].Rank, row.private) || !reflect.DeepEqual(group.Members[1].Rank, wholePublic) {
 			t.Errorf("%s: ranks %+v and %+v, want %+v and %+v", row.login, group.Members[0].Rank, group.Members[1].Rank, row.private, wholePublic)
 		}
-		if want := (mergeBotLeftOutV2{Number: 23, Reason: "check_not_passed", Check: row.check}); group.LeftOut[0] != want {
+		if want := (mergeBotLeftOutV2{Number: 23, Rank: row.private, Reason: "check_not_passed", Check: row.check}); !reflect.DeepEqual(group.LeftOut[0], want) {
 			t.Errorf("%s: left out %+v, want %+v", row.login, group.LeftOut[0], want)
 		}
 		differences := shadowRunOf(t, report, 101).Differences
@@ -585,6 +590,25 @@ func TestTheShadowReportIncludesEarlierEntriesInACumulativeMergeGroup(t *testing
 	want := []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}, {Number: 2, Head: "h2", Position: 2}}
 	if got := members.first["g2"].entries; !reflect.DeepEqual(got, want) {
 		t.Fatalf("second cumulative merge group members = %+v, want #1 then #2", got)
+	}
+}
+
+// A queue read torn across pages while the queue moved repeats a place. It holds no merge group, so
+// a group's members come from the next read that orders it.
+func TestTheShadowReportTakesNoMembersFromAReadWithARepeatedPlace(t *testing.T) {
+	t.Parallel()
+	torn := mergebot.QueueRead{Repo: shadowRepo, ReadAt: shadowAt(1, 0), Groups: []mergebot.QueueGroup{
+		{GroupSHA: "g1", Entries: []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}}},
+		{GroupSHA: "g2", Entries: []mergebot.QueueEntry{{Number: 2, Head: "h2", Position: 1}}},
+	}}
+	later := mergebot.QueueRead{Repo: shadowRepo, ReadAt: shadowAt(2, 0), Groups: []mergebot.QueueGroup{
+		{GroupSHA: "g1", Entries: []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}}},
+		{GroupSHA: "g2", Entries: []mergebot.QueueEntry{{Number: 2, Head: "h2", Position: 2}}},
+	}}
+	members := mergeGroupMembers([]mergebot.QueueRead{torn, later})
+	want := []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}, {Number: 2, Head: "h2", Position: 2}}
+	if got := members.first["g2"]; !got.at.Equal(later.ReadAt) || !reflect.DeepEqual(got.entries, want) {
+		t.Fatalf("merge group g2 = %+v at %s, want %+v at %s, the later read's", got.entries, got.at, want, later.ReadAt)
 	}
 }
 

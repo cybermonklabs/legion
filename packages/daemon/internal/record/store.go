@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -63,7 +62,7 @@ func NewStore() *Postgres { return &Postgres{} }
 // Each of these writes calls queued with its own context once for each state row it queued, inside
 // its transaction and once the row is queued, and a write that queued none calls nothing: the
 // store knows nothing of the lanes, and the daemon wakes the project's state lane from there once
-// the transaction commits (its commit hooks, store.OnCommit). A nil queued calls nothing.
+// the transaction commits (its commit hooks, pg.OnCommit). A nil queued calls nothing.
 func (s *Postgres) PublishState(run string, queued func(ctx context.Context)) {
 	if queued == nil {
 		queued = func(context.Context) {}
@@ -204,6 +203,11 @@ var liveIssuesSQL builtSQL = "select " + issueColumns + ` from issues
 		where project = $1 and phase = 'done' and status <> 'todo' and key in (select issue from slots)
 		order by key`
 
+var publicationIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
+	where project = $1 and (dispatch_status <> 'done' or key in
+		(select tree from issues where project = $1 and dispatch_status <> 'done'))
+	order by key`
+
 var issuesOfSQL builtSQL = "select " + issueColumns + " from issues where project = $1 and key = any($2) order by key"
 
 var issuesByKeySQL builtSQL = "select " + issueColumns + " from issues where key = any($1) order by key"
@@ -319,6 +323,13 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // to the phase in one row (issues_awaiting_shape, issues_children_wait_shape), and Postgres defers
 // no check. children_wait_owner ($65) is the name alone of the task the wait on the children
 // holds (ChildrenWait.Owner); the issue row's own key and generation qualify it.
+//
+// gateway_class_seq is the fencing counter of the issue's gateway-class mark. It is named nowhere
+// in the insert column list, so every newly recorded issue starts at the column's default 1. In the
+// update set it is raised by one only when $68 is true (PutStanding found the stored row's StartsNow
+// differs from the written issue's); otherwise the column keeps its stored value unchanged so a
+// copy read before another writer never writes it back. Its only other writer is
+// store.Store.RaiseGatewayClass, which also holds the row's lock (`for update`).
 var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
 		awaiting_ask, awaiting_gate_version, awaiting_artifact, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
 		ancestry, handed_over_from, told_parent, awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact, awaiting_answered_step, view_of,
@@ -369,7 +380,8 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		children_wait_readmission = excluded.children_wait_readmission,
 		issue_state = excluded.issue_state, children_wait_owner = excluded.children_wait_owner,
 		children_wait_pull_known = excluded.children_wait_pull_known, children_wait_pull_repo = excluded.children_wait_pull_repo,
-		children_wait_pull_number = excluded.children_wait_pull_number
+		children_wait_pull_number = excluded.children_wait_pull_number,
+		gateway_class_seq = case when $68::boolean then issues.gateway_class_seq + 1 else issues.gateway_class_seq end
 		returning ` + observedIssueColumns + `, now()`)
 
 // queueStateChange queues the state event of one write that moved changes of issue (StateChange),
@@ -1223,7 +1235,7 @@ var joinRoles = plan.RolesThatRunTogether()
 
 var owedStartsSQL = builtSQL(`select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
 		coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,
-		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `
+		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `, coalesce((payload->>'owedEffect')::bigint, 0)
 	from outbox where kind = '` + string(OutboxKindSupervise) + `' and project = $1
 		and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
 		and (lease_until is null or lease_until <= now())
@@ -1245,7 +1257,7 @@ var owedStartsSQL = builtSQL(`select issue, created_at, id, write_mark, coalesce
 // outboxUnleasedDue is a row due at $1 that no live lease holds.
 const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null or outbox.lease_until <= $1)`
 
-// outboxInOrder is the five rules that hold a due row back behind something else of its issue. An
+// outboxInOrder holds a due row back behind the named rows of its issue. An
 // issue's Dispatch status writes run one at a time in the order they were made: a status row waits
 // while an older one for the same issue is unfinished, because each carries the status its
 // predecessor leaves, and a newer write run first would find the board short of it and finish
@@ -1267,7 +1279,10 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // it is where the cap is applied (startWaitsForSlot). The store repeats this last rule (its
 // slotWaitingStart, which TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot holds to this
 // one), so the idle release keeps no pod for such a start; whether it silences a backstop is
-// WaitsForItsSlot's, which reads this rule with the same task/run fence as admission. Supervise
+// WaitsForItsSlot's, which reads this rule with the same task/run fence as admission. A start
+// carrying work also waits behind an earlier first-message start of that claim and generation
+// (SuperviseRequest.FirstMessage) while that row stands: the outbox finishes it once that message
+// starts a turn, or once the message's keep has ended and no turn can start from it. Supervise
 // rows need no other such rule: a stop names the run it ends through the claim's own record of
 // the newest start run against it (claims.last_start_row), so ordering them here would buy nothing
 // that survives a retry the runtime delayed. And a state row ($7 is the state lane's kinds) waits
@@ -1308,7 +1323,7 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // finishes, the teardown of a release that is over finishes at once (store.ReleaseOver), and a
 // committed release is never cancelled (store.CancelIssueRelease refuses it).
 //
-// None of the five holds back any row but the ones it names. A row that is merely unclaimable
+// None of these rules holds back a row other than the ones it names. A row that is merely unclaimable
 // takes no lease, and the lane rule (outboxLaneFree) blocks only on a live lease, so an issue whose
 // worker start waits for a slot still runs its close's suspend, its Dispatch status writes and its
 // notices as they come due. That is what lets a transition apply at once and hold only the start.
@@ -1332,6 +1347,13 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 				or exists (select 1 from issue_releases mark
 					where mark.issue = teardown.issue and mark.last_row = teardown.id and mark.committed))))
 		and not (outbox.kind = $3 and ` + startWaitsForSlot + `)
+		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start'
+			and (coalesce(outbox.payload->>'phase', '') <> '' or coalesce(outbox.payload->>'task', '') <> '')
+			and exists (select 1 from outbox first_message
+				where first_message.project = outbox.project and first_message.kind = $3 and first_message.issue = outbox.issue and first_message.id < outbox.id
+				and coalesce((first_message.payload->>'firstMessage')::boolean, false)
+				and coalesce(first_message.payload->>'generation', '') = coalesce(outbox.payload->>'generation', '')
+				and ` + supervisedClaimSQL("first_message") + ` = ` + supervisedClaimSQL("outbox") + `))
 		and not (outbox.kind = any($7::text[]) and exists (select 1 from outbox earlier
 			where earlier.project = outbox.project and earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))`)
 
@@ -1340,6 +1362,14 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 // table names no slot of that issue. WaitsForItsSlot reads the same rule.
 const startWaitsForSlot = `outbox.payload->>'op' = 'start' and coalesce(outbox.payload->>'needsSlot', '') = 'true'
 			and not exists (select 1 from slots where slots.issue = outbox.issue)`
+
+// supervisedClaimSQL is the claim token the supervise row named alias is for: the claim it names,
+// or its role's own token where it names none (SuperviseRequest.ClaimOf), spelled with the row's
+// stored project lowercased as the project's token, as HolderClaims spells a row's claim.
+func supervisedClaimSQL(alias string) string {
+	return `coalesce(nullif(` + alias + `.payload->>'claim', ''), 'legion-' || lower(` + alias + `.project) || '-' || lower(` +
+		alias + `.issue) || '-' || coalesce(` + alias + `.payload->>'role', ''))`
+}
 
 // outboxLaneFree is the rule that a lifecycle row ($5 is the lifecycle lane's kinds) runs only while
 // no other lifecycle row of its issue is under a live lease. Each lifecycle row reads the issue and
@@ -1399,18 +1429,24 @@ var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` a
 // statement embedding the predicates takes: the lane rule is the lifecycle lane's alone.
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
-// lifecycleIndexKinds is the lifecycle lane's kinds, the list outbox_project_kind_due's predicate
-// names (20261211232919). TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds it equal to
-// laneKinds[LaneLifecycle].
+// lifecycleIndexKinds is the lifecycle lane's kinds, which outbox_project_kind_due's predicate
+// names (20261211232919) with the core-point lane's (projectKindDueKinds).
+// TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds it equal to laneKinds[LaneLifecycle].
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
 	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
 
-// lifecycleKindInList is the lifecycle lane's kinds as an SQL IN-list of literals, identical to the
-// partial index predicate of outbox_project_kind_due, so the generic plan can prove the predicate
-// and use that index. HeldRows embeds it in place of `kind = any($5::text[])`, prefixed with the
-// table alias.
+// projectKindDueKinds is the kinds the partial predicate of outbox_project_kind_due names (store
+// migration 20261217084910_core_point_due_index): the lifecycle lane's, and the core-point lane's,
+// whose every row is due at the time of the point it carries.
+// TestTheProjectKindDueIndexMatchesTheCodeDefinition holds the index's predicate to it.
+var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
+
+// lifecycleKindInList is the lifecycle lane's kinds as an SQL IN-list of literals, each one a kind
+// the partial index predicate of outbox_project_kind_due names, so the generic plan can prove the
+// predicate (an IN-list of literals implies one that holds them all) and use that index. HeldRows
+// embeds it in place of `kind = any($5::text[])`, prefixed with the table alias.
 var lifecycleKindInList = builtSQL(func() string {
 	names := make([]string, len(lifecycleIndexKinds))
 	for i, kind := range lifecycleIndexKinds {
@@ -1464,24 +1500,9 @@ var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $1
 		where outbox.id = $8 and ` + outboxClaimable + `
 		returning ` + outboxColumns
 
-// catchUpLockKey is the key of the transaction-scoped advisory lock of an issue's catch-ups, for
-// the issue the SQL expression issue names: the one lock a catch-up's claim (ClaimRow) and the
-// drop of the issue's queued catch-ups (DropCatchUps, through LockCatchUps) take.
-func catchUpLockKey(issue string) string {
-	return "hashtext('legion.outbox.catch-up:' || " + issue + ")"
-}
-
-// claimCatchUpLockSQL is ClaimRow's take of the catch-up lock of row $1's issue, a select over the
-// row, so a row that is no catch-up notice, or one finished and gone, locks nothing.
-var claimCatchUpLockSQL = builtSQL(`select pg_advisory_xact_lock(` + catchUpLockKey("issue") + `) from outbox
-		where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`)
-
-// lockCatchUpsSQL is LockCatchUps' take of the catch-up lock of the issue $1.
-var lockCatchUpsSQL = builtSQL(`select pg_advisory_xact_lock(` + catchUpLockKey("$1::text") + `)`)
-
 // heldRowsSQL is HeldRows' statement, built once from the outbox's rules (outboxClaimable,
 // outboxLaneFree). The lifecycle-kind filter is written as an IN-list of SQL literals
-// (lifecycleKindInList), identical to the partial index predicate of outbox_project_kind_due, so the
+// (lifecycleKindInList), each a kind the partial index predicate of outbox_project_kind_due names, so the
 // generic plan can prove the predicate and use the index instead of a bitmap merge with
 // outbox_due. The embedded predicates (outboxClaimable, outboxLaneFree) still reference $5 as a
 // parameter: the outboxDueArgs position is unchanged.

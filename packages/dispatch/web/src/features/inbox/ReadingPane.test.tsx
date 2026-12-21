@@ -47,9 +47,9 @@ import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
+import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
-import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
@@ -2213,7 +2213,7 @@ test("the head's Snooze writes through the list's snooze writes, so the list kee
   try {
     const snooze = await screen.findByLabelText("Snooze CORE-1: Which approach?");
     await pickIn(user, () => snooze, "Tomorrow");
-    // The optimistic snooze folds the row into Later and the column follows the list, so the
+    // The optimistic snooze folds the row into Snoozed and the column follows the list, so the
     // head goes with the row it wrote about. The list holds the write, and keeps the row while
     // the write is out.
     await waitFor(() => expect(snoozesOut.at(-1)).toEqual(["ask-a"]));

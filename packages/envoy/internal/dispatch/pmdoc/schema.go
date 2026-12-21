@@ -517,11 +517,13 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 // written as a base-10 integer followed by one `m` as that many minutes, any count a document holds
 // (heldMinutesValue), `0m` and `12000m` among them, and refuses every other value as
 // parseTypedAttributeValue does, in its words, `90mm`, `90 m` and `1h30m` among them. The
-// version-16 build that stored the form wrote a size as its total minutes followed by one `m`,
-// any whole count from 0, and the documents it stored still exist: the read of `<n>m`, and of a
-// count outside 1..contracts.MinutesAttributeMax, is theirs. A write reads a value of an attribute
-// this build cannot create yet in that build's write grammar instead (parseUncreatedMinutesAttribute),
-// and writes it back in this form (encodeTypedAttribute).
+// version-16 build that stored the form, and every build since that cannot create the attribute
+// yet, wrote a size as its total minutes followed by one `m`, any whole count from 0, and the
+// documents they stored still exist: the read of `<n>m`, and of a count outside
+// 1..contracts.MinutesAttributeMax, is theirs. A write reads a value of an attribute this build
+// cannot create yet in that build's write grammar instead (parseUncreatedMinutesAttribute), and
+// writes it back in this form (encodeTypedAttribute); a write of one this build creates reads the
+// plain count alone (parseTypedAttributeValue).
 func parseStoredTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
 	if text, ok := raw.(string); ok && attr.Kind == BlockAttributeMinutes {
 		raw = strings.TrimSuffix(text, "m")
@@ -754,8 +756,9 @@ func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchem
 		// writes the stored form, the count followed by one `m`, the one the version-16 build that
 		// stored the form reads (parseStoredTypedAttributeValue): an API or markdown write of this
 		// build sets and changes a value as that build does (refuseSetMinutes), and a page of that
-		// build sets and changes values through the room, so the two builds, serving one store,
-		// each read every value the other wrote.
+		// build sets and changes values through the room, whose check of a browser's Yjs update
+		// (docs/page_update_check.go) holds a value only to a count a document may hold, so the two
+		// builds, serving one store, each read every value the other wrote.
 		var buffer [17]byte // 16 safe-integer digits and the minute suffix.
 		encoded := strconv.AppendUint(buffer[:0], uint64(minutes), 10)
 		if bridgesMinutes(Element{Kind: AttributeElement, Block: blockType, Name: name}) {

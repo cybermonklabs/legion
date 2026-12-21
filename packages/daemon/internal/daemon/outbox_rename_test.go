@@ -70,7 +70,7 @@ func renamedRepositories(served []string, renames ghrepo.Renames) *repositories 
 func renameOutbox(t *testing.T, pool *store.Pool, records record.Store, api string, served []string, renames ghrepo.Renames) *outbox {
 	t.Helper()
 	return &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, tokens: roleTokens{},
-		project: "legion", githubAPI: api, repositories: renamedRepositories(served, renames), now: time.Now}
+		project: "legion", githubAPI: api, repositories: renamedRepositories(served, renames), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // renameGitHub is GitHub as a transferred repository's calls reach it: every REST path and every

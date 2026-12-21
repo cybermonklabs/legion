@@ -87,7 +87,7 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 		t.Run(during.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-				Clock: func() time.Time { return now }}, nil)
+				Clock: func() time.Time { return now }}, nil, testCore)
 			rootKey, childKey := root, child
 			// The root's own first phase waits for the child beneath it, so it stands at admitted.
 			seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -145,7 +145,7 @@ func TestALingerHandsOverTheParentStillWaitingForItsChildren(t *testing.T) {
 	seedMirror(t, pool, parent, "todo")
 	seedMirrorChild(t, pool, openChild, "todo", parent)
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "timer", "linger:LEGION-208:4",
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "timer", "linger:LEGION-208:4",
 		intake.LingerExpired{Issue: root, Generation: 4}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the linger's expiry: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestAClosedTreeKeepsOnlyTheMembersThatLeftTheWorkflow(t *testing.T) {
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-		Clock: func() time.Time { return now }}, nil)
+		Clock: func() time.Time { return now }}, nil, testCore)
 	root, member, parked, unreleased := "LEGION-208", "LEGION-210", "LEGION-211", "LEGION-212"
 	rootKey := root
 	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -333,7 +333,7 @@ func TestLingerHandsOver(t *testing.T) {
 		pool := migratedPool(t)
 		now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 		engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-			Clock: func() time.Time { return now }}, nil)
+			Clock: func() time.Time { return now }}, nil, testCore)
 		rootKey := handsOverRoot
 		seedAt(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: handsOverRoot, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: handsOverGeneration,
@@ -380,7 +380,7 @@ func handsOverFixture(t *testing.T) (*pgxpool.Pool, *bytes.Buffer, func(id strin
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	logged := &bytes.Buffer{}
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-		Clock: func() time.Time { return now }}, slog.New(slog.NewTextHandler(logged, nil)))
+		Clock: func() time.Time { return now }}, slog.New(slog.NewTextHandler(logged, nil)), testCore)
 	rootKey := handsOverRoot
 	seedAt(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: handsOverRoot, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: handsOverGeneration,

@@ -1,13 +1,15 @@
 # Live proofs
 
 Each script and shared helper owns one document in [`docs/`](docs/).
-A new script or helper gets a document of its own there rather than a section of this index, and its link here goes next to the entry of the script or helper it is most like.
+A new script or helper gets a document of its own there and adds no entry here, so that two changes which add different proofs touch no common line.
+The entries below are the documents this index named when it stopped growing, kept so that a link to an entry's anchor still lands; [`docs/`](docs/) holds every document, these and the ones added since.
 
 ## The layout command
 
 `bun scripts/semantic-line-breaks.ts scripts/e2e/README.md $(find scripts/e2e/docs -type f -name '*.md')` checks the layout of this index and of every document, untracked ones among them, and `--write` fixes it.
 The older command that [the overview](docs/overview.md) names, `bun scripts/semantic-line-breaks.ts scripts/e2e/README.md`, checks only this index, now that each document is a file of its own.
 `bun test scripts/semantic-line-breaks.guides.test.ts` checks the index and every document as well.
+`bun test --timeout=60000 scripts/frozen-indexes.test.ts` refuses a new entry here, and checks that every link of the index, and every link of a document that names a file under `scripts/e2e/`, lands.
 
 ## [Overview](docs/overview.md)
 
@@ -51,19 +53,49 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-session-settings.sh](docs/dispatch-session-settings.md)
 
+## [live-conversation.ts](docs/live-conversation.md)
+
+### [Focused Claude Code attachment proof](docs/live-conversation.md#focused-claude-code-attachment-proof)
+
+### [Native file and directory mentions](docs/live-conversation.md#native-file-and-directory-mentions)
+
+### [Claude Code live view Stop](docs/live-conversation.md#claude-code-live-view-stop)
+
+### [Claude Code commands from Dispatch](docs/live-conversation.md#claude-code-commands-from-dispatch)
+
+### [Event rows older than the replay](docs/live-conversation.md#event-rows-older-than-the-replay)
+
+### [A row the runtime copies onto a new branch](docs/live-conversation.md#a-row-the-runtime-copies-onto-a-new-branch)
+
+### [A row's sender from its delivery](docs/live-conversation.md#a-rows-sender-from-its-delivery)
+
+### [The order of a person's Send](docs/live-conversation.md#the-order-of-a-persons-send)
+
+### [Codex rows older than the replay](docs/live-conversation.md#codex-rows-older-than-the-replay)
+
+### [An older Codex host](docs/live-conversation.md#an-older-codex-host)
+
+## [lib/live-conversation-codex.ts](docs/lib/live-conversation-codex.md)
+
+## [lib/live-conversation-sender-origin.ts](docs/lib/live-conversation-sender-origin.md)
+
+## [lib/live-conversation-send-order.ts](docs/lib/live-conversation-send-order.md)
+
 ## [multi-repo-acceptance.sh](docs/multi-repo-acceptance.md)
 
 ## [burstable-kind.sh](docs/burstable-kind.md)
 
 ## [controller-sweep-kind.sh](docs/controller-sweep-kind.md)
 
-## [controller-exchange.sh](docs/controller-exchange.md)
-
 ## [share-volumes-kind.sh](docs/share-volumes-kind.md)
 
 ## [shared-clone-kind.sh](docs/shared-clone-kind.md)
 
 ## [shared-review-kind.sh](docs/shared-review-kind.md)
+
+## [sandbox-patch-answers-kind.sh](docs/sandbox-patch-answers-kind.md)
+
+## [gateway-class-kind.sh](docs/gateway-class-kind.md)
 
 ## [cache-remake-kind.sh](docs/cache-remake-kind.md)
 
@@ -93,11 +125,19 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+## [dispatch-historical-search-two-builds.sh](docs/dispatch-historical-search-two-builds.md)
+
+## [dispatch-cosine-retirement-two-releases.sh](docs/dispatch-cosine-retirement-two-releases.md)
+
 ## [dispatch-doc-links.sh](docs/dispatch-doc-links.md)
 
 ## [dispatch-task-form-rows.sh](docs/dispatch-task-form-rows.md)
 
 ## [dispatch-witness-classes.sh](docs/dispatch-witness-classes.md)
+
+## [hnsw-freeze-scenarios.sh](docs/hnsw-freeze-scenarios.md)
+
+## [hnsw-freeze-seed.sh](docs/hnsw-freeze-seed.md)
 
 ## [whole-text-input-production.sh](docs/whole-text-input-production.md)
 
@@ -167,6 +207,32 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
+## [first-message-receipt.sh](docs/first-message-receipt.md)
+
+## [first-message-reviewer-wait.sh](docs/first-message-reviewer-wait.md)
+
+## [first-message-phase.sh](docs/first-message-phase.md)
+
+## [first-message-pod-kind.sh](docs/first-message-pod-kind.md)
+
+## [first-message-revalidate.sh](docs/first-message-revalidate.md)
+
+## [first-message-scope.sh](docs/first-message-scope.md)
+
+## [first-message-removed.sh](docs/first-message-removed.md)
+
+## [first-message-stopped.sh](docs/first-message-stopped.md)
+
+## [first-message-lifecycle.sh](docs/first-message-lifecycle.md)
+
+## [first-message-suspension.sh](docs/first-message-suspension.md)
+
+## [first-message-completion.sh](docs/first-message-completion.md)
+
+## [first-message-unkept.sh](docs/first-message-unkept.md)
+
+## [first-message-failed-keep.sh](docs/first-message-failed-keep.md)
+
 ## [next-change-reasons.sh](docs/next-change-reasons.md)
 
 ### [Released-image mode](docs/next-change-reasons.md#released-image-mode)
@@ -174,8 +240,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [message-refused-rig.sh](docs/message-refused-rig.md)
 
 ## [mode-switch.sh](docs/mode-switch.md)
-
-## [stalled-work.sh](docs/stalled-work.md)
 
 ## [handoff-records.sh](docs/handoff-records.md)
 
@@ -199,15 +263,17 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ### [Part two](docs/approved-version-news.md#part-two)
 
-## [merger-queued-conflict.sh](docs/merger-queued-conflict.md)
-
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
 ## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
 
+## [pod-airlock.sh](docs/pod-airlock.md)
+
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
 
 ## [issue-create-clients.sh](docs/issue-create-clients.md)
+
+## [Control patches](docs/control-patches.md)
 
 ## [step-records.sh](docs/step-records.md)
 
@@ -269,8 +335,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [nats-callout-sessions.sh](docs/nats-callout-sessions.md)
 
-## [Forward-only scored runs](docs/forward-only-scored-runs.md)
-
 ## [forward-count-control.sh](docs/forward-count-control.md)
 
 ## [forward-count.sh](docs/forward-count.md)
@@ -323,6 +387,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
 
+## [lib/daemon-go-job-checkout.sh](docs/daemon-go-job.md)
+
 ## [lib/merge-base.sh](docs/lib/merge-base.md)
 
 ## [lib/rig.sh](docs/lib/rig.md)
@@ -339,6 +405,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [lib/two-builds.sh](docs/lib/two-builds.md)
 
+## [lib/hnsw-freeze.sh](docs/lib/hnsw-freeze.md)
+
 ## [lib/nats-image.sh](docs/lib/nats-image.md)
 
 ## [lib/omp-home.sh](docs/lib/omp-home.md)
@@ -352,6 +420,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/github-apps.sh](docs/lib/github-apps.md)
 
 ## [lib/claude-transcript.sh](docs/lib/claude-transcript.md)
+
+## [lib/kind-broker.sh](docs/lib/kind-broker.md)
 
 ## [lib/kind-sandbox.sh](docs/lib/kind-sandbox.md)
 
@@ -376,6 +446,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 
 ## [lib/dispatch-live-events.ts](docs/lib/dispatch-live-events.md)
+
+## [lib/live-socket.ts](docs/lib/live-socket.md)
 
 ## [lib/dispatch-results-rig.ts](docs/lib/dispatch-results-rig.md)
 

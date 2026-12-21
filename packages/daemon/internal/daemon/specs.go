@@ -151,23 +151,7 @@ type specs struct {
 	// Nil for a daemon with no workflow, whose launches work no repository and are told of no
 	// correction.
 	repository func(ctx context.Context, issue string) (launchRepository, error)
-	// appOwners is the owner accounts the role's own GitHub App is installed on AND the role's gh
-	// bundle holds a directory for, lowercased and sorted: the reach a worker's addressing names
-	// beside its own issue's repository, and the controller's after its design gate steps
-	// (RepositoriesClause). The two conditions are one rule, GitHubDirs': an installed owner the
-	// last bundle left out — not installed, suspended, granted none, permissions refused, or a
-	// login that is no directory name — holds no token this role could use, so naming it would
-	// promise a reach the role does not have. Under runtime: kubernetes the Apps read are the
-	// POD's (sandbox.PodAppRoles): an issue pod projects only the directories both Apps' bundles
-	// hold, so an owner one App alone reaches is in no container of that pod and `legion gh`
-	// refuses it there, while a tmux pane holds the role's own bundle and reads that App alone.
-	// The daemon answers it from what GitHub last answered of that App's installations
-	// (appauth.Installed, plan.appOwners): the boot's proof of the App's key first, then the last
-	// gh bundle of it, which costs no read of its own on a launch. It is asked for the App the
-	// launch's resolution of the claim's role names (resolveClaimRole), since a role of the issue's
-	// plan acts as the App of its type there, and for the claim's role, whose pod's Apps it reads
-	// under Kubernetes. The daemon sets it at boot whether or not a workflow is configured; a nil
-	// one, and a daemon with no GitHub Apps, names no owner, as an App installed nowhere does.
+	// appOwners names the installed owners whose tokens the role's pod or pane can use.
 	appOwners func(app appauth.AppRole, role claim.Role) []string
 	// owner is the architect that owns a claim on an issue that is not its tree's root, as the
 	// store records the architect claims of the issue's tree at the launch
@@ -688,10 +672,48 @@ func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, role 
 		return "", "", err
 	}
 	if pr == nil {
-		return "", "", fmt.Errorf("no pull request is recorded for %s, and no review of a pull request is assigned to it", issue)
+		return "", "", fmt.Errorf("no pull request is recorded for %s, and no review of a pull request is assigned to it: %w", issue, supervise.ErrNoReviewPullRequest)
 	}
 	base, err = w.readReviewBase(ctx, *pr, assigned, raised)
 	return pr.HeadSHA, base, err
+}
+
+// firstMessageKeepEnds is when the keep of the first message that gave c its claim ends
+// (supervise.Deps.FirstMessageKeepEnds): firstMessageKeepBound after the first-message start
+// (record.SuperviseRequest.FirstMessage) was queued, where that start is c's newest
+// (supervise.Claim.LastStartRow), of the run c's issue stands in, and still queued: the outbox holds
+// it until its message starts a turn of the claim or the keep ends (awaitFirstMessageTurn), so
+// while it is queued the claim's launch is that start's, before the role's step, whose start runs
+// behind it (record's outboxInOrder). The zero time answers every other claim: one no start gave,
+// one whose newest start is a step's, a production check's look or any other start, one whose
+// first-message start has finished, and one whose issue has left that start's run, a next change
+// among them (record.RunKey). The bound is measured from the row's created_at, as the outbox
+// measures it.
+func (w *workflowRuntime) firstMessageKeepEnds(ctx context.Context, c supervise.Claim) (time.Time, error) {
+	var ends time.Time
+	if c.LastStartRow == 0 {
+		return ends, nil
+	}
+	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		run, err := w.records.RoleRun(ctx, tx, c.Token, *issue, c.Role)
+		if err != nil {
+			return err
+		}
+		for _, queued := range run.Queued {
+			if queued.ID == c.LastStartRow && queued.Request.Op == "start" && queued.Request.FirstMessage {
+				ends = queued.QueuedAt.Add(firstMessageKeepBound)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the first-message start of %s: %w", c.Token, err)
+	}
+	return ends, nil
 }
 
 // roleIdentities is the table of every role's identity a launch of c carries
@@ -848,14 +870,13 @@ func (s specs) issueTrailer(repository ghrepo.Repository, issue string) string {
 	return ""
 }
 
-// stallLimitVariables are the seven numbers a Legion session's turn runs on, in name order: how
+// stallLimitVariables are the six numbers a Legion session's turn runs on, in name order: how
 // many delivered reminders in a row change nothing before the architect is told, the bound for a
 // tool call no deadline judges, the grace over the deadline a call itself declared, how long the
-// worker waits for a reminder after a settle, how long after a resume on an open phase, the gap
-// between the recovery ladder's steps, and how long a reply that said what it waits on buys. A
-// session told none of them runs on the defaults its plugin holds
-// (packages/pi-shared/src/stall-limits.ts), so the daemon passes exactly the ones its own
-// environment holds and no more. Both runtimes forward spec.Env verbatim — a pane's -e pairs
+// worker waits for a reminder after a settle, how long after a resume on an open phase, and the
+// gap between the recovery ladder's steps. A session told none of them runs on the defaults its
+// plugin holds (packages/pi-shared/src/stall-limits.ts), so the daemon passes exactly the ones
+// its own environment holds and no more. Both runtimes forward spec.Env verbatim — a pane's -e pairs
 // (runtime/tmux's panePairs) and a pod launcher's start command (runtime/sandbox's
 // mainEnvironment) — so SpawnSpec, after its fork, is the one seam that serves them all, the
 // controller's launch among them.
@@ -866,7 +887,6 @@ var stallLimitVariables = []string{
 	"LEGION_STALL_REMINDER_MS",
 	"LEGION_STALL_RESUME_MS",
 	"LEGION_STALL_STEP_MS",
-	"LEGION_STALL_WAITING_MS",
 }
 
 // stalePluginInstall is spec.Plugins for c's launch (LEGION-164): the daemon's resolved pair,
@@ -1202,36 +1222,15 @@ type launchRepository struct {
 	Corrected     *RepositoryCorrection
 }
 
-// RepositoriesClause tells an agent how far its GitHub token reaches, as a clause that ends in a
-// full stop and starts in lower case, to follow a worker's `; `: "your role's GitHub App is
-// installed on the owners a, b, and its token reaches every repository of those owners." owners
-// are the owner accounts of the role's own App, lowercased and sorted (specs.appOwners), and not
-// the owners of any list of the project's repositories: since INFRA-2543 a role's reach is its
-// App's installations and no repository list bounds any of it, so naming such a list's owners
-// told an agent its reach was smaller than it is wherever the App reaches an owner the list held
-// nothing of — the case cmd/legion's own gh tests pin, where a repository of such an owner is
-// answered from that owner's directory.
-//
-// It names no repository list: a role's token is its App's own, with no repository narrowing,
-// so the project's repositories are no bound on the work and the list would be a whole
-// installation's worth of names — 216 of them for this deployment's largest owner when that
-// spec was written. What the agent needs is the account its token acts on and that it reaches
-// every repository there; its own issue's repository is named before this clause, and its gh
-// bundle holds a directory per owner.
-//
-// An App installed on no owner, which a deployment with no installation has, is told so
-// plainly, with the GitHub owner the role has, none: a clause that named nothing would read as one
-// the daemon failed to fill, and a controller whose review App is installed on no account is
-// launched on an empty gh bundle (runtime.ErrNoGitHubOwner), so this clause is what tells it that
-// its gh acts as nobody (dispatch://INFRA-4401 A3).
+// RepositoriesClause tells a role which installed accounts its GitHub tokens reach.
 func RepositoriesClause(owners []string) string {
 	if len(owners) == 0 {
 		return "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
 	}
 	if len(owners) == 1 {
-		return "your role's GitHub App is installed on the owner " + owners[0] + ", and its token reaches every repository of that owner."
+		return "your role's GitHub App is installed on the owner " + owners[0] + ", and its token reaches every repository its installation holds there."
 	}
-	return "your role's GitHub App is installed on the owners " + strings.Join(owners, ", ") + ", and its token reaches every repository of those owners."
+	return "your role's GitHub App is installed on the owners " + strings.Join(owners, ", ") + ", and its token reaches every repository its installation holds there."
 }
 
 // RepositoriesSentence is RepositoriesClause as a sentence of its own, for the controller's

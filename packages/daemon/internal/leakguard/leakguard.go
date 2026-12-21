@@ -82,9 +82,10 @@ const (
 // the environment it resolves the machine's check in (Env), and a caller that is no role may set,
 // on every call, the check it resolved for that call, the environment the guard's children start
 // from, which names the deployment's rule file where the deployment names one, and the directory
-// of the private copy (Check, Env and PrivateCopyBase). Visibility, Clock and Curl are seams a
-// test fills. The engine needs no seam: it is linked into this binary, and the rules it runs are
-// the deployment's, so a test names a fixture rule file in Env as a deployment names its own.
+// of the private copy (Check, Env and PrivateCopyBase). Visibility, Clock, Curl and LsRemoteOrigin
+// are seams a test fills. The engine needs no seam: it is linked into this binary, and the rules it
+// runs are the deployment's, so a test names a fixture rule file in Env as a deployment names its
+// own.
 type Options struct {
 	// Check is the shared public leak check's path, which stands in front of every place Resolve
 	// reads. Empty, every call resolves the check for itself (Resolve), as a role's `legion gh`
@@ -159,13 +160,22 @@ type Options struct {
 	// it with a stand-in of its own: no shipped binary sets it, and cmd/legion's test binary sets
 	// the value it passes from LEGION_CMD_TEST_CURL (its TestMain).
 	Curl string
+	// LsRemoteOrigin is the origin of the guard's reads with no credential, the part of a
+	// repository's URL before `/<owner>/<name>.git`: the visibility read (Guard.lsRemote) and the
+	// fork parent's ls-remote and fetch (Guard.publicParentURL). Empty is the ordinary case,
+	// githubOrigin. A test fills it with an origin no network serves, so that a read its stand-in
+	// git does not answer cannot reach github.com: no shipped binary sets it, cmd/legion's test
+	// binary sets leakguardtest.NoGitHub (its TestMain), and a `legion` a test builds links it
+	// (leakguardtest.NoNetworkLinked).
+	LsRemoteOrigin string
 	// OnCurl runs once for each read through curl that passes CurlGet's local checks, when curl
 	// has ended, even after cancellation. path is the REST path without its leading slash, and
 	// response is curl's actual output: Exit -1 means curl never started, and Status 0 means it
 	// printed no HTTP answer. Nil changes nothing.
 	OnCurl func(path string, response CurlResponse)
-	// Stderr receives Guard.Push's diagnostics about a fork parent it could not read or a
-	// scratch repository it could not remove (Guard.parentLine). Nil means os.Stderr.
+	// Stderr receives Guard.Push's diagnostics about a fork parent it could not read, a scratch
+	// repository it could not remove, and the objects a partial clone lacks that it could not fetch
+	// together (Guard.noteLine). Nil means os.Stderr.
 	Stderr io.Writer
 	// RoleState is the role's own state volume base directory where private and internal
 	// repository visibility answers are kept for PrivateVisibilityBound. Empty takes
@@ -206,6 +216,15 @@ type Guard struct {
 	// it is written (Guard.readOutput) and what that child's Wait answered. This package's own
 	// tests set it, to see which error a child's exit gave the read's end (readEndDelay).
 	onWait func(argv []string, waitErr error)
+	// heldReadBound, ghReadBound, curlReserve and lsRemoteBound, where one is not 0, stand in for
+	// the package's bound of the same name in this guard's reads alone (ownBound, and
+	// Guard.ghReadContext for curlReserve). processTempDir, where it is not empty, stands in for
+	// os.TempDir() as the directory of the fork parent's scratch repository when Env names no
+	// TMPDIR (Guard.parentScratch). This package's own tests set them, so that a test that shortens
+	// a bound or moves the process's temporary directory does so for its own guard and not for the
+	// tests that run beside it.
+	heldReadBound, ghReadBound, curlReserve, lsRemoteBound time.Duration
+	processTempDir                                         string
 	// blobBound is the largest text file the read of a commit's files takes (Guard.fileLines),
 	// the commit's own or the one it is compared with: 32 MiB, which New sets and a test lowers.
 	// A text file above it refuses the push: a file passed over, or read in part, would publish

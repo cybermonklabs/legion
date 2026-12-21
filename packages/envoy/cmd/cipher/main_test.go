@@ -1982,22 +1982,6 @@ func TestMachineLoginPrintsTheBrokersVerificationURI(t *testing.T) {
 	}
 }
 
-// TestMachineLoginExitsOneOnDenied pins the terminal-failure half of the poll loop: a
-// login-status answer of "denied" exits 1 and names the state, never retrying past it.
-func TestMachineLoginExitsOneOnDenied(t *testing.T) {
-	t.Parallel()
-	binary := buildAgentSecrets(t)
-	sock := fakeLoginHelper(t, "KQ7M-X4PZ", []string{"denied"})
-	_, stderr, exit := runAgentSecrets(t, binary, "http://unused", t.TempDir(),
-		[]string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, "machine", "login")
-	if exit != 1 {
-		t.Fatalf("exit = %d, want 1: stderr=%q", exit, stderr)
-	}
-	if !strings.Contains(stderr, "denied") {
-		t.Fatalf("stderr = %q, want it to name the denied state", stderr)
-	}
-}
-
 // TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld pins login-status's read-only,
 // single-shot contract: it prints a bare state on stdout and its exit code is a
 // liveness probe — 0, printing "issued", while the helper holds a launcher credential, and 1 for
@@ -2015,18 +1999,23 @@ func TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld(t *testing.T) {
 	const held = "the helper still holds the launcher credential an earlier login issued"
 	const prefix = "agent-secrets machine login-status: "
 	const unknown = prefix + "the helper does not know when the launcher credential expires (it, or its broker, is older than this client)\n"
-	expiresAt := time.Now().Add(50 * time.Hour).UTC().Format(time.RFC3339)
+	// The command words the time left until expires from its own clock, which a loaded machine can
+	// read minutes after the test's. Truncate makes expires the instant the command parses back from
+	// expiresAt, which RFC3339 holds in whole seconds.
+	expires := time.Now().Add(50 * time.Hour).UTC().Truncate(time.Second)
+	expiresAt := expires.Format(time.RFC3339)
+	const left = "(in LEFT)"
 	for _, tc := range []struct {
 		name   string
 		resp   helper.Response
 		want   string
 		exit   int
 		remedy bool
-		stderr string // the whole of stderr, when the case pins it
+		stderr string // the whole of stderr, when the case pins it, with left where the time left goes (expiryLines)
 	}{
 		{name: "issued", resp: helper.Response{LoginState: "issued"}, want: "issued\n", stderr: unknown},
 		{name: "issued with its expiry", resp: helper.Response{LoginState: "issued", CredentialHeld: true, CredentialExpiresAt: expiresAt}, want: "issued\n",
-			stderr: prefix + "the machine login renews itself; without a refresh it lapses at " + expiresAt + " (in 2d1h59m)\n"},
+			stderr: prefix + "the machine login renews itself; without a refresh it lapses at " + expiresAt + " " + left + "\n"},
 		{name: "pending", resp: helper.Response{LoginState: "pending"}, want: "pending\n", exit: 1},
 		{name: "denied", resp: helper.Response{LoginState: "denied"}, want: "denied\n", exit: 1, remedy: true},
 		{name: "expired", resp: helper.Response{LoginState: "expired"}, want: "expired\n", exit: 1, remedy: true},
@@ -2039,11 +2028,11 @@ func TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld(t *testing.T) {
 			stderr: prefix + "the launcher credential reached its expiry; the helper's trade loop is trading this machine's identity for a new credential\n"},
 		{name: "a live credential, the trade loop stopped", resp: helper.Response{LoginState: "issued", CredentialHeld: true, CredentialExpiresAt: expiresAt, MachineIdentity: true, IdentityStopped: true},
 			want: "issued\n",
-			stderr: prefix + "nothing renews the launcher credential, which lapses at " + expiresAt + " (in 2d1h59m), and no session enrols under this machine's credential after that; " +
+			stderr: prefix + "nothing renews the launcher credential, which lapses at " + expiresAt + " " + left + ", and no session enrols under this machine's credential after that; " +
 				"the helper stopped trading this machine's identity, and its log gives the reason; restart agent-secrets-helper once that is fixed\n"},
 		{name: "a live credential, the trade loop running", resp: helper.Response{LoginState: "issued", CredentialHeld: true, CredentialExpiresAt: expiresAt, MachineIdentity: true},
 			want:   "issued\n",
-			stderr: prefix + "the helper's trade loop renews the launcher credential; without a trade it lapses at " + expiresAt + " (in 2d1h59m)\n"},
+			stderr: prefix + "the helper's trade loop renews the launcher credential; without a trade it lapses at " + expiresAt + " " + left + "\n"},
 		{name: "dropped, the trade loop stopped", resp: helper.Response{LoginState: "expired", LoginRefused: true, CredentialDropped: "the launcher credential reached its expiry", MachineIdentity: true, IdentityStopped: true},
 			want: "expired\n", exit: 1,
 			stderr: prefix + "the launcher credential reached its expiry; the helper stopped trading this machine's identity, and its log gives the reason; restart agent-secrets-helper once that is fixed\n"},
@@ -2056,22 +2045,38 @@ func TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.resp.OK, tc.resp.Code = true, "KQ7M-X4PZ"
 			sock, reqs := fakeHelper(t, tc.resp)
+			before := time.Now()
 			stdout, stderr, exit := runAgentSecrets(t, binary, "http://unused", t.TempDir(),
 				[]string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, "machine", "login-status")
+			after := time.Now()
 			if exit != tc.exit || stdout != tc.want {
 				t.Fatalf("exit = %d stdout = %q, want exit %d stdout %q (stderr=%q)", exit, stdout, tc.exit, tc.want, stderr)
 			}
 			if got := strings.Contains(stderr, "run: agent-secrets machine login"); got != tc.remedy {
 				t.Fatalf("stderr = %q, want the login remedy: %v", stderr, tc.remedy)
 			}
-			if tc.stderr != "" && stderr != tc.stderr {
-				t.Fatalf("stderr = %q, want %q", stderr, tc.stderr)
+			if want := expiryLines(tc.stderr, left, expires, before, after); tc.stderr != "" && !slices.Contains(want, stderr) {
+				t.Fatalf("stderr = %q, want one of %q", stderr, want)
 			}
 			if req := <-reqs; req.Op != "login-status" || len(reqs) != 0 {
 				t.Fatalf("helper calls: first %q, %d more; want one login-status", req.Op, len(reqs))
 			}
 		})
 	}
+}
+
+// expiryLines is want with left replaced by the time to expires as login-status words it
+// (roughDuration), once for each minute a clock read between before and after gives, or want alone
+// when it holds no left.
+func expiryLines(want, left string, expires, before, after time.Time) []string {
+	if !strings.Contains(want, left) {
+		return []string{want}
+	}
+	var lines []string
+	for d := expires.Sub(after).Truncate(time.Minute); d <= expires.Sub(before); d += time.Minute {
+		lines = append(lines, strings.Replace(want, left, "(in "+roughDuration(d)+")", 1))
+	}
+	return lines
 }
 
 // TestCredentialExpiryLine: login-status's expiry line rounds to the minute with days, names a

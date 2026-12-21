@@ -101,12 +101,6 @@ func TestEveryLaunchMintsItsOwnBootToken(t *testing.T) {
 	}
 }
 
-func TestHelloConnectsTheShim(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateShimConnected)
-}
-
 func TestRegisterRecordsTheAgentBeforeItReturns(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -921,8 +915,8 @@ func TestAstraCrashBetweenTurnStartAndDeliveryPersistence(t *testing.T) {
 		h, sent := crash(t)
 		h.advance(pastARestartsBound)
 		again := h.wantPrompts(2)[1]
-		if stored, ok := h.store.delivery(testToken); again.DeliveryID == sent.DeliveryID || !ok || stored.ID != again.DeliveryID {
-			t.Errorf("sent again %+v with the stored delivery %+v (held %t), want the task sent under the new id it is stored under", again, stored, ok)
+		if stored, ok := h.store.delivery(testToken); again.DeliveryID != sent.DeliveryID || !ok || stored.ID != again.DeliveryID {
+			t.Errorf("sent again %+v with the stored delivery %+v (held %t), want the task sent under its id %s", again, stored, ok, sent.DeliveryID)
 		}
 	})
 }

@@ -301,7 +301,7 @@ func TestASignalReaderErrorEndsThePassAndChangesNothing(t *testing.T) {
 	admission.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
 		return signals.Snapshot{}, false, unread
 	})
-	_, err := intake.ApplyFact(context.Background(), pool, "pause", "project-resumed", intake.ProjectResumed{},
+	_, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "pause", "project-resumed", intake.ProjectResumed{},
 		Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
 	if !errors.Is(err, unread) || !strings.Contains(err.Error(), "read the signals") {
 		t.Errorf("the resume's pass ended with %v, want the reader's error, wrapped with what the pass was reading", err)

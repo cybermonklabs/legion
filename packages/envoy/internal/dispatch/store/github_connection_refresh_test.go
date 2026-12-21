@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // heldProvider is GitHub's token side as a test holds it: each refresh is recorded, signals
@@ -230,7 +231,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 		provider := &heldProvider{answer: rotatedPair}
 		committed.Store(false)
 		fault.Arm(mode, write)
-		next, err := refreshing.Refresh(WithTransactionTracking(t.Context()), c, provider)
+		next, err := refreshing.Refresh(poolguard.WithTransactionTracking(t.Context()), c, provider)
 		return c, next, provider, err
 	}
 	// stored is alice's connection as the database holds it, the access token it opens to, and
@@ -291,7 +292,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 		refreshing, c := expiredConnection(t, database)
 		provider := &heldProvider{answer: rotatedPair}
 		answered := make(chan error, 1)
-		ctx, call := heldCallContext(WithTransactionTracking(t.Context()))
+		ctx, call := heldCallContext(poolguard.WithTransactionTracking(t.Context()))
 		fault.Arm(commitfaulttest.Held, write)
 		go func() {
 			_, err := refreshing.Refresh(ctx, c, provider)

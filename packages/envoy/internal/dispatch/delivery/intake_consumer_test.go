@@ -621,14 +621,14 @@ func TestASecondProcessStandsByForADurableAnotherHolds(t *testing.T) {
 	// theirs), the duty leases and holds they take, and every NATS client write to the test's logger,
 	// which the loop below reads. It does not see the lines written to the default logger by what has
 	// no seam to take the test's: the store's refusal of a second pooled connection (store.Pool's
-	// logRefusal, whose error its caller gets as store.ErrNestedAcquire too) and the GitHub client's
+	// logRefusal, whose error its caller gets as poolguard.ErrNestedAcquire too) and the GitHub client's
 	// rate-limit lines (githubapp). #4445 and #5208 swapped the default logger for the row's
 	// (captureLogs) and read those as well. This row runs in parallel, where the default logger is
 	// every test's at once, so it reads its own components' lines alone (deliveryTestParallelism).
 	// Neither line is a check a row can rely on. The store logs a refusal once per call site in the
 	// process (loggedSites): a serial row that is the first to meet a site sees the line, but a row
 	// that meets it after another test is told nothing, while the caller gets
-	// store.ErrNestedAcquire every time. The GitHub client logs only when GitHub limits it, which
+	// poolguard.ErrNestedAcquire every time. The GitHub client logs only when GitHub limits it, which
 	// this row's fake never does.
 	logs, logger := captureTestLogs(t)
 	pool, ctx := deliveryTestPool(t)
@@ -686,14 +686,14 @@ func TestAConsumerAnotherProcessIsBoundToIsLeftAlone(t *testing.T) {
 	// its own), the duty lease and hold it takes, and both NATS clients write to the test's logger,
 	// which the loop below reads. It does not see the lines written to the default logger by what has
 	// no seam to take the test's: the store's refusal of a second pooled connection (store.Pool's
-	// logRefusal, whose error its caller gets as store.ErrNestedAcquire too) and the GitHub client's
+	// logRefusal, whose error its caller gets as poolguard.ErrNestedAcquire too) and the GitHub client's
 	// rate-limit lines (githubapp). #4445 and #5208 swapped the default logger for the row's
 	// (captureLogs) and read those as well. This row runs in parallel, where the default logger is
 	// every test's at once, so it reads its own components' lines alone (deliveryTestParallelism).
 	// Neither line is a check a row can rely on. The store logs a refusal once per call site in the
 	// process (loggedSites): a serial row that is the first to meet a site sees the line, but a row
 	// that meets it after another test is told nothing, while the caller gets
-	// store.ErrNestedAcquire every time. The GitHub client logs only when GitHub limits it, which
+	// poolguard.ErrNestedAcquire every time. The GitHub client logs only when GitHub limits it, which
 	// this row's fake never does.
 	logs, logger := captureTestLogs(t)
 	pool, ctx := deliveryTestPool(t)

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A handoff carries the session of the step it reports, step_session. The Legion daemon of an
+  issue's own project writes the handoff a step's completion carries once the step's session has
+  gone: it writes it as itself, its own broker token proving the author, and names the step's
+  session in step_session, which the handoff reads answer. Any other caller naming step_session is
+  403 HANDOFF_FORBIDDEN, and blank text is 400 HANDOFF_INPUT. A handoff an agent writes of its own
+  step names none, since there the author is that session.
+time: 2026-12-14T03:45:00Z
+custom:
+  Issue: pr9774

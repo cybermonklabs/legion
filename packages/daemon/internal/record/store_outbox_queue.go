@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 )
 
@@ -81,8 +81,8 @@ func (s *Postgres) EnqueueProjectController(ctx context.Context, tx pgx.Tx, proj
 // (finishLease); a PUT that failed is retried on the row's backoff (RetryOutbox), and that run
 // sends the newer payload. The lease stays the worker's until its run ends, so no other lane sends
 // the newer set before the older one lands.
-// Enqueue's statement already carries readyMergeConflict's one `on conflict` clause and
-// PostgreSQL takes one per statement, so this is a statement of its own.
+// This publish uses its own conflict target and payload replacement, rather than Enqueue's
+// gateway_class coalescing (enqueueGatewayClassConflictSQL).
 func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish DesignGatesPublish, nextAt time.Time) error {
 	row, err := NewOutboxRow(publish.Issue, publish, nextAt)
 	if err != nil {
@@ -106,9 +106,26 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
 	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
 
+// enqueueOutboxSQL is enqueue's insert of an outbox row, created_at its $7 or the column's own now()
+// where $7 is null, and enqueueGatewayClassConflictSQL the clause a gateway_class row adds to it.
+const (
+	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9)`
+	enqueueGatewayClassConflictSQL = `
+		on conflict (issue, payload) where kind = 'gateway_class'
+		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = ` + queueAgainLeaseSQL
+)
+
 // Enqueue inserts row (enqueue) with row.CreatedAt as its created_at, or the column's now() where
 // row.CreatedAt is zero, so a caller that dates the row by its own clock, as
 // NameUndeliveredHookPrompt dates the message whose window it reads again, keeps that date.
+//
+// It keeps one unfinished gateway_class row per issue and payload under the unique partial index
+// outbox_gateway_class_payload_unique. A trigger of the same target and Sandbox uid moves that row
+// to the earlier next_at rather than starting another retry chain. A trigger during a leased run
+// marks its lease queued again (queueAgainLeaseSQL): the run may have read the record before the
+// trigger committed, so finishLease frees the row due at once instead of deleting the trigger. The
+// lease stays that run's until it finishes.
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	var createdAt *time.Time
 	if !row.CreatedAt.IsZero() {
@@ -119,7 +136,8 @@ func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error 
 }
 
 // EnqueueID inserts row (enqueue) and answers its id. It passes no created_at, whatever
-// row.CreatedAt holds, so the row takes the column's now().
+// row.CreatedAt holds, so the row takes the column's now(). A gateway_class upsert answers the
+// existing row's id when it coalesces a trigger, including while that row runs under its lease.
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	return s.enqueue(ctx, tx, row, nil)
 }
@@ -138,9 +156,12 @@ func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, create
 			return 0, err
 		}
 	}
+	statement := enqueueOutboxSQL
+	if row.Kind == OutboxKindGatewayClass {
+		statement += enqueueGatewayClassConflictSQL
+	}
 	var id int64
-	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
-		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9) returning id`,
+	if err := tx.QueryRow(ctx, statement+" returning id",
 		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil).Scan(&id); err != nil {
 		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
@@ -321,9 +342,18 @@ const phaseStartRow = `kind = 'supervise'
 // A row that names a place of its own keeps it, and a replaced row of another generation gives
 // none.
 //
+// The workflow core's owed effect of the replaced row (SuperviseRequest.OwedEffect, with its
+// Obligation and ObligationGeneration) rides over onto a row that carries none of its own and
+// sends the same work: the same plan task, role, phase, generation and entry. Three writers write
+// such a row over the one owed while they send the same run's entry again (workflow's restart, the
+// boot's resume and the silence repair), and the outbox tells the core a start was delivered only
+// by the effect its row carries (the daemon's owedTaskDelivered), so a row that dropped it left the
+// core owing a start whose delivery nothing would report, which the core reads as that step's live
+// start. A row of another entry keeps none, and a row with an effect of its own keeps its own.
+//
 // A partial unique index on the pending start would be the other way to keep one row, and is not
-// available: Enqueue allows one `on conflict` target per statement and already spends it on
-// ready_merge (readyMergeConflict).
+// available: the row taken out is matched on the tasks its generation's plan holds (plan_tasks)
+// and on whether a live lease holds it, and an index's predicate can state neither.
 func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	if !json.Valid(row.Payload) {
 		return fmt.Errorf("enqueue the start of %s: payload is not JSON", row.Issue)
@@ -353,7 +383,16 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
 					and owed.payload->'generation' = ($2::jsonb)->'generation'
 				then jsonb_set($2::jsonb, '{startAt}', owed.payload->'startAt')
-				else $2::jsonb end,
+				else $2::jsonb end
+			|| case when owed.payload ? 'owedEffect' and not (($2::jsonb) ? 'owedEffect') and owed.payload ? 'entry'
+					and owed.payload->'entry' = ($2::jsonb)->'entry'
+					and owed.payload->'generation' = ($2::jsonb)->'generation'
+					and owed.payload->'role' = ($2::jsonb)->'role'
+					and owed.payload->'phase' is not distinct from ($2::jsonb)->'phase'
+					and owed.payload->'planTask' is not distinct from ($2::jsonb)->'planTask'
+				then jsonb_strip_nulls(jsonb_build_object('owedEffect', owed.payload->'owedEffect', 'obligation', owed.payload->'obligation',
+					'obligationGeneration', owed.payload->'obligationGeneration'))
+				else '{}'::jsonb end,
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
 			coalesce(owed.created_at, now()), '', null
 		from (values (1)) as caller(one) left join owed on true`,
@@ -388,7 +427,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	for rows.Next() {
 		var start OwedStart
 		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Phase,
-			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands); err != nil {
+			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands, &start.OwedEffect); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}
 		owed = append(owed, start)
@@ -443,7 +482,7 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 	// The window's lock first, held to the end of tx: a transaction that finds no window and
 	// opens one commits before the next look at the same window runs, so two finishes never both
 	// find none.
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, "hook-prompts-message:"+issue+":"+string(role)); err != nil {
+	if err := pg.TakeLock(ctx, tx, pg.KeyHookPromptsMessage, issue, string(role)); err != nil {
 		return time.Time{}, false, fmt.Errorf("lock the message of %s's undelivered hook prompts on %s: %w", role, issue, err)
 	}
 	// The lease test is read again once the row's lock is held (READ COMMITTED), so a run that

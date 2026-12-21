@@ -61,10 +61,7 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 	if s.migrate == nil {
 		t.Fatal("enclose the package's test run with testdb.Template.Main or testpg.Main before cloning a database")
 	}
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip(SkipMessage)
-	}
+	dsn := ServerDSN(t)
 	s.once.Do(func() {
 		if s.err = s.prepare(dsn); s.err == nil {
 			for range spareMakers {

@@ -15,6 +15,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import {
@@ -24,6 +25,7 @@ import {
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
 import { drawCodeHighlights } from "./code-highlighting";
+import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { drawGitHubSnippets } from "./github-snippets";
@@ -116,6 +118,9 @@ function collectAskHosts(element: HTMLElement, parsed: ProseMirrorNode): readonl
   return paired.map(({ host }) => host);
 }
 
+/** A pass over the serialized nodes before either painter puts them on the page. */
+export type BeforeMarkdownAttach = (body: ParentNode) => void;
+
 /** How a surface fills its element from the parsed document: `MarkdownBody` serializes the whole
  *  tree, `MarkdownPreview` one line of inline content. The serializer is the engine's: the
  *  schema's own, except that it writes a Dispatch picture as the placeholder a `DispatchPicture`
@@ -125,7 +130,8 @@ export type PaintMarkdown = (
   element: HTMLElement,
   parsed: ProseMirrorNode,
   serializer: DOMSerializer,
-  taskComments: TaskCommentScope
+  taskComments: TaskCommentScope,
+  beforeAttach?: BeforeMarkdownAttach
 ) => void;
 
 export interface RenderedMarkdown {
@@ -158,7 +164,8 @@ export type PaintMarkdownInSlices = (
   element: HTMLElement,
   parsed: ProseMirrorNode,
   engine: MarkdownEngine,
-  taskComments: TaskCommentScope
+  taskComments: TaskCommentScope,
+  beforeAttach?: BeforeMarkdownAttach
 ) => Generator<SliceYield>;
 
 /** Builds a detached body in slices without touching the live element. */
@@ -284,8 +291,13 @@ export type RenderedMarkdownOptions = {
    *  and neither policy sends a body to the literal-text fallback. */
   rawHtml?: RawHtml;
   /** What the link pass may link in the painted text (`ReferenceLinking`): what the surface's
-   *  own reading of its source cites and what is known about it (`useTextReferences`). */
-  references: ReferenceLinking;
+   *  own reading of its source cites and what is known about it (`useTextReferences`).
+   *  Omit it to keep draft Dispatch text references inert and skip their cards. Complete
+   *  Dispatch pictures still render from the serializer's placeholders. */
+  references?: ReferenceLinking;
+  /** Whether a literal source paint is a whole text, read past its byte order mark. Parsed
+   *  text nodes remain pieces of their document. */
+  wholeText?: boolean;
   /** Which `<!-- -->` nodes of the tree are the task form's comment (`TaskCommentScope`):
    *  `WHOLE_TEXT` for a complete stored text and the producer's cut scope for a tree or text
    *  cut out of one. A caller hands the same value while the cut is the same, since a new one
@@ -346,16 +358,35 @@ function inertLinks(
   });
 }
 
+/** An explicit Markdown link or GFM autolink can point to Dispatch before any reference pass.
+ *  Strip those links before attachment, even in sliced paints. Keep serialized picture links. */
+function prepareDraftMarkdown(body: ParentNode): void {
+  const origins = dispatchOrigins();
+  for (const link of body.querySelectorAll<HTMLAnchorElement>("a:not([data-dispatch-picture])")) {
+    if (
+      link.hasAttribute("data-dispatch-href") ||
+      link.protocol === "dispatch:" ||
+      (link.getAttribute("href")?.startsWith("#") !== true && origins.includes(link.origin))
+    ) {
+      link.replaceWith(...link.childNodes);
+    }
+  }
+}
+
 /** Runs the link pass, the host's own pass over what it linked, `decorate` and the picture pass
  *  over a freshly painted element, in that order, and answers what the portals mount into. */
 function portalAnchors(
   element: HTMLElement,
   decorate: DecorateMarkdown | undefined,
-  references: ReferenceLinking,
-  host: ReferenceHost
+  references: ReferenceLinking | undefined,
+  host: ReferenceHost,
+  extent?: TextExtent
 ): PortalAnchors {
-  linkifyDispatchRefs(element, references);
-  const found = collectReferenceAnchors(element);
+  let found: readonly ReferenceAnchor[] = NO_ANCHORS;
+  if (references !== undefined) {
+    linkifyDispatchRefs(element, references, extent);
+    found = collectReferenceAnchors(element);
+  }
   const live = hostLinksReferences(host) ? found : inertLinks(element, found);
   decorate?.(element);
   const placeholders = collectPictureAnchors(element);
@@ -651,6 +682,7 @@ export function useRenderedMarkdown(
     rawHtml = "refuse",
     references,
     softBreaks = "space",
+    wholeText = false,
     tracksDrawnReferences = false,
     taskComments,
   }: RenderedMarkdownOptions
@@ -760,7 +792,7 @@ export function useRenderedMarkdown(
     function showSource(): void {
       element.replaceChildren(document.createTextNode(markdown));
       setAskHosts(NO_ASK_HOSTS);
-      setAnchors(portalAnchors(element, decorate, references, host));
+      setAnchors(portalAnchors(element, decorate, references, host, { wholeText }));
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
@@ -807,7 +839,8 @@ export function useRenderedMarkdown(
         return;
       }
       setIsFallback(false);
-      const askDocument = Card === undefined ? undefined : parsed;
+      const beforeAttach = references === undefined ? prepareDraftMarkdown : undefined;
+      const askDocument = references === undefined || Card === undefined ? undefined : parsed;
       const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
         settlePending();
         setAskHosts(
@@ -852,7 +885,7 @@ export function useRenderedMarkdown(
           releaseTheirPlace = keepTheReadersPlace(element);
         }
         if (replaceInSlices === undefined) {
-          paint(element, parsed, engine.serializer, taskComments);
+          paint(element, parsed, engine.serializer, taskComments, beforeAttach);
           painted.current = markdown;
           paintedTree.current = tree;
           finish();
@@ -861,7 +894,7 @@ export function useRenderedMarkdown(
         setIsPending(true);
         let running = true;
         const stop = paintAcrossTasks(
-          replaceInSlices(element, parsed, engine, taskComments),
+          replaceInSlices(element, parsed, engine, taskComments, beforeAttach),
           layoutBatch,
           () => {
             running = false;
@@ -900,6 +933,7 @@ export function useRenderedMarkdown(
           ? yield* retained.build(parsed, engine, taskComments)
           : document.createElement("div");
         if (!inSlices) paint(draft, parsed, engine.serializer, taskComments);
+        beforeAttach?.(draft);
         // Run the link pass on fresh nodes so it cannot empty a retained portal's host.
         const prepared = {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
@@ -998,6 +1032,7 @@ export function useRenderedMarkdown(
     softBreaks,
     taskComments,
     tree,
+    wholeText,
   ]);
 
   // A caller can start asking with no new paint: a margin card keeps its body when its ask moves

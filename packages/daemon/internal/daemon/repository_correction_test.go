@@ -17,10 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The repository an issue's record is corrected onto is Dispatch's own fact, and these tests read
@@ -86,7 +88,7 @@ func newCorrectionRig(t *testing.T) *correctionRig {
 		generation: correctionGeneration,
 	}
 	r.engine = workflow.New(r.records, workflow.Config{Project: correctionProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(),
-		Clock: func() time.Time { return correctionMoment }}, quietLogger())
+		Clock: func() time.Time { return correctionMoment }}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 1, correctionProject, quietLogger())
 	recordCorrectionRoot(t, r.pool, r.records, correctionKey, "root", 0)
 	return r
@@ -112,7 +114,7 @@ func recordCorrectionRoot(t *testing.T, pool *store.Pool, records record.Store, 
 	root := record.Issue{Key: key, Tree: key, Project: correctionProject, Title: title, Phase: phase.Implementing,
 		Generation: correctionGeneration, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, records, root, phase.Implementing); err != nil {
 			return err
 		}
@@ -168,7 +170,7 @@ func (r *correctionRig) follow(seq int64, resolved string) {
 	r.t.Helper()
 	fact := r.prepared(intake.ListedIssue(dispatch.IssueSummary{Key: correctionKey, Title: "root", Status: "in_progress", Rank: "A",
 		HandedOver: true, LastSeq: seq, ResolvedRepo: resolved}))
-	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}
@@ -543,7 +545,7 @@ func TestRepositoryCorrectionReadsTheDefaultBranchForARecordedIssueTheBootsListi
 		HandedOver: true, LastSeq: 1, ResolvedRepo: "acme/tools"}}
 	w.dispatch.(*repositoryDispatch).listed = listing
 	follows := w.followRequested.Load()
-	if _, _, err := w.reconcileListing(ctx, listing, nil, true); err != nil {
+	if _, _, err := w.reconcileListing(ctx, listing, nil, true, nil); err != nil {
 		t.Fatalf("the boot's listing that moves %s to acme/tools: %v", correctionKey, err)
 	}
 	r.uncorrected()
@@ -577,7 +579,7 @@ func newRuntimeCorrectionRig(t *testing.T) (*correctionRig, *workflowRuntime, *d
 	w := &workflowRuntime{pool: pool, records: records, repositories: repos, defaultBranches: branches, installs: &installations{},
 		dispatch: &repositoryDispatch{}, dispatchProject: correctionProject, log: quietLogger()}
 	engine := workflow.New(records, workflow.Config{Project: correctionProject, Repositories: w, Steps: config.DesignGateOff.Steps(),
-		Clock: func() time.Time { return correctionMoment }}, quietLogger())
+		Clock: func() time.Time { return correctionMoment }}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, correctionProject, quietLogger())
 	r := &correctionRig{t: t, pool: pool, records: records, engine: engine, admission: admission, generation: correctionGeneration}
 	return r, w, branches

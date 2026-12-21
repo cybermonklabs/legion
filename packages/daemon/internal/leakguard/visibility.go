@@ -204,7 +204,11 @@ func (g *Guard) waitFits(ctx context.Context, limited *rateLimitError) (time.Dur
 	if wait < 0 || wait > rateLimitWaitBound {
 		return 0, false
 	}
-	if deadline, ok := ctx.Deadline(); ok && wait+lsRemoteBound >= time.Until(deadline) {
+	// The wait must leave the ls-remote's own bound before the caller's deadline. It reads the
+	// package's value as it stands, not through programbound (ownBound): in a test binary with a
+	// deadline, programbound answers that deadline less its margin, and nearly every wait would
+	// be refused.
+	if deadline, ok := ctx.Deadline(); ok && wait+cmp.Or(g.lsRemoteBound, lsRemoteBound) >= time.Until(deadline) {
 		return 0, false
 	}
 	return wait, true
@@ -232,7 +236,7 @@ func (g *Guard) readWithoutREST(ctx context.Context, slug string, limited *rateL
 		}
 		also = "; GraphQL's rate limit is spent too"
 	}
-	visibility, err := g.lsRemote(ctx, githubOrigin, slug)
+	visibility, err := g.lsRemote(ctx, g.lsRemoteOrigin(), slug)
 	if err != nil {
 		return "", "", fmt.Errorf("%w%s, and git ls-remote could not answer: %w", limited, also, err)
 	}
@@ -252,7 +256,7 @@ func (g *Guard) readWithoutREST(ctx context.Context, slug string, limited *rateL
 // an anonymous read of a private repository and of a name no repository has with included,
 // refuses the call, naming the refusal of `legion gh` and what git said.
 func (g *Guard) readUnservedOwner(ctx context.Context, slug string, unserved *unservedOwnerError) (Visibility, VisibilitySource, error) {
-	visibility, err := g.lsRemote(ctx, githubOrigin, slug)
+	visibility, err := g.lsRemote(ctx, g.lsRemoteOrigin(), slug)
 	if err != nil {
 		return "", "", fmt.Errorf("%w, and git ls-remote with no credential could not answer: %w", unserved, err)
 	}
@@ -686,7 +690,7 @@ func (g *Guard) ghVisibility(ctx context.Context, slug string) (Visibility, erro
 	if err != nil {
 		return "", g.ghReadRefused(slug, err)
 	}
-	bounded, cancel, wholeBound := ghReadContext(ctx)
+	bounded, cancel, wholeBound := g.ghReadContext(ctx)
 	defer cancel()
 	var stderr bytes.Buffer
 	read.stderr = &stderr
@@ -950,18 +954,28 @@ func gitHubResponse(status int, headers map[string]string) *http.Response {
 	return response
 }
 
-// githubOrigin is the scheme and host of the read without a credential: the repository's URL
+// githubOrigin is the scheme and host of the reads without a credential: the repository's URL
 // begins with it.
 const githubOrigin = "https://github.com"
+
+// lsRemoteOrigin is the origin the guard's reads with no credential ask, the visibility read
+// (lsRemote) and the fork parent's (publicParentURL): Options.LsRemoteOrigin where a test set one,
+// else githubOrigin.
+func (g *Guard) lsRemoteOrigin() string {
+	if g.opts.LsRemoteOrigin != "" {
+		return g.opts.LsRemoteOrigin
+	}
+	return githubOrigin
+}
 
 // lsRemote is what `git ls-remote <origin>/<slug>.git HEAD`, read with no credential, says of the
 // repository's visibility: public where git exits 0, listing the repository's HEAD (an empty
 // repository lists nothing and exits 0 all the same), and an error for anything else. origin is a
 // parameter so that a test can point the read at a server of its own; the guard's three callers
-// (readWithoutREST, readWithoutGh, readUnservedOwner) pass githubOrigin. That read goes through
-// git's smart HTTP protocol, which GitHub does not count against the REST rate limit: pushes
-// refused for that limit have met `git ls-remote origin` answering at the same moments. It uses no
-// Go TLS either: git's HTTPS is libcurl's.
+// (readWithoutREST, readWithoutGh, readUnservedOwner) pass lsRemoteOrigin, which is githubOrigin
+// outside a test. That read goes through git's smart HTTP protocol, which GitHub does not count
+// against the REST rate limit: pushes refused for that limit have met `git ls-remote origin`
+// answering at the same moments. It uses no Go TLS either: git's HTTPS is libcurl's.
 //
 // Public is the one answer because a refusal says nothing of the repository. GitHub answers an
 // anonymous read of a private repository, and of a name no repository has, with a 401; it also
@@ -1036,7 +1050,7 @@ func (g *Guard) lsRemote(ctx context.Context, origin, slug string) (Visibility, 
 		return "", fmt.Errorf("the empty home for git ls-remote could not be made: %w", err)
 	}
 	defer removeHome()
-	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&lsRemoteBound))
+	ctx, cancel := context.WithTimeout(ctx, ownBound(g.lsRemoteBound, &lsRemoteBound))
 	defer cancel()
 	status, printed, err := g.run(ctx, c)
 	if err != nil {
@@ -1071,9 +1085,10 @@ func anonymousGit(url string, args ...string) (child, func(), error) {
 
 // lsRemoteBound is the longest the read with no credential runs (Guard.lsRemote): as long as the
 // guard waits for a near reset, so a server that never answers costs no more than that wait would
-// have. It is a variable so that a test can shorten it, and so that cmd/legion's tests, whose
-// `legion gh` runs this read on a stand-in git, can give it their own deadline (programbound): a
-// stand-in slower than 2 min is stopped here and the read refused.
+// have. A test of this package sets a shorter one for its own guard (Guard.lsRemoteBound). It is
+// a variable so that cmd/legion's tests, whose `legion gh` runs this read on a stand-in git, can
+// give it their own deadline (programbound): a stand-in slower than 2 min is stopped here and the
+// read refused.
 var lsRemoteBound = rateLimitWaitBound
 
 func init() {

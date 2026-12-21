@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -81,6 +82,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
+	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
+	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
+	// statement in the batch's last round trip); the first answer only adds the part, which no
+	// reply names yet, and marks nothing.
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             12,
 		"bearer-get-ask":             10,
@@ -90,7 +95,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-comment":        34,
 		expertPressSendName:          36,
 		expertPressBlockAnswer:       49,
-		expertPressBlockAnswerChange: 54,
+		expertPressBlockAnswerChange: 55,
 		expertPressAskReply:          36,
 	}
 	rig.wantRoundTrips = map[string]int{
@@ -384,7 +389,7 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	rig.sends = sends
 	tracer := expertPressTracer{}
 	// Trace the cookie's lookup pool as well as the server's traced pool.
-	sessions := store.NewPgSessionStore(storetest.Traced(t, database.Pool, tracer, nil))
+	sessions := peoplestore.NewPgSessionStore(storetest.Traced(t, database.Pool, tracer, nil))
 	generation, err := sessions.EnsureSession(t.Context(), signedInLogin)
 	if err != nil {
 		t.Fatalf("establish cookie session: %v", err)

@@ -245,8 +245,9 @@ const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
 // locks (store.LockOwner, "OWNR"), the owner lock gate (store.OwnerLockGateNamespace, "OWNG"),
 // duty's leases (duty.leaseNamespace, "LOOP"), a conditional edit's admission
 // (conditionalEditQueueLockNamespace), the test hooks (the api package's
-// testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS) and a person's marks (the
-// api package's personMarksLockNamespace, "MARK"), and with the hashtext of a name by the
+// testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS), a person's marks (the
+// api package's personMarksLockNamespace, "MARK") and the HNSW freeze's backend guard
+// (hnswfreeze.WorkNamespace, "FRZE", key zero), and with the hashtext of a name by the
 // issue-dependency locks (api's lockProjectIssueDependencies and the deployment's own,
 // lockDeploymentIssueDependencies); no two of those first keys are equal.
 const copiedAsksLockNamespace int32 = 0x434F5059
@@ -279,22 +280,23 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // package's personMarksLockNamespace), under which one person's writes of several mark rows take
 // turns, a conditional edit's admission's (conditionalEditQueueLockNamespace), the issue
 // dependencies' (api's
-// lockProjectIssueDependencies, hashtext('dispatch-issue-dependencies')) and the one dependency
+// lockProjectIssueDependencies, hashtext('dispatch-issue-dependencies')), the one dependency
 // lock that is no project's, which every dependency write takes last (api's
-// lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), so a copy
-// lock cannot collide with any of those. hashtext is 32 bits wide, so two projects can still share
-// the second key.
+// lockDeploymentIssueDependencies, hashtext('dispatch-issue-dependencies-deployment')), and the
+// HNSW freeze's backend work guard (hnswfreeze.WorkNamespace, "FRZE"), so a copy lock cannot
+// collide with any of those. hashtext is 32 bits wide, so two projects can still share the
+// second key.
 // They then take turns on their copy bookkeeping and on nothing else, and
 // cannot deadlock: a holder takes the copy lock before any doc_settlements_pending row and before
-// any event append (TestCopyLockComesBeforeEveryPendingRowAndEvent), and an append takes only its
-// event owner's lock and row, which for the holder's appends are the owner lock it took before the
-// copy lock and that owner's row, which no writer takes without that lock, so the transaction
-// waiting on it holds nothing the holder goes on to take. A settlement takes it right after its
-// owner lock and room lock, an answer or a resolution after its owner lock and its read of the ask
-// row. The copy-source read is the next statement, so under READ COMMITTED its snapshot holds
-// every ask a sibling's settlement committed while this one waited, and the ask createAskBlock
-// opens commits in this transaction, which holds the lock until then. A settlement whose blocks
-// all have asks of their own and that retracts none takes none.
+// any event append (the code-rule analyzer copylockorder, internal/lint/copylockorder), and an
+// append takes only its event owner's lock and row, which for the holder's appends are the owner
+// lock it took before the copy lock and that owner's row, which no writer takes without that lock,
+// so the transaction waiting on it holds nothing the holder goes on to take. A settlement takes it
+// right after its owner lock and room lock, an answer or a resolution after its owner lock and its
+// read of the ask row. The copy-source read is the next statement, so under READ COMMITTED its
+// snapshot holds every ask a sibling's settlement committed while this one waited, and the ask
+// createAskBlock opens commits in this transaction, which holds the lock until then. A settlement
+// whose blocks all have asks of their own and that retracts none takes none.
 func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) error {
 	if owner.IssueKey != nil || owner.Project == "" {
 		return nil
@@ -420,8 +422,8 @@ func owedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docume
 // within one session), and returns, sorted and once each, every other document of each document's
 // owner whose latest version holds the block of one of that document's asks with no ask of its own
 // under that block's id (copiesOf). A document's latest version is read for the block's opener as
-// copyOpenerArgs spells it, from askOpenerMark on. One that quotes the opener elsewhere, in
-// code, is settled for nothing.
+// copyOpenerArgs spells it, from pmdoc.WaitingOpenerMark on. One that quotes the opener elsewhere,
+// in code, is settled for nothing.
 // The caller has taken no pending row and appended no event. A copy's settlement waits on the row
 // this marks holding its own owner lock and room lock, which the caller never takes, and deletes
 // its own row before it appends an event, so the two can wait on each other in only one direction.
@@ -556,7 +558,7 @@ func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
 	waiting := pmdoc.WaitingTypes()
 	prefixes := make([]string, len(waiting))
 	for i, typeName := range waiting {
-		prefixes[i] = "%" + likeLiteral(askOpenerMark(typeName))
+		prefixes[i] = "%" + likeLiteral(pmdoc.WaitingOpenerMark(typeName))
 	}
 	count := len(ends) * len(blockIDs) * len(prefixes)
 	ids = make([]string, 0, count)

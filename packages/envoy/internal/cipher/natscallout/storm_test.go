@@ -34,11 +34,17 @@ import (
 // sent that connection for it, and sends that same token. signed, when it is not nil, is told
 // each nonce as it is signed (lastNonces).
 func sessionOption(key *ecdsa.PrivateKey, current func() string, signed func(nonce string)) nats.Option {
+	return sessionOptionAt(key, current, signed, time.Now)
+}
+
+// sessionOptionAt is sessionOption signing each proof at the moment at reads: the clock of an auth
+// service whose Deps.Now is not the wall clock, which a proof's issue time is checked against.
+func sessionOptionAt(key *ecdsa.PrivateKey, current func() string, signed func(nonce string), at func() time.Time) nats.Option {
 	var mu sync.Mutex
 	presented := ""
 	sign := func(nonce []byte) ([]byte, error) {
 		token := current()
-		proof, err := cipherclient.ConnectionProof(key, token, string(nonce))
+		proof, err := cipherclient.ConnectionProofAt(key, token, string(nonce), at())
 		mu.Lock()
 		presented = token
 		mu.Unlock()
@@ -280,6 +286,99 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	receives("after the service is back")
 }
 
+// A session's user expires ten minutes after its decision however long its token lives, and the
+// server closes the connection then: a connection whose token the broker no longer holds live
+// carries messages both ways until that expiry and none after, since its reconnect is decided
+// again and refused. The auth service's clock (Deps.Now) runs ten minutes less userLeft behind the
+// wall clock, which the server reads the user's expiry by, so those ten minutes end userLeft after
+// the decision; the client signs each proof on the service's clock, which the proof's issue time
+// is checked against. The token lives an hour, so its own expiry decides nothing here. Control: a
+// user that expires with its token keeps the connection open past userLeft, and the row fails at
+// the close.
+func TestASessionsConnectionCarriesNothingPastTenMinutesFromItsDecision(t *testing.T) {
+	t.Parallel()
+	const userLeft = 5 * time.Second
+	// closeGrace is how long past the user's expiry the server's expiration timer, its close and
+	// nats.go's disconnect callback may take.
+	const closeGrace = time.Second
+	keys := testnats.NewCalloutKeys(t)
+	static, staticSeed := publisher(t)
+	url := testnats.StartWithCallout(t, keys, static)
+	a := newSession(t, "ses_a", time.Hour)
+	serviceNow := func() time.Time { return time.Now().Add(userLeft - 10*time.Minute) }
+	var revoked atomic.Bool
+	var askedAfterRevoke atomic.Int64
+	live := introspector(a)
+	startService(t, url, keys, Deps{Now: serviceNow, Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+		if revoked.Load() {
+			askedAfterRevoke.Add(1)
+			return oauthwire.Introspection{}, nil
+		}
+		return live(ctx, token)
+	}}, Decide)
+
+	watcher, err := testnats.ConnectSeed(t, url, staticSeed)
+	require.NoError(t, err)
+	defer watcher.Close()
+	heard := make(chan *nats.Msg, 8)
+	_, err = watcher.ChanSubscribe(nats.InboxPrefix+">", heard)
+	require.NoError(t, err)
+	require.NoError(t, watcher.Flush())
+
+	closed := make(chan time.Time, 1)
+	var reconnected atomic.Int64
+	dialed := time.Now()
+	nc, err := nats.Connect(url, sessionOptionAt(a.key, func() string { return a.token }, nil, serviceNow),
+		nats.IgnoreAuthErrorAbort(), nats.Timeout(10*time.Second), nats.MaxReconnects(-1),
+		nats.ReconnectWait(100*time.Millisecond),
+		nats.DisconnectErrHandler(func(*nats.Conn, error) {
+			select {
+			case closed <- time.Now():
+			default:
+			}
+		}),
+		nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
+	require.NoError(t, err)
+	defer nc.Close()
+	// The decision came between the dial and Connect's return. Its user's expiry is that moment's
+	// ten minutes on the service's clock, written in whole seconds, so on the wall clock it falls
+	// no sooner than a second before dialed+userLeft and no later than expired.
+	expired := time.Now().Add(userLeft)
+	soonest := dialed.Add(userLeft - time.Second)
+	delivered := make(chan *nats.Msg, 8)
+	_, err = nc.ChanSubscribe(bus.DeliverSubject(a.id), delivered)
+	require.NoError(t, err)
+	require.NoError(t, nc.Flush())
+	inbox := nats.NewInbox()
+
+	// The broker stops holding the token live; the open connection still carries both ways, since
+	// the server asks nothing again before the user expires.
+	revoked.Store(true)
+	require.NoError(t, nc.Publish(bus.SessionReplySubject(inbox, a.id), []byte("from ses_a, before")))
+	require.NoError(t, nc.Flush())
+	require.Equal(t, "from ses_a, before", string(testwait.Receive(t, "ses_a's publish before its user expires", heard).Data))
+	require.NoError(t, watcher.Publish(bus.DeliverSubject(a.id), []byte("to ses_a, before")))
+	require.NoError(t, watcher.Flush())
+	require.Equal(t, "to ses_a, before", string(testwait.Receive(t, "the message to ses_a before its user expires", delivered).Data))
+	require.True(t, time.Now().Before(soonest), "the exchange before the user's expiry ended past its soonest moment, so it shows nothing of that expiry")
+
+	select {
+	case at := <-closed:
+		require.False(t, at.Before(soonest), "the server closed the connection at %s, before its user's ten minutes ended", at)
+	case <-time.After(time.Until(expired.Add(closeGrace))):
+		t.Fatalf("the connection was still open %s past the ten minutes from its decision", closeGrace)
+	}
+	testwait.Eventually(t, "ses_a's reconnect decided again", func() bool { return askedAfterRevoke.Load() > 0 })
+	_ = nc.Publish(bus.SessionReplySubject(inbox, a.id), []byte("from ses_a, after"))
+	require.NoError(t, watcher.Publish(bus.DeliverSubject(a.id), []byte("to ses_a, after")))
+	require.NoError(t, watcher.Flush())
+	const why = "a message to or from a session the hub no longer connects goes to nobody, and no state the test reads records a delivery that did not happen"
+	testwait.Quiet(t, "the message to ses_a after its user expired", delivered, time.Second, why)
+	testwait.Quiet(t, "ses_a's publish after its user expired", heard, time.Second, why)
+	require.Zero(t, reconnected.Load(), "the hub admitted ses_a's reconnect with a token the broker no longer holds live")
+	require.False(t, nc.IsConnected(), "ses_a's connection is open past its user's expiry")
+}
+
 // countConnections counts how many of conns are connected and how many are closed for good.
 func countConnections(conns []*nats.Conn) (connected, closed int) {
 	for _, nc := range conns {
@@ -498,17 +597,24 @@ func requireQuickCalloutTimeout(t *testing.T, server *testnats.Server) {
 const controlHubTimeout = 500 * time.Millisecond
 
 // quickCalloutConfig is testnats.CalloutConfig with the server's authorization timeout at
-// controlHubTimeout: its one line "timeout: 2" (testnats.CalloutAuthTimeout) put as "timeout: 0.5".
-// It fails the test if that line does not appear exactly once, since then the hub would not use
-// the shorter timeout.
+// controlHubTimeout, "timeout: 0.5" (calloutConfigWithTimeout).
 func quickCalloutConfig(t *testing.T, keys testnats.CalloutKeys) string {
+	t.Helper()
+	return calloutConfigWithTimeout(t, keys, controlHubTimeout)
+}
+
+// calloutConfigWithTimeout is testnats.CalloutConfig with the server's authorization timeout at
+// timeout: its one line "timeout: 2" (testnats.CalloutAuthTimeout) put as that many seconds. It
+// fails the test if that line does not appear exactly once, since then the hub would not use
+// timeout.
+func calloutConfigWithTimeout(t *testing.T, keys testnats.CalloutKeys, timeout time.Duration) string {
 	t.Helper()
 	config := testnats.CalloutConfig(keys)
 	line := fmt.Sprintf("\n  timeout: %d\n", testnats.CalloutAuthTimeout)
 	if count := strings.Count(config, line); count != 1 {
 		t.Fatalf("testnats.CalloutConfig holds the line %q %d times, want once:\n%s", strings.TrimSpace(line), count, config)
 	}
-	return strings.Replace(config, line, fmt.Sprintf("\n  timeout: %g\n", controlHubTimeout.Seconds()), 1)
+	return strings.Replace(config, line, "\n  timeout: "+strconv.FormatFloat(timeout.Seconds(), 'f', -1, 64)+"\n", 1)
 }
 
 // hubVarz is what the tests here read of the hub's /varz: total_connections (hubConnects) and

@@ -11,6 +11,7 @@ go_library(
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/cipher/store/storetest",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",

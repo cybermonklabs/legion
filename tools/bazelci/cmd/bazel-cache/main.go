@@ -6,12 +6,14 @@
 //     (ran.go); with --diff it instead compares the spawn input keys of a baseline run's
 //     invocations with the current run's (ran_diff.go);
 //   - verdict reads one native BEP file and an explicit requested-label file, retaining confirmed
-//     check failures even when later evidence is incomplete (verdict.go).
+//     check failures even when later evidence is incomplete (verdict.go);
+//   - daily compares two distinct invocations' JSON-lines BEP files against an explicit target
+//     list, rejects reuse in the second invocation, and keeps each target's evidence pair (daily.go).
 //
-// Exit codes: 0 done, 1 a failure (for ran --compare or ran --diff, a difference), 2 a usage
-// error. verdict reports PASS, FAIL and INCOMPLETE in JSON and exits 0 for each. Only verdict
-// --follow exits 3 for a confirmed native failure whose marker write failed; other CLI errors are
-// never check verdicts.
+// Exit codes: 0 done, 1 a failure (for ran --compare or ran --diff, a difference; for daily, a
+// difference, replayed invocation, reused fresh result or incomplete evidence), 2 a usage error. verdict reports
+// PASS, FAIL and INCOMPLETE in JSON and exits 0 for each. Only verdict --follow exits 3 for a
+// confirmed native failure whose marker write failed; other CLI errors are never check verdicts.
 package main
 
 import (
@@ -74,7 +76,7 @@ func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "bazel-cache",
-		Short:         "Read native verdicts and target execution",
+		Short:         "Read native verdicts and target execution, and compare cached and fresh BEPs",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          usageArgs(cobra.NoArgs),
@@ -86,6 +88,6 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.SetErr(stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	root.AddCommand(newRan(stdout), newVerdict(stdout))
+	root.AddCommand(newRan(stdout), newVerdict(stdout), newDaily(stdout))
 	return root
 }

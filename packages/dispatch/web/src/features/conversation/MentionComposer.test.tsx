@@ -35,6 +35,7 @@ import {
   issueCollaborators,
   searchResponse,
 } from "../../__tests__/search-fixture";
+import { shownText } from "../../__tests__/shown-text";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
   ApiError,
@@ -65,6 +66,7 @@ import { useAgentRegistry } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
+import { REF_PICKER_COMMENT_STOPPED_ROLE } from "../refs/ref-picker";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
@@ -87,9 +89,10 @@ import type {
   ReplyTarget,
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { EDIT_READ_FAILED } from "./composer-words";
+import { COMPOSER_WORDS, EDIT_READ_FAILED } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
+import { withInsertText } from "./textarea-history-fixture";
 import { unsentDraftsOf } from "./unsent-drafts";
 
 /** What each attempt of a send is held to, beside the request it carries: its deadline and the
@@ -2345,6 +2348,110 @@ test("stopped role options leave out held roles and name each role once", () => 
   ]);
 });
 
+/** The detail the picker draws on the stopped reviewer's row in a composer of CORE-1 drawn with
+ *  `options`, opened at the end of its field named `label`: the issue's collaborators record the
+ *  reviewer, and no live agent holds its role. An edit's field takes its words once the editor has
+ *  read the comment's body, so the picker is opened after that read. */
+async function stoppedReviewerDetail(options: ComposerOptions, label: string): Promise<string> {
+  const user = userEvent.setup();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Original"));
+  collaboratorsRead.mockResolvedValue(
+    issueCollaborators({ agents: collaboratorsAnswer.agents ?? [] })
+  );
+  const { view } = renderComposer(options);
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>(label);
+    await waitFor(() => expect(field.readOnly).toBe(false));
+    await user.click(field);
+    await user.keyboard("{End}");
+    await user.paste(" @");
+    const reviewer = await screen.findByRole("option", { name: /legion-p-core-1-reviewer/ });
+    expect(collaboratorsRead).toHaveBeenCalledWith("CORE-1");
+    return reviewer.textContent ?? "";
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+    getCommentBody.mockRestore();
+  }
+}
+
+/** A message of CORE-1 the planner wrote, which a reply answers: in a thread aimed at a session
+ *  (`thread`), or in one aimed at nobody. */
+function plannersMessage(thread?: ReplyTarget["thread"]): NonNullable<ComposerOptions["replyTo"]> {
+  return {
+    actor: plannerAuthor,
+    excerpt: "Status?",
+    id: "message-9",
+    parentKind: "message",
+    ...(thread === undefined ? {} : { thread }),
+  };
+}
+
+// Each write of an issue's composer says of a role nobody holds what that write does with its
+// mention. A comment of the issue keeps its mention of the issue's own role for the role's next
+// session within the listener's hour (`keptForIssueRole` in the Go API), and so do a reply to a
+// comment and a suggestion's reason, which are comments of the issue. A reply to a message is a
+// message, which reaches its one target alone (`messages.go`); an ask keeps its mentions as
+// references and delivers to nobody (`asks.go`); an edit of a comment changes its words and
+// delivers nothing (`editCommentAs`); and a suggestion's replacement is words for the document,
+// whose parties nobody is told (its writing row delivers nothing). So those say `not told`, the
+// words a message box says (`pickerWordsFor`, which the field applies to its writing row).
+for (const [write, options, label, words] of [
+  ["a comment of the issue", {}, "Comment", "kept"],
+  [
+    "a reply to a comment of the issue",
+    {
+      replyTo: { actor: plannerAuthor, excerpt: "Status?", id: "comment-9", parentKind: "comment" },
+    },
+    "Comment",
+    "kept",
+  ],
+  [
+    "a reply to a message in a thread aimed at a session",
+    { replyTo: plannersMessage({ delivery: "btw", target: "session:A" }) },
+    "Comment",
+    "not told",
+  ],
+  [
+    "a reply to a message in a thread aimed at nobody",
+    { replyTo: plannersMessage() },
+    "Comment",
+    "not told",
+  ],
+  ["an ask's Question", { kind: "ask" }, "Question", "not told"],
+  [
+    "an edit of a comment",
+    { edit: { body: "Original", id: "comment-1" } },
+    "Edit comment",
+    "not told",
+  ],
+  [
+    "a suggestion's Reason",
+    { anchor: { artifact: "artifact-1", mark_id: "mark-1", quote: "brown" }, kind: "suggestion" },
+    "Reason",
+    "kept",
+  ],
+  [
+    "a suggestion's Replacement",
+    { anchor: { artifact: "artifact-1", mark_id: "mark-1", quote: "brown" }, kind: "suggestion" },
+    "Replacement",
+    "not told",
+  ],
+] as const satisfies readonly (readonly [string, ComposerOptions, string, "kept" | "not told"])[]) {
+  test(`${write} says of a role nobody runs that a mention ${words === "kept" ? "waits for its next session" : "tells nobody"}`, async () => {
+    const detail = await stoppedReviewerDetail(options, label);
+    if (words === "kept") {
+      expect(detail).toContain(`reviewer · ${REF_PICKER_COMMENT_STOPPED_ROLE}`);
+      expect(detail).not.toContain("not told");
+    } else {
+      expect(detail).toContain("reviewer · not running, not told");
+      expect(detail).not.toContain(REF_PICKER_COMMENT_STOPPED_ROLE);
+    }
+  });
+}
+
 // A token the answer records only by replaced sessions - its newest one gone from the registry's
 // record - is offered where the answer names it, between the tokens around it, not after all of
 // them: the "Not running" rows keep the server's order.
@@ -3147,6 +3254,29 @@ test.each([
     } finally {
       view.unmount();
     }
+  }
+);
+
+// An ask option's label has no newline key: Enter and Shift+Enter add the next option there, on a
+// list item line too. The page is given the browser's `insertText` command, which happy-dom lacks,
+// so a list key that ran in the label would write its marker into it.
+test.each(["{Enter}", "{Shift>}{Enter}{/Shift}"])(
+  "%s on a list item line in an ask option's label adds an option and leaves the label as typed",
+  async (key) => {
+    await withInsertText(async () => {
+      const user = userEvent.setup();
+      const { view } = renderComposer({ kind: "ask" });
+      try {
+        const label = screen.getByLabelText<HTMLTextAreaElement>("Option 1 label");
+        await user.click(label);
+        await user.keyboard("- One");
+        await user.keyboard(key);
+        expect(screen.queryAllByLabelText(/^Option \d+ label$/)).toHaveLength(2);
+        expect(label.value).toBe("- One");
+      } finally {
+        view.unmount();
+      }
+    });
   }
 );
 
@@ -5433,6 +5563,54 @@ test("the issue page's box draws its host's Retry word beside a refused upload a
     view.unmount();
     uploadArtifact.mockRestore();
     createComment.mockRestore();
+  }
+});
+
+/** The text of each line `button`'s `aria-describedby` names, in its order: an empty line reads
+ *  as an empty text, and a name of no element as that fault. */
+function describedLines(button: HTMLElement): string[] {
+  return (button.getAttribute("aria-describedby") ?? "")
+    .split(/\s+/u)
+    .filter((id) => id !== "")
+    .map((id) => document.getElementById(id)?.textContent ?? `no element ${id}`);
+}
+
+// The issue page's box draws why Send refuses only once the reader presses it, and Send says that
+// reason to a screen reader from the start: it names a line that holds the reason, never the
+// pressed-reason line while that line is empty. A press draws the reason, and Send names the line
+// it drew. Words in the box take the refusal away. Emptied again, the box draws no reason, since
+// the press was for the earlier draft, and Send names the reason again.
+test("the issue page's Send describes its actual refusal before a press, after it, and once the draft is emptied again", async () => {
+  const user = userEvent.setup();
+  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+  const { empty } = COMPOSER_WORDS.refusals;
+  const send = () => screen.getByRole("button", { name: "Post" });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    expect(send()).toHaveAttribute("aria-disabled", "true");
+    expect(describedLines(send())).toEqual([empty]);
+    expect(send()).toHaveAccessibleDescription(empty);
+    expect(shownText(view.container)).not.toContain(empty);
+
+    await user.click(send());
+    await waitFor(() => expect(shownText(view.container)).toContain(empty));
+    expect(describedLines(send())).toEqual([empty]);
+    expect(send()).toHaveAccessibleDescription(empty);
+
+    await user.click(field);
+    await user.paste("Agreed");
+    await waitFor(() => expect(send()).not.toHaveAttribute("aria-disabled"));
+    expect(describedLines(send())).toEqual([]);
+    expect(shownText(view.container)).not.toContain(empty);
+
+    await user.clear(field);
+    await waitFor(() => expect(send()).toHaveAttribute("aria-disabled", "true"));
+    expect(describedLines(send())).toEqual([empty]);
+    expect(send()).toHaveAccessibleDescription(empty);
+    expect(shownText(view.container)).not.toContain(empty);
+  } finally {
+    view.unmount();
   }
 });
 

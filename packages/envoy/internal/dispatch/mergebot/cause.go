@@ -39,24 +39,46 @@ const (
 	ExecutedTargetsName           = "executed-targets.json"
 	// FailedTargetsStep identifies the verdict step a failed-target file may explain.
 	FailedTargetsStep = "Judge this leg"
-	// FailedTargetsVersion is the version of the file's format this reader reads. A change to
-	// what a field means takes a new version, and a file of another version names no cause.
-	FailedTargetsVersion = 1
+	// FailedTargetsVersion is the version of the file's format. A change to what a field means
+	// takes a new version. Version 2 holds complete to the sandbox and shared-server limits; the
+	// reader reads a version-1 file (FailedTargetsVersionOne) as incomplete, and names no cause
+	// from a file of any other version.
+	FailedTargetsVersion = 2
+	// FailedTargetsVersionOne is the version whose complete did not hold those limits.
+	FailedTargetsVersionOne = 1
 )
+
+// FailedStatuses are the test-summary statuses of a target that failed: the only statuses a
+// failed target of the file may have. A target with another status names no member.
+var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAILURE", "TIMEOUT"}
 
 // FailedTargetsFile is the failed-target file's JSON object. Its fields:
 //
 //   - version: FailedTargetsVersion.
 //   - complete: true when every target the leg asked for ran to a result, so each target that
-//     failed is in targets and every other target passed. The ordinary run's build events post
-//     every event they announce and hold the command's start, its finish and the stream's last
-//     event; Bazel ended SUCCESS (exit 0) or TESTS_FAILED (exit 3, with a failed test named);
-//     every configured target completed, and every test has a summary of its own result, except
-//     a target skipped as incompatible with the platform; no target or pattern was aborted for
-//     another reason; the canonical command line names the deleted packages; and each failed
-//     target's inputs read and resolve to files of the checkout. A build failure stops the command, so
-//     targets after it have no result: false. A missing field reads false.
+//     failed is in targets and every other target passed, and each failed target's result depends
+//     on its declared inputs alone. The ordinary run's build events post every event they announce
+//     and hold the command's start, its finish and the stream's last event; Bazel ended SUCCESS
+//     (exit 0), TESTS_FAILED (exit 3, with a failed test named) or BUILD_FAILURE (exit 1, with a
+//     target that failed to build named); every configured target
+//     completed, and every test has a summary of its own result, except a target skipped as
+//     incompatible with the platform; no target or pattern was aborted for another reason; the
+//     canonical command line names the deleted packages; each failed target's inputs read and
+//     resolve to files of the checkout; and no failed target can read a state no input shows: no
+//     tag or attribute runs it outside Bazel's sandbox (the tags no-sandbox and local, the rule's
+//     local = True), lets it reach the network (requires-network), gives it a server the job's
+//     tests share (job-service=<service>), or marks its result as one its inputs do not decide
+//     (external). A run cut or crashed before a target leaves it no result: false. Under
+//     --config=ci's --keep_going a failed build stops no target it does not reach.
+//     A missing field reads false.
 //   - reason: why complete is false, in words for a person; empty when it is true.
+//   - infrastructure: why the leg's failure may be infrastructure's, in words for a person, empty
+//     where it is not: Bazel exited with none of 0, 1 and 3, so not every target ran to a result,
+//     or a target of the leg's verdict failed to build with a failure that names no member
+//     (FailedTarget.UnknownBuildFailure). The writer reads every target of the verdict for it,
+//     before it leaves out a target whose inputs did not read whole and before it cuts the file to
+//     the reader's limit, so neither drops it. The reader names no member from a file that has it:
+//     the cause is unknown.
 //   - global_names, global_suffixes: the rule for a file that no graph edge reaches and whose
 //     change can change every target's actions: a path whose base name is one of global_names, or
 //     ends in one of global_suffixes (Bazel's own configuration, the Starlark files that define
@@ -67,7 +89,11 @@ const (
 //     workspace, that holds its BUILD or BUILD.bazel file; "" is the root package. A directory the
 //     command's --deleted_packages names is no package (its files are plain files of the package
 //     above it), so it is left out.
-//   - targets: each failed target, sorted by label, with label (as Bazel's build events name it),
+//   - targets: each failed target whose inputs the producer read whole (the reader removes a
+//     member that a target names alone, so a target with part of its inputs is left out, and
+//     complete is then false), and only a target that failed: one that never ran or passed is
+//     left out, complete is then false, and the reader names no member from a target whose
+//     status is not one of FailedStatuses. Sorted by label, with label (as Bazel's build events name it),
 //     status (the test summary's overall status: FLAKY, FAILED, TIMEOUT, REMOTE_FAILURE or
 //     FAILED_TO_BUILD; FAILED_TO_BUILD also for a target that is no test and failed to build)
 //     and inputs: the repository files the target reads, sorted, relative to the workspace.
@@ -75,11 +101,19 @@ const (
 //     at the job's checkout: each source file of the main repository in the target's transitive closure, and
 //     the BUILD file of each rule of the main repository in it; each symlink those paths cross and
 //     the file each ends at, and each file under a directory among them; and the files and tools
-//     executed by the staging CI, since changes there change how the target runs.
+//     executed by the staging CI, since changes there change how the target runs. A target whose
+//     own build failed also has class (the category and code of Bazel's failure detail, as
+//     bazel-cache verdict writes it), infrastructure (whether the writer reads that class as a
+//     failure that does not come from the target's own action exiting with an error: every class
+//     but spawn.NON_ZERO_EXIT) and log (the first line of the failing action's stderr). The reader
+//     names no member from a FAILED_TO_BUILD target that is infrastructure or has no class or no
+//     log: its cause is unknown. A file of a writer before these fields has none, so the same holds
+//     of it.
 type FailedTargetsFile struct {
 	Version        int            `json:"version"`
 	Complete       bool           `json:"complete"`
 	Reason         string         `json:"reason,omitempty"`
+	Infrastructure string         `json:"infrastructure,omitempty"`
 	GlobalNames    []string       `json:"global_names"`
 	GlobalSuffixes []string       `json:"global_suffixes"`
 	GlobalDirs     []string       `json:"global_dirs"`
@@ -93,6 +127,9 @@ type FailedTarget struct {
 	Status          string   `json:"status"`
 	Inputs          []string `json:"inputs"`
 	FailedInputKeys []string `json:"failed_input_keys,omitempty"`
+	Class           string   `json:"class,omitempty"`
+	Infrastructure  bool     `json:"infrastructure,omitempty"`
+	Log             string   `json:"log,omitempty"`
 }
 
 // MemberChange is one pull request of a group and the files its change touches, as GitHub lists a
@@ -130,12 +167,16 @@ const (
 )
 
 // CauseTarget is one failed target of a run and the numbers of the group's members whose change
-// reaches it, ascending: none, one or several.
+// reaches it, ascending: none, one or several. Log is its failed build's log line, empty for none.
+// Unknown is why its failed build names no member (FailedTarget.UnknownBuildFailure), empty where
+// it does: its reach was not read, and Members is empty.
 type CauseTarget struct {
 	Label   string
 	Status  string
 	Members []int
 	Keys    []string
+	Log     string
+	Unknown string
 }
 
 // Cause is what the failed-target files of one failed run say of a group. Unknown says why they
@@ -158,7 +199,9 @@ type Cause struct {
 // another step or wrote no file). The cause is
 // unknown, and the group splits, when artifacts is empty (with no build graph no test has inputs to
 // read), when an entry is nil or no file this reader reads, and when the files name no failed
-// target, since the run then failed outside them.
+// target, since the run then failed outside them. It is unknown too where a target failed to build
+// for a cause of infrastructure, or with no failure class or no log line to show the failure is
+// its action's own (unknownBuildFailure): such a target names no member, so no member leaves on it.
 //
 // Unread member changes make the cause unknown. A known member's change reaches a failed
 // target when a path it touches is a global file (global_names and global_suffixes) or lies
@@ -190,9 +233,20 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 			c.Unknown = fmt.Sprintf("failed-target file %d: %v", i+1, err)
 			continue
 		}
-		if f.Version != FailedTargetsVersion {
-			c.Unknown = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads version %d", i+1, f.Version, FailedTargetsVersion)
+		switch f.Version {
+		case FailedTargetsVersion:
+		case FailedTargetsVersionOne:
+			// Its complete did not ask whether each failed test ran in Bazel's sandbox with no
+			// server the job's tests share, so a failure no member reaches may be the group's.
+			f.Complete = false
+		default:
+			c.Unknown = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads versions %d and %d", i+1, f.Version, FailedTargetsVersionOne, FailedTargetsVersion)
 			continue
+		}
+		if f.Infrastructure != "" {
+			// The leg may have failed for a cause no member's change made. Its targets are still
+			// read, for the run's record, but name no member.
+			c.Unknown = fmt.Sprintf("failed-target file %d: %s, so it names no member", i+1, f.Infrastructure)
 		}
 		if len(f.Packages) == 0 || len(f.GlobalNames) == 0 {
 			c.Unknown = fmt.Sprintf("failed-target file %d names no packages or global files, so a removed or global file could reach a target unseen", i+1)
@@ -205,16 +259,27 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 		c.Complete = c.Complete && f.Complete
 		rule := newReachRule(f)
 		for _, t := range f.Targets {
+			if !slices.Contains(FailedStatuses, t.Status) {
+				// A target that did not fail (one that never ran has no status) shows nothing a
+				// member broke, so it names no member, and the run is not shown whole.
+				c.Complete = false
+				continue
+			}
 			if len(t.Inputs) == 0 {
 				// Every rule reads its own BUILD file, so a target with no inputs is one whose
 				// inputs the writer could not read: it cannot show that no member reaches it.
 				c.Complete = false
 			}
+			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys), Log: t.Log, Unknown: t.UnknownBuildFailure()}
+			if ct.Unknown != "" {
+				c.Unknown = fmt.Sprintf("failed target %s of file %d failed to build %s, so it names no member", t.Label, i+1, ct.Unknown)
+				c.Targets = append(c.Targets, ct)
+				continue
+			}
 			inputs := make(map[string]bool, len(t.Inputs))
 			for _, p := range t.Inputs {
 				inputs[p] = true
 			}
-			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys)}
 			for _, m := range members {
 				if rule.reaches(m, inputs) {
 					ct.Members = append(ct.Members, m.Number)
@@ -229,6 +294,24 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 		return Cause{Unknown: "the failed-target files name no failed target, so the run failed outside them"}
 	}
 	return c
+}
+
+// UnknownBuildFailure says why a target that failed to build shows no failure a member's change
+// made, empty where it shows one or did not fail to build: its class is one the writer reads as
+// infrastructure, or it has no class or no log line to show that its own action exited with an
+// error. FindCause names no member from such a target, and merge-bot-check goal reads it as unread.
+func (t FailedTarget) UnknownBuildFailure() string {
+	switch {
+	case t.Status != "FAILED_TO_BUILD":
+		return ""
+	case t.Infrastructure:
+		return fmt.Sprintf("for a cause of infrastructure (%s)", t.Class)
+	case t.Class == "":
+		return "with no failure class"
+	case t.Log == "":
+		return fmt.Sprintf("with no log (%s)", t.Class)
+	}
+	return ""
 }
 
 // Verdict is what the group does by the cause, and the members that leave it, ascending. An

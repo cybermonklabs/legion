@@ -10,10 +10,14 @@
  *   `{"targets": [{"label", "lane", "shard"} | {"label", "project"}]}`, a shard target with its
  *   `e2e-lane:<lane>` and `e2e-shard:<n>`, an alone target with its `e2e-project:<project>`.
  * - `<dir>`, the test-browser legs' evidence (the `bazel-bep-test-browser-<leg>` artifacts,
- *   downloaded side by side): every `test-results.jsonl` under it, at any depth, one line a
- *   result, `{"id": {"label", ...}, "status", "execution"}`, and beside each such file
- *   `testlogs/<package>/<target>/test.outputs/`, the target's undeclared outputs, unzipped. A
- *   label's results in one file are one record, however many attempts it ran.
+ *   downloaded side by side): each artifact's `ordinary/test-results.jsonl`, the leg's run, one
+ *   line a result, `{"id": {"label", ...}, "status", "execution"}`, and beside it
+ *   `ordinary/testlogs/<package>/<target>/test.outputs/`, the target's undeclared outputs,
+ *   unzipped. A label's results in one file are one record, however many attempts it ran. On a
+ *   run that owes the daily pair, .github/scripts/ci-leg.sh's daily step reruns the leg's daily set
+ *   from nothing and keeps that run's evidence beside it, in `fresh/`.
+ *   The leg's verdict judges that run; it is a rerun within the same leg and no other leg's, so
+ *   this reading does not read it.
  * - In a record's outputs, what its target owes (the suite scripts write it,
  *   .github/scripts/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh): a shard
  *   target `blob-report/report-<lane>-shard-<n>.zip`, `rows/<lane>-shard-<n>.txt` (its row count),
@@ -160,23 +164,22 @@ function recordsOf(file: string): TargetRecord[] {
   });
 }
 
-/** Every record of every results file under `dir`, at any depth, in path order. */
+/** The ordinary run's records of each leg artifact under `dir`, its
+ *  `<artifact>/ordinary/test-results.jsonl`, in path order. An artifact without that file gives
+ *  no record; an expected target with an ordinary record in no artifact is then named missing. */
 export function readRecords(dir: string): TargetRecord[] {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {
     throw new InputError(`${dir} is not a directory of the legs' evidence`);
   }
+  const legs = readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const records: TargetRecord[] = [];
-  const walk = (at: string): void => {
-    const entries = readdirSync(at, { withFileTypes: true }).sort((a, b) =>
-      a.name < b.name ? -1 : a.name > b.name ? 1 : 0
-    );
-    for (const entry of entries) {
-      const path = join(at, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (entry.name === "test-results.jsonl") records.push(...recordsOf(path));
-    }
-  };
-  walk(dir);
+  for (const leg of legs) {
+    const file = join(dir, leg, "ordinary", "test-results.jsonl");
+    if (existsSync(file)) records.push(...recordsOf(file));
+  }
   return records;
 }
 
@@ -318,7 +321,8 @@ const usage =
   "usage: bun packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts " +
   "--expected <browser-expected.json> --records <dir>\n" +
   "  --expected  the browser targets ci.yaml's targets job selected, with their identities\n" +
-  "  --records   the test-browser legs' evidence: each leg's test-results.jsonl and testlogs/";
+  "  --records   the test-browser legs' evidence: each leg artifact's ordinary/test-results.jsonl\n" +
+  "              and ordinary/testlogs/";
 
 /** The reading over `argv` (the arguments after the script): the lines it prints and its exit
  *  status, 0 with no fault, 1 with faults, 2 when an input cannot be read. */

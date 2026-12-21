@@ -10,15 +10,17 @@ In the text moved here, "this file" and "this job" refer to the workflow's `tool
 ## The proof, and why it runs on a schedule
 
 The proof's steps were the tool-fallback jobs of ci.yaml, in files of their own. They are the jobs
-of .github/workflows/tool-fallback.yaml now, which runs on a daily schedule at main's tip, an hour
-before ci.yaml's daily run, and on a dispatch of any branch
-(`gh workflow run tool-fallback.yaml --ref <branch>`). No pull request waits for it: the proof
+of .github/workflows/tool-fallback.yaml now, which runs daily at main's tip from a cron at 15:41
+UTC, 56 minutes before ci.yaml's daily cron at 16:37, and on a dispatch of any branch
+(`gh workflow run tool-fallback.yaml --ref <branch>`). GitHub can start either scheduled run hours
+late, so the order of the two runs is not certain. No pull request waits for it: the proof
 runs composite actions behind a fault proxy on the runner, which no Bazel target can do, and a
 broken install still fails a pull request at once, through the install actions every test leg of
 ci.yaml runs. A change to an install action's fallback is proven by the next scheduled run, or by
 a dispatch of its branch.
 
-The job ids stay `tool-fallback`, `tool-fallback-arm` and `tool-fallback-arm-bazel`: a composite
+The job ids stay `tool-fallback`, `tool-fallback-arm`, `tool-fallback-arm-bazel` and
+`tool-fallback-arm-zsh`: a composite
 action reads `github.job` as the id of the job that called it, and .github/actions/setup-bun
 passes no-cache for every job whose id starts with `tool-fallback`, which is what keeps every
 case of these jobs a reading of an install rather than of the Actions cache.
@@ -670,3 +672,25 @@ that count beside the bound, whether the reading passes or refuses.
 The proxy stops with this job, and no step after this one may be routed through it: the step is
 the job's last, so a step a later change adds after it reaches its hosts directly, and the rig
 writes the emptied variables, as it wrote the proxy ones.
+
+## The zsh packages' second source
+
+.github/actions/install-zsh installs two Ubuntu packages on the test-arm64 legs of ci.yaml from an
+Actions cache entry, and downloads them only where that entry is missing, from ports.ubuntu.com
+and then from Launchpad (.github/ci-notes/ci-caches.md#the-zsh-packages). Neither host is a row
+of .github/ci-tools.yaml, whose source words are a closed list, so the jobs above, which read
+each row's second source, do not read Launchpad, and a leg reads it only on the day both the
+entry and ports fail it. A second source that is read on no other day rots unseen: an address
+Launchpad stops answering, or bytes it no longer serves, would show first on that day.
+
+So the `tool-fallback-arm-zsh` job installs the packages with ports refused, from Launchpad alone,
+through the action's own install.sh, and dpkg installs what it served. It runs install.sh and not
+the action, because the action's restore would read main's cache entry and no source at all. It
+fails unless Launchpad served every package and install.sh held each to its pin. Two controls
+run with it, and the job fails unless both do: the same install from a Launchpad address that
+serves nothing must fail as no source serving the package, and the same install under a pin
+whose last digit is changed must fail on the bytes Launchpad served. So a check that could not
+tell Launchpad serving from Launchpad failing, or that held nothing to its pin, reads red.
+The ports refusal is a port nothing listens on, which each install meets through the pinned
+ladder of .github/scripts/ci-tools.sh, so each costs about a minute; the workflow's comment on
+the job adds up its budget.

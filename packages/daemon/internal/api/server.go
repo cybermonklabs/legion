@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -206,9 +208,7 @@ type Options struct {
 	Decisions *RouteDecisions
 	// Log receives what the routes decide; nil is slog.Default().
 	Log *slog.Logger
-	// Tokens mints the GitHub App leases credential routes return after redeeming a grant, and
-	// answers the owners each App is installed on, which the controller's gh bundle holds one
-	// directory per owner of (appauth.Source, appauth.ControllerCredential).
+	// Tokens mints GitHub App leases and answers which owners each App is installed on.
 	Tokens appauth.Source
 	// Served is whether both role Apps answered installed on a repository (daemon's
 	// repositories.servesRepository), the one question the rename rule asks of a repository: the
@@ -254,7 +254,7 @@ type Options struct {
 	Grants *credential.Grants
 	// Pool is the daemon's guarded pool: the routes open their transactions on it, and a route
 	// that asks it for a second connection while it holds one is refused at that call
-	// (store.ErrNestedAcquire), which is why every route's context is marked where the mux is
+	// (poolguard.ErrNestedAcquire), which is why every route's context is marked where the mux is
 	// built (NewServer). It also carries this daemon's in-flight own writes, shared by the API,
 	// outbox and fact handling.
 	Pool     *store.Pool
@@ -359,6 +359,11 @@ type Options struct {
 	// or a close the workflow refuses writes nothing there. Nil, a server built with no workflow,
 	// judges nothing before the write, and the fact's own handlers decide.
 	Acceptance AcceptanceJudge
+	// Completions is the workflow core's runner, which decides what a phase worker's completion
+	// advances (workflowcore.Completion): the completion route applies the completion through it
+	// ahead of Handlers. Nil, a server built with no workflow, applies the completion through
+	// Handlers alone.
+	Completions workflowcore.CompletionRunner
 	// IssueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
 	// (issuelock.Locks), which the outbox's status rows and the status repair share: sign_off and
 	// close_root hold their issue's lock from their read of Dispatch until their fact commits and
@@ -530,8 +535,13 @@ type server struct {
 	acceptanceRetryWait time.Duration
 	// acceptance is Options.Acceptance, nil for a server built with no workflow.
 	acceptance AcceptanceJudge
+	// completions is Options.Completions, nil for a server built with no workflow.
+	completions workflowcore.CompletionRunner
 	// issueLocks is Options.IssueLocks, or a set of the server's own where none was given.
 	issueLocks *issuelock.Locks
+	// reviewSubmissions serializes all submissions to one repository and pull request. Requests
+	// with different keys must not race while identifying a lost create.
+	reviewSubmissions issuelock.Locks
 	// pause is Options.Pause, nil for a daemon with no workflow.
 	pause PauseService
 	// p0BoundConfigured is Options.P0BoundConfigured.
@@ -642,6 +652,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		statusWriteRead:          opts.StatusWriteRead,
 		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:               opts.Acceptance,
+		completions:              opts.Completions,
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
 		p0BoundConfigured:        opts.P0BoundConfigured,
@@ -764,6 +775,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/controller/github-credential", s.controllerGitHubCredential},
 		{"POST /legion/v1/controller/notice", s.controllerNoticeRead},
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
+		{"POST /legion/v1/reviews/submit", s.submitReview},
 		{"POST /legion/v1/issues/status", s.issueStatus},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},
@@ -831,12 +843,12 @@ func (s *server) noRoute(w http.ResponseWriter, r *http.Request) {
 // trackTransactions marks every request's context for the daemon's pool, in this one place
 // because every route is a caller of it: a route that asks the pool for a second connection
 // while it holds one — the state route's projection reading past its own transaction, say — is
-// refused at that call (store.ErrNestedAcquire) instead of waiting for a connection only its own
+// refused at that call (poolguard.ErrNestedAcquire) instead of waiting for a connection only its own
 // transaction can give back. A request handled on a goroutine of its own, outliving the request
-// or running beside it, takes a mark of its own (store.ForConcurrentWorker) rather than this one.
+// or running beside it, takes a mark of its own (pg.Worker) rather than this one.
 func trackTransactions(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(store.WithTransactionTracking(r.Context())))
+		handler.ServeHTTP(w, r.WithContext(pg.Track(r.Context(), pg.ClassAPI)))
 	})
 }
 

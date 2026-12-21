@@ -267,9 +267,8 @@ func (s *server) revokeReplacedControllers(generation uint64) {
 }
 
 // controllerGitHubCredential is `legion controller start`'s refresh call: proving the current
-// controller capability buys the review App's fresh read-only tokens for every owner that App
-// is installed on, each reaching every repository its own installation holds
-// (appauth.ControllerCredential), each rendered as the two files `gh` reads. The capability
+// controller capability buys the review App's fresh read-only tokens for its installed owners,
+// each rendered as the two files `gh` reads. The capability
 // compare runs under controllerMu, the same lock the mint and the controller-session grant take,
 // so a capability a concurrent mint just replaced is never matched; the token mints run after the
 // lock is released, since GitHub is the slow step and holding the lock across it would block every
@@ -288,8 +287,9 @@ func (s *server) revokeReplacedControllers(generation uint64) {
 // account grants the App those permissions. A caller that names no owner is answered from the
 // owners the mint did reach, so this is the recorded default's case alone.
 //
-// A review App installed on no account (runtime.ErrNoGitHubOwner) leaves the controller no GitHub
-// owner, and the answer says exactly that. Its code stays GITHUB_OWNER_UNCONFIGURED, although no
+// A bundle with no directory at all (runtime.ErrNoGitHubOwner) — the review App installed on no
+// account, or on none of the accounts the project's repositories are of — leaves the controller no
+// GitHub owner, and the answer says so. Its code stays GITHUB_OWNER_UNCONFIGURED, although no
 // configuration names an owner: a `legion controller start` already deployed reads that code as a
 // daemon with nothing to act as (cmd/legion's controllerStartGitHubCredential), and a deployed
 // client must still read the answer.

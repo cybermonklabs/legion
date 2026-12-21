@@ -1,4 +1,13 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The measurements on a seeded database that benchtime.DatabaseURLEnv names, which no CI
+# configuration gives: metrics_test skips them and metrics_measurements_test, tagged manual, runs
+# them by hand, so no CI run reports their skips as a pass.
+# keep
+MEASUREMENTS = [
+    "TestEventInsertCost",
+    "TestStatementTimings",
+]
 
 go_library(
     name = "metrics",
@@ -8,6 +17,7 @@ go_library(
         "compute.go",
         "folds.go",
         "grow.go",
+        "kept.go",
         "population.go",
         "segments.go",
         "timeline.go",
@@ -20,6 +30,7 @@ go_library(
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -37,6 +48,7 @@ go_test(
         "golden_folds_test.go",
         "grow_test.go",
         "issue_sessions_test.go",
+        "kept_test.go",
         "main_reads_oracle_test.go",
         "observations_oracle_test.go",
         "observed_partition_test.go",
@@ -52,6 +64,10 @@ go_test(
         "splitting_test.go",
         "statement_timing_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(MEASUREMENTS),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
@@ -73,8 +89,25 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
+# keep
+go_test_part(
+    name = "metrics_measurements_test",
+    of = "metrics_test",
+    args = [
+        "-test.run",
+        anchored(MEASUREMENTS),
+    ],
+    env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
+    tags = [
+        "ci-excluded",
+        "manual",
     ],
 )
 

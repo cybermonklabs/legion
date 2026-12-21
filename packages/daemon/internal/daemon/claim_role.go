@@ -34,7 +34,7 @@ func (read planRoleReader) of(ctx context.Context, issue string, role claim.Role
 
 // planRoleIn is the reader for a caller that already holds tx, a transaction of the daemon's
 // store: the role is read through tx, since the pool refuses a caller that holds a connection a
-// second one of its own (store.ErrNestedAcquire). The state's snapshot is such a caller
+// second one of its own (poolguard.ErrNestedAcquire). The state's snapshot is such a caller
 // (stateNoPluginInstall).
 func planRoleIn(tx pgx.Tx) planRoleReader {
 	records := record.NewStore()

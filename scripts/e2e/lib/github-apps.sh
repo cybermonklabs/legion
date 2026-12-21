@@ -123,7 +123,7 @@ if app_token_flag_taken stdbuf -o0 head -c 1; then
 fi
 
 # The defaults, which a run that sets no input takes: the App ids of the legion-implementer and
-# legion-reviewer Apps, and the name of the secrets broker github-app secret the implement App's
+# legion-reviewer Apps and the name of the secrets broker github-app secret the implement App's
 # tokens come from, which is agent tier. The review App has no default credential, since the only
 # credential it takes is a key (see the header). A deployment with Apps of its own passes them
 # through the inputs; no other deployment's ids or names belong here.
@@ -281,13 +281,9 @@ require_app_inputs() {
   if [[ " ${roles_read[*]} " == *" implement "* ]]; then
     app_key_unsets+=(-u "$implement_app_secret" -u "${implement_app_secret}_READ")
   fi
-  # The implement default's two profiles; LEGION_REVIEW_APP, the broker secret that released the
-  # review App's tokens before its key replaced them; GH_REVIEW_APP_PRIVATE_KEY_B64, the variable
-  # an older recipe's private_key_command read that key out of; and the review role's own key
-  # command. A stale export of any of the first four must not reach a process the run starts, and
-  # neither must the fifth: the refusals above turn back the common pastes of a key, but a value
-  # that holds one and still runs — a one-line `printf` of a PEM — is taken, so that input may be
-  # a key itself, and this lib is the only thing that reads it.
+  # Strip the default profiles, the retired review credentials, the review key command and every
+  # exported variable whose name holds PRIVATE_KEY. The key command can itself hold a key even
+  # when it passes the checks above, so no process the run starts may inherit it.
   for name in "$default_implement_app_secret" "${default_implement_app_secret}_READ" LEGION_REVIEW_APP \
     GH_REVIEW_APP_PRIVATE_KEY_B64 LEGION_E2E_REVIEW_APP_KEY_COMMAND; do
     app_key_unsets+=(-u "$name")
@@ -571,6 +567,9 @@ app_token_mint_key() {
 # one_app_for_both_roles: true, the daemon's setting that gives the review role that App
 # (stage3.go, readGitHubApps), and resolves no review key.
 # The block names commands, never a token and never a key.
+# github_apps_client_preamble, when the caller sets it, is shell text each token_command runs before
+# its agent-secrets: a caller whose daemon trades at a fake broker (lib/dispatch-broker.sh's
+# dispatch_broker_client_preamble) gives that agent-secrets the caller's own broker back with it.
 write_github_apps() {
   local LC_ALL=C
   local role id_var key_dir='' proxy='' one_app='' field command block="github_apps:"$'\n'
@@ -626,6 +625,7 @@ write_github_apps() {
       field=token_command
       command=$(app_token_command "$implement_app_secret")
     fi
+    [ "$field" != token_command ] || command=${github_apps_client_preamble:-}$command
     # jq quotes the command as a JSON string, which YAML reads as a double-quoted scalar.
     block+=$(printf '  %s:\n    app_id: "%s"\n    %s: %s' "$role" "${!id_var}" "$field" \
       "$(printf '%s' "$command" | jq -Rs .)")$'\n'

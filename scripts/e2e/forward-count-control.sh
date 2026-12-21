@@ -36,11 +36,11 @@
 # The broker is the run's own nats-server, with JetStream and its monitoring endpoint, which the
 # script names to the driver in LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL: the driver
 # takes NATS from testnats (workflowNATS), which starts a Docker container where those two name no
-# running server, so the run needs no Docker. The server is LEGION_E2E_NATS_BIN's, or v2.15.3
-# installed with `go install`: testnats refuses one older than nats-server 2.15.3, above the v2.15.1
-# lib/live-daemon-proof.sh pins. FORWARD_COUNT_CONTROL_EVIDENCE_DIR (default a fresh directory under
-# TMPDIR, kept and printed) holds the transcript, the logs, the DECOY transcripts, the count's
-# `returns.jsonl` and each summary. Nothing reaches github.com or a deployed Dispatch.
+# running server, so the run needs no Docker. The server is LEGION_E2E_NATS_BIN's, or v2.15.4,
+# the version packages/envoy pins, built into a directory of the run's own: testnats refuses one
+# older than nats-server 2.15.3. FORWARD_COUNT_CONTROL_EVIDENCE_DIR (default a fresh directory
+# under TMPDIR, kept and printed) holds the transcript, the logs, the DECOY transcripts, the
+# count's `returns.jsonl` and each summary. Nothing reaches github.com or a deployed Dispatch.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -103,8 +103,8 @@ stop_driver_nats() {
 }
 trap stop_driver_nats EXIT
 begin "the driver's nats-server"
-# require_nats_server installs nats_version into $work/bin where LEGION_E2E_NATS_BIN names no server.
-nats_version=v2.15.3 work=$driver_nats require_nats_server
+# require_nats_server builds nats_version into $work/bin where LEGION_E2E_NATS_BIN names no server.
+nats_version=v2.15.4 work=$driver_nats require_nats_server
 driver_nats_log="$evidence/nats-driver.log"
 : >"$driver_nats_log"
 "$nats_bin" -js -a 127.0.0.1 -p -1 -m -1 -sd "$driver_nats/store" >>"$driver_nats_log" 2>&1 &

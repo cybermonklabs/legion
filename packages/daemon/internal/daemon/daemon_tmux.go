@@ -28,12 +28,13 @@ import (
 )
 
 // prepareTmux is what panes on this host need beyond readBoot's: the plugin gate on the OMP
-// invocation readBoot resolved, the Dispatch bearer written where every pane reads it, and the
-// provider keys resolved from secretsd into the files every pane's shim reads. The worker stream is
-// a unix socket under the state directory (decision 2 — no configuration key). The runtime gets a
-// Launcher for each backend readBoot resolved (tmuxReads.launches); the gate and the model-fallback
-// read are Oh My Pi's, since the architect runs on it alone (runtime.Backends).
-func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken string, reads tmuxReads, p *plan) error {
+// invocation readBoot resolved, the panes' Dispatch bearer (bootReads.paneDispatchToken, never the
+// daemon's traded token) written where every pane reads it, and the provider keys resolved from
+// secretsd into the files every pane's shim reads. The worker stream is a unix socket under the
+// state directory (decision 2 — no configuration key). The runtime gets a Launcher for each backend
+// readBoot resolved (tmuxReads.launches); the gate and the model-fallback read are Oh My Pi's,
+// since the architect runs on it alone (runtime.Backends).
+func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchToken string, reads tmuxReads, p *plan) error {
 	path, _ := environLookup(o.environment())("PATH")
 	p.paneActs = newPaneActs(reads.pane, p.tools, path)
 	invocation := reads.launches[runtime.BackendOmp].invocation
@@ -51,9 +52,9 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 		}
 	}
 	dispatchTokenFile := ""
-	if dispatchToken != "" {
+	if paneDispatchToken != "" {
 		var err error
-		if dispatchTokenFile, err = runtime.WriteDispatchTokenFile(cfg.StateDir, dispatchToken, p.paneModes); err != nil {
+		if dispatchTokenFile, err = runtime.WriteDispatchTokenFile(cfg.StateDir, paneDispatchToken, p.paneModes); err != nil {
 			return fmt.Errorf("write the pane Dispatch token file: %w", err)
 		}
 	}
@@ -306,8 +307,8 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 			// every launch's addressing reads the owners its App reaches out of them. A pane
 			// projects nothing and nothing compares one against left — a directory left out
 			// of one pane's bundle is left out of the next pane's by the mint, not by a
-			// record — so the addressing is this runtime's one reader of it. Each memo reads a
-			// role's App over roleApps, the boot's one reader of a claim's App.
+			// record — so the addressing is this runtime's one reader of it. Each memo reads
+			// the role's App over roleApps, the boot's claim-App reader.
 			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, roleApps, log), reads.tools["gh"]
 			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
 			opts.ClaimRepository = claimRepository(st.ClaimIssue, repository)
