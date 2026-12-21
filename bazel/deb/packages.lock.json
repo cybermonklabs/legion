@@ -43,66 +43,6 @@
         }
       ]
     },
-    "tmux": {
-      "amd64": [
-        {
-          "name": "tmux",
-          "version": "3.4-1ubuntu0.3",
-          "urls": [
-            "https://archive.ubuntu.com/ubuntu/pool/main/t/tmux/tmux_3.4-1ubuntu0.3_amd64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/tmux_3.4-1ubuntu0.3_amd64.deb"
-          ],
-          "sha256": "b8ec20638d6e0cc851bdd0b93491f3548b12a4ec35ed34962a38c9ca77bdb655"
-        },
-        {
-          "name": "libevent-core-2.1-7t64",
-          "version": "2.1.12-stable-9ubuntu2.3",
-          "urls": [
-            "https://archive.ubuntu.com/ubuntu/pool/main/libe/libevent/libevent-core-2.1-7t64_2.1.12-stable-9ubuntu2.3_amd64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libevent-core-2.1-7t64_2.1.12-stable-9ubuntu2.3_amd64.deb"
-          ],
-          "sha256": "c458de82f1de8b144dec7092fc69a1f37375059319a04b4d1206077e438a9af1"
-        },
-        {
-          "name": "libutempter0",
-          "version": "1.2.1-3build1",
-          "urls": [
-            "https://archive.ubuntu.com/ubuntu/pool/main/libu/libutempter/libutempter0_1.2.1-3build1_amd64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libutempter0_1.2.1-3build1_amd64.deb"
-          ],
-          "sha256": "46c0dfbfeca19ba0773398d654b7e7225b178f26b414f0e2f8250519551bfb32"
-        }
-      ],
-      "arm64": [
-        {
-          "name": "tmux",
-          "version": "3.4-1ubuntu0.3",
-          "urls": [
-            "https://ports.ubuntu.com/ubuntu-ports/pool/main/t/tmux/tmux_3.4-1ubuntu0.3_arm64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/tmux_3.4-1ubuntu0.3_arm64.deb"
-          ],
-          "sha256": "4989d53b6a29927e7fb19015167908b5dc929bb41b010f9046c96fdb726f43fa"
-        },
-        {
-          "name": "libevent-core-2.1-7t64",
-          "version": "2.1.12-stable-9ubuntu2.3",
-          "urls": [
-            "https://ports.ubuntu.com/ubuntu-ports/pool/main/libe/libevent/libevent-core-2.1-7t64_2.1.12-stable-9ubuntu2.3_arm64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libevent-core-2.1-7t64_2.1.12-stable-9ubuntu2.3_arm64.deb"
-          ],
-          "sha256": "ec3afae3c61601ba935c0debf138386766e672405815a41e3db2c549506b88db"
-        },
-        {
-          "name": "libutempter0",
-          "version": "1.2.1-3build1",
-          "urls": [
-            "https://ports.ubuntu.com/ubuntu-ports/pool/main/libu/libutempter/libutempter0_1.2.1-3build1_arm64.deb",
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libutempter0_1.2.1-3build1_arm64.deb"
-          ],
-          "sha256": "ba9c2f6b051d47fe3b34dbeac8fe34ac87853dd34eae1492aa034e56de511186"
-        }
-      ]
-    },
     "tar": {
       "amd64": [
         {

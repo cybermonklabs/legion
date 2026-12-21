@@ -372,6 +372,22 @@ ci_tools_archive(
     row = "jq-aarch64",
 )
 
+# tmux, the static build of tmux's own tmux/tmux-builds, which loads no host library
+# (bazel/tools/defs.bzl's tmux tool).
+ci_tools_archive(
+    name = "tmux_linux_amd64",
+    build_file_content = 'exports_files(["tmux"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "tmux",
+)
+
+ci_tools_archive(
+    name = "tmux_linux_arm64",
+    build_file_content = 'exports_files(["tmux"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "tmux-aarch64",
+)
+
 ci_tools_archive(
     name = "quint_linux_amd64",
     build_file_content = 'exports_files(["quint"])',
@@ -988,14 +1004,6 @@ change_base(
 dispatch_readme_revisions = use_repo_rule("//packages/envoy/cmd/dispatch-readme-guard:revisions.bzl", "dispatch_readme_revisions")
 
 dispatch_readme_revisions(name = "dispatch_readme_revisions")
-
-# tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
-# links, without a host apt install (bazel/tools/defs.bzl's tmux tool).
-deb_package(
-    name = "tmux",
-    executables = {"tmux": "usr/bin/tmux"},
-    package = "tmux",
-)
 
 # Ubuntu 24.04's tar and patch, the declared tools a cacheable test runs in place of the runner
 # image's copies, which differ between images (bazel/tools/defs.bzl).

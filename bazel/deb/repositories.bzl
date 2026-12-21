@@ -1,4 +1,4 @@
-"""The pinned Ubuntu packages of packages.lock.json (the PostgreSQL clients, tmux, tar and patch),
+"""The pinned Ubuntu packages of packages.lock.json (the PostgreSQL clients, tar and patch),
 unpacked without installation or maintainer scripts."""
 
 _TRIPLET = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
