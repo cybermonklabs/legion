@@ -312,11 +312,11 @@ func (e *Engine) startedAs(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 type readmissionKey struct{}
 
 // withReadmission answers ctx naming r, a person's re-admission that opens no generation: a todo on
-// a held root, which releases the hold in the root's own generation (releaseHeldRoot). Every start
-// of r's issue written on the answered ctx names r (started): the held phase's retry (restart), the
-// start of a review round the retry settles and the restart of a stopped task at its first step
-// (startAtFirstStep), each a start of that one move, so each claim it reaches starts the hour of its
-// failed launches over once for it. A start the move leaves to a later
+// a root held for its stopped task, which restarts that task in the root's own generation
+// (releaseStoppedRoot). Every start of r's issue written on the answered ctx names r (started): the
+// restart of a stopped task at its first step (startAtFirstStep), a start of that one move, so each
+// claim it reaches starts the hour of its failed launches over once for it. A start the move leaves
+// to a later
 // fact keeps r on the wait that holds it, which the start the wait later writes names: the held
 // start of a wait on open children (childrenHold.Readmission, record.ChildrenWait.Readmission), the
 // start of a step that waits for its agent (start, record.WaitedStart.Readmission) and the first

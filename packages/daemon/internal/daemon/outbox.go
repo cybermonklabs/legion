@@ -3859,7 +3859,9 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // work the daemon states it is owed (`architect-stalled`, admit's wakeStalledArchitects, once for
 // each arm and run of its tree); a person's decision on a tree Legion is not running
 // (`parked-decision`, the outbox's parkDecision and workflow's relayParkedDecision); a hold the
-// tree's architect escalated (`held` with reason `escalated`, workflow's retryOrEscalate); a tree
+// tree's architect escalated (`held` with reason `escalated`), which only the retired
+// retry_or_escalate route wrote and which an earlier release's queued row still carries; an
+// architect's own escalation (`architect-escalation`, api's escalate); a tree
 // architect's own failed claim while its root is not done (`worker-died`, workflow's claimFailed),
 // and the stall of that architect whose replacement failed its claim over a stop the runtime did
 // not confirm (`worker-stalled`, the daemon's enqueueStallNotice), both because every other

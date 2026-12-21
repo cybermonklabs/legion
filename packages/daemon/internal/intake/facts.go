@@ -3559,8 +3559,8 @@ func TaskNotAtPhase(issue, task string, stands, at phase.Phase) *Refusal {
 
 // TaskOfNoPlan is the 409 TASK_NOT_AT_PHASE refusal of a call on issue that names task where the
 // issue's run has no plan rows: such a run is the issue itself, which holds no task, so the task
-// stands at no act (workflow's actScope, backwardScope and heldScope, and api's phase worker move
-// back). A call that names no task acts on the issue. It changed nothing.
+// stands at no act (workflow's actScope, the workflow core's backwardScope, and api's phase worker
+// move back). A call that names no task acts on the issue. It changed nothing.
 func TaskOfNoPlan(issue, task string) *Refusal {
 	return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
 		"%s has no plan of tasks in Legion's record, so it has no task %s; a call that names no task acts on %s itself. This call changed nothing.", issue, task, issue)}
@@ -3571,7 +3571,7 @@ func TaskOfNoPlan(issue, task string) *Refusal {
 // was stopped for reason, the stop reason the task stores (record.PlanTask.StoppedReason): by its
 // owner, or by a failed step with no step before it to take the work back (record.HoldTaskStopped).
 // Its first sentence is that reason (stoppedSentence). A later version of the plan starts the task
-// again, and so does a person's todo on a root (workflow's releaseHeldRoot), but no retry of the
+// again, and so does a person's todo on a root (workflow's releaseStoppedRoot), but no retry of the
 // hold does.
 func RetryOfStoppedTask(issue, task, reason string) *Refusal {
 	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf(

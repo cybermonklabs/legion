@@ -82,7 +82,6 @@
       "State": "running",
       "Pass": 0,
       "OwnersRetro": false,
-      "RetroHeldTold": null,
       "Needs": null,
       "PassedHead": "ha",
       "JoinedHead": "ha",
@@ -149,7 +148,6 @@
       "State": "running",
       "Pass": 0,
       "OwnersRetro": false,
-      "RetroHeldTold": null,
       "Needs": ["a"],
       "PassedHead": "hb",
       "JoinedHead": "hb",
@@ -283,7 +281,6 @@
   "ExplicitPlan": false,
   "OpenChildren": null,
   "Beneath": null,
-  "Resting": null,
   "Linked": null,
   "CloseHeld": false,
   "Entries": null,
@@ -291,6 +288,5 @@
   "RunningAgentsKnown": true,
   "RunningAgents": null,
   "OpenRuns": null,
-  "TreeWaits": true,
   "MergeCannotLand": true
 }

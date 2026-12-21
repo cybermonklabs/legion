@@ -285,11 +285,9 @@
 //     Topic the reviewer's role topic, "" for a round stuck on a merge state. Of Kind
 //     "phase-finished", it tells that a move ended the step at Place of Task: the step's Role, the
 //     Phase the task left, and the step's Summary and Verdict (the engine's move notice). Where a
-//     move holds the start of the place it reaches, it tells To, with the Role and Phase each kind
-//     names: "retro-held", the hold before the retro (the implementer, retro, Why), after the move's
-//     phase-finished; or "awaiting-children", the wait on open children (the architect, the phase
-//     left, the report's Summary and Verdict, Why), in place of the move's phase-finished. None opens
-//     an obligation.
+//     move holds the start of the place it reaches, it tells To "awaiting-children", the wait on
+//     the task's own child input (the architect, the phase left, the report's Summary and Verdict,
+//     Why), in place of the move's phase-finished. None opens an obligation.
 //   - await_agent: Owe names the start a step's busy agent holds (Claim, Role, Task, Place, Phase,
 //     MovedBack, Report, Reason, Failed and GroupReports, Entry 0), at a move's entry or at an
 //     AwaitAgent's hand-off. AgentWait keeps its Generation, Since, logical Agent and actual
@@ -365,9 +363,8 @@
 //     the checks and the close-waits notice). It opens no wait.
 //
 // Within one step the effects come in this order: closes; then a move's moots; then what it owes,
-// each owe with its open; then the move's phase-finished notice (a held
-// retro's before its retro-held notice,
-// await_children with its awaiting-children notice in its place, and take_merge after it); then the
+// each owe with its open; then the move's phase-finished notice (await_children with its
+// awaiting-children notice in its place, and take_merge after it); then the
 // round's tells (a round stuck on a merge state messages the reviewer, then tells the owner); then
 // end_step; then rate_retro; then read_merge_state; then the answer to the
 // caller, where there is one. A report that is not current emits, after its closes, its judge_close,
@@ -377,8 +374,7 @@
 // the settle of the attestations emits its effects last (a step that answers the caller settles
 // nothing). A Settle emits the attestation settle's effects first; then, for each run it ends, in
 // OpenRuns' order, the withdrawal of the task still owed for that run and the run's end_step; then
-// the release of its held retro, as an entry emits it, or the retro-held notice of a hold that
-// still holds it; then each carried join. A SettleStart emits, for each run it ends, in OpenRuns'
+// each carried join. A SettleStart emits, for each run it ends, in OpenRuns'
 // order, the withdrawal of the task still owed for that run and the run's end_step, and nothing
 // else. A report whose key the runner spent never reaches Step: the runner answers it
 // HANDOFF_ALREADY_RECORDED itself. A merger's repeat its receipt says was taken is refused 409

@@ -18,15 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// phaseHeldLine is the line the engine writes once its fact commits at each escalation of a hold
-// (retryOrEscalate), naming the issue, its tree, the phase it was held from, the role and the
-// reason. The other three moves into held write lines of their own: the stop of a task `workflow: a
-// task is stopped` (stopTask), a parent's hold before its retro `workflow: a parent is held before
-// its retro` (holdBeforeRetro), and the move of a task that leaves the issue held for another task's
-// hold `workflow: phase changed` (arrive), which names the phase the issue stands in beside the
-// task's (issuePhase).
-const phaseHeldLine = "workflow: a phase is held"
-
 // claimFailed sends a phase worker's failure to the workflow core without holding the task.
 // The architect receives the worker-died notice. Only an escalation reaches the controller.
 // The failure is of the task whose step the failed claim runs (scopeOfRole: for a plan of several
@@ -238,7 +229,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(), Failure: failure,
 			Reason: reason})
 	}
-	// The architect releases an existing failure hold through retry_or_escalate, not this event.
+	// A held issue is an owner's stop of its task, which this event does not release.
 	if s.at() == phase.Held {
 		return intake.Result{}, nil
 	}

@@ -20,11 +20,8 @@ const operatorRetryReason = "the operator retried this phase's worker"
 // its entry again or resends the existing owe without raising a new entry. A busy agent's start stays
 // held, held again fresh where the retry asks for a fresh session (`--fresh-session`, the owe's
 // Fresh, which the start reads). The core refuses a role that does not work the task's step
-// (PHASE_NOT_RESTARTED), a parent held before its retro (HELD_FOR_CHILDREN), a lingering tree
-// (TREE_LINGERING), and a retry of one claim where another works the step now (PHASE_NOT_RESTARTED).
-// A task held by a failure is no restart's: the operator's retry of it is the architect's retry of
-// its hold (api's restartWorkedPhase, intake.RetryOrEscalate). An issue the record does not hold
-// changes nothing.
+// (PHASE_NOT_RESTARTED), a lingering tree (TREE_LINGERING), and a retry of one claim where another
+// works the step now (PHASE_NOT_RESTARTED). An issue the record does not hold changes nothing.
 func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.RestartPhase) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {

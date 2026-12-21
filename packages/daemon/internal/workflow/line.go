@@ -658,10 +658,7 @@ func (e *Engine) readRunning(ctx context.Context, tx pgx.Tx, s *TaskScope) error
 // task id order; a run with no plan rows holds none. Each write that ends issue's hold with no task
 // of its own and without a move of its task makes it, in its transaction and before the write of
 // the issue: the adoption into another tree (moveIntoTree) and admission's re-admission at a new
-// generation. The writes that end the hold of one task release that task alone, on its scope: the
-// retry (retryPhase), which takes a task held at no act back into a wait for its first step
-// (waitAtNoAct), and the start of a retro held for children (StartHeldRetro, releaseTask). A move
-// of the task (moveTask) needs none, since a move of a held task ends its hold
+// generation. A move of the task (moveTask) needs none, since a move of a held task ends its hold
 // (record.Store.MoveTask). So a task held with its issue, as store migration
 // 20261204000100_task_held holds the running task of each issue held at the upgrade, does not stay
 // held once the issue's hold has ended.
@@ -922,8 +919,8 @@ func planDeployment(roles []plan.PlanRole, d plan.Deployment) plan.Deployment {
 // lostStep is the first step w's task still has to run whose role d lost (lostAt): the step it
 // stands at and each after it, or every step of a task at no act; none for a task at its retro or
 // its merge, done, left or stopped. A held task (record.TaskHeld) still has the step it stands at
-// to run: a failed claim or its escalation holds it there, and a retry or a person's todo starts
-// that step again (retryPhase).
+// to run: an earlier release's hold kept it there, and the hold migration (store migration
+// 20261221144118_obsolete_holds) releases it to run that step again.
 func (w Walk) lostStep(d plan.Deployment) (record.TaskPlace, bool) {
 	if !w.Stored || !w.State.RunningOrHeld() && w.State != record.TaskWaiting {
 		return record.TaskPlace{}, false

@@ -244,32 +244,28 @@ func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue reco
 }
 
 // childrenHoldingTaskStart reads the open Dispatch children that hold a start of this task at to,
-// and this task's pull request. A merged pull request holds no start.
-func (e *Engine) childrenHoldingTaskStart(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) ([]record.OpenChild, *record.PullRequest, error) {
+// judged on this task's pull request: a merged pull request holds no start.
+func (e *Engine) childrenHoldingTaskStart(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) ([]record.OpenChild, error) {
 	pr, err := e.scopePullRequest(ctx, tx, s)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	open, err := e.childrenHoldingStart(ctx, tx, s.issue, s.plan, to, pr)
-	return open, pr, err
+	return e.childrenHoldingStart(ctx, tx, s.issue, s.plan, to, pr)
 }
 
-// childrenHoldingSamePhaseStart is R9's guard on a start of the phase this task stands in, which a
-// retry of a held phase (retryPhase) and the promotion of a re-admitted tree's mid-phase worker
-// (HoldPromotedStart) each make: the open Dispatch children of the issue that hold it
-// (childrenHoldingTaskStart), none where the role of that step stands on an entry R9 exempts
-// (samePhaseExempt). The pull request is that of s's task, read whole, which it answers too: the
-// retry composes its task from it, reads its review round on it and hands it to the move a settled
-// round makes (settleRound, transition), whether or not children hold the start.
-func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.OpenChild, *record.PullRequest, error) {
-	open, pr, err := e.childrenHoldingTaskStart(ctx, tx, s, s.at())
+// childrenHoldingSamePhaseStart is R9's guard on a start of the phase this task stands in, which
+// the promotion of a re-admitted tree's mid-phase worker makes (HoldPromotedStart): the open
+// Dispatch children of the issue that hold it (childrenHoldingTaskStart), none where the role of
+// that step stands on an entry R9 exempts (samePhaseExempt).
+func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.OpenChild, error) {
+	open, err := e.childrenHoldingTaskStart(ctx, tx, s, s.at())
 	if err != nil || len(open) == 0 {
-		return nil, pr, err
+		return nil, err
 	}
 	if _, exempt, err := e.samePhaseExempt(ctx, tx, s); err != nil || exempt {
-		return nil, pr, err
+		return nil, err
 	}
-	return open, pr, nil
+	return open, nil
 }
 
 // samePhaseExempt says whether R9 leaves alone a start of the step s's task stands in that open
@@ -410,7 +406,7 @@ func (e *Engine) HoldPromotedStart(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		return false, nil
 	}
 	issue, at := s.issue, s.at()
-	open, _, err := e.childrenHoldingSamePhaseStart(ctx, tx, s)
+	open, err := e.childrenHoldingSamePhaseStart(ctx, tx, s)
 	if err != nil || len(open) == 0 {
 		return false, err
 	}

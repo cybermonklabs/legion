@@ -169,8 +169,9 @@ func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 // every move back and a phase is never re-entered without one, so no count tells it.
 //
 // from is written with them too: the phase the move that raises this entry left, "" where no
-// move raises it (StartPromotedWorker, EnterArchitect), which is no move back, and held for the
-// release of a hold that raises one (startAtFirstStep, StartHeldRetro).
+// move raises it (StartPromotedWorker, EnterArchitect), which is no move back, held for the
+// restart of a stopped task out of its hold (startAtFirstStep), and awaiting_children for the
+// start a parent's wait on its children saved (ReturnFromChildren, startTerminalChildWait).
 //
 // awaiting is the wait a person answered, where the resume of that answer raises a root
 // architect's entry, and nil for every other raise (record.PhaseRow.EntryAwaiting): it is what

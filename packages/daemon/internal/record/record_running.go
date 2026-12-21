@@ -289,8 +289,8 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 // the step names; "" for a step place no plan step names, and for a task at no act. It is the rule
 // a start writes on the run it inserts, over the plan rows in force then (Run.Role, the store's
 // step_run_role, Postgres.StartRun), here for a place no run is read for: an issue's
-// running steps (stepOfRow, RunningOf), the held tasks (HeldTasks) and the running tasks of a plan
-// (StoredPlan.Running) each read it.
+// running steps (stepOfRow, RunningOf) and the running tasks of a plan (StoredPlan.Running) each
+// read it.
 func PlaceRole(kind string, step PlanStep) claim.Role {
 	switch kind {
 	case PlaceMerge:
@@ -348,8 +348,7 @@ func (i Issue) ReviewOpen() bool {
 // or has reported. The readers that decide, wait on or re-ask the round read it here (the
 // workflow's reviewRound, reaskRound and mergeStateOwed, classify.RoundWaitsOnMergeState and the
 // state's mergeWait through it), so the engine and the state agree on the round of a join whatever
-// its reviewer's step is doing; the retry of a phase (the workflow's retryPhaseAs) settles the
-// round only where the reviewer's step runs (ReviewOpen). It starts and marks no step.
+// its reviewer's step is doing. It starts and marks no step.
 func (i Issue) ReviewRoundOpen() bool {
 	return i.ReviewOpen() || i.Hold == nil && standsAtStep(i.Phase) && i.joinsReview()
 }

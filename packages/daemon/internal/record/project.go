@@ -116,7 +116,7 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"When the daemon set the move back, write it again."
 
 // StatusNotTakenYet is the sentence that the architect's refusals over children still in the
-// workflow and the retro-held notice carry; workflow's endChildWords holds it with EndChildRule
+// workflow carry; workflow's endChildWords holds it with EndChildRule
 // and names each text that carries them. The daemon reads the architect's status write on a child
 // from that write's Dispatch event, and the event consumer can deliver the event after the
 // architect calls again. Until then the record holds the child in the workflow and the refusal
@@ -218,13 +218,14 @@ func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
 //
 // A parent held for its children (HeldForChildren) stands at its retro on every line, whatever
 // its hold is from: retro on the line of a run whose row of run_retros holds retro_beside_merge
-// false, and merging on the line of the retro beside the merge. That hold stands in place of the
-// retro, and of the merge too where it is from merging, and only its release starts either
-// (workflow's StartHeldRetro). So no rule reads such a parent at its merge: no merger is asked,
-// started, told or woken for it while the hold stands, as none is where the hold is from retro.
-// Its running steps are read at its retro too (RunningOf): the implementer's, as on the line whose
-// hold is from retro. The place its task stands at on its walk is PlacedAt's, which stays the
-// hold's From.
+// false, and merging on the line of the retro beside the merge. That hold, which only an earlier
+// release wrote, stands in place of the retro, and of the merge too where it is from merging;
+// store migration 20261221144118_obsolete_holds turns it into the wait on its children
+// (ChildrenWait), whose end alone starts either (workflow's ReconcileChildrenWait). So no rule reads
+// such a parent at its merge: no merger is asked, started, told or woken for it while the hold
+// stands, as none is where the hold is from retro. Its running steps are read at its retro too
+// (RunningOf): the implementer's, as on the line whose hold is from retro. The place its task
+// stands at on its walk is PlacedAt's, which stays the hold's From.
 //
 // It is the one reading of where an issue stands, which every rule that must never read a held
 // issue differently takes: the phase half of the slot rule (SlotRule.KeepsSlotAt, through
@@ -254,10 +255,7 @@ func StandsAtOf(at phase.Phase, hold *Hold) phase.Phase {
 // A reader that compares or names the task's own place reads PlacedAt. A write that holds the
 // issue where it stands, or that puts back the phase a hold overlays, reads StandsAt, and moves
 // the task to that phase's place first where the two differ, so the hold, or the phase put back,
-// and the task's place agree. The release of a hold for children (workflow's StartHeldRetro) is
-// the one exception: it puts back the phase its task's place derives (PlacedAt), merging on the
-// line of the retro beside the merge, and moves no task. Every reader that decides from where the
-// issue stands reads StandsAt.
+// and the task's place agree. Every reader that decides from where the issue stands reads StandsAt.
 func PlacedAt(issue Issue) phase.Phase {
 	return PlacedAtOf(issue.Phase, issue.Hold)
 }
@@ -338,8 +336,8 @@ func Accepted(issue Issue) bool {
 //
 // It is the one reading of that half of the condition inside a transaction of the daemon's own: a
 // registration on a basis reads it again under the lock every fact applies under (workflow's
-// gateRegistered), so it and an ancestor's sign-off or close, whose hold reads the roots that rest
-// on the ancestor (RestingRoots), apply in one order; the pending-basis seed's read and the
+// gateRegistered), so it and an ancestor's sign-off or close apply in one order; the pending-basis
+// seed's read and the
 // person's approval as its live event read it before either opens a step; and a step carried onto
 // a child keeps a basis or a rest only on an ancestor it passes (admit's carriedGate).
 func BasisAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, *Issue, error) {
@@ -609,13 +607,12 @@ func chainOf(byKey, above map[string]Issue) map[string]Issue {
 // one parent's children, OpenChildWaits): the pass's own records, issues, by key (own) and the
 // records it walks its parent chains over (chain, chainOf with above, LineFacts.Parents). Each is
 // built the first time a walk reads it and kept for every walk after. ReadLineFacts walks the
-// chain for the cycle of each child (childWaits), for the child left out of the started parents'
-// waits and of the retro-held parents' (withoutHeldUnderAccepted) and for the issues beneath each
-// parent held before its retro (retroHoldsOf), and hands it on in its facts (LineFacts.pass), so
+// chain for the cycle of each child (childWaits) and for the child left out of the started
+// parents' waits (withoutHeldUnderAccepted), and hands it on in its facts (LineFacts.pass), so
 // the line (Waiting) and the held list's ladder (HeldList) judged from those facts read it too
 // wherever they are handed the very records it was built over (passOver). One pass so builds it
-// once, and builds it not at all before the line where it reads no Dispatch child and holds no
-// parent before its retro. Every walk only reads the two maps, which every walk after the first
+// once, and builds it not at all before the line where it reads no Dispatch child. Every walk
+// only reads the two maps, which every walk after the first
 // shares, so none may write them. own and chain fill on first read, through any copy of the facts,
 // so the facts of one pass are read on one goroutine.
 type passChain struct {
@@ -1525,8 +1522,9 @@ func AtWork(issue Issue, gate TreeGate) bool {
 // back from the line when the wait ends. A parent in awaiting_children gives its row back while
 // its open children work under slots of their own, and a start of planning through reviewing,
 // or of step, that its return makes waits in the line for one again (workflow's
-// ReturnFromChildren). A parent held before its retro keeps none either: if it has a binding,
-// admission restores its slot only when its retro starts (workflow's StartHeldRetro). Any other
+// ReturnFromChildren). A parent whose retro or merge waits on its children stands in
+// awaiting_children and keeps none either: if it has a binding, admission restores its slot only
+// when that retro or merge starts (workflow's startTerminalChildWait). Any other
 // wait on another issue is not read here: an issue the daemon has started that waits on one
 // gives its row back and stands in the line for one again, by the rule beside this
 // (blockers.waitsOf, admit's releaseSlotsForWaits), save the roots that rule names as keepers.

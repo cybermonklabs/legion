@@ -64,8 +64,8 @@ const (
 // it out: otherwise the sign-off's hold would wait on a child that the daemon's own hold keeps
 // from starting while that ancestor stands in retro or merging (record.HeldUnderAccepted,
 // record.AcceptedPhase). members is issue's tree where the caller has read it already
-// (acceptanceHeld), and nil for one to read it only when Dispatch shows a child under issue at
-// all, which is what the guard on every phase start reads (childrenHolding).
+// (completionChildren, closeRootRefusal), and nil for one to read it only when Dispatch shows a
+// child under issue at all, which is what the guard on every phase start reads (childrenHolding).
 func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
 	mirrored, err := e.store.DispatchChildren(ctx, tx, []string{issue.Key})
 	if err != nil {

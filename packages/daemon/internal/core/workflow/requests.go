@@ -541,9 +541,9 @@ func retryScoped(s State, r Retry) restart {
 }
 
 // retryJudge is what the one restart of the worker of a step decides. The role must work the task's
-// step (PHASE_NOT_RESTARTED); a parent held before its retro is refused as its hold says; a lingering
-// tree moves nothing; a retry asked for one claim is refused where another claim works the step now.
-// A start held for a busy agent stays held: a fresh retry holds it again fresh, from the time it
+// step (PHASE_NOT_RESTARTED); a lingering tree moves nothing; a retry asked for one claim is refused
+// where another claim works the step now. A start held for a busy agent stays held: a fresh retry
+// holds it again fresh, from the time it
 // waits since, where it was not fresh, and a plain retry, or a fresh one of a start held fresh,
 // changes nothing. A task that runs free at its step has the entry its step stands on owed again to
 // the step's worker, raising no entry: re-sent where the core owes it already, so one owe stands for

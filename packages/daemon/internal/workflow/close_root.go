@@ -177,7 +177,7 @@ func closableAtPhase(p phase.Phase) bool {
 // first phase is (CLOSE_AFTER_PHASE_STARTED), naming what ran, where any of these holds:
 //   - A claim of the root in any role but the architect's, in any state and of any generation,
 //     ever began a turn (record.IssueClaim.Turned). The tree's architect is no worker of it, and
-//     a claim of a child is the child's, which OpenBeneath and acceptanceHeld judge.
+//     a claim of a child is the child's, which OpenBeneath and childrenOpen judge (closeRootRefusal).
 //   - The record holds an open pull request of the root: its task's own, another on its branch,
 //     or one it links (record.Store.PullRequestSetsOf).
 //   - held, the route's read of GitHub, shows a branch of the root's plan (record.IssueBranches)

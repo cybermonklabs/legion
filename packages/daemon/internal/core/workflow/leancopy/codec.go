@@ -41,7 +41,7 @@ const (
 	KindStuckTold
 	KindChildrenWait
 	KindOpenChild
-	KindRestingRoot
+	_ // 27 was the resting-root kind; it stays unassigned so later kinds keep their numbers.
 	KindInput
 	KindReviewRead
 	KindAttestationRead

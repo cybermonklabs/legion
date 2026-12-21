@@ -172,8 +172,8 @@ func StoppedStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue recor
 // roles that work s's issue there (workingRoles, read in tx on store: a running step there, or the
 // step s's stopped task's stop ended), and where no step stands there, the role that works that
 // phase on s's walk (Walk.endingRole, the plan's steps). It is the role a held task's notice names
-// (heldNoticeOf) and a retry starts again (retryPhase), which of a plan of several tasks is the
-// role of the held task's own step, whatever other task works a step of the same phase.
+// (heldNoticeOf), which of a plan of several tasks is the role of the held task's own step,
+// whatever other task works a step of the same phase.
 func heldStepRole(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (claim.Role, error) {
 	at := s.standsAt()
 	for _, step := range s.issue.RunningAt(at) {
@@ -384,7 +384,7 @@ func othersRun(key string, stored *record.StoredPlan, task string) bool {
 // startAtFirstStep starts s's task again at its first step, in the caller's transaction, for
 // reason, which that step's worker is told, whatever the plan's count of tasks: the one restart of
 // a stopped task. It runs on a person's todo on a root held for the stopped task, where the work
-// of that task ran: it stood at an act of its line (releaseHeldRoot, record.TaskPlace.Started); a
+// of that task ran: it stood at an act of its line (releaseStoppedRoot, record.TaskPlace.Started); a
 // task stopped there before its first step went out takes the way into that step instead
 // (waitForFirstStep). It runs too for a later version of the plan that changes the stopped task or
 // replaces it with a task of another id, once the run's work started: a task of the version before
@@ -411,8 +411,8 @@ func othersRun(key string, stored *record.StoredPlan, task string) bool {
 // (moveTask), and the issue stands where its tasks then put it (putScope): for a task alone, the
 // phase of step 1. The Dispatch status of that phase is queued over the status Dispatch shows, not
 // through Engine.status: a hold changes no status, so the record still reads the status of the phase
-// the hold is from (releaseHeldRoot says the same of a release). Step 1's role is started at a
-// raised entry (start), which writes the start of its step, and its entry counts as a move back,
+// the hold is from. Step 1's role is started at a raised entry (start), which writes the start of
+// its step, and its entry counts as a move back,
 // since it asks for the work again from the first step; its task, start commit and new run name
 // the one pull request this start chooses on its task's branch. The step the task stood in ended
 // when it stopped (stopTask), so none is ended here. After the start, the restart does what a move

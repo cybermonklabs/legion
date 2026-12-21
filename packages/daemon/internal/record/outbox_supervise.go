@@ -242,12 +242,12 @@ type SuperviseRequest struct {
 	// members writes (admit's startMidPhaseMembers: each phase worker's,
 	// workflow.Engine.StartPromotedWorker, and each other role's that has run), each start of the
 	// re-admitted issue's first phase, a root's or a child's (workflow's gateOpened: a child's own
-	// architect and the first step's worker), and each start a person's todo on a held root
-	// produces, which reopens no generation (workflow's releaseHeldRoot: the held phase's retry among
-	// them). A start such a move leaves to a later fact names it as well, from the wait that kept it
-	// (ChildrenWait.Readmission, WaitedStart.Readmission). Such a start is a
-	// person's retry of its claim, and it starts the hour of the claim's failed launches over
-	// (supervise.Claim.LaunchFailureTimes): the outbox hands the
+	// architect and the first step's worker), and each start a person's todo on a root held for its
+	// stopped task produces, which reopens no generation (workflow's releaseStoppedRoot: the
+	// stopped task's restart at its first step). A start such a move leaves to a later fact names it
+	// as well, from the wait that kept it (ChildrenWait.Readmission, WaitedStart.Readmission). Such a
+	// start is a person's retry of its claim, and it starts the hour of the claim's failed launches
+	// over (supervise.Claim.LaunchFailureTimes): the outbox hands the
 	// re-admission to the decision that brings the claim back (supervise's RequestSpawn,
 	// RequestRuleResume and RequestRetry, which reaches a claim held for its failed launches too),
 	// and the claim records it as taken with the reset, so it resets each claim once, however often
@@ -494,7 +494,7 @@ func (r SuperviseRequest) LevelResume() bool { return r.ResumeTask && r.ResendEn
 // claim a row that names none reads back as (SuperviseRequest.ClaimOf), so a row of a role's own
 // claim carries no claim key, and token otherwise. It is the one rule of every row and fact that
 // names a claim beside its role (HookPrompt, MergeForwardMessage, and intake's ClaimReady,
-// ClaimFailed, RetryOrEscalate, RestartPhase and SessionLost). project is the project's token.
+// ClaimFailed, RestartPhase and SessionLost). project is the project's token.
 //
 // An issue whose key claim.IsIssueKey refuses has no claim token at all (claim.NewToken refuses
 // its key), so no claim of it is another claim of a role, and its rows name none. Every key

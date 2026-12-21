@@ -169,8 +169,8 @@ const (
 // start that sends it ends a testing task of a parent with the base-merge sentence
 // (withBaseMergeRun), and a reviewer's with the sentences of its round (namingTheReviewRound).
 // So the task a start of a phase keeps as the task its role was given (enter, restart) and the
-// task a held start keeps, this task built for the held phase (holdForChildren, retryPhase), carry
-// none of them.
+// task a held start keeps, this task built for the held phase (holdForChildren), carry none of
+// them.
 func task(issue record.Issue, at Standing, handoff record.PhaseRow, reason string) string {
 	return taskReported(issue, at, startReport(issue, handoff, at.reports), reason)
 }

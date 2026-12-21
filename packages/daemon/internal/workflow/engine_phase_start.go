@@ -80,14 +80,15 @@ type moveStart struct {
 // the scope of that task as the move left it (the stored issue and the task's walk), with pr, the
 // pull request of s's task as the caller read it, nil for none. It is the one body of that part of
 // a move, which every move of the table that enters the phase its row names (transition) and the
-// release of a parent held before its retro (StartHeldRetro) both run, so each change to it reaches
-// both; what one caller does otherwise its call says, beside it. In its order:
+// start of the retro or merge a parent's wait on its children saved (startTerminalChildWait) both
+// run, so each change to it reaches both; what one caller does otherwise its call says, beside it.
+// In its order:
 //
 //   - The end of the waits on issue, where the move leaves it accepted (record.Accepted): an issue
 //     the daemon moves into retro or merging leaves R1's first condition, and every step of another
 //     root that waits on it as an ancestor ends its wait (endPendingOn, movedAccepted;
-//     dispatch://INFRA-3320). A step that stands open on it stays open (R3). The release hands in
-//     its parent standing in its retro or its merge with no hold, so accepted as the pass of its
+//     dispatch://INFRA-3320). A step that stands open on it stays open (R3). The wait's start hands
+//     in its parent standing in its retro or its merge with no wait, so accepted as the pass of its
 //     last step makes it.
 //   - The clear of the handoff move.role reported for its previous phase (clearHandoff), so that
 //     role's recorded handoff is always its current phase's.
@@ -285,8 +286,8 @@ func (e *Engine) markRunStartedAtRetro(ctx context.Context, tx pgx.Tx, issue rec
 // any other phase queues it too, so news whose change set no start could carry yet is sent once
 // the reconcile has recorded it.
 //
-// Each release out of held calls it after the start of the phase it releases into, as a move does
-// (startAtFirstStep, retryPhase, StartHeldRetro): a hold owes the issue nothing (record.OwedNews names a
+// The restart of a stopped task out of held calls it after the start of the phase it restarts
+// into, as a move does (startAtFirstStep): a hold owes the issue nothing (record.OwedNews names a
 // held issue UntoldHeld), so a version approved while it was held can reach the holder of the
 // phase entered with no change set recorded, which that start cannot carry and the reconcile
 // records and sends.

@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// phaseNow is the phase issue stands in now, read back after a move wrote it (retryPhase, and
-// the first step StartFirstPhase reports): the move's own row decides which phase it reaches, so
+// phaseNow is the phase issue stands in now, read back after a move wrote it (the first step
+// StartFirstPhase reports): the move's own row decides which phase it reaches, so
 // the record is asked rather than the target named here a second time. An issue the move took
 // out of the record stands where the caller last wrote it.
 func (e *Engine) phaseNow(ctx context.Context, tx pgx.Tx, issue record.Issue) (phase.Phase, error) {
@@ -290,8 +290,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// never read as another task's step at the same phase, as startAgent reads the role whose token
 	// it names. A move of the table can enter a step of a role the deployment defines (phase.Step),
 	// whose phase names no role of its own, so only the moved task's
-	// step names its role; the release of a held parent enters only the retro or the merge, and
-	// reads its role on its walk too (StartHeldRetro). Where the step's agent does a step of another
+	// step names its role; the start of a parent's retro or merge at the end of its wait on its
+	// children enters only the retro or the merge, and reads its role on its walk too
+	// (startTerminalChildWait). Where the step's agent does a step of another
 	// task, the core holds the step on its wait for it (CoreEvents.Start) and keeps this start whole: the
 	// report of the step that ended (only the commit of a deployment step whose verdict and summary
 	// the standing names, which the start after the wait reads again: deploymentReportInStanding) and
@@ -447,8 +448,8 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 		}
 	}
 	// The journal names the task, and the phase the issue stands in beside the task's, for every
-	// run with plan rows, whatever the plan's count of tasks, as the held notice names it
-	// (heldSummary): a run with no plan rows has no task to name.
+	// run with plan rows, whatever the plan's count of tasks: a run with no plan rows has no task to
+	// name.
 	if !w.Stored {
 		e.logOnCommit(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "from", from, "to", to, "trigger", trigger, "status", written.Status)
 	} else {
