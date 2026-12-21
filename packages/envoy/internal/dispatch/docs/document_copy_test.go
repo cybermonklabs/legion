@@ -233,7 +233,7 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 					return false
 				}
 				got, _, ok, err := persist.GetUpdate(ctx, artifactID, version.Version)
-				if items, counted := UpdateItems(got); err == nil && ok && counted && items == 2*browserUpdateBlocks {
+				if items, counted := updateItems(got); err == nil && ok && counted && items == 2*browserUpdateBlocks {
 					return true
 				}
 			}
