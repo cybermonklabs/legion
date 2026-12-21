@@ -54,3 +54,9 @@ harness_test(
     src = "entry-test.test.sh",
     data = ["entry-test.sh"],
 )
+
+harness_test(
+    name = "close_axiom_probe_test",
+    src = "axiom-probe.test.sh",
+    data = [":Cores.Close.TaskHeads"],
+)

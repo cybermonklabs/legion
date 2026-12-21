@@ -75,6 +75,45 @@ theorem no_close_over_unproved : NoCloseOverUnproved closeOnChecks := by
   exact filter_not_empty_of_mem (p := fun x => !(headOnDefault f x))
     opened (congrArg Bool.not missing)
 
+#print axioms no_close_over_unproved
+#print axioms NoCloseOverUnproved
+#print axioms closeOnChecks
+#print axioms unmergedTaskHeads
+#print axioms headOnDefault
+#print axioms Head.complete
+#print axioms instBEqHead
+#print axioms filter_not_empty_of_mem
+#print axioms List.filter
+#print axioms List.mem_filter
+#print axioms String.decEq
+#print axioms Array.instDecidableEq
+#print axioms Array.instDecidableEqImpl
+#print axioms Int.decLt
+
+private def bytesEqual (a b : String) : Bool :=
+  a.toUTF8.data.toList == b.toUTF8.data.toList
+
+#print axioms bytesEqual
+#print axioms String.utf8ByteSize
+
+open Lean in
+run_cmd do
+  let env := (← getEnv).setExporting false
+  let mut here := ``no_close_over_unproved
+  let mut seen := #[here]
+  for _ in [:40] do
+    if here == ``Classical.choice then break
+    let some info := env.find? here | break
+    let mut next := none
+    for used in info.getUsedConstantsAsSet.toArray do
+      if !seen.contains used && (← collectAxioms used).contains ``Classical.choice then
+        next := some used
+        break
+    let some n := next | break
+    here := n
+    seen := seen.push n
+  logInfo m!"Choice dependency: {seen}"
+
 -- Lean's test allows the standard axioms. This proof additionally excludes classical choice.
 open Lean in
 run_cmd do
