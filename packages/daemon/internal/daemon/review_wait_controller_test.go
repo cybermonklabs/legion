@@ -216,7 +216,17 @@ func TestAReviewWaitingOnGitHubStartsNobodyAndTellsNobody(t *testing.T) {
 	}
 	subject := fmt.Sprintf("%s.pr.%d.checks", r.githubSubjectPrefix(), r.number)
 	r.waitProcessed(r.publish(subject, "github", "ci-ok-finished", string(payload)))
-	r.waitPhase(phase.Merging)
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the clean head to finish its ancestry read and reach merging", func() bool {
+		// The clean answer can finish the review before the merge's ancestry read. That read
+		// is an immediate effect too, but lives on the wall-clock task-branch lane.
+		if _, err := pool.Exec(t.Context(), `update outbox set next_at = now()
+			where issue = $1 and next_at = $2 and next_at > now() and attempts = 0 and lease_token = ''
+				and kind = 'task_branch' and payload->>'task' = 'a' and payload->>'readAttestations' = 'true'`,
+			r.key, clock.Now()); err != nil {
+			t.Fatalf("make %s's immediate ancestry read due on the delivery clock: %v", r.key, err)
+		}
+		return r.d.state().Issues[r.key].Phase == phase.Merging
+	})
 	if pr := pull(); pr.MergeState != record.MergeStateClean || pr.HeadSHA != stepRecordsHead {
 		t.Fatalf("the round ended with %s at %s, want GitHub's clean answer for the head already passed", pr.MergeState, pr.HeadSHA)
 	}
