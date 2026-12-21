@@ -2012,8 +2012,9 @@ Three things take nothing.
 A session name another principal holds is refused, unless that principal is a service account
 paired with the enrolling pod's (below): the enrollment is refused `SESSION_HELD`, naming the
 session and no holder, and writes nothing (`enroll.go`, `bindSessionName`).
-A token exchange under that name is also refused, unless its entry fixes the name or an account
-pair or declared handover admits it (below).
+A token exchange under that name is also refused, unless its entry fixes the name, an account
+pair or declared handover admits it, or it proves the key the holder enrolled under the name
+(below).
 Without such a take, the name stays its principal's for 90 days past the last lease or token under it
 (`packages/envoy/internal/cipher/oauthstore/session_bindings.go`, `ErrSessionHeld` and `SessionRetention`).
 A pod's name is held under its service account alone, though, so a pod another daemon enrolled
@@ -2070,6 +2071,66 @@ The declaration gives no enrollment consent and does not widen the grant adoptio
 A later pod of the same account trades normally after its own registration, and removing the
 declaration after a swap does not return the name.
 A refused handover's mismatched holder is logged for operators alone, not returned in `invalid_grant`.
+
+A machine's own trade (a Google identity token as the subject) whose token names no person and no
+project, the person project scope, writes under a name another principal holds when its DPoP proof
+is signed with the key of the holder's own live session enrollment of that name, and the name stays
+the holder's (`oauthstore/session_bindings.go`, `ExchangeClaim.Key`).
+That is how a person's agent box presents its session's token: the person's launcher enrols the
+session's key under the session's name, which binds the name to the person, and the box trades its
+machine's Google identity under that name with a DPoP proof of that key.
+The key alone is the credential: any listed machine whose entry names no person qualifies with it,
+not only the box's own; a fleet account that every developer's box shares is one such machine.
+Every process that cannot read the key is refused the name, as is a key enrolled under another
+name and one whose enrollment has ended or lapsed.
+On the box's host, every process of the user that launched the box can read the key.
+No other trade is offered the rule: a token that acts for a person, the holder included, a job
+entry's machine, which writes to its projects, and a token of another kind of credential are
+refused the name as before.
+The token names the machine's fleet as its service and no person, and it is not limited to the
+Envoy hub: the hub and the Envoy listener take it as the session, and Dispatch reads as the session
+and refuses every write it makes (`SIGN_IN_REQUIRED`).
+The listener records such a session's principal as the fleet's service, which every box of that
+fleet shares, and its handover and successor-reply fences compare that principal.
+The holder's Dispatch hold is enforced at the trade, at the Envoy hub and at the broker's session
+routes, not at Dispatch.
+While Dispatch holds the name's holder, the trade is refused (the broker asks Dispatch about the
+holder only once the trade's key matches, so a trade without the key gets the plain refusal of a
+held name, whether or not Dispatch can be asked); every token the rule minted under that holder's
+name answers held at introspection, which the NATS auth service and the Envoy listener refuse as
+they refuse the person's own tokens; and the enrollment's own session routes refuse the held
+person.
+Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
+Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
+person's own token minted before a hold can; it writes nothing there.
+The holder's enrollment renews as every session's does, through a hold and an outage of Dispatch
+alike, so a hold that ends finds the box still enrolled; what the key admits is held at each use
+instead, and each use refuses a held person, and one the hold cannot decide.
+The rule changes no holder, and takes no name the configuration fixes; fixed names, account pairs
+and declared handovers keep the rules above.
+A name whose holder's hold has run out while that holder's enrollment of it is still live is
+renewed for the holder by such a trade, not taken by the trader, until the sweep deletes the
+lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim takes it.
+Ending the enrollment refuses the next such trade; a token already minted lives out its own
+lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
+Nothing ties such a token to a sign-in either: a revoke of the person's sign-in, which ends
+everything that sign-in gave, ends none of these tokens, since the sign-in gave none of them.
+The broker logs each such trade at INFO once it has committed:
+`broker: the token exchange wrote under a session name with the key of its holder's own enrollment
+of it`, naming the session, the holder, the trade's principal and the enrollment.
+
+The order on a new box matters.
+The launcher starts the box before it enrols the session's key, and marks that window with
+`enrollment.pending` in the box's key directory: it copies `key.pem` in first, and writes
+`enrollment` once the broker has made the enrollment, which binds the session's name to its person.
+While that marker is fresh and either file is missing, the box's client waits, for
+`AGENT_SECRETS_ENROLL_WAIT` at most (20 s by default), as the Go `agent-secrets` does, and fails the
+call rather than trade too early, so its next call asks again.
+A trade made before the enrollment, by a client of an older release, one that started before the
+launcher wrote the marker, or one after the marker went stale, claims the unheld name for the
+machine's fleet, as any first claim of a name does, and the launcher, refused that name, enrols the
+box under its own name and no session name instead; so a launcher writes the marker before it
+starts the box.
 
 A grant that moves still ends, three ways.
 It ends when its own lifetime runs out, whichever box holds it by then.

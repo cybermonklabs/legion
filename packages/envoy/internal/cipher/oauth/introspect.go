@@ -208,7 +208,9 @@ func unreadBindingCause(bad *oauthwire.ClaimsError) string {
 // introspectionAnswer constructs the scalar answer from a validated access request, before
 // applying the person's hold or counting validity, and answers the person the hold gate is asked
 // about beside it: the answer's person or, for a machine login's own token, which names none, the
-// login's operator (oauthwire.Claims.Operator). Batch introspection uses the same mapping. The
+// login's operator (oauthwire.Claims.Operator), or, for a machine's token traded under a person's
+// session name by the enrolled-key rule, which names none either, that person
+// (oauthwire.Claims.HeldFor). Batch introspection uses the same mapping. The
 // token's claims are read through the one reader (oauthwire.ReadClaims): any *oauthwire.ClaimsError
 // is ErrStoredClaimMalformed, naming the row (malformedClaimOwner). For reader, a listed caller or
 // the NATS auth service's reader, a token whose entry is bound to other readers
@@ -270,6 +272,9 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	person := answer.Person
 	if person == "" {
 		person = claims.Operator
+	}
+	if person == "" {
+		person = claims.HeldFor
 	}
 	if claims.Projects == nil {
 		if oauthwire.BaseProjectScope(answer.ProjectScope) == oauthwire.ProjectScopeNamed {

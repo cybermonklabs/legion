@@ -42,7 +42,8 @@ func claimsCases(credential string) []claimsCase {
 			Machine: "example-fleet@example-project.iam.gserviceaccount.com", ProjectScope: oauthwire.ProjectScopeNamed,
 			Projects: []string{"ACME", "BETA"}, LegacyProject: "ACME", AccountIssuer: "https://accounts.google.com",
 			AccountSubject: "109000000000000000001", CredentialCreatedAt: 1794900000, AsOf: "2026-11-18T09:30:00.123456Z",
-			CI: &claimsRun, CredentialID: credential, Operator: "ada@example.com", RecordID: "22222222-3333-4444-8555-666666666666",
+			HeldFor: "ada@example.com",
+			CI:      &claimsRun, CredentialID: credential, Operator: "ada@example.com", RecordID: "22222222-3333-4444-8555-666666666666",
 			Host: "example-host", DispatchScopes: &scopes,
 			Act:           &oauthwire.Actor{Subject: "109000000000000000002", ClientID: "example-client", Act: &oauthwire.Actor{Subject: "prior-actor"}},
 			PersonPod:     true,
@@ -264,9 +265,10 @@ func TestEveryClaimRoundTripsThroughTheStore(t *testing.T) {
 // approverAccount (the account, and the credential's creation time as Unix seconds),
 // machineCredential and its neighbours (credential_id), machine.Service.decideDevice (record_id,
 // operator, host, and a Dispatch sign-in's dispatch_scopes as a list), the library's
-// SetClaimActor (act), a result entry's run (ci), a person's pod's mark (person_pod as true) and a
-// bound entry's listed callers (introspectors as their space-joined names). The values are neutral
-// examples with the stored JSON types. typed is what each reads as.
+// SetClaimActor (act), a result entry's run (ci), a person's pod's mark (person_pod as true), a
+// bound entry's listed callers (introspectors as their space-joined names) and the enrolled-key
+// rule's holder (held_for). The values are neutral examples with the stored JSON types. typed is
+// what each reads as.
 type existingShape struct {
 	name, stored string
 	typed        oauthwire.Claims
@@ -328,6 +330,12 @@ func existingShapes() []existingShape {
 			`"introspectors":"kubernetes:system:serviceaccount:example-ns:example-dispatch kubernetes:system:serviceaccount:example-ns:example-listener"}`,
 		typed: oauthwire.Claims{Session: "reader-1", Service: "example-reader", ProjectScope: oauthwire.ProjectScopeNone, Projects: []string{},
 			Introspectors: []string{"kubernetes:system:serviceaccount:example-ns:example-dispatch", "kubernetes:system:serviceaccount:example-ns:example-listener"}},
+	}, {
+		name: "an agent box's token traded under its person's session name, held to that person",
+		stored: `{"session":"ada-box-1","person":"","service":"example-fleet@example-project.iam.gserviceaccount.com",` +
+			`"project_scope":"person","projects":"","held_for":"ada@example.com"}`,
+		typed: oauthwire.Claims{Session: "ada-box-1", Service: "example-fleet@example-project.iam.gserviceaccount.com",
+			ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{}, HeldFor: "ada@example.com"},
 	}}
 }
 

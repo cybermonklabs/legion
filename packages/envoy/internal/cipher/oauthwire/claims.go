@@ -42,6 +42,9 @@ const (
 	ClaimCredentialCreatedAt = "credential_created_at"
 	// ClaimAsOf is a narrowed token's cut.
 	ClaimAsOf = "as_of"
+	// ClaimHeldFor is the person who held the session name when a machine's trade under it was
+	// offered the enrolled-key rule.
+	ClaimHeldFor = "held_for"
 	// ClaimCI is the run a result entry's token, and the result grant its trade wrote, carry: the
 	// JSON object CIRun declares.
 	ClaimCI = "ci"
@@ -120,6 +123,13 @@ type Claims struct {
 	CredentialCreatedAt int64 `json:"credential_created_at,omitempty"`
 	// AsOf is a narrowed token's cut, "" for a token that names none.
 	AsOf string `json:"as_of,omitempty"`
+	// HeldFor is the person who held the session name when a machine's trade under it was offered
+	// the enrolled-key rule (oauth's enrolledKeyHolder, oauthstore.ExchangeClaim.Key): the token
+	// names no person, and introspection holds every use of it to this person's Dispatch hold, as
+	// it holds that person's own tokens, so a token minted before a hold is refused from the hold
+	// on. Nothing else reads it: it gives the token none of the person's authority. "" for every
+	// other token.
+	HeldFor string `json:"held_for,omitempty"`
 	// CI is a result entry's run, nil for every other token.
 	CI *CIRun `json:"ci,omitempty"`
 	// CredentialID is the launcher credential the token's login holds, "" for none.
@@ -216,6 +226,7 @@ func (c Claims) WriteExtra(extra map[string]any) {
 		extra[ClaimCredentialCreatedAt] = c.CredentialCreatedAt
 	}
 	putString(extra, ClaimAsOf, c.AsOf, false)
+	putString(extra, ClaimHeldFor, c.HeldFor, false)
 	if c.CI == nil {
 		delete(extra, ClaimCI)
 	} else {
@@ -289,6 +300,7 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 		c.CredentialCreatedAt = seconds
 	}
 	readString(extra, ClaimAsOf, &c.AsOf, &bad)
+	readString(extra, ClaimHeldFor, &c.HeldFor, &bad)
 	if value, held := extra[ClaimCI]; held && value != nil {
 		run, err := readRun(value)
 		if err != nil {

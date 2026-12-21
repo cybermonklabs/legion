@@ -561,7 +561,7 @@ func (c ExchangeConfig) customJWTTypeFactory(config oauth2.Configurator, storage
 // for it once NewAccessRequest has spent its subject token's single-use marker: the grant is
 // written in the transaction instead, and sets the expiry the session name is claimed until.
 // Both answers end the same way, with the claim, the commit and the warning for a name the claim
-// took (logSessionTaken), and then the answer is written.
+// took or wrote under (logSessionClaim), and then the answer is written.
 //
 // A subject or actor token whose check reached no verdict, because its issuer's key set could not
 // be read or its discovery document has not been read (keySetUnreadable), is no refusal of the
@@ -671,6 +671,19 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	// The key the trade's DPoP proof is signed with, read before a holder key takes its place on
+	// the session: it is what the claim holds to a key the name's holder enrolled under it.
+	proved := session.GetDPoPJWKThumbprint()
+	// The holder whose enrolled key admits this trade, decided here before the transaction, so that
+	// no Dispatch read holds a row lock. Where it is a person Dispatch serves, the token records
+	// that person (oauthwire.Claims.HeldFor), and introspection holds every use of it to their hold
+	// (introspectionAnswer).
+	keyHolder, heldFor, err := p.enrolledKeyHolder(ctx, subjectTokenType, session.Principal, decided, proved)
+	if err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
+	decided.HeldFor = heldFor
 	// A lifetime the decision held the token to counts from here, the last answer of Dispatch that
 	// admitted it, and not from the mint, which waits on the transaction below.
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
@@ -773,7 +786,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	taken, fixed, err := p.claimSession(txCtx, session, decided.Session)
+	taken, fixed, err := p.claimSession(txCtx, session, decided.Session, keyHolder, proved)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -783,7 +796,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 	committed = true
-	logSessionTaken(decided.Session, session.Principal, session.Registrar, taken, fixed)
+	logSessionClaim(decided.Session, session.Principal, session.Registrar, taken, fixed)
 	if placeholderTrade {
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return
@@ -836,13 +849,18 @@ func (p *Provider) approveFlag(form url.Values) (bool, error) {
 	return true, nil
 }
 
-// logSessionTaken logs a name claimSession took from another principal, once the claim has
+// logSessionClaim logs a name claimSession took from another principal, once the claim has
 // committed: an INFO line for a declared handover and a WARN line for a fixed claim or an
-// account pair. exchangeGrant writes it for each of its answers, the access token and the proxy
-// placeholder of a result grant or of the approve capability, since each claims the name the
-// same way.
-func logSessionTaken(name, principal, registrar string, take oauthstore.SessionTake, fixed bool) {
+// account pair. It logs an INFO line too for a trade that wrote under a name its holder keeps,
+// admitted by the key of the holder's own enrollment of it (oauthstore.ExchangeClaim.Key),
+// naming that enrollment, so the operator reads which key wrote as whose session.
+// exchangeGrant writes it for each of its answers, the access token and the proxy placeholder of
+// a result grant or of the approve capability, since each claims the name the same way.
+func logSessionClaim(name, principal, registrar string, take oauthstore.SessionTake, fixed bool) {
 	switch {
+	case take.Enrollment != "":
+		slog.Info("broker: the token exchange wrote under a session name with the key of its holder's own enrollment of it",
+			"session", name, "holder", take.Holder, "principal", principal, "enrollment", take.Enrollment)
 	case take.HandedOver:
 		slog.Info("broker: the token exchange handed a session name over as BROKER_SESSION_HANDOVERS declares",
 			"session", name, "from", take.From, "to", principal, "registrar", registrar)
@@ -1567,8 +1585,9 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType, principa
 // or grantApprove on the approve grant it wrote, in the transaction that stores that token or
 // grant: the claim can never end before what it was made for, and a token or grant whose claim is
 // refused is never stored. It answers what the claim took, including whether a declared
-// handover admitted it, and whether the configuration fixed the claim, so exchangeGrant logs
-// the take only after the transaction commits.
+// handover admitted it, or the enrollment whose key admitted a write under a name its holder
+// keeps, and whether the configuration fixed the claim, so exchangeGrant logs either only after
+// the transaction commits.
 //
 // It is where the configuration decides who a fixed name belongs to: when this provider's
 // configuration fixes the name for the principal asking (the entry's own caller), the claim holds
@@ -1576,22 +1595,35 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType, principa
 // it from, so an entry is never refused its own name, whatever a replica started with another
 // configuration reserved. Every other claim is the ordinary one, which a name another principal
 // holds refuses unless an account pair or a declared handover admits it
-// (oauthstore.Store.SetSessionPairs, SetSessionHandovers). A handover reads the registrar the
-// registration check proved, and neither it nor a pair takes a fixed or reserved name. A pair
-// does not chain. oauthstore.Store.BindExchangeSession makes the claim, and its refusal is the
-// only refusal of a claim. A declared handover refused for another holder logs that holder for
-// the operator alone before returning the same invalid_grant as any held name.
+// (oauthstore.Store.SetSessionPairs, SetSessionHandovers), or the trade proves the key the holder
+// enrolled under it (below). A handover reads the registrar the registration check proved, and
+// neither it nor a pair takes a fixed or reserved name. A pair does not chain.
+// oauthstore.Store.BindExchangeSession makes the claim, and its refusal is the only refusal of a
+// claim. A declared handover refused for another holder logs that holder for the operator alone
+// before returning the same invalid_grant as any held name.
+//
+// A trade enrolledKeyHolder answered a holder for writes under the name that holder holds when its
+// DPoP proof is signed with proved, the key of the holder's own live session enrollment of that
+// name, and the name stays the holder's (oauthstore.ExchangeClaim.Key). That is how an agent box,
+// whose person's launcher enrolled the session's key under the session's name, presents that
+// session's token with its machine's identity.
 //
 // A name another principal holds and the claimant may not take is invalid_grant, because the
 // subject token is sound and it is the broker's state that refuses.
-func (p *Provider) claimSession(ctx context.Context, session *oauthstore.ExchangeSession, name string) (take oauthstore.SessionTake, fixed bool, err error) {
+func (p *Provider) claimSession(ctx context.Context, session *oauthstore.ExchangeSession, name, keyHolder, proved string) (take oauthstore.SessionTake, fixed bool, err error) {
 	expires := session.GetExpiresAt(oauth2.AccessToken)
 	if name == "" || session.Principal == "" || expires.IsZero() {
 		return take, false, oauth2.ErrServerError.WithDebugf("the exchange issued a token without deciding its session name (%t), principal (%t) and expiry (%t)",
 			name != "", session.Principal != "", !expires.IsZero())
 	}
 	fixed = p.reservations[name] == session.Principal
-	take, err = p.store.BindExchangeSession(ctx, name, session.Principal, session.Registrar, fixed, expires)
+	claim := oauthstore.ExchangeClaim{
+		Session: name, Principal: session.Principal, Fixed: fixed, Expires: expires, Registrar: session.Registrar,
+	}
+	if keyHolder != "" {
+		claim.Key, claim.KeyHolder = proved, keyHolder
+	}
+	take, err = p.store.BindExchangeSession(ctx, claim)
 	if err != nil {
 		var refused *oauthstore.HandoverRefusedError
 		if errors.As(err, &refused) {
@@ -1605,6 +1637,85 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 		return take, false, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	return take, fixed, nil
+}
+
+// enrolledKeyOffered reports whether a trade is offered the enrolled-key rule
+// (oauthstore.ExchangeClaim.Key): a machine's own trade, a Google identity token as the subject,
+// whose token names no person, no project and the person project scope, the one shape of token
+// Dispatch refuses every write of (SIGN_IN_REQUIRED) and reads as its session. It is a closed list
+// of one token type rather than the registry's launcher kind (identity.LauncherMachine), which is
+// the same type today and would offer the rule to any machine launcher a provider registers later:
+// a new kind of credential reaches a rule that writes under a person's name only by a change here.
+// A job entry's machine, which names no person and writes to its projects, is not offered it, and
+// neither is a trade narrowed to reading (read-person): a box's client asks for no read token.
+func enrolledKeyOffered(subjectTokenType string, decided oauthwire.Claims) bool {
+	return subjectTokenType == oauthwire.SubjectTokenTypeGoogle && decided.Person == "" &&
+		decided.ProjectScope == oauthwire.ProjectScopePerson && len(decided.Projects) == 0
+}
+
+// enrolledKeyHolder decides, before the exchange's transaction and with no lock, whether a trade
+// the enrolled-key rule is offered to (enrolledKeyOffered) is admitted by it: whether proved, the
+// key the trade's DPoP proof is signed with, is the key of the live session enrollment of the name
+// that the name's holder made (oauthstore.Store.HolderEnrollment). It answers that holder as
+// keyHolder, and heldFor, the person the token is held to (oauthwire.Claims.HeldFor), where the
+// holder is a person; or "" for both where the rule does not admit the trade: a trade it is not
+// offered to, a name the configuration fixes, a name nobody else holds, a key no such enrollment
+// holds, and a holder Dispatch holds. Each of those meets the ordinary claim, which refuses a live
+// name another principal holds and takes a lapsed one, and a trade with no such key asks Dispatch
+// nothing and logs nothing.
+//
+// The name's holder is asked of Dispatch's hold only once the key matches. A person Dispatch holds
+// gets no token minted under their names by this rule, as no credential of theirs is minted one
+// (heldRefusal); the broker logs the hold for the operator, and the trade meets the ordinary claim
+// like any other. While Dispatch's hold of that person cannot be read, the trade is
+// temporarily_unavailable, naming no one.
+//
+// The names the configuration fixes are the store's Reserved (provider.go), so this is the gate
+// that keeps them, and every fixed claim, out of the rule for a token exchange; the store's own
+// fixed and configuration-held terms keep them out for any other caller of
+// oauthstore.Store.BindExchangeSession. What decides is the claim, which reads the holder and the
+// enrollment again under the name's lock and admits by key only while both still match
+// (ExchangeClaim.KeyHolder). Where they no longer do, because the enrollment ended or the name
+// moved between the two reads, the trade meets the ordinary claim, and a token it admits keeps
+// heldFor, which only holds it to that person's hold as well.
+func (p *Provider) enrolledKeyHolder(ctx context.Context, subjectTokenType, principal string, decided oauthwire.Claims, proved string) (keyHolder, heldFor string, err error) {
+	if !enrolledKeyOffered(subjectTokenType, decided) || proved == "" {
+		return "", "", nil
+	}
+	name := decided.Session
+	if _, fixed := p.reservations[name]; fixed {
+		return "", "", nil
+	}
+	holder, err := p.store.SessionHolder(ctx, name)
+	if err != nil {
+		return "", "", oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	if holder == "" || holder == principal {
+		return "", "", nil
+	}
+	enrollment, err := p.store.HolderEnrollment(ctx, name, holder, proved)
+	if err != nil {
+		return "", "", oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	if enrollment == "" {
+		return "", "", nil
+	}
+	login, person := strings.CutPrefix(holder, exchange.PersonPrincipal(""))
+	if !person || login == "" {
+		return holder, "", nil
+	}
+	switch v := p.exchange.Hold.Decide(ctx, login); v.Kind {
+	case hold.Served:
+		return holder, login, nil
+	case hold.Held:
+		slog.WarnContext(ctx, "broker: the token exchange offered no enrolled key's write under a session name whose holder Dispatch holds",
+			"session", name, "holder", holder, "principal", principal, "enrollment", enrollment)
+		return "", "", nil
+	case hold.BrokerRefused:
+		return "", "", refusedByDispatch(v.Err)
+	default:
+		return "", "", oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the holder of this session name is held; try again.").WithWrap(v.Err).WithDebugError(v.Err)
+	}
 }
 
 // liveCredential holds the launcher credential a machine access token names
@@ -2050,8 +2161,9 @@ func expiryOf(token map[string]any) (time.Time, bool) {
 // carry a name their configuration or their person decides, and nothing of theirs is registered.
 //
 // It is the second, independent rule beside the claim on the session name: the claim refuses
-// another principal the name, an account pair or a declared handover excepted
-// (oauthstore.Store.SetSessionPairs, SetSessionHandovers), and this refuses another pod of the
+// another principal the name, an account pair, a declared handover or a key the holder enrolled
+// under the name excepted (oauthstore.Store.SetSessionPairs, SetSessionHandovers,
+// oauthstore.ExchangeClaim.Key), and this refuses another pod of the
 // same principal, which the claim cannot tell apart because the name belongs to the account.
 // A pod of a paired account or of a handover's target is held to it too. On admission it records
 // the proved registrar on session, which a declared handover must match. It runs here rather

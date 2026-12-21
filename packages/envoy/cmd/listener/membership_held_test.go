@@ -112,6 +112,42 @@ func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
 	assertBrokerRejectionLog(t, logged, "", token, "")
 }
 
+// TestAPIAuthRefusesAHeldBoxTokenNamingNoName: an agent box's broker token, traded under its
+// person's session name, names no person, and the broker answers it held while Dispatch holds
+// that person (oauthwire.Claims.HeldFor). It is refused 401 MEMBERSHIP_HELD like a person's own,
+// in words that name the session's person by that role rather than an empty name.
+//
+// Control: the refusal formatting the empty person into the person's words; the test fails naming
+// the text it got.
+func TestAPIAuthRefusesAHeldBoxTokenNamingNoName(t *testing.T) {
+	t.Parallel()
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := ciphertokentest.NewCaller(t)
+	tokens := heldTestTokens(t, broker, &listenerClock{now: time.Now()})
+	const token = "access-token-of-a-held-box"
+	// A box's token names its fleet's service and no person, as the exchange mints it
+	// (identity/google/machine.go); the broker answers it held through held_for.
+	held := serviceAnswer("ses_box", "box", caller.JKT())
+	held.Held = true
+	broker.Says(token, held)
+	var served int
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		served++
+		w.WriteHeader(http.StatusOK)
+	})
+	var logged logtest.Buffer
+	response := httptest.NewRecorder()
+	request := brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
+	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(response, request)
+	var refusal listenerwire.APIError
+	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+	const want = "Dispatch holds the credentials of the person this session's name belongs to; they work again once Dispatch confirms them"
+	if response.Code != http.StatusUnauthorized || refusal.Code != "MEMBERSHIP_HELD" || refusal.Error != want || served != 0 {
+		t.Fatalf("a box's held broker token naming no person = %d %s, served %d times; want 401 MEMBERSHIP_HELD saying %q", response.Code, response.Body.String(), served, want)
+	}
+	assertBrokerRejectionLog(t, logged.String(), "membership_held", token, request.Header.Get("DPoP"))
+}
+
 // brokerUnavailableText is the listener's 503 BROKER_UNAVAILABLE for a broker token whose broker
 // answers its person not held only until a deadline that has passed.
 const brokerUnavailableText = "whether this token's person may still act could not be read; try again in a minute"

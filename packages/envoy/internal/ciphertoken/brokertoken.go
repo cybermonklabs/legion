@@ -263,10 +263,12 @@ type Caller struct {
 	// commit, its repository and the check run of its job.
 	CI *oauthwire.Run
 	// Held is the broker's introspection answer's `held` (Introspection.Held): Dispatch holds
-	// Person until they sign in again, or until a refresh confirms them. The Verifier sets it from
-	// the answer and keeps it for as long as it keeps any live answer: until the answer's deadline
-	// (Introspection.ValidFor). The Envoy listener reads it after its own checks and refuses a held
-	// caller 401 MEMBERSHIP_HELD; Dispatch does not read it yet.
+	// Person, or, for an agent box's token, which names no person, the person its session name
+	// belongs to (oauthwire.Claims.HeldFor), until they sign in again, or until a refresh confirms
+	// them. The Verifier sets it from the answer and keeps it for as long as it keeps any live
+	// answer: until the answer's deadline (Introspection.ValidFor). The Envoy listener reads it
+	// after its own checks and refuses a held caller 401 MEMBERSHIP_HELD; Dispatch does not read it
+	// yet.
 	Held bool
 	// NotHeldUntil is the broker's introspection answer's `not_held_until`
 	// (Introspection.NotHeldUntil): when its answer that Person is not held stops being good, the

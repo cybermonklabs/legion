@@ -16,7 +16,7 @@ import (
 // own rows to.
 var storedClaims = []string{
 	"session", "person", "service", "machine", "project_scope", "projects", "project",
-	"account_issuer", "account_subject", "credential_created_at", "as_of", "ci",
+	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
 	"introspectors", "person_pod",
 }
@@ -71,6 +71,13 @@ func claimRows() []claimRow {
 		typed: oauthwire.Claims{Session: "ada-read", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeReadPerson,
 			Projects: []string{}, AsOf: "2026-11-18T09:30:00.123456Z"},
 		stored: `{"session":"ada-read","person":"ada@example.com","service":"","project_scope":"read-person","projects":"","as_of":"2026-11-18T09:30:00.123456Z"}`,
+	}, {
+		name:   "an agent box's token traded under its person's session name: the person it is held to",
+		claims: []string{"held_for"},
+		typed: oauthwire.Claims{Session: "ada-box-1", Service: "example-fleet@example-project.iam.gserviceaccount.com",
+			ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{}, HeldFor: "ada@example.com"},
+		stored: `{"session":"ada-box-1","person":"","service":"example-fleet@example-project.iam.gserviceaccount.com",` +
+			`"project_scope":"person","projects":"","held_for":"ada@example.com"}`,
 	}, {
 		name:   "a result entry's run",
 		claims: []string{"ci"},
@@ -247,6 +254,7 @@ func malformedClaims() []malformedClaim {
 		{"credential_created_at", "a string", "1794900000"},
 		{"credential_created_at", "a fraction", 1.5},
 		{"as_of", "a number", 1.0},
+		{"held_for", "a number", 1.0},
 		{"ci", "a string", "not a run"},
 		{"credential_id", "a number", 7.0},
 		{"operator", "a number", 1.0},
