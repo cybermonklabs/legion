@@ -732,7 +732,7 @@ The `github_rate` messages that break their contract (`events.github_rate`'s `ma
 
 ### events.github_use_hourly
 
-The calls of GitHub API use, the one engine of the panel's call figures: for each hour by `read_at` and each scope (an installation, an App's own key, or a program's `none` scope), each program's and caller's calls to GitHub by rate resource and status class, of no project or of a project marked public. A call of status class `refused`, which the program refused locally under a hold, never reached GitHub: it is in no row here, and `events.github_refused_hourly` gives it. It reads `events.github_rate_hour_cells`, `events.github_rate_stream_hours`, `events.github_rate_stream_days`, `events.github_rate_hour_callers` and `events.github_rate_listed_callers`, never `events.github_rate`'s rows, so each message in the form counts once. No view and no reader calls GitHub.
+The calls of GitHub API use, the one engine of the panel's call figures: for each hour by `read_at` and each scope (an installation, an App's own key, or a program's `none` scope), each program's and caller's calls to GitHub by rate resource and status class, of no project or of a project marked public. A call of status class `refused`, which the program refused locally under a hold, never reached GitHub: it is in no row here, and `events.github_refused_hourly` gives it. It reads `events.github_rate_hour_cells`, `events.github_rate_stream_hours`, `events.github_rate_stream_days`, `events.github_rate_hour_callers` and `events.github_rate_listed_callers`, never `events.github_rate`'s rows, so each message in the form counts once. It reads the clock once, and the newest hour of `events.github_rate_hour_callers` once, and gives the rows `events.github_use_hourly_at` gives at that instant and over that window. No view and no reader calls GitHub.
 
 - A caller reads 0 only where the hour's messages list it with no call to GitHub, `calls: []` or calls refused alone: one row with an empty `resource` and `status_class`.
 - An hour of a program on a scope reads `not collected`, with a row of null `calls` for each caller the program lists on that scope, in two cases. Either a `seq` of one (`program`, `deployment`, `process`, `process_started_at`, `scope_kind`, `scope_id`) is missing in that hour, or the program sent no message of that scope in the hour and was expected. It is expected when it sent one in the 7 days before and the last one it sent before the hour did not carry `leaving`. A missing `seq`'s hour is read from the message after it: its `previous_read_at` is the `read_at` of the last missing message. One missing message's hour is known, and two or more span the hours from the message before them to that time.
@@ -753,7 +753,7 @@ The calls of GitHub API use, the one engine of the panel's call figures: for eac
 
 ### events.github_refused_hourly
 
-The refused calls, apart from the calls to GitHub: for each row of `events.github_use_hourly`'s hours, scopes, programs and callers, the calls the caller had refused locally under a hold (status class `refused`), by rate resource, of no project or of a project marked public. It reads `events.github_use_hourly` for the hours and their state, and `events.github_rate_hour_cells`' refused calls by seq, so a message written twice counts once.
+The refused calls, apart from the calls to GitHub: for each row of `events.github_use_hourly`'s hours, scopes, programs and callers, the calls the caller had refused locally under a hold (status class `refused`), by rate resource, of no project or of a project marked public. It reads the clock and the window once, as `events.github_use_hourly` does, and takes the hours and their state from `events.github_use_hourly_at` at that instant and over that window, and `events.github_rate_hour_cells`' refused calls by seq from the same first hour, so a message written twice counts once, and its rows are those of one instant whichever order ClickHouse reads a query's clocks in.
 
 - A caller with no refused call in a `collected` or `incomplete` hour reads 0, with an empty `resource`. An incomplete figure can be a lower bound.
 - An hour `not collected` reads null for each caller, never a figure.
@@ -768,6 +768,10 @@ The refused calls, apart from the calls to GitHub: for each row of `events.githu
 | `resource` | `String` | The rate resource of the refused calls; empty where the caller had none, and in a row `not collected`. |
 | `refused` | `Nullable(UInt64)` | The calls refused in the hour; 0 where the caller had none; null where the hour is `not collected`. |
 | `state` | `String` | `collected`, `incomplete`, or `not collected`, as `events.github_use_hourly` gives the hour. |
+
+### events.github_use_hourly_at
+
+The figures of `events.github_use_hourly` at an instant and over a window its caller gives, read as `events.github_use_hourly_at(at = …, first_hour = …)`: `at`, a `DateTime64(9, 'UTC')`, stands for the current time (the window's last hour and the ten-minute timeout of `incomplete`), and `first_hour`, a `DateTime('UTC')`, is the window's first hour. It reads no clock. ClickHouse reads the clock once for each view of a query, in an order it does not fix, so `events.github_use_hourly` and `events.github_refused_hourly` each read the clock and the newest hour of `events.github_rate_hour_callers` once and give both to this view; the hours of `events.github_refused_hourly` and its refused calls then come from one instant. Its columns are those of `events.github_use_hourly`; ClickHouse lists none for a parameterized view. `legion_dispatch_reader` reads it; `legion_reader` reads it through those two views alone.
 
 ### events.github_quota
 
