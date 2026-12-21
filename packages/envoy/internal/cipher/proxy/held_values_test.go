@@ -12,6 +12,7 @@ package proxy
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -118,6 +120,66 @@ func (b *heldBroker) grant(t *testing.T) (grantID, password, held string) {
 		t.Fatalf("Values(%s) = %+v, %v; want it held behind the proxy", heldName, release, err)
 	}
 	return *request.GrantID, release.Airlock.ProxyPassword, placeholderOf(t, release.Airlock, heldName, requests.SlotValue)
+}
+
+func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
+	b := newHeldBroker(t)
+	_, password, held := b.grant(t)
+	const target = boundHost + ":443"
+	const header = "Proxy-Authorization: Basic "
+
+	// Python's encodebytes adds an LF after each 76 output bytes. The SDK
+	// strips the trailing LF, but any LF between chunks goes on the wire.
+	mime := func(credential string) string {
+		encoded := base64.StdEncoding.EncodeToString([]byte(credential))
+		var lines []string
+		for len(encoded) > 76 {
+			lines = append(lines, encoded[:76])
+			encoded = encoded[76:]
+		}
+		return strings.Join(append(lines, encoded), "\n")
+	}
+	for _, prefix := range []string{
+		"agent-secrets-placeholder-",
+		"agent-secrets-placeholder-result-",
+		"agent-secrets-placeholder-approve-",
+	} {
+		old := cipheraddr.AirlockProxyUser + ":" + prefix + strings.Repeat("A", 32)
+		wrapped := mime(old)
+		if !strings.Contains(wrapped, "\n") {
+			t.Fatalf("old %d-byte password did not wrap", len(old)-len(cipheraddr.AirlockProxyUser)-1)
+		}
+		answer, _ := b.requestRaw(http.MethodConnect, target, target, header+wrapped+"\r\n")
+		if answer.StatusCode != http.StatusBadRequest {
+			t.Errorf("wrapped credential answered %d; want 400", answer.StatusCode)
+		}
+		answer, _ = b.requestRaw(http.MethodConnect, target, target, header+strings.ReplaceAll(wrapped, "\n", "")+"\r\n")
+		if answer.StatusCode != http.StatusProxyAuthRequired {
+			t.Errorf("same unwrapped credential answered %d; want 407", answer.StatusCode)
+		}
+	}
+
+	credential := cipheraddr.AirlockProxyUser + ":" + password
+	encoded := mime(credential)
+	if len(credential) > 57 || strings.Contains(encoded, "\n") {
+		t.Fatalf("minted %d-byte credential; want at most 57 bytes and one Base64 line", len(credential))
+	}
+	answer, conn, _ := b.connectRaw(target, header+encoded+"\r\n")
+	conn.Close()
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("minted credential answered %d; want 200", answer.StatusCode)
+	}
+	b.call(b.client(password), held).served(t, "separate proxy password and application placeholder")
+
+	last := byte('A')
+	if password[len(password)-1] == last {
+		last = 'B'
+	}
+	wrong := cipheraddr.AirlockProxyUser + ":" + password[:len(password)-1] + string(last)
+	answer, _ = b.requestRaw(http.MethodConnect, target, target, header+mime(wrong)+"\r\n")
+	if answer.StatusCode != http.StatusProxyAuthRequired {
+		t.Errorf("one-byte-different credential answered %d; want 407", answer.StatusCode)
+	}
 }
 
 // heldCall is what one call of the bound host through the proxy came back with: its status, the
