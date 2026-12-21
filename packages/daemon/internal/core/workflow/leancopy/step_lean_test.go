@@ -4381,6 +4381,24 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// The second control, at one place (S6Cases.worker_lost_reowes_other_entry): the earlier points are of
+			// the tester's run of entry 1 and the end is of its run of entry 2, which a move entered again, so the
+			// end owes that entry again, with its open, and keeps it as the first point of entry 2's run. A count
+			// that drops the entry from a point's key stops this end instead.
+			name:   "worker_lost_reowes_other_entry",
+			start:  lostTesterReentered(),
+			events: []workflow.Event{lostTesterThird()},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the end of the run entered again", effects[0], workflow.EffectOweEntry, workflow.EffectOpen)
+				if o := effects[0][0].Owe; o.Entry != 2 || o.Place != 3 {
+					t.Errorf("the end of the run entered again owed %+v, want entry 2 at place 3", o)
+				}
+				if want := append(lostTesterReentered().LostWorkers, lostTesterEntryPoint(1, 2, 0)); !reflect.DeepEqual(states[0].LostWorkers, want) {
+					t.Errorf("the end of the run entered again kept %+v, want %+v", states[0].LostWorkers, want)
+				}
+			},
+		},
 		retryEntersUnentered(false),
 		retryEntersUnentered(true),
 		{
@@ -4645,6 +4663,21 @@ func lostTesterPoint(n, place int64, ago core.Time) workflow.LostWorker {
 func lostTesterAt(place int64, firstAgo, secondAgo core.Time) workflow.State {
 	s := s6Witness(3)
 	s.LostWorkers = []workflow.LostWorker{lostTesterPoint(1, place, firstAgo), lostTesterPoint(2, place, secondAgo)}
+	return s
+}
+
+// lostTesterEntryPoint is the nth point the core keeps of the tester's lost sessions at entry of task
+// a's step 3, ago before 5 hours.
+func lostTesterEntryPoint(n, entry int64, ago core.Time) workflow.LostWorker {
+	return workflow.LostWorker{Claim: "t", Task: "a", Place: 3, Entry: entry, At: 5*genHour - ago, N: n}
+}
+
+// lostTesterReentered is task a at its tester's step, which a move entered again (the tester's run of
+// entry 2), keeping two points of the tester's lost sessions at the entry before it.
+func lostTesterReentered() workflow.State {
+	s := s6Witness(3)
+	s.Runs = append(slices.Clone(s.Runs), workflow.Run{Task: "a", Place: 3, Role: workflow.Tester, Claim: "t", Entry: 2, Given: true})
+	s.LostWorkers = []workflow.LostWorker{lostTesterEntryPoint(1, 1, 2000), lostTesterEntryPoint(2, 1, 1000)}
 	return s
 }
 
@@ -5626,6 +5659,24 @@ func lostWindowKept(s workflow.State, e workflow.Event) (workflow.State, []workf
 	return next, effects
 }
 
+// lostEntryIgnored is the Go step counting a lost worker's points by claim, task and place alone, the
+// entry dropped from a point's key, and keeping the points as Go keeps them: where the points of an
+// earlier run of the same step reach the limit, it stops where Go owes the entry again.
+func lostEntryIgnored(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	if e.Kind != workflow.EventWorkerLost {
+		return workflow.Step(s, e)
+	}
+	kept, _ := workflow.Step(s, e)
+	keyed := s
+	keyed.LostWorkers = slices.Clone(s.LostWorkers)
+	for i := range keyed.LostWorkers {
+		keyed.LostWorkers[i].Entry = keyed.Runs[len(keyed.Runs)-1].Entry
+	}
+	next, effects := workflow.Step(keyed, e)
+	next.LostWorkers = kept.LostWorkers
+	return next, effects
+}
+
 // heldReasonAsCause is the Go step whose await_children effect carries the wait's cause as its owe's
 // reason, where Go carries the move's own reason there and the cause as its notice's words.
 func heldReasonAsCause(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
@@ -5813,6 +5864,7 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	stopCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "worker_lost_stops_at_its_limit" })]
 	hoursCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "worker_lost_stops_hours_later" })]
 	heldCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "move_back_held_names_its_reason" })]
+	entryCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "worker_lost_reowes_other_entry" })]
 	available := []workflow.Event{workflow.NewAgentAvailable(300, 3)}
 	for _, c := range []struct {
 		name   string
@@ -5838,6 +5890,7 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 		{"go_run_end_skips_second", leancopy.Copy, runEndSkipsSecond, gen0Start(), settleStart, 0, "State.LastEffect"},
 		{"go_lost_points_dropped", leancopy.Copy, lostPointsDropped, stopCase.start, stopCase.events, 0, "State.Owed[0]"},
 		{"go_lost_window_kept", leancopy.Copy, lostWindowKept, hoursCase.start, hoursCase.events, 0, "State.Owed[0]"},
+		{"go_lost_entry_ignored", leancopy.Copy, lostEntryIgnored, entryCase.start, entryCase.events, 0, "State.Owed[0]"},
 		{"go_held_reason_as_cause", leancopy.Copy, heldReasonAsCause, heldCase.start, heldCase.events, 0, "effects[0].Owe.Reason"},
 		{"go_held_move_posts", leancopy.Copy, heldMovePosts, heldCase.start, heldCase.events, 0, "State.LastEffect"},
 	} {

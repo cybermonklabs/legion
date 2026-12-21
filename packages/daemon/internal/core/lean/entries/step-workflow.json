@@ -5839,6 +5839,11 @@
       "test": "TestLean_S6Cases_worker_lost_reowes_other_step"
     },
     {
+      "name": "Workflow.S6Cases.worker_lost_reowes_other_entry",
+      "module": "Cores.Workflow.S6Cases",
+      "test": "TestLean_S6Cases_worker_lost_reowes_other_entry"
+    },
+    {
       "name": "Workflow.S6Cases.retry_awaits_children",
       "module": "Cores.Workflow.S6Cases",
       "test": "TestLean_S6Cases_retry_awaits_children"

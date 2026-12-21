@@ -308,6 +308,25 @@ theorem worker_lost_reowes_other_step :
     (lostThird lostAtOtherStep).1.lostWorkers = lostAtOtherStep.lostWorkers ++ [testerPoint 1 3 0] := by
   decide +kernel
 
+/-- The `n`th point the core keeps of the tester's lost sessions at `entry` of task `a`'s step 3, `ago` before
+`lostAt`. -/
+def testerEntryPoint (n entry : Int64) (ago : Core.Time) : LostWorker :=
+  { claim := "t", task := "a", place := 3, entry, «at» := lostAt - ago, n }
+
+/-- Task `a` at its tester's step, which a move entered again (entry 2), keeping two points of the tester's lost
+sessions at the entry before it. -/
+def lostAtOtherEntry : State :=
+  { reentered with lostWorkers := [testerEntryPoint 1 1 2000, testerEntryPoint 2 1 1000] }
+
+/-- The second control of `worker_lost_stops`, at one place: the earlier points of the tester's run of entry 1 do not
+count toward the bound of its run of entry 2, which the step entered again, so the same end owes that entry again,
+with its open, and keeps it as the first point of entry 2's run. The key of a point is its claim, task, place and
+entry; a count that drops the entry stops this end instead. -/
+theorem worker_lost_reowes_other_entry :
+    (lostThird lostAtOtherEntry).2.map (fun f => (f.kind, f.owe.entry)) = [(EffectOweEntry, 2), (EffectOpen, 0)] ∧
+    (lostThird lostAtOtherEntry).1.lostWorkers = lostAtOtherEntry.lostWorkers ++ [testerEntryPoint 1 2 0] := by
+  decide +kernel
+
 /-! ## A start held for the issue's open children -/
 
 /-- Task `a` at its tester's step, place 3, while the Dispatch child `L-11` of the issue is open. -/
