@@ -299,6 +299,9 @@ type identifierWToBFixture struct {
 	// the write_recipients value the case's inputs predict (identifierWToBPrediction,
 	// wtobPredictedWant).
 	Predicted map[string]identifierWToBPrediction
+	// Nested is, by answer name, the answers whose requests the case sends inside that answer's
+	// window, whose own events' interest reads B makes there too (wtobWriteReads).
+	Nested map[string][]string
 }
 
 // identifierWToBPlannedAttempt is one attempt a case's inputs plan: its number, its delivery mode,

@@ -108,11 +108,9 @@ func (p identifierWToBPrediction) Person(logins ...string) identifierWToBPredict
 }
 
 // wtobPredictedWant is the want a positive-contract builder judges B's write answer by: the case's
-// fixture recipients where it gives them, otherwise its prediction for c.Answer with each predicted
-// event bound to the id of the events row of its kind (and Match) B's own request effects show its
-// window appended, in id order. Rows of kinds the prediction does not name are not read, so an
-// event B's answer names beyond the prediction fails the comparison. A predicted kind that matches
-// another number of rows than the prediction names is an error naming the kind; a case that
+// fixture recipients where it gives them, otherwise its prediction for c.Answer with its events
+// bound to B's window rows (wtobPredictedEventIDs). Rows of kinds the prediction does not name are
+// not read, so an event B's answer names beyond the prediction fails the comparison. A case that
 // predicts nothing for c.Answer is errWtobUnpredicted.
 func wtobPredictedWant(c *identifierWToBCase) (expectedWriteRecipients, error) {
 	if want, ok := wtobFixtureRecipients(c); ok {
@@ -126,38 +124,51 @@ func wtobPredictedWant(c *identifierWToBCase) (expectedWriteRecipients, error) {
 	if want.Items == nil {
 		want.Items = []expectedRecipientItem{}
 	}
-	if len(p.Events) == 0 {
-		return want, nil
-	}
-	d := c.B.RequestEffects
-	if !identifierRequestEffectsObserved(d) {
-		return want, errors.New("B's request effects were not observed")
-	}
-	appended, err := wtobAppendedEvents(d)
+	ids, err := wtobPredictedEventIDs(c, p.Events)
 	if err != nil {
 		return want, err
 	}
+	want.EventIDs = ids
+	return want, nil
+}
+
+// wtobPredictedEventIDs binds events, a prediction's events, each to the id of an events row of its
+// kind (and Match) B's own request effects show its window appended, in id order. A predicted kind
+// that matches another number of rows than the prediction names is an error naming the kind.
+func wtobPredictedEventIDs(c *identifierWToBCase, events []identifierWToBPredictedEvent) ([]int64, error) {
+	ids := []int64{}
+	if len(events) == 0 {
+		return ids, nil
+	}
+	d := c.B.RequestEffects
+	if !identifierRequestEffectsObserved(d) {
+		return ids, errors.New("B's request effects were not observed")
+	}
+	appended, err := wtobAppendedEvents(d)
+	if err != nil {
+		return ids, err
+	}
 	predicted := map[string]int{}
-	events := map[string]identifierWToBPredictedEvent{}
-	for _, ev := range p.Events {
+	byKey := map[string]identifierWToBPredictedEvent{}
+	for _, ev := range events {
 		key := ev.String()
 		predicted[key]++
-		events[key] = ev
+		byKey[key] = ev
 	}
 	for _, key := range slices.Sorted(maps.Keys(predicted)) {
-		var ids []int64
+		var matched []int64
 		for _, row := range appended {
-			if events[key].matches(row) {
-				ids = append(ids, row.id)
+			if byKey[key].matches(row) {
+				matched = append(matched, row.id)
 			}
 		}
-		if len(ids) != predicted[key] {
-			return want, fmt.Errorf("B's window appended %d events of %s, where the case predicts %d", len(ids), key, predicted[key])
+		if len(matched) != predicted[key] {
+			return ids, fmt.Errorf("B's window appended %d events of %s, where the case predicts %d", len(matched), key, predicted[key])
 		}
-		want.EventIDs = append(want.EventIDs, ids...)
+		ids = append(ids, matched...)
 	}
-	slices.Sort(want.EventIDs)
-	return want, nil
+	slices.Sort(ids)
+	return ids, nil
 }
 
 func (ev identifierWToBPredictedEvent) matches(row wtobEvent) bool {
