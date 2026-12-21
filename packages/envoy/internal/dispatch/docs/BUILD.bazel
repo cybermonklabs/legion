@@ -183,11 +183,16 @@ _NORACE_TESTS = [
     "TestAnEditedRoomHoldsOneCopyOfItsDocument",
     "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
     "TestPlacementAdviceNamesNoAnchorWhoseRetryPassesTheDecodeCap",
-    "TestRenderReuseARandomisedEditStorm",
-    "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
     "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
     "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
     "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
+]
+
+# The race shards run smaller versions of these tests. The plain target runs them at full size.
+# keep
+_RENDER_STORMS = [
+    "TestRenderReuseARandomisedEditStorm",
+    "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
 ]
 
 # The full-size tests of an edit's rebuild past the decode cap (edit_rebuild_plain_test.go), which
@@ -712,15 +717,14 @@ go_test_part(
     tags = ["exclusive"],
 )
 
-# The tests of _NORACE_TESTS, which the race build cannot run: docs_test skips them, so this target
-# is their one run.
+# The plain run covers tests the race build cannot run and the full-size render storms.
 # keep
 go_test_part(
     name = "docs_norace_test",
     of = "docs_test",
     args = [
         "-test.run",
-        anchored(_NORACE_TESTS),
+        anchored(_NORACE_TESTS + _RENDER_STORMS),
         "-test.v",
     ],
     deadline = 480,
