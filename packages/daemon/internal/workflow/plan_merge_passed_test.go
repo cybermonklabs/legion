@@ -54,8 +54,9 @@ func TestAVersionGivesTheMergeToAPassedTaskAndNotToADoneTask(t *testing.T) {
 				if kept {
 					t.Fatal("the taken version kept the removed task c")
 				}
-				if issue := issueOf(t, pool, engine, root.Key); issue.Phase == phase.Done || issue.Phase == phase.Verifying {
-					t.Fatalf("%s stands in %s after version 2 gave the merge to a, whose work has not merged", root.Key, issue.Phase)
+				stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+				if at, _ := derivedStanding(issueOf(t, pool, engine, root.Key), walksOf(root.Key, stored)); at == phase.Done || at == phase.Verifying {
+					t.Fatalf("%s stands in %s by its rows after version 2 gave the merge to a, whose work has not merged", root.Key, at)
 				}
 				return
 			}

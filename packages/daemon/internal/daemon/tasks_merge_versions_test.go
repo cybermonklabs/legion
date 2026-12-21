@@ -123,8 +123,8 @@ func TestPlanVersionCannotMoveTheMergeAwayFromADoneImplicitMerger(t *testing.T) 
 // register_plan, and leaves the task where it stands: a, the one task of version 1 and so its
 // implicit merger, stands at its first step, at its retro, running or held at its merge, or passed
 // its steps, and version 2 adds b, which needs a. Version 2 is taken, and a's row is as it was:
-// a step that runs is not started again, and an attempt at the retro or the merge that runs
-// finishes, with the new decision applied from the next one.
+// its state, its wait, its open run and its place, so no step of a starts again and a stays at the
+// retro or the merge it stands at.
 //
 // The fault it catches is a refusal of a version because it changes whether a task that has not
 // finished merges (its control: today's comparison, which refuses a moved merge of a running, held
@@ -160,6 +160,15 @@ func TestAPlanVersionCanChangeTheMergeDecisionOfAnUnfinishedTask(t *testing.T) {
 			}
 			if version, row := planVersionInForce(t, r), r.taskRows()["a"]; version != 2 || !reflect.DeepEqual(row, start) {
 				t.Fatalf("version 2 switched a's standing: before=%+v after=%+v version=%d", start, row, version)
+			}
+			var place string
+			var position int
+			if err := r.st.Pool().QueryRow(t.Context(), `select running_kind, position from plan_tasks where issue = $1 and generation = 1 and task = 'a'`,
+				r.key).Scan(&place, &position); err != nil {
+				t.Fatal(err)
+			}
+			if place != tc.place || position != tc.position {
+				t.Fatalf("version 2 moved a from %s %d to %s %d", tc.place, tc.position, place, position)
 			}
 		})
 	}
