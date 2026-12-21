@@ -18,7 +18,7 @@ import {
 
 import { api, issueStateRequest } from "../../api/client";
 import { anyPendingMutation } from "../../api/pending-writes";
-import { whoAmIQuery } from "../../api/queries";
+import { issueAskThreadsQuery, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { IssueDetails, UserState } from "../../api/types";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
@@ -170,14 +170,7 @@ export const ConversationTab = memo(function ConversationTab({
   );
   // The four reads the list is built from, each the issue's whole set once it has answered: a
   // conversation is listed however old it is, which no window of the event log could promise.
-  // The asks are a read of this tab's own: this tab draws each ask's thread and asks the list
-  // for it, where the margin and a document's decision blocks render the ask alone and read
-  // `["asks", issueKey]` without one. Hence a key of its own - beneath that prefix, so every
-  // `invalidateQueries({ queryKey: ["asks", key] })` already written reaches this read too.
-  const asks = useQuery({
-    queryKey: ["asks", issueKey, "thread"],
-    queryFn: () => api.listIssueAskThreads(issueKey, "all"),
-  });
+  const asks = useQuery(issueAskThreadsQuery(issueKey));
   // The comments come a page of threads at a time, the newest activity first, and the tab walks
   // every page itself (below), drawing what has come while the rest is out: the largest issue
   // holds over a thousand threads, and one read of them all, drawn at once, would hold the page

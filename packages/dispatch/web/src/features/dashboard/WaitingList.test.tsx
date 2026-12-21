@@ -5,8 +5,8 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { askSnoozeQuery, askThreadQuery } from "../../api/queries";
-import type { IssueAskRow, IssueDetails } from "../../api/types";
+import { issueAskThreadsQuery } from "../../api/queries";
+import type { IssueAskRow, IssueAskThreadRow, IssueDetails } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
 import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
@@ -49,6 +49,29 @@ function FocusedProbe(): ReactNode {
  *  `useDashboardNames` keeps one while the reads it is made from answer the same. */
 const NAMES: DashboardNames = { excerptOf: () => "", published: NOTHING_PUBLISHED };
 
+function holdThreads(client: QueryClient, items: readonly WaitingItem[]): void {
+  const rows: IssueAskThreadRow[] = items.flatMap((item) =>
+    item.kind === "question" || item.kind === "approval"
+      ? [{
+          ...item.ask,
+          mark: { id: item.id, kind: "ask", snoozed_until: null },
+          thread: {
+            answers: [],
+            claimant: null,
+            edits: [],
+            followers: [],
+            replies: [],
+            route: null,
+            route_holder: null,
+            route_status: null,
+            route_status_reason: null,
+          },
+        }]
+      : []
+  );
+  client.setQueryData(issueAskThreadsQuery(ISSUE.key).queryKey, rows);
+}
+
 /** `items` on `page`, as Dashboard draws them with `names`: five at first, and five more at each
  *  press of the list's control (`onMore`). */
 function PagedList({
@@ -83,6 +106,7 @@ function drawList(
   page: DashboardPage,
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
+  holdThreads(client, items);
   const list = (shown: readonly WaitingItem[], names: DashboardNames) => (
     <MemoryRouter>
       <AppProviders client={client}>
@@ -260,19 +284,6 @@ test("an approval on either Dashboard names its requested document and version i
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
     client.setQueryData(["artifact", artifact.id], artifact);
-    client.setQueryData(askSnoozeQuery(ask.id).queryKey, null);
-    client.setQueryData(askThreadQuery(ask.id).queryKey, {
-      ask,
-      answers: [],
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies: [],
-      route: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-    });
     const view = drawList([item], page, client);
     try {
       const row = screen.getByTestId(`dashboard-item-approval-${ask.id}`);
@@ -299,6 +310,7 @@ test("on today's page an ask withdrawn elsewhere while its answer box holds the 
   } satisfies IssueAskRow;
   const item: WaitingItem = { ask, at: ask.created_at, id: ask.id, kind: "question" };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  holdThreads(client, [item]);
   const page = (items: readonly WaitingItem[]) => (
     <MemoryRouter>
       <AppProviders client={client}>

@@ -422,7 +422,9 @@ export function OpenedRecord({
                     actions: { oneQuestion: true, snoozes: true },
                   }}
                   initialThread={
-                    snapshot === undefined ? undefined : { ask: snapshot, ...snapshot.thread }
+                    snapshot === undefined
+                      ? undefined
+                      : { ask: snapshot, ...snapshot.thread, mark: snapshot.mark }
                   }
                   marks={textMarks}
                   palette="page"

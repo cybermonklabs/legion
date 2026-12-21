@@ -1064,13 +1064,14 @@ type issueAskRow struct {
 	shapedAsk
 	LastReply *model.AskLastReply `json:"last_reply"`
 	Thread    *askThread          `json:"thread,omitempty"`
+	// Present only for a person's live thread-bearing read; its snooze may be null.
+	Mark *askMarkV2 `json:"mark,omitempty"`
 }
 
 // listIssueAsks returns asks on an issue, filtered by state: "open" or "answered" match only
 // that state; "all" (the default) includes resolved ones. Each ask carries its newest reply,
-// so a client can order by it. Without order the list is unpaged, and three surfaces read it.
-// Only the surface that draws threads asks for them with ?thread=1, so other readers do not
-// pay to build them. That parameter batches thread reads over the whole answer, and under
+// so a client can order by it. Without order the list is unpaged. Only readers that draw
+// threads ask for them with ?thread=1, which batches thread reads over the whole answer. Under
 // order=activity only the page's asks are built (readAskThreadPage). At a cut the list answers
 // no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
@@ -1092,12 +1093,21 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	who, ok := s.actingReader(w, r)
-	if !ok {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	who := actor.Recorded()
+	snoozeLogin := ""
+	if withThread {
+		snoozeLogin = askSnoozeLogin(r.Context(), actor)
+	}
+	if snoozeLogin != "" {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	if page != nil {
-		result, err := s.readAskThreadPage(r.Context(), who, r.PathValue("key"), state, *page, withThread, wantsDisplayTrees(r))
+		result, err := s.readAskThreadPage(r.Context(), who, r.PathValue("key"), state, *page, withThread, wantsDisplayTrees(r), snoozeLogin)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1111,7 +1121,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	rows, err := s.shapeIssueAskRows(r.Context(), who, asks, lastReplies, withThread, trees)
+	rows, err := s.shapeIssueAskRows(r.Context(), who, asks, lastReplies, withThread, trees, snoozeLogin)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1126,7 +1136,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 // attachIssueAskThreads hangs each row's thread off it, read for who. loadAskThreads leaves
 // `answers` empty - an Inbox row, its other caller, is an open ask and can have none - so this
 // list, which does carry answered asks, merges them over the same ask ids itself.
-func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader) error {
+func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader, snoozeLogin string) error {
 	askIDs := make([]string, len(rows))
 	for index := range rows {
 		askIDs[index] = rows[index].ID
@@ -1139,6 +1149,10 @@ func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, row
 	if err != nil {
 		return err
 	}
+	snoozes, err := s.issueAskSnoozes(ctx, snoozeLogin, askIDs)
+	if err != nil {
+		return err
+	}
 	// The answers this list merges are its own read: loadAskThreads reads none, so the only one
 	// the list's reader already holds is the single answer each ask row carries, and an ask
 	// answered twice shows the superseded one here.
@@ -1146,8 +1160,37 @@ func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, row
 		thread := threads[rows[index].ID]
 		thread.Answers = askAnswerReads(answers[rows[index].ID], reader)
 		rows[index].Thread = &thread
+		if snoozeLogin != "" {
+			rows[index].Mark = makeAskMark(rows[index].ID, snoozes[rows[index].ID])
+		}
 	}
 	return nil
+}
+
+// issueAskSnoozes reads marks only for the asks already selected for this list or page.
+func (s *server) issueAskSnoozes(ctx context.Context, login string, ids []string) (map[string]*time.Time, error) {
+	if login == "" || len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select ask_id::text, snoozed_until
+		from user_ask_snooze
+		where login = $1 and ask_id = any($2::uuid[])
+	`, login, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	marks := make(map[string]*time.Time)
+	for rows.Next() {
+		var id string
+		var until *time.Time
+		if err := rows.Scan(&id, &until); err != nil {
+			return nil, err
+		}
+		marks[id] = until
+	}
+	return marks, rows.Err()
 }
 
 func parseAskListState(r *http.Request) (string, error) {
@@ -1184,6 +1227,18 @@ type askRead struct {
 	Mark *askMarkV2 `json:"mark,omitempty"`
 }
 
+// askSnoozeLogin uses the live credential, before Recorded drops its scope.
+func askSnoozeLogin(ctx context.Context, actor model.Actor) string {
+	if _, atCut := asof.CutFrom(ctx); atCut || !actor.Credential.Holds(model.ScopePerson) {
+		return ""
+	}
+	person := actor.ID
+	if actor.Owner != nil {
+		person = *actor.Owner
+	}
+	return model.CanonicalLogin(person)
+}
+
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -1195,14 +1250,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	_, atCut := asof.CutFrom(ctx)
-	snoozeLogin := ""
-	if !atCut && actor.Credential.Holds(model.ScopePerson) {
-		person := actor.ID
-		if actor.Owner != nil {
-			person = *actor.Owner
-		}
-		snoozeLogin = model.CanonicalLogin(person)
-	}
+	snoozeLogin := askSnoozeLogin(ctx, actor)
 	who := actor.Recorded()
 	ask, mark, err := s.loadAskFor(ctx, s.deps.Store.Pool, &who, r.PathValue("id"), snoozeLogin)
 	if err != nil {

@@ -209,7 +209,7 @@ const ConversationTurn = memo(function ConversationTurn({
               actions: { snoozes: true, viewer: shared.viewerLogin || undefined },
               hostTrail: { onToggle: () => actions.pin(item.id), pinned },
             }}
-            initialThread={{ ask: item.ask, ...item.ask.thread }}
+            initialThread={{ ask: item.ask, ...item.ask.thread, mark: item.ask.mark }}
             initialThreadUpdatedAt={asksUpdatedAt}
             markRead
             thread="collapsed"

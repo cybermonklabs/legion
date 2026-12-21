@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 
-import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
-import type { IssueAskRow, IssueAskThreadRow, IssueDetails } from "../../api/types";
+import { issueAskThreadsQuery, whoAmIQuery } from "../../api/queries";
+import type { IssueAskThreadRow, IssueDetails } from "../../api/types";
 import { rowText, textMarks } from "../dashboard/row-text";
 import { AskCard } from "../inbox/AskCard";
 import { setAnswerPick } from "../inbox/answer-drafts";
@@ -14,11 +14,17 @@ import { buildIssuePath } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { AnswerTarget } from "./outline-writer";
 
-/** The issue page already reads its asks; the row uses that read rather than inventing an ask. */
-export function useIssueRowAsk(issueKey: string, askId: string | undefined): IssueAskRow | undefined {
-  const read = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, enabled: askId !== undefined });
-  const ask = read.data?.find((row) => row.id === askId);
-  return ask !== undefined && typeof ask.question === "string" ? ask : undefined;
+/** Observe the issue owner's shared thread list, not a new read for this row. */
+export function useIssueRowAsk(issueKey: string, askId: string | undefined) {
+  return useQuery({
+    ...issueAskThreadsQuery(issueKey),
+    ...EVENT_FRESH,
+    enabled: askId !== undefined,
+    select: (rows) =>
+      askId === undefined
+        ? undefined
+        : rows.find((row) => row.id === askId && row.thread != null),
+  });
 }
 
 /** A question on the Decisions page, with the same head, body and writes as the Inbox card. */
@@ -27,14 +33,15 @@ export function AskRowCard({
   held,
   issue,
   onChangeEnd,
+  updatedAt,
 }: {
-  ask: IssueAskRow;
+  ask: IssueAskThreadRow;
   held?: AnswerTarget;
   issue: IssueDetails;
   onChangeEnd?: () => void;
+  updatedAt: number;
 }): ReactNode {
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
-  const snapshot = "thread" in ask ? (ask as IssueAskThreadRow) : undefined;
   const selectedBeforeCard = useRef(held?.replacing === undefined ? held?.selected : undefined);
   useLayoutEffect(() => {
     const selected = selectedBeforeCard.current;
@@ -74,9 +81,8 @@ export function AskRowCard({
                   openPage: buildIssuePath({ id: ask.id, key: issue.key, kind: "ask" }),
                 },
               }}
-              initialThread={
-                snapshot === undefined ? undefined : { ask: snapshot, ...snapshot.thread }
-              }
+              initialThread={{ ask, ...ask.thread, mark: ask.mark }}
+              initialThreadUpdatedAt={updatedAt}
               key={`${ask.id}:${held?.replacing === undefined ? "answer" : "change"}`}
               marks={textMarks}
               mode={held?.replacing === undefined ? "answer" : "change"}

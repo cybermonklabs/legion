@@ -1,14 +1,16 @@
 /** @stack real Priority controls and card writes reach the server and are read back. */
 import {
   answerAsk,
+  createAsk,
   createComment,
   createIssue,
   getAsk,
   patchIssue,
   requestApproval,
+  snoozeAsk,
   withOpenedAsk,
 } from "./api";
-import { keptRewrite, rewriteRule, seedProject, seedSurface } from "./ask-card";
+import { keptRewrite, OPTIONS, rewriteRule, seedProject, seedSurface } from "./ask-card";
 import { registerCardHeadDetailRealTests } from "./ask-card-head-fixes-detail";
 import { registerCardHeadLayoutReal } from "./ask-card-head-fixes-layout";
 import {
@@ -43,6 +45,47 @@ async function inboxCard(page: Page, id: string, rowId = id): Promise<Locator> {
   await expect(card).toBeVisible();
   return card;
 }
+
+test("issue ask cards use their list without reading each ask", async ({ page }) => {
+  await seedProject();
+  const seed = await seedSurface("reading pane", { title: "One list for issue ask cards" });
+  const another = await createAsk(
+    seed.issueKey,
+    { question: "Another question for this issue", options: [...OPTIONS] },
+    agent
+  );
+  const ids = new Set([seed.askId, another.id]);
+  const individual: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    const match = /^\/api\/v1\/asks\/([^/]+)$/.exec(pathname);
+    if (request.method() === "GET" && match?.[1] && ids.has(match[1])) individual.push(pathname);
+  });
+
+  for (const surface of ["dashboard", "decisions"] as const) {
+    await openCardHead(page, { block: seed, margin: seed, question: seed }, surface, 1440);
+    const second = page.locator(`[data-ask-card="${another.id}"]`).filter({ visible: true });
+    await expect(second).toContainText("Another question for this issue");
+    await second.scrollIntoViewIfNeeded();
+    await expect(second.locator("[data-ask-option]").first()).toBeVisible();
+    expect(individual, surface).toEqual([]);
+  }
+});
+
+test("issue thread lists show the viewer's saved snooze", async ({ page }) => {
+  await seedProject();
+  const seed = await seedSurface("reading pane", { title: "A saved snooze on an issue thread" });
+  for (const surface of ["conversation", "threads"] as const) {
+    await snoozeAsk(seed.askId, "9999-12-31T00:00:00Z", { login: "alice" });
+    const card = await openCardHead(
+      page,
+      { block: seed, margin: seed, question: seed },
+      surface,
+      1440
+    );
+    await expect(card.locator("[data-ask-snoozed]")).toHaveText("Snoozed until you clear it");
+  }
+});
 
 async function position(part: Locator): Promise<number> {
   await expect(part).toBeVisible();

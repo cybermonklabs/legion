@@ -169,7 +169,10 @@ export function DecisionsRow({
   // Where the reader writes: an open question's options and Answer set it (R16).
   const writer = useOutlineWriter();
   const item = entry.kind === "ask" ? conversationItem(node) : undefined;
-  const cardAsk = useIssueRowAsk(issue.key, item?.kind === "ask" ? item.id : undefined);
+  const { data: cardAsk, dataUpdatedAt: askUpdatedAt } = useIssueRowAsk(
+    issue.key,
+    item?.kind === "ask" ? item.id : undefined
+  );
   const cardOpen = cardAsk !== undefined;
   const held = writer?.answer?.nodeId === node.id ? writer.answer : undefined;
   const press = useRowOnScreen(row, focused);
@@ -255,6 +258,7 @@ export function DecisionsRow({
               onChangeEnd={() => {
                 if (writer?.answer?.nodeId === node.id) writer.clear();
               }}
+              updatedAt={askUpdatedAt}
             />
           )}
           {/* G's control under cut words, the one every view that cuts a node's words draws,

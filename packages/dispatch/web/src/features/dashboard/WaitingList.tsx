@@ -1,7 +1,9 @@
+import { useQuery } from "@tanstack/react-query";
 import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
-import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
+import { issueAskThreadsQuery } from "../../api/queries";
+import type { DecisionEntry, DisplayTree, IssueAskThreadRow, IssueDetails } from "../../api/types";
 import { dsGhostControlStart } from "../../components/design-controls";
 import { pageHairBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
@@ -34,6 +36,7 @@ import {
 import { RowText } from "../issue-page/RowText";
 import { CachedNaming } from "../refs/agent-registry";
 import { buildIssuePath } from "../refs/page-routes";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { DashboardPartHeading } from "./DashboardPartHeading";
@@ -61,11 +64,13 @@ function AskItem({
   issue,
   page,
   viewer,
+  updatedAt,
 }: {
-  ask: IssueAskRow;
+  ask: IssueAskThreadRow;
   issue: IssueDetails;
   page: DashboardPage;
   viewer: string | undefined;
+  updatedAt: number;
 }): ReactNode {
   const setFocusedNode = useSetFocusedNode();
   const { approvalAwaits, approvalState } = useApprovalCardState(ask);
@@ -95,6 +100,8 @@ function AskItem({
                   viewer,
                 },
               }}
+              initialThread={{ ask, ...ask.thread, mark: ask.mark }}
+              initialThreadUpdatedAt={updatedAt}
               marks={textMarks}
               palette={PALETTES[page]}
               renderText={rowText}
@@ -267,12 +274,16 @@ function headingWords(tree: DisplayTree | undefined): DisplayTree | undefined {
 }
 
 function ItemBody({
+  ask,
+  asksUpdatedAt,
   issue,
   item,
   names,
   page,
   viewer,
 }: {
+  ask: IssueAskThreadRow | undefined;
+  asksUpdatedAt: number;
   issue: IssueDetails;
   item: WaitingItem;
   names: DashboardNames;
@@ -282,7 +293,15 @@ function ItemBody({
   switch (item.kind) {
     case "question":
     case "approval":
-      return <AskItem ask={item.ask} issue={issue} page={page} viewer={viewer} />;
+      return ask === undefined ? (
+        <RowText
+          markdown={item.ask.question}
+          source={textSourceOf("ask", item.ask.id, issue.key, item.ask.question_document)}
+          tree={item.ask.question_tree}
+        />
+      ) : (
+        <AskItem ask={ask} issue={issue} page={page} updatedAt={asksUpdatedAt} viewer={viewer} />
+      );
     case "stale":
       return <StaleItem document={item.document} issue={issue} />;
     case "decision":
@@ -337,6 +356,17 @@ export function WaitingList({
 }): ReactNode {
   const shown = items?.slice(0, drawn) ?? [];
   const left = (items?.length ?? 0) - shown.length;
+  // The waiting count keeps its plain read. Only a drawn ask card needs the shared threads.
+  const threads = useQuery({
+    ...issueAskThreadsQuery(issue?.key ?? ""),
+    ...EVENT_FRESH,
+    enabled:
+      issue !== undefined && shown.some((item) => item.kind === "question" || item.kind === "approval"),
+  });
+  const askById = useMemo(
+    () => new Map(threads.data?.map((ask) => [ask.id, ask])),
+    [threads.data]
+  );
   return (
     <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3">
       <div className="flex items-baseline gap-3">
@@ -373,7 +403,15 @@ export function WaitingList({
               data-testid={`dashboard-item-${item.kind}-${item.id}`}
               key={`${item.kind}-${item.id}`}
             >
-              <ItemBody issue={issue} item={item} names={names} page={page} viewer={viewer} />
+              <ItemBody
+                ask={askById.get(item.id)}
+                asksUpdatedAt={threads.dataUpdatedAt}
+                issue={issue}
+                item={item}
+                names={names}
+                page={page}
+                viewer={viewer}
+              />
             </li>
           ))}
         </ol>
