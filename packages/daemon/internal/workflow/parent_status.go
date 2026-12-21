@@ -89,9 +89,6 @@ func (e *Engine) storeReopenedParentWait(ctx context.Context, tx pgx.Tx, issue r
 
 // Event ancestors come from Dispatch, and include issues outside Legion's recorded tree.
 func (e *Engine) askDispatchAncestorsRead(ctx context.Context, tx pgx.Tx, ancestors []string) error {
-	if len(ancestors) == 0 {
-		return nil
-	}
 	issues, err := e.store.IssuesByKey(ctx, tx, ancestors)
 	if err != nil {
 		return err

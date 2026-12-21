@@ -1870,8 +1870,6 @@ func (s *Postgres) HasPlan(ctx context.Context, tx pgx.Tx, issue string, generat
 	return has, nil
 }
 
-// HasOpenTasks reads the generation's tasks without loading the plan. The tasks' foreign key
-// means a generation with no plan also has no matching task.
 func (s *Postgres) HasOpenTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
 	var open bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from plan_tasks

@@ -491,7 +491,6 @@ func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, wat
 	return decoded
 }
 
-// Decode both rank cues and descendant changes of a parent in this daemon's project.
 func decodeForeignIssueEvent(key, project string, payload []byte, watch func(string, []string) bool) (dispatchDecoded, error) {
 	var event struct {
 		ID       int64  `json:"id"`
@@ -517,7 +516,7 @@ func decodeForeignIssueEvent(key, project string, payload []byte, watch func(str
 		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch foreign issue event of %s", key)
 	}
 	var ancestors []string
-	if event.Type == "issue.created" || statusChanged(event.Type, event.Payload.Changed) || slices.Contains(event.Payload.Changed, "parent") {
+	if CuesAncestorsRead(event.Type, statusChanged(event.Type, event.Payload.Changed), slices.Contains(event.Payload.Changed, "parent")) {
 		for _, ancestor := range event.Payload.Ancestors {
 			if claim.KeyOfProject(project, ancestor) {
 				ancestors = append(ancestors, ancestor)

@@ -266,7 +266,7 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 		stored.NextChange = &change
 		// Keep the failed checks whose reasons the change carries visible until its own read
 		// counts. The judge uses view.wait alone; these terms record why the change began.
-		if wait.Unread && len(stored.Checks) == 0 && !view.facts.ReadCounts() {
+		if wait.Unread && len(stored.Checks) == 0 && !view.countedRead {
 			for _, check := range prior.Checks {
 				if slices.ContainsFunc(change.Reasons, func(reason record.WaitReason) bool {
 					return reason.Kind == record.DefectKindCheck && reason.Check == check.ID
@@ -423,7 +423,11 @@ func worksOpenChange(issue record.Issue) bool {
 // of the Verification document, ask for that read where this holds, and a parked change asks for
 // none.
 func checksJudged(issue record.Issue) bool {
-	return judgesIssueClose(issue) && (issue.Phase != phase.Verifying || InWorkflow(issue)) || worksOpenChange(issue)
+	return judgesIssueClose(issue) && !verifiesOutsideWorkflow(issue) || worksOpenChange(issue)
+}
+
+func verifiesOutsideWorkflow(issue record.Issue) bool {
+	return issue.Phase == phase.Verifying && !InWorkflow(issue)
 }
 
 // askCloseRead queues the read of issue's checks (record.CloseRead) where none waits to run: one
@@ -710,10 +714,10 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 		}
 		return intake.Result{}, nil
 	}
+	if verifiesOutsideWorkflow(*issue) {
+		return intake.Result{}, nil
+	}
 	if issue.Phase == phase.Verifying {
-		if !InWorkflow(*issue) {
-			return intake.Result{}, nil
-		}
 		if err := e.closeNoResultAtRead(ctx, tx, *issue, read.ReadAt, answer); err != nil {
 			return intake.Result{}, err
 		}
@@ -1284,7 +1288,7 @@ func (e *Engine) judgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // An older publication row therefore reads that wait, not an empty non-closed one. The boot's own
 // sweep judges the close again over the links the boot took (judgeEachOnChecks).
 func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
-	if !judgesIssueClose(issue) || issue.Phase == phase.Verifying && !InWorkflow(issue) {
+	if !judgesIssueClose(issue) || verifiesOutsideWorkflow(issue) {
 		return nil
 	}
 	view, err := e.closeWait(ctx, tx, issue)
