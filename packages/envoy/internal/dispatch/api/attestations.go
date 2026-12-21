@@ -19,12 +19,12 @@ import (
 // holds. The daemon writes each under its key, PUT
 // /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, a row /api/v1 and /api/v2
 // both serve, and every reader of the project reads them, GET /issues/{key}/attestations, served
-// at both too. The write's writer is the issue's daemon alone, as the step records' is
-// (callerLegionDaemon): an issue no daemon runs has no attestations. A value outside its form is
-// 400 STEP_INPUT, naming the field, as a step write's is; another writer 403 STEP_WRITER; an issue
-// Dispatch does not hold 404 ISSUE_NOT_FOUND. The write appends no issue event, as a step write
-// appends none, and reads the issue with no open check, since the daemon records the evidence of
-// a task whose issue the merge closed.
+// at both too. The write's writer is the issue's daemon alone (callerLegionDaemon), as a plan's
+// is: an issue no daemon runs has no attestations. A value outside its form is 400 STEP_INPUT,
+// naming the field, as a step write's is; another writer 403 STEP_WRITER, before the handler reads
+// the issue; an issue Dispatch does not hold, named by its daemon, 404 ISSUE_NOT_FOUND. The write
+// appends no issue event, as a step write appends none, and reads the issue with no open check,
+// since the daemon records the evidence of a task whose issue the merge closed.
 
 // attestationInput is the body PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
 // takes: the writer, and the attestation's fact, every member of which each write names: step, the

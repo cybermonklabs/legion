@@ -10,8 +10,8 @@ package api
 // then the rest of the early part, which reads the caller's credential alone (gateCallerRule, and
 // each socket's gate, socketGate); and the late part, of the rules whose refusal waits for the
 // body or for the project check: those that judge a writer a body names, once the body is read,
-// and the results token's, a follower's, a subscription remover's and a project controller's
-// (gateCallerRuleLate). A handler still builds the
+// and the results token's, a follower's, a subscription remover's, a project controller's and a
+// project's own daemon's (gateCallerRuleLate). A handler still builds the
 // actor it records (actingPerson, requireActor, bearerSessionActor, subscriptionRemover), and
 // still makes each check that reads a value of the request or a row it loaded: a scope that one
 // value of a request needs (an authority rule of gateV2Authorities, refuseP0WithoutScope), the
@@ -62,8 +62,8 @@ const (
 	// gateV2Authorities' (sessionAddressing).
 	callerOwnSession
 	// callerLegionDaemon admits the Legion daemon, as isIssueDaemon decides it, to write the record
-	// its rule names (callerRule.Record): an issue's step records and their ratings, experiments
-	// and commits, and its plans.
+	// its rule names (callerRule.Record): a step's rating and experiment, an issue's plans and its
+	// attestations.
 	callerLegionDaemon
 	// callerRoleHolderDaemon admits the daemon callerLegionDaemon admits to publish the sessions that
 	// hold an issue's roles; it differs from that rule in its code and in the refusal's message,
@@ -307,8 +307,9 @@ type callerRule struct {
 	// bearer route names its own (bearerRefusalMessage). Every other kind's code is its kind's
 	// (refusalCode), and register refuses a rule of another kind that names one.
 	Refusal apicode.Code
-	// Record is the record a callerLegionDaemon route writes, as its refusal of a writer that is no
-	// daemon of the issue names it: "a step record", "a plan" (refuseNotTheDaemon).
+	// Record is the record a callerLegionDaemon or callerStepWriter route writes, as its refusal of
+	// a writer that is no daemon of the issue names it: "a step record", "a plan"
+	// (refuseNotTheDaemon).
 	Record string
 }
 
@@ -548,6 +549,9 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 //     for its person. No such credential writes an issue's records as its daemon, whatever session
 //     its body names (isIssueDaemon). Every other credential is judged by the actor its body names,
 //     once the body is read (gateCallerRuleLate).
+//   - callerStepWriter refuses nobody here: a credential that holds person is the person it acts
+//     for, whose acceptance the write's transaction holds to the issue's assignee, and every other
+//     credential is judged by the actor its body names, once the body is read (gateDaemonWriter).
 //   - callerAuthor refuses a credential that names no author (graphstore.ProvesAuthor) 403
 //     GOING_ASKER_NAMES_NOBODY: the deployment's shared token, which names nobody. The refusal
 //     comes before anything is recorded, so no run of a going request is stored and no quota is
@@ -565,8 +569,8 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 //     issue-create scope (refusesIssueCreator), before the body that names the project is read;
 //     with it off it holds nothing past the scope part.
 //   - callerSignedIn, callerPerson and callerPersonApprove hold nothing past the scope part, and
-//     callerResultsToken, callerFollower, callerSubscriptionRemover and callerProjectController
-//     give their refusal in the late part alone (callerKindFacts.lateGate).
+//     callerResultsToken, callerFollower, callerSubscriptionRemover, callerProjectController and
+//     callerProjectDaemon give their refusal in the late part alone (callerKindFacts.lateGate).
 func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule := route.Caller
 	facts := rule.Kind.facts()
@@ -697,9 +701,10 @@ func bearerRefusalMessage(refusal apicode.Code) (message string, known bool) {
 
 // refuseNotTheDaemon answers a writer of a Legion daemon's route that is no writer of the records
 // of the issue its path names, with the rule's code (refusalCode), by the rule's kind:
-// callerRoleHolderDaemon, the publication of the issue's role holders, and callerLegionDaemon, the
-// writes of its step records, their ratings, experiments and commits, and its plans, naming the
-// record the rule states (callerRule.Record) and whose.
+// callerRoleHolderDaemon, the publication of the issue's role holders; callerStepWriter, the
+// writes of a step record and of its commits, whose words name the assignee's acceptance too; and
+// callerLegionDaemon, the writes of a step's rating and experiment, of its plans and of its
+// attestations, naming the record the rule states (callerRule.Record) and whose.
 func (s *server) refuseNotTheDaemon(w http.ResponseWriter, r *http.Request, rule callerRule) {
 	key := r.PathValue(rule.Kind.facts().path)
 	daemon := legionDaemonSessionOf(key)

@@ -13,10 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// gateCallerRuleLate is the late part of the route's caller rule: the part of the two Legion
-// daemon rules and of callerOwnSession that judges the writer a body names, which runs once the
-// body is read and before the handler, and the results token's rule, the follower rule, the
-// subscription remover's rule and the project controller's rule, which wait for the project check.
+// gateCallerRuleLate is the late part of the route's caller rule: the part of the three Legion
+// daemon rules (callerLegionDaemon, callerRoleHolderDaemon, callerStepWriter) and of
+// callerOwnSession that judges the writer a body names, which runs once the body is read and before
+// the handler, and the results token's rule, the follower rule, the subscription remover's rule,
+// the project controller's rule and the project daemon's rule, which wait for the project check.
 // routeHandler wraps every row in it after the body is read where the decoder reads it
 // (readV2Body, gateV2Authorities), inside the
 // project check (withinProjectScope) and the sight gate (holdToSight), and outside the keyed layer
@@ -26,12 +27,13 @@ import (
 // the decoder does not read; every other rule returns next unwrapped. The caller is the one the
 // early part admitted (admittedCaller), and the actor is the body's actor member (bodyActor).
 //
-// The results token's rule, the follower rule, the subscription remover's rule and the project
-// controller's rule refuse a caller its credential, or its own session against the path's, already
-// tells apart, but they run here and not in the early gate because the project check answers first:
-// a credential that names another project than the path's object is answered 403 PROJECT_SCOPE
-// before the rule judges it. The early gate cannot tell that credential apart without the path's
-// project, which the project check reads. By the rule's kind:
+// The results token's rule, the follower rule, the subscription remover's rule, the project
+// controller's rule and the project daemon's rule refuse a caller its credential, or its own
+// session against the path's, already tells apart, but they run here and not in the early gate
+// because the project check answers first: a credential that names another project than the
+// path's object is answered 403 PROJECT_SCOPE before the rule judges it. The early gate cannot tell
+// that credential apart without the path's project, which the project check reads. By the rule's
+// kind:
 //
 //   - callerLegionDaemon and callerRoleHolderDaemon build the actor the write records from the
 //     caller and that member as the handler builds it (recordedActor, which requireActor runs),
@@ -39,6 +41,9 @@ import (
 //     session and a body that names none, 403 ACTOR_SESSION_MISMATCH for a body naming a writer
 //     other than the session the credential proved. Each then refuses with its code an actor that
 //     is no writer of the records of the path's issue (isIssueDaemon).
+//   - callerStepWriter passes a credential that holds person, whose acceptance the write's
+//     transaction holds to the issue's assignee, and holds every other credential as
+//     callerLegionDaemon does, with words that name both writers.
 //   - callerResultsToken refuses every credential but a CI job's results token, one that names the
 //     run it was minted for (model.Credential.ResultsOnly and CI), 403 RESULTS_SCOPE_REQUIRED. It
 //     reads no body.
@@ -58,6 +63,10 @@ import (
 //     project the path names on its own broker token (projectDaemon), and refuses every other
 //     credential 403 ROLE_HOLDER_FORBIDDEN, in the words of a clear where the body the decoder
 //     read clears the controller, and of a publication otherwise (refuseControllerWriter).
+//   - callerProjectDaemon answers a credential that names another project than the path's as a key
+//     of no project is answered (outsideProjectScopeError), and refuses every caller but that
+//     project's Legion daemon on its own broker token (projectDaemon) 403 ROLE_HOLDER_FORBIDDEN,
+//     reading no body (gateProjectDaemon).
 //   - callerOwnSession, on any other /api/v1 route, refuses a credential that proved a session and
 //     a JSON body whose actor names another writer, 403 ACTOR_SESSION_MISMATCH
 //     (bearerSessionActor), reading the actor within maxJSONRequestBytes (uploadActor). The
