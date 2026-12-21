@@ -751,6 +751,16 @@
       "test": "TestLean_ReviewReturnControls/rerun_records_evidence_at_review"
     },
     {
+      "name": "Workflow.Witnesses.Round.expiry_tells_without_settling",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewReturnControls/expiry_tells_without_settling"
+    },
+    {
+      "name": "Workflow.Witnesses.Round.sibling_recovery_keeps_approval",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewReturnControls/sibling_recovery_keeps_approval"
+    },
+    {
       "name": "Workflow.Witnesses.DraftLinked.no_linked_moves",
       "module": "Cores.Workflow.Witnesses.DraftLinked",
       "test": "TestLean_Witnesses_DraftLinked_no_linked_moves"
@@ -11374,6 +11384,24 @@
       "witness": "Workflow.Witnesses.Round.moved_link_plant_refuted",
       "test": "TestLean_ReviewReturnControls/moved_link_plant_refuted",
       "valid_test": "TestLinkedReviewReadsAndRerunAttestationAgreeWithLean"
+    },
+    {
+      "id": "review-expiry-applies-snapshot",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.expiry_tells_without_settling",
+      "witness": "Workflow.Witnesses.Round.expired_observation_plant_refuted",
+      "test": "TestLean_ReviewReturnControls/expired_observation_plant_refuted",
+      "valid_test": "TestDeferredReviewExpiryOnlyNoticesAgreesWithLean"
+    },
+    {
+      "id": "review-recovers-sibling-approval",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.sibling_recovery_keeps_approval",
+      "witness": "Workflow.Witnesses.Round.sibling_rebinding_refuted",
+      "test": "TestLean_ReviewReturnControls/sibling_rebinding_refuted",
+      "valid_test": "TestSiblingRecoveryAgreesWithLean"
     },
     {
       "id": "review-rerun-attests-at-merge",

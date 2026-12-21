@@ -5438,6 +5438,56 @@ func TestDeferredReviewExpiryOnlyNoticesAgreesWithLean(t *testing.T) {
 	}
 }
 
+func TestSiblingRecoveryAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	const bClaim = "review-sibling-implementer"
+	review := workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)}
+	start := workflow.State{
+		Issue: genIssue, Generation: 3, LastEffect: 7,
+		Tasks: []workflow.Task{
+			{ID: "a", At: 1, State: workflow.TaskRunning, Line: []workflow.LineStep{review}, Round: 7},
+			{ID: "b", At: 2, State: workflow.TaskRunning, Line: []workflow.LineStep{
+				review, {Phase: workflow.Retro, Role: workflow.Implementer, Claim: bClaim},
+				{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)},
+			}},
+		},
+		Runs: []workflow.Run{
+			caseRun("a", 1, workflow.Reviewer, 1),
+			{Task: "b", Place: 2, Role: workflow.Implementer, Claim: bClaim, Entry: 1, Given: true, PullRequest: 42},
+		},
+		PullRequest: workflow.PullRequest{Task: "a", Repo: genRepo, Number: 42, State: workflow.PullRequestOpen,
+			Head: "h2", MergeState: "behind", Checks: "unit", Approval: workflow.Approval{Yes: true, Head: "h1"}},
+	}
+	for _, id := range []string{"a", "b"} {
+		start.Rows = append(start.Rows, workflow.Row{Task: id, Place: 1, Role: workflow.Reviewer,
+			Commit: "h2", Completed: 100, Verdict: workflow.VerdictPass,
+			Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2", Entry: 1}})
+	}
+	events := []workflow.Event{workflow.NewReport(300, workflow.Report{Key: "retro-b", Task: "b", Claim: bClaim,
+		Role: workflow.Implementer, Entry: 1, Generation: 3, Serving: 3, Commit: "h2"})}
+	goStates, goEffects := goAnswers(start, events)
+	out := goStates[0]
+	if out.Tasks[0].Round != 7 || out.Tasks[1].At != 3 || !reflect.DeepEqual(out.PullRequest, start.PullRequest) {
+		t.Fatalf("retro did not enter b's merge with a's round and pull request unchanged: tasks=%+v pull=%+v effects=%+v",
+			out.Tasks, out.PullRequest, goEffects[0])
+	}
+	if d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil); err != nil || d != nil {
+		t.Fatalf("compare sibling recovery: %v %v", d, err)
+	}
+	t.Run("rebinding plant disagrees", func(t *testing.T) {
+		rebind := func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+			next, effects := goWorkflow(s, e)
+			next.PullRequest.Approval.Head = s.PullRequest.Head
+			return next, effects
+		}
+		d, err := compareWithLean(leancopy.Copy, rebind, start, events, nil)
+		if err != nil || d == nil || d.field != "State.PullRequest.Approval.Head" {
+			t.Fatalf("expected only the planted approval-head change to distinguish the comparison: %v %v", d, err)
+		}
+	})
+}
+
 func TestLinkedReviewReadsAndRerunAttestationAgreeWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
