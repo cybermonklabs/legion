@@ -336,10 +336,26 @@ sandbox, worker, out-of-memory, timeout or lost-input failure, an internal error
 adds later. A member's own compile
 error still names that member, and the comment on its issue prints the failing action's log line.
 One rule marks the whole file infrastructure, so it names no member and the cause is unknown: the
-leg's Bazel exit was other than 0, 1 or 3, so not every target ran to a result, or a target of the
-leg's verdict failed to build with an infrastructure class, no class or no log line. The writer
-reads every target of the verdict for it, before it leaves out a target whose inputs did not read
-whole and before it cuts the file to the reader's limit, so neither can drop the mark. In GitHub's
+leg's Bazel exit was other than 0, 1 or 3, so not every target ran to a result; a target of the
+leg's verdict failed to build, and the kernel's out-of-memory killer ended a process while the
+leg's Bazel run lasted, by the machine's count (`/proc/vmstat` `oom_kill`) or the job cgroup's
+(`memory.events` `oom_kill`), or neither count read; or a target of the leg's verdict failed to
+build with an infrastructure class, a spawn a signal ended (exit 128 or more), no class or no log
+line. The out-of-memory killer can end the compiler or linker that rules_go's builder runs, and
+the builder then exits 1, as it does for a compile error, so only the kernel's count tells the two
+apart. `ci-leg.sh` reads both counts before and after the run. Before the first reading it plants
+one kill, `tail /dev/zero` in a 32 MiB systemd scope. Where the kill ran, a count it does not raise
+by 1 reads as unread. Where it cannot run, as in test-browser's job container, which has no
+systemd, the counts are used as read, and the file records `oom_control: not_run (exit N)` beside
+them: that count is the same kernel counter that the other legs prove each run. The scope lies
+outside the job cgroup, so on a hosted runner the job cgroup's count reads as unread, and the
+machine's count is the one that decides. The step logs whether
+systemd-oomd or earlyoom runs, since their kills raise neither count. The out-of-memory counts
+mark no file whose failures are all failed tests: R5 names the member a failed test reaches. A
+test that the out-of-memory killer ends directly still names the member whose change reaches it.
+The file records each count's rise as `oom_kills`, null where it could not be read. The writer
+reads every target of the verdict for the rule, before it leaves out a target whose inputs did not
+read whole and before it cuts the file to the reader's limit, so neither can drop the mark. In GitHub's
 merge queue, ci-ok reads the same file, so an infrastructure failure that no member reaches fails
 ci-ok, and GitHub removes the group's pull request from the queue rather than merge it on a run
 that did not test it.
