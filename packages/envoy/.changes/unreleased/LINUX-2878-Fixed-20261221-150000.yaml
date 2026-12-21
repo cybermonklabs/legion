@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A search whose statement runs past its bound now ends that statement at the bound and answers
+  its fallback, the capped read's hits marked as a lower bound or its keyword hits, where before
+  a search at a past time could fail with an internal error instead. Each statement's bound counted
+  from the statement's own start, after its transaction's settings and the description of a
+  statement the connection had not seen, so at production's round trip to Postgres the
+  transaction's own bound, 250 ms past the statement's, ended the connection first. Each long
+  statement of a search transaction now ends at the end of its transaction's bound, as Postgres's
+  clock reads it, set right before the statement in the same round trip; a search at a past time
+  sends its transaction's settings in one round trip where it sent one each.
+time: 2026-12-21T15:00:00Z
+custom:
+    Issue: LINUX-2878
