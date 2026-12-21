@@ -185,9 +185,9 @@ func consumerNames(t testing.TB, stream jetstream.Stream) []string {
 	return names
 }
 
-// fixedNames are the three names the daemon of project creates on fixed names.
+// fixedNames are the names the daemon of project creates through OpenConsumers on fixed names.
 func fixedNames(project string) []string {
-	return []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}
+	return []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project), NoticeReportConsumerName(project)}
 }
 
 // isFresh reports whether physical is a fresh name of logical: logical, '~' and a NUID.

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,12 +63,17 @@ func (r *acceptanceRig) sweepWith(at, stepped time.Time, apply func(context.Cont
 }
 
 // deliver runs the outbox once at the moment at over the rig's due rows, as the daemon's executor
-// does, with publisher answering each publish and the owner's claim supervised idle in its session.
+// does, with publisher answering each publish and the owner's claim supervised idle in its session,
+// and settles with Envoy's receipt each notice the publish left held: a publish its holder answered
+// 200 holder ends its notice only on that receipt (the core's stored answer), which this rig's
+// publisher does not send of its own.
 func (r *acceptanceRig) deliver(at time.Time, publisher outboxNotices) {
 	r.t.Helper()
-	if err := r.runner(&heldClock{at: at}, publisher).RunOnce(r.ctx); err != nil {
+	runner := r.runner(&heldClock{at: at}, publisher)
+	if err := runner.RunOnce(r.ctx); err != nil {
 		r.t.Fatalf("run the outbox at %s: %v", at.Format(time.RFC3339), err)
 	}
+	sessionsTakeDelivered(r.t, runner, deliveredBy(publisher), at)
 }
 
 // runner is the daemon's executor on clock, with publisher answering each publish and the owner's
@@ -80,7 +85,9 @@ func (r *acceptanceRig) runner(clock *heldClock, publisher outboxNotices) *outbo
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-owner"}, ""); err != nil {
 		r.t.Fatalf("supervise the owner's claim: %v", err)
 	}
-	return ownerRunner(r.pool, r.records, publisher, sup, clock.Now)
+	runner := ownerRunner(r.pool, r.records, publisher, sup, clock.Now)
+	runner.alerts = alertRouteTo(r.t, &syncBuffer{}, &pubsubStandin{})
+	return runner
 }
 
 // laterFinish is the record store with each finish of an outbox row moved by later: clock moves on
@@ -288,8 +295,9 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 }
 
 // A notice refused at its publish is no telling, and its end opens a silence of its own: the real
-// sweep's owner-step is answered, in one row each, 403 publish_denied, 403 capability, and 504
-// receipt_timeout until its copies are spent (noticeReholdDelays), so its last row finishes
+// sweep's owner-step is answered, in one row each, 403 publish_denied and 403 capability, which the
+// notice core writes on its issue at once, and 504 receipt_timeout, which it publishes again while
+// a minute of Envoy's keep is left and writes on its issue at its bound. Each row finishes
 // undelivered at T and writes owner_notice_ended_at. The cause then clears, with no turn of the
 // owner and no relaunch. A pass before T plus the bound queues nothing, and the first pass after it
 // queues exactly one owner-step, which is published.
@@ -306,7 +314,7 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 			notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish under this listener's own permissions"})},
 		{name: "403 capability", refusal: fmt.Errorf(`publish notice: listener returned 403 Forbidden: {"reason":"capability","holder":"ses-owner"}: %w`,
 			notify.ErrRefusedByHolder{Holder: "ses-owner"})},
-		{name: "504 receipt_timeout until its copies are spent", refusal: confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner")},
+		{name: "504 receipt_timeout until Envoy's keep ends", refusal: confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -320,7 +328,7 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 				if told, _ := r.told(); told == 0 {
 					break
 				}
-				if attempt > len(noticeReholdDelays)+1 {
+				if attempt > 3 {
 					t.Fatalf("the refused owner-step is still queued after %d attempts", attempt)
 				}
 				r.deliver(at, publisher)
@@ -424,31 +432,20 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	return &endCase{ownerBase: base, sup: sup, key: key, architect: architect, clock: &heldClock{at: base.at}}
 }
 
-// deliver queues notice, an owner-step of run 1, and runs the outbox once over it, which finishes
-// its row and queues no copy.
+// deliver queues notice, an owner-step of run 1, and runs the outbox over it: the run publishes it
+// or writes it on its issue, Envoy's receipt settles a publish its holder answered 200 holder, and
+// a run more posts the message the notice core wrote a moved notice on its issue as. No row is left.
 func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
 	c.t.Helper()
 	enqueueOutbox(c.t, c.pool, c.records, mustOutboxRow(c.t, c.key, notice, c.at.Add(-time.Minute)))
-	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(context.Background()); err != nil {
+	runner := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now)
+	runner.alerts = alertRouteTo(c.t, &syncBuffer{}, &pubsubStandin{})
+	if err := runner.RunOnce(context.Background()); err != nil {
 		c.t.Fatalf("run the outbox: %v", err)
 	}
+	sessionsTakeDelivered(c.t, runner, deliveredBy(publisher), c.clock.Now())
 	if rows := outboxRows(c.t, c.pool); rows != 0 {
 		c.t.Fatalf("%d rows are left after the owner-step's end, want none", rows)
-	}
-}
-
-// rehold is an earlier listener's report of a failed forward of the owner-step of run 1 (row 1),
-// which comes after that row finished, answered as the outbox answers it (reholdNotice): no copy
-// is queued.
-func (c *endCase) rehold() {
-	c.t.Helper()
-	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), row: 1, architect: c.architect}
-	if err := ownerRunner(c.pool, c.records, &outboxPublisher{}, c.sup, c.clock.Now).reholdNotice(context.Background(), reported,
-		notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
-		c.t.Fatalf("re-hold the owner-step: %v", err)
-	}
-	if rows := outboxRows(c.t, c.pool); rows != 0 {
-		c.t.Fatalf("%d rows are queued after the report, want no copy", rows)
 	}
 }
 
@@ -456,16 +453,15 @@ func (c *endCase) rehold() {
 // written in the transaction that finished it (finish, finishOwnerStep): each row drives the
 // owner-step of an open run of an acceptance to one end. The rows are the telling, published at T
 // and finished half the bound later, which ends at its finish and not at its publish, and each
-// end of a row without a telling: (a) the last copy of a receipt_timeout re-send, not held again;
-// (b) a copy not held again because its architect stopped with its finished tree, which an earlier
-// listener reports after the row finished, an hour later, so the end stays the finish; (c) a
-// holder that refuses the delivery mode; (d) NATS that denies the listener the forward; (e) no
-// holder, where the architect will not hold its role again; (f) an issue with no architect; (g) an
-// architect stopped with its finished tree; (h) a step that no longer runs; (i) the listener's
-// refusal of the message itself, which ends the row in finishRefused rather than in finish
-// (endRefused). A last row holds a stale notice: run 2 of the acceptance started while the
-// owner-step of run 1 was queued, and the end of the notice of run 1 leaves owner_notice_ended_at
-// of run 2 as it was, so the owner's silence over run 2 still runs from its own moments.
+// end of a row without a telling, where the notice core writes the notice on its issue with one
+// alert: (a) a holder that refuses the
+// delivery mode; (b) NATS that denies the listener the forward; (c) an architect that will not hold
+// its role again; (d) an issue with no architect; (e) an architect stopped with its finished tree;
+// (f) the listener's refusal of the message itself; and (g) a step that no longer runs, which
+// finishes before the core raises it. A last row holds a stale notice: run 2 of the acceptance
+// started while the owner-step of run 1 was queued, and the end of the notice of run 1 leaves
+// owner_notice_ended_at of run 2 as it was, so the owner's silence over run 2 still runs from its
+// own moments.
 //
 // The controls: an end path that finishes its row outside the finish leaves its row's end
 // unwritten; an end written at the publish fails the telling, which then holds T; and a write not
@@ -494,30 +490,18 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{})
 				return c.at.Add(ownerBound / 2)
 			}},
-		{name: "(a) the last copy of a receipt_timeout re-send", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
-			end: func(c *endCase) time.Time {
-				c.deliver(ownerStepOf("default", 1, len(noticeReholdDelays)), &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner")})
-				return c.at
-			}},
-		{name: "(b) a copy whose architect stopped with its finished tree, reported after its row finished", shape: endAtLingering, starts: 1,
-			end: func(c *endCase) time.Time {
-				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{})
-				c.clock.advance(time.Hour)
-				c.rehold()
-				return c.at
-			}},
-		{name: "(c) a holder that refuses the delivery mode", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
+		{name: "(a) a holder that refuses the delivery mode", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
 			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrRefusedByHolder{Holder: "ses-owner"})})},
-		{name: "(d) NATS denies the listener the forward", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
+		{name: "(b) NATS denies the listener the forward", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
 			end: endsAt(&outboxPublisher{err: denied})},
-		{name: "(e) no holder, and the architect will not hold its role again", shape: endAtOwn, state: supervise.StateFailed, starts: 1,
+		{name: "(c) the architect will not hold its role again", shape: endAtOwn, state: supervise.StateFailed, starts: 1,
 			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 404 Not Found: %w", notify.ErrNoHolder)})},
-		{name: "(f) an issue with no architect", shape: endAtUnroutable, starts: 1, end: endsAt(&outboxPublisher{})},
-		{name: "(g) an architect stopped with its finished tree", shape: endAtLingering, starts: 1, end: endsAt(&outboxPublisher{})},
-		{name: "(h) a step that no longer runs", shape: endAtHeld, state: supervise.StateIdle, starts: 1, end: endsAt(&outboxPublisher{})},
-		{name: "(i) the listener refuses the message itself", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
+		{name: "(d) an issue with no architect", shape: endAtUnroutable, starts: 1, end: endsAt(&outboxPublisher{})},
+		{name: "(e) an architect stopped with its finished tree", shape: endAtLingering, starts: 1, end: endsAt(&outboxPublisher{})},
+		{name: "(f) the listener refuses the message itself", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
 			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 413 Request Entity Too Large: %w",
 				notify.ErrMessageRefused{Status: 413, Message: "too large to publish whole: an envelope of 1114573 bytes against the server's max payload of 1048576 bytes"})})},
+		{name: "(g) a step that no longer runs", shape: endAtHeld, state: supervise.StateIdle, starts: 1, end: endsAt(&outboxPublisher{})},
 		{name: "a stale notice of run 1 after run 2 started", shape: endAtOwn, state: supervise.StateIdle, starts: 2,
 			end: func(c *endCase) time.Time {
 				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{err: denied})
@@ -536,55 +520,66 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 }
 
 // A child's owner-step goes to the child's own architect (noticeArchitect's record.OwnerClaim),
-// never to the architect above it. While the child's own architect holds no role (suspended by
-// the operator), and the root's architect is up, the publish goes to the child's own architect's
-// role topic, the listener answers that no session holds it, and the row waits for that claim
-// (its claim has not ended). Once the child's own architect runs, the row is published to that
-// claim's role topic and finishes. No publish goes to the root's architect.
+// never to the architect above it, while the root's architect is up: once the child's own
+// architect runs, the row is published to that claim's role topic, and no publish goes to the
+// root's architect.
+//
+// Restated for the notice core: before it, while the child's own architect held no role
+// (suspended by the operator), the row waited for that claim and was published once it ran.
+// Under the core an operator-suspended architect cannot take the notice, so the core writes it on
+// the child's issue at once with one alert (CHECK's planted row F1), and nothing is published to
+// either architect. A published row ends at Envoy's receipt, where before it ended at the publish.
 //
 // The control: the route of every other notice (record.OwningArchitect) publishes the row to the
-// root's architect at the first run, where it finishes.
+// root's architect.
 func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	t.Parallel()
-	c := newEndCase(t, endAtChild, supervise.StateSuspended, 1)
 	rootArchitect := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
-	superviseRoot := func(sup *supervisor) {
+	superviseRoot := func(t *testing.T, sup *supervisor) {
+		t.Helper()
 		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: rootArchitect, Project: "legion", Tree: "LEGION-208",
 			Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-root"}, ""); err != nil {
 			t.Fatalf("supervise the root's architect: %v", err)
 		}
 	}
-	superviseRoot(c.sup)
-	enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
-	own := notify.RoleTopicPrefix + string(c.architect)
-	publisher := &outboxPublisher{err: fmt.Errorf("publish notice: listener returned 404 Not Found: %w", notify.ErrNoHolder)}
-	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the outbox: %v", err)
-	}
-	if topics, rows := publisher.topics(), outboxRows(t, c.pool); !slices.Equal(topics, []string{own}) || rows != 1 {
-		t.Fatalf("while the child's own architect holds no role the outbox published to %q and holds %d rows, want one publish to %s and the row waiting",
-			topics, rows, own)
-	}
-
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	superviseRoot(sup)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: c.architect, Project: "legion", Tree: "LEGION-208", Issue: c.key,
-		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-owner"}, ""); err != nil {
-		t.Fatalf("supervise the child's own architect: %v", err)
-	}
-	c.sup = sup
-	c.clock.advance(time.Hour)
-	publisher.refuseWith(nil)
-	if err := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now).RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the outbox: %v", err)
-	}
-	published := publisher.publishes()
-	if len(published) != 2 || published[1].topic != own || published[1].message != "owner-step on "+c.key {
-		t.Fatalf("once the child's own architect runs the outbox published %+v, want the owner-step on %s to %s", published, c.key, own)
-	}
-	if rows := outboxRows(t, c.pool); rows != 0 {
-		t.Fatalf("%d rows are left after the publish, want none", rows)
-	}
+	t.Run("its own architect suspended by the operator", func(t *testing.T) {
+		t.Parallel()
+		c := newEndCase(t, endAtChild, supervise.StateSuspended, 1)
+		superviseRoot(t, c.sup)
+		enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
+		publisher := &outboxPublisher{}
+		runner := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now)
+		for run := range 2 {
+			if err := runner.RunOnce(context.Background()); err != nil {
+				t.Fatalf("run %d of the outbox: %v", run, err)
+			}
+		}
+		posts := runner.dispatch.(*noticeDispatch).postsOn(c.key)
+		if topics := publisher.topics(); len(topics) != 0 || len(posts) != 1 || !strings.Contains(posts[0], "owner-step: ") || outboxRows(t, c.pool) != 0 {
+			t.Fatalf("while the child's own architect is suspended the outbox published to %q, wrote %q on %s and holds %d rows; want nothing published, the owner-step written on the child's issue once and the row ended",
+				publisher.topics(), posts, c.key, outboxRows(t, c.pool))
+		}
+	})
+	t.Run("its own architect running", func(t *testing.T) {
+		t.Parallel()
+		c := newEndCase(t, endAtChild, supervise.StateIdle, 1)
+		superviseRoot(t, c.sup)
+		enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
+		own := notify.RoleTopicPrefix + string(c.architect)
+		publisher := &outboxPublisher{}
+		runner := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now)
+		if err := runner.RunOnce(context.Background()); err != nil {
+			t.Fatalf("run the outbox: %v", err)
+		}
+		published := publisher.publishes()
+		if len(published) != 1 || published[0].topic != own || published[0].message != "owner-step on "+c.key {
+			t.Fatalf("with the child's own architect running the outbox published %+v, want the owner-step on %s to %s alone", published, c.key, own)
+		}
+		sessionsTakeDelivered(t, runner, publisher.delivered(), c.clock.Now())
+		if rows := outboxRows(t, c.pool); rows != 0 {
+			t.Fatalf("%d rows are left after Envoy's receipt, want none", rows)
+		}
+	})
 }
 
 // backstop_minutes is below worker_silence_minutes, and the owner reported no wait. The backstop

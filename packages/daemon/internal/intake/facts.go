@@ -3237,6 +3237,24 @@ const (
 	ListenerWakeReady    = "listener_ready"
 )
 
+// NoticeReport identifies a kept notice's receipt or dead letter from the Envoy listener. Role is
+// the recipient's claim token; Key is the sender's original key and Report is the envelope ID.
+// At is the listener's time, bounded by the intake clock.
+type NoticeReport struct {
+	Kind   string
+	Role   string
+	Key    string
+	At     time.Time
+	Report string
+}
+
+func (NoticeReport) namedIssue() (string, bool) { return "", false }
+
+const (
+	NoticeReportExpired = "dead_letter"
+	NoticeReportTaken   = "receipt"
+)
+
 // PodBackstopDue is one armed backstop of a released pod coming due (the pod_wake_backstops row
 // at its due_at): the phase worker it names is woken whatever else did or did not happen since
 // the release. It is never decoded from an event — the daemon's own pass reads the due rows and

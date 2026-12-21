@@ -6,8 +6,9 @@
 // An alert is always written to the daemon's log as one alert line. Where the deployment names an
 // alert topic (TopicVariable), the alert is also published to that Pub/Sub topic as a program's
 // notification (programNotification), the JSON object agent-infra's alert sink reads from a program
-// that publishes to an alert route itself, and posts as one line for each key and day. A publish
-// that fails is the caller's error, so the caller tries the alert again rather than lose it.
+// that publishes to an alert route itself. The sink groups ordinary alerts by key and UTC day.
+// An alert can request one post across days from a sink that supports it. A publish that fails
+// is the caller's error, so the caller tries the alert again rather than lose it.
 package alertline
 
 import (
@@ -65,6 +66,10 @@ type Alert struct {
 	URL     string
 	Key     string
 	Text    string
+
+	// OncePerNotice sends the project-qualified Key as once_id for a sink that supports it.
+	// Set it only when Key names one notice and stays the same on every retry.
+	OncePerNotice bool
 }
 
 // Log writes alert as one entry at WARN, its fields beside the message, the role left out where
@@ -156,11 +161,11 @@ const alertsPage = "https://cybermonklabs.github.io/legion/legion/running-legion
 // agent-infra, the one origin besides Cloud Monitoring and Datadog that the sink reads; level
 // notification, which the sink posts as a line in the route's channel; the kind, the issue, the
 // role and any detail as the line's subject, and alert.URL (or alertsPage when empty) as its link;
-// the program, this project's daemon; the key, the alert's key under the daemon's project, which
-// the sink claims with the day, so a publish repeated within the day posts once; and state firing,
-// since an alert of the daemon never clears. The summary and the whole text as the instructions
-// ride beside them for a reader that takes them, such as the sink's older path to an Envoy role;
-// the line names neither, so the text stays whole in the daemon's alert line.
+// the program, this project's daemon; the key, the alert's key under the daemon's project; once_id,
+// the same key only when the alert opts in; and state firing, since a daemon alert never clears.
+// A sink that supports once_id claims it without the day. The summary and the whole text as the
+// instructions ride beside them for a reader that takes them, such as the sink's older path to
+// an Envoy role. The line names neither, so the text stays whole in the daemon's alert line.
 func (r *Route) programNotification(alert Alert) map[string]string {
 	summary := alert.Kind + " on " + alert.Issue
 	if alert.Role != "" {
@@ -173,15 +178,20 @@ func (r *Route) programNotification(alert Alert) map[string]string {
 	if alert.URL != "" {
 		link = alert.URL
 	}
-	return map[string]string{
+	key := "legion/" + r.project + "/" + strings.TrimPrefix(alert.Key, "/")
+	notification := map[string]string{
 		"origin":       "agent-infra",
 		"level":        "notification",
 		"subject":      "Legion daemon of " + r.project + ": " + summary,
 		"url":          link,
 		"program":      "Legion daemon of " + r.project,
-		"key":          "legion/" + r.project + "/" + strings.TrimPrefix(alert.Key, "/"),
+		"key":          key,
 		"state":        "firing",
 		"summary":      summary,
 		"instructions": alert.Text,
 	}
+	if alert.OncePerNotice {
+		notification["once_id"] = key
+	}
+	return notification
 }

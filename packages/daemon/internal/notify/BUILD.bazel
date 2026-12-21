@@ -19,6 +19,19 @@ go_library(
     ],
 )
 
+# keep
+filegroup(
+    name = "publish_capture_fixtures",
+    srcs = glob([
+        "testdata/publish/*.json",
+        "testdata/publish/*.request.json.gz",
+        "testdata/publish-kept/*.json",
+        "testdata/publish-kept/*.request.json.gz",
+        "testdata/publish-kept/listener.rev",
+    ]),
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
 go_test(
     name = "notify_test",
     srcs = [
@@ -27,6 +40,7 @@ go_test(
         "envelope_role_field_test.go",
         "notify_test.go",
         "publish_answers_test.go",
+        "publish_kept_answers_test.go",
         "publish_request_test.go",
         "role_holder_test.go",
         "session_test.go",

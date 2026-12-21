@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 // roleKeepSweepHandovers is how many handovers one listener's sweep runs at once. A pass reads
@@ -36,13 +37,13 @@ import (
 const roleKeepSweepHandovers = 16
 
 // keptCopySweepWarnAge is how old the copy a pass holds the next pass's walk at may be before
-// the pass names the role whose lane holds it at WARN (keptRoleSweep.advance): an hour after the
-// copy's keep window, with a minimum of two hours even for a shorter keep. An hour gives the
-// sweep's handovers twelve passes to end the copy. A copy that waits inside its window holds
+// the pass names the role whose lane holds it at WARN (keptRoleSweep.advance): the shared expiry
+// allowance after the copy's keep window, with a minimum age of two hours even for a shorter keep.
+// The allowance gives the sweep's handovers twelve passes to end the copy. A copy inside its window holds
 // the walk for up to that window and one interval, so a copy this old is one no handover ends,
 // and every pass meanwhile walks every kept copy stored since.
 func keptCopySweepWarnAge(window time.Duration) time.Duration {
-	return max(window, roleKeepWindow) + time.Hour
+	return max(window, roleKeepWindow) + roleholder.KeptCopyExpiryLag
 }
 
 // roleKeepWakeMargin is the time a copy leaves for a role woken by the sweep (raiseKeptRoleWake)

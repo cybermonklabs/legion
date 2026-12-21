@@ -54,6 +54,11 @@ var ErrNoHolder = errors.New("no live session holds the role")
 // again rather than acting on a death: the session answers for itself once its heartbeats land.
 var ErrHolderUnresponsive = errors.New("the role's holder is unresponsive")
 
+// ErrAnswerLost means a kept notice may have reached the listener even though its answer did
+// not arrive intact or it returned 503 maybe_stored. The sender waits for a report instead of
+// risking a second delivery.
+var ErrAnswerLost = errors.New("the listener's answer to a kept publish was lost")
+
 // ReasonHolderLapsed is the listener's 404 reason for a role whose holder is past its live window,
 // and StateUnresponsive the `holder_state` it carries while that holder is inside the gone horizon
 // (writeRoleHolderError, packages/envoy/cmd/listener/api.go). A 404 that names no `holder_state` is
@@ -166,11 +171,26 @@ type Publisher interface {
 	PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (kept bool, err error)
 }
 
+// Delivery is the listener's answer: the session it stored the notice for, if named, or that
+// it kept the notice for the role's next holder.
+type Delivery struct {
+	Holder string
+	Kept   bool
+}
+
 // HTTPPublisher calls the Envoy listener's publish route.
 type HTTPPublisher struct {
-	baseURL string
-	token   string
-	client  *http.Client
+	baseURL       string
+	token         string
+	client        *http.Client
+	sourceSession string
+}
+
+// WithSourceSession sets the sender of PublishKeptNotice before the publisher is shared.
+// The listener reports the disposition of the daemon's own notices to that daemon's project.
+func (p *HTTPPublisher) WithSourceSession(session string) *HTTPPublisher {
+	p.sourceSession = session
+	return p
 }
 
 // New creates a publisher for one Envoy listener. token is the listener's bearer
@@ -200,8 +220,8 @@ func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublishe
 // listener to keep the message for the role's next live holder. It answers the session the
 // listener's 200 names as the holder it stored the message for (storedFor).
 func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error) {
-	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, false)
-	return answer.holder, err
+	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, false, 0, false)
+	return answer.Holder, err
 }
 
 // PublishKept posts the envelope as Publish does, but with keep: true: a role message that no
@@ -230,52 +250,64 @@ func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payl
 // holder, a repeat — a caller's retry after a 202 it never read — is forwarded again, so a kept
 // publish reaches its holder at least once, and can reach it twice.
 func (p *HTTPPublisher) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (bool, error) {
-	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, true)
-	return answer.kept, err
+	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, true, 0, false)
+	return answer.Kept, err
 }
 
-// published is what a publish the listener accepted says (HTTPPublisher.publish): whether the
-// listener kept the message rather than delivering it, and the holder it stored a delivered one for.
-type published struct {
-	kept   bool
-	holder string
+// PublishKeptNotice publishes to a project-scoped role topic and asks the listener to keep
+// the notice for keepFor in whole minutes, under the configured daemon session. A 200 names
+// the holder it stored the notice for, if known; a 202 means the listener kept it. A refusal
+// retains Publish's typed error, except that an uncertain answer wraps ErrAnswerLost.
+func (p *HTTPPublisher) PublishKeptNotice(ctx context.Context, topic, message string, payload any, dedupeKey string, keepFor time.Duration) (Delivery, error) {
+	return p.publish(ctx, topic, message, payload, dedupeKey, true, keepFor, true)
 }
 
-// publish is the one body of Publish and PublishKept: it posts the envelope with keep as the
-// request's keep field, and answers what the listener's acceptance said (published). Only a publish
-// that asked to keep reads a 202 as kept; every other answer that is not a 200 is the refusal it
-// maps to (publishRefusal). Each publish sends handoff: false (listenerwire.MessageBody.Handoff),
+// publish sends the request shared by Publish, PublishKept and PublishKeptNotice. Only the
+// notice protocol asks for reports by naming the daemon's session and keep window.
+// A 202 counts as kept only if the request asked to keep. Each publish sends handoff: false
+// (listenerwire.MessageBody.Handoff),
 // so the listener never hands a notice to a stopped agent's daemon (optedOutOfHandoff,
 // packages/envoy/cmd/listener): a handed-off notice would answer 200, and an owner-step that the
 // owner's own turn never heard would then read as told (the outbox's ownerStepTold).
-func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, keep bool) (published, error) {
+func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, keep bool, keepFor time.Duration, notice bool) (Delivery, error) {
 	// The listener carries a payload as a JSON document in a string
 	// (listenerwire.MessageBody.Payload); an object there is refused as invalid JSON.
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return published{}, fmt.Errorf("encode notice payload for %s: %w", topic, err)
+		return Delivery{}, fmt.Errorf("encode notice payload for %s: %w", topic, err)
 	}
 	payloadText := string(encoded)
-	body, err := json.Marshal(listenerwire.PublishRequest{
+	request := listenerwire.PublishRequest{
 		MessageBody: listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
 		Topic:       topic,
 		Keep:        &keep,
-	})
+	}
+	if notice {
+		request.SourceSession = p.sourceSession
+		if keepFor > 0 {
+			request.KeepFor = fmt.Sprintf("%dm", int64(keepFor/time.Minute))
+		}
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
-		return published{}, fmt.Errorf("encode notice for %s: %w", topic, err)
+		return Delivery{}, fmt.Errorf("encode notice for %s: %w", topic, err)
 	}
 	route := p.baseURL + "/v1/messages/publish"
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
 	if err != nil {
-		return published{}, fmt.Errorf("build notice publish request for %s: %w", topic, redact.RequestError(listenerServer, route, err))
+		return Delivery{}, fmt.Errorf("build notice publish request for %s: %w", topic, redact.RequestError(listenerServer, route, err))
 	}
-	request.Header.Set("Content-Type", "application/json")
+	httpRequest.Header.Set("Content-Type", "application/json")
 	if p.token != "" {
-		request.Header.Set("Authorization", "Bearer "+p.token)
+		httpRequest.Header.Set("Authorization", "Bearer "+p.token)
 	}
-	response, err := p.client.Do(request)
+	response, err := p.client.Do(httpRequest)
 	if err != nil {
-		return published{}, fmt.Errorf("publish notice to %s: %w", topic, redact.RequestError(listenerServer, route, err))
+		err = fmt.Errorf("publish notice to %s: %w", topic, redact.RequestError(listenerServer, route, err))
+		if notice {
+			err = fmt.Errorf("%w: %w", ErrAnswerLost, err)
+		}
+		return Delivery{}, err
 	}
 	defer response.Body.Close()
 	op := fault.EnvoyPublish
@@ -285,18 +317,29 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	answer, _ := fault.EnvoyStatus(op, response.StatusCode)
 	switch answer {
 	case fault.EnvoyWithBody:
-		return published{holder: storedFor(response.Body)}, nil
+		return Delivery{Holder: storedFor(response.Body)}, nil
 	case fault.EnvoyKept:
-		return published{kept: true}, nil
+		return Delivery{Kept: true}, nil
 	}
 	answered, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
 	if readErr != nil {
-		// Part of a refusal is no refusal: which one it was, a role nobody holds among them,
-		// is unknown, so it is the failure a request that never got its answer is.
-		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
+		// The part of a refusal we read may not say whether the message was stored.
+		err := unreadAnswer("publish notice to "+topic, response.Status, readErr)
+		if notice {
+			err = fmt.Errorf("%w: %w", ErrAnswerLost, err)
+		}
+		return Delivery{}, err
 	}
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
-	return published{}, publishRefusal(op, response.StatusCode, answered, refusal)
+	if notice && maybeStored(response.StatusCode, answered) {
+		return Delivery{}, fmt.Errorf("%w: %w", ErrAnswerLost, refusal)
+	}
+	return Delivery{}, publishRefusal(op, response.StatusCode, answered, refusal)
+}
+
+func maybeStored(status int, body []byte) bool {
+	var answer listenerwire.APIError
+	return status == http.StatusServiceUnavailable && json.Unmarshal(body, &answer) == nil && answer.Code == listenerwire.CodeMaybeStored
 }
 
 // storedFor is the session a publish's 200 names as the holder the listener stored the message

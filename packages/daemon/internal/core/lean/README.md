@@ -14,8 +14,13 @@ Lean proves the core's theorems over the copy.
 - `Cores/Codec.lean`: the byte encoding Go's `internal/core/leancodec` shares, the proof that its reader undoes its writer (`Codec.Wire`), and the marks of the round trip (`Codec.Mark`).
 - `Cores/Core/Link.lean`: the round trip of the leaf's types. The `step-daemon` entry runs the `leancodec` round trips and `leancopy` theorem checks.
 - `Cores/<Core>/`: one core's copy: its types, their `Wire` and `Mark` instances, its step, its `Link` module, its theorems and its planted faults.
+  The notice model (`Cores/Notice`) uses natural numbers for notice IDs, roles and times.
+  The Go codec assigns numbers to notice IDs and roles in the order it encounters them.
+  When the step moves a notice on from its recipient, it emits an issue-page write and one alert rather than sending it to another agent.
+  No notice starts the controller. `Cores.Notice.Carrier` reports a contribution to the shared project outage if the runner reports that either the issue write or alert failed.
+  `Cores/Notice/Spec.lean` states the premises the step cannot enforce itself, including how soon a publish gets an answer and the bound on expiration lag used with Envoy's keep duration.
 - `entries/<id>.json`: one file per step entry, which `cores.bzl` makes the targets `<id>_archive`, `<id>_link`, `<id>_test`, `<id>_seeded_test` and `<id>_fuzz_test` of (`step-workflow` gives `step_workflow_test`); `BUILD.bazel`'s `go_tests` names the Go test targets of each entry's `go.packages`.
-- `entries/models/<id>.json`: one file per Lean model that has no Go copy to compare, such as the issue tree's (`Cores/Tree`): its `id` and its `lean.modules`. `models_test` holds every model's modules built, so a broken proof or `#guard_msgs` line fails it; no model entry at all fails it as UNKNOWN.
+- `entries/models/<id>.json`: each lists Lean modules to build without a Go comparison. `models_test` builds the issue tree and notice models, including their proofs and planted faults. A broken proof or `#guard_msgs` fails the target; no model entry at all fails it as UNKNOWN.
 - `entries/harness/harness.json`: the harness every copy links: its `lean.modules`, its `lean.archive` and its `go.packages`, which `harness_test` runs.
 - `modules.bzl`: every module and what it imports, and each entry's modules, which `leancores` writes from the Lean files' imports and the entry files (`go run ./internal/core/lean/leancores generate`, in `packages/daemon`); `leancores_test` fails while it is stale, so no BUILD line names a module.
 - `cores.bzl`, `lean-module.sh` and `entry-test.sh`: the Bazel targets, below.
@@ -76,7 +81,8 @@ The copies import `Init` only, so no `libLean` is linked.
 
 An `Int64` is 8 bytes, little-endian two's complement.
 A `Bool` is one byte, 0 or 1.
-A count, a string's byte length or a list's length, is an unsigned LEB128 varint.
+A count, a string's byte length or a list's length, is an unsigned LEB128 varint, and so is a model's `Nat`, which Go's `leancodec` reads up to the largest `int64`.
 A string is its count and its UTF-8 bytes; both readers refuse bytes that are not UTF-8, since a Lean `String` holds only UTF-8, so a comparison's generator writes only UTF-8.
 A list is its count and its elements in the order the Go keeps them, so nil and empty encode the same.
 A struct is its fields in the order Go declares them.
+A model's constructor is its index, as a count, then its fields in the order the model declares them.

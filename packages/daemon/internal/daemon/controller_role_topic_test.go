@@ -258,15 +258,9 @@ func TestAControllerNoticeWaitsWhileTheRolesLiveHolderIsNotTheRegisteredSession(
 	}
 }
 
-// The no-registration half of controllerHolds: with no controller registered, a controller notice
-// waits, and its wait stays at DEBUG past waitWarnAttempts, where a wait on a registered
-// controller turns into a warning: the liveness sweep already says no controller is registered
-// (controllerNotRegistered), and each waiting row would otherwise repeat it every minute. The
-// listener names a live holder, so a wait the registration did not decide would publish.
-//
-// The control (the pull request records the run): the wait on no registration made a plain wait
-// rather than a routine one (routineWaiting) logs the row's eighth attempt at WARN.
-func TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug(t *testing.T) {
+// A live Envoy holder of the controller role does not replace the project's registration.
+// Without that registration a direct report belongs on the issue and alerts once.
+func TestAControllerNoticeWithNoControllerRegisteredIsWrittenOnItsIssue(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -276,29 +270,22 @@ func TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug(t *testing.T) {
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, clock))
-	if _, err := pool.Exec(context.Background(), "update outbox set attempts = $1", waitWarnAttempts); err != nil {
-		t.Fatalf("age the row to attempt %d: %v", waitWarnAttempts, err)
-	}
 	var logged syncBuffer
-	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})), pool: pool,
-		dispatchProject: "LEGION", records: records, notices: notify.New(server.URL, ""), project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+	log := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	board := &postingDispatch{t: t}
+	alerts := &pubsubStandin{}
+	runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: notify.New(server.URL, ""), project: "legion",
+		now: func() time.Time { return clock }, dispatch: board, alerts: alertRouteTo(t, &logged, alerts), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
 	if got := listener.publishedTopics(); len(got) != 0 {
 		t.Fatalf("published to %v with no controller registered, want nothing", got)
 	}
-	if rows := outboxRows(t, pool); rows != 1 {
-		t.Fatalf("%d outbox rows, want the notice's row kept", rows)
-	}
-	var waits []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, `msg="outbox row waits"`) {
-			waits = append(waits, line)
-		}
-	}
-	if len(waits) != 1 || !strings.Contains(waits[0], "level=DEBUG") || !strings.Contains(waits[0], "waits for a controller to register") {
-		t.Fatalf("logged the waits %q, want one at DEBUG naming the missing registration at attempt %d", waits, waitWarnAttempts)
+	_, accepted := alerts.state()
+	if left := outboxRows(t, pool); left != 0 || board.postsTo("LEGION-2") != 1 || len(accepted) != 1 {
+		t.Fatalf("no registered controller: %d rows left, %d issue posts and %d alerts; want zero, one and one",
+			left, board.postsTo("LEGION-2"), len(accepted))
 	}
 }
 

@@ -161,6 +161,43 @@ func TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification(t *testi
 	}
 }
 
+func TestARoutePublishesOneNoticeIDForRepeatedSends(t *testing.T) {
+	t.Parallel()
+	topics := &fakeTopics{}
+	server := httptest.NewServer(topics)
+	defer server.Close()
+	var logged bytes.Buffer
+	route := routeTo(t, &logged, server, "projects/scratch-project/topics/alerts-to-slack")
+
+	alert := Alert{Project: "INFRA", Kind: "notice-fallback", Issue: "INFRA-27",
+		Key: "/notice/42/fallback", OncePerNotice: true}
+	texts := []string{"first fallback event", "second fallback event"}
+	for _, text := range texts {
+		alert.Text = text
+		if err := route.Deliver(context.Background(), alert); err != nil {
+			t.Fatalf("Deliver: %v", err)
+		}
+	}
+	paths, messages := topics.published()
+	const wantPath = "POST /v1/projects/scratch-project/topics/alerts-to-slack:publish"
+	if len(paths) != 2 || paths[0] != wantPath || paths[1] != wantPath || len(messages) != 2 {
+		t.Fatalf("got paths %v and %d messages, want two publishes to %s", paths, len(messages), wantPath)
+	}
+	const wantID = "legion/LEGION/notice/42/fallback"
+	for i, message := range messages {
+		var got map[string]string
+		if err := json.Unmarshal(message, &got); err != nil {
+			t.Fatalf("message %d is %q, want one JSON object of strings: %v", i, message, err)
+		}
+		if got["key"] != wantID || got["instructions"] != texts[i] {
+			t.Errorf("message %d has key %q and instructions %q, want %q and %q", i, got["key"], got["instructions"], wantID, texts[i])
+		}
+		if got["once_id"] != wantID {
+			t.Errorf("message %d has once_id %q, want %q", i, got["once_id"], wantID)
+		}
+	}
+}
+
 // A publish the topic refuses is the route's error, naming the topic, so the caller tries the
 // alert again rather than lose it; the alert line is written all the same. The control is the
 // same route on a topic that takes it, which answers no error.

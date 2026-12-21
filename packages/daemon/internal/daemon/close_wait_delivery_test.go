@@ -212,21 +212,6 @@ func (r *closeWaitRig) attempt(row record.OutboxRow) time.Time {
 	return at
 }
 
-// queueWaiting queues notice on LEGION-2 in verifying and runs its first attempt, which waits: the
-// root architect's claim holds its role and no session holds its topic, the listener's no-holder
-// answer. It fails the test unless that attempt tried one publish, delivered nothing and left the
-// row queued, and returns the row.
-func (r *closeWaitRig) queueWaiting(notice record.Notice) record.OutboxRow {
-	r.t.Helper()
-	row := r.enqueue("LEGION-2", notice)
-	r.attempt(row)
-	if attempts, delivered := r.publisher.snapshot(); attempts != 1 || len(delivered) != 0 || !r.stands(row.ID) {
-		r.t.Fatalf("the first attempt tried %d publishes, delivered %v and left row %d queued: %t; want one publish refused and the row waiting for its architect",
-			attempts, deliveredKinds(r.t, delivered), row.ID, r.stands(row.ID))
-	}
-	return row
-}
-
 // release suspends the root architect's claim as an idle release's role stop leaves it, its
 // session kept and its process gone (supervise.SuspendedByReleased), and records the claim's row
 // in the store the runner's delivery wake takes its resume against (recordedReleasedClaim says
@@ -320,13 +305,13 @@ func (r *closeWaitRig) wantLine(msg string, id int64, kind record.NoticeKind, is
 }
 
 // dropped fails the test unless the attempt that read read finished row, a notice of kind, with
-// nothing published: no publish tried after the first attempt's, nothing delivered, the row gone,
-// no published line of it, and its one drop line naming read.
+// nothing published: no publish tried, nothing delivered, the row gone, no published line of it,
+// and its one drop line naming read.
 func (r *closeWaitRig) dropped(row record.OutboxRow, kind record.NoticeKind, read deliveryRead) {
 	r.t.Helper()
 	attempts, delivered := r.publisher.snapshot()
-	if queued := r.stands(row.ID); attempts != 1 || len(delivered) != 0 || queued {
-		r.t.Errorf("with LEGION-2 in %s at status %s: %d publishes tried, delivered %v, row %d still queued: %t; want no publish after the first attempt's and the row finished",
+	if queued := r.stands(row.ID); attempts != 0 || len(delivered) != 0 || queued {
+		r.t.Errorf("with LEGION-2 in %s at status %s: %d publishes tried, delivered %v, row %d still queued: %t; want no publish and the row finished",
 			read.phase, read.status, attempts, deliveredKinds(r.t, delivered), row.ID, queued)
 	}
 	if published := r.rowLines(publishedLine, row.ID); len(published) != 0 {
@@ -336,22 +321,27 @@ func (r *closeWaitRig) dropped(row record.OutboxRow, kind record.NoticeKind, rea
 }
 
 // published fails the test unless the last attempt published row's notice once, as it was queued,
-// to LEGION-1's architect and finished the row, with no drop line of it and one published line
-// naming read (nil: naming no read).
+// to LEGION-1's architect, with no drop line of it and one published line naming read (nil:
+// naming no read), and the row then waits for Envoy's receipt that the architect's session took
+// the notice, which ends it.
 func (r *closeWaitRig) published(row record.OutboxRow, notice record.Notice, read *deliveryRead) {
 	r.t.Helper()
 	if drops := r.rowLines(leftVerifyingLine, row.ID); len(drops) != 0 {
 		r.t.Errorf("drop lines of row %d = %v, want none", row.ID, drops)
 	}
 	_, delivered := r.publisher.snapshot()
-	if queued := r.stands(row.ID); len(delivered) != 1 || delivered[0].topic != architectTopic(r.t, "LEGION-1") || queued {
-		r.t.Fatalf("delivered %v, row %d still queued: %t; want the notice published once to LEGION-1's architect and its row finished",
+	if queued := r.stands(row.ID); len(delivered) != 1 || delivered[0].topic != architectTopic(r.t, "LEGION-1") || !queued {
+		r.t.Fatalf("delivered %v, row %d still queued: %t; want the notice published once to LEGION-1's architect and its row waiting for Envoy's receipt",
 			deliveredKinds(r.t, delivered), row.ID, queued)
 	}
 	if got := delivered[0].payload.(record.Notice); got.Kind != notice.Kind || got.Reason != notice.Reason {
 		r.t.Errorf("delivered %s %q, want %s %q", got.Kind, got.Reason, notice.Kind, notice.Reason)
 	}
 	r.wantLine(publishedLine, row.ID, notice.Kind, row.Issue, read)
+	sessionsTakeDelivered(r.t, r.runner, delivered, r.clock.Now())
+	if r.stands(row.ID) {
+		r.t.Fatalf("row %d still queued after Envoy's receipt, want it finished", row.ID)
+	}
 }
 
 // closeWaitCase is one way LEGION-2 stands at the attempt after the one a close-wait notice waited
@@ -394,14 +384,20 @@ func runCloseWaitCases(t *testing.T, checkRole claim.Role, notice record.Notice,
 	}
 }
 
-// judge queues notice on LEGION-2 in verifying, its first attempt waiting (queueWaiting), then
-// releases the root architect where released is set and has its session hold its role again
-// where it is not, moves LEGION-2 as tc says, and judges the next attempt against LEGION-2 as its
-// record then stands: a publish, or a drop that leaves a released architect's pod down, with no
-// resume recorded and the claim still released.
+// judge queues notice on LEGION-2 in verifying, then releases the root architect where released is
+// set and has its session hold its role where it is not, moves LEGION-2 as tc says, and judges the
+// attempt that raises the notice against LEGION-2 as its record then stands: a publish, or a drop
+// that leaves a released architect's pod down, with no resume recorded and the claim still
+// released.
+//
+// Restated for the notice core: before it, the row's first attempt, LEGION-2 still in verifying,
+// waited for a session to hold the architect's topic, and the attempt after the move was judged.
+// The core publishes the notice at the attempt that raises it, kept by Envoy for the architect's
+// next session where no session holds the topic, and withdraws no notice it raised, so the
+// delivery judges a close-wait notice at that attempt, the row's first.
 func (tc closeWaitCase) judge(t *testing.T, checkRole claim.Role, notice record.Notice, released bool) {
 	r := newCloseWaitRig(t, checkRole)
-	row := r.queueWaiting(notice)
+	row := r.enqueue("LEGION-2", notice)
 	if released {
 		r.release()
 	} else {
@@ -429,14 +425,14 @@ func (tc closeWaitCase) judge(t *testing.T, checkRole claim.Role, notice record.
 }
 
 // A close-wait-standing notice tells the owning architect what LEGION-2 still waits for in
-// verifying, so it is true only while the issue stands there. Its row can wait for its architect
-// while the issue leaves verifying, closed or taken into a next change, and each attempt asks
-// again, of the phase the read that routes it finds. Out of verifying, the row finishes with
-// nothing published before anything wakes the architect: not to an architect whose session holds
-// its role again, and not by a wake of a released architect's pod (wakeForDelivery), which would
-// bring the pod back for a notice it never publishes. In verifying, the notice publishes as it
-// always did. Either line names the phase and the status that read found and the runner's clock
-// at that read, so the log shows what the notice was judged on.
+// verifying, so it is true only while the issue stands there. Its row can stand while the issue
+// leaves verifying, closed or taken into a next change, and the attempt that raises it asks of the
+// phase the read that routes it finds. Out of verifying, the row finishes with nothing published
+// before anything wakes the architect: not to an architect whose session holds its role again,
+// and not by a wake of a released architect's pod (wakeForDelivery), which would bring the pod
+// back for a notice it never publishes. In verifying, the notice publishes as it always did. Either
+// line names the phase and the status that read found and the runner's clock at that read, so the
+// log shows what the notice was judged on.
 func TestACloseWaitStandingNoticeIsToldOnlyWhileItsIssueVerifies(t *testing.T) {
 	t.Parallel()
 	runCloseWaitCases(t, claim.RoleTester, standingNotice, []closeWaitCase{
@@ -444,6 +440,50 @@ func TestACloseWaitStandingNoticeIsToldOnlyWhileItsIssueVerifies(t *testing.T) {
 		{name: "to a next change", move: byHand(onNextChange()), phase: phase.Implementing, status: "in_progress", dropped: true},
 		{name: "in verifying", phase: phase.Verifying, status: "testing"},
 	})
+}
+
+func TestARaisedCloseWaitNoticeDoesNotWakeAReleasedArchitectAfterVerifying(t *testing.T) {
+	t.Parallel()
+	r := newCloseWaitRig(t, claim.RoleTester)
+	board := &postingDispatch{t: t}
+	alerts := &pubsubStandin{}
+	r.runner.dispatch, r.runner.alerts = board, alertRouteTo(t, &r.logged, alerts)
+	row := r.enqueue("LEGION-2", standingNotice)
+	sent := r.attempt(row)
+	if raised, err := r.runner.noticeRaised(t.Context(), row.ID); err != nil || !raised || !r.stands(row.ID) {
+		t.Fatalf("notice row %d after a failed publish in verifying: raised=%t, queued=%t, error=%v", row.ID, raised, r.stands(row.ID), err)
+	}
+	if attempts, delivered := r.publisher.snapshot(); attempts != 1 || len(delivered) != 0 {
+		t.Fatalf("in verifying: %d attempts, %d delivered; want one failed publish", attempts, len(delivered))
+	}
+
+	r.release()
+	byHand(onNextChange())(r)
+	r.publisher.setAbsent()
+	r.attempt(row)
+	_, earlyAlerts := alerts.state()
+	if !r.stands(row.ID) || len(earlyAlerts) != 0 || board.postsTo(row.Issue) != 0 {
+		t.Fatal("the raised notice must reach its deadline, not disappear or write early")
+	}
+
+	// A raised plain notice does not get withdrawn. The core asks for issue and alert effects
+	// at the original bound when no session took it; the stale producer must still not wake.
+	r.clock.advance(sent.Add(noticeBound + time.Millisecond).Sub(r.clock.Now()))
+	r.attempt(row)
+	if r.stands(row.ID) {
+		r.attempt(row)
+	}
+	if attempts, delivered := r.publisher.snapshot(); attempts != 1 || len(delivered) != 0 {
+		t.Errorf("after verifying: %d total attempts, %d delivered; want only the failed pre-move attempt", attempts, len(delivered))
+	}
+	if resumes := podResumes(t, r.pool, "LEGION-1"); resumes != 0 || !r.architect.Claim().Released() {
+		t.Errorf("after verifying: %d resumes, claim %+v; want no resume and an architect still released", resumes, r.architect.Claim())
+	}
+	_, accepted := alerts.state()
+	if r.stands(row.ID) || board.postsTo(row.Issue) != 1 || len(accepted) != 1 {
+		t.Errorf("at the original bound: queued=%t, posts=%d, alerts=%d; want the row ended after one issue post and one alert",
+			r.stands(row.ID), board.postsTo(row.Issue), len(accepted))
+	}
 }
 
 // A close-wait-no-result notice tells the owning architect that a check of LEGION-2 has no
@@ -481,10 +521,10 @@ func TestACloseWaitNoResultNoticeIsDroppedOnlyOutOfTheWorkflow(t *testing.T) {
 	}
 }
 
-// The delivery judges a close-wait notice on the read of the attempt that publishes it, not on
-// where its issue stood when the row was queued. LEGION-2 that left verifying for a next change
-// and came back to verifying before that attempt stands in verifying there, so a notice of either
-// kind publishes, and its line names what that read found.
+// The delivery judges a close-wait notice on the read of the attempt that raises it, not on where
+// its issue stood when the row was queued. LEGION-2 that left verifying for a next change and came
+// back to verifying before that attempt stands in verifying there, so a notice of either kind
+// publishes, and its line names what that read found.
 func TestACloseWaitNoticeWhoseIssueCameBackToVerifyingIsPublished(t *testing.T) {
 	t.Parallel()
 	back := []closeWaitCase{{name: "back in verifying after a next change", move: byHand(onNextChange(), backInVerifying()),

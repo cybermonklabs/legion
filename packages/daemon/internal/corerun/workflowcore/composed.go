@@ -342,15 +342,15 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 			values ($1,$2,$3,$4) on conflict (core, project, item) do nothing`, Name, project, effect.Item, issue); err != nil {
 			return fmt.Errorf("record the outage's origin: %w", err)
 		}
-		return c.Core.flow.Enqueue(ctx, tx, issue, record.CoreOutage{Project: project, Action: "join", Item: effect.Item,
-			Effect: int64(effect.ID), Obligation: ref, LastError: lastError})
+		return corerun.CarryWorkflowOutage(ctx, tx, issue, record.CoreOutage{Project: project, Action: "join", Item: effect.Item,
+			Effect: int64(effect.ID), Obligation: ref, LastError: lastError}, c.Core.flow.Enqueue)
 	case composed.OutageEnd:
 		var issue string
 		if err := tx.QueryRow(ctx, `select issue from core_outage_origins where core = $1 and project = $2 and item = $3`,
 			Name, project, effect.Item).Scan(&issue); err != nil {
 			return fmt.Errorf("read the outage's origin: %w", err)
 		}
-		return c.Core.flow.Enqueue(ctx, tx, issue, record.CoreOutage{Project: project, Action: "end", Item: effect.Item, Effect: int64(effect.ID)})
+		return corerun.CarryWorkflowOutage(ctx, tx, issue, record.CoreOutage{Project: project, Action: "end", Item: effect.Item, Effect: int64(effect.ID)}, c.Core.flow.Enqueue)
 	case composed.RefuseOpen, composed.RefuseEnd, composed.RefuseMoot:
 		return fmt.Errorf("the composed table refused %s of %s/%s episode %d", effect.Kind, ref.Kind, ref.Subject, ref.Episode)
 	}

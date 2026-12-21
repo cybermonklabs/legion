@@ -486,19 +486,21 @@ func TestANoticeThePauseHeldWakesItsArchitectWithThatPause(t *testing.T) {
 	}
 }
 
-// A role the pause stopped owing nothing stays stopped after the resume until its next wake. A role
-// message the pause held for it is published once the resume lets its row run, and the outbox
-// wakes nothing for a role message, so the Envoy listener's report of the publish is the role's
-// wake, through the workflow, after the pause has ended. That wake finds no open pause and reads no
+// A role the pause stopped owing nothing stays stopped after the resume until its next wake, and a
+// role message the pause held for it is that wake. That wake finds no open pause and reads no
 // row's mark, and is that pause's held wake all the same: the role's newest stop is the pause's
 // and newer than the issue's newest release and the role's last ready, which is what kept the role
 // down (store.PodRecords.PauseOfWake, store.StoppingPauseTx). So its resume is a role message's
 // wake that names the pause and pairs with no release, as the wake of a delivery the pause held
 // does (TestANoticeThePauseHeldWakesItsArchitectWithThatPause), and the task its start row gives
-// the role says that the pause stopped its session (workflow.WakeTask). Before the first fix the
-// wake read the open pause alone, found none, and was recorded as the wake of the issue's latest
-// release. Before the second the outbox took a delivery's wake of the role for the held message
-// and resumed it with no task, and the listener's report then took no wake.
+// the role says that the pause stopped its session (workflow.WakeTask). The Envoy listener's report
+// of the kept publish, applied after, wakes nothing a second time.
+//
+// Restated for the notice core (CHECK's planted row R1): before it, the outbox woke nothing for a
+// role message and the listener's report was the role's wake. Under the core a released role is
+// started for the message, and the runner takes that start as the very wake the listener's report
+// takes (roleMessageWake), so the woken session still gets the task naming the pause; the outbox's
+// own delivery wake, which resumes a role with no task, is not taken for a role message.
 func TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -524,17 +526,17 @@ func TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake(
 	}
 	r.resumeProject()
 	testwait.Eventually(t, "the held role message to be published after the resume", func() bool {
-		return len(r.envoy.publishedTo(worker)) == 1 && r.count(`select count(*) from outbox where id = $1`, message) == 0
+		return len(r.envoy.publishedTo(worker)) == 1
 	})
-	if c := r.claim(worker); !c.Released() {
-		t.Errorf("the implementer after the publish is %s by %s, want it still stopped: the pause stopped it owing nothing, and a role message wakes nothing itself",
-			c.State, c.SuspendedBy)
-	}
+	testwait.Eventually(t, "the role message's start to wake the implementer and Envoy's receipt to end its row", func() bool {
+		return r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue) == 1 &&
+			r.count(`select count(*) from outbox where id = $1`, message) == 0
+	})
 
 	r.applyFact("listener", "wake-after-resume", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(worker),
-		At: r.clock.Now(), Report: "report-after-resume"})
+		At: r.clock.Now(), Report: "report-after-resume", Kept: true})
 	if wakes := r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue); wakes != 1 {
-		t.Fatalf("the implementer took %d wakes after the resume, want one", wakes)
+		t.Fatalf("the implementer took %d wakes after the resume and the listener's report, want one", wakes)
 	}
 	var kind string
 	var held, release int64

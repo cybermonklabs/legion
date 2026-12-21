@@ -65,7 +65,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var client dispatch.Client
 	var tokens appauth.Source
 	var grants *credential.Grants
-	var claimReady func(supervise.Claim)
 	var handoffCompleted func(issue, task string)
 	var roleHoldersChanged func(context.Context, supervise.Claim) error
 	var prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error)
@@ -102,7 +101,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
-		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
+		prepare, unread, await = workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
 		handoffCompleted = workflow.handoffCompleted
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
@@ -192,7 +191,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Releaser:             s.supervisor.deps.Runtime,
 		Trees:                st,
 		Experiments:          cfg.ExperimentsDeclared(),
-		ClaimReady:           claimReadyHook(keeper, claimReady),
+		ClaimReady:           claimReadyHook(keeper),
 		HandoffCompleted:     handoffCompleted,
 		WorkingCopyArg:       workingCopyArg,
 		PromptAgents:         promptAgents(p.roleReferences),

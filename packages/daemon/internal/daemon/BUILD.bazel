@@ -37,6 +37,7 @@ go_library(
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/daemon",
+        "//packages/daemon/internal/core/notice",
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/corerun/workflowcore",
@@ -149,6 +150,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
+    "//packages/daemon/internal/notify:publish_capture_fixtures",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/runtime/tmux:testdata/launch_spec_names.txt",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
@@ -220,7 +222,9 @@ go_test(
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/daemon",
+        "//packages/daemon/internal/core/notice",
         "//packages/daemon/internal/core/workflow",
+        "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
@@ -245,6 +249,7 @@ go_test(
         "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/notify/publishfixture",
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",

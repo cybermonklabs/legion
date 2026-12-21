@@ -14,10 +14,8 @@ import (
 // A wake of a numbered agent of a role (`…-implementer-2`) is stamped and awaited on the resume of
 // its own claim, read by the claim's token and not by the role (pod_resumes.claim): the two daemon
 // reads of a woken claim's resume reach the numbered claim's resume and leave the role's own
-// claim's resume, open for another wake, untouched. stampPodResume (reached from podResume) stamps
-// the ready and the first turn on the numbered claim's resume; wakeComing answers true while the
-// numbered claim's resume is open and false once it has its first turn, and the role's own claim's
-// open resume does not make the numbered claim's wakeComing answer true.
+// claim's resume, open for another wake, untouched. The numbered claim's first turn ends its
+// resume while the role's own claim's resume is still open.
 func TestAWakeOfANumberedAgentIsStampedAndAwaitedOnItsOwnResume(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -54,41 +52,6 @@ func TestAWakeOfANumberedAgentIsStampedAndAwaitedOnItsOwnResume(t *testing.T) {
 		}
 		if ready, turn := stampedTimes(t, pool, ownID); ready || turn {
 			t.Fatalf("the role's own claim's resume reads pod_ready_at %t, first_turn_at %t; want neither stamped", ready, turn)
-		}
-	})
-
-	t.Run("wakeComing", func(t *testing.T) {
-		t.Parallel()
-		pool := isolatedOutboxPool(t)
-		st := outboxTreeStore(t, pool, "LEGION-208")
-		r := &outbox{trees: st, project: "legion", now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-		at := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
-		own := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-		numbered := secondAgentToken(t, "LEGION-208", claim.RoleImplementer)
-		numberedID := recordPodWake(t, st, store.PodResume{Project: "legion", Issue: "LEGION-208",
-			Role: string(claim.RoleImplementer), Claim: string(numbered), Kind: pods.WakeRoleMessage, At: at})
-		recordPodWake(t, st, store.PodResume{Project: "legion", Issue: "LEGION-208",
-			Role: string(claim.RoleImplementer), Claim: string(own), Kind: pods.WakeRoleMessage, At: at})
-
-		// The numbered claim is launching with no resume parked and not released, as claimWakeOf
-		// reads it; the resume read alone decides whether a wake is coming.
-		wake := claimWake{view: supervise.ClaimView{Claim: supervise.Claim{Token: numbered,
-			Role: claim.RoleImplementer, State: supervise.StateLaunching}}}
-
-		if coming, err := r.wakeComing(ctx, "LEGION-208", wake); err != nil || !coming {
-			t.Fatalf("wakeComing for the launching numbered claim with its resume open = %t, %v; want true", coming, err)
-		}
-
-		// Its first turn ends the numbered claim's resume; the role's own claim's resume is left
-		// open, and it must not make the numbered claim's wakeComing answer true.
-		if err := st.MarkPodResumeFirstTurn(ctx, numberedID, at.Add(time.Minute)); err != nil {
-			t.Fatalf("stamp the numbered claim's first turn: %v", err)
-		}
-		if _, _, found, err := st.OpenPodResume(ctx, "legion", "LEGION-208", own); err != nil || !found {
-			t.Fatalf("the role's own claim's open resume = %t, %v; want it still open: the control the numbered claim's read must not read", found, err)
-		}
-		if coming, err := r.wakeComing(ctx, "LEGION-208", wake); err != nil || coming {
-			t.Fatalf("wakeComing for the numbered claim once its resume has its first turn = %t, %v; want false: the role's own claim's open resume does not count for it", coming, err)
 		}
 	})
 }

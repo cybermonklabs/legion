@@ -367,6 +367,9 @@ const TaskJoinFailedNotice NoticeKind = "task-join-failed"
 // (validNoticeKinds says when it is written).
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 
+// RoleMessageUndeliveredNotice names the issue message and alert for an unavailable recipient.
+const RoleMessageUndeliveredNotice NoticeKind = "role-message-undelivered"
+
 // BranchRefusedNotice is the architect's notice of a branch row refused for good (validNoticeKinds
 // says every meaning it carries). No earlier release decodes it: block A of migration
 // 20261201223437's way back deletes its unsent rows in a rollback to a release that holds

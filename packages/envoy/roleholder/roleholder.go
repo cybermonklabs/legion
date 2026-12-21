@@ -13,9 +13,8 @@
 // listed here before the listener gives it: the listener raises the refusal's exception only for a
 // reason IsNoHolderReason accepts.
 //
-// KeptRoleWindow and MaxRoleKeeps are in this public package, not in internal/bus, because the
-// depguard rule dispatch-reaches-envoy-through-public-packages (.golangci-boundaries.yml at the
-// module root) keeps Dispatch out of internal/bus. The listener reads KeptRoleWindow only.
+// The kept-copy timings and keep limit are public so the listener, Dispatch and the Legion daemon
+// can read them without importing internal/bus.
 package roleholder
 
 import "time"
@@ -38,6 +37,12 @@ func IsNoHolderReason(reason string) bool {
 // role-marked send. Dispatch can ask the listener to use a different keep window for a copy, up
 // to bus.KeptRoleWindowMax.
 const KeptRoleWindow = time.Hour
+
+// KeptCopyExpiryLag is the allowance after the keep window for the listener to report expiry.
+// The Legion daemon waits this long for a dead letter, and the listener uses it in the warning
+// threshold for a copy holding back its sweep. It is not a hard bound on when the listener drops
+// a copy and does not extend its keep window.
+const KeptCopyExpiryLag = time.Hour
 
 // MaxRoleKeeps is the most times Dispatch can keep a copy for one role, including its first keep.
 const MaxRoleKeeps = 3

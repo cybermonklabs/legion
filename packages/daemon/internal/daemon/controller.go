@@ -498,19 +498,17 @@ func launchedController(ctx context.Context, st *store.Store, project string) (s
 	return c, nil
 }
 
-// claimReadyHook is the ready route's hook: the daemon's controller's ready goes to its keeper, and
-// every other claim's to the workflow's (nil for a daemon with no workflow).
-func claimReadyHook(keeper *controllerKeeper, workflow func(supervise.Claim)) func(supervise.Claim) {
+// claimReadyHook is the ready route's hook: the daemon's controller's ready goes to its keeper (nil
+// for a daemon that launches no controller). No other claim's ready needs a hook: the notice core
+// decides each notice to an architect at its row's attempts, and Envoy keeps a published notice for
+// the role's next session.
+func claimReadyHook(keeper *controllerKeeper) func(supervise.Claim) {
 	if keeper == nil {
-		return workflow
+		return nil
 	}
 	return func(c supervise.Claim) {
 		if c.Role == claim.RoleController {
 			keeper.ready(c)
-			return
-		}
-		if workflow != nil {
-			workflow(c)
 		}
 	}
 }

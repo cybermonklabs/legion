@@ -101,9 +101,9 @@ func LogicalNaming() Naming {
 	}, CheckKey: CheckKey}
 }
 
-// daemonKinds are the kinds of durable a Legion daemon opens for its project,
-// legion-go-<project>-<kind>: its intake's dispatch, github, wake and ready consumers.
-var daemonKinds = []string{"dispatch", "github", "wake", "ready"}
+// daemonKinds are the project-key durable suffixes. The hand-off consumer instead uses a
+// project token (daemonKey).
+var daemonKinds = []string{"dispatch", "github", "wake", "ready", "notice-reports"}
 
 // checkDispatchKey refuses, as ErrInvalidKey naming it, a key of Dispatch's store that is neither of
 // Dispatch's durables.

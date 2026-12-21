@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // The two notices of a pod no path can read each write how they ended on the store's record of
@@ -18,13 +20,15 @@ import (
 // The store records the read of LEGION-1's pod pod-a with its two rows, as the workspace check does
 // (store.IdleReleaseDecline.NoReader), and each row then runs through its own executor:
 //
-//   - its_architect_holds_its_role: the architect's row publishes to the architect's role topic and
-//     writes delivered, with the moment, on the architect's record alone; the controller's row,
+//   - its_architect_holds_its_role: the architect's row publishes to the architect's role topic and,
+//     at Envoy's receipt that its session took it, writes delivered, with the moment, on the
+//     architect's record alone; the controller's row,
 //     while no registered controller holds its role, waits and writes nothing; once the controller
 //     holds it live, it publishes and writes delivered on the controller's record alone;
 //   - its_architect_will_not_hold_its_role_again: the architect failed and no start of it is
-//     queued, so the architect's row ends undelivered and writes that reason, with no moment, and
-//     no copy of it goes to the controller, whose own row is the controller's word.
+//     queued, so the architect's row is written on its issue with one alert and writes that
+//     outcome, with no moment, and no copy of it goes to the controller, whose own row is the
+//     controller's word.
 //
 // A record of the controller's row on the architect's side, a delivered outcome for a row that
 // ended undelivered, or an outcome for a row that waits fails the case.
@@ -42,7 +46,7 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 	}{
 		{name: "its_architect_holds_its_role", state: supervise.StateWorking, architect: store.NoReaderDelivered, delivered: true},
 		{name: "its_architect_will_not_hold_its_role_again", state: supervise.StateFailed, absent: true,
-			architect: "not delivered: its architect legion-legion-legion-1-architect will not hold its role again"},
+			architect: "not delivered: written on its issue"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -58,7 +62,8 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			}
 			clock := time.Now().UTC().Truncate(time.Microsecond)
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-				supervisor: sup, project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+				supervisor: sup, project: "legion", now: func() time.Time { return clock }, dispatch: &postingDispatch{t: t},
+				alerts: alertRouteTo(t, &syncBuffer{}, &pubsubStandin{}), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 
 			st, err := store.Open(ctx, pool.Config().ConnString())
 			if err != nil {
@@ -88,7 +93,28 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			architectRow.ID, architectRow.LeaseToken = ids.Architect.OutboxID, leaseOutboxRow(t, pool, ids.Architect.OutboxID)
 			controllerRow.ID, controllerRow.LeaseToken = ids.Controller.OutboxID, leaseOutboxRow(t, pool, ids.Controller.OutboxID)
 
-			if err := runner.notice(ctx, architectRow, architect); err != nil {
+			// A publish its holder answered 200 holder leaves its notice held for Envoy's receipt,
+			// so the row waits, and the architect's record holds no outcome yet: Envoy only stored
+			// the publish. Restated for the notice core: before it, the record said delivered at the
+			// publish; the core ends the notice as reached at Envoy's receipt that the session took
+			// it, and the row's next run writes the record then.
+			err = runner.notice(ctx, architectRow, architect)
+			if tc.delivered {
+				if !errors.Is(err, wait.ErrWaiting) {
+					t.Fatalf("the architect's row = %v, want it held for Envoy's receipt", err)
+				}
+				if early := observed(); early.Architect.Outcome != "" || !early.Architect.DeliveredAt.IsZero() {
+					t.Fatalf("the architect's record before Envoy's receipt = %+v, want no outcome: Envoy only stored the publish", early.Architect)
+				}
+				_, accepted := publisher.snapshot()
+				if len(accepted) != 1 || accepted[0].topic != architectTopic(t, "LEGION-1") {
+					t.Fatalf("accepted publishes %+v, want the architect's notice alone", accepted)
+				}
+				sessionsTakeDelivered(t, runner, accepted, clock)
+				if err := runner.notice(ctx, architectRow, architect); err != nil {
+					t.Fatalf("run the architect's row after Envoy's receipt: %v", err)
+				}
+			} else if err != nil {
 				t.Fatalf("run the architect's row: %v", err)
 			}
 			got := observed()
@@ -116,8 +142,22 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			}
 			publisher.holds(legionController, "ses_controller")
 			clock = clock.Add(time.Minute)
+			if err := runner.controllerNotice(ctx, controllerRow, controller); !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the controller's row once the controller holds its role = %v, want it held for Envoy's receipt", err)
+			}
+			// The controller's session took it: the receipt ends the notice, and the row's next run
+			// writes the record, since a publish its holder answered 200 holder ends on the receipt
+			// alone.
+			_, accepted := publisher.snapshot()
+			if len(accepted) == 0 {
+				t.Fatal("Envoy stored no controller notice")
+			}
+			if last := accepted[len(accepted)-1]; last.topic != controllerRoleTopic || last.key != record.OutboxKey(controllerRow.ID) {
+				t.Fatalf("the newly accepted publish %+v is not the controller's own notice", last)
+			}
+			sessionsTakeDelivered(t, runner, accepted, clock)
 			if err := runner.controllerNotice(ctx, controllerRow, controller); err != nil {
-				t.Fatalf("run the controller's row once the controller holds its role: %v", err)
+				t.Fatalf("run the controller's row after Envoy's receipt: %v", err)
 			}
 			done := observed()
 			if done.Controller.Outcome != store.NoReaderDelivered || !done.Controller.DeliveredAt.Equal(clock) {

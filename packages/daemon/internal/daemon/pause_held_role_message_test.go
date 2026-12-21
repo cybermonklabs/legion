@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -18,19 +17,19 @@ import (
 // R4 of dispatch://INFRA-3759: a resume launches each session the pause held something for,
 // once, and what was held for it is delivered to it then. A role message of the daemon's own that
 // the pause held for a role the pause stopped is such held work: the role was live when the pause
-// stopped it, so without the pause it would have had the message. Main's rule that a role message
-// to a released role is not worth a wake (outbox.roleMessage) is for a role an idle release took,
-// not for one the pause stopped (the architect's decision during the review of #4115).
+// stopped it, so without the pause it would have had the message.
 //
 // So after the resume the role is woken once, as the pause's wake with no release, at the wake
 // pacing, and the message reaches it once its session holds its topic. The listener answers the
 // stopped role as production's has since cybermonklabs/legion#4088 (pauseEnvoy's gone): a publish
 // to it is refused 404 `holder_lapsed` with `holder_state` `gone`, which notify reads as
-// notify.ErrNoHolder. The row waits through that answer rather than ending undelivered
-// (outbox.roleMessage), the listener reports the role's wake beside it, which the test applies,
-// and the row reaches the role's session once the wake pacing has launched it. The role launches
-// once after the resume, under the pause's held wake with no release, though a release of its pod
-// from before the pause stands.
+// notify.ErrNoHolder. The row waits through that answer rather than ending undelivered, the
+// listener reports the role's wake beside it, which the test applies, and the row reaches the
+// role's session once the wake pacing has launched it. The role launches once after the resume,
+// under the pause's held wake with no release, though a release of its pod from before the pause
+// stands. Restated for the notice core: the row goes through the core, which retries a no-holder
+// answer and holds a delivered message until Envoy's receipt that the session took it (the rig's
+// receipt pump, pumpReceipts), so the row ends at that receipt rather than at the publish.
 //
 // The negative control is roleMessage without its wait on notify.ErrNoHolder for such a row: the
 // row ends undelivered at its first attempt, and the test fails where it reads the row after that
@@ -109,9 +108,11 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 }
 
 // The boundary of the rule above: a role that an idle release took before the pause was not
-// stopped by the pause, and main's rule for a role message to a released role still holds for it
-// (outbox.roleMessage, cybermonklabs/legion#4088): the message the pause held finishes undelivered
-// once the resume lets its row run, and launches nothing.
+// stopped by the pause. Restated for the notice core (CHECK's planted row R1): before it, main's
+// rule for a role message to a released role held for such a role (the message finished undelivered
+// once the resume let its row run, and launched nothing). Under the core a released role is one
+// Legion can start: once the resume lets the row run, the core publishes the message and starts the
+// role, which takes one wake, and the row stays owed to the role, not ended undelivered.
 func TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -130,21 +131,15 @@ func TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule(t 
 	if n := r.count(`select count(*) from outbox where id = $1`, message); n != 1 {
 		t.Fatalf("the role message's row is gone while the project is paused, want it held")
 	}
-	before := len(r.rt.launches())
+	attempts := heldRowAttempts(t, r, message)
 	r.resumeProject()
-	testwait.Eventually(t, "the held role message's row to finish after the resume", func() bool {
-		return r.count(`select count(*) from outbox where id = $1`, message) == 0
+	testwait.Eventually(t, "the held role message's first attempt after the resume", func() bool { return attempts() != 0 })
+	if attempts() == -1 {
+		t.Fatalf("the held role message's row ended at its first attempt after the resume, want it owed to the released role the core starts")
+	}
+	testwait.Eventually(t, "the core's start of the released implementer", func() bool {
+		return r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue) == 1
 	})
-	time.Sleep(2 * time.Second)
-	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
-		t.Fatalf("the role message was published %d times to a role released before the pause, want none", len(sent))
-	}
-	if launched := len(r.rt.launches()) - before; launched != 0 || len(r.state().WakesWaiting) != 0 {
-		t.Fatalf("the held role message launched %d roles and left %d wakes waiting, want none", launched, len(r.state().WakesWaiting))
-	}
-	if wakes := r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue); wakes != 0 {
-		t.Fatalf("the implementer took %d wakes, want none", wakes)
-	}
 }
 
 // The gap between a woken role's ready and its role claim (R4 of dispatch://INFRA-3759). An agent
@@ -319,155 +314,6 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 	time.Sleep(time.Second)
 	if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
 		t.Fatalf("the held role message reached the role %d times across a second pause whose stop its resume cancelled, want once with its body", len(sent))
-	}
-}
-
-// The held role message's debt at its one statement, heldMessageOwed (R4 of
-// dispatch://INFRA-3759), over claim views of a role a pause stopped, the store answering which
-// pause stopped it. The row is owed under the pause of the claim's newest stop that ended
-// `stopped`, whichever pause held the row, while the claim is not gone or is released with an
-// issue that can be woken. The rows of the claim's states are every state supervise declares
-// (supervise.States), each owed unless it is gone (supervise.IsGone), launch_uncertain among the
-// owed; the rows of its suspensions are every source of a suspension supervise declares, owed
-// for a release alone, a root's own exit among the rest. A later stop of the claim that ended
-// `cancelled`, `taken_over` or `failed`, or is still open, is passed over, and the row stays owed
-// under the first pause's stop; a later stop that ended `stopped` after a release of the issue's
-// pod carries the debt under its own pause. It is not owed for a released claim whose issue has
-// left the workflow, a row no pause held, or a claim whose newest `stopped` stop is older than a
-// release of its issue's pod.
-//
-// The negative controls are heldMessageOwed's hand list of the states a role comes back from, put
-// back without launch_uncertain, where the launch_uncertain case answers 0; and
-// store.StoppedByAPause reading the claim's stops oldest first or in no order, where the claim
-// stopped again after its pod's release answers 0, since its first stop is older than that
-// release.
-func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	// The clock is read when a released claim's issue has left the workflow: whether a retro after
-	// its close still holds the pod is judged at the outbox's moment (retroHoldsClaim).
-	runner := &outbox{pool: pool, records: records, trees: outboxTreeStore(t, pool), project: "legion", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	base := time.Now().UTC().Add(-time.Hour)
-	pauseOf := func(began, ended time.Time) int64 {
-		t.Helper()
-		var id int64
-		if err := pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
-			values ('LEGION', $1, 'operator', 'a pause of the test', $2, 'operator', '') returning id`, began, ended).Scan(&id); err != nil {
-			t.Fatalf("record a pause: %v", err)
-		}
-		return id
-	}
-	first, second := pauseOf(base, base.Add(10*time.Minute)), pauseOf(base.Add(20*time.Minute), base.Add(30*time.Minute))
-	var standing int64
-	if err := pool.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
-		values ('LEGION', $1, 'operator', 'a pause of the test that stands') returning id`, base.Add(40*time.Minute)).Scan(&standing); err != nil {
-		t.Fatalf("record the pause that stands: %v", err)
-	}
-	type role struct {
-		token claim.Token
-		issue string
-	}
-	implementer := func(key, status string) role {
-		t.Helper()
-		putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Project: "LEGION", Tree: key, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 5})
-		return role{token: mustClaimToken(t, key, claim.RoleImplementer), issue: key}
-	}
-	// stop records pause's stop of the role, asked at at and ended then as end, or still open where
-	// end is empty.
-	stop := func(pause int64, of role, end store.PauseStopEnd, at time.Time) {
-		t.Helper()
-		if _, err := pool.Exec(ctx, `insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as)
-			values ($1, 'LEGION', $2, $3, 'implementer', $4, case when $5::text = '' then null else $4::timestamptz end, nullif($5::text, ''))`,
-			pause, string(of.token), of.issue, at, string(end)); err != nil {
-			t.Fatalf("record pause %d's stop of %s: %v", pause, of.token, err)
-		}
-	}
-	release := func(of role, at time.Time) {
-		t.Helper()
-		if _, err := pool.Exec(ctx, `insert into pod_releases (project, issue, generation, roles, at) values ('legion', $1, 1, 'implementer', $2)`,
-			of.issue, at); err != nil {
-			t.Fatalf("record a release of %s's pod: %v", of.issue, err)
-		}
-	}
-	// The first pause stops each role. stopped's pod was released before that stop; cancelled's
-	// stop by the second pause was cancelled by its resume; left's issue has left the workflow
-	// since; releasedSince's pod was released after the stop. Each role of a later stop has one
-	// after the first pause's: takenOver's by the second pause ended `taken_over`, open's by the
-	// pause that stands is still open, failedSince's by the second pause ended `failed`, and
-	// stoppedAgain's by the second pause ended `stopped` after a release of its pod that came after
-	// the first pause's stop. releasedElsewhere's issue has a pod release after the stop that
-	// another project's daemon recorded, on the database the two share: that daemon's pod of the
-	// issue, not this daemon's, so it ends nothing of this daemon's debt.
-	stopped, cancelled := implementer("LEGION-1", "in_progress"), implementer("LEGION-2", "in_progress")
-	left, releasedSince := implementer("LEGION-3", "backlog"), implementer("LEGION-4", "in_progress")
-	takenOver, open := implementer("LEGION-5", "in_progress"), implementer("LEGION-6", "in_progress")
-	failedSince, stoppedAgain := implementer("LEGION-7", "in_progress"), implementer("LEGION-8", "in_progress")
-	releasedElsewhere := implementer("LEGION-9", "in_progress")
-	for _, of := range []role{stopped, cancelled, left, releasedSince, takenOver, open, failedSince, stoppedAgain, releasedElsewhere} {
-		stop(first, of, store.PauseStopStopped, base.Add(5*time.Minute))
-	}
-	release(stopped, base.Add(-time.Hour))
-	stop(second, cancelled, store.PauseStopCancelled, base.Add(30*time.Minute))
-	release(releasedSince, base.Add(15*time.Minute))
-	stop(second, takenOver, store.PauseStopTakenOver, base.Add(25*time.Minute))
-	stop(standing, open, "", base.Add(45*time.Minute))
-	stop(second, failedSince, store.PauseStopFailed, base.Add(25*time.Minute))
-	release(stoppedAgain, base.Add(15*time.Minute))
-	stop(second, stoppedAgain, store.PauseStopStopped, base.Add(25*time.Minute))
-	if _, err := pool.Exec(ctx, `insert into pod_releases (project, issue, generation, roles, at) values ('otherproject', $1, 1, 'implementer', $2)`,
-		releasedElsewhere.issue, base.Add(15*time.Minute)); err != nil {
-		t.Fatalf("record another project's release of %s's pod: %v", releasedElsewhere.issue, err)
-	}
-
-	view := func(of role, state supervise.ClaimState, by supervise.SuspendSource) supervise.ClaimView {
-		return supervise.ClaimView{Claim: supervise.Claim{Token: of.token, Project: "legion", Tree: of.issue, Issue: of.issue,
-			Role: claim.RoleImplementer, State: state, SuspendedBy: by}}
-	}
-	type owedCase struct {
-		name string
-		held int64
-		view supervise.ClaimView
-		want int64
-	}
-	var cases []owedCase
-	// Every state a claim can be in, owed under the first pause unless the claim is gone. The
-	// suspended claim of this walk names no source, so it is no release.
-	for _, state := range supervise.States() {
-		want := first
-		if supervise.IsGone(state) {
-			want = 0
-		}
-		cases = append(cases, owedCase{string(state), second, view(stopped, state, ""), want})
-	}
-	// Every source of a suspension supervise declares, which exports no list of them: owed for a
-	// release alone, whose issue here can be woken.
-	for _, by := range []supervise.SuspendSource{supervise.SuspendedByUnknown, supervise.SuspendedByOperator,
-		supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased} {
-		want := int64(0)
-		if by == supervise.SuspendedByReleased {
-			want = first
-		}
-		cases = append(cases, owedCase{"suspended by " + string(by), second, view(stopped, supervise.StateSuspended, by), want})
-	}
-	cases = append(cases,
-		owedCase{"launching, a later stop of it cancelled", second, view(cancelled, supervise.StateLaunching, ""), first},
-		owedCase{"launching, a later stop of it taken over", second, view(takenOver, supervise.StateLaunching, ""), first},
-		owedCase{"launching, a later stop of it still open", second, view(open, supervise.StateLaunching, ""), first},
-		owedCase{"idle again, a later stop of it failed", second, view(failedSince, supervise.StateIdle, ""), first},
-		owedCase{"launching, stopped again after a release of its pod", second, view(stoppedAgain, supervise.StateLaunching, ""), second},
-		owedCase{"released, its issue out of the workflow", second, view(left, supervise.StateSuspended, supervise.SuspendedByReleased), 0},
-		owedCase{"released, its row held by no pause", 0, view(stopped, supervise.StateSuspended, supervise.SuspendedByReleased), 0},
-		owedCase{"released, its pod released after the stop", second, view(releasedSince, supervise.StateSuspended, supervise.SuspendedByReleased), 0},
-		owedCase{"released, its issue's pod released after the stop by another project's daemon", second,
-			view(releasedElsewhere, supervise.StateSuspended, supervise.SuspendedByReleased), first},
-	)
-	for _, c := range cases {
-		if got, err := runner.heldMessageOwed(ctx, record.OutboxRow{Issue: c.view.Issue, HeldByPause: c.held}, c.view); err != nil || got != c.want {
-			t.Errorf("%s: heldMessageOwed = %d, %v; want %d", c.name, got, err, c.want)
-		}
 	}
 }
 

@@ -1,0 +1,174 @@
+import Cores.Notice.Track
+
+/-!
+# What each decision on one notice emits
+
+`Dec σ x p` collects, for a decision `p` on notice `x` against state `σ`, the facts every step proof
+reads: an issue or alert write is the move onto the issue page, which ends the notice; a publish to
+the controller is of a plain notice addressed to it; a delivery and a start go to `x`'s own
+recipient; a kept notice is the one it was or was just sent; and a removed one is written on its
+issue with its alert.
+-/
+
+namespace Notice
+
+/-- The facts of one decision `p` on `x` against `σ`. -/
+structure Dec (σ : State) (x : Notice) (p : Option Notice × List Effect) : Prop where
+  keeps : Keeps x p
+  issue : (Effect.issue x.id ∈ p.2 ∨ Effect.alert x.id ∈ p.2) → p = (none, [.issue x.id, .alert x.id])
+  escalate : ∀ a kf, Effect.escalate x.id a kf ∈ p.2 → x.kind = .plain ∧ x.target = .controller
+  deliver : ∀ r a kf, Effect.deliver x.id r a kf ∈ p.2 → x.target = .role r
+  start : ∀ t, Effect.start x.id t ∈ p.2 → x.target = t
+  sent : ∀ y, p.1 = some y → (y.target = x.target ∧ y.attempts = x.attempts ∧ y.sent = x.sent) ∨ Sends y p.2
+  ended : p.1 = none → MovesOn x.id p.2
+
+theorem dec_moveOn (l : Limits) (σ : State) (x : Notice) : Dec σ x (moveOn l σ x) :=
+  ⟨keeps_moveOn l σ x, fun _ => rfl, by simp [moveOn], by simp [moveOn], by simp [moveOn],
+    fun _ hy => (moveOn_some hy).elim, fun _ => moveOn_movesOn l σ x⟩
+
+theorem sendTo_not (l : Limits) (σ : State) (x : Notice) (m : Id) :
+    Effect.issue m ∉ sendTo l σ x ∧ Effect.alert m ∉ sendTo l σ x ∧ ∀ t, Effect.start m t ∉ sendTo l σ x := by
+  unfold sendTo; split <;> simp
+
+theorem startFor_not (σ : State) (x : Notice) (m : Id) :
+    Effect.issue m ∉ startFor σ x ∧ Effect.alert m ∉ startFor σ x ∧
+      (∀ a kf, Effect.escalate m a kf ∉ startFor σ x) ∧ ∀ r a kf, Effect.deliver m r a kf ∉ startFor σ x := by
+  unfold startFor; split <;> simp
+
+theorem escalate_sendTo {l : Limits} {σ : State} {x : Notice} {m : Id} {a : Nat} {kf : Time}
+    (h : Effect.escalate m a kf ∈ sendTo l σ x) : x.target = .controller := by
+  unfold sendTo at h; split at h <;> simp_all
+
+theorem deliver_sendTo {l : Limits} {σ : State} {x : Notice} {m : Id} {r : Role} {a : Nat} {kf : Time}
+    (h : Effect.deliver m r a kf ∈ sendTo l σ x) : x.target = .role r := by
+  unfold sendTo at h; split at h <;> simp_all
+
+theorem start_startFor {σ : State} {x : Notice} {m : Id} {t : Target}
+    (h : Effect.start m t ∈ startFor σ x) : x.target = t := by
+  unfold startFor at h; split at h <;> simp_all
+
+theorem plain_of_canSend_controller {σ : State} {x : Notice} (h : canSend σ x = true)
+    (ht : x.target = .controller) : x.kind = .plain := by
+  unfold canSend at h
+  cases hk : x.kind
+  · rfl
+  · simp [hk, ht] at h
+
+theorem dec_publish (l : Limits) (σ : State) (x : Notice) : Dec σ x (publish l σ x) := by
+  cases h : canSend σ x
+  · rw [publish_of_not h]; exact dec_moveOn l σ x
+  · have hp := publish_of_canSend (l := l) h
+    have hs := sendTo_not l σ (bump x) x.id
+    have hf := startFor_not σ (bump x) x.id
+    refine ⟨keeps_publish l σ x, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> rw [hp]
+    · intro hi
+      simp only [List.mem_append] at hi
+      rcases hi with (hi | hi) | (hi | hi)
+      · exact absurd hi hs.1
+      · exact absurd hi hf.1
+      · exact absurd hi hs.2.1
+      · exact absurd hi hf.2.1
+    · intro a kf ha
+      simp only [List.mem_append] at ha
+      rcases ha with ha | ha
+      · have ht : x.target = .controller := escalate_sendTo (x := bump x) ha
+        exact ⟨plain_of_canSend_controller h ht, ht⟩
+      · exact absurd ha (hf.2.2.1 a kf)
+    · intro r a kf ha
+      simp only [List.mem_append] at ha
+      rcases ha with ha | ha
+      · exact deliver_sendTo (x := bump x) ha
+      · exact absurd ha (hf.2.2.2 r a kf)
+    · intro t ha
+      simp only [List.mem_append] at ha
+      rcases ha with ha | ha
+      · exact absurd ha (hs.2.2 t)
+      · exact start_startFor (x := bump x) ha
+    · intro y hy
+      simp at hy; subst hy
+      exact Or.inr (sends_sendTo l σ _ _ (fun g hg => List.mem_append_left _ hg))
+    · intro hn; simp at hn
+
+theorem dec_settle (l : Limits) (σ : State) (x : Notice) : Dec σ x (settle l σ x) := by
+  cases h : mustMove l σ x
+  · rw [settle_of_stay h]
+    refine ⟨keeps_settle l σ x |> fun k => by rw [settle_of_stay h] at k; exact k, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · intro hi; simp at hi
+    · intro a kf ha; simp at ha
+    · intro r a kf ha; simp at ha
+    · intro t ha; simp at ha
+    · intro y hy; simp at hy; subst hy; exact Or.inl ⟨rfl, rfl, rfl⟩
+    · intro hn; simp at hn
+  · rw [settle_of_move h]; exact dec_moveOn l σ x
+
+theorem dec_onResult (l : Limits) (σ : State) (x : Notice) (o : Outcome) :
+    Dec σ x (onResult l σ x o) := by
+  cases o with
+  | stored =>
+    refine ⟨keeps_onResult l σ x .stored, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp [onResult]
+    exact Or.inl ⟨rfl, rfl, rfl⟩
+  | held =>
+    refine ⟨keeps_onResult l σ x .held, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp [onResult]
+    exact Or.inl ⟨rfl, rfl, rfl⟩
+  | refused _ => exact dec_moveOn l σ x
+  | failed =>
+    rcases failed_cases l σ x with ⟨-, he⟩ | ⟨hc, -, -, he⟩ | ⟨-, -, -, he⟩ <;> rw [he]
+    · exact dec_moveOn l σ x
+    · rw [← publish_of_canSend hc]; exact dec_publish l σ x
+    · refine ⟨keeps_onResult l σ x .failed |> fun k => by rw [he] at k; exact k, ?_, ?_, ?_, ?_, ?_,
+        ?_⟩ <;> simp
+      exact Or.inl ⟨rfl, rfl, rfl⟩
+
+theorem evolve_cases (l : Limits) (s : State) (e : Event) (x : Notice) :
+    evolve l s e x = (some x, []) ∨
+    (∃ o tm, e = .result x.id x.attempts o tm ∧ evolve l s e x = onResult l (clocked s e) x o) ∨
+    (∃ tm, e = .expired x.id x.target tm ∧ x.awaiting = false ∧
+      evolve l s e x = moveOn l (clocked s e) x) ∨
+    (∃ t tm, e = .taken x.id t tm ∧ evolve l s e x = (none, [])) := by
+  unfold evolve
+  split
+  · rename_i n a o tm
+    split
+    · rename_i h
+      obtain ⟨rfl, rfl⟩ := h
+      exact Or.inr (Or.inl ⟨o, tm, rfl, rfl⟩)
+    · exact Or.inl rfl
+  · rename_i n t tm
+    split
+    · rename_i h
+      subst h
+      rcases expire_cases l (clocked s (.expired x.id t tm)) x t with ⟨ht, ha, he⟩ | he
+      · subst ht
+        exact Or.inr (Or.inr (Or.inl ⟨tm, rfl, ha, he⟩))
+      · exact Or.inl he
+    · exact Or.inl rfl
+  · rename_i n t tm
+    split
+    · rename_i h
+      subst h
+      exact Or.inr (Or.inr (Or.inr ⟨t, tm, rfl, rfl⟩))
+    · exact Or.inl rfl
+  · exact Or.inl rfl
+
+theorem dec_evolve (l : Limits) (s : State) (e : Event) (x : Notice) (hr : ¬ ReachedBy e x) :
+    Dec (clocked s e) x (evolve l s e x) := by
+  rcases evolve_cases l s e x with he | ⟨o, tm, rfl, he⟩ | ⟨tm, rfl, -, he⟩ | ⟨t, tm, rfl, -⟩
+  · rw [he]
+    refine ⟨⟨fun y hy => by simp at hy; subst hy; simp, by simp⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp
+  · rw [he]
+    exact dec_onResult l _ x o
+  · rw [he]; exact dec_moveOn l _ x
+  · exact absurd rfl hr
+
+theorem evolve_reached {l : Limits} {s : State} {e : Event} {x : Notice} (hr : ReachedBy e x) :
+    evolve l s e x = (none, []) := by
+  unfold ReachedBy at hr
+  split at hr
+  · rename_i n t tm
+    subst hr
+    simp [evolve, takeCopy]
+  · exact hr.elim
+
+theorem MovesOn.mono {n : Id} {a b : List Effect} (h : MovesOn n a) (hsub : ∀ g ∈ a, g ∈ b) :
+    MovesOn n b :=
+  ⟨hsub _ h.1, hsub _ h.2⟩

@@ -70,18 +70,19 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 			}
 			hold := record.MergeForwardMessage{Role: reviewer, Step: record.MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing,
 				PullRequest: 42, Why: record.ConflictCheckNotGreen}
-			row := mustOutboxRow(t, podUpdateIssue, hold, rig.clock.Now())
+			row := leasedOutboxRow(t, rig.pool, rig.records, mustOutboxRow(t, podUpdateIssue, hold, rig.clock.Now()))
 			reviews := rig.s.cfg.Deployment().ReviewsRecordedHead(hold.Role, nil)
 			held := heldMessage{issue: record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Repo: podUpdateRepo, Phase: phase.Reviewing},
 				phase: hold.Phase, token: token, role: reviewer, what: "the merge-forward hold of " + podUpdateIssue,
 				message: hold.MessageOf(podUpdateIssue, record.PullRequest{Repo: podUpdateRepo}, reviews), attributes: []any{"row", row.ID},
-				claimEnded: "ended", delivered: "delivered", reviews: reviews}
-			if err := rig.lane.deliverHeld(rig.ctx, row, held); err != nil {
+				delivered: "delivered", reviews: reviews}
+			if err := rig.lane.deliverHeld(rig.ctx, row, held); !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("deliver the held message in the drifted pod: %v", err)
 			}
 			if _, delivered := rig.listener.snapshot(); len(delivered) != 1 || delivered[0].message != held.message || delivered[0].topic != rig.roleTopic(reviewer) {
 				t.Fatalf("delivered %+v, want the hold once to the reviewer's topic", delivered)
 			}
+			takeHeldNotice(t, rig.lane, row, held)
 			rig.tick()
 			rig.awaitPosted(reviewer)
 			if c := rig.claimOf(reviewer); c.UpdateRound != "" || podOf(c.Locator) != podUpdatePod {
@@ -225,7 +226,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 		t.Run(string(role), func(t *testing.T) {
 			t.Parallel()
 			publisher := &holderPublisher{}
-			runner, sup, _ := reviewStepRunner(t, role, publisher)
+			runner, sup, pool := reviewStepRunner(t, role, publisher)
 			deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
 			deployment.Roles[string(role)] = planwords.RoleDef{Name: string(role), Type: planwords.TypeReview}
 			sup.deps.RoleCommits = deployment.CommitsOf(nil)
@@ -241,11 +242,11 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 			}
 			landed := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
 				Base: "main", Phase: phase.Step, PullRequest: 86}
-			row := mustOutboxRow(t, live.Issue, landed, time.Now())
+			row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, live.Issue, landed, time.Now()))
 			reviews := reviewsOf(t, sup, live.Issue, role)
 			held := heldMessage{issue: record.Issue{Key: live.Issue, Tree: live.Tree, Repo: "acme/widgets", Phase: phase.Step},
 				token: token, role: role, what: "the held landed message", message: landed.MessageOf(live.Issue, record.PullRequest{Repo: "acme/widgets"}, reviews),
-				attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: reviews}
+				attributes: []any{"row", row.ID}, delivered: "delivered", reviews: reviews}
 			if err := runner.deliverHeld(t.Context(), row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
 				t.Fatalf("%s's message in an old pod = %v, want a routine capability wait", role, err)
 			}
@@ -253,12 +254,13 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 				t.Fatalf("published %d times (%+v) into an incompatible pod, want none", attempts, delivered)
 			}
 			pods.pods = madePods(atReviewCommits("new-pod"))
-			if err := runner.deliverHeld(t.Context(), row, held); err != nil {
+			if err := runner.deliverHeld(t.Context(), row, held); !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("%s's message after replacement = %v", role, err)
 			}
 			if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != held.message {
 				t.Fatalf("delivered %+v, want the landed message once", delivered)
 			}
+			takeHeldNotice(t, runner, row, held)
 		})
 	}
 }
@@ -270,7 +272,11 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 // and naming the claim's wait from a delivery no longer held, or dropped the date of one still held.
 func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	t.Parallel()
-	runner, sup, _ := reviewStepRunner(t, "critic", &holderPublisher{})
+	listener := &holderPublisher{}
+	runner, sup, pool := reviewStepRunner(t, "critic", listener)
+	board := &postingDispatch{t: t}
+	alerts := &pubsubStandin{}
+	runner.dispatch, runner.alerts = board, alertRouteTo(t, &syncBuffer{}, alerts)
 	pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
 	sup.deps.DeliveryWaits, sup.reviewHolds = pods.waits, pods
 	token := mustClaimToken(t, "LEGION-208", "critic")
@@ -282,7 +288,7 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	}
 	landed := record.MergeForwardMessage{Role: "critic", Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
 		Base: "main", Phase: phase.Step, PullRequest: 86}
-	row := mustOutboxRow(t, retired.Issue, landed, time.Now())
+	row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, retired.Issue, landed, time.Now()))
 	// The row and the claim's task were each held while the claim still ran.
 	running := retired
 	running.State = supervise.StateIdle
@@ -293,9 +299,13 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	}
 	held := heldMessage{issue: record.Issue{Key: retired.Issue, Tree: retired.Tree, Repo: "acme/widgets", Phase: phase.Step},
 		token: token, role: "critic", what: "the held landed message", message: "go on at sha-2",
-		attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: true}
+		attributes: []any{"row", row.ID}, delivered: "delivered", reviews: true}
 	if err := runner.deliverHeld(t.Context(), row, held); err != nil {
 		t.Fatalf("the row of a retired claim = %v, want it ended undelivered", err)
+	}
+	_, fired := alerts.state()
+	if attempts, _ := listener.snapshot(); attempts != 0 || board.postsTo(retired.Issue) != 1 || len(fired) != 1 {
+		t.Fatalf("retired recipient: %d Envoy attempts, %d issue posts, %d alerts; want zero, one, one", attempts, board.postsTo(retired.Issue), len(fired))
 	}
 	pods.mu.Lock()
 	holds := maps.Clone(pods.waiting[retired.Issue].holds)

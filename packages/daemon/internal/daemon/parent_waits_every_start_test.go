@@ -61,7 +61,9 @@ func waitingParentRunner(t *testing.T, publisher outboxNotices) (*outbox, *super
 // (TestAPhaseEndedMessageForAReleasedPodIsKeptForItsWokenSession). The ask an older daemon queued
 // for the implementer when it confirmed a conflict in testing, which the pass's move left in the
 // outbox, finishes undelivered at its attempt, since the record holds no merge forward any more
-// (workflow.MergeForwardAt), with no publish and no wake of the released implementer.
+// (workflow.MergeForwardAt), with no publish and no wake of the released implementer. Restated for
+// the notice core (CHECK's planted row R1): before it, the role message to a released implementer
+// ended with no publish and no wake, as a message not worth one.
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	t.Parallel()
 	t.Run("the phase-ended message naming the dropped merge forward wakes the released tester and tells it to write and push nothing more", func(t *testing.T) {

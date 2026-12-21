@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -214,14 +215,18 @@ func noticeRunner(t *testing.T, rig *podUpdateRig, publisher *holderPublisher) *
 	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
 	publisher.holds(legionController, "ses_controller")
 	return &outbox{pool: rig.pool, records: rig.records, project: podUpdateProject, dispatchProject: "LEGION", supervisor: rig.sup,
-		trees: rig.st, notices: publisher, dispatch: &roleHoldersDispatch{}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		trees: rig.st, notices: publisher, dispatch: &roleHoldersDispatch{}, log: quietLogger(), now: time.Now, alerts: noTopicAlerts(t, quietLogger()), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // runNotices runs each outbox row of ids through runner's executor, under a lease of its own, as
-// the lane runs a row.
+// the lane runs a row. The notice core holds a publish the listener delivered until Envoy's receipt
+// that a session took it, so a row whose run waits for that receipt is left to it; the receipt of
+// each delivered publish is then applied (sessionsTakeDelivered), and each row, still under its
+// lease, is run once more, which ends it as the core ended it.
 func runNotices(t *testing.T, runner *outbox, pool *store.Pool, ids ...int64) {
 	t.Helper()
 	ctx := context.Background()
+	rows := make([]record.OutboxRow, 0, len(ids))
 	for _, id := range ids {
 		var row record.OutboxRow
 		var kind string
@@ -229,8 +234,19 @@ func runNotices(t *testing.T, runner *outbox, pool *store.Pool, ids ...int64) {
 			t.Fatalf("read outbox row %d: %v", id, err)
 		}
 		row.Kind, row.LeaseToken = record.OutboxKind(kind), leaseOutboxRow(t, pool, id)
-		if err := runner.execute(ctx, row); err != nil {
+		if err := runner.execute(ctx, row); err != nil && !errors.Is(err, wait.ErrWaiting) {
 			t.Fatalf("run outbox row %d: %v", id, err)
+		}
+		rows = append(rows, row)
+	}
+	delivered := deliveredBy(runner.notices)
+	if len(delivered) == 0 {
+		return
+	}
+	sessionsTakeDelivered(t, runner, delivered, runner.now())
+	for _, row := range rows {
+		if err := runner.execute(ctx, row); err != nil {
+			t.Fatalf("run outbox row %d after Envoy's receipts: %v", row.ID, err)
 		}
 	}
 }
@@ -307,6 +323,13 @@ func TestNoReaderNonbreakingRoundNotifiesBothOnce(t *testing.T) {
 // queued and the store's record says neither was delivered; once each recipient holds its role,
 // its row is delivered and recorded as delivered. A row that ended undelivered, or one recorded as
 // delivered while it waits, fails the case.
+//
+// Restated for the notice core: before it, the architect's row was retried until the architect held
+// its role. Under the core the architect's notice is published at once and Envoy keeps it for the
+// architect's next session (the kept answer), which is no delivery: the record says delivered only
+// once Envoy's receipt says that session took it, here when the architect comes back and Envoy hands
+// it the kept copy. The controller's is published once its session holds the controller's role, and
+// is delivered at Envoy's receipt of that publish.
 func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	t.Parallel()
 	rig, _ := noRoleRig(t, false)
@@ -327,11 +350,16 @@ func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	}
 	if _, delivered := publisher.snapshot(); len(noReaderPublishes(delivered, architectTopic(t, rig.issue.Tree))) != 0 ||
 		len(noReaderPublishes(delivered, controllerRoleTopic)) != 0 {
-		t.Fatalf("published %+v while no recipient held its role, want nothing", delivered)
+		t.Fatalf("delivered %+v while no recipient held its role, want nothing", delivered)
+	}
+	if kept := noReaderPublishes(publisher.keptCopies(), architectTopic(t, rig.issue.Tree)); len(kept) != 1 {
+		t.Fatalf("Envoy kept %d notices for the architect's next session, want its one", len(kept))
 	}
 
 	publisher.setAbsent()
 	publisher.holds(legionController, "ses_controller")
+	// The architect comes back, and Envoy hands its new session the kept copy, whose receipt follows.
+	sessionsTakeDelivered(t, rig.runner, publisher.keptCopies(), rig.runner.now())
 	if _, err := rig.pool.Exec(context.Background(), `update outbox set next_at = now() where issue = $1`, rig.issue.Key); err != nil {
 		t.Fatalf("make the waiting rows due: %v", err)
 	}
@@ -341,7 +369,7 @@ func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the records of %s: %v", rig.issue.Key, err)
 	}
-	wantToldOnceEach(t, delivered, rig.issue.Tree, rig.issue.Key, readerPod, store.PodReleaseIdleRelease, records.Observations)
+	wantToldOnceEach(t, append(publisher.keptCopies(), delivered...), rig.issue.Tree, rig.issue.Key, readerPod, store.PodReleaseIdleRelease, records.Observations)
 }
 
 // An ordinary failed read keeps today's path: a timeout of the read, and a refusal a shim that

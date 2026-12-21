@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // The resume of a root a person answered raises the architect's entry in the same run
@@ -137,9 +139,15 @@ func TestADecisionASupersededTaskNamedIsToldToTheReadmittedArchitect(t *testing.
 		t.Fatalf("%s keeps %#v, want %s claimed by the catch-up %d", r.key, kept, ref, catchUp.ID)
 	}
 
+	// The core holds the published catch-up until Envoy's receipt that the architect's session took
+	// it, so its first run answers that wait; the receipt, and the run after it, end it.
 	catchUp.LeaseToken = leaseOutboxRow(t, r.pool, catchUp.ID)
-	if err := r.runner.execute(r.ctx, catchUp); err != nil {
+	if err := r.runner.execute(r.ctx, catchUp); err != nil && !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("run the catch-up %d: %v", catchUp.ID, err)
+	}
+	sessionsTakeDelivered(t, r.runner, deliveredBy(r.runner.notices), time.Now())
+	if err := r.runner.execute(r.ctx, catchUp); err != nil {
+		t.Fatalf("run the catch-up %d after Envoy's receipt: %v", catchUp.ID, err)
 	}
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.FinishOutbox(r.ctx, tx, catchUp.ID, catchUp.LeaseToken)

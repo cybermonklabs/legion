@@ -111,7 +111,36 @@ set to the placeholder `job/<capture-job>`. Every name in them is the script's o
 key `ACME` (`ACME-9001`, `legion-acme-acme-9001-architect`), loopback addresses, and the
 documentation address `192.0.2.1` (RFC 5737) that `421-host`'s request sends as its `Host`.
 
+## Capturing kept publishes
+
+The sibling `publish-kept/` set records requests made with `PublishKeptNotice` to the
+`EXAMPLE` scope, a `60m` keep, and `legion-daemon:EXAMPLE` as sender. It covers a forward
+to a holder (200), a kept copy (202), refusals from the holder's capabilities and the
+listener's publish grant (403), and an unacknowledged forward (503 `maybe_stored`).
+A lost connection has no HTTP answer to capture and is tested separately.
+
+In a daemon Go build Job, run `packages/daemon:./internal/notify/publishcapture:TestCaptureKeptPublishFixtures`
+with `--no-nats --env LEGION_CAPTURE_LISTENER_REVISION=<the full, tested listener commit>`.
+The capture starts its own NATS servers, so it does not need the runner's. The test starts
+a scratch broker on loopback and calls `capture.sh --kept`. The daemon exchanges the broker
+rig's projected pod identity for a two-minute, project-scoped access token. The real listener
+verifies its proof of possession and introspects it through the scratch broker. No production
+identity is read. The recorder saves the authorization scheme and removes the proof header;
+the request body and listener response body are not rewritten.
+
+After all cases pass, collect the Job's `artifacts/publish-kept/` files in `testdata/publish-kept/`,
+including `listener.rev` (the exact listener revision the Job built). Keep the capture program's
+`base` commit distinct from that listener revision. The ordinary notify suite requires the entire
+set and replays each file. `publish_capture_fixtures` exports both sets to daemon tests. Do not
+fill in missing replies by hand or relabel an old capture with a newer listener commit.
+
 ## Running capture.sh
+
+The listeners use ports 15020–15050, and the unavailable issuer control uses 15059.
+These ports are below gVisor's ephemeral range, so the build Job's dynamically assigned
+servers and client sockets do not take them. The script checks the selected cases' ports
+before building; `capture.sh --check-ports` checks the whole set without building or
+starting a service.
 
 Run it in a build Job, never in an issue pod: it compiles the listener, and runs listeners and up
 to five NATS servers. Run it from a checkout of this repository at the commit the fixtures are to

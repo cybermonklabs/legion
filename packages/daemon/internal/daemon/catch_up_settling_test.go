@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -10,12 +11,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -37,8 +41,8 @@ func (p *hookPublisher) Publish(_ context.Context, topic, message string, payloa
 	return "", p.publish(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
 }
 
-func (p *hookPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return false, p.publish(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
+func (p *hookPublisher) PublishKeptNotice(_ context.Context, topic, message string, payload any, key string, _ time.Duration) (notify.Delivery, error) {
+	return notify.Delivery{}, p.publish(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
 }
 
 func (p *hookPublisher) publish(published outboxPublish) error {
@@ -240,7 +244,7 @@ func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
-	if err := runner.notice(ctx, leased, payload); err != nil {
+	if err := runner.notice(ctx, leased, payload); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("run the publishing catch-up: %v", err)
 	}
 	publisher.ranHook(t)
@@ -258,18 +262,47 @@ func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 		t.Fatalf("the catch-ups left beside the publishing row name %s: %v, want the one fresh catch-up to name nothing of it: "+
 			"a decision the architect has already been told is not told again", ask, naming)
 	}
+	if left := keptDecisions(t, pool, records, "LEGION-1"); len(left) != 1 || left[0].ClaimedBy != leased.ID {
+		t.Fatalf("before the take, kept = %+v; want the decision still claimed by the actual publish", left)
+	}
+	applyNoticeRuntimeReport(t, runner, intake.NoticeReportTaken, string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect)), leased.ID)
+	toldFault := errors.New("commit of the telling did not happen")
+	runner.records = &failOneNoticeTold{Store: records, fault: toldFault}
+	if err := runner.notice(ctx, leased, payload); !errors.Is(err, toldFault) {
+		t.Fatalf("settle with the store refusing one write = %v, want the injected refusal", err)
+	}
+	if left := keptDecisions(t, pool, records, "LEGION-1"); len(left) != 1 || left[0].ClaimedBy != leased.ID {
+		t.Fatalf("a refused write left %+v; want the same row still claiming the decision", left)
+	}
+	if err := runner.notice(ctx, leased, payload); err != nil {
+		t.Fatalf("settle the kept decision after the actual publish's receipt: %v", err)
+	}
 	if left := keptDecisions(t, pool, records, "LEGION-1"); len(left) != 0 {
 		t.Fatalf("kept after the publish = %s, want none: the publish forgets exactly what it named", keptRefs(left))
 	}
+	if publishes := publisher.published(); len(publishes) != 1 {
+		t.Fatalf("%d publishes after retrying the failed telling write, want just the one Envoy took", len(publishes))
+	}
 }
 
-// A catch-up whose receipt the architect's session never confirmed, and which a newer catch-up
-// superseded while it was publishing, is queued again by nothing (reholdNotice's superseded
-// branch): its copy would arrive after the fresh catch-up. What it named is handed over there, as a
-// superseded catch-up's own ending hands it over (supersededKept) — unclaimed, and named at once by
-// a fresh catch-up while the root has an architect to tell. Left to the row's deletion, those
-// decisions would wait unclaimed with nothing to name them while the architect worked the tree.
-func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {
+type failOneNoticeTold struct {
+	record.Store
+	fault error
+}
+
+func (s *failOneNoticeTold) MarkProcessed(ctx context.Context, tx pgx.Tx, source, event string) (bool, error) {
+	if source == record.KeptToldSource && s.fault != nil {
+		err := s.fault
+		s.fault = nil
+		return false, err
+	}
+	return s.Store.MarkProcessed(ctx, tx, source, event)
+}
+
+// A catch-up that could have been stored, even if the tree restarts while it is publishing, is
+// kept under the same row until the bound. Its failure must not strand the kept decision or cause
+// a second telling. A later natural start can still name the decision.
+func TestAnUntakenCatchUpReleasesItsDecisionAfterOneIssueMessageAndAlert(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -283,13 +316,13 @@ func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {
 	keptCatchUp(t, pool, records, "LEGION-1", 1, now)
 	leased, payload := leaseCatchUp(t, pool, records, "LEGION-1", now)
 
-	// The root is re-admitted while the catch-up is publishing, which is what supersedes it
-	// (catchUpSuperseded reads the root's generation against the catch-up's), and the listener then
-	// reports that its architect's session never confirmed the receipt.
+	// The root is re-admitted while the catch-up is publishing. The listener may have stored
+	// the notice before the HTTP reply was lost.
+	var attempts int
 	publisher := &hookPublisher{
-		answer: fmt.Errorf("publish notice: listener returned 504 Gateway Timeout: %w",
-			notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses-other"}),
+		answer: notify.ErrAnswerLost,
 		hook: func() error {
+			attempts++
 			return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				stored, err := records.Issue(ctx, tx, "LEGION-1")
 				if err != nil {
@@ -300,140 +333,30 @@ func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {
 			})
 		},
 	}
+	board := &postingDispatch{t: t}
+	topic := &pubsubStandin{}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now }),
+		dispatch: board, alerts: alertRouteTo(t, &syncBuffer{}, topic), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
-	if err := runner.notice(ctx, leased, payload); err != nil {
-		t.Fatalf("run the catch-up whose receipt timed out: %v", err)
+	if err := runner.notice(ctx, leased, payload); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the lost HTTP reply = %v; want the original row waiting for Envoy", err)
 	}
 	publisher.ranHook(t)
-	// The lane finishes the row its run returned nothing for, which releases whatever it still
-	// claims.
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken)
-	}); err != nil {
-		t.Fatalf("finish the superseded catch-up: %v", err)
+	if left := keptDecisions(t, pool, records, "LEGION-1"); len(left) != 1 || left[0].ClaimedBy != leased.ID {
+		t.Fatalf("while waiting for a take: kept %+v, want the decision claimed by row %d", left, leased.ID)
 	}
-
-	naming := catchUpsNaming(t, pool, "LEGION-1", leased.ID, ask)
-	if named := namingRef(naming); named != 1 {
-		t.Fatalf("the catch-ups left after the superseded receipt timeout name %s %d times: %v, want the hand-over's "+
-			"fresh catch-up to name it once: a release never leaves a decision unclaimed while its root has an architect to tell",
-			ask, named, naming)
+	publisher.answer = nil
+	now = now.Add(noticeBound + time.Second)
+	for range 2 {
+		runNoticeRuntime(t, runner)
 	}
-	if left := keptDecisions(t, pool, records, "LEGION-1"); len(left) != 1 || left[0].ClaimedBy == 0 {
-		t.Fatalf("kept after the hand-over = %s, want the decision claimed by the fresh catch-up", keptRefs(left))
+	_, alerts := topic.state()
+	if attempts != 1 || len(publisher.published()) != 0 || board.postsTo("LEGION-1") != 1 || len(alerts) != 1 || outboxRows(t, pool) != 0 {
+		t.Fatalf("expired catch-up: %d first attempts, %d further publishes, %d posts, %d alerts, %d rows; want one, zero, one, one, zero",
+			attempts, len(publisher.published()), board.postsTo("LEGION-1"), len(alerts), outboxRows(t, pool))
 	}
-}
-
-// A catch-up whose last copy's receipt the architect's session never confirmed has spent its
-// re-holds (noticeReholdDelays), so no copy carries its claims on. Its architect still holds the
-// launch the catch-up was written for, so no ready of a new launch is coming to name what the row's
-// deletion would release. What it named is handed to a fresh catch-up of that launch instead
-// (spentKept): the decision waits in the outbox, claimed, and reaches the architect once it
-// confirms a delivery. Left to the row's deletion, the decision would wait unclaimed with nothing
-// to name it while the architect worked the tree.
-func TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-	ask := "dispatch://LEGION-1/ask/ask-2"
-	now := time.Now()
-	keepDecision(t, pool, records, "LEGION-1", ask, time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC))
-	keptCatchUp(t, pool, records, "LEGION-1", 1, now)
-	// The catch-up is the last copy the re-hold queues: it has been queued again the most times a
-	// notice is.
-	if _, err := pool.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{resends}', to_jsonb($1::int))
-		where payload->>'kind' = 'catch-up'`, len(noticeReholdDelays)); err != nil {
-		t.Fatalf("make the catch-up its last copy: %v", err)
-	}
-	leased, payload := leaseCatchUp(t, pool, records, "LEGION-1", now)
-	if payload.Resends != len(noticeReholdDelays) {
-		t.Fatalf("the leased catch-up has been queued again %d times, want %d", payload.Resends, len(noticeReholdDelays))
-	}
-
-	publisher := &hookPublisher{answer: fmt.Errorf("publish notice: listener returned 504 Gateway Timeout: %w",
-		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses-architect"})}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-		supervisor: sup, project: "legion", now: func() time.Time { return now }, engine: wakeEngine(records, nil, func() time.Time { return now }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
-	if err := runner.notice(ctx, leased, payload); err != nil {
-		t.Fatalf("run the catch-up whose last receipt timed out: %v", err)
-	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken)
-	}); err != nil {
-		t.Fatalf("finish the spent catch-up: %v", err)
-	}
-
-	naming := catchUpsNaming(t, pool, "LEGION-1", leased.ID, ask)
-	if named := namingRef(naming); named != 1 {
-		t.Fatalf("the catch-ups left after the spent catch-up name %s %d times: %v, want a fresh catch-up of the architect's "+
-			"launch to name it once: a decision whose catch-up gave up must not wait in the table with nothing to name it",
-			ask, named, naming)
-	}
-	if left := keptDecisions(t, pool, records, "LEGION-1"); len(left) != 1 || left[0].ClaimedBy == 0 {
-		t.Fatalf("kept after the spent catch-up = %s, want the decision claimed by the fresh catch-up", keptRefs(left))
-	}
-}
-
-// An earlier listener reports the spent copy's failed forward after the row has finished: its
-// deletion released what it claimed, and no row is left to hand over from (spentKept's claims of
-// 0). What the tree is owed and nothing claims is named by a fresh catch-up while the root has an
-// architect to hear it, and waits KEPT, with nothing written, while it has none — a lingering
-// root's next start or ready names it.
-func TestALateReportOfASpentCatchUpNamesWhatItsRowReleased(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		lingers bool
-		want    int
-	}{
-		{name: "the root hears", lingers: false, want: 1},
-		{name: "the root lingers", lingers: true, want: 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			noticeTree(t, pool, records, tc.lingers)
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			token := architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-			ask := "dispatch://LEGION-1/ask/ask-2"
-			now := time.Now()
-			keepDecision(t, pool, records, "LEGION-1", ask, time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC))
-			keptCatchUp(t, pool, records, "LEGION-1", 1, now)
-			leased, payload := leaseCatchUp(t, pool, records, "LEGION-1", now)
-			// The row's last copy finished on the listener's 202, and its deletion released what it
-			// claimed; the listener reports the failed forward only after that.
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken)
-			}); err != nil {
-				t.Fatalf("finish the spent catch-up: %v", err)
-			}
-			payload.Resends = len(noticeReholdDelays)
-			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
-				notices: &hookPublisher{}, supervisor: sup, project: "legion", now: func() time.Time { return now },
-				engine: wakeEngine(records, nil, func() time.Time { return now }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
-			reported := reportedNotice{issue: "LEGION-1", notice: payload, row: leased.ID, architect: token}
-			if err := runner.reholdNotice(ctx, reported, notify.ReasonReceiptTimeout, "ses-architect"); err != nil {
-				t.Fatalf("answer the late report of the spent copy: %v", err)
-			}
-
-			naming := catchUpsNaming(t, pool, "LEGION-1", leased.ID, ask)
-			if named := namingRef(naming); named != tc.want {
-				t.Fatalf("the catch-ups after the late report name %s %d times: %v, want %d", ask, named, naming, tc.want)
-			}
-			left := keptDecisions(t, pool, records, "LEGION-1")
-			if len(left) != 1 {
-				t.Fatalf("kept after the late report = %s, want the decision kept", keptRefs(left))
-			}
-			if claimed := left[0].ClaimedBy != 0; claimed != (tc.want == 1) {
-				t.Fatalf("kept after the late report = %s, want it claimed only by a fresh catch-up of a root that hears", keptRefs(left))
-			}
-		})
+	if left := keptDecisions(t, pool, records, "LEGION-1"); len(left) != 1 || left[0].Ref != ask || left[0].ClaimedBy != 0 {
+		t.Fatalf("after the fallback: kept %+v, want %s available to a later start", left, ask)
 	}
 }

@@ -41,18 +41,21 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"google.golang.org/api/option"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -96,21 +99,18 @@ const (
 	refusedRoundReasons = "the live proof of the listener's refusal opens this round so that an update ask has a round to ask about"
 )
 
-// TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive puts on the daemon's outbox one row
-// of each of the nine kinds that publish to a role, each larger than the max payload of the rig's
-// NATS and each set up to reach its publish, and then one small role message. It holds that the
-// real listener answers each large publish 413 with NATS's refusal, once; that each large row
-// leaves the outbox after that run; that the daemon's log holds messageRefusedLine at ERROR once
-// for each large row, naming its row, its kind, its issue, its attempts and the refusal, and no
-// `outbox row failed` line of it; and that the small role message reaches the merger's session.
-// Its control is a copy of the head in which permanentRefusal does not call messageRefused, which
-// fails at 413-once, row-left and refusal-line (the file header says how).
+// Every old carrier meets a real listener refusal, writes once on the issue, and alerts once.
+// The small message proves an unrefused role publish still reaches the intended session.
 func TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	p := &refusalProof{}
-	r := startRig(t, rigOptions{script: "scripts/e2e/message-refused-rig.sh", model: rigModelStandin, supervising: p.supervising})
+	r := startRig(t, rigOptions{script: "scripts/e2e/message-refused-rig.sh", model: rigModelStandin, dispatch: true, supervising: p.supervising})
 	p.rig = r
-	p.key = r.cfg.Project + "-1"
+	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Notice refusal proof"}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, nil)
+	p.key = firstMessageIssue(t, r, "Notice refusal proof", false)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+p.key, map[string]any{"status": "in_progress"}, nil)
+	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = r.scratch.base, r.rt.dispatchTokenFile
 	p.merger, p.architect, p.controller = r.token(p.key, claim.RoleMerger), r.token(p.key, claim.RoleArchitect), claim.ControllerToken(r.project)
 	r.seed(rigSeed{issue: p.key, phase: phase.Merging, role: claim.RoleMerger, task: rigSmokeTask})
 	p.seedArchitect()
@@ -122,16 +122,20 @@ func TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive(t *testing.T) 
 	// before anything reads it, and every publish goes through it.
 	p.publishes = &rigPublishes{next: http.DefaultTransport}
 	r.front.proxy.Transport = p.publishes
-	// The rig's recording log keeps no record's level, so the daemon's log also goes, as JSON,
-	// to a buffer the log step reads (step_models_live_test.go's boot does the same).
-	p.levels = &syncBuffer{}
-	r.daemon = newRecordingLog(slog.New(slog.NewMultiHandler(r.daemon.inner, slog.NewJSONHandler(p.levels, nil))))
-	r.boot()
+	p.alerts = &pubsubStandin{}
+	server := httptest.NewServer(p.alerts)
+	t.Cleanup(server.Close)
+	route, err := alertline.NewRoute(t.Context(), slog.New(r.daemon), r.cfg.Project, "projects/scratch/topics/notice-fallback",
+		option.WithEndpoint(server.URL+"/"), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.bootWith(func(o *overrides) { o.noticeAlerts = route })
 	r.step("the-merger-the-architect-and-the-controller-hold-their-roles", p.rolesHeld)
 	r.step("each-kind-is-set-up-to-reach-its-publish-past-the-max-payload", p.setUp)
 	r.step("the-listener-answers-each-large-publish-413-once", p.refusedOnce)
 	r.step("each-large-row-leaves-the-outbox", p.rowsLeft)
-	r.step("the-daemon-logs-each-refusal-once-at-error-and-no-failure", p.loggedOnce)
+	r.step("each-refused-notice-goes-on-its-issue-and-alerts-once", p.fallbacks)
 	r.step("a-small-role-message-reaches-the-mergers-session", p.smallDelivered)
 }
 
@@ -143,7 +147,7 @@ type refusalProof struct {
 	key                           string
 	merger, architect, controller claim.Token
 	publishes                     *rigPublishes
-	levels                        *syncBuffer
+	alerts                        *pubsubStandin
 
 	mu  sync.Mutex
 	sup *supervisor
@@ -438,38 +442,32 @@ func (p *refusalProof) rowsLeft() {
 	p.note("none of the nine rows is on the outbox")
 }
 
-// loggedOnce reads the daemon's log as JSON (the proof's levels buffer): for each large row, one
-// line of messageRefusedLine, at ERROR, naming the row, its kind, the issue and its attempts, with
-// an error that carries NATS's refusal; and no `outbox row failed` line naming the row, which
-// settle writes for a failure it retries.
-func (p *refusalProof) loggedOnce() {
-	logs := p.levels.String()
-	refused := loggedMessages(p.t, logs, messageRefusedLine)
-	failed := loggedMessages(p.t, logs, "outbox row failed")
+func (p *refusalProof) fallbacks() {
+	board := dispatch.New(p.scratch.base, dispatch.BearerTransport(p.scratch.token, nil))
+	posts, err := board.MessageBodiesSince(p.t.Context(), p.key, p.booted)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	_, alerts := p.alerts.state()
 	for _, row := range p.rows {
-		named := func(line map[string]any) bool { return line["row"] == float64(row.id) }
-		var lines []map[string]any
-		for _, line := range refused {
-			if named(line) {
-				lines = append(lines, line)
+		var named, fired int
+		marker := record.MessageMarker(row.id)
+		onceID := "legion/" + p.cfg.Project + "/" + noticeID(row.id)
+		for _, post := range posts {
+			if strings.Contains(post, marker) && strings.Contains(post, "is written here") {
+				named++
 			}
 		}
-		if len(lines) != 1 {
-			p.fails("refusal-line", "the daemon logged %q %d times for row %d (%s), want once: %v", messageRefusedLine, len(lines), row.id, row.kind, lines)
+		for _, alert := range alerts {
+			if alert["once_id"] == onceID {
+				fired++
+			}
 		}
-		line := lines[0]
-		reason, _ := line["error"].(string)
-		_, counted := line["attempts"].(float64)
-		if line["level"] != "ERROR" || line["kind"] != string(row.kind) || line["issue"] != p.key || !counted || !strings.Contains(reason, natsRefusal) {
-			p.fails("refusal-line", "the line for row %d is %v, want it at ERROR naming kind %s, issue %s, its attempts and an error carrying %q",
-				row.id, line, row.kind, p.key, natsRefusal)
+		if named != 1 || fired != 1 {
+			p.fails("fallback-once", "%s row %d: Dispatch accepted %d issue messages and the alert topic accepted %d alerts, want one of each",
+				row.kind, row.id, named, fired)
 		}
-		if i := slices.IndexFunc(failed, named); i >= 0 {
-			p.fails("no-failure-line", "the daemon logged %v for row %d (%s), a failure it would retry", failed[i], row.id, row.kind)
-		}
-		p.note("row %d (%s): %q at %v, attempts %v, error %q", row.id, row.kind, messageRefusedLine, line["level"], line["attempts"], reason)
 	}
-	p.note("no line %q names any of the nine rows", "outbox row failed")
 }
 
 // smallDelivered puts one small role message to the merger on the outbox after the nine and reads

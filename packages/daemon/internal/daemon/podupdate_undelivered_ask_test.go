@@ -1,17 +1,18 @@
 package daemon
 
-// An update round's ask counts once it reached a session (dispatch://INFRA-4109 R4,
-// dispatch://INFRA-4131 R4, verification's c-undelivered-ask-asked-again). The sweep enqueues the
-// ask and marks nothing; the outbox's row publishes it under the claim's own lock and marks the
-// claim asked only when the publish reached a session (updateAsk, supervise's
-// Machine.PublishUpdateAsk). So an ask that finds no live holder on the role's topic
-// (notify.ErrNoHolder) leaves the claim unasked, a later sweep asks it again, and the round ends
-// once it answers, long before its bound; an ask that reached a session is the only one its role
-// gets, whatever other row of the round runs before or after it.
+// An update round's ask counts once it was given (dispatch://INFRA-4109 R4, dispatch://INFRA-4131
+// R4, verification's c-undelivered-ask-asked-again). The sweep enqueues the ask and marks nothing;
+// the outbox's row publishes it through the notice core under the claim's own lock and marks the
+// claim asked when a session took the publish or Envoy kept it for the role's next session (updateAsk,
+// supervise's Machine.PublishUpdateAsk). Restated for the notice core (dispatch://INFRA-6532 L19):
+// before it, an ask that found no live holder on the role's topic was lost and left the claim
+// unasked, so a later sweep asked again. Under the core no ask is lost: Envoy keeps it, the claim is
+// marked, and the role's next session reads it, so a role reads one ask of the round whatever other
+// row of the round runs before or after it, and the round ends once it answers, long before its bound.
 //
 // These cases drive the pod-update rig of podupdate_test.go, whose role-message lane runs each ask
-// row the sweep wrote through the outbox's own executor, against a listener that refuses a topic
-// no live session holds as the real one does (holderPublisher, notice_routing_test.go).
+// row the sweep wrote through the outbox's own executor, against a listener that keeps a publish to
+// a topic no live session holds as the real one does (holderPublisher, notice_routing_test.go).
 
 import (
 	"context"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -127,20 +129,21 @@ func (r *podUpdateRig) askedOf(role claim.Role) int {
 }
 
 // A round opens over two ready roles. The implementer's fresh session has not claimed its topic
-// yet, so its first ask finds no holder and ends undelivered; the tester's first ask is delivered.
-// The ask that reached no session leaves the implementer unasked, so a later sweep asks it again,
-// once its session holds the topic, and that ask is delivered. Each role then answers, and the
-// pod is replaced minutes after the round opened, long before its thirty-minute bound and with no
-// bound named on the replacement's line.
+// yet, so Envoy keeps its first ask for that session; the tester's first ask is delivered. Each ask
+// is given: each claim is marked asked, and no sweep asks either again. Once the implementer's
+// session holds the topic, Envoy hands it the kept ask. Each role then answers, and the pod is
+// replaced minutes after the round opened, long before its thirty-minute bound and with no bound
+// named on the replacement's line.
 //
-// The control is the tester: its first ask reached a session, so it is marked and asked once over
-// every sweep of the round. The implementer is asked twice, and no more once its second ask was
-// delivered.
+// Restated for the notice core: before it, the ask that found no holder ended undelivered and left
+// the implementer unasked, so a later sweep asked again and the implementer was asked twice. Under
+// the core the ask is kept, so the implementer is asked once and reads that ask.
 //
-// The negative control is the rule of main before this change, BET-1291's planner and BET-690's
+// The negative control is the rule of main before INFRA-4109 R4, BET-1291's planner and BET-690's
 // reviewer on 2026-11-17: the sweep marked the claim asked when it enqueued the ask, the row that
-// found no holder finished, and no sweep asked again, so the round waited for its bound.
-func TestPodUpdateAskThatFoundNoHolderIsAskedAgainAndTheRoundEndsLongBeforeItsBound(t *testing.T) {
+// found no holder finished with nothing kept, and nothing reached the role, so the round waited
+// for its bound.
+func TestPodUpdateAskThatFoundNoHolderIsKeptAndTheRoundEndsLongBeforeItsBound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
@@ -151,43 +154,30 @@ func TestPodUpdateAskThatFoundNoHolderIsAskedAgainAndTheRoundEndsLongBeforeItsBo
 	rig.awaitAskQueued(claim.RoleImplementer, podUpdateRound)
 	rig.awaitAskQueued(claim.RoleTester, podUpdateRound)
 	rig.runLane()
-
-	lost := loggedLines(t, rig.logs.String(), `"msg":"`+askNoHolderLine+`"`)
-	if len(lost) == 0 {
-		t.Fatalf("no line %q in\n%s\nwant the implementer's ask finished undelivered", askNoHolderLine, rig.logs.String())
-	}
-	for _, line := range lost {
-		if line["role"] != string(claim.RoleImplementer) {
-			t.Fatalf("line %q = %v, want it for the implementer's ask alone", askNoHolderLine, line)
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+		if c := rig.claimOf(role); c.UpdateTaskedAt == nil {
+			t.Fatalf("the %s's ask was given, and its claim records no ask; want it marked", role)
 		}
 	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateTaskedAt != nil {
-		t.Fatalf("the implementer's ask reached no session, and its claim records it asked at %v; want it unasked, so a later sweep asks it again", c.UpdateTaskedAt)
-	}
-	if c := rig.claimOf(claim.RoleTester); c.UpdateTaskedAt == nil {
-		t.Fatalf("the tester's ask was delivered, and its claim records no ask; want it marked")
+	if n := rig.deliveredTo(claim.RoleImplementer); n != 0 {
+		t.Fatalf("the implementer's topic was delivered %d asks while no session held it, want none: Envoy keeps it", n)
 	}
 
 	// The implementer's session now holds its topic, as a ready session does inside its first
-	// turn or at the first-turn bound (supervise.SaidReady).
+	// turn or at the first-turn bound (supervise.SaidReady), and Envoy hands it the kept ask.
 	rig.listener.setAbsent()
-	rig.clock.advance(time.Minute)
-	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+	rig.handKept(claim.RoleImplementer)
 	for range 3 {
 		rig.clock.advance(time.Minute)
 		rig.tick()
 		rig.runLane()
 	}
-
-	if n := rig.askedOf(claim.RoleImplementer); n != 2 {
-		t.Errorf("the implementer was asked %d times, want twice: once lost, once delivered", n)
-	}
-	if n := rig.askedOf(claim.RoleTester); n != 1 {
-		t.Errorf("the tester was asked %d times, want once: its first ask was delivered", n)
-	}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		if n := rig.deliveredTo(role); n != 1 {
-			t.Errorf("the %s's topic was delivered %d asks, want one", role, n)
+		if n := rig.askedOf(role); n != 1 {
+			t.Errorf("the %s was asked %d times, want once: its ask was given", role, n)
+		}
+		if n := rig.askCopiesTo(role); n != 1 {
+			t.Errorf("the %s's topic holds %d asks, want one", role, n)
 		}
 	}
 
@@ -205,14 +195,15 @@ func TestPodUpdateAskThatFoundNoHolderIsAskedAgainAndTheRoundEndsLongBeforeItsBo
 }
 
 // The row can run as soon as the enqueue commits, before the sweep takes its next step. Here the
-// lane runs it inside the enqueue itself, and the role's topic has no holder: the ask is lost,
-// and nothing the sweep does after the enqueue may count it as given. The next sweep asks the
-// claim again, and that ask, once the session holds the topic, is delivered and marks the claim.
+// lane runs it inside the enqueue itself, and the role's topic has no holder: Envoy keeps the ask
+// for the role's next session, and the row marks the claim under its lock, so nothing the sweep
+// does after the enqueue asks it again. Once the session holds the topic, Envoy hands it the ask.
 //
-// The negative control is a mark made after the enqueue, which is where the sweep made it: on
-// main the lost row finished and the sweep's mark stood, and with the take-back of 74ab1cd3 the
-// row found no mark to take back, the sweep's mark landed after it, and no sweep asked again.
-func TestPodUpdateAskThatFoundNoHolderBeforeTheSweepMovedOnIsAskedAgain(t *testing.T) {
+// Restated for the notice core: before it, the ask was lost there, the claim stayed unasked, and
+// the next sweep asked again. The negative control is a mark made after the enqueue, which is where
+// the sweep made it on main: the lost row finished, the sweep's mark stood, and nothing reached the
+// role.
+func TestPodUpdateAskThatFoundNoHolderBeforeTheSweepMovedOnIsKeptForItsSession(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	rig.drifts(podUpdateDrift)
@@ -238,35 +229,37 @@ func TestPodUpdateAskThatFoundNoHolderBeforeTheSweepMovedOnIsAskedAgain(t *testi
 	if n := rig.askedOf(claim.RoleImplementer); n != 1 {
 		t.Fatalf("the sweep after the round recorded itself asked the implementer %d times, want once", n)
 	}
-	if n := rig.deliveredTo(claim.RoleImplementer); n != 0 {
-		t.Fatalf("the implementer's topic was delivered %d asks while no session held it, want none", n)
+	if n, copies := rig.deliveredTo(claim.RoleImplementer), rig.askCopiesTo(claim.RoleImplementer); n != 0 || copies != 1 {
+		t.Fatalf("the implementer's topic was delivered %d asks and holds %d while no session held it, want none delivered and the one kept", n, copies)
 	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateTaskedAt != nil {
-		t.Fatalf("the implementer's ask was lost before the sweep moved on, and its claim records it asked at %v; want it unasked", c.UpdateTaskedAt)
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateTaskedAt == nil {
+		t.Fatalf("Envoy kept the implementer's ask before the sweep moved on, and its claim records no ask; want it marked")
 	}
 
 	rig.listener.setAbsent()
-	rig.clock.advance(time.Minute)
-	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+	rig.handKept(claim.RoleImplementer)
 	for range 3 {
 		rig.clock.advance(time.Minute)
 		rig.tick()
 	}
-	if n := rig.askedOf(claim.RoleImplementer); n != 2 {
-		t.Errorf("the implementer was asked %d times, want twice: once lost, once delivered", n)
+	if n := rig.askedOf(claim.RoleImplementer); n != 1 {
+		t.Errorf("the implementer was asked %d times, want once: its ask was kept and given", n)
 	}
-	if n := rig.deliveredTo(claim.RoleImplementer); n != 1 {
-		t.Errorf("the implementer's topic was delivered %d asks, want one", n)
+	if n := rig.askCopiesTo(claim.RoleImplementer); n != 1 {
+		t.Errorf("the implementer's topic holds %d asks, want one", n)
 	}
 }
 
 // Two rows of one round for one claim: an older row and a newer one, both queued before the
 // sweep asks — what a daemon before this change could leave, a row whose mark the store refused
 // beside the row the next sweep wrote for the same claim. Whichever order they meet a holder in,
-// the role is delivered one ask: the row that reaches the session marks the claim under its lock,
-// the other finds the mark and publishes nothing, and an older row that found no holder takes
-// nothing from the newer one. The sweep asks no claim while an ask of it waits in the outbox, and
-// none once an ask reached it.
+// the role reads one ask: the row that gives it (a session takes it, or Envoy keeps it for the
+// role's next session) marks the claim under its lock, and the other finds the mark and publishes
+// nothing. The sweep asks no claim while an ask of it waits in the outbox, and none once an ask of
+// it was given.
+//
+// Restated for the notice core: before it, an older row that found no holder was lost, and the
+// newer row's delivery was the one ask; under the core the older row's ask is kept and is the one.
 //
 // The negative control is 74ab1cd3's take-back: the older row that found no holder cleared the
 // mark the sweep had made for the newer row, the newer row's delivery left the claim unmarked,
@@ -306,7 +299,7 @@ func TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound(t *test
 			}
 			rig.runAsk(rows[0])
 			rig.listener.setAbsent()
-			rig.runLane()
+			rig.handKept(claim.RoleImplementer)
 			rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
 			for range 3 {
 				rig.clock.advance(time.Minute)
@@ -314,14 +307,14 @@ func TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound(t *test
 				rig.runLane()
 			}
 
-			if n := rig.deliveredTo(claim.RoleImplementer); n != 1 {
-				t.Fatalf("the implementer's topic was delivered %d asks of the round, want one", n)
+			if n := rig.askCopiesTo(claim.RoleImplementer); n != 1 {
+				t.Fatalf("the implementer's topic holds %d asks of the round, want one", n)
 			}
 			if c := rig.claimOf(claim.RoleImplementer); c.UpdateTaskedAt == nil {
-				t.Fatalf("the implementer records no ask, want the delivered ask marked")
+				t.Fatalf("the implementer records no ask, want the given ask marked")
 			}
 			if n := rig.askedOf(claim.RoleImplementer); n != 2 {
-				t.Errorf("the implementer was asked %d times, want the two queued rows alone: the sweep asks no claim an ask of the round reached or waits for", n)
+				t.Errorf("the implementer was asked %d times, want the two queued rows alone: the sweep asks no claim an ask of the round was given or waits for", n)
 			}
 		})
 	}
@@ -478,10 +471,10 @@ func (p stoppingPublisher) Publish(ctx context.Context, topic, message string, p
 	return holder, err
 }
 
-func (p stoppingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
-	kept, err := p.outboxNotices.PublishKept(ctx, topic, message, payload, key)
+func (p stoppingPublisher) PublishKeptNotice(ctx context.Context, topic, message string, payload any, key string, keepFor time.Duration) (notify.Delivery, error) {
+	delivery, err := p.outboxNotices.PublishKeptNotice(ctx, topic, message, payload, key, keepFor)
 	p.cancel()
-	return kept, err
+	return delivery, err
 }
 
 // A daemon stop that cancels the lane while its row is in a delivered publish still leaves the
@@ -489,8 +482,12 @@ func (p stoppingPublisher) PublishKept(ctx context.Context, topic, message strin
 // deadline (supervise's Machine.PublishUpdateAsk), as the outbox's own settle takes a fresh
 // context. Otherwise every ordinary stop after a delivered publish would leave the stored claim
 // unmarked, and the next boot would ask the role again. The negative control is dc009ea4, which
-// wrote the mark under the lane's context: the store refused the write as cancelled, the row
-// answered an error and the stored claim held no mark.
+// wrote the mark under the lane's context: the store refused the write as cancelled, and the
+// stored claim held no mark.
+//
+// Before the notice core, the row finished at the publish. Under it, a delivered ask is held until
+// Envoy's receipt that a session took it, so the run answers either the stop or that wait, and the
+// row runs again at the next boot, where the machine finds the mark and publishes nothing new.
 func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -503,17 +500,17 @@ func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 	stopping, stop := context.WithCancel(rig.ctx)
 	defer stop()
 	rig.lane.notices = stoppingPublisher{outboxNotices: rig.listener, cancel: stop}
-	// A machine whose lock is held answers a wait having published nothing (supervise's
-	// ErrMachineBusy), and the lane runs that row again, as runAsk does.
-	testwait.Eventually(t, "the ask delivered as the daemon stopped to finish", func() bool {
+	// The machine may be busy before the publish. Once the publisher stops the daemon, the
+	// publish can be stored without a take receipt having reached the runner.
+	testwait.Eventually(t, "the ask to reach Envoy as the daemon stops", func() bool {
 		err := rig.lane.execute(stopping, row)
-		if errors.Is(err, supervise.ErrMachineBusy) {
+		if errors.Is(err, supervise.ErrMachineBusy) || stopping.Err() == nil && errors.Is(err, wait.ErrWaiting) {
 			return false
 		}
-		if err != nil {
-			t.Fatalf("the ask delivered as the daemon stopped = %v, want the row finished", err)
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("the ask answered %v; want the stop or the wait for Envoy's receipt", err)
 		}
-		return true
+		return stopping.Err() != nil
 	})
 	if n := rig.deliveredTo(claim.RoleImplementer); n != 1 {
 		t.Fatalf("the implementer's topic was delivered %d asks, want one", n)

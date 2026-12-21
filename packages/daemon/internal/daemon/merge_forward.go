@@ -92,13 +92,23 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 			return r.endMergeForwardAsk(ctx, row, payload, token, delivered, told, attributes)
 		}
 	}
-	if left != "" {
+	raised, err := r.noticeRaised(ctx, row.ID)
+	if err != nil {
+		return err
+	}
+	if left != "" && !raised {
 		if err := r.endUndelivered(ctx, row, end); err != nil {
 			return err
 		}
 		r.log.Info("outbox merge-forward message finished undelivered: the workflow no longer delivers it", append(attributes, "why", left)...)
 		r.releaseReviewHold(row.Issue, token, row.ID)
 		return nil
+	}
+	if issue == nil || pr == nil {
+		// The core raised the message, and the record no longer holds what composes it: it is held,
+		// never published, until the core writes it on its issue with one alert at its bound.
+		return r.deliverHeld(ctx, row, heldMessage{token: token, role: payload.Role, phase: payload.Phase,
+			what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), attributes: attributes, end: end, stale: left})
 	}
 	// A review role — the reviewer, or a role of type review the deployment or the issue's plan
 	// defines — is told that its process starts again at the new head, as the machine relaunches it
@@ -112,11 +122,8 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 	message := payload.MessageOf(row.Issue, *pr, reviews)
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: payload.Phase, token: token, role: payload.Role,
 		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: message,
-		attributes: attributes,
-		claimEnded: "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
-		delivered:  "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
-		creditUnnamedHolder: ask, reviews: reviews,
-		toldAlready: "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})
+		attributes: attributes, delivered: "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
+		creditUnnamedHolder: ask, reviews: reviews, stale: left})
 }
 
 // endMergeForwardAsk ends row, a row of payload's ask, in one transaction that holds the fact lock

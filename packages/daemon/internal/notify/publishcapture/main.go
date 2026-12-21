@@ -1,5 +1,5 @@
-// Command publishcapture makes one publish of an owner-step notice to an Envoy listener through
-// notify.HTTPPublisher.Publish, the daemon's own client at the commit this program is built at, and
+// Command publishcapture sends one owner-step notice through the daemon's Publish or
+// PublishKeptNotice at the commit this program is built at, and
 // saves the listener's answer beside the request that publish sent, as one fixture of the publish
 // route's answers, which publishfixture.Write writes in the one format publishfixture.Read reads
 // (../testdata/publish/README.md says the layout, ../testdata/publish/capture.sh, which builds and
@@ -24,9 +24,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/roleholder"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -39,6 +45,9 @@ import (
 // project is the Dispatch project of every issue the program publishes for. Its claim project
 // token, acme, is the project capture.sh's registry calls name.
 const project = "ACME"
+
+// keptProject is the project of ciphertest.DaemonExchangeAccount, the scratch broker's daemon.
+const keptProject = "EXAMPLE"
 
 // redactedAuthorization is the Authorization header as a fixture saves it: the scheme alone. The
 // tokens capture.sh uses are its own and grant nothing, but one is JWT-shaped, so none is saved.
@@ -60,14 +69,23 @@ func main() {
 		command        = flag.String("command", "", "the capture.sh command that made the fixture")
 		run            = flag.String("run", "", "the Job or run that made the fixture")
 		printRole      = flag.Bool("print-role", false, "print the role token of -issue's owner, the publish's topic after its prefix, and publish nothing")
+		kept           = flag.Bool("kept", false, "capture a kept notice using the loopback scratch broker and CAPTURE_DAEMON_TOKEN_FILE")
 	)
 	flag.Parse()
+	projectKey := project
+	if *kept {
+		projectKey = keptProject
+	}
 	if *printRole {
-		owner, err := ownerRole(*issue)
+		owner, err := ownerRole(projectKey, *issue)
 		if err != nil {
 			fail(err)
 		}
-		fmt.Println(owner)
+		if *kept {
+			fmt.Printf("%s.%s\n", projectKey, owner)
+		} else {
+			fmt.Println(owner)
+		}
 		return
 	}
 	if *listener == "" || *answer == "" {
@@ -81,13 +99,30 @@ func main() {
 		}
 		token = read
 	}
-	topic, message, payload, key, err := ownerStep(*issue, *row, *taskBytes, *deliveryMode)
+	topic, message, payload, key, err := ownerStep(projectKey, *issue, *row, *taskBytes, *deliveryMode)
 	if err != nil {
 		fail(err)
 	}
 	seen := &recorder{next: http.DefaultTransport, host: *host}
-	http.DefaultTransport = seen
-	_, publishErr := notify.New(*listener, token).Publish(context.Background(), topic, message, payload, key)
+	var publishErr error
+	if *kept {
+		if *tokenFile != "" || *host != "" {
+			fail(errors.New("-kept takes neither -token-file nor -host"))
+		}
+		broker := os.Getenv("CAPTURE_BROKER_URL")
+		if !loopbackHTTP(*listener) || !loopbackHTTP(broker) {
+			fail(errors.New("kept capture requires a listener and a scratch broker on 127.0.0.1"))
+		}
+		publisher, err := keptPublisher(*listener, broker, seen)
+		if err != nil {
+			fail(err)
+		}
+		topic = notify.RoleTopicPrefix + projectKey + "." + strings.TrimPrefix(topic, notify.RoleTopicPrefix)
+		_, publishErr = publisher.PublishKeptNotice(context.Background(), topic, message, payload, key, roleholder.KeptRoleWindow)
+	} else {
+		http.DefaultTransport = seen
+		_, publishErr = notify.New(*listener, token).Publish(context.Background(), topic, message, payload, key)
+	}
 	exchanged, err := seen.one()
 	if err != nil {
 		fail(fmt.Errorf("%s: %w (Publish answered %v)", *answer, err, publishErr))
@@ -107,9 +142,47 @@ func main() {
 	fmt.Printf("%s: %d %s\n", *answer, fixture.Response.Status, oneLine(fixture.Response.Body))
 }
 
+func loopbackHTTP(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != "" && u.User == nil &&
+		u.Path == "" && u.RawQuery == "" && u.Fragment == ""
+}
+
+func keptPublisher(listener, broker string, transport http.RoundTripper) (*notify.HTTPPublisher, error) {
+	env := func(name string) string {
+		switch name {
+		case cipherclient.IdentityVar:
+			return cipherclient.IdentityKubernetes
+		case cipherclient.MachineTokenFileVar:
+			return os.Getenv("CAPTURE_DAEMON_TOKEN_FILE")
+		}
+		return ""
+	}
+	subject, err := cipherclient.MachineIdentity(env)
+	if err != nil {
+		return nil, err
+	}
+	key, err := cipherclient.MachineKey(env)
+	if err != nil {
+		return nil, err
+	}
+	session := "legion-daemon:" + keptProject
+	client, err := cipherclient.New(cipherclient.Config{
+		BrokerURL: cipheraddr.New(broker), Key: key, Subject: subject, Session: session,
+		NoLauncherCredential: true, HTTP: &http.Client{
+			Timeout:       10 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return notify.NewWithTransport(listener, cipherclient.NewTokenTransport(client, transport)).WithSourceSession(session), nil
+}
+
 // ownerRole is the role of the owner of issue's acceptance by rule (record.OwnerClaim): the
 // architect claim of issue itself.
-func ownerRole(issue string) (claim.Token, error) {
+func ownerRole(project, issue string) (claim.Token, error) {
 	return record.OwnerClaim(record.Issue{Key: issue, Project: project})
 }
 
@@ -117,8 +190,8 @@ func ownerRole(issue string) (claim.Token, error) {
 // (deliverNotice in internal/daemon/outbox.go): its topic is the role of the issue's owner
 // (ownerRole), its message the notice's summary, its payload the notice as Published gives it,
 // and its key the outbox row's.
-func ownerStep(issue string, row int64, taskBytes int, deliveryMode string) (topic, message string, payload any, key string, err error) {
-	owner, err := ownerRole(issue)
+func ownerStep(project, issue string, row int64, taskBytes int, deliveryMode string) (topic, message string, payload any, key string, err error) {
+	owner, err := ownerRole(project, issue)
 	if err != nil {
 		return "", "", nil, "", err
 	}
@@ -198,8 +271,17 @@ func (r *recorder) RoundTrip(request *http.Request) (*http.Response, error) {
 		passed.Host = r.host
 		headers["Host"] = r.host
 	}
-	if _, ok := headers["Authorization"]; ok {
-		headers["Authorization"] = redactedAuthorization
+	for name, value := range headers {
+		switch {
+		case strings.EqualFold(name, "Authorization"):
+			delete(headers, name)
+			headers["Authorization"] = redactedAuthorization
+			if strings.HasPrefix(value, "DPoP ") {
+				headers["Authorization"] = "DPoP <redacted>"
+			}
+		case strings.EqualFold(name, "DPoP"):
+			delete(headers, name)
+		}
 	}
 	seen := exchange{sent: publishfixture.Request{Method: request.Method, Path: request.URL.Path, Headers: headers}, body: body}
 	response, err := r.next.RoundTrip(passed)
