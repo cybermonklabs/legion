@@ -130,6 +130,7 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 
 	for _, bucket := range []struct{ name, writer, key string }{
 		{bus.ListenerStateBucket, rigListener, bus.ListenerLeaseKey(rigListener)},
+		{bus.ConsumerRepairsBucket, rigListener, "layout-key"},
 		{bus.WebhookRedeliveryBucket, rigDispatch, "layout-key"},
 	} {
 		_, err := rigJetStream(t, side.Conn).CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bucket.name, Storage: jetstream.MemoryStorage})

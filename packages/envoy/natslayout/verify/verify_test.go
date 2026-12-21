@@ -177,6 +177,7 @@ func TestTheContainmentStepRefusesTodaysListenerGrant(t *testing.T) {
 		})
 	}
 	require.True(t, names(listener, "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS"), "no refusal names the listener's create of the notification stream: %v", refusals)
+	require.True(t, names(listener, "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs"), "no refusal names the listener's create of the repair claims' bucket: %v", refusals)
 	require.True(t, names(webhook, "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS"), "no refusal names the webhook listener's CI create: %v", refusals)
 	require.True(t, names(webhook, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"), "no refusal names the webhook listener's CI durable create: %v", refusals)
 }

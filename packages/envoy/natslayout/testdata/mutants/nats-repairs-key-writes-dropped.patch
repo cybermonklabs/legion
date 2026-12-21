@@ -1,0 +1,18 @@
+# nats-repairs-key-writes-dropped: CLIENTS imports no key write of the repair claims' bucket, at either step.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/first-hold
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+# package: ./infra/core/
+# must fail: TestEveryStoreOperationOfTheStaticUsersCrossesIntoCLIENTS
+# must fail: TestTodaysOperationsWorkThroughCLIENTS
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -477,7 +477,7 @@
+ // records and the claims of a session consumer's repair. A key write crosses as a service, so its
+ // stored acknowledgement answers it.
+ func clientsKeyWrites() []string {
+-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.WebhookRedeliveryBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
++	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.WebhookRedeliveryBucket, consumernames.SessionBucket)
+ }
+ 
+ // flowControlPair is the listed disjoint pair of the context source's two flow-control forms in

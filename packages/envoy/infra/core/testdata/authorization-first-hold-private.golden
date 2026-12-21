@@ -42,6 +42,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_last_seen.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_webhook_redelivery.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_session_consumers.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_consumer_repairs.>"}
       {"accounts": ["INTAKE"], "service": "envoy.intake.deliveries.github.>"}
       {"accounts": ["INTAKE"], "service": "envoy.intake.deliveries.slack.>"}
       {"accounts": ["INTAKE"], "service": "$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES"}
@@ -112,6 +113,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_last_seen.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_webhook_redelivery.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_session_consumers.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_consumer_repairs.>"}}
       {"service": {"account": "SERVING", "subject": "envoy.catchup.v1.*.session.>"}}
       {"stream": {"account": "JETSTREAM", "subject": "_INBOX.>"}}
       {"stream": {"account": "JETSTREAM", "subject": "_INBOX_envoy.>"}}

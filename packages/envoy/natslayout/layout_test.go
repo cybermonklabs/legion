@@ -50,6 +50,7 @@ var containmentHolders = map[string]string{
 	"KV_envoy_fanout":             "STORE",
 	"KV_envoy_fanout_liveness":    "STORE",
 	"KV_envoy_session_consumers":  "STORE",
+	"KV_envoy_consumer_repairs":   "STORE",
 	"KV_envoy_session_positions":  "STORE",
 	"KV_envoy_context_records":    "STORE",
 	"ENVOY_CATCHUP_REQUESTS":      "STORE",

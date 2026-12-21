@@ -1,0 +1,14 @@
+# nats-repairs-left-out: the store table leaves KV_envoy_consumer_repairs out of every step.
+# package: ./natslayout/
+# must fail: TestEachStepDeclaresItsMoves
+# must fail: TestGlobalSourceStoresAreTheMovesOutOfG
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -79,7 +79,6 @@
+ 	bucket(bus.LastSeenBucket, StoreAccount, true)
+ 	bucket(bus.PrivateProjectsBucket, StoreAccount, true)
+ 	bucket(consumernames.SessionBucket, StoreAccount, true)
+-	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
+ 	for _, declared := range topology.Declared() {
+ 		if !slices.ContainsFunc(rows, func(st store) bool { return st.stream == declared.Name() }) {
+ 			rows = append(rows, store{declared.Name(), StoreAccount, true})
