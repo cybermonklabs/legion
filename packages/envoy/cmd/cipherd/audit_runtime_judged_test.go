@@ -184,7 +184,7 @@ func startJudgedRig(t *testing.T, in auditInputs) *judgedRig {
 	}
 	model := startJudgedModel(t)
 	dispatch := startPlainService(t, proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{}).Answer)
-	metadata := startPlainService(t, proxyrulestest.NewMetadataStand(proxyrulestest.MetadataOptions{}).Answer)
+	metadata := startPlainService(t, proxyrulestest.NewMetadataStand().Answer)
 	issuer := oidctest.New(t)
 	clusterKey := issuer.PublishKey(t, "cluster-key")
 

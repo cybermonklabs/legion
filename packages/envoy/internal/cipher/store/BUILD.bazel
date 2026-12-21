@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags multiprocess
+
 go_library(
     name = "store",
     srcs = [
@@ -114,6 +116,7 @@ go_test(
         "migrate_maintenance_test.go",
         "migrate_runner_relay_test.go",
         "migrate_runner_test.go",
+        "missing_server_test.go",
         "nontransactional_runner_test.go",
         "person_signin_fold_test.go",
         "person_signin_plan_test.go",

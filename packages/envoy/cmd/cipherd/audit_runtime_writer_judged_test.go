@@ -29,7 +29,7 @@ func (w *writerRun) writerJudgedRig(t *testing.T, dispatchURL string) (*writerRi
 	if dispatchURL == "" {
 		dispatchURL = startPlainService(t, proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{}).Answer).URL()
 	}
-	metadata := startPlainService(t, proxyrulestest.NewMetadataStand(proxyrulestest.MetadataOptions{}).Answer)
+	metadata := startPlainService(t, proxyrulestest.NewMetadataStand().Answer)
 	r.boot("BROKER_DATABASE_URL="+dbURL, "BROKER_MEMORY_SECRETS_FILE="+judgedSecretsFile(t),
 		"BROKER_JUDGE_MODEL_URL="+model.URL(), "BROKER_JUDGE_MODEL="+testJudgeModel, "BROKER_JUDGE_MODEL_AUDIENCE="+testJudgeAudience,
 		"BROKER_JUDGE_DISPATCH_URL="+dispatchURL, "BROKER_JUDGE_DISPATCH_TOKEN_FILE="+judgeTokenFile(t), "GCE_METADATA_HOST="+metadata.Addr())

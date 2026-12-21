@@ -289,7 +289,7 @@ func fieldsNewModelRows(t *testing.T, f auditFieldsRun, r *writerRig, cli reques
 	model := proxyrulestest.NewModelStand(proxyrulestest.ModelOptions{})
 	endpoint := startPlainService(t, model.Answer)
 	dispatch := startPlainService(t, proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{}).Answer)
-	metadata := startPlainService(t, proxyrulestest.NewMetadataStand(proxyrulestest.MetadataOptions{}).Answer)
+	metadata := startPlainService(t, proxyrulestest.NewMetadataStand().Answer)
 	fieldsAppendSecrets(r, []map[string]any{
 		{"name": testSecretsPrefix + "redaction-model-deny", "tags": map[string]string{"owner": ada, "tier": "human", "judge": "900", "guidance": "deny the synthetic request"}, "value": "fixture-deny-value"},
 		{"name": testSecretsPrefix + "redaction-model-garbled", "tags": map[string]string{"owner": ada, "tier": "human", "judge": "900", "guidance": "read the synthetic request"}, "value": "fixture-garbled-value"},

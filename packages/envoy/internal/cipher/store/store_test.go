@@ -15,14 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// testServerURL is the administrator URL BROKER_TEST_DATABASE_URL must name.
+// testServerURL is the administrator URL BROKER_TEST_DATABASE_URL names. Where the variable is
+// unset it skips t, and fails it on GitHub Actions, whose store_test starts its server
+// (testdb.SkipOutsideCI).
 // A test creates its databases on that server (testDatabaseURL, emptySchemaStore) and runs its
 // own administrator statements only in those, never in the database the server URL names.
-func testServerURL(t *testing.T) string {
+func testServerURL(t testing.TB) string {
 	t.Helper()
 	url := os.Getenv("BROKER_TEST_DATABASE_URL")
 	if url == "" {
-		t.Fatal("BROKER_TEST_DATABASE_URL must be set to run Postgres store tests")
+		testdb.SkipOutsideCI(t, "BROKER_TEST_DATABASE_URL must be set to run Postgres store tests")
 	}
 	return url
 }

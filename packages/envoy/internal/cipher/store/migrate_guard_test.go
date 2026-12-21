@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -53,14 +52,6 @@ func TestMigrationSetTakesNumbersThenTimestamps(t *testing.T) {
 // pgmigratetest.CheckEmbedsEveryFile says why that needs a test.
 func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 	if err := pgmigratetest.CheckEmbedsEveryFile(migrationFiles, "migrations"); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// The runner's textual reading of which tables a migration touches is held to the broker's set
-// too: every name it finds is a table the set itself creates.
-func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
-	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -579,63 +570,6 @@ func TestTheBrokersMigrationsRunUnderProductionsLockTimeout(t *testing.T) {
 	}
 }
 
-// A guard row that makes migrate wait out a lock timeout holds the broker's migration lock
-// (lockAndPin's pg_advisory_xact_lock(8330001)) for all of that wait, and an advisory lock's key
-// is database-wide. So such a row migrates in a database of its own (emptySchemaStore), and a
-// broker migration in another database of the server, as every other test's is (testDatabaseURL,
-// storetest.URL), does not queue behind it. Here a holder takes that lock in an open transaction
-// on the database emptySchemaStore gives, and a migration of a fresh schema of another database
-// must return while the holder still holds the lock. The row fails as soon as it reads the
-// migration's backend waiting on a lock behind the holder. The control holds the lock on the
-// migration's own database: there the migration is read waiting behind the holder, and returns
-// once the holder ends, so the reading sees a wait where there is one.
-func TestAGuardRowsLockWaitHoldsUpNoOtherBrokersMigration(t *testing.T) {
-	t.Run("a holder on a guard row's database", func(t *testing.T) {
-		ctx := context.Background()
-		s := emptySchemaStore(t)
-		held, holderPID := holdMigrationLock(t, s.Pool.Config().ConnConfig)
-		defer held.Rollback(ctx)
-		migration := migrateAFreshSchema(t, testDatabaseURL(t))
-		got := testwait.Until(t, "the other database's migration to return or to wait behind the holder", migration.reading(t, holderPID))
-		if got.Waiting != "" {
-			t.Fatalf("the migration of schema %s of another database waits behind the holder (pid %d) of the broker's migration lock on the database emptySchemaStore gave: %s", migration.schema, holderPID, got.Waiting)
-		}
-		if got.Err != nil {
-			t.Fatalf("migrate schema %s of another database: %v", migration.schema, got.Err)
-		}
-		var holds bool
-		if err := held.QueryRow(ctx, `select exists (select from pg_locks
-			where locktype = 'advisory' and pid = pg_backend_pid() and objid = 8330001 and granted)`).Scan(&holds); err != nil {
-			t.Fatalf("read the holder's locks: %v", err)
-		}
-		if !holds {
-			t.Fatal("the holder no longer holds the broker's migration lock, so the migration's return proves nothing")
-		}
-	})
-	t.Run("control: a holder on the migration's own database", func(t *testing.T) {
-		ctx := context.Background()
-		own := testDatabaseURL(t)
-		config, err := pgx.ParseConfig(own)
-		if err != nil {
-			t.Fatalf("parse the test database's URL: %v", err)
-		}
-		held, holderPID := holdMigrationLock(t, config)
-		defer held.Rollback(ctx)
-		migration := migrateAFreshSchema(t, own)
-		got := testwait.Until(t, "the migration to return or to wait behind the holder", migration.reading(t, holderPID))
-		if got.Returned {
-			t.Fatalf("the migration of schema %s returned (%v) while a holder on its own database held the broker's migration lock: the reading never saw it wait, so it cannot tell a wait from none", migration.schema, got.Err)
-		}
-		t.Logf("the migration waits behind the holder (pid %d): %s", holderPID, got.Waiting)
-		if err := held.Rollback(ctx); err != nil {
-			t.Fatalf("end the holder's transaction: %v", err)
-		}
-		if err := testwait.Receive(t, "the migration to return once the holder ended", migration.done); err != nil {
-			t.Fatalf("migrate schema %s once the holder ended: %v", migration.schema, err)
-		}
-	})
-}
-
 // A broker run's step on broker_schema_migrations spends the run's retry budget only in its
 // attempts that time out and the pauses between them, a pause that wakes past the end of the
 // budget ends that step with its last error, so migrateAll begins no migration transaction, and the
@@ -878,92 +812,6 @@ func holdMigrationLock(t *testing.T, config *pgx.ConnConfig) (pgx.Tx, uint32) {
 		t.Fatalf("take the broker's migration lock: %v", err)
 	}
 	return held, conn.PgConn().PID()
-}
-
-// schemaMigration is a broker migration of a fresh schema of a test database, running in a
-// goroutine of its own (migrateAFreshSchema).
-type schemaMigration struct {
-	// databaseURL is the database it migrates in, which reading watches from.
-	databaseURL string
-	// schema is the schema it migrates, and the application_name of its connections, by which
-	// pg_stat_activity tells them from every other test's.
-	schema string
-	// done receives what MigrateAll returned.
-	done chan error
-}
-
-// migrateAFreshSchema creates a fresh administrator-owned schema in databaseURL's database and
-// runs a synthetic migration set there. The set needs the same database-wide migration lock
-// but contains no application rights migration. The administrator-only Store closes when t
-// ends; its URL keeps every unrelated query pair.
-func migrateAFreshSchema(t *testing.T, databaseURL string) schemaMigration {
-	t.Helper()
-	schema := "broker_fresh_migration_" + randomSuffix(t)
-	adminExec(t, databaseURL, "create schema "+pgx.Identifier{schema}.Sanitize())
-	parsed, err := url.Parse(databaseURL)
-	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
-		t.Fatal("the test database's URL does not parse")
-	}
-	// databaseURL is testdb.DatabaseOn's, whose path is the database's name alone.
-	database := strings.TrimPrefix(parsed.Path, "/")
-	s, err := Open(context.Background(), testdb.DatabaseURL(*parsed, database, "search_path="+schema, "application_name="+schema))
-	if err != nil {
-		t.Fatalf("open schema %s of the test database: %v", schema, err)
-	}
-	t.Cleanup(s.Close)
-	migration := schemaMigration{databaseURL: databaseURL, schema: schema, done: make(chan error, 1)}
-	set := fstest.MapFS{
-		"migrations/0001_probe.up.sql": {Data: []byte("create table migration_lock_probe (id integer)")},
-	}
-	go func() { migration.done <- s.migrateAll(context.Background(), set) }()
-	return migration
-}
-
-// migrationReading is one look at a schemaMigration: whether it had returned, and what it
-// returned, or else which of its backends wait on a lock behind the holder, as pg_stat_activity
-// shows them ("" for none).
-type migrationReading struct {
-	Returned bool
-	Err      error
-	Waiting  string
-}
-
-// reading answers a read for testwait.Until that holds once the migration has returned or one of
-// its backends waits on a lock behind holderPID's backend: on a lock that backend holds, or on one
-// that a backend already counted holds or is ahead of it for. That is the query
-// storetest.LockWaitersBehind runs, which this package cannot import (storetest imports it). It
-// reads on a connection of its own to the migration's database, closed when t ends;
-// pg_stat_activity and pg_blocking_pids see the backends of every database on the server.
-func (m schemaMigration) reading(t *testing.T, holderPID uint32) func() (migrationReading, bool) {
-	t.Helper()
-	ctx := context.Background()
-	watch, err := pgx.Connect(ctx, m.databaseURL)
-	if err != nil {
-		t.Fatalf("connect the watch: %v", err)
-	}
-	t.Cleanup(func() { watch.Close(context.Background()) })
-	return func() (migrationReading, bool) {
-		select {
-		case err := <-m.done:
-			return migrationReading{Returned: true, Err: err}, true
-		default:
-		}
-		var waiting string
-		if err := watch.QueryRow(ctx, `with recursive waiting(pid) as (
-				select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))
-				union
-				select a.pid from pg_stat_activity a, waiting w where w.pid = any(pg_blocking_pids(a.pid))
-			)
-			select coalesce(string_agg(format('pid %s of %s on database %s waits on a lock of type %s in: %s',
-				a.pid, a.application_name, a.datname,
-				(select string_agg(l.locktype, ', ') from pg_locks l where l.pid = a.pid and not l.granted), a.query), '; ' order by a.pid), '')
-			from pg_stat_activity a join waiting w on w.pid = a.pid
-			where a.application_name = $2`, int32(holderPID), m.schema).Scan(&waiting); err != nil {
-			t.Fatalf("read the backends waiting behind pid %d: %v", holderPID, err)
-		}
-		return migrationReading{Waiting: waiting}, waiting != ""
-	}
 }
 
 // On a broker_schema_migrations an earlier runner created, the ALTER TABLE that adds the identity

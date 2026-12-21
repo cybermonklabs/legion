@@ -116,11 +116,8 @@ func TestInboxRowsCountEveryUnreadMessageInAThread(t *testing.T) {
 	}
 }
 
-// kind=agent lists the caller's one-off messages to a session that hold a reply: a BTW, a
-// broadcast's copy and a Send the session never took as a turn. A Send whose attempt the session
-// accepted as a user turn is a turn of its live conversation, so it is in no row - while its reply
-// still counts in the Agents page's New replies badge, which this change does not touch.
-func TestInboxRowsListOneOffAgentThreadsAndNotAnAcceptedSend(t *testing.T) {
+// kind=agent lists answered direct messages regardless of whether the session took them as a turn.
+func TestInboxRowsListDirectAgentThreadsIncludingAcceptedSend(t *testing.T) {
 	t.Parallel()
 	handler, _, accepted, acceptedReply, _ := directConversationFrom(t, "alice")
 	if response := acceptDelivery(t, handler, accepted.ID, 1, "s1"); response.Code != http.StatusOK {
@@ -149,13 +146,10 @@ func TestInboxRowsListOneOffAgentThreadsAndNotAnAcceptedSend(t *testing.T) {
 	}
 
 	page := getMyReplies(t, handler, "alice", "?kind=agent")
-	if page.Total != 3 || len(page.Rows) != 3 {
-		t.Fatalf("page = %#v, want the BTW, the broadcast's copy and the unaccepted send", page)
+	if page.Total != 4 || len(page.Rows) != 4 {
+		t.Fatalf("page = %#v, want the BTW, broadcast, accepted send and unaccepted send", page)
 	}
-	if listsThread(page, accepted.ID) {
-		t.Fatalf("the accepted send %s is an Agent row: %#v", accepted.ID, page.Rows)
-	}
-	for _, want := range []string{btw.ID, send.ID, copied} {
+	for _, want := range []string{btw.ID, send.ID, copied, accepted.ID} {
 		if !listsThread(page, want) {
 			t.Fatalf("thread %s is not listed: %#v", want, page.Rows)
 		}
@@ -204,9 +198,7 @@ func TestInboxAgentRowCutsNoReferenceInHalf(t *testing.T) {
 	}
 }
 
-// The Agents page's New replies N badge counts an accepted Send's unread reply exactly as before:
-// the Inbox's narrowing is in its own query, not in unreadDirectRepliesCTE, which the badge and
-// the conversation window share.
+// The Agents page and Inbox both count an accepted Send's unread reply.
 func TestAgentStateStillCountsAnAcceptedSendsUnreadReply(t *testing.T) {
 	t.Parallel()
 	handler, _, root, reply, _ := directConversationFrom(t, "alice")
@@ -219,8 +211,8 @@ func TestAgentStateStillCountsAnAcceptedSendsUnreadReply(t *testing.T) {
 	if got := unreadReplies(t, handler, "alice", "s1"); got.UnreadReplies != 1 {
 		t.Fatalf("unread_replies = %d, want 1: the badge still counts an accepted Send's reply", got.UnreadReplies)
 	}
-	if page := getMyReplies(t, handler, "alice", "?kind=agent"); page.Total != 0 || len(page.Rows) != 0 {
-		t.Fatalf("agent page = %#v, want no row for a Send the session took as a turn", page)
+	if page := getMyReplies(t, handler, "alice", "?kind=agent"); page.Total != 1 || len(page.Rows) != 1 || page.Rows[0].ThreadID != root.ID {
+		t.Fatalf("agent page = %#v, want the accepted Send's reply", page)
 	}
 }
 
