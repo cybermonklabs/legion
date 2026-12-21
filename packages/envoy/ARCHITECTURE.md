@@ -40,6 +40,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
 
+- Every JSON refusal of the server goes through one writer, `internal/dispatch/apirefusal`, which takes a code `internal/dispatch/api/apicode` declares, and whose log line holds structured fields, never an error's text.
+  The analyzers `errorbody` and `errortext` (`internal/lint`) refuse a refusal written another way, and upstream error text in a refusal or its log line.
+
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
@@ -146,5 +149,7 @@ The three share one module, which pins their dependency versions, and one image;
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
 - `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the MCP bridge and the contracts.
+
+- `envoy-code-rules.md`: the module's code rules (`internal/lint`, `cmd/code-rules`), which CI runs over the module's packages as `//packages/envoy:code_rules_vet`.
 
 - `dispatch-server.md`: the Dispatch server; each note whose `parent` chain leads to it describes one part of the server.
