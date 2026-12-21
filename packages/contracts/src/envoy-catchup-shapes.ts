@@ -139,14 +139,17 @@ export type CatchupFieldType =
   | { readonly of: "challenge" }
   /** The native retirement pair (`EnvoyContextRetirementPair`), as
    *  `encodeEnvoyContextRetirementPair` writes it and `decodeEnvoyContextRetirementPair` reads it
-   *  from the member's own text. */
-  | { readonly of: "pair" };
+   *  from the member's own text. A landed pair is a landed record's position, which also takes the
+   *  rule of the commit answer's registration_seq and registration_stream
+   *  (`decodeEnvoyContextCommitAnswer`): seq at least 1, and stream 64 lowercase hexadecimal
+   *  characters, where the piece's own rule takes seq 0 and any stream identity. */
+  | { readonly of: "pair"; readonly landed?: true };
 
 /** A native piece whose fields a shape holds flat among its own: the generated Go struct embeds
  *  the piece's type, a pointer where the piece's fields are nullable, and the TypeScript interface
  *  of the shape is built from the piece's. The table's fields keep their place on the wire and
  *  their rules, which may be narrower than the piece's own. */
-export type CatchupFlatPiece = "retirement_pair" | "watermark";
+export type CatchupFlatPiece = "retirement_pair" | "watermark" | "manifest_topic";
 
 /** One field: its JSON name, its Go name, its type, whether it may be absent or, when nullable,
  *  always present and `null` for none, the native piece that holds it flat, and what it holds. */
@@ -1370,11 +1373,18 @@ export const CATCHUP_SHAPES = {
     kind: "record_part",
     doc: "One topic a change touched.",
     fields: [
-      { name: "t", go: "T", type: { of: "digest" }, doc: "The topic's digest." },
+      {
+        name: "t",
+        go: "Digest",
+        type: { of: "digest" },
+        piece: "manifest_topic",
+        doc: "The topic's digest.",
+      },
       {
         name: "f",
-        go: "F",
+        go: "Follows",
         type: { of: "bool" },
+        piece: "manifest_topic",
         doc: "Whether the context follows the topic after the change.",
       },
       {
@@ -1974,9 +1984,9 @@ export const CATCHUP_SHAPES = {
       {
         name: "pair",
         go: "Pair",
-        type: { of: "pair" },
+        type: { of: "pair", landed: true },
         optional: true,
-        doc: "For outcome pair, and only for it: the registration's resolved pair.",
+        doc: "For outcome pair, and only for it: the registration's resolved pair, the position of a landed record as the commit answer names it.",
       },
     ],
   },
@@ -2422,8 +2432,10 @@ export type CatchupResolutionJson = Record<string, unknown> & {
  * The refused encodings of the resolver's form: each changes the JSON of the first of
  * CATCHUP_RESOLUTION_VECTORS' canonical encodings. An accepted identity with an empty, missing or
  * malformed origin is refused by the wire decoder, as a production head is, so it is no shared
- * vector; and a result whose outcome is outside `resolution_outcome`, or whose pair is held by
- * another outcome or missing from a pair, is refused.
+ * vector; and a result whose outcome is outside `resolution_outcome`, whose pair is held by
+ * another outcome or missing from a pair, or whose pair names no landed record as the commit
+ * answer reads one (a seq of 0, or a stream that is not 64 lowercase hexadecimal characters), is
+ * refused.
  */
 export const CATCHUP_RESOLUTION_REFUSALS: readonly {
   readonly name: string;
@@ -2432,13 +2444,13 @@ export const CATCHUP_RESOLUTION_REFUSALS: readonly {
   {
     name: "an empty accepted origin",
     change: (vector) => {
-      vector.identity.origin = "";
+      vector.identity["origin"] = "";
     },
   },
   {
     name: "an accepted origin that is no stream identity",
     change: (vector) => {
-      vector.identity.origin = "context records";
+      vector.identity["origin"] = "context records";
     },
   },
   {
@@ -2472,6 +2484,18 @@ export const CATCHUP_RESOLUTION_REFUSALS: readonly {
     },
   },
   {
+    name: "a resolved pair of seq 0",
+    change: (vector) => {
+      vector.want = { outcome: "pair", row: 1, pair: { ...KEPT, seq: 0 } };
+    },
+  },
+  {
+    name: "a resolved pair whose stream is a stream identity, not its SHA-256",
+    change: (vector) => {
+      vector.want = { outcome: "pair", row: 1, pair: { ...KEPT, stream: NOTIFICATIONS_NOW } };
+    },
+  },
+  {
     name: "a row past 7",
     change: (vector) => {
       vector.want = { outcome: "unavailable", row: 8 };
@@ -2480,7 +2504,7 @@ export const CATCHUP_RESOLUTION_REFUSALS: readonly {
   {
     name: "a field the vector does not know",
     change: (vector) => {
-      vector.later = 1;
+      vector["later"] = 1;
     },
   },
 ];

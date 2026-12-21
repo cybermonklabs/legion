@@ -924,7 +924,7 @@ func (p *collectionPass) touched(ctx context.Context, conn *bus.Client, a *colle
 		previous = v.Change.ID
 		if commit && now.Sub(r.at) <= p.c.deleteAge {
 			for _, topic := range v.Change.Topics {
-				keep[topic.T] = true
+				keep[topic.Digest] = true
 			}
 		}
 	}

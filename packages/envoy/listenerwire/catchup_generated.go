@@ -1208,10 +1208,9 @@ type CatchupHeadWitness struct {
 // CatchupHeadTouch is one topic a change touched. Compatibility: that of the record, context value
 // or budget record that holds it, which refuses a field it does not know.
 type CatchupHeadTouch struct {
-	// The topic's digest.
-	T string `json:"t"`
-	// Whether the context follows the topic after the change.
-	F bool `json:"f"`
+	// The fields t and f, held flat as native.ContextManifestTopic. t: The topic's digest. f: Whether
+	// the context follows the topic after the change.
+	native.ContextManifestTopic
 	// Whether the context followed the topic just before the change: the before-image a reader takes
 	// the follow state at an earlier position from.
 	B bool `json:"b"`
@@ -1546,7 +1545,8 @@ type CatchupResolutionResult struct {
 	// The resolver's row that decided: 0 for an input that gives unavailable before the rows, else 1
 	// to 7.
 	Row uint64 `json:"row"`
-	// For outcome pair, and only for it: the registration's resolved pair.
+	// For outcome pair, and only for it: the registration's resolved pair, the position of a landed
+	// record as the commit answer names it.
 	Pair *native.ContextRetirementPair `json:"pair,omitempty"`
 }
 
@@ -1905,8 +1905,8 @@ var catchupShapes = map[string]catchupShape{
 		{json: "seq", goName: "Seq", kind: catchupCount, min: 1, max: 9007199254740991, embedded: "ContextRetirementPair"},
 	}},
 	"CatchupHeadTouch": {kind: catchupRecordPart, fields: []catchupField{
-		{json: "t", goName: "T", kind: catchupDigest},
-		{json: "f", goName: "F", kind: catchupBool},
+		{json: "t", goName: "Digest", kind: catchupDigest, embedded: "ContextManifestTopic"},
+		{json: "f", goName: "Follows", kind: catchupBool, embedded: "ContextManifestTopic"},
 		{json: "b", goName: "B", kind: catchupBool},
 	}},
 	"CatchupHeadRetirement": {kind: catchupRecordPart, fields: []catchupField{
@@ -2025,7 +2025,7 @@ var catchupShapes = map[string]catchupShape{
 	"CatchupResolutionResult": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "outcome", goName: "Outcome", kind: catchupEnum, list: "resolution_outcome"},
 		{json: "row", goName: "Row", kind: catchupCount, min: 0, max: 7},
-		{json: "pair", goName: "Pair", kind: catchupPair, optional: true},
+		{json: "pair", goName: "Pair", kind: catchupPair, landed: true, optional: true},
 	}},
 	"CatchupResolutionVector": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "name", goName: "Name", kind: catchupText},

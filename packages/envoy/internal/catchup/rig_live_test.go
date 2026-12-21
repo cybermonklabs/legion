@@ -60,7 +60,8 @@ func merged(requestID, identity string, readSeq uint64) listenerwire.CatchupCatc
 	return listenerwire.CatchupCatchupRequest{RequestID: requestID, MailboxStreamID: identity, ReadSeq: &readSeq}
 }
 
-// rig is a catch-up cluster with every store the service reads, made from their declarations,
+// rig is a catch-up cluster with every store the service reads, made from their declarations, the
+// role service's bucket of role leases holding one lease, which the service never reads or writes,
 // a writer of stored state (catchuptest.Writer), and the operator's connection, on which the test
 // reads the stores and takes the answers of the requests it writes into the queue itself.
 type rig struct {
@@ -118,10 +119,14 @@ func newRig(t *testing.T, config rigConfig) *rig {
 		}
 		catchuptest.Create(t, cluster, store)
 	}
+	catchuptest.Create(t, cluster, catchuptest.RoleLeases())
 	operator := cluster.Connect(t, 0, cluster.Operator, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox))
 	js, err := jetstream.New(operator, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("open the operator's JetStream: %v", err)
+	}
+	if _, err := js.Publish(testnats.Context(t), "$KV."+catchuptest.RoleLeasesBucket+".role.lease", []byte("held")); err != nil {
+		t.Fatalf("store a role lease: %v", err)
 	}
 	r := &rig{t: t, cluster: cluster, writer: catchuptest.NewWriter(t, cluster), operator: operator, js: js, queued: &recorder[queuedAnswer]{}, replicas: &replicaSet{}}
 	if _, err := operator.Subscribe(queuedReplies+".>", func(msg *natsgo.Msg) {
@@ -328,6 +333,12 @@ func (r *rig) streamInfo(name string) *jetstream.StreamInfo {
 		r.t.Fatalf("read %s's information: %v", name, err)
 	}
 	return info
+}
+
+// roleLeasesLast is the last sequence of the role leases' stream, which the rig made.
+func (r *rig) roleLeasesLast() uint64 {
+	r.t.Helper()
+	return r.streamInfo("KV_" + catchuptest.RoleLeasesBucket).State.LastSeq
 }
 
 // durable is the queue's durable's information now.

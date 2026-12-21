@@ -105,6 +105,10 @@ type catchupField struct {
 	minItems, maxItems uint64
 	unique, sorted     bool
 	by                 string
+	// landed marks a pair that names a landed record: beside native's retirement-pair rule, which
+	// takes seq 0 and any stream identity, it takes the rule of the commit answer's registration_seq
+	// and registration_stream, seq at least 1 and stream 64 lowercase hexadecimal characters.
+	landed bool
 	// embedded is the Go name of the native piece the struct embeds that holds the field flat,
 	// empty for a field of the struct's own.
 	embedded string
@@ -629,6 +633,12 @@ func decodeCatchupValue(what string, field catchupField, raw json.RawMessage, ou
 		pair, err := native.DecodeContextRetirementPair(raw)
 		if err != nil {
 			return catchupFail(what, "%v", err)
+		}
+		if field.landed && pair.Seq == 0 {
+			return catchupFail(what, "seq is not a whole number from 1 to %d", uint64(native.JSONSequenceMax))
+		}
+		if field.landed && !lowerHex(pair.Stream, 64) {
+			return catchupFail(what, "stream is not 64 lowercase hexadecimal characters")
 		}
 		setOptional(out, reflect.ValueOf(pair))
 	default:

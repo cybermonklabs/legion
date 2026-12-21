@@ -1473,7 +1473,7 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 	// Each touched topic follows false and followed false, the longer word of a JSON boolean.
 	touched := make([]listenerwire.CatchupHeadTouch, 2*listenerwire.CatchupTopicsMax)
 	for i, digest := range digests(len(touched)) {
-		touched[i] = listenerwire.CatchupHeadTouch{T: digest}
+		touched[i] = listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest}}
 	}
 	identity := listenerwire.CatchupHeadIdentity{Origin: maximalStreamID, Revision: &maximalSeq}
 	head := listenerwire.CatchupContextHead{
@@ -1517,7 +1517,7 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 	pastAccepted, pastFollows, pastTouched := head, head, head
 	pastAccepted.Registration.Accepted = digests(listenerwire.CatchupTopicsMax + 1)
 	pastFollows.Follows = digests(listenerwire.CatchupTopicsMax + 1)
-	pastTouched.Change.Topics = append(slices.Clone(touched), listenerwire.CatchupHeadTouch{T: strings.Repeat("e", 64)})
+	pastTouched.Change.Topics = append(slices.Clone(touched), listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: strings.Repeat("e", 64)}})
 	for name, over := range map[string]listenerwire.CatchupContextHead{
 		"accepted digests": pastAccepted, "followed digests": pastFollows, "touched topics": pastTouched,
 	} {

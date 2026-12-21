@@ -3681,12 +3681,18 @@ func corruptRecordRegistration(t *testing.T, r *rig, c *contextClient) {
 // step (a corrupt record, an input of (24h)); and one whose confirmation is refused, by a write of
 // its head that the test makes from BucketWriting, just before the replica's write. The target's
 // head key turns 48 hours old just after the first pass starts, so that pass skips it. The next
-// pass, an hour later, goes on past the three contexts and writes the target's witness, within two
-// hours of its turning 48 hours old and before its hour mark, and the series stays 0: on the
-// service's clock the witness write and the pass's end, where run asks for the wait before the next
-// pass, each come within the hour of the pass's start. Then every record expires, new40 among them,
-// and each of two fresh replicas, started one after the other, resolves new40 from the witness.
+// pass, an hour later, spends earlierPagesTake of the service's clock on the earlier pages, the
+// test moving the clock at the refused write, then goes on past the three contexts and writes the
+// target's witness, within two hours of its turning 48 hours old and before its hour mark, and the
+// series stays 0: on the service's clock the witness write and the pass's end, where run asks for
+// the wait before the next pass, each come after the earlier pages and within the hour of the
+// pass's start. Then every record expires, new40 among them, and two fresh replicas start one after
+// the other: the tail check and the registration's retry each resolve new40 from the witness on
+// each, the first asking the tail check first and the second the retry, and neither commits.
 func TestAPassWritesTheWitnessOfAHeadOnItsLastPagePastUnavailableAndRefusedKeys(t *testing.T) {
+	// earlierPagesTake is under the hour, and leaves the witness within two hours of the target's
+	// turning 48 hours old, which an hour of waiting between the passes already takes most of.
+	const earlierPagesTake = 45 * time.Minute
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
 	timers := newPassTimers()
@@ -3707,6 +3713,7 @@ func TestAPassWritesTheWitnessOfAHeadOnItsLastPagePastUnavailableAndRefusedKeys(
 		if subject != "$KV."+native.ContextRecordsBucket+"."+refusedKey || !refuse.CompareAndSwap(true, false) {
 			return
 		}
+		clock.advance(earlierPagesTake)
 		client := &bus.Client{Conn: r.operator}
 		msg, err := client.LastBySubject(ctx, catchuptest.ContextRecordsStream, subject)
 		if err == nil {
@@ -3757,11 +3764,15 @@ func TestAPassWritesTheWitnessOfAHeadOnItsLastPagePastUnavailableAndRefusedKeys(
 	timers.take(t, "the second pass's hour mark")
 	passStart := clock.now()
 	after := timers.take(t, "the wait after the second pass")
-	if passEnd := clock.now(); after.d >= time.Hour || passEnd.Sub(passStart) >= time.Hour {
-		t.Fatalf("the second pass, started at %s, asked for a timer of %s at %s, want its end, within its hour, and the wait before the next pass", passStart, after.d, passEnd)
+	passEnd := clock.now()
+	if at := witnessAt.Load(); at == nil || at.Sub(passStart) < earlierPagesTake || at.Sub(passStart) >= time.Hour {
+		t.Fatalf("the second pass, started at %s, wrote the target's witness at %v, want after its earlier pages took %s and within its hour", passStart, at, earlierPagesTake)
 	}
-	if at := witnessAt.Load(); at == nil || at.Sub(passStart) >= time.Hour {
-		t.Fatalf("the second pass, started at %s, wrote the target's witness at %v, want within its hour", passStart, at)
+	if took := passEnd.Sub(passStart); took < earlierPagesTake || took >= time.Hour {
+		t.Fatalf("the second pass, started at %s, ended at %s, %s later, want after its earlier pages took %s and within its hour", passStart, passEnd, took, earlierPagesTake)
+	}
+	if after.d >= time.Hour {
+		t.Fatalf("the second pass asked for a timer of %s at its end, want the wait before the next pass, under its hour", after.d)
 	}
 	if w := r.writer.Head(target.sid, target.ctx).Value.Registration.Witness; w == nil || w.Seq != 40 || w.Stream != r.writer.RegistrationStream() {
 		t.Fatalf("the second pass left the target's witness %+v, want new40", w)
@@ -3790,10 +3801,8 @@ func TestAPassWritesTheWitnessOfAHeadOnItsLastPagePastUnavailableAndRefusedKeys(
 	}
 	state.expireThrough = r.writer.Landed(target.sid, target.ctx, r.writer.Head(target.sid, target.ctx).Revision)
 	state.expireRecords(t, r)
-	reader := a
-	for _, name := range []string{"b", "c"} {
-		stopReplica(t, reader)
-		reader = r.start(name, 2, recoveryReplicaConfig())
+	new40 := native.ContextRetirementPair{Seq: 40, Stream: r.writer.RegistrationStream()}
+	tail := func(name string) {
 		what := "the tail check of replica " + name + " after new40 expired"
 		revision, last := headRevision(t, r, target), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 		answer := target.tailCheck()
@@ -3805,10 +3814,35 @@ func TestAPassWritesTheWitnessOfAHeadOnItsLastPagePastUnavailableAndRefusedKeys(
 			}
 			answer = target.tailCheck()
 		}
-		if got := registeredTail(t, what, answer).Registration; got.Seq != 40 || got.Stream != r.writer.RegistrationStream() {
+		if got := registeredTail(t, what, answer).Registration; got.Seq != new40.Seq || got.Stream != new40.Stream {
 			t.Errorf("%s answered the registration %+v, want new40 from the witness", what, got)
 		}
 		committedNothing(t, r, target, what, revision, last)
+	}
+	retry := func(name string) {
+		what := "the registration's retry on replica " + name + " after new40 expired"
+		revision, last := headRevision(t, r, target), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+		answer := target.registerWith(retryOf(state.registration))
+		// A registration whose landing wait passes landing_wait answers unavailable too, and a
+		// library sends it again.
+		for range unavailableRetries {
+			if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalUnavailable {
+				break
+			}
+			answer = target.registerWith(retryOf(state.registration))
+		}
+		answersPair(t, what, admitted(t, what, answer), state.registration.Change, new40)
+		committedNothing(t, r, target, what, revision, last)
+	}
+	reader := a
+	for _, restart := range []struct {
+		name        string
+		first, then func(name string)
+	}{{"b", tail, retry}, {"c", retry, tail}} {
+		stopReplica(t, reader)
+		reader = r.start(restart.name, 2, recoveryReplicaConfig())
+		restart.first(restart.name)
+		restart.then(restart.name)
 	}
 }
 

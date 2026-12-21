@@ -435,7 +435,7 @@ func topicDigests(topics []string) ([]string, error) {
 func touches(before, after, named []string) []listenerwire.CatchupHeadTouch {
 	out := make([]listenerwire.CatchupHeadTouch, 0, len(named))
 	for _, digest := range named {
-		out = append(out, listenerwire.CatchupHeadTouch{T: digest, F: slices.Contains(after, digest), B: slices.Contains(before, digest)})
+		out = append(out, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: slices.Contains(after, digest)}, B: slices.Contains(before, digest)})
 	}
 	return out
 }

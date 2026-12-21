@@ -510,7 +510,7 @@ func TestAContextRecordHoldsTheWholeAcceptedState(t *testing.T) {
 				t.Helper()
 				out := []listenerwire.CatchupHeadTouch{}
 				for _, digest := range digests(topics...) {
-					out = append(out, listenerwire.CatchupHeadTouch{T: digest, F: after, B: before})
+					out = append(out, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: after}, B: before})
 				}
 				return out
 			}
@@ -644,7 +644,7 @@ func TestAWriteThatRacesARewriteRetriesOnTheNewerRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []listenerwire.CatchupHeadTouch{{T: alpha, F: false, B: false}}; !slices.Equal(final.Change.Topics, want) {
+	if want := []listenerwire.CatchupHeadTouch{{ContextManifestTopic: native.ContextManifestTopic{Digest: alpha, Follows: false}, B: false}}; !slices.Equal(final.Change.Topics, want) {
 		t.Errorf("the unfollow retried on the newer record touches %+v, want %+v as that record gives alpha's flags", final.Change.Topics, want)
 	}
 	if records := c.records(); len(records) != 3 {
@@ -2054,10 +2054,10 @@ func TestARegisteredContextWhoseSourcedHeadsExpiredStaysRegisteredAndCounted(t *
 }
 
 // A head holds the accepted state and its newest change alone, not the changes that led to it:
-// across 1,000 complete cycles, each a follow and an unfollow of one topic, beta and gamma in turn,
-// each head the cycles store is stored within CatchupContextHeadMaxBytes and touches only its own
-// change's topic, and the head after the last cycle equals the head after the first in every field
-// but its sequences, change ids and the topic its change touched.
+// across 1,000 complete cycles, each a follow and an unfollow of beta, each head the cycles store
+// is stored within CatchupContextHeadMaxBytes and touches beta alone, as its change does, and the
+// head after the last cycle equals the head after the first in every field but its sequences and
+// change ids.
 func TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt(t *testing.T) {
 	const cycles = 1000
 	r := newRig(t, rigConfig{})
@@ -2097,33 +2097,27 @@ func TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt(t *testing.T) {
 		}
 		return head
 	}
-	digests := map[string]string{}
-	for _, topic := range []string{betaTopic, gammaTopic} {
-		digest, err := native.TopicDigest(topic)
-		if err != nil {
-			t.Fatal(err)
-		}
-		digests[topic] = digest
+	digest, err := native.TopicDigest(betaTopic)
+	if err != nil {
+		t.Fatal(err)
 	}
 	var first listenerwire.CatchupContextHead
 	for i := range cycles {
-		topic := []string{betaTopic, gammaTopic}[i%2]
-		digest := digests[topic]
-		committedHead("the follow of "+topic, listenerwire.CatchupHeadTouch{T: digest, F: true}, func(change string) (*native.ContextCommitAnswer, *native.ContextRefusal) {
-			return c.followAs(change, topic)
+		committedHead("the follow of beta", listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: true}}, func(change string) (*native.ContextCommitAnswer, *native.ContextRefusal) {
+			return c.followAs(change, betaTopic)
 		})
-		last := committedHead("the unfollow of "+topic, listenerwire.CatchupHeadTouch{T: digest, B: true}, func(change string) (*native.ContextCommitAnswer, *native.ContextRefusal) {
-			return c.unfollowAs(change, topic)
+		last := committedHead("the unfollow of beta", listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest}, B: true}, func(change string) (*native.ContextCommitAnswer, *native.ContextRefusal) {
+			return c.unfollowAs(change, betaTopic)
 		})
-		// The change's id, its identity's revision and the topic it touched name each commit, and are
-		// no part of the state.
-		last.Change.ID, last.Change.Identity.Revision, last.Change.Topics = "", nil, nil
+		// The change's id and its identity's revision, a sequence of the bucket's stream, name each
+		// commit, and are no part of the state.
+		last.Change.ID, last.Change.Identity.Revision = "", nil
 		switch i {
 		case 0:
 			first = last
 		case cycles - 1:
 			if !reflect.DeepEqual(last, first) {
-				t.Errorf("after %d cycles the head is %+v, want the head after the first cycle %+v but for its sequences, change ids and touched topic", cycles, last, first)
+				t.Errorf("after %d cycles the head is %+v, want the head after the first cycle %+v but for its sequences and change ids", cycles, last, first)
 			}
 		}
 	}
@@ -2291,13 +2285,34 @@ func TestAChangeAgainstAnUnlandedRetirementIsRefusedAtOnce(t *testing.T) {
 	resumeHeadSource(t, r, 1)
 }
 
-// A follow and an unfollow against a retirement whose records have left the head subject (case 23,
-// fifth run). ENVOY_NOTIFICATIONS is purged of every message once the retirement has answered, so
-// its own record and any sync its landing wait made are gone. While no sourced write has landed
-// since, no read proves the change's record absent: each, under a new change id, answers unavailable
-// with its retry and leaves the bucket's last sequence where it was. Once a later bucket write has
-// landed, as the collector's hourly sync gives one, each is refused at once with the native refusal
-// naming retired, counts no landing wait and leaves the bucket's last sequence where it was, h.sync
+// ageOutNotifications shortens ENVOY_NOTIFICATIONS' age limit until its message at through, and
+// every message before it, has aged out, gives the stream back its limits and then stores a
+// notification of no context, so the stream holds a message newer than those it lost and none that
+// the bucket's source stored.
+func ageOutNotifications(t *testing.T, r *rig, through uint64) {
+	t.Helper()
+	config := r.streamInfo(bus.Stream).Config
+	age, duplicates := config.MaxAge, config.Duplicates
+	config.MaxAge, config.Duplicates = 150*time.Millisecond, 100*time.Millisecond
+	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, fmt.Sprintf("ENVOY_NOTIFICATIONS' messages through %d to age out", through), func() (error, bool) {
+		_, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), bus.Stream, through)
+		return err, errors.Is(err, bus.ErrNoMessage)
+	})
+	config.MaxAge, config.Duplicates = age, duplicates
+	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
+		t.Fatal(err)
+	}
+	r.writer.Notification("notifications.github.acme.contexts.issue.1", []byte("after the age-out"))
+}
+
+// A follow and an unfollow against a retirement whose records have aged out of the head subject
+// (case 23, fifth run): ENVOY_NOTIFICATIONS' age limit is shortened until the retirement's record,
+// and every record the bucket's source stored before it, has aged out, and the source stores
+// nothing since. Each, under a new change id, is refused at once with the native refusal naming
+// retired, counts no landing wait and leaves the bucket's last sequence where it was, h.sync
 // included.
 func TestAChangeAgainstARetirementWhoseRecordsLeftIsRefusedAtOnce(t *testing.T) {
 	r := newRig(t, rigConfig{})
@@ -2305,47 +2320,29 @@ func TestAChangeAgainstARetirementWhoseRecordsLeftIsRefusedAtOnce(t *testing.T) 
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	retirement := c.retired()
-	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stream.Purge(testnats.Context(t)); err != nil {
-		t.Fatal(err)
-	}
+	ageOutNotifications(t, r, r.streamInfo(bus.Stream).State.LastSeq)
 	if records := r.writer.Records(c.sid, c.ctx); len(records) != 0 {
-		t.Fatalf("the head subject still holds %d records after the purge past the retirement's record %d", len(records), retirement)
+		t.Fatalf("the head subject still holds %d records after the age-out past the retirement's record %d", len(records), retirement)
 	}
-	quiet := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-	result, refusal := c.followAs(newChangeID(), gammaTopic)
-	follow := contextRefusedAs(t, "the follow in a quiet stream", native.ContextRefusalUnavailable, result, refusal)
-	result, refusal = c.unfollowAs(newChangeID(), alphaTopic)
-	unfollow := contextRefusedAs(t, "the unfollow in a quiet stream", native.ContextRefusalUnavailable, result, refusal)
-	if follow.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs || unfollow.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
-		t.Errorf("the refusals in a quiet stream %+v and %+v carry no one-second retry", follow, unfollow)
-	}
-	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != quiet {
-		t.Errorf("the changes in a quiet stream moved the bucket's last sequence from %d to %d", quiet, after)
-	}
-	landSync(t, r)
 	waits, before := landingWaitsOf(t, a, "step2"), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-	result, refusal = c.followAs(newChangeID(), gammaTopic)
-	contextRefusedAs(t, "the follow against the retirement whose records left", native.ContextRefusalRetired, result, refusal)
+	result, refusal := c.followAs(newChangeID(), gammaTopic)
+	contextRefusedAs(t, "the follow against the retirement whose records aged out", native.ContextRefusalRetired, result, refusal)
 	result, refusal = c.unfollowAs(newChangeID(), alphaTopic)
-	contextRefusedAs(t, "the unfollow against the retirement whose records left", native.ContextRefusalRetired, result, refusal)
+	contextRefusedAs(t, "the unfollow against the retirement whose records aged out", native.ContextRefusalRetired, result, refusal)
 	if got := landingWaitsOf(t, a, "step2") - waits; got != 0 {
-		t.Errorf("the changes against the retirement whose records left counted %d landing waits, want none", got)
+		t.Errorf("the changes against the retirement whose records aged out counted %d landing waits, want none", got)
 	}
 	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
-		t.Errorf("the changes against the retirement whose records left moved the bucket's last sequence from %d to %d", before, after)
+		t.Errorf("the changes against the retirement whose records aged out moved the bucket's last sequence from %d to %d", before, after)
 	}
 }
 
 // A follow G held between its step 1 and its step 2 while a retirement commits is refused retired
-// (case 23, third run): G's first read finds the registration in force, and G is held at its store
-// of gamma's text until the retirement has committed and landed; G then stores the text, and its
-// step 2, on the retirement, is refused with the native refusal naming retired. No commit of G is
-// stored, the text is the one message G adds to the bucket, and a collection pass past 72 hours
-// deletes it.
+// (case 23, third run): G's first read finds the registration in force, its step 1 stores gamma's
+// text, and G is held there, before its step 2, until the retirement has committed and landed; G
+// then resumes at step 2, on the retirement, and is refused with the native refusal naming retired.
+// No commit of G is stored, the text, stored before the retirement, is the one message G adds to
+// the bucket, and a collection pass past 72 hours deletes it.
 func TestAFollowHeldWhileARetirementCommitsIsRefusedRetired(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	c := r.contextOf(1, rigSession, 0)
@@ -2353,7 +2350,7 @@ func TestAFollowHeldWhileARetirementCommitsIsRefusedRetired(t *testing.T) {
 	var held atomic.Bool
 	arrived, proceed := make(chan struct{}), make(chan struct{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{BucketWriting: func(ctx context.Context, subject string) {
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{BucketWritten: func(ctx context.Context, subject string) {
 		if subject != "$KV."+native.ContextRecordsBucket+"."+text || !held.CompareAndSwap(false, true) {
 			return
 		}
@@ -2364,9 +2361,14 @@ func TestAFollowHeldWhileARetirementCommitsIsRefusedRetired(t *testing.T) {
 		}
 	}}})
 	c.registered(alphaTopic)
+	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	g := newChangeID()
 	following := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(t, listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: g, Topics: []string{gammaTopic}}))
-	testwait.Receive(t, "G to reach its store of gamma's text", arrived)
+	testwait.Receive(t, "G's step 1 to store gamma's text", arrived)
+	textMsg := collectionPresent(t, r, text)
+	if stepped := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; stepped != before+1 || textMsg.Sequence != stepped {
+		t.Fatalf("G's step 1 added the bucket's messages %d to %d and stored gamma's text at %d, want the text alone at %d", before+1, stepped, textMsg.Sequence, before+1)
+	}
 	c.retired()
 	committed := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	close(proceed)
@@ -2383,9 +2385,11 @@ func TestAFollowHeldWhileARetirementCommitsIsRefusedRetired(t *testing.T) {
 	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Status != listenerwire.CatchupStatusRetired {
 		t.Errorf("the head key holds %+v after G, want the retirement", h)
 	}
-	textMsg := collectionPresent(t, r, text)
-	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != committed+1 || textMsg.Sequence != after {
-		t.Errorf("G added the bucket's messages %d to %d and stored gamma's text at %d, want the text alone at %d", committed+1, after, textMsg.Sequence, committed+1)
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != committed {
+		t.Errorf("G added the bucket's messages %d to %d after the retirement committed, want none", committed+1, after)
+	}
+	if now := collectionPresent(t, r, text); now.Sequence != textMsg.Sequence {
+		t.Errorf("G stored gamma's text again at %d after its step 1 stored it at %d", now.Sequence, textMsg.Sequence)
 	}
 	clock.advance(73 * time.Hour)
 	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))

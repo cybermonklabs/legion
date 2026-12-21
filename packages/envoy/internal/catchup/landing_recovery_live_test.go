@@ -978,7 +978,7 @@ func TestAnUnheaderedMessageThatNamesAChangeIsNoRecordOfIt(t *testing.T) {
 	follow := newChangeID()
 	forged := *r.writer.Head(c.sid, c.ctx).Value
 	forged.StatusBefore, forged.Follows = listenerwire.CatchupStatusRegistered, slices.Sorted(slices.Values(append(slices.Clone(forged.Follows), digest)))
-	forged.Change = listenerwire.CatchupHeadChange{ID: follow, Identity: listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{{T: digest, F: true}}}
+	forged.Change = listenerwire.CatchupHeadChange{ID: follow, Identity: listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: true}}}}
 	unheadered := r.writer.Notification(c.contextSubject(), encode(t, forged))
 	result, refusal := c.followAs(follow, betaTopic)
 	if seq := stored(t, "the follow the unheadered message names", result, refusal); seq == unheadered {

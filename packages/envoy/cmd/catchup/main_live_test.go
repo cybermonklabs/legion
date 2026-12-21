@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -210,7 +211,10 @@ func TestValidSettingsBootAndBothHealthBodiesDecode(t *testing.T) {
 // owners' retirement requests through, the built program reports an error that names the durable.
 // Missing, it waits for the durable, starting: /healthz answers 200 and /readyz 503, and the body
 // names the durable as the store it waits for. Differing, here in its MaxDeliver, it logs an error
-// line that names the durable and exits 1.
+// line that names the durable and exits 1. The program reads every other store before the durable,
+// and the test made each of them, so each case is judged at the first starting body that names a
+// store (namesAStore): a program that waits naming something else, or that waits on the differing
+// durable instead of refusing it, fails there and not when the wait gives up.
 func TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers(t *testing.T) {
 	binary := cmdtest.Build(t, name)
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
@@ -221,10 +225,11 @@ func TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers(t *test
 		catchuptest.Create(t, cluster, store)
 	}
 	durable := "durable " + topology.CatchupRetirementsDurable + " of stream " + bus.Stream
+	stores := storeNames()
 
 	missing := startProgram(t, binary, catchuptest.Environ(t, cluster))
-	waiting, running := missing.waitHealth(t, name+" to name the durable it waits for, or to leave its start", func(health listenerwire.Health) bool {
-		return health.Status != listenerwire.HealthStarting || strings.Contains(health.Error, durable)
+	waiting, running := missing.waitHealth(t, name+" to name a store it waits for, or to leave its start", func(health listenerwire.Health) bool {
+		return health.Status != listenerwire.HealthStarting || namesAStore(health.Error, stores)
 	})
 	if !running || waiting.Status != listenerwire.HealthStarting || !strings.Contains(waiting.Error, durable) {
 		t.Fatalf("%s without the %s ended or reports %+v, logging:\n%s\nwant it starting and naming the durable", name, durable, waiting, missing.Output.String())
@@ -243,10 +248,10 @@ func TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers(t *test
 		t.Fatalf("make the %s with MaxDeliver 5: %v", durable, err)
 	}
 	differs := startProgram(t, binary, catchuptest.Environ(t, cluster))
-	if healthy, running := differs.waitHealth(t, name+" on a differing durable to end, or to report it is healthy", func(health listenerwire.Health) bool {
-		return health.Status == listenerwire.HealthHealthy
+	if refusing, running := differs.waitHealth(t, name+" on a differing durable to end, to report it is healthy, or to name a store it waits for", func(health listenerwire.Health) bool {
+		return health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthStarting && namesAStore(health.Error, stores)
 	}); running {
-		t.Fatalf("%s on a %s with MaxDeliver 5 reports %+v, logging:\n%s\nwant it to refuse its start", name, durable, healthy, differs.Output.String())
+		t.Fatalf("%s on a %s with MaxDeliver 5 reports %+v, logging:\n%s\nwant it to refuse its start", name, durable, refusing, differs.Output.String())
 	}
 	_, status := differs.exited(t, "its refused start")
 	logged := differs.Output.String()
@@ -395,6 +400,21 @@ func errorNames(t *testing.T, logged string, settings ...string) bool {
 	return ok
 }
 
+// storeNames are the names the program's health gives the stores it reads: each stream of
+// catchuptest.Stores by its name, and each bucket by the bucket's, its stream's name after KV_.
+func storeNames() []string {
+	var names []string
+	for _, store := range catchuptest.Stores() {
+		names = append(names, strings.TrimPrefix(store.Name(), "KV_"))
+	}
+	return names
+}
+
+// namesAStore reports whether text names one of stores (storeNames).
+func namesAStore(text string, stores []string) bool {
+	return slices.ContainsFunc(stores, func(store string) bool { return strings.Contains(text, store) })
+}
+
 // encoded is v as the catch-up codec writes it (listenerwire.EncodeCatchup), for a failure's text,
 // or v as Go prints it where the codec refuses it.
 func encoded[T listenerwire.CatchupWireType](v T) string {
@@ -405,11 +425,14 @@ func encoded[T listenerwire.CatchupWireType](v T) string {
 	return string(raw)
 }
 
-// program is a process of the built program that a test started (startProgram), and the port it
-// serves /healthz and /readyz on.
+// program is a process of the built program that a test started (startProgram), the port it
+// serves /healthz and /readyz on, and the context of each request to that port: one per process,
+// since a context of the test's deadline lives until the test ends, and a wait asks again and
+// again.
 type program struct {
 	*cmdtest.Process
-	port int
+	port     int
+	requests context.Context
 }
 
 // startProgram starts binary with environ and nothing else as its environment, and a health port
@@ -439,7 +462,7 @@ func startProgram(t *testing.T, binary string, environ []string) *program {
 		if !listening {
 			return fmt.Errorf("%s ended before it listened on its health port %d, logging:\n%s", name, port, p.Output.String())
 		}
-		started = &program{Process: p, port: port}
+		started = &program{Process: p, port: port, requests: testwait.Context(t)}
 		return nil
 	})
 	if err != nil {
@@ -479,7 +502,7 @@ func (p *program) health(t *testing.T, path string) (int, listenerwire.Health) {
 func (p *program) healthNow(t *testing.T, path string) (int, listenerwire.Health, error) {
 	t.Helper()
 	url := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(p.port)) + path
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, url, nil)
+	request, err := http.NewRequestWithContext(p.requests, http.MethodGet, url, nil)
 	if err != nil {
 		t.Fatalf("make the request GET %s: %v", url, err)
 	}
@@ -586,8 +609,9 @@ type drainRig struct {
 // only an AckWait after the last of them.
 func (r *drainRig) redeliveryFloor() time.Duration { return r.ackWait - r.ackWait/3 }
 
-// drainRow is one signal row on the rig: its own writer and operator connection, and the proxy its
-// program reaches NATS through, which holds back every pull of a reader (readerPull).
+// drainRow is one signal row on the rig: its own writer and operator connection, the proxy its
+// program reaches NATS through, which holds back every pull of a reader (readerPull), and the
+// program start started.
 type drainRow struct {
 	t        *testing.T
 	rig      *drainRig
@@ -595,6 +619,7 @@ type drainRow struct {
 	operator *natsgo.Conn
 	js       jetstream.JetStream
 	proxy    *testnats.Proxy
+	program  *program
 }
 
 // row is a fresh row of r for t, its proxy holding back every pull of a reader from the start.
@@ -621,6 +646,7 @@ func (row *drainRow) start(limit time.Duration) *program {
 		_, health := p.health(row.t, "/readyz")
 		return health, health.Status == listenerwire.HealthHealthy
 	})
+	row.program = p
 	return p
 }
 
@@ -642,10 +668,15 @@ type queuedAnswer struct {
 	at      time.Time
 }
 
-// hold writes n fresh contexts of drainSession, each with two copies in its own mailbox, and an
+// hold writes n fresh contexts of drainSession, each with two copies in its own mailbox, then an
 // own-mailbox request of each from mailbox_seq 0 into the queue as the endpoint stores one, and
 // returns once ENVOY_MAILBOXES holds a reader of each mailbox: the program runs each, and, its
-// reader's pulls held back while copies remain, stays in its reads.
+// reader's pulls held back while copies remain, stays in its reads. Every copy lands before the
+// first request, so each run captures the last context's last copy as its tail, and each reader of
+// another mailbox also filters on that copy's subject, its witness: the wait knows a reader by its
+// own mailbox's filter (readerFilter), in both forms on each run. Once the program has ended, or a
+// request it holds has been answered, that reader can no longer be made or has been deleted, so
+// the wait fails then, naming which.
 func (row *drainRow) hold(n int) heldRequests {
 	row.t.Helper()
 	held := heldRequests{replies: drainReplies + "." + id.New(), last: map[string]uint64{}}
@@ -664,17 +695,20 @@ func (row *drainRow) hold(n int) heldRequests {
 	held.answers = answers
 
 	mailboxes := map[string]bool{}
-	for range n {
+	lasts := make([]uint64, n)
+	for i := range n {
 		ctx := id.New() + id.New()
 		mailbox, err := native.SessionMailboxSubject(drainSession, ctx)
 		if err != nil {
 			row.t.Fatalf("the mailbox of context %s: %v", ctx, err)
 		}
 		mailboxes[mailbox] = true
-		var last uint64
 		for range 2 {
-			last = row.writer.SessionCopy(catchuptest.SessionCopy{SessionID: drainSession, ContextID: ctx})
+			lasts[i] = row.writer.SessionCopy(catchuptest.SessionCopy{SessionID: drainSession, ContextID: ctx})
 		}
+		held.contexts = append(held.contexts, ctx)
+	}
+	for i, ctx := range held.contexts {
 		requestID := id.New()
 		from := uint64(0)
 		row.writer.QueuedRequest(listenerwire.CatchupQueuedRequest{
@@ -684,27 +718,62 @@ func (row *drainRow) hold(n int) heldRequests {
 			ReplySubject: held.replies + "." + requestID,
 			ReceivedAt:   time.Now(),
 		})
-		held.contexts = append(held.contexts, ctx)
-		held.last[requestID] = last
+		held.last[requestID] = lasts[i]
 	}
-	held.readers = testwait.Until(row.t, "a reader of each held request's mailbox", func() ([]string, bool) {
-		stream, err := row.js.Stream(testwait.Context(row.t), native.MailboxStream)
+	listing := testwait.Context(row.t)
+	read := readersRead{Logged: row.program.Output}
+	read = testwait.Until(row.t, "a reader of each held request's mailbox", func() (readersRead, bool) {
+		select {
+		case <-row.program.Exited:
+			row.t.Fatalf("%s ended before ENVOY_MAILBOXES held a reader of each held request's mailbox, logging:\n%s", name, row.program.Output.String())
+		default:
+		}
+		if len(answers) > 0 {
+			answer := <-answers
+			row.t.Fatalf("an answer came on %s, %q, before ENVOY_MAILBOXES held a reader of each held request's mailbox, and a run that has answered holds none; %s logged:\n%s",
+				answer.subject, answer.data, name, row.program.Output.String())
+		}
+		stream, err := row.js.Stream(listing, native.MailboxStream)
 		if err != nil {
-			return []string{err.Error()}, false
+			read.Err = err.Error()
+			return read, false
 		}
 		var readers []string
-		consumers := stream.ListConsumers(testwait.Context(row.t))
+		consumers := stream.ListConsumers(listing)
 		for info := range consumers.Info() {
-			if mailboxes[info.Config.FilterSubject] {
+			if mailboxes[readerFilter(info.Config)] {
 				readers = append(readers, info.Name)
 			}
 		}
 		if err := consumers.Err(); err != nil {
-			return []string{err.Error()}, false
+			read.Err = err.Error()
+			return read, false
 		}
-		return readers, len(readers) == n
+		read = readersRead{Readers: readers, Logged: row.program.Output}
+		return read, len(readers) == n
 	})
+	held.readers = read.Readers
 	return held
+}
+
+// readersRead is what hold's wait read last: the held mailboxes' readers its last listing found,
+// the error of a listing that failed after it, and the program's log, so a give-up prints what the
+// program did meanwhile.
+type readersRead struct {
+	Readers []string
+	Err     string
+	Logged  *cmdtest.LockedBuffer
+}
+
+// readerFilter is the filter of the mailbox a catch-up reader reads: its consumer's one filter, or
+// the first of its filters where its read also takes the subject of the tail it captured, which
+// lies in another mailbox when a later copy landed before the capture (bus.WithReaderSubjects), and
+// which bus.OpenReader puts after the mailbox's own.
+func readerFilter(config jetstream.ConsumerConfig) string {
+	if len(config.FilterSubjects) > 0 {
+		return config.FilterSubjects[0]
+	}
+	return config.FilterSubject
 }
 
 // holdDeletes has the row's proxy hold back the delete of each of held's readers, which each run

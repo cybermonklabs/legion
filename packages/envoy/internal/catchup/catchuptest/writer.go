@@ -475,7 +475,7 @@ func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 		change.Topics = []listenerwire.CatchupHeadTouch{}
 		for _, digest := range mergedDigests(value.Follows, after) {
 			if slices.Contains(value.Follows, digest) != slices.Contains(after, digest) {
-				change.Topics = append(change.Topics, listenerwire.CatchupHeadTouch{T: digest, F: slices.Contains(after, digest), B: slices.Contains(value.Follows, digest)})
+				change.Topics = append(change.Topics, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: slices.Contains(after, digest)}, B: slices.Contains(value.Follows, digest)})
 			}
 		}
 		value.Follows = after

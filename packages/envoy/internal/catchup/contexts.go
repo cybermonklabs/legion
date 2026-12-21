@@ -1200,12 +1200,19 @@ func (s *Service) committedChange(ctx context.Context, conn *bus.Client, h head,
 // is answered that retirement's commit answer once it has landed. Each answer names the pair the
 // resolver gives the registration the change repeats (foundAnswer), or its unknown or unavailable.
 // Every other change is refused, unknown or retired (head.unregisteredRefusal), naming no position.
+// The lookup takes the head subject as its leader holds it: every change before h landed before h
+// was written, so a subject that holds no message holds none of them, and needs no sync to prove
+// it where no source progress is known to check that end against (errNoProgressAnchor), as once
+// every record of the bucket's source has aged out.
 func (s *Service) unregistered(ctx context.Context, conn *bus.Client, h head, change string, retirement bool) (native.ContextCommitAnswer, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
 		return native.ContextCommitAnswer{}, err
 	}
 	record, found, err := s.ownRecordOf(ctx, conn, h, subject, change, 1)
+	if errors.Is(err, errNoProgressAnchor) {
+		found, err = false, nil
+	}
 	if err != nil {
 		return native.ContextCommitAnswer{}, err
 	}

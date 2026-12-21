@@ -62,6 +62,10 @@ type hooks struct {
 	// envoy_context_records, after every read the append is conditional on, with the key's subject:
 	// a test holds the attempt there across a writer hold and restore of the bucket.
 	bucketWriting func(ctx context.Context, subject string)
+	// bucketWritten is called by storeFenced once its append of a topic text, authority part or
+	// staged part key is acknowledged, with the key's subject: a test holds a change there after
+	// its step 1 stored the key and before its step 2 reads the head again.
+	bucketWritten func(ctx context.Context, subject string)
 	// noticePublishing is called once a dead-letter record that names a notice is durable, before
 	// the service publishes the notice under the nonce that record holds, with the dead-letter
 	// subject: a message stored here under that nonce is one the notice's publish is answered as a
@@ -155,6 +159,12 @@ func (h hooks) recordWrites(ctx context.Context, subject string) {
 func (h hooks) bucketWrites(ctx context.Context, subject string) {
 	if h.bucketWriting != nil {
 		h.bucketWriting(ctx, subject)
+	}
+}
+
+func (h hooks) bucketStored(ctx context.Context, subject string) {
+	if h.bucketWritten != nil {
+		h.bucketWritten(ctx, subject)
 	}
 }
 

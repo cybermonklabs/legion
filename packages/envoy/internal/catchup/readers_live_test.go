@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -123,35 +124,102 @@ func readerTail(t *testing.T, r *rig, a *replica, row string, c *contextClient) 
 
 // readerCase is a merged or a stored read of a context by its client: start sends it and returns
 // what waits for its answer's refusal, nil for a result; label names it in a test-written record.
+// frames, for the merged read alone, is the mailbox sequence of each frame its latest read that was
+// served sent, waited for through its result's last_frame_seq.
 type readerCase struct {
 	name, label string
 	start       func() func() *listenerwire.CatchupRefusal
+	frames      func() []uint64
 }
 
-// readersOf are n's merged read from read_seq 0 and its stored read of the project-less alphaTopic
-// from its start, both under the identities the rig's writer reads now.
+// readersOf are n's merged read and its stored read (mergedReadOf, storedReadOf).
 func readersOf(t *testing.T, r *rig, n *client) []readerCase {
 	t.Helper()
-	return []readerCase{
-		{name: "merged read", label: "merged", start: func() func() *listenerwire.CatchupRefusal {
+	return []readerCase{mergedReadOf(t, r, n), storedReadOf(t, r, n)}
+}
+
+// mergedReadOf is n's merged read from read_seq 0 under the mailbox identity the rig's writer reads
+// now.
+func mergedReadOf(t *testing.T, r *rig, n *client) readerCase {
+	var served struct {
+		requestID string
+		last      uint64
+	}
+	return readerCase{name: "merged read", label: "merged",
+		start: func() func() *listenerwire.CatchupRefusal {
 			id := newRequestID()
 			r.idle(n.ctx)
 			n.send(merged(id, r.writer.MailboxIdentity(), 0))
 			return func() *listenerwire.CatchupRefusal {
 				answer, _ := n.answerOf(id)
+				if answer.Result != nil {
+					served.requestID, served.last = id, answer.Result.LastFrameSeq
+				}
 				return answer.Refusal
 			}
-		}},
-		{name: "stored read", label: "stored", start: func() func() *listenerwire.CatchupRefusal {
-			answer := n.storedReadLater(readAfter(alphaTopic, r.writer.NotificationsIdentity(), 0, 10))
-			return func() *listenerwire.CatchupRefusal {
-				got := testwait.Receive(t, "the stored read's answer", answer)
-				if got.err != nil {
-					t.Fatal(got.err)
-				}
-				return got.answer.Refusal
+		},
+		frames: func() []uint64 {
+			t.Helper()
+			if served.requestID == "" {
+				t.Fatal("no merged read was served")
 			}
-		}},
+			// The frames come on the live subject and the answer on its reply subject, so the
+			// answer can come first.
+			return waitFor(t, "the frames of the merged read "+served.requestID, n.log, func([]delivery) ([]uint64, bool) {
+				var seqs []uint64
+				for _, d := range n.framesOf(served.requestID, -1) {
+					seqs = append(seqs, d.frame.Sequence)
+				}
+				return seqs, served.last == 0 || len(seqs) > 0 && seqs[len(seqs)-1] == served.last
+			})
+		},
+	}
+}
+
+// storedReadOf is n's stored read of the project-less alphaTopic from its start under the
+// identity the rig's writer reads now.
+func storedReadOf(t *testing.T, r *rig, n *client) readerCase {
+	return readerCase{name: "stored read", label: "stored", start: func() func() *listenerwire.CatchupRefusal {
+		answer := n.storedReadLater(readAfter(alphaTopic, r.writer.NotificationsIdentity(), 0, 10))
+		return func() *listenerwire.CatchupRefusal {
+			got := testwait.Receive(t, "the stored read's answer", answer)
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+			return got.answer.Refusal
+		}
+	}}
+}
+
+// cutProbe is two copies of alphaTopic in a mailbox of a session whose context's registration
+// accepts alphaTopic, each stamped for that mailbox's context alone, whose sources are just below
+// pair and at pair under the identity pair's stream names (storeCutProbe).
+type cutProbe struct {
+	pair      native.ContextRetirementPair
+	below, at uint64
+}
+
+// storeCutProbe stores c's cutProbe at pair, whose stream is identity's registration_stream, in the
+// mailbox of a context that is none of the session's contexts, so its floor is 0.
+func storeCutProbe(t *testing.T, r *rig, c *contextClient, identity string, pair native.ContextRetirementPair) cutProbe {
+	t.Helper()
+	sibling := newContext()
+	copyOf := func(seq uint64) uint64 {
+		return r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: c.sid, ContextID: sibling, OriginSubject: alphaTopic, SourceStreamID: identity, SourceSeq: seq})
+	}
+	return cutProbe{pair: pair, below: copyOf(pair.Seq - 1), at: copyOf(pair.Seq)}
+}
+
+// served fails t unless read was served and, where it is the merged read, sent the copy whose
+// source is below p's pair and not the one at it: the merged view's cut is that pair.
+func (p cutProbe) served(t *testing.T, what string, read readerCase, refusal *listenerwire.CatchupRefusal) {
+	t.Helper()
+	readServed(t, what, refusal)
+	if refusal != nil || read.frames == nil {
+		return
+	}
+	if frames := read.frames(); !slices.Contains(frames, p.below) || slices.Contains(frames, p.at) {
+		t.Errorf("%s sent the frames %v, want the copy %d, whose source is just below %+v, and not the copy %d, whose source is at it: its cut is that pair", what, frames, p.below, p.pair, p.at)
 	}
 }
 
@@ -215,7 +283,7 @@ func registrationAnswers(t *testing.T, r *rig, c *contextClient, row string, reg
 		request listenerwire.CatchupRegisterRequest
 	}{
 		{"the registration's retry on " + row, retryOf(registration)},
-		{"the registration again on " + row, c.registerRequest()},
+		{"the registration again on " + row, c.registerRequest(registration.Topics...)},
 	} {
 		revision, before := headRevision(t, r, c), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 		answersPair(t, sent.what, admitted(t, sent.what, c.registerWith(sent.request)), registration.Change, pair)
@@ -311,20 +379,25 @@ func TestEveryReaderAnswersEachResolutionCaseThatIsUnknown(t *testing.T) {
 // everyReaderAnswers fails t unless every reader answers each resolution case of cases as its class
 // says, each from the cluster's own state. On each fixture of the resolver's rows, a pair gives the
 // tail check its registered result naming that pair, and then the merged read and the stored read
-// their result; the head then holds the confirmation and the witness record the class asks, each of
-// that pair; the registration's retry and a registration of its accepted set under a new change id
-// each answer that pair and commit nothing; and the tail check's position validation keeps the
-// read_seq of a position of that pair alone. Where the pair came from the head subject's records,
-// they all then expire, and a fresh replica's readers and registrations answer the same pair from
-// the witness. Each (24h) input of the first list, and a lost head whose history read fails, gives
-// each reader, the registration's retry and the registration again unavailable with its retry,
-// writes no confirmation and no witness record, nothing but the landing wait's sync, and writes no
-// position. Each of the four unknown histories gives the tail check the unknown challenge whose
-// binding names the head as it stands and refuses both reads unknown, with no write but that sync.
-// The reads come after the tail check, whose sync proves the landing of a head whose records have
-// all expired, since a read proves it by reads alone.
+// their result, the merged read's cut at that pair: of two copies of the accepted alphaTopic in a
+// sibling's mailbox whose sources are under the pair's identity, it sends the one just below the
+// pair and not the one at it. The head then holds the confirmation and the witness record the class
+// asks, each of that pair; the registration's retry and a registration of its accepted set under a
+// new change id each answer that pair and commit nothing; and the tail check's position validation
+// keeps the read_seq of a position of that pair alone. Where the pair came from the head subject's
+// records, they all then expire, and a fresh replica's readers and registrations answer the same
+// pair from the witness, the merged read's cut at it. Where the first reader writes the
+// confirmation or the witness record, a run of its own on a fresh fixture makes the stored read that
+// first reader, which leaves both of that pair. Each (24h) input of the first list, and a lost head
+// whose history read fails, gives each reader, the registration's retry and the registration again
+// unavailable with its retry, writes no confirmation and no witness record, nothing but the landing
+// wait's sync, and writes no position. Each of the four unknown histories gives the tail check the
+// unknown challenge whose binding names the head as it stands and refuses both reads unknown, with
+// no write but that sync. The reads come after the tail check, whose sync proves the landing of a
+// head whose records have all expired, since a read proves it by reads alone.
 func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 	for _, row := range cases {
+		firstReaderWrites := false
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			state := row.build(t, r)
@@ -332,9 +405,13 @@ func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 			paired := state.want.Outcome == listenerwire.CatchupResolutionPair
 			var owed uint64
 			var prior listenerwire.CatchupHeadRegistration
+			var probe cutProbe
 			if paired {
+				// Stored before owed, so a position whose read_seq is owed has read them.
+				probe = storeCutProbe(t, r, c, state.pairIdentity, *state.want.Pair)
 				owed = r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: c.sid, ContextID: c.ctx})
 				prior = r.writer.Head(c.sid, c.ctx).Value.Registration
+				firstReaderWrites = prior.ContextRetirementPair == nil || state.want.Row == 3 || state.want.Row == 4
 			}
 			config := recoveryReplicaConfig()
 			if state.unlanded {
@@ -362,7 +439,7 @@ func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 				refusal := inRow(t, r, a, row.name, read.label, read.start)
 				switch state.want.Outcome {
 				case listenerwire.CatchupResolutionPair:
-					readServed(t, what, refusal)
+					probe.served(t, what, read, refusal)
 				case listenerwire.CatchupResolutionUnavailable:
 					readRefused(t, what, refusal, unavailableRead())
 					committedNothing(t, r, c, what, revision, before)
@@ -391,7 +468,8 @@ func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 					t.Errorf("%s answered the registration %+v after every record expired, want the witness %+v", what, got, pair)
 				}
 				for _, read := range readersOf(t, r, n) {
-					readServed(t, "the restarted "+read.name+" of "+row.name, read.start()())
+					what := "the restarted " + read.name + " of " + row.name
+					probe.served(t, what, read, read.start()())
 				}
 				registrationAnswers(t, r, c, row.name+" after every record expired", state.registration, pair)
 			case listenerwire.CatchupResolutionUnavailable:
@@ -400,7 +478,7 @@ func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 					request     listenerwire.CatchupRegisterRequest
 				}{
 					{"the registration's retry on " + row.name, "retry", retryOf(state.registration)},
-					{"the registration again on " + row.name, "again", c.registerRequest()},
+					{"the registration again on " + row.name, "again", c.registerRequest(state.registration.Topics...)},
 				} {
 					got := inRow(t, r, a, row.name, sent.label, func() func() registrationReply {
 						answer := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, encode(t, sent.request))
@@ -422,6 +500,20 @@ func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 					t.Errorf("the readers and registrations of %s wrote a position of the context", row.name)
 				}
 			}
+		})
+		if !firstReaderWrites {
+			continue
+		}
+		t.Run(row.name+", the stored read first", func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			state := row.build(t, r)
+			c := state.c
+			prior := r.writer.Head(c.sid, c.ctx).Value.Registration
+			r.start("reader", 2, recoveryReplicaConfig())
+			read := storedReadOf(t, r, r.client(1, c.ctx))
+			what := "the stored read of " + row.name + ", the first reader"
+			readServed(t, what, read.start()())
+			confirmedAt(t, r, c, what, prior, state.want.Row, *state.want.Pair)
 		})
 	}
 }

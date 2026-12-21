@@ -294,6 +294,7 @@ const FLAT_PIECES: Record<
 > = {
   retirement_pair: { type: "ContextRetirementPair", fields: ["Seq", "Stream"] },
   watermark: { type: "ContextWatermark", fields: ["Seq", "At"] },
+  manifest_topic: { type: "ContextManifestTopic", fields: ["Digest", "Follows"] },
 };
 
 /** Refuses a shape whose fields of a flat piece are not each of the piece's fields once, all
@@ -418,6 +419,9 @@ function renderFieldType(type: CatchupFieldType): string {
       if (type.unique) parts.push("unique: true");
       if (type.sorted) parts.push("sorted: true");
       if (type.by !== undefined) parts.push(`by: ${JSON.stringify(type.by)}`);
+      break;
+    case "pair":
+      if (type.landed) parts.push("landed: true");
       break;
   }
   return parts.join(", ");

@@ -224,8 +224,8 @@ func (s *Service) heldChange(ctx context.Context, conn *bus.Client, h head, deri
 // since a commit unfollows only the forms its head followed.
 func removalOf(change listenerwire.CatchupHeadChange, named map[string]string) bool {
 	return change.Kind == listenerwire.CatchupChangeUnfollow && !slices.ContainsFunc(change.Topics, func(touch listenerwire.CatchupHeadTouch) bool {
-		_, ok := named[touch.T]
-		return !ok || touch.F
+		_, ok := named[touch.Digest]
+		return !ok || touch.Follows
 	})
 }
 

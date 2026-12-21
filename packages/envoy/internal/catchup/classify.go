@@ -428,10 +428,14 @@ func (r *headRecords) next(from uint64) recordRead {
 	}
 }
 
+// errNoProgressAnchor ends a scan of a head subject that read no message when the read holds no
+// source progress to check the stream's subject index against.
+var errNoProgressAnchor = errors.New("source-progress anchor")
+
 // proveEnd checks the stream's subject index at source progress already observed by this read.
 func (r *headRecords) proveEnd() error {
 	if r.anchor.seq == 0 {
-		return fmt.Errorf("the evidence scan of %s ended without a source-progress anchor", r.subject)
+		return fmt.Errorf("the evidence scan of %s ended without a %w", r.subject, errNoProgressAnchor)
 	}
 	status, err := r.conn.StreamStatus(r.ctx, bus.Stream, r.subject)
 	if err != nil {

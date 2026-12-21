@@ -159,8 +159,8 @@ func TestTheFirstReaderAfterARestoreWritesTheWitnessOfTheFourthRow(t *testing.T)
 // A follow's step 2 writes the witness before its commit ((24d) fourth run): no reader resolves the
 // context after the restore until a follow commits 30 hours after it; that follow's step 2 resolves
 // new40, answers it and writes its witness record before the commit, which keeps the witness, and
-// once every record above 33 has expired a fresh replica's registration retry answers new40 from the
-// witness and commits nothing.
+// once every record above 33 has expired a fresh replica's registration retry and tail check each
+// answer new40 from the witness and commit nothing.
 func TestAFollowsStep2WritesTheWitnessBeforeItsCommit(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	state := testWrittenResolution(t, r, "24d")
@@ -183,6 +183,21 @@ func TestAFollowsStep2WritesTheWitnessBeforeItsCommit(t *testing.T) {
 	revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	answersPair(t, "the registration's retry after new40 expired", admitted(t, "the registration's retry", c.registerWith(retryOf(registration))), registration.Change, new40)
 	committedNothing(t, r, c, "the registration's retry after new40 expired", revision, before)
+	const what = "the tail check after new40 expired"
+	revision, before = r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	answer := c.tailCheck()
+	// A tail check whose landing wait passes landing_wait answers unavailable, which a loaded machine
+	// reaches; a library asks again.
+	for range tailRetries {
+		if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable {
+			break
+		}
+		answer = c.tailCheck()
+	}
+	if got := registeredTail(t, what, answer).Registration; got.Seq != new40.Seq || got.Stream != new40.Stream {
+		t.Errorf("%s answered the registration %+v, want new40 from the witness", what, got)
+	}
+	committedNothing(t, r, c, what, revision, before)
 }
 
 // Every rewrite of a head keeps the registration's identity and its witness, each null revision
@@ -474,7 +489,7 @@ func TestAFoundChangeOverAHeadWithNoRegistrationAnswersTheResolversClass(t *test
 			follow := newChangeID()
 			origin := listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}
 			v.StatusBefore, v.Follows = listenerwire.CatchupStatusRegistered, []string{digest}
-			v.Change = listenerwire.CatchupHeadChange{ID: follow, Identity: origin, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{{T: digest, F: true}}}
+			v.Change = listenerwire.CatchupHeadChange{ID: follow, Identity: origin, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: true}}}}
 			if !unknown {
 				v.Registration.Identity.Revision = nil
 			}

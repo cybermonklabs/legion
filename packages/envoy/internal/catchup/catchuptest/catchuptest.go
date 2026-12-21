@@ -192,6 +192,19 @@ func CreateStores(t testing.TB, cluster *testnats.CatchupCluster) {
 	}
 }
 
+// RoleLeasesBucket is the role service's bucket of role leases: a store of the hub beside the
+// catch-up service's stores, which the service holds no grant on and never reads or writes.
+const RoleLeasesBucket = "envoy_role_leases"
+
+// RoleLeases is a test fixture of RoleLeasesBucket: one version for each key, and no age limit.
+func RoleLeases() topology.Store {
+	return topology.Store{
+		Bucket: &natsgo.KeyValueConfig{Bucket: RoleLeasesBucket, History: 1, Storage: natsgo.FileStorage, Replicas: 3},
+		Owner:  "test fixture",
+		Source: "the role service's bucket of role leases, which catch-up holds no grant on",
+	}
+}
+
 // EndpointSubjects are the subjects the catch-up endpoints take requests on, each as the wildcard
 // subject an endpoint subscribes to, built from listenerwire's names and not the service's: one for
 // each verb of listenerwire.AllCatchupVerbs under the session account's import,

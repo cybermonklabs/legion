@@ -69,6 +69,7 @@ import {
   type EnvoyContextBinding,
   type EnvoyContextChallenge,
   type EnvoyContextCommitAnswer,
+  type EnvoyContextManifestTopic,
   type EnvoyContextRetirementPair,
   type EnvoyContextWatermark,
   encodeEnvoyContextBinding,
@@ -473,9 +474,9 @@ export interface CatchupHeadRegistration extends NullablePiece<EnvoyContextRetir
   readonly transfer?: CatchupHeadTransfer;
 }
 
-export interface CatchupHeadTouch {
-  readonly t: string;
-  readonly f: boolean;
+/** One topic a change touched: native's manifest topic, `t` its digest and `f` whether the context
+ *  follows it after the change, held flat beside whether it followed it just before. */
+export interface CatchupHeadTouch extends EnvoyContextManifestTopic {
   readonly b: boolean;
 }
 
@@ -862,12 +863,31 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown, raw?:
     case "binding":
     case "challenge":
     case "commit":
-    case "pair":
-      try {
-        return NATIVE_FIELDS[type.of](raw ?? JSON.stringify(asObject(what, value)));
-      } catch (error) {
-        return fail(what, (error as Error).message);
+      return decodeNativeField(what, type.of, value, raw);
+    case "pair": {
+      const pair = decodeNativeField(what, type.of, value, raw) as EnvoyContextRetirementPair;
+      if (type.landed && pair.seq < 1) {
+        fail(what, `seq is not a whole number from 1 to ${JSON_SEQUENCE_MAX}`);
       }
+      if (type.landed && !isDigestHex(pair.stream)) {
+        fail(what, "stream is not 64 lowercase hexadecimal characters");
+      }
+      return pair;
+    }
+  }
+}
+
+/** A native piece a field holds, read by the piece's own decoder from the member's own text. */
+function decodeNativeField(
+  what: string,
+  of: keyof typeof NATIVE_FIELDS,
+  value: unknown,
+  raw: string | undefined
+): unknown {
+  try {
+    return NATIVE_FIELDS[of](raw ?? JSON.stringify(asObject(what, value)));
+  } catch (error) {
+    return fail(what, (error as Error).message);
   }
 }
 

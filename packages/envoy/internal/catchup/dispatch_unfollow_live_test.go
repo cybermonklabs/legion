@@ -187,7 +187,7 @@ func unfollowedBy(t *testing.T, c *contextClient, change string, topics, left []
 	h := c.r.writer.Head(c.sid, c.ctx)
 	var want []listenerwire.CatchupHeadTouch
 	for _, digest := range slices.Sorted(slices.Values(topicDigests(t, topics))) {
-		want = append(want, listenerwire.CatchupHeadTouch{T: digest, F: false, B: true})
+		want = append(want, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: false}, B: true})
 	}
 	if h.Value == nil || h.Value.Change.ID != change || h.Value.Change.Kind != listenerwire.CatchupChangeUnfollow ||
 		!slices.Equal(h.Value.Change.Topics, want) || !slices.Equal(h.Value.Follows, slices.Sorted(slices.Values(topicDigests(t, left)))) {

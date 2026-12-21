@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -35,6 +36,53 @@ type resolutionState struct {
 	expireThrough uint64
 	// unlanded is a fixture whose head source stays paused, so its readers' landing waits run out.
 	unlanded bool
+	// pairIdentity is the ENVOY_NOTIFICATIONS identity whose registration_stream want's pair names.
+	pairIdentity string
+}
+
+// acceptingRegistration is unconfirmedRegistration's registration of c accepting topics: it stores
+// each topic's text first, and its commit accepts and follows the topics and touches each.
+func acceptingRegistration(t *testing.T, r *rig, c *contextClient, topics ...string) (listenerwire.CatchupRegisterRequest, uint64, uint64) {
+	t.Helper()
+	request := c.registerRequest(topics...)
+	accepted := topicDigests(t, topics)
+	for i, digest := range accepted {
+		text, err := listenerwire.EncodeCatchupTopicText(topics[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := native.ContextTopicKey(c.sid, c.ctx, digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.writer.WriteKey(key, text, 0)
+	}
+	slices.Sort(accepted)
+	touches := []listenerwire.CatchupHeadTouch{}
+	for _, digest := range accepted {
+		touches = append(touches, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: true}})
+	}
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creation := r.writer.WriteHead(c.sid, c.ctx, listenerwire.CatchupContextCreation{Create: true}, 0)
+	r.writer.Landed(c.sid, c.ctx, creation)
+	for i, part := range parts {
+		key, err := native.ContextAuthorityKey(c.sid, c.ctx, uint64(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.writer.WriteKey(key, part, 0)
+	}
+	identity := listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}
+	value := listenerwire.CatchupContextHead{
+		Status: listenerwire.CatchupStatusRegistered, StatusBefore: listenerwire.CatchupStatusUnknown,
+		Registration: listenerwire.CatchupHeadRegistration{ID: request.Change, Identity: identity, Accepted: accepted, Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: r.writer.MailboxIdentity(), ContextWatermark: native.ContextWatermark{Seq: r.writer.MailboxTail(), At: time.Now()}}},
+		Follows:      accepted, Change: listenerwire.CatchupHeadChange{ID: request.Change, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: touches}, Parts: uint64(len(parts)),
+	}
+	revision := r.writer.WriteHead(c.sid, c.ctx, value, creation)
+	return request, revision, r.writer.Landed(c.sid, c.ctx, revision)
 }
 
 func (s resolutionState) expireRecords(t *testing.T, r *rig) {
@@ -118,7 +166,9 @@ func attachPausedHeadSource(t *testing.T, r *rig, epoch, start uint64) {
 	}
 }
 
-func testWrittenResolution(t *testing.T, r *rig, mode string) resolutionState {
+// testWrittenResolution writes the resolution fixture mode on a context whose registration accepts
+// topics.
+func testWrittenResolution(t *testing.T, r *rig, mode string, topics ...string) resolutionState {
 	t.Helper()
 	wantSeq := uint64(35)
 	if mode == "24c first run" || mode == "24c second run" {
@@ -146,7 +196,7 @@ func testWrittenResolution(t *testing.T, r *rig, mode string) resolutionState {
 		takeArchive()
 	}
 	c := r.contextOf(1, rigSession, 0)
-	request, accepted, seq := unconfirmedRegistration(t, r, c)
+	request, accepted, seq := acceptingRegistration(t, r, c, topics...)
 	if seq != wantSeq {
 		t.Fatalf("test-written registration landed at %d, want %d", seq, wantSeq)
 	}
@@ -391,11 +441,21 @@ func testWrittenResolution(t *testing.T, r *rig, mode string) resolutionState {
 	default:
 		t.Fatalf("unlisted resolution fixture %q", mode)
 	}
+	if pair := state.want.Pair; pair != nil {
+		state.pairIdentity = original
+		if pair.Stream != old {
+			state.pairIdentity = r.writer.NotificationsIdentity()
+		}
+		if resolutionStream(t, state.pairIdentity) != pair.Stream {
+			t.Fatalf("the fixture %q resolves to %+v, whose stream is neither %s's nor %s's", mode, *pair, original, state.pairIdentity)
+		}
+	}
 	return state
 }
 
-// The fixtures of testWrittenResolution, in four groups that each test reading them runs as a test
-// of its own, so the shards of catchup_natslive_test share the slowest of them out.
+// The fixtures of testWrittenResolution, each on a context whose registration accepts alphaTopic, in
+// four groups that each test reading them runs as a test of its own, so the shards of
+// catchup_natslive_test share the slowest of them out.
 var (
 	firstPairResolutionCases   = resolutionCasesOf("24a", "24b", "24c first run", "24c second run", "24d")
 	laterPairResolutionCases   = resolutionCasesOf("24d second run", "24d witness after expiry", "24e1", "24e2 rt36", "24e2 rt33", "12 fallback")
@@ -406,7 +466,7 @@ var (
 func resolutionCasesOf(names ...string) []resolutionCase {
 	rows := make([]resolutionCase, 0, len(names))
 	for _, name := range names {
-		rows = append(rows, resolutionCase{name: name, build: func(t *testing.T, r *rig) resolutionState { return testWrittenResolution(t, r, name) }})
+		rows = append(rows, resolutionCase{name: name, build: func(t *testing.T, r *rig) resolutionState { return testWrittenResolution(t, r, name, alphaTopic) }})
 	}
 	return rows
 }
