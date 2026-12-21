@@ -415,8 +415,11 @@ type testServerOptions struct {
 	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
 	// project repositories read.
 	projectRepositoryReaders []ServiceSubject
-	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
+	// parentStatusRule enables the rule in every project; parentStatusRuleProjects lists particular projects.
 	parentStatusRule bool
+	// parentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the projects the parent
+	// status rule holds in.
+	parentStatusRuleProjects []string
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
@@ -695,7 +698,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		IssueCreateScope:         options.issueCreateScope,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
-		ParentStatusRule:         ParentStatusRule{on: options.parentStatusRule},
+		ParentStatusRule:         ParentStatusRule{every: options.parentStatusRule, projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
 		Clock:                    options.clock,

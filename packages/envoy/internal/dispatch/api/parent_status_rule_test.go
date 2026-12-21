@@ -1,6 +1,8 @@
 // parent_status_rule_test.go holds the tests of R24, the rule between the status of a parent and
-// the statuses of its children: the group of each status, each writer of a status or a parent,
-// and the PATCH's and the create's refusals of a write that breaks the rule.
+// the statuses of its children (rule 1: a closed issue has no open issue below it): the group of
+// each status, each writer of a status or a parent, the PATCH's and the create's refusals of a
+// write that breaks the rule, a reopen's move of each closed issue above it to in_progress, the
+// holds of a parent, which the rule takes, and the projects the rule holds in.
 package api
 
 import (
@@ -17,11 +19,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -60,16 +64,6 @@ func TestEveryStatusFallsInOneGroup(t *testing.T) {
 	}
 }
 
-// TestEveryWriteOfAStatusOrAParentKeepsTheRule: with DISPATCH_PARENT_STATUS_RULE on, each writer
-// of an issue's status or parent refuses a write that breaks R24 with 409
-// PARENT_STATUS_CONFLICT, and the refusal names the issue at the other end of the pair. This is
-// true whoever sends the write: a person signed in, a personal token or a broker token. The
-// writers are the PATCH with a status, the PATCH with a parent, the create with a parent and
-// the status-change route. A grep of each non-test `update issues`, `insert into issues`,
-// `set("parent_key"` and `"status = "` in packages/envoy found no other writer.
-//
-// Each case seeds issues of its own, a parent before its child, so each seed keeps the rule
-// and only the case's own write breaks it.
 func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRule: true, documentClock: clocktest.Held()})
@@ -118,33 +112,77 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 		body         map[string]any
 		holds        string
 	}
-	writers := []struct {
-		name string
-		// write seeds the case's issues, titled after label, and gives the write that breaks
-		// the rule over them.
+	type writerCase struct {
+		name  string
 		write func(t *testing.T, label string) breakingWrite
-	}{
-		{"PATCH with a status: a parent to done over a child in todo", func(t *testing.T, label string) breakingWrite {
-			parent := seed(t, label+" parent", "in_progress", "")
-			child := seed(t, label+" child", "todo", parent)
-			return breakingWrite{http.MethodPatch, "/api/v1/issues/" + parent, map[string]any{"status": "done"}, child}
+	}
+	closePair := func(t *testing.T, label string) (string, string) {
+		t.Helper()
+		parent := seed(t, label+" parent", "in_progress", "")
+		return parent, seed(t, label+" child", "backlog", parent)
+	}
+	writers := []writerCase{
+		{"v1-status-change", func(t *testing.T, label string) breakingWrite {
+			parent, child := closePair(t, label)
+			return breakingWrite{http.MethodPost, "/api/v1/issues/" + parent + "/status-change", map[string]any{"status": "done"}, child}
 		}},
-		{"PATCH with a parent: a child in todo under a done parent", func(t *testing.T, label string) breakingWrite {
-			parent := seed(t, label+" done parent", "done", "")
-			child := seed(t, label+" child", "todo", "")
-			return breakingWrite{http.MethodPatch, "/api/v1/issues/" + child, map[string]any{"parent": parent}, parent}
-		}},
-		{"create with a parent: an issue filed under a done parent", func(t *testing.T, label string) breakingWrite {
-			parent := seed(t, label+" done parent", "done", "")
-			return breakingWrite{http.MethodPost, "/api/v1/issues", map[string]any{
-				"project": brokerTestProject, "title": label + " new child", "parent": parent, "force": true,
-			}, parent}
-		}},
-		{"the status-change route: a parent to done over a child in todo with no option", func(t *testing.T, label string) breakingWrite {
+		{"v1-status-change-open-todo", func(t *testing.T, label string) breakingWrite {
 			parent := seed(t, label+" parent", "in_progress", "")
 			child := seed(t, label+" child", "todo", parent)
 			return breakingWrite{http.MethodPost, "/api/v1/issues/" + parent + "/status-change", map[string]any{"status": "done"}, child}
 		}},
+		{"v1-patch-status-open-todo", func(t *testing.T, label string) breakingWrite {
+			parent := seed(t, label+" parent", "in_progress", "")
+			child := seed(t, label+" child", "todo", parent)
+			return breakingWrite{http.MethodPatch, "/api/v1/issues/" + parent, map[string]any{"status": "done"}, child}
+		}},
+	}
+	for _, version := range []string{"v1", "v2"} {
+		issues := "/api/" + version + "/issues"
+		writers = append(writers,
+			writerCase{version + "-patch-status", func(t *testing.T, label string) breakingWrite {
+				parent, child := closePair(t, label)
+				return breakingWrite{http.MethodPatch, issues + "/" + parent, map[string]any{"status": "done"}, child}
+			}},
+			writerCase{version + "-patch-parent", func(t *testing.T, label string) breakingWrite {
+				parent := seed(t, label+" done parent", "done", "")
+				child := seed(t, label+" child", "todo", "")
+				return breakingWrite{http.MethodPatch, issues + "/" + child, map[string]any{"parent": parent}, parent}
+			}},
+			writerCase{version + "-patch-status-and-parent", func(t *testing.T, label string) breakingWrite {
+				parent := seed(t, label+" done parent", "done", "")
+				child := seed(t, label+" child", "todo", "")
+				return breakingWrite{http.MethodPatch, issues + "/" + child, map[string]any{"parent": parent, "status": "backlog"}, parent}
+			}},
+			writerCase{version + "-marked-status-write", func(t *testing.T, label string) breakingWrite {
+				parent, child := closePair(t, label)
+				return breakingWrite{http.MethodPost, issues + "/" + parent + "/status-writes", map[string]any{
+					"status": "done", "write_id": uuid.NewString(), "expected_sequence": issueLastSeq(t, rig.database, parent),
+				}, child}
+			}},
+		)
+		for _, importing := range []bool{false, true} {
+			name := version + "-create"
+			if importing {
+				name = version + "-import"
+			}
+			writers = append(writers, writerCase{name, func(t *testing.T, label string) breakingWrite {
+				parent := seed(t, label+" done parent", "done", "")
+				body := map[string]any{
+					"project": brokerTestProject, "parent": parent, "force": true,
+				}
+				if importing {
+					number, err := strconv.Atoi(strings.TrimPrefix(parent, brokerTestProject+"-"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					body["external"] = fmt.Sprintf("example/repo#%d", number)
+				} else {
+					body["title"] = label + " new child"
+				}
+				return breakingWrite{http.MethodPost, issues, body, parent}
+			}})
+		}
 	}
 	callers := []struct {
 		name string
@@ -173,6 +211,165 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			}
 		})
 	}
+	t.Run("keyed-status-change", func(t *testing.T) {
+		parent, child := closePair(t, "Keyed close")
+		path := "/api/v1/issues/" + parent + "/status-change"
+		body := map[string]any{"status": "done", "expected_sequence": issueLastSeq(t, rig.database, parent)}
+		for attempt := range 2 {
+			response := keyedRequest(t, rig.handler, http.MethodPost, path, body, brokerTestPerson, "blocked-close")
+			requireParentStatusConflict(t, path, response, child)
+			if replayed(response) != (attempt == 1) {
+				t.Errorf("attempt %d has Idempotency-Replayed = %t", attempt+1, replayed(response))
+			}
+		}
+	})
+	t.Run("combined-patch-closes-and-moves-a-leaf", func(t *testing.T) {
+		for _, version := range []string{"v1", "v2"} {
+			parent := seed(t, version+" closed destination", "done", "")
+			child := seed(t, version+" open leaf", "todo", "")
+			path := "/api/" + version + "/issues/" + child
+			written := rig.asPerson(t, http.MethodPatch, path, map[string]any{"status": "done", "parent": parent})
+			requireTaken(t, "close and move a leaf", written, http.StatusOK)
+			read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil)
+			requireTaken(t, "read the moved leaf", read, http.StatusOK)
+			issue := decodeBody[model.Issue](t, read)
+			if issue.Status != "done" || issue.Parent == nil || *issue.Parent != parent {
+				t.Errorf("%s left %s in %s with parent %v, want done under %s", version, child, issue.Status, issue.Parent, parent)
+			}
+		}
+	})
+	t.Run("agent-cannot-reopen-a-closed-child", func(t *testing.T) {
+		for _, parentStatus := range []string{"in_progress", "done"} {
+			parent := seed(t, "Agent reopen parent "+parentStatus, "in_progress", "")
+			child := seed(t, "Agent reopen child "+parentStatus, "done", parent)
+			if parentStatus == "done" {
+				closed := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"status": "done"})
+				requireTaken(t, "close parent", closed, http.StatusOK)
+			}
+			body := map[string]any{"status": "todo"}
+			for _, request := range []struct{ method, path string }{
+				{http.MethodPatch, "/api/v1/issues/" + child},
+				{http.MethodPatch, "/api/v2/issues/" + child},
+				{http.MethodPost, "/api/v1/issues/" + child + "/status-change"},
+			} {
+				refused := rig.serve(agent.presenting(t, request.method, request.path, brokerToken, body))
+				if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
+					t.Errorf("%s %s under a %s parent: %d %s, want ISSUE_CLOSED", request.method, request.path, parentStatus, refused.Code, refused.Body.String())
+				}
+			}
+			refused := rig.serve(agent.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, brokerToken, map[string]any{
+				"status": "todo", "include_children": true,
+			}))
+			if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
+				t.Errorf("v2 cascade under a %s parent: %d %s, want ISSUE_CLOSED", parentStatus, refused.Code, refused.Body.String())
+			}
+			read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil)
+			if read.Code != http.StatusOK || decodeBody[model.Issue](t, read).Status != "done" {
+				t.Fatalf("child after refused reopen: %d %s, want done", read.Code, read.Body.String())
+			}
+		}
+	})
+	t.Run("reopen", func(t *testing.T) {
+		parent := seed(t, "Reopen parent", "in_progress", "")
+		child := seed(t, "Reopen child", "done", parent)
+		closed := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"status": "done"})
+		if closed.Code != http.StatusOK {
+			t.Fatalf("close parent: %d %s", closed.Code, closed.Body.String())
+		}
+		reopened := rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "todo"})
+		if reopened.Code != http.StatusOK {
+			t.Fatalf("reopen child: %d %s", reopened.Code, reopened.Body.String())
+		}
+		read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+parent, nil)
+		if read.Code != http.StatusOK || decodeBody[model.Issue](t, read).Status != "in_progress" {
+			t.Fatalf("reopened ancestor: %d %s, want in_progress", read.Code, read.Body.String())
+		}
+		parent = seed(t, "Controller reopen parent", "in_progress", "")
+		child = seed(t, "Controller reopen child", "done", parent)
+		closed = rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"status": "done"})
+		requireTaken(t, "close controller's parent", closed, http.StatusOK)
+		controller := liveNamedToken(agent.jkt)
+		rig.broker.Says("publish-controller", liveDaemonToken(agent.jkt))
+		published := rig.serve(agent.presenting(t, http.MethodPut, controllerAPIPath(brokerTestProject), "publish-controller", map[string]any{
+			"session": controller.Session, "revision": 1,
+		}))
+		requireTaken(t, "publish controller", published, http.StatusOK)
+		reopened = rig.serve(agent.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, brokerToken, map[string]any{"status": "todo"}))
+		requireTaken(t, "reopen child as controller", reopened, http.StatusOK)
+		read = rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+parent, nil)
+		if read.Code != http.StatusOK || decodeBody[model.Issue](t, read).Status != "in_progress" {
+			t.Fatalf("ancestor after controller reopen: %d %s, want in_progress", read.Code, read.Body.String())
+		}
+		child = seed(t, "Closed child of a replaced controller", "done", parent)
+		hold, err := rig.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		testcleanup.Add(t, func() { _ = hold.Rollback(context.Background()) })
+		if _, err := hold.Exec(t.Context(), `update project_controllers set session = $1 where project_key = $2`,
+			"replacement-controller", brokerTestProject); err != nil {
+			t.Fatal(err)
+		}
+		handler, pid := oneConnectionHandler(t, rig.deps)
+		request := agent.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, brokerToken, map[string]any{"status": "todo"})
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			answered <- response
+		}()
+		if response, early := storetest.WaitForQueuedBehind(t, hold, pid, answered); early {
+			t.Fatalf("reopen answered %d before checking the unsettled controller binding: %s", response.Code, response.Body.String())
+		}
+		if err := hold.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		refused := testwait.Receive(t, "the replaced controller's reopen to finish", answered)
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
+			t.Errorf("replaced controller: %d %s, want ISSUE_CLOSED", refused.Code, refused.Body.String())
+		}
+	})
+	t.Run("cascade", func(t *testing.T) {
+		scoped := newPrivateProjectRig(t, testServerOptions{parentStatusRule: true})
+		scoped.makePrivate(t)
+		for _, request := range []struct{ name, method, prefix, suffix string }{
+			{"v1-include-children", http.MethodPost, "/api/v1/issues/", "/status-change"},
+			{"v2-include-children", http.MethodPatch, "/api/v2/issues/", ""},
+		} {
+			t.Run(request.name, func(t *testing.T) {
+				parent := scoped.issue(t, brokerTestProject, request.name+" parent", nil)
+				child := scoped.issue(t, privateTestProject, request.name+" child", map[string]any{"parent": parent})
+				awaitBackgroundWrites(t, scoped.served)
+				before := scoped.written(t, parent, child)
+				path := request.prefix + parent + request.suffix
+				reply := scoped.send(t, scopedToken, request.method, path, map[string]any{"status": "done", "include_children": true})
+				requireParentStatusConflict(t, path, reply, "")
+				if after := scoped.written(t, parent, child); after != before {
+					t.Errorf("refused cascade changed %s to %s", before, after)
+				}
+				accepted := scoped.send(t, namingToken, request.method, path, map[string]any{"status": "done", "include_children": true})
+				requireTaken(t, "close with the child in scope", accepted, http.StatusOK)
+				if status := scoped.cascadeStatus(t, child); status != "done" {
+					t.Errorf("cascade left child %s in %s, want done", child, status)
+				}
+			})
+		}
+	})
+	t.Run("outage-end", func(t *testing.T) {
+		rig.broker.Says("outage-daemon", liveDaemonToken(agent.jkt))
+		path := "/api/v2/projects/" + brokerTestProject + "/legion-outages"
+		opened := rig.serve(agent.presenting(t, http.MethodPost, path, "outage-daemon", outageJoin(1, 1, "dispatch", "start failed")))
+		if opened.Code != http.StatusOK {
+			t.Fatalf("open outage: %d %s", opened.Code, opened.Body.String())
+		}
+		parent := decodeBody[legionOutageRecord](t, opened).Issue
+		child := seed(t, "Outage child", "backlog", parent)
+		ended := rig.serve(agent.presenting(t, http.MethodPost, path, "outage-daemon", map[string]any{"action": "end", "item": 1, "effect": 2}))
+		requireParentStatusConflict(t, path, ended, child)
+		if _, ended, found, err := readOutageItem(t.Context(), rig.database.Pool, brokerTestProject, 1); err != nil || !found || ended {
+			t.Fatalf("read refused outage end: ended=%t found=%t err=%v", ended, found, err)
+		}
+	})
 }
 
 // requireParentStatusConflict fails t unless response is 409 PARENT_STATUS_CONFLICT and its
@@ -196,16 +393,21 @@ func requireParentStatusConflict(t *testing.T, request string, response *httptes
 		named = append(named, issue.Key)
 	}
 	slices.Sort(named)
-	if named = slices.Compact(named); !slices.Equal(named, []string{holds}) {
-		t.Errorf("%s: the refusal names %q, want %s alone", request, named, holds)
+	var want []string
+	if holds != "" {
+		want = []string{holds}
+	}
+	if named = slices.Compact(named); !slices.Equal(named, want) {
+		t.Errorf("%s: the refusal names %q, want %q", request, named, want)
 	}
 }
 
 // ruleProject is the project that the rule's tests file their issues in.
 const ruleProject = "ACME"
 
-// ruleRig is a server for R24's tests, with DISPATCH_PARENT_STATUS_RULE on or off, and its
-// project. Every write goes as alice, a person signed in.
+// ruleRig is a server for R24's tests, with the rule in every project or in none (newRuleRig), or
+// in ruleProject alone (newListedRuleRig), and its projects. Every write goes as alice, a person
+// signed in.
 type ruleRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -290,7 +492,7 @@ type ruleBreach struct {
 
 // parentDoneBreaches are writes that leave a parent done while a child of it is not done, over
 // three levels: a close over an open child, a close over an open child that has an open child of
-// its own, the close of that middle issue, and a reopen under a done parent.
+// its own, and the close of that middle issue.
 var parentDoneBreaches = []ruleBreach{
 	{"a root closed over its child in todo", func(t *testing.T, rig ruleRig) (ruleWrite, []ruleHolder) {
 		root := rig.file(t, "Root over a todo child", "in_progress", "")
@@ -315,71 +517,16 @@ var parentDoneBreaches = []ruleBreach{
 			{leaf, "Backlog leaf", "backlog", "child", leaf + " (backlog) is a child of " + middle + " and is not done"},
 		}
 	}},
-	{"a leaf reopened under its done parent", func(t *testing.T, rig ruleRig) (ruleWrite, []ruleHolder) {
-		root := rig.file(t, "Closed root", "in_progress", "")
-		middle := rig.file(t, "Closed middle", "in_progress", root)
-		leaf := rig.file(t, "Closed leaf", "done", middle)
-		setIssueStatus(t, rig.handler, middle, "done")
-		setIssueStatus(t, rig.handler, root, "done")
-		return patchOf(leaf, map[string]any{"status": "backlog"}), []ruleHolder{
-			{middle, "Closed middle", "done", "parent", middle + " (done) is the parent of " + leaf + " and is done"},
-		}
-	}},
-}
-
-// childInWorkBreaches are writes that leave a child in work under a parent that is not in work:
-// a parent moved out of work over children in work, and a child moved into work under a parent
-// that has not started.
-var childInWorkBreaches = []ruleBreach{
-	{"a parent moved to backlog over its child in todo", func(t *testing.T, rig ruleRig) (ruleWrite, []ruleHolder) {
-		parent := rig.file(t, "Parent leaving work", "in_progress", "")
-		child := rig.file(t, "Child planned", "todo", parent)
-		return patchOf(parent, map[string]any{"status": "backlog"}), []ruleHolder{
-			{child, "Child planned", "todo", "child", child + " (todo) is a child of " + parent + " and is in work"},
-		}
-	}},
-	{"a parent moved to icebox over two children in work and one not started", func(t *testing.T, rig ruleRig) (ruleWrite, []ruleHolder) {
-		parent := rig.file(t, "Parent put on ice", "in_progress", "")
-		running := rig.file(t, "Child running", "in_progress", parent)
-		tested := rig.file(t, "Child under test", "testing", parent)
-		rig.file(t, "Child on the backlog", "backlog", parent)
-		return patchOf(parent, map[string]any{"status": "icebox"}), []ruleHolder{
-			{running, "Child running", "in_progress", "child", running + " (in_progress) is a child of " + parent + " and is in work"},
-			{tested, "Child under test", "testing", "child", tested + " (testing) is a child of " + parent + " and is in work"},
-		}
-	}},
-	{"a child moved into work under its parent on the backlog", func(t *testing.T, rig ruleRig) (ruleWrite, []ruleHolder) {
-		parent := rig.file(t, "Parent on the backlog", "backlog", "")
-		child := rig.file(t, "Child starting", "backlog", parent)
-		return patchOf(child, map[string]any{"status": "todo"}), []ruleHolder{
-			{parent, "Parent on the backlog", "backlog", "parent", parent + " (backlog) is the parent of " + child + " and is not in work"},
-		}
-	}},
-	{"a child moved into work under its parent in triage", func(t *testing.T, rig ruleRig) (ruleWrite, []ruleHolder) {
-		parent := rig.file(t, "Parent in triage", model.IssueStatusTriage, "")
-		child := rig.file(t, "Child picked up", model.IssueStatusTriage, parent)
-		return patchOf(child, map[string]any{"status": "in_progress"}), []ruleHolder{
-			{parent, "Parent in triage", "triage", "parent", parent + " (triage) is the parent of " + child + " and is not in work"},
-		}
-	}},
 }
 
 // reparentAndCreateBreaches are a change of parent and a create that break R24: an open issue
-// moved under a done parent, an issue in work moved under a parent that has not started, and an
-// issue filed under a done parent.
+// moved under a done parent, and an issue filed under a done parent.
 var reparentAndCreateBreaches = []ruleBreach{
 	{"an open issue moved under a done parent", func(t *testing.T, rig ruleRig) (ruleWrite, []ruleHolder) {
 		parent := rig.file(t, "Finished parent", "done", "")
 		child := rig.file(t, "Open issue to move", "todo", "")
 		return patchOf(child, map[string]any{"parent": parent}), []ruleHolder{
 			{parent, "Finished parent", "done", "parent", parent + " (done) is the parent of " + child + " and is done"},
-		}
-	}},
-	{"an issue in work moved under a parent on the backlog", func(t *testing.T, rig ruleRig) (ruleWrite, []ruleHolder) {
-		parent := rig.file(t, "Unstarted parent", "backlog", "")
-		child := rig.file(t, "Running issue to move", "in_progress", "")
-		return patchOf(child, map[string]any{"parent": parent}), []ruleHolder{
-			{parent, "Unstarted parent", "backlog", "parent", parent + " (backlog) is the parent of " + child + " and is not in work"},
 		}
 	}},
 	{"an issue filed under a done parent", func(t *testing.T, rig ruleRig) (ruleWrite, []ruleHolder) {
@@ -416,26 +563,32 @@ func requireRuleRefusal(t *testing.T, request string, response *httptest.Respons
 }
 
 // ruleRefusalBody is the whole 409 PARENT_STATUS_CONFLICT body that names holders, in their order,
-// as JSON decodes it.
+// as JSON decodes it. Its error names each holder in a sentence of its own, states the rule, and
+// says, for each closed parent it names, the two ways on: reopen that parent first, or put the
+// issue under an open parent or none.
 func ruleRefusalBody(holders []ruleHolder) map[string]any {
 	sentences := make([]string, 0, len(holders))
 	issues := make([]any, 0, len(holders))
+	var waysOn strings.Builder
 	for _, holder := range holders {
 		sentences = append(sentences, holder.sentence+".")
 		issues = append(issues, map[string]any{"key": holder.key, "title": holder.title, "status": holder.status, "relation": holder.relation})
+		if holder.relation == "parent" {
+			waysOn.WriteString(" Reopen " + holder.key + " first, or put the issue under an open parent or none.")
+		}
 	}
 	return map[string]any{
 		"code": "PARENT_STATUS_CONFLICT",
 		"error": "this change would leave a parent's status out of line with its children's. " + strings.Join(sentences, " ") +
-			" A parent is done only when each child is done, and while a child is in work, its parent is in work.",
+			" A closed issue has no open issue below it." + waysOn.String(),
 		"issues": issues,
 	}
 }
 
 // TestAParentIsDoneOnlyWhenEachChildIsDone: with the rule on, a parent's move to done is refused
-// while a child of it is not done, over three levels, and so is the reopen of a child under a done
-// parent. Each refusal names the issue that holds the rule, with its status. Closed from the
-// bottom up, each issue of a chain is closed once each child of it is done.
+// while a child of it is not done, over three levels. Each refusal names the issue that holds the
+// rule, with its status. Closed from the bottom up, each issue of a chain is closed once each
+// child of it is done.
 func TestAParentIsDoneOnlyWhenEachChildIsDone(t *testing.T) {
 	t.Parallel()
 	rig := newRuleRig(t, true)
@@ -455,18 +608,9 @@ func TestAParentIsDoneOnlyWhenEachChildIsDone(t *testing.T) {
 	}
 }
 
-// TestAChildInWorkKeepsItsParentInWork: with the rule on, a parent's move out of work is refused
-// while a child of it is in work, and a child's move into work is refused under a parent that is
-// not in work. Each refusal names the issues that hold the rule, with their statuses.
-func TestAChildInWorkKeepsItsParentInWork(t *testing.T) {
-	t.Parallel()
-	requireRuleRefusals(t, newRuleRig(t, true), childInWorkBreaches)
-}
-
 // TestAReparentAndACreateAreCheckedToo: with the rule on, a change of parent that puts an open
-// issue under a done parent, or an issue in work under a parent that has not started, is refused,
-// and so is a create under a done parent. A create under a parent that has not started is taken,
-// since a new issue is in triage.
+// issue under a done parent is refused, and so is a create under a done parent. A create under a
+// parent that has not started is taken, since a new issue is in triage.
 func TestAReparentAndACreateAreCheckedToo(t *testing.T) {
 	t.Parallel()
 	rig := newRuleRig(t, true)
@@ -486,8 +630,8 @@ func TestAReparentAndACreateAreCheckedToo(t *testing.T) {
 // changes. Beside a pair that broke the rule before the write (a done parent over a child in
 // todo, written straight into the database), a write that leaves that pair as it is, is taken: a
 // PATCH that names the status the child already has, a status change of the child's own child,
-// which judges only its pair with the child, and the unlink of the child, R25's first step, while
-// an issue in work is still under the child.
+// which judges only its pair with the child, and the unlink of the child, while an issue in work
+// is still under the child.
 func TestTheRuleJudgesOnlyThePairsAWriteChanges(t *testing.T) {
 	t.Parallel()
 	rig := newRuleRig(t, true)
@@ -516,8 +660,8 @@ func TestTheRuleJudgesOnlyThePairsAWriteChanges(t *testing.T) {
 	}
 }
 
-// TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck: with DISPATCH_PARENT_STATUS_RULE
-// on, the PATCH judges an acceptance write by R24 first, and runs the open-child check that
+// TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck: with the rule in every project,
+// the PATCH judges an acceptance write by R24 first, and runs the open-child check that
 // refuse_open_foreign_children asks for only on a write that R24 takes. So done over an open child
 // of another project is 409 PARENT_STATUS_CONFLICT, since a parent is done only when each child is
 // done, and retro over that child, which R24 takes, is 409 FOREIGN_CHILD_OPEN. Done over a child
@@ -564,17 +708,34 @@ func TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck(t *testing.T) 
 }
 
 // TestACreateRacingItsParentsCloseIsRefusedEitherWay: a create under a parent and the close of
-// that parent end the same way in either order, with the rule on. A create holds no owner
-// lock of its parent, so each order is made by a transaction of the test's own that holds what
-// the first of the two writes takes. Each wait is on the backend of the write under test
-// (oneConnectionHandler), which pg_locks shows queued behind the test's transaction.
+// that parent end the same way in either order, with the rule on. Neither holds a row lock or an
+// owner lock of the other's issues: both take the deployment dependency lock first
+// (lockIssueDependencyWrite), the create because it names a parent and the close because its
+// project is one the rule holds in, so one waits for the other and the second reads what the
+// first committed. Each order is made by a transaction of the test's own that holds that lock and
+// does the first write's work. Each wait is on the backend of the write under test
+// (oneConnectionHandler), which pg_locks shows queued behind the test's transaction
+// (storetest.QueuedBehind): the dependency lock is a blocking advisory lock, so its waiter queues.
 func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// race starts write through a handler of one connection of its own while hold is open, waits
-	// until that connection's backend waits on a lock that hold owns, commits hold and answers
-	// what the write answered.
-	race := func(t *testing.T, rig ruleRig, hold pgx.Tx, write ruleWrite) *httptest.ResponseRecorder {
+	// hold begins a transaction of the test's own that holds the deployment dependency lock, as
+	// the first of the two writes does. It takes it through the server's own call, so the test
+	// holds the lock each write takes and no copy of its key.
+	hold := func(t *testing.T, rig ruleRig) pgx.Tx {
+		t.Helper()
+		tx, err := rig.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the first write: %v", err)
+		}
+		testcleanup.Add(t, func() { _ = tx.Rollback(ctx) })
+		if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
+			t.Fatalf("take the deployment dependency lock: %v", err)
+		}
+		return tx
+	}
+	// Observe the waiter before the first change acquires any row lock.
+	race := func(t *testing.T, rig ruleRig, hold pgx.Tx, write ruleWrite, firstWrite func()) *httptest.ResponseRecorder {
 		t.Helper()
 		handler, pid := oneConnectionHandler(t, rig.deps)
 		answered := make(chan *httptest.ResponseRecorder, 1)
@@ -582,6 +743,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		if response, early := storetest.WaitForQueuedBehind(t, hold, pid, answered); early {
 			t.Fatalf("%s answered %d before it waited on the test's transaction: %s", write, response.Code, response.Body.String())
 		}
+		firstWrite()
 		if err := hold.Commit(ctx); err != nil {
 			t.Fatalf("commit the test's transaction: %v", err)
 		}
@@ -592,16 +754,14 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		t.Parallel()
 		rig := newRuleRig(t, true)
 		parent := rig.file(t, "Parent closed before the create", "in_progress", "")
-		hold, err := rig.database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the close: %v", err)
-		}
-		defer hold.Rollback(ctx)
-		if _, err := hold.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, parent); err != nil {
-			t.Fatalf("run the close's update: %v", err)
+		first := hold(t, rig)
+		closeFirst := func() {
+			if _, err := first.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, parent); err != nil {
+				t.Fatalf("run the close's update: %v", err)
+			}
 		}
 		create := createUnder(parent, "Child filed during the close")
-		requireRuleRefusal(t, create.String(), race(t, rig, hold, create), []ruleHolder{
+		requireRuleRefusal(t, create.String(), race(t, rig, first, create, closeFirst), []ruleHolder{
 			{parent, "Parent closed before the create", "done", "parent", parent + " (done) is the parent of the new issue and is done"},
 		})
 		var children int
@@ -610,7 +770,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		}
 	})
 
-	t.Run("the create's share lock first", func(t *testing.T) {
+	t.Run("the create's insert first", func(t *testing.T) {
 		t.Parallel()
 		rig := newRuleRig(t, true)
 		parent := rig.file(t, "Parent closed after the create", "in_progress", "")
@@ -621,22 +781,17 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 			t.Fatalf("take the child's number: %v", err)
 		}
 		child := fmt.Sprintf("%s-%d", ruleProject, number)
-		hold, err := rig.database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the create: %v", err)
-		}
-		defer hold.Rollback(ctx)
-		if _, err := hold.Exec(ctx, `select status from issues where key = $1 for share`, parent); err != nil {
-			t.Fatalf("run the create's read of its parent: %v", err)
-		}
-		if _, err := hold.Exec(ctx, `
-			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-			values ($1, $2, $3, 'Child filed before the close', $4, '{"kind":"user","id":"alice"}', 'zz')
-		`, child, ruleProject, number, parent); err != nil {
-			t.Fatalf("insert the create's child: %v", err)
+		first := hold(t, rig)
+		createFirst := func() {
+			if _, err := first.Exec(ctx, `
+				insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+				values ($1, $2, $3, 'Child filed before the close', $4, '{"kind":"user","id":"alice"}', 'zz')
+			`, child, ruleProject, number, parent); err != nil {
+				t.Fatalf("insert the create's child: %v", err)
+			}
 		}
 		closeParent := patchOf(parent, map[string]any{"status": "done"})
-		requireRuleRefusal(t, closeParent.String(), race(t, rig, hold, closeParent), []ruleHolder{
+		requireRuleRefusal(t, closeParent.String(), race(t, rig, first, closeParent, createFirst), []ruleHolder{
 			{child, "Child filed before the close", "triage", "child", child + " (triage) is a child of " + parent + " and is not done"},
 		})
 		if status, _ := rig.issue(t, parent); status != "in_progress" {
@@ -658,13 +813,13 @@ func awaitNoSettlementOwed(t *testing.T, database *store.Store) {
 	})
 }
 
-// TestTheParentStatusRuleWaitsForItsSetting: with DISPATCH_PARENT_STATUS_RULE off, each write
+// TestTheParentStatusRuleWaitsForItsSetting: with the rule in no project, each write
 // that the rule's tests above see refused is taken, on the PATCH, on the create and on the
 // status-change route, whose call with no option writes the status alone and moves no child.
 func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 	t.Parallel()
 	rig := newRuleRig(t, false)
-	for _, breaches := range [][]ruleBreach{parentDoneBreaches, childInWorkBreaches, reparentAndCreateBreaches} {
+	for _, breaches := range [][]ruleBreach{parentDoneBreaches, reparentAndCreateBreaches} {
 		for _, breach := range breaches {
 			t.Run(breach.name, func(t *testing.T) {
 				t.Parallel()
@@ -817,85 +972,423 @@ func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	}
 }
 
-// TestTheParentStatusRuleTakesTheRollbacksOrders: with the rule on, a rollback that parks a
-// parent and its child in backlog, and its roll-forward to todo, are taken in bottom-up and
-// top-down order respectively, and refused in the other order. The rollback moves a child to
-// backlog before its parent, since a parent's backlog over a child in todo is refused, and the
-// roll-forward writes a parent's todo before its child's, since a child's todo under a parent at
-// backlog is refused. A moved child whose parent the rollback did not move takes its todo at
-// once; a parent with a child of another project in todo is not moved, which waits for that
-// child's own project; a child left at icebox or at triage takes no todo under its parent at
-// backlog; and a moved child whose parent was moved to backlog since takes its todo only once
-// that parent is open again.
-func TestTheParentStatusRuleTakesTheRollbacksOrders(t *testing.T) {
+// ruleStatusWriters are the writers of a status alone: the PATCH and the status-change route with
+// no option.
+var ruleStatusWriters = []struct {
+	name  string
+	write func(key, status string) ruleWrite
+}{
+	{"the PATCH", func(key, status string) ruleWrite { return patchOf(key, map[string]any{"status": status}) }},
+	{"the status-change route with no option", func(key, status string) ruleWrite {
+		return statusChangeOf(key, map[string]any{"status": status})
+	}},
+}
+
+// TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress: rule 1, a closed issue
+// has no open issue below it. With the rule on, a status write that reopens an issue under a
+// closed parent is taken, and in the same write each closed issue above it moves to in_progress,
+// as a reopen of it would: its closed_at is cleared, the ask its close withdrew is open again, and
+// its issue.updated (status in_progress, changed status and closed_at) commits in the one
+// transaction that wrote the reopened issue's own. The open issue above the closed ones keeps its
+// status and gets no event, and no link moves. Each writer of a status alone reopens them.
+func TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress(t *testing.T) {
 	t.Parallel()
 	rig := newRuleRig(t, true)
-	backlog := map[string]any{"status": "backlog"}
-	todo := map[string]any{"status": "todo"}
-	// taken sends write and fails t unless the route takes it.
-	taken := func(t *testing.T, write ruleWrite) {
-		t.Helper()
+	for _, writer := range ruleStatusWriters {
+		t.Run(writer.name, func(t *testing.T) {
+			t.Parallel()
+			top := rig.file(t, writer.name+": the open top", "in_progress", "")
+			upper := rig.file(t, writer.name+": the closed upper issue", "in_progress", top)
+			lower := rig.file(t, writer.name+": the closed lower issue", "in_progress", upper)
+			ask := createSessionAsk(t, rig.handler, lower, "Is the lower issue still needed?")
+			leaf := rig.file(t, writer.name+": the closed leaf", "done", lower)
+			setIssueStatus(t, rig.handler, lower, "done")
+			setIssueStatus(t, rig.handler, upper, "done")
+			seq := map[string]int{}
+			for _, key := range []string{leaf, lower, upper, top} {
+				seq[key] = issueLastSeq(t, rig.database, key)
+			}
+			write := writer.write(leaf, "backlog")
+			if response := rig.send(t, write); response.Code != http.StatusOK {
+				t.Fatalf("%s under a closed parent: status=%d body=%.400s, want it taken", write, response.Code, response.Body.String())
+			}
+			rig.requireIssue(t, leaf, "backlog", lower)
+			rig.requireIssue(t, lower, "in_progress", upper)
+			rig.requireIssue(t, upper, "in_progress", top)
+			rig.requireIssue(t, top, "in_progress", "")
+			var stillClosed []string
+			if err := rig.database.Pool.QueryRow(context.Background(), `
+				select coalesce(array_agg(key order by key), '{}') from issues where key = any($1) and closed_at is not null
+			`, []string{leaf, lower, upper}).Scan(&stillClosed); err != nil {
+				t.Fatalf("read closed_at: %v", err)
+			}
+			if len(stillClosed) != 0 {
+				t.Errorf("%v still hold a closed_at after the reopen, want none", stillClosed)
+			}
+			if got := readBlockAsk(t, rig.handler, ask); got.State != "open" {
+				t.Errorf("the ask %s that the close of %s withdrew is %s, want it open again", ask, lower, got.State)
+			}
+			written := map[string][]ruleStatusEvent{}
+			for _, key := range []string{leaf, lower, upper, top} {
+				written[key] = ruleStatusEvents(t, rig.database, key, seq[key])
+			}
+			if len(written[top]) != 0 {
+				t.Errorf("the reopen appended %+v on the open top %s, want nothing", written[top], top)
+			}
+			for _, key := range []string{leaf, lower, upper} {
+				want := "in_progress"
+				if key == leaf {
+					want = "backlog"
+				}
+				events := written[key]
+				if len(events) != 1 || events[0].status != want || !events[0].reopens {
+					t.Errorf("the reopen appended %+v on %s, want one issue.updated to %s that changed its status and its closed_at", events, key, want)
+					continue
+				}
+				if len(written[leaf]) == 1 && events[0].xmin != written[leaf][0].xmin {
+					t.Errorf("the issue.updated of %s was written by transaction %s, and %s's by %s: want one transaction",
+						key, events[0].xmin, leaf, written[leaf][0].xmin)
+				}
+			}
+		})
+	}
+}
+
+// ruleStatusEvent is an issue.updated as the rule's tests read it: the status it carries, whether
+// it changed the status and closed_at alone, as a reopen does, and the transaction that wrote it.
+type ruleStatusEvent struct {
+	status  string
+	reopens bool
+	xmin    string
+}
+
+// ruleStatusEvents is each issue.updated on key after seq, oldest first.
+func ruleStatusEvents(t *testing.T, database *store.Store, key string, seq int) []ruleStatusEvent {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select coalesce(payload ->> 'status', ''), coalesce(payload -> 'changed' = '["status", "closed_at"]'::jsonb, false), xmin::text
+		from events where issue_key = $1 and seq > $2 and type = 'issue.updated' order by seq
+	`, key, seq)
+	if err != nil {
+		t.Fatalf("read the events of %s: %v", key, err)
+	}
+	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ruleStatusEvent, error) {
+		var event ruleStatusEvent
+		err := row.Scan(&event.status, &event.reopens, &event.xmin)
+		return event, err
+	})
+	if err != nil {
+		t.Fatalf("read the events of %s: %v", key, err)
+	}
+	return events
+}
+
+// TestAHoldOfAParentIsTakenAndChangesNoChild: with the rule on, a parent's move to a hold - backlog,
+// icebox or triage - over children in work is taken, and changes no child: each child keeps its
+// status and its parent. Each writer of a status alone takes it.
+func TestAHoldOfAParentIsTakenAndChangesNoChild(t *testing.T) {
+	t.Parallel()
+	rig := newRuleRig(t, true)
+	for _, hold := range []string{"backlog", "icebox", model.IssueStatusTriage} {
+		for _, writer := range ruleStatusWriters {
+			label := hold + " through " + writer.name
+			t.Run(label, func(t *testing.T) {
+				t.Parallel()
+				parent := rig.file(t, label+": the parent", "in_progress", "")
+				children := map[string]string{}
+				for _, status := range []string{"todo", "in_progress", "testing", "backlog"} {
+					children[rig.file(t, label+": a child in "+status, status, parent)] = status
+				}
+				write := writer.write(parent, hold)
+				if response := rig.send(t, write); response.Code != http.StatusOK {
+					t.Fatalf("%s to %s over children in work: status=%d body=%.400s, want it taken", write, hold, response.Code, response.Body.String())
+				}
+				rig.requireIssue(t, parent, hold, "")
+				for child, status := range children {
+					rig.requireIssue(t, child, status, parent)
+				}
+			})
+		}
+	}
+}
+
+// TestAWriteUnderAHeldParentIsTaken: with the rule on, a parent held on the backlog over a child
+// still in work, as a person's hold of a running tree leaves it, takes every status write of its
+// children: the child in work moves on to testing, and its siblings on the backlog move into work,
+// through each writer of a status alone. The parent stays held. The hold is written straight into
+// the database, so the test reads only what the children's writes do.
+func TestAWriteUnderAHeldParentIsTaken(t *testing.T) {
+	t.Parallel()
+	rig := newRuleRig(t, true)
+	parent := rig.file(t, "Parent held over a running child", "in_progress", "")
+	running := rig.file(t, "Child running under the hold", "in_progress", parent)
+	waiting := rig.file(t, "Child waiting under the hold", "backlog", parent)
+	second := rig.file(t, "Second child waiting under the hold", "backlog", parent)
+	if _, err := rig.database.Pool.Exec(context.Background(), `update issues set status = 'backlog' where key = $1`, parent); err != nil {
+		t.Fatalf("hold %s: %v", parent, err)
+	}
+	for _, write := range []ruleWrite{
+		patchOf(running, map[string]any{"status": "testing"}),
+		patchOf(waiting, map[string]any{"status": "todo"}),
+		statusChangeOf(second, map[string]any{"status": "in_progress"}),
+	} {
 		if response := rig.send(t, write); response.Code != http.StatusOK {
-			t.Fatalf("%s: status=%d body=%.300s, want it taken", write, response.Code, response.Body.String())
+			t.Errorf("%s %v under the held %s: status=%d body=%.400s, want it taken", write, write.body, parent, response.Code, response.Body.String())
 		}
 	}
-	// refused sends write and fails t unless the rule refuses it, naming holds alone.
-	refused := func(t *testing.T, write ruleWrite, holds string) {
+	rig.requireIssue(t, parent, "backlog", "")
+	rig.requireIssue(t, running, "testing", parent)
+	rig.requireIssue(t, waiting, "todo", parent)
+	rig.requireIssue(t, second, "in_progress", parent)
+}
+
+// ruleUnlistedProject is a project the rule's tests leave out of
+// DISPATCH_PARENT_STATUS_RULE_PROJECTS, beside ruleProject, which they list.
+const ruleUnlistedProject = "OTHR"
+
+// newListedRuleRig is a server whose DISPATCH_PARENT_STATUS_RULE_PROJECTS lists ruleProject alone,
+// with ruleProject and ruleUnlistedProject created.
+func newListedRuleRig(t *testing.T) ruleRig {
+	t.Helper()
+	handler, database, deps := newTestServer(t, testServerOptions{parentStatusRuleProjects: []string{ruleProject}, documentClock: clocktest.Held()})
+	createTestProject(t, handler, ruleProject)
+	createTestProject(t, handler, ruleUnlistedProject)
+	return ruleRig{handler: handler, database: database, deps: deps}
+}
+
+// fileIn files an issue of project titled title under parent, or as a root when parent is empty,
+// and moves it to status.
+func (rig ruleRig) fileIn(t *testing.T, project, title, status, parent string) string {
+	t.Helper()
+	body := map[string]any{"project": project, "title": title, "force": true}
+	if parent != "" {
+		body["parent"] = parent
+	}
+	created := rig.send(t, ruleWrite{http.MethodPost, "/api/v1/issues", body})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("file %q in %s: status=%d body=%s", title, project, created.Code, created.Body.String())
+	}
+	key := decodeBody[model.Issue](t, created).Key
+	if status != model.IssueStatusTriage {
+		setIssueStatus(t, rig.handler, key, status)
+	}
+	return key
+}
+
+// requireRefusedByTheRule fails t unless response is 409 PARENT_STATUS_CONFLICT.
+func requireRefusedByTheRule(t *testing.T, write ruleWrite, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"PARENT_STATUS_CONFLICT"`) {
+		t.Errorf("%s %v: status=%d body=%.400s, want 409 PARENT_STATUS_CONFLICT", write, write.body, response.Code, response.Body.String())
+	}
+}
+
+// requireTakenByTheRule fails t unless response is the write's success: 201 for a create, 200 for
+// every other write.
+func requireTakenByTheRule(t *testing.T, write ruleWrite, response *httptest.ResponseRecorder) {
+	t.Helper()
+	want := http.StatusOK
+	if write.method == http.MethodPost && write.path == "/api/v1/issues" {
+		want = http.StatusCreated
+	}
+	if response.Code != want {
+		t.Errorf("%s %v: status=%d body=%.400s, want %d", write, write.body, response.Code, response.Body.String(), want)
+	}
+}
+
+// TestTheRuleHoldsOnlyInTheProjectsItLists: DISPATCH_PARENT_STATUS_RULE_PROJECTS lists the
+// projects the rule holds in. A close over an open child is refused in a listed project and taken
+// in a project the setting does not list, through each writer of a status alone.
+func TestTheRuleHoldsOnlyInTheProjectsItLists(t *testing.T) {
+	t.Parallel()
+	rig := newListedRuleRig(t)
+	for _, writer := range ruleStatusWriters {
+		t.Run(writer.name, func(t *testing.T) {
+			t.Parallel()
+			listedParent := rig.fileIn(t, ruleProject, writer.name+": a listed project's parent", "in_progress", "")
+			listedChild := rig.fileIn(t, ruleProject, writer.name+": its open child", "todo", listedParent)
+			closing := writer.write(listedParent, "done")
+			requireRefusedByTheRule(t, closing, rig.send(t, closing))
+			rig.requireIssue(t, listedParent, "in_progress", "")
+			rig.requireIssue(t, listedChild, "todo", listedParent)
+
+			unlistedParent := rig.fileIn(t, ruleUnlistedProject, writer.name+": an unlisted project's parent", "in_progress", "")
+			unlistedChild := rig.fileIn(t, ruleUnlistedProject, writer.name+": its open child", "todo", unlistedParent)
+			closing = writer.write(unlistedParent, "done")
+			requireTakenByTheRule(t, closing, rig.send(t, closing))
+			rig.requireIssue(t, unlistedParent, "done", "")
+			rig.requireIssue(t, unlistedChild, "todo", unlistedParent)
+		})
+	}
+}
+
+// TestARelationshipWhoseParentIsListedHoldsTheRuleOverAChildOfAnUnlistedProject: a tree can cross
+// projects, and the rule judges a parent and its child by the parent's project. Under a parent of
+// a listed project, a child of an unlisted project holds the rule: the parent's close over that
+// open child is refused, the child's reopen under the closed parent moves the parent to
+// in_progress, and a create or a move of an open issue of the unlisted project under the closed
+// parent is refused.
+func TestARelationshipWhoseParentIsListedHoldsTheRuleOverAChildOfAnUnlistedProject(t *testing.T) {
+	t.Parallel()
+	rig := newListedRuleRig(t)
+
+	t.Run("the parent's close over the open child is refused", func(t *testing.T) {
+		t.Parallel()
+		parent := rig.fileIn(t, ruleProject, "Listed parent over an unlisted open child", "in_progress", "")
+		child := rig.fileIn(t, ruleUnlistedProject, "Unlisted open child", "todo", parent)
+		closing := patchOf(parent, map[string]any{"status": "done"})
+		requireRefusedByTheRule(t, closing, rig.send(t, closing))
+		rig.requireIssue(t, parent, "in_progress", "")
+		rig.requireIssue(t, child, "todo", parent)
+	})
+
+	t.Run("the child's reopen moves the closed parent to in_progress", func(t *testing.T) {
+		t.Parallel()
+		parent := rig.fileIn(t, ruleProject, "Closed listed parent", "in_progress", "")
+		child := rig.fileIn(t, ruleUnlistedProject, "Closed unlisted child", "done", parent)
+		setIssueStatus(t, rig.handler, parent, "done")
+		reopen := patchOf(child, map[string]any{"status": "todo"})
+		requireTakenByTheRule(t, reopen, rig.send(t, reopen))
+		rig.requireIssue(t, child, "todo", parent)
+		rig.requireIssue(t, parent, "in_progress", "")
+	})
+
+	t.Run("a create or a move of an open issue under the closed parent is refused", func(t *testing.T) {
+		t.Parallel()
+		parent := rig.fileIn(t, ruleProject, "Closed listed parent of no new child", "done", "")
+		moved := rig.fileIn(t, ruleUnlistedProject, "Unlisted open issue kept off it", "todo", "")
+		for _, write := range []ruleWrite{
+			{http.MethodPost, "/api/v1/issues", map[string]any{"project": ruleUnlistedProject, "title": "Unlisted child filed under it", "parent": parent, "force": true}},
+			patchOf(moved, map[string]any{"parent": parent}),
+		} {
+			requireRefusedByTheRule(t, write, rig.send(t, write))
+		}
+		rig.requireIssue(t, moved, "todo", "")
+		rig.requireIssue(t, parent, "done", "")
+	})
+}
+
+// TestARelationshipWhoseParentIsUnlistedIsOutsideTheRule: under a root of a project the setting
+// does not list, a child of a listed project is outside the rule until the parent's project is
+// listed: the parent's close over that open child is taken, the child's reopen under the closed
+// parent is taken and leaves the parent closed, since no issue of an unlisted project is
+// reopened, and a create or a move of an open issue of the listed project under the closed parent
+// is taken, since no closed issue of a listed project stands above it.
+func TestARelationshipWhoseParentIsUnlistedIsOutsideTheRule(t *testing.T) {
+	t.Parallel()
+	rig := newListedRuleRig(t)
+
+	t.Run("the parent's close over the open child is taken", func(t *testing.T) {
+		t.Parallel()
+		parent := rig.fileIn(t, ruleUnlistedProject, "Unlisted parent over a listed open child", "in_progress", "")
+		child := rig.fileIn(t, ruleProject, "Listed open child", "todo", parent)
+		closing := patchOf(parent, map[string]any{"status": "done"})
+		requireTakenByTheRule(t, closing, rig.send(t, closing))
+		rig.requireIssue(t, parent, "done", "")
+		rig.requireIssue(t, child, "todo", parent)
+	})
+
+	t.Run("the child's reopen leaves the closed parent closed", func(t *testing.T) {
+		t.Parallel()
+		parent := rig.fileIn(t, ruleUnlistedProject, "Closed unlisted parent", "in_progress", "")
+		child := rig.fileIn(t, ruleProject, "Closed listed child", "done", parent)
+		setIssueStatus(t, rig.handler, parent, "done")
+		reopen := patchOf(child, map[string]any{"status": "todo"})
+		requireTakenByTheRule(t, reopen, rig.send(t, reopen))
+		rig.requireIssue(t, child, "todo", parent)
+		rig.requireIssue(t, parent, "done", "")
+	})
+
+	t.Run("a create or a move of an open issue under the closed parent is taken", func(t *testing.T) {
+		t.Parallel()
+		parent := rig.fileIn(t, ruleUnlistedProject, "Closed unlisted parent of new children", "done", "")
+		moved := rig.fileIn(t, ruleProject, "Listed open issue moved under it", "todo", "")
+		for _, write := range []ruleWrite{
+			{http.MethodPost, "/api/v1/issues", map[string]any{"project": ruleProject, "title": "Listed child filed under it", "parent": parent, "force": true}},
+			patchOf(moved, map[string]any{"parent": parent}),
+		} {
+			requireTakenByTheRule(t, write, rig.send(t, write))
+		}
+		rig.requireIssue(t, moved, "todo", parent)
+		rig.requireIssue(t, parent, "done", "")
+	})
+}
+
+// TestACreateOrMoveUnderAClosedParentIsRefusedWhileAListedClosedIssueAboveWouldGainAnOpenOne: rule
+// 1 holds for each closed issue of a listed project over every issue below it, not only over its
+// children. Under a closed parent of an unlisted project that stands under a closed issue of a
+// listed project, a create of an issue of either project, and a move of an open issue under that
+// parent, are refused 409 PARENT_STATUS_CONFLICT, since the listed grandparent would gain an open
+// issue below it. A create reopens nothing: the parent and the grandparent stay closed, and the
+// moved issue keeps no new parent.
+func TestACreateOrMoveUnderAClosedParentIsRefusedWhileAListedClosedIssueAboveWouldGainAnOpenOne(t *testing.T) {
+	t.Parallel()
+	rig := newListedRuleRig(t)
+	grandparent := rig.fileIn(t, ruleProject, "Listed grandparent closed over a closed unlisted parent", "in_progress", "")
+	parent := rig.fileIn(t, ruleUnlistedProject, "Unlisted parent closed under it", "done", grandparent)
+	setIssueStatus(t, rig.handler, grandparent, "done")
+	moved := rig.fileIn(t, ruleProject, "Listed open issue kept off the closed parent", "todo", "")
+	for _, write := range []ruleWrite{
+		{http.MethodPost, "/api/v1/issues", map[string]any{"project": ruleProject, "title": "Listed child filed under the closed parent", "parent": parent, "force": true}},
+		{http.MethodPost, "/api/v1/issues", map[string]any{"project": ruleUnlistedProject, "title": "Unlisted child filed under the closed parent", "parent": parent, "force": true}},
+		patchOf(moved, map[string]any{"parent": parent}),
+	} {
+		requireRefusedByTheRule(t, write, rig.send(t, write))
+	}
+	rig.requireIssue(t, grandparent, "done", "")
+	rig.requireIssue(t, parent, "done", grandparent)
+	rig.requireIssue(t, moved, "todo", "")
+	var children int
+	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from issues where parent_key = $1`, parent).Scan(&children); err != nil || children != 0 {
+		t.Errorf("the refused writes left %d issues under %s (%v), want none", children, parent, err)
+	}
+}
+
+// TestAStatusChangeThatReopensNamesTheClosedIssuesItMoves: a status change that reopens an issue
+// under closed issues of a listed project answers each issue it changed, the closed ones its
+// reopen moved to in_progress among them, nearest first after the named issue's own entry: a
+// person, whose credential names no project, is told of every one. Its dry run lists the same
+// keys and statuses before anything is written, and a repeat under the same request key answers
+// the same entries as the first answer, read back from the call's recovery point.
+func TestAStatusChangeThatReopensNamesTheClosedIssuesItMoves(t *testing.T) {
+	t.Parallel()
+	rig := newRuleRig(t, true)
+	top := rig.file(t, "Closed top", "in_progress", "")
+	upper := rig.file(t, "Closed upper issue", "in_progress", top)
+	leaf := rig.file(t, "Closed leaf", "done", upper)
+	setIssueStatus(t, rig.handler, upper, "done")
+	setIssueStatus(t, rig.handler, top, "done")
+	want := []string{leaf + " todo", upper + " in_progress", top + " in_progress"}
+	changed := func(t *testing.T, label string, response *httptest.ResponseRecorder) []string {
 		t.Helper()
-		requireParentStatusConflict(t, write.String(), rig.send(t, write), holds)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%.400s, want 200", label, response.Code, response.Body.String())
+		}
+		var answer struct {
+			Changed []struct{ Key, Status string } `json:"changed"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("%s: decode %s: %v", label, response.Body.String(), err)
+		}
+		got := make([]string, 0, len(answer.Changed))
+		for _, entry := range answer.Changed {
+			got = append(got, entry.Key+" "+entry.Status)
+		}
+		return got
 	}
-	t.Run("the rollback's order: a child's backlog, then its parent's", func(t *testing.T) {
-		parent := rig.file(t, "Parent the rollback parks", "in_progress", "")
-		child := rig.file(t, "Child the rollback parks", "todo", parent)
-		refused(t, patchOf(parent, backlog), child)
-		taken(t, patchOf(child, backlog))
-		taken(t, patchOf(parent, backlog))
-	})
-	t.Run("the roll-forward's order: a parent's todo, then its child's", func(t *testing.T) {
-		parent := rig.file(t, "Parked parent", "backlog", "")
-		child := rig.file(t, "Parked child", "backlog", parent)
-		refused(t, patchOf(child, todo), parent)
-		taken(t, patchOf(parent, todo))
-		taken(t, patchOf(child, todo))
-	})
-	t.Run("a moved child's todo under a parent the rollback did not move", func(t *testing.T) {
-		parent := rig.file(t, "Parent left open", "in_progress", "")
-		child := rig.file(t, "Child moved alone", "todo", parent)
-		taken(t, patchOf(child, backlog))
-		taken(t, patchOf(child, todo))
-	})
-	t.Run("a parent's backlog while a child of another project is in todo", func(t *testing.T) {
-		parent := rig.file(t, "Parent over another project's child", "in_progress", "")
-		child := createListedIssues(t, rig.handler, "DEMO", 1)[0]
-		// The link is written as TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck
-		// writes one, so it reads the same at a build whose routes refuse a parent of another
-		// project.
-		if _, err := rig.database.Pool.Exec(context.Background(), `update issues set parent_key = $1 where key = $2`, parent, child); err != nil {
-			t.Fatalf("put %s under %s: %v", child, parent, err)
-		}
-		setIssueStatus(t, rig.handler, child, "todo")
-		refused(t, patchOf(parent, backlog), child)
-		if status, _ := rig.issue(t, parent); status != "in_progress" {
-			t.Errorf("the refused backlog left %s %s, want in_progress", parent, status)
-		}
-	})
-	t.Run("a child's todo from icebox under a parent at backlog", func(t *testing.T) {
-		parent := rig.file(t, "Parked parent over an iced child", "backlog", "")
-		child := rig.file(t, "Iced child", "icebox", parent)
-		refused(t, patchOf(child, todo), parent)
-	})
-	t.Run("a child's todo from triage under a parent at backlog", func(t *testing.T) {
-		parent := rig.file(t, "Parked parent over a child in triage", "backlog", "")
-		child := rig.file(t, "Child in triage", model.IssueStatusTriage, parent)
-		refused(t, patchOf(child, todo), parent)
-	})
-	t.Run("a moved child whose parent was moved to backlog since", func(t *testing.T) {
-		parent := rig.file(t, "Parent its own owner parks", "in_progress", "")
-		child := rig.file(t, "Child moved before its parent was parked", "todo", parent)
-		taken(t, patchOf(child, backlog))
-		taken(t, patchOf(parent, backlog))
-		refused(t, patchOf(child, todo), parent)
-		taken(t, patchOf(parent, todo))
-		taken(t, patchOf(child, todo))
-	})
+	path := "/api/v1/issues/" + leaf + "/status-change"
+	if got := changed(t, "the dry run", dispatchRequest(t, rig.handler, http.MethodPost, path, map[string]any{"status": "todo", "dry_run": true}, "alice")); !slices.Equal(got, want) {
+		t.Errorf("the dry run lists %q, want %q", got, want)
+	}
+	rig.requireIssue(t, top, "done", "")
+	const key = "reopen-under-closed-issues"
+	first := changed(t, "the call", keyedRequest(t, rig.handler, http.MethodPost, path, map[string]any{"status": "todo"}, "alice", key))
+	if !slices.Equal(first, want) {
+		t.Errorf("the call's answer lists %q, want %q", first, want)
+	}
+	rig.requireIssue(t, upper, "in_progress", top)
+	rig.requireIssue(t, top, "in_progress", "")
+	if again := changed(t, "the repeat", keyedRequest(t, rig.handler, http.MethodPost, path, map[string]any{"status": "todo"}, "alice", key)); !slices.Equal(again, first) {
+		t.Errorf("the repeat under the same key lists %q, want the first answer's %q", again, first)
+	}
 }

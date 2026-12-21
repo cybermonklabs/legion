@@ -648,7 +648,7 @@ const writeVariants = [
   },
   {
     tool: "dispatch_issue_update",
-    args: { issue: ISSUE, status: "in_progress", include_parent: true },
+    args: { issue: ISSUE, status: "in_progress", unlink_children: true },
   },
   {
     tool: "dispatch_api",
