@@ -562,6 +562,7 @@ go_test(
         "verifying_hold_end_test.go",
         "verifying_hold_standing_test.go",
         "verifying_returns_lacking_test.go",
+        "verifying_review_return_test.go",
         "verifying_set_test.go",
         "verifying_split_record_test.go",
         "verifying_tree_test.go",

@@ -1,0 +1,129 @@
+package workflow
+
+import (
+	"context"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// A request for changes on a reviewer's round returns its failed input through the engine's own
+// returnAttested (settleReview, rejectedAttestation, transition, engine_transition.go's
+// attesting branch), not the core's. While the issue's merging task m verifies, that return must
+// hold the input as the core's does: nothing returns an input while a task verifies. The reviewer
+// r of a runs unheld at its review step, the record main's unguarded rejoin left; its round reads
+// one input, a, passed at head-a, with a's pull request open, and r's join holds a at head-a. The
+// request for changes at r's head fails a: r's fail attestation of a is written at r's run and
+// join attempt, and a stays passed, waiting for the verifying, with no implementer start owed, and
+// the issue stands in verifying. The control is the same walk with m's pull request still open:
+// nothing verifies, and a goes back to its implementation step.
+func TestARejectedReviewWhileATaskVerifiesReturnsNoInput(t *testing.T) {
+	t.Parallel()
+	for _, merged := range []bool{true, false} {
+		name := "m verifies"
+		if !merged {
+			name = "control: m's pull request still open"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := reviewerBesideA(t, merged)
+			tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
+			if r := tasks["r"]; r.State != record.TaskRunning || r.StepWait != record.StepWaitNone || r.Place != stepPlace(1) {
+				t.Fatalf("before the review r = %s at %+v waiting for %q, want running unheld at its review step", r.State, r.Place, r.StepWait)
+			}
+			if issue := rig.issue(waitRoot); issue.Phase != phase.Reviewing {
+				t.Fatalf("before the review the issue stands in %s, want reviewing: r's round is open only at its review step", issue.Phase)
+			}
+			if a := tasks["a"]; a.State != record.TaskPassed || a.PassedHead != "head-a" {
+				t.Fatalf("before the review a = %s at passed head %q, want passed at head-a", a.State, a.PassedHead)
+			}
+			startsBefore := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
+
+			rejection := intake.PullRequestReview{Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
+				Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review."}
+			mustTake(t, "the request for changes on r's round", applyFactsRaw(t, rig.pool, rig.engine)("r-rejects-a", rejection))
+
+			run := taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer)
+			tasks = tasksOf(t, rig.pool, rig.engine, waitRoot)
+			var failed bool
+			applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+				evidence, err := rig.engine.store.Attestations(ctx, tx, waitRoot, tasks["r"].Generation)
+				if err != nil {
+					return err
+				}
+				for _, a := range evidence {
+					if a.Task == "a" && a.Attester == "r" && a.Verdict == "fail" && a.Entry == run.Entry.Entry && a.Attempt == tasks["r"].JoinAttempt {
+						failed = true
+					}
+				}
+				return nil
+			})
+			if !failed {
+				t.Fatalf("the request for changes wrote no fail attestation of a by r at r's entry %d and join attempt %d: the round failed nothing",
+					run.Entry.Entry, tasks["r"].JoinAttempt)
+			}
+			starts := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
+			a := tasks["a"]
+			if !merged {
+				if a.State != record.TaskRunning || a.Place != stepPlace(1) || a.Counts.Pass != 1 || starts != startsBefore+1 {
+					t.Fatalf("with nothing verifying, a = %s at %+v, pass %d, with %d implementer starts after %d; want it returned to its step 1",
+						a.State, a.Place, a.Counts.Pass, starts, startsBefore)
+				}
+				return
+			}
+			if a.State != record.TaskPassed || a.StepWait != record.StepWaitVerifying || a.Counts.Pass != 0 || starts != startsBefore {
+				t.Fatalf("while m verifies, a = %s at %+v waiting for %q, pass %d, with %d implementer starts after %d; want it held passed, "+
+					"waiting for the verifying, with no start owed", a.State, a.Place, a.StepWait, a.Counts.Pass, starts, startsBefore)
+			}
+			if issue := rig.issue(waitRoot); issue.Phase != phase.Verifying || issue.OwnState != record.IssueVerifying {
+				t.Fatalf("after the request for changes the issue stands in %s with own state %q, want verifying", issue.Phase, issue.OwnState)
+			}
+		})
+	}
+}
+
+// reviewerBesideA walks m into its merge beside a, passed at head-a with its pull request #44
+// open, and r, a reviewer of a with its own pull request #45 open at head-r, passed with its join
+// holding a at head-a and its pass of a at head-a (walkedMergeBesideTasks). Where merged, m's own
+// pull request merges and its retro reports, so m verifies. It then seeds the record main's
+// unguarded rejoin of r left: r running again at its review step, its start taken, no wait.
+func reviewerBesideA(t *testing.T, merged bool) *waitRig {
+	t.Helper()
+	rig, retroClaim, gen := walkedMergeBesideTasks(t, []planTask{
+		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+		{id: "r", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-r"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+	}, []string{"r"},
+		record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
+			Branch: claim.IssueBranch(waitRoot) + ".a", Base: "main", HeadSHA: "head-a", Failing: []string{}},
+		record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 45,
+			Branch: claim.IssueBranch(waitRoot) + ".r", Base: "main", HeadSHA: "head-r", Failing: []string{}})
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		ctx, store := t.Context(), record.NewStore()
+		if err := store.SetJoinedHeads(ctx, tx, waitRoot, gen, "r", "head-r", map[string]string{"a": "head-a"}); err != nil {
+			return err
+		}
+		return store.PutAttestation(ctx, tx, record.Attestation{Issue: waitRoot, Generation: gen, Task: "a", Attester: "r",
+			Position: 1, Entry: 1, SourceHead: "head-a", ReadHead: "head-r", Verdict: "pass"})
+	})
+	if merged {
+		mergeOwnPullRequest(rig)
+		mustTake(t, "m's retro report", reportRetro(rig, retroClaim, gen))
+		if issue := rig.issue(waitRoot); issue.OwnState != record.IssueVerifying {
+			t.Fatalf("after m's merge and its retro the issue's own state is %q, want verifying", issue.OwnState)
+		}
+	}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `update plan_tasks set state = 'running', step_wait = '', step_wait_since = null
+			where issue = $1 and generation = $2 and task = 'r'`, waitRoot, int64(gen))
+		return err
+	})
+	seedRunAt(t, rig.pool, waitRoot, gen, record.StepPlace{Task: "r", Kind: record.PlaceStep, Place: 1},
+		agentClaim(t, waitRoot, "rev-r"), record.RunEntry{Entry: 2}, stepClock, true)
+	standAsRows(t, rig.pool, waitRoot)
+	return rig
+}
