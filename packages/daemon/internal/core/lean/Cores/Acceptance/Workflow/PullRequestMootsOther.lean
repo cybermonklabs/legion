@@ -67,12 +67,13 @@ theorem planted : broken s0 e0 = ({ s0 with owed := [] }, [moot, join]) := by
 theorem broken_kind {s : State} {e : Event} (h : ¬ e.kind = EventPullRequest) : broken s e = step s e :=
   broken_other fun h' => h (by rw [h'.2]; rfl)
 
-/-- The event is not task `a`'s own, so it enters no task at any place. -/
+/-- The event is not task `a`'s own, and the plan does not attest, so it enters no task at any place. -/
 theorem not_entered (task : String) (place : Int64) : ¬ C5Frames.EnteredByEvent s0 e0 task place := by
-  rintro (⟨hk, -⟩ | ⟨-, hpc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+  rintro (⟨hk, -⟩ | ⟨-, hpc | ⟨ha, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · exact absurd hk (by decide)
   · unfold C5Frames.PullRequestPlaceCandidate at hpc
     exact absurd hpc.1 (by decide)
+  · exact absurd ha (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
@@ -126,10 +127,19 @@ theorem differs :
     step (broken s0 e0).1 (NewDelivered 400 9) = ((broken s0 e0).1, []) := by
   decide +kernel
 
-/-- `broken` does not meet doc.go:667-674 (`PullRequestEventRule`): `e0` is not task `a`'s own, so the rule asks that
-it change nothing, and `broken` emits a moot and a join at it. -/
+/-- `broken` does not meet doc.go:667-674 (`PullRequestEventRule`): `e0` is not task `a`'s own and names no task that
+stands at a group, so the rule asks that it change nothing, and `broken` emits a moot and a join at it. -/
 theorem refutes : ¬ PullRequestEventRule broken := fun h => by
-  have h1 : broken s0 e0 = (s0, []) := h s0 e0 rfl
+  have hng : PullRequestRules.NamesNoGroup s0 e0.pullRequest := fun ti _ => by
+    have hall : ∀ t ∈ s0.tasks, grouped t = false := by decide +kernel
+    by_cases hlt : ti < s0.tasks.length
+    · exact hall _ (Workflow.getD_mem_of_lt hlt)
+    · simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_lt hlt), Option.getD_none]
+      decide
+  have h1 : broken s0 e0 = (s0, []) := by
+    rw [h s0 e0 rfl hng]
+    unfold PullRequestRules.outcome
+    simp only [show e0.pullRequest.own = false from rfl, ↓reduceIte]
   rw [planted] at h1
   exact List.cons_ne_nil _ _ (congrArg Prod.snd h1)
 
