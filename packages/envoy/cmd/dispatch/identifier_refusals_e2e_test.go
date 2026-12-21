@@ -9076,6 +9076,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 			identifierMemCase(t)
 			identifierInventoryPhase(t, "family")
 			fam.Run(t, h)
+			r4NativeCompareHelperAnswers(t, h)
 			// A family whose units span shards, reads or mixed-build, runs in each shard that holds
 			// one of them, and its own unit counts in the one shard that holds it.
 			if inputs.holds(identifierShardUnit{Kind: identifierUnitFamily, Name: fam.Name}) {
@@ -11202,12 +11203,6 @@ func captureIdentifierProbeCalls(probes *identifierExternalProbes) map[string][]
 			call.Request = nil
 		}
 		probes.githubMu.Unlock()
-	}
-	if probes.BlobStore != nil && probes.BlobProxy == nil {
-		out["blob"] = []map[string]any{}
-		for _, request := range probes.BlobStore.Requests() {
-			out["blob"] = append(out["blob"], map[string]any{"request": fmt.Sprint(request)})
-		}
 	}
 	if probes.AgentStreamStops != nil {
 		probes.agentStreamMu.Lock()
