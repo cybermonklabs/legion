@@ -152,9 +152,6 @@ func LoadBundle(dir, dataRoot string) (Bundle, error) {
 		}
 		seenHooks[hook.ID] = true
 	}
-	if len(problem.Parts) != 0 {
-		return Bundle{}, problem
-	}
 	b.Skills, b.Agents = index(files, b, problem)
 	if len(problem.Parts) != 0 {
 		return Bundle{}, problem
@@ -224,7 +221,10 @@ func readObjectPart(files fs.FS, path, field string, optional bool, problem *Loa
 }
 
 func index(files fs.FS, b Bundle, problem *LoadError) (skills []agentdef.Skill, agents []agentdef.Definition) {
-	for _, dir := range []string{"skills", "agents"} {
+	for _, dir := range []string{"agents", "skills"} {
+		if dir == "skills" && len(problem.Parts) != 0 {
+			break
+		}
 		entries, err := fs.ReadDir(files, dir)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -270,6 +270,11 @@ func index(files fs.FS, b Bundle, problem *LoadError) (skills []agentdef.Skill, 
 				d.Name = strings.TrimSuffix(name, ".md")
 			}
 			d.Name = b.Name + ":" + d.Name
+			var agentProblem LoadError
+			definitionParts(d, false, &agentProblem)
+			for _, part := range agentProblem.Parts {
+				problem.add(path, part)
+			}
 			if seen[d.Name] {
 				problem.add(path, "duplicate agent "+d.Name)
 				continue

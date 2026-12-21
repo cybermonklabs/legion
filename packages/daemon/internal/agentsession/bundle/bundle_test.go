@@ -107,6 +107,41 @@ func TestRefusedHookParts(t *testing.T) {
 	}
 }
 
+func TestBundleAgentRefusals(t *testing.T) {
+	for _, otherHook := range []bool{false, true} {
+		t.Run(fmt.Sprintf("bundle_hook_refused=%t", otherHook), func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, ".claude-plugin/plugin.json", `{"name":"agenthooks"}`)
+			write(t, dir, "agents/guarded.md", `---
+name: guarded
+model: demo/model
+hooks: {UserPromptSubmit: [{hooks: [{type: command, command: "true"}]}]}
+mcpServers: {srv: {command: "${UNSUPPORTED}/srv"}}
+---
+Run the guard.
+`)
+			want := []string{
+				"agents/guarded.md: hooks: event UserPromptSubmit",
+				"agents/guarded.md: mcpServers: srv.command: unsupported placeholder ${UNSUPPORTED}",
+			}
+			if otherHook {
+				write(t, dir, "hooks/hooks.json", `{"hooks":{"PermissionRequest":[]}}`)
+				want = append(want, "hooks/hooks.json: event PermissionRequest")
+			}
+			b, err := LoadBundle(dir, t.TempDir())
+			var refused *LoadError
+			if !errors.As(err, &refused) || len(b.Agents) != 0 {
+				t.Fatalf("bundle loaded with invalid agent extensions: %+v, %v", b, err)
+			}
+			for _, part := range want {
+				if !slices.Contains(refused.Parts, part) {
+					t.Errorf("bundle refusal omitted %q: %v", part, refused.Parts)
+				}
+			}
+		})
+	}
+}
+
 func TestClientDefinitionRefused(t *testing.T) {
 	key := filepath.Join(t.TempDir(), "driver-model-key")
 	write(t, filepath.Dir(key), filepath.Base(key), "fixture key")
