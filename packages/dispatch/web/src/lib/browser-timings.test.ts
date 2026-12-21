@@ -5411,6 +5411,76 @@ test("an Inbox open whose resolved ask's reason waited for its engine ends no ea
   }, "reason");
 });
 
+// A decision's record in its block draws no question: with no options, no reason and people for
+// its asker and resolver, its state label is the one timed part of its body, and the open ends at
+// that label's paint as at the paint of any body.
+test("an Inbox open whose decision's record in its block holds no question, option or reason ends at its state label's paint", async () => {
+  const layout = spyOn(Element.prototype, "getBoundingClientRect");
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
+      layout.mockImplementation(function (this: Element) {
+        if (!result.contains(this)) return new DOMRect(0, 0, 0, 0);
+        return this === result || this.textContent !== ""
+          ? new DOMRect(0, 0, 200, 40)
+          : new DOMRect(0, 0, 0, 0);
+      });
+      const holder = document.createElement("div");
+      result.append(holder);
+      const record: Ask = {
+        ...RESOLVED_ASK,
+        resolution: {
+          actor: { id: "alice", kind: "user" },
+          at: "2026-09-10T11:00:00Z",
+          kind: "resolved",
+          reason: "",
+        },
+      };
+      const view = renderWithQueries(
+        createElement(
+          MemoryRouter,
+          null,
+          createElement(
+            InboxOpenGenerationContext,
+            { value: "1" },
+            createElement(InboxOpenPaintScope, {
+              children: createElement(AskCompletionCard, {
+                artifactSlug: undefined,
+                ask: record,
+                edits: [],
+                frame: "block",
+              }),
+              threadId: "row-1",
+            })
+          )
+        ),
+        { container: holder }
+      );
+      try {
+        await mutationsDelivered();
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+        frame(216);
+        frame(232);
+        to(250);
+        screen.emit(
+          [...result.querySelectorAll(`[elementtiming^="${PREFIX}"]`)].map((element) =>
+            elementPaint(element, 240)
+          )
+        );
+        to(2_000);
+        expect(screen.mark).toHaveBeenCalledTimes(1);
+        expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({
+          duration_ms: 140,
+          render_source: "element",
+        });
+      } finally {
+        view.unmount();
+      }
+    });
+  } finally {
+    layout.mockRestore();
+  }
+});
+
 // A part still formatting can stand empty, at no width, until its words are drawn, as an option
 // row's label does: it holds the open where it is placed in view, as a picture still loading does,
 // whether it lies in a body shown or carries the open's tag itself.

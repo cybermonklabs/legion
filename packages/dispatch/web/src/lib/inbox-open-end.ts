@@ -71,6 +71,13 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
     part: "option",
   },
   {
+    // A record's state label is an inline-block box of its own on both builds, which the
+    // candidate tags.
+    base: "[data-ask-record-row] [data-ask-state-label]",
+    candidate: "[data-ask-record-row] [data-ask-state-label][data-inbox-open-text]",
+    part: "record",
+  },
+  {
     // The base draws a resolved ask's reason inline in its record line's flex item, beside the
     // line's other words, where the candidate draws it in a box of its own.
     base: "[data-ask-record-row] > span:has(> .dispatch-markdown)",

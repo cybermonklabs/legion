@@ -513,6 +513,10 @@ const MAIN_MARKUP: Readonly<Record<string, { readonly html: string; readonly wor
     html: `<div class="dispatch-markdown"><p id="holder"><a data-dispatch-picture="dispatch://CORE-1/artifact/shot-png" data-picture-caption="shot.png" href="/issues/CORE-1/artifacts/shot-png"><span>shot.png</span></a></p></div>`,
     words: "shot.png",
   },
+  record: {
+    html: `<article data-ask-record="ask-1"><div data-ask-body=""><div class="mt-2 flex items-start gap-x-1.5 text-xs" data-ask-record-row=""><span class="min-w-0"><span class="inline-block rounded-full px-2.5 py-1 text-xs font-medium" data-ask-state-label="" id="holder">Answered</span>alice · Asked <time>2 hours ago</time> · Answered by <span class="font-semibold" data-ask-answer-result="ask-1" elementtiming="issue-answer-result">alice chose Ship</span> <time>1 hour ago</time></span><span class="contents" data-copy-ref=""><button aria-label="Copy reference" type="button">⧉</button></span></div></div></article>`,
+    words: "Answered",
+  },
   reason: {
     html: `<article data-ask-record="ask-1"><div data-ask-body=""><div class="mt-2 flex items-start gap-x-1.5 text-xs" data-ask-record-row=""><span class="min-w-0" id="holder"><span class="inline-block rounded-full" data-ask-state-label="">Resolved</span>Asked <time>2 hours ago</time> · Resolved by alice - <span class="dispatch-markdown prose prose-sm break-words">No longer needed.</span></span><button aria-label="Copy reference" type="button">⧉</button></div></div></article>`,
     words: "No longer needed.",
@@ -528,6 +532,7 @@ const CANDIDATE_MARKUP: Readonly<Record<string, string>> = {
   deletion: `<div data-inbox-open-body=""><div class="italic" data-post-deleted="" data-inbox-open-text="">Deleted · <time>yesterday</time></div></div>`,
   option: `<label class="flex"><input name="ask-1" type="radio"><span class="min-w-0" data-inbox-open-text=""><span class="font-medium">Ship it</span></span></label>`,
   picture: `<p><a data-dispatch-picture="dispatch://CORE-1/artifact/shot-png"><span class="inline-block" data-inbox-open-text=""><span>shot.png</span></span></a></p>`,
+  record: `<div data-ask-record-row=""><span class="min-w-0"><span class="inline-block rounded-full" data-ask-state-label="" data-inbox-open-text="">Answered</span>alice · Asked <time>2 hours ago</time></span></div>`,
   reason: `<div data-ask-record-row=""><span class="min-w-0">Resolved by alice - <span class="relative" data-ask-resolution-reason="" data-inbox-open-text=""><span class="dispatch-markdown prose prose-sm break-words">No longer needed.</span></span></span></div>`,
 };
 
