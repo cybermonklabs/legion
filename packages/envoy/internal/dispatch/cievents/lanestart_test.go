@@ -240,6 +240,11 @@ func TestAStatusIsMadeAfterOnlyMoreThanFiveMinutesAfterTheActivation(t *testing.
 	if err := control(t, pool, contracts.LaneActivate, 1, "first", 1); err != nil {
 		t.Fatal(err)
 	}
+	// GitHub's created_at counts whole seconds; the activation's time, the database's clock, has
+	// microseconds. A whole second here makes "exactly 5 minutes after" exact.
+	if _, err := pool.Exec(t.Context(), `update ci_lane_controls set recorded_at = date_trunc('second', recorded_at)`); err != nil {
+		t.Fatal(err)
+	}
 	activated := latestActivation(t, pool)
 	exact, later := headSHA(20), headSHA(21)
 	statusAt(t, pool, exact, "ci/x", 200, activated.Add(5*time.Minute), 2)
