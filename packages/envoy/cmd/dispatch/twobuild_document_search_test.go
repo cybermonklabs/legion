@@ -37,18 +37,13 @@ func TestTheDocumentSearchCutoverWaitsForThePreviousBuildAndBothBuildsNameADocum
 	// previous build's. document-search-rebuild takes the database back to a document_search every
 	// save writes, and clearing its refusal, as a release does, leaves the cutover to the processes
 	// started here.
-	for step := 0; ; step++ {
+	testwait.Until(t, "the rebuild of the lane database's document_search", func() (store.DocumentSearchRebuildStep, bool) {
 		got, err := database.StepDocumentSearchRebuild(ctx)
 		if err != nil && !errors.Is(err, store.ErrDocumentSearchBusy) {
 			t.Fatalf("rebuild the lane database's document_search: %v", err)
 		}
-		if got.Done {
-			break
-		}
-		if step > 1000 {
-			t.Fatal("the rebuild of the lane database's document_search never ended")
-		}
-	}
+		return got, got.Done
+	})
 	if _, err := database.Pool.Exec(ctx, `update document_search_cutover set cut_refused_at = null`); err != nil {
 		t.Fatalf("clear the rebuild's refusal: %v", err)
 	}
