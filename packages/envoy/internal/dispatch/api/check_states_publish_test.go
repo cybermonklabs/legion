@@ -372,8 +372,8 @@ console.log("parsed " + payloads.length);`)
 // without asking whether its run ended. The added check whose run ended failure is shown too, and
 // the yes of the new head's first state: they fail at a settler that marks quiet every state of a
 // check that held no state at the head. The yes of the added check whose run ended success is
-// quiet, since a check added makes no head ready: it fails at a settler that shows it. The first
-// state of a CI run at a new head is quiet: it fails at a settler that shows it.
+// quiet, since a check added alone makes no head ready: it fails at a settler that shows it. The
+// first state of a CI run at a new head is quiet: it fails at a settler that shows it.
 func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 	t.Parallel()
 	t.Run("recorded", func(t *testing.T) {
