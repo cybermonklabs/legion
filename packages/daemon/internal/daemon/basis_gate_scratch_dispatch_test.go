@@ -1997,3 +1997,104 @@ func TestPendingBasisOnAnotherProjectOpensAtTheTick(t *testing.T) {
 	}
 	t.Logf("the changes request on %s reached %s's architect at the next tick and nothing was keyed by %s: %s", ancestor.Key, root.Key, ancestor.Key, told[0].Reason)
 }
+
+func TestDispatchBacklogStopsTheLinkedTree(t *testing.T) {
+	rootProject, childProject := crossProjectRigs(t, 4)
+	rootProject.boot()
+	childProject.boot()
+
+	start := func(r *personHandoverRig, title string) string {
+		t.Helper()
+		issue := r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
+		r.admit(issue.Key)
+		r.ready(issue.Key)
+		return issue.Key
+	}
+	root := start(rootProject, "Restore woodland")
+	child := start(childProject, "Survey reefs")
+	grandchild := start(rootProject, "Verify records")
+	unrelated := start(childProject, "Calibrate clocks")
+	// An already-admitted issue can still stand under another project in Dispatch.
+	childProject.mustLinkAcross(child, root)
+	rootProject.mustLinkAcross(grandchild, child)
+	for key, parent := range map[string]string{child: root, grandchild: child} {
+		issue := rootProject.issue(key)
+		if issue.Parent == nil || *issue.Parent != parent {
+			t.Fatalf("Dispatch parent of %s = %v, want %s", key, issue.Parent, parent)
+		}
+	}
+	type member struct {
+		rig    *personHandoverRig
+		key    string
+		before record.Issue
+	}
+	tree := []member{
+		{childProject, child, childProject.record(child)},
+		{rootProject, grandchild, rootProject.record(grandchild)},
+		{rootProject, root, rootProject.record(root)},
+	}
+	for _, m := range tree {
+		if m.before.Tree != m.key || !slotHeld(t, m.rig.pool, m.key) {
+			t.Fatalf("fixture: %s does not run as its own admitted tree: %+v", m.key, m.before)
+		}
+	}
+	stopped := func(m member) bool {
+		token := m.rig.architectToken(m.key)
+		for _, call := range m.rig.rt.Calls() {
+			if call.Method == "Stop" && call.Locator.Claim == token ||
+				call.Method == "Release" && call.Released.Claim == token && call.Released.Locator != nil {
+				return true
+			}
+		}
+		return false
+	}
+	pause := func(edit func()) {
+		t.Helper()
+		began := time.Now()
+		edit()
+		for {
+			var running []string
+			for _, m := range tree {
+				if !stopped(m) {
+					running = append(running, m.key)
+				}
+			}
+			if len(running) == 0 {
+				break
+			}
+			if time.Since(began) >= 10*time.Second {
+				t.Fatalf("Dispatch stop did not reach %v within 10 seconds", running)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		for _, m := range tree {
+			testwait.Eventually(t, m.key+" to give its admission slot back", func() bool {
+				return !slotHeld(t, m.rig.pool, m.key)
+			})
+			got := m.rig.record(m.key)
+			if got.Phase != m.before.Phase || got.Generation != m.before.Generation || got.Tree != m.before.Tree {
+				t.Errorf("%s lost its place when stopped: got %s at generation %d in tree %s; want %s at generation %d in tree %s",
+					m.key, got.Phase, got.Generation, got.Tree, m.before.Phase, m.before.Generation, m.before.Tree)
+			}
+		}
+		if stopped(member{rig: childProject, key: unrelated}) || !slotHeld(t, childProject.pool, unrelated) {
+			t.Fatalf("the unrelated issue %s lost its process or admission slot", unrelated)
+		}
+	}
+	pause(func() { rootProject.setStatus(root, "backlog") })
+
+	called := []int{len(childProject.rt.Calls()), len(rootProject.rt.Calls()), len(rootProject.rt.Calls())}
+	rootProject.setStatus(root, "todo")
+	for i, m := range tree {
+		architect := m.rig.architects[m.key]
+		testwait.Eventually(t, m.key+" to resume the same session through admission", func() bool {
+			for _, call := range launchesSince(m.rig.rt, architect.launch.Claim, called[i]) {
+				if call.Method == "Resume" && call.Spec.Generation == m.before.Generation &&
+					(call.Spec.ResumeSessionID == architect.session || call.Spec.ResumeSession == architect.session) && slotHeld(t, m.rig.pool, m.key) {
+					return true
+				}
+			}
+			return false
+		})
+	}
+}
