@@ -3159,7 +3159,7 @@ func stepCases() []stepCase {
 	}
 	implPass := caseReport("implementer", workflow.Implementer, 1, "", "implemented", caseImplBody)
 
-	return []stepCase{
+	cases := []stepCase{
 		{
 			name: "merge_and_retro_held_by_child", start: treeMerge, events: []workflow.Event{workflow.NewReport(200, testerPass)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
@@ -4372,6 +4372,7 @@ func stepCases() []stepCase {
 			check:  settleFixpointLeft(1, 1, workflow.TaskRunning, workflow.WaitJoin),
 		},
 	}
+	return append(cases, pullRequestOwnRowCases()...)
 }
 
 func settleFixpointImpl() workflow.LineStep {
@@ -4472,6 +4473,76 @@ func settleFixpointLeft(step, task int, state workflow.TaskState, wait string) f
 			t.Fatalf("the settle left %s %s, wait %q; want %s, wait %q", x.ID, x.State, x.Wait, state, wait)
 		}
 	}
+}
+
+// pullRequestOwnRowCases are the copy's Faults.PullRequestOwnRow states, which no generated line
+// holds: task z at place 2 of [implementer, builder (implementing), merger], the only row the
+// implementer's of place 1, completed at h2. A pull request event reads the builder's own row, which
+// holds no completion, and records the pull request alone, open at h2, closed with z's work on
+// main or off it, or merged at h3. The control: where the builder's own row is completed at h2 too,
+// the event moves z on that row and ends the builder's run.
+func pullRequestOwnRowCases() []stepCase {
+	implementer := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}
+	builder := workflow.LineStep{Phase: workflow.Implementing, Role: "builder", Claim: "b"}
+	merger := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "m"}
+	tester := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "t"}
+	z := func(onMain bool) workflow.Task {
+		return workflow.Task{ID: "z", Line: []workflow.LineStep{implementer, builder, merger}, At: 2, State: workflow.TaskRunning,
+			PassedHead: "h1", JoinedHead: "h1", JoinedInputs: []workflow.Input{{Key: "head:z", Head: "h1"}},
+			PullState: workflow.PullRequestOpen, PullHead: "h2", ReadComparedKnown: true, PassedHeadOnMain: onMain}
+	}
+	implRow := workflow.Row{Task: "z", Place: 1, Role: workflow.Implementer, Claim: "i", Commit: "h2", Completed: 100}
+	builderRow := workflow.Row{Task: "z", Place: 2, Role: "builder", Claim: "b", Commit: "h2", Completed: 120}
+	start := func(pr workflow.PullRequest, tasks []workflow.Task, rows ...workflow.Row) workflow.State {
+		return workflow.State{Attests: true, RunningAgentsKnown: true, Generation: 3, Tasks: tasks, PullRequest: pr,
+			Runs: []workflow.Run{
+				{Task: "z", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true, Phase: workflow.Implementing},
+				{Task: "z", Place: 2, Role: "builder", Claim: "b", Entry: 2, Given: true, Phase: workflow.Implementing}},
+			OpenRuns: []workflow.OpenRun{{Generation: 3, Task: "z", Place: 2, Role: "builder", Claim: "b", Entry: 2}},
+			Rows:     rows}
+	}
+	event := func(pr workflow.PullRequest) workflow.Event {
+		return workflow.NewPullRequest(250, workflow.PullRequestEvent{Task: "z", Own: true, PullRequest: pr})
+	}
+	pr := func(state, head string) workflow.PullRequest {
+		return workflow.PullRequest{State: state, Head: head, Task: "z"}
+	}
+	recordsOnly := func(name string) func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+		return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			if a := states[0].Tasks[0]; len(effects[0]) != 0 || a.At != 2 || a.Wait != "" || a.Pass != 0 {
+				t.Fatalf("%s: the event left z at %d waiting %q with pass %d and emitted %+v; want the pull request recorded alone",
+					name, a.At, a.Wait, a.Pass, effects[0])
+			}
+		}
+	}
+	var cases []stepCase
+	for _, c := range []struct {
+		name  string
+		pr    workflow.PullRequest
+		tasks []workflow.Task
+	}{
+		{"pull_request_another_steps_row_open", pr(workflow.PullRequestOpen, "h2"), []workflow.Task{z(false)}},
+		{"pull_request_another_steps_row_closed_on_main", pr(workflow.PullRequestClosed, "h2"),
+			[]workflow.Task{z(true), {ID: "u", Line: []workflow.LineStep{tester}, State: workflow.TaskRunning}}},
+		{"pull_request_another_steps_row_closed_off_main", pr(workflow.PullRequestClosed, "h2"), []workflow.Task{z(false)}},
+		{"pull_request_another_steps_row_merged_elsewhere", pr(workflow.PullRequestMerged, "h3"), []workflow.Task{z(false)}},
+	} {
+		cases = append(cases, stepCase{name: c.name, start: start(c.pr, c.tasks, implRow), events: []workflow.Event{event(c.pr)},
+			check: recordsOnly(c.name)})
+	}
+	open := pr(workflow.PullRequestOpen, "h2")
+	return append(cases, stepCase{name: "pull_request_own_step_row_moves", start: start(open, []workflow.Task{z(false)}, implRow, builderRow),
+		events: []workflow.Event{event(open)},
+		check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			var ended bool
+			for _, f := range effects[0] {
+				ended = ended || f.Kind == workflow.EffectEndStep && f.Step.Role == "builder" && f.Step.Claim == "b" && f.Step.Entry == 2
+			}
+			if a := states[0].Tasks[0]; a.Wait != workflow.WaitAttestation || !ended {
+				t.Fatalf("the builder's own row left z waiting %q and emitted %+v; want z waiting for attestation, the builder's run of entry 2 ended",
+					a.Wait, effects[0])
+			}
+		}})
 }
 
 // mergedUnreadHead is #9982's state: a is done at head-a; c needs a, passed at head-c, its record only
