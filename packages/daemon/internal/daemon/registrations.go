@@ -10,9 +10,7 @@ import (
 
 // newRegistrar is the machines' Registrar (supervise.Deps.Registrar) for a deployment whose
 // runtime.kubernetes.agent_secrets block is a: the daemon's own agent-secrets client, which
-// registers each session a machine asks of it (every role's, or the controller's alone under
-// controller_only_exchange, whose pod alone carries the exchange identity:
-// supervise.Deps.ControllerOnlyExchange) for its pod at the broker's POST
+// registers each session a machine asks of it for its pod at the broker's POST
 // /v1/oauth/exchange/pod-sessions under the daemon's own ServiceAccount token, bound to the
 // thumbprint of the role's own key, and writes it again, with the same thumbprint, every
 // cipher.RegistrationRenewal while the role's process lives; and which releases at POST

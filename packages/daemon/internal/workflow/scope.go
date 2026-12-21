@@ -86,13 +86,6 @@ func (s TaskScope) workPhase() phase.Phase {
 	return s.walk.workPhase(s.issue)
 }
 
-// stepIsOf says whether the step s's task stands at is role's to report on, where the phase alone
-// cannot say: at phase.Step, every role the deployment defines runs as the one phase, so only the
-// role of a running step there (RunsAt) works it. At every other phase it answers true.
-func (s TaskScope) stepIsOf(role claim.Role) bool {
-	return s.at() != phase.Step || s.issue.RunsAt(phase.Step, role)
-}
-
 // reviewerRunsAt says whether the reviewer's step of this task runs at p. At a join, the task's
 // own plan row determines whether the reviewer has reported or waits; this does not depend on the
 // aggregate issue phase. Outside a join, the task's running-step rows determine the answer.
@@ -108,20 +101,6 @@ func (s TaskScope) reviewerRunsAt(p phase.Phase) bool {
 	return slices.ContainsFunc(s.issue.Running, func(step record.RunningStep) bool {
 		return step.Task == s.walk.Task && step.Phase == p && step.Role == claim.RoleReviewer
 	})
-}
-
-// stepOfClaimAgent finds the running step of this task served by agent in the fresh running-step
-// read. Engine.running fills RunsAsAgent from each open run, including migrated unnamed steps.
-func (s TaskScope) stepOfClaimAgent(running []record.RunningStep, agent claim.Agent) (record.RunningStep, bool) {
-	if agent == "" {
-		return record.RunningStep{}, false
-	}
-	for _, step := range running {
-		if step.Task == s.walk.Task && step.RunsAsAgent == agent {
-			return step, true
-		}
-	}
-	return record.RunningStep{}, false
 }
 
 // joinsReview says whether s's task stands at a join that holds the reviewer's step
@@ -638,15 +617,6 @@ func scopeOrStanding(issue record.Issue, stored *record.StoredPlan, task string)
 func tokenAgent(token claim.Token) claim.Agent {
 	_, agent, _ := token.Cut()
 	return agent
-}
-
-// factAgent is the agent a fact of role's claim token is of: the agent token names (tokenAgent),
-// and role's own where it names none: a fact built without its claim is of the role's own.
-func factAgent(role claim.Role, token claim.Token) claim.Agent {
-	if agent := tokenAgent(token); agent != "" {
-		return agent
-	}
-	return claim.Agent(role)
 }
 
 // factClaim is the claim a fact of role's claim token is of on issue, as a run names it

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -37,14 +38,17 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 	const rootKey, childKey = "LEGION-207", "LEGION-208"
 	carries := []struct {
 		name string
+		// handOver is whether the carry is the root's hand-over, whose row only the end of the
+		// root's linger writes.
+		handOver bool
 		// carry moves the child into a tree of its own, through admission.
 		carry func(apply func(id string, fact intake.Fact))
 	}{
-		{"a person's label on the child", func(apply func(string, intake.Fact)) {
+		{"a person's label on the child", false, func(apply func(string, intake.Fact)) {
 			apply("person-labels-the-child", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
 				Title: "child", Parent: rootKey, Rank: "B", HandedOver: true})
 		}},
-		{"the root's hand-over at its linger's expiry", func(apply func(string, intake.Fact)) {
+		{"the root's hand-over at its linger's expiry", true, func(apply func(string, intake.Fact)) {
 			apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
 		}},
 	}
@@ -59,37 +63,45 @@ func TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches(t *testing.
 	for _, cc := range carries {
 		for _, sc := range stops {
 			t.Run(cc.name+"/"+sc.name, func(t *testing.T) {
-				carriedChildStops(t, rootKey, childKey, cc.carry, sc.closeAsked)
+				carriedChildStops(t, rootKey, childKey, cc.handOver, cc.carry, sc.closeAsked)
 			})
 		}
 	}
 }
 
 // carriedChildStops runs one case of TestACarriedChildsRoleStillInATurnStopsBeforeItsNewTreeLaunches:
-// carry moves the child, and closeAsked has the close's suspend row ask its end first.
-func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply func(id string, fact intake.Fact)), closeAsked bool) {
+// carry moves the child at hand-over or before linger expiry. closeAsked runs the close's
+// end-session row before carrying the child.
+func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, carry func(apply func(id string, fact intake.Fact)), closeAsked bool) {
 	// stopTimeout is the machines' stop timeout, and linger the old root's time left to linger.
 	const stopTimeout, linger = 7 * time.Second, time.Hour
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	// Whole seconds, so the linger expiry Postgres stores (to the microsecond) reads back as set, and
-	// the deadline the daemon names from it is armed as exactly linger from the machines' start.
+	// the deadline the daemon names from it is the moment the held suspension is armed for.
 	start := time.Now().UTC().Truncate(time.Second)
+	// A hand-over can already be queued only once the root's linger has expired.
 	until := start.Add(linger)
+	if handOver {
+		until = start
+	}
 	parent := rootKey
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		seed := func(issue record.Issue) error {
 			_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
 			return err
 		}
-		for _, put := range []error{
+		puts := []error{
 			seed(record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION", Title: "root", Phase: phase.Done,
 				Generation: 1, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1}),
 			seed(record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION", Title: "child", Parent: &parent,
 				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}),
-			records.PutHandover(ctx, tx, record.Handover{Issue: childKey, Tree: rootKey, Generation: 1}),
-		} {
+		}
+		if handOver {
+			puts = append(puts, records.PutHandover(ctx, tx, record.Handover{Issue: childKey, Tree: rootKey, Generation: 1}))
+		}
+		for _, put := range puts {
 			if put != nil {
 				return put
 			}
@@ -104,7 +116,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	machineClock := &heldClock{at: start}
 	sup.deps.Clock, sup.deps.Timeouts.Stop, sup.deps.Store = machineClock, stopTimeout, trees
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	clock := start
 	runner := &outbox{
@@ -117,6 +129,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, carry func(apply 
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + childKey}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	run := func(what string) {
 		t.Helper()
@@ -268,7 +281,7 @@ func TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the architect's launch never reached the runtime")
 	}
-	runner := &outbox{log: quietLogger(), supervisor: sup, project: "legion"}
+	runner := &outbox{log: quietLogger(), supervisor: sup, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	checked := make(chan error, 1)
 	go func() {
 		checked <- runner.stopElsewhere(context.Background(), record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1"})

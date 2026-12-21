@@ -23,8 +23,8 @@ import (
 )
 
 // passRetry is the schedule of a repository's wait after a pass that did not complete, or after a
-// failed check-token mint or installation lookup that GitHub named no wait for, read by the
-// failures before it (passRetryAfter): 5 s after the first, doubling to a minute.
+// failed check-token mint, its installation lookup included, that GitHub named no wait for, read
+// by the failures before it (passRetryAfter): 5 s after the first, doubling to a minute.
 var passRetry = retry.Backoff{Base: 5 * time.Second, Cap: time.Minute}
 
 // passRetryAfter is passRetry's wait with failures failures before it.
@@ -192,23 +192,11 @@ func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cac
 // A memo holds one repository's worker answers at one base, the default branch's head, at which
 // one worker build's answer never changes. The memo names no worker build, so an answer an older
 // worker gave stands until that head moves. answers keeps only the conflict answers the last pass
-// that asked the worker needed (ask); carries keeps every forward-merge answer whose pair's To,
-// and whose base where it is not the memo's, is still the head of a pull request of the snapshot
-// (carry). A stacked layer's pairs are asked at the head of the layer below it, so carries keys
-// each answer by the base it was asked at too, and a memo never resets for a lower layer's head.
-// Successful answers survive unrelated wakes; errors other than the deterministic stale-stack
-// result are retried with pass backoff.
+// that asked the worker needed (ask). Successful answers survive unrelated wakes; errors other
+// than the deterministic stale-stack result are retried with pass backoff.
 type workerMemo struct {
 	base    string
-	carries map[carryKey]conflicts.ForwardMergeAnswer
 	answers Answers
-}
-
-// carryKey is a forward-merge pair and the base the worker was asked it at: the head of the base
-// branch of the pull request whose pair it is (baseHeads).
-type carryKey struct {
-	Base string
-	Pair conflicts.ForwardMergePair
 }
 
 func (e *Evaluator) memo(repo, base string) *workerMemo {
@@ -219,7 +207,7 @@ func (e *Evaluator) memo(repo, base string) *workerMemo {
 	}
 	m := e.work[repo]
 	if m == nil || m.base != base {
-		m = &workerMemo{base: base, carries: map[carryKey]conflicts.ForwardMergeAnswer{}, answers: Answers{}}
+		m = &workerMemo{base: base, answers: Answers{}}
 		e.work[repo] = m
 	}
 	return m

@@ -747,14 +747,16 @@ const (
 	// to (workflow's gateOpened), and starts a child's own architect with it
 	// (workflow's StartFirstPhase).
 	LineFirstPhase
-	// LineWaitingOnIssue is an issue the daemon has started that waits on another issue: a
-	// Dispatch blocker of it that is not done, or an open child its own first phase waits for.
+	// LineWaitingOnIssue is an issue the daemon has started that waits on another issue — a
+	// Dispatch blocker of it that is not done, or an open child its own first phase waits for —
+	// or on its worker's declared wait (LineFacts.DeclaredWaits). The wire's word for it names
+	// the issue wait alone; the entry says which wait it is (Waits, WaitingOn).
 	// It holds no row — a pass took it away for the wait (Issue.ReleasedForWaitAt), or its last
 	// transition left it owing a start with none — and the entry stands at the moment that mark
 	// records, or at the owed row's own creation time where no mark stands (LineFacts.Owed).
 	// Nothing of its work stopped, so its promotion grants it a row again and clears the mark;
-	// while the wait lasts the entry says what it waits on (Waits) and the promotion passes over
-	// it, as it passes over every candidate that waits on an issue.
+	// while the wait lasts the entry says what it waits on (Waits, WaitingOn) and the promotion
+	// passes over it, as it passes over every candidate that waits on an issue.
 	LineWaitingOnIssue
 )
 
@@ -838,6 +840,10 @@ type LineEntry struct {
 	// promotion that passes over a candidate and the state's own report of what Legion waits for
 	// answer from one judgement.
 	Waits []string
+	// WaitingOn is the text of the declared wait the worker of such an issue stands in, which gave
+	// its row back (StartedWait.WaitingOn), and "" for every other entry. It is kept apart from
+	// Waits, which names issues alone.
+	WaitingOn string
 }
 
 // LineFacts is everything the waiting line and the set of live trees are read from beyond the
@@ -923,14 +929,25 @@ type LineFacts struct {
 	// pass computes it again, so a mirror row that has gone stale costs one pass and no more.
 	ChildWaits map[string]ChildWait
 	// Waits is what each issue the daemon has started waits on, by issue key, for the started
-	// issues that wait on another issue and for no other: the two waits are the unfinished
-	// Dispatch blockers of the issue and the open children its own first phase waits for, and an
-	// issue with no entry waits on neither. Such an issue holds no admission slot — the pass
-	// takes its row away and marks it (Issue.ReleasedForWaitAt, admit's promoteHolds), or its
-	// last transition left it owing a start while it held none — and stands in the line as
-	// LineWaitingOnIssue until the wait ends. Only the caller can fill it, for the reason Held
-	// gives, and it is read again on every pass as ChildWaits is (blockers.startedWaits).
-	Waits map[string][]string
+	// issues that wait and for no other: the unfinished Dispatch blockers of the issue and the
+	// open children its own first phase waits for, by key, and its worker's declared wait
+	// (StartedWait), and an issue with no entry waits on none of them. Such an issue holds no
+	// admission slot — the pass takes its row away and marks it (Issue.ReleasedForWaitAt, admit's
+	// promoteHolds), or its last transition left it owing a start while it held none — and stands
+	// in the line as LineWaitingOnIssue until the wait ends. Only the caller can fill it, for the
+	// reason Held gives, and it is read again on every pass as ChildWaits is
+	// (blockers.startedWaits).
+	Waits map[string]StartedWait
+	// DeclaredWaits is the declaration that stands on a run of each issue, by issue key: one with
+	// no recorded end whose WaitEndCause is empty. It is what a worker said it waits on, which
+	// gives its issue's slot back where a wait does (blockers.waitsOf). ReadLineFacts reads it
+	// (readDeclaredWaits), and each read of the facts judges it again.
+	DeclaredWaits map[string]RunWait
+	// DeclaredWaitReturns is each issue a pass released for a wait (Issue.ReleasedForWaitAt)
+	// whose worker's declared wait has ended since the release. Its return is within its admitted
+	// run, so it takes its row back whatever the cap (admit's capHold). ReadLineFacts reads it
+	// beside DeclaredWaits.
+	DeclaredWaitReturns map[string]struct{}
 	// Rule is the slot rule the line and every judgement over these facts read (SlotRule): the
 	// admission pass's own rule for the facts it judges, and the daemon's for the facts the state
 	// projection reads, each set where the facts are read (ReadLineFactsUnder). The zero value is
@@ -1169,7 +1186,9 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // ReadLineFacts reads the facts of one admission pass for issues: one tree-lifecycle read
 // (ReadLifecycles), one read of the records above the pass's own (ReadParents), one read of the
 // tree roots it leaves out (ReadTreeRoots), one gate read (gatesOf), one read of the starts the
-// project owes, the three judgements of a parent's open children — the started parents'
+// project owes, the project's declared waits (readDeclaredWaits: one read of the declarations, a
+// judgement of each one that has no recorded end, and one read of the runs of the issues a wait
+// released, where any is), the three judgements of a parent's open children — the started parents'
 // (LineFacts.StartedParentWaits), the children-first waits ChildWaitsOf hands on and those of the
 // parents held before their retro (LineFacts.RetroHolds) — from one read of the children
 // (readChildWaits: no read where no issue can wait on its children, and two where any can), and
@@ -1217,6 +1236,9 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 		}
 	}
 	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows}
+	if facts.DeclaredWaits, facts.DeclaredWaitReturns, err = readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
+		return LineFacts{}, err
+	}
 	// The children are read after the rest, since the gates say which issues are children-first
 	// candidates, an issue owing a start is a started parent (StartedParents), and the cycle walk
 	// crosses the records above the pass's own. The parents held before their retro
@@ -1879,14 +1901,14 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// owes nothing — so none is a candidate here.
 		owed, owes := facts.Owed[issue.Key]
 		marked := issue.ReleasedForWaitAt != nil
-		if _, waits := facts.Waits[issue.Key]; marked || (owes && waits) {
+		if wait, waits := facts.Waits[issue.Key]; marked || (owes && waits) {
 			at, id := owed.CreatedAt, owed.ID
 			if marked {
 				at, id = *issue.ReleasedForWaitAt, 0
 			}
 			releasedForWait[issue.Key] = struct{}{}
 			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineWaitingOnIssue,
-				Waits: facts.Waits[issue.Key]}, at: at, id: id})
+				Waits: wait.Issues, WaitingOn: wait.WaitingOn}, at: at, id: id})
 			continue
 		}
 		if !owes {

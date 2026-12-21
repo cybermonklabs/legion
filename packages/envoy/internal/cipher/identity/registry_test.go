@@ -42,6 +42,7 @@ type stubPods struct{ stub }
 
 func (stubPods) PodVerifier([]string) identity.PodVerifier          { return nil }
 func (stubPods) Registration(account, podUID, session string) error { return nil }
+func (stubPods) IssuerNamed(account, issuer string) error           { return nil }
 
 // verifier is a caller verifier of one kind, told apart by its issuer.
 type verifier struct {

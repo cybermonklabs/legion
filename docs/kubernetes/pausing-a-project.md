@@ -40,7 +40,7 @@ Four gates hold the project's work:
 - no task leaves for a role but the controller under its own pause, so a task that a claim holds stays with that claim, the retry of a turn that a provider refused included (`sendPending`, `internal/supervise/delivery.go`);
 
 - no outbox row that launches a role, hands it a task or a message, or starts or ends a production check's look is claimable (`pauseHolds`, `internal/record/outbox.go`).
-  These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task, the review round cap's among them), `role_message`, `update_ask`, `merge_forward`, `merge_queue_removal`, `check_wake`, `check_look` and `check_bound`.
+  These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task), `role_message`, `update_ask`, `merge_forward`, `merge_queue_removal`, `check_wake`, `check_look` and `check_bound`.
   A held row takes no lease, so it keeps its place and spends no retry.
 
 **What still runs.**
@@ -85,7 +85,7 @@ A record of the issue that another project's daemon keeps on the same database i
 The daemon also queues no outbox row keyed by another project's issue, since only that project's daemon runs such a row, against its own claims: every write of an outbox row by its key takes one rule (`claim.KeyOfProject`, `internal/claim/token.go`), so neither the stop of such a spawn nor its agent's ready queues a row of that issue or changes one.
 
 **The pods.**
-The pause deletes no pod, saves no workspace and holds no pod: a stopped role's pod stays as the role left it, with the work on its disk that its roles did not push.
+The pause neither deletes a pod nor saves its workspace. A stopped role's pod stays with the work on its disk that its roles did not push.
 The pause keeps none of the project's repository caches, since no role that reads one runs while it stands: the orphan sweep makes no cache and deletes each one with its volume, and the first sweep after the resume makes them again ([The repository cache](the-repository-cache.md#the-repository-cache)).
 While the project is paused, the release of a pod no claim owns and the close of a left pod take no pod (`paused`, [Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)), and no update round opens over a pod or replaces one: a round already open waits for the resume (`roundClock.held`, [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The controller's `replace_pod` is refused 409 `PROJECT_PAUSED` before the daemon is asked, and 409 `POD_HELD_BY_PAUSE` where the pause began after that check read the project running (`api.PodUpdatePauseHeld`).

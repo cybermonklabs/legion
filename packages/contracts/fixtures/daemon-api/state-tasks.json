@@ -146,8 +146,7 @@
             "state": "open"
           },
           "counts": {
-            "pass": 3,
-            "rounds": 2
+            "pass": 3
           }
         },
         {
@@ -181,8 +180,7 @@
             "toldState": "behind"
           },
           "counts": {
-            "pass": 0,
-            "rounds": 0
+            "pass": 0
           }
         },
         {
@@ -203,8 +201,7 @@
             "position": 1
           },
           "counts": {
-            "pass": 0,
-            "rounds": 0
+            "pass": 0
           }
         },
         {
@@ -221,8 +218,7 @@
           "phaseEntry": 1,
           "phaseEntryRole": "implementer",
           "counts": {
-            "pass": 0,
-            "rounds": 0
+            "pass": 0
           }
         },
         {
@@ -238,8 +234,7 @@
           "claim": "legion-legion-legion-208-implementer-2",
           "holdReason": "escalated",
           "counts": {
-            "pass": 0,
-            "rounds": 0
+            "pass": 0
           }
         }
       ]
@@ -287,8 +282,7 @@
           "state": "waiting",
           "needs": [],
           "counts": {
-            "pass": 0,
-            "rounds": 0
+            "pass": 0
           }
         }
       ]
@@ -469,10 +463,10 @@
     "worker_background_hours": 4,
     "pod_update_max_open_rounds": null,
     "pod_update_rounds_per_minute": null,
-    "review_round_cap": 3,
     "controller": "operator",
     "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
+    "consumer_names": "fixed",
     "capabilities": {
       "decided": {}
     },

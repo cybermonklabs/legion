@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -323,23 +322,22 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 	return session, plan.AgentID(agent), nil
 }
 
-// IssueClaim is one stored claim of an issue: its token, which names its agent, its stored role,
-// the role of the step its agent runs or ran last, and the store's mark over (claims.over): the
-// claim is queued and its issue has left the workflow for good, so the desired state can no longer
-// start it.
+// IssueClaim is one stored claim of an issue. Turned records whether the agent ever began a
+// turn. Over means that the claim is queued and the issue has left the workflow.
 type IssueClaim struct {
 	Token        claim.Token
 	Role         claim.Role
 	SessionAgent plan.AgentID
 	Over         bool
+	Turned       bool
 }
 
 // IssueClaims is every stored claim of issue in project, the claims' project token as
-// claims.project holds it, in any state, with its stored role, session agent and over mark,
-// ordered by token. Several claims may work steps of the same role. Each is identified by its
-// stored run's claim.
+// claims.project holds it, ordered by token. Several claims may work steps of the same role.
+// Each run records the token of its claim.
 func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error) {
-	rows, err := tx.Query(ctx, `select token, role, session_agent, over from claims where project = $1 and issue = $2 order by token`, project, issue)
+	rows, err := tx.Query(ctx, `select token, role, session_agent, over, (last_turn_start is not null or turn_started_at is not null)
+		from claims where project = $1 and issue = $2 order by token`, project, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 	}
@@ -347,11 +345,11 @@ func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue st
 	var claims []IssueClaim
 	for rows.Next() {
 		var token, role, sessionAgent string
-		var over bool
-		if err := rows.Scan(&token, &role, &sessionAgent, &over); err != nil {
+		var over, turned bool
+		if err := rows.Scan(&token, &role, &sessionAgent, &over, &turned); err != nil {
 			return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 		}
-		claims = append(claims, IssueClaim{Token: claim.Token(token), Role: claim.Role(role), SessionAgent: plan.AgentID(sessionAgent), Over: over})
+		claims = append(claims, IssueClaim{Token: claim.Token(token), Role: claim.Role(role), SessionAgent: plan.AgentID(sessionAgent), Over: over, Turned: turned})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the claims of %s: %w", issue, err)

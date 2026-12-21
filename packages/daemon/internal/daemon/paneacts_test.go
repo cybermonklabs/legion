@@ -122,7 +122,7 @@ func (r *paneUserRig) outbox(t *testing.T) *outbox {
 
 func (r *paneUserRig) outboxOf(t *testing.T, acts paneActs) *outbox {
 	t.Helper()
-	return newOutbox(nil, nil, nil, nil, nil, nil, nil, nil, nil, "legion", "DEMO", r.stateDir, "", nil, acts, false, quietLogger())
+	return newOutbox(nil, nil, nil, nil, nil, nil, nil, nil, tellCoreNothing, refuseCorePoint, time.Now, nil, "legion", "DEMO", r.stateDir, "", nil, acts, false, quietLogger())
 }
 
 // review is the review preparation of the rig's issue, as the outbox asks for one

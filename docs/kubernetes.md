@@ -299,6 +299,11 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-re
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md`](rollbacks/sections/rolling-back-the-release-that-wakes-a-role-on-a-followed-topic.md#rolling-back-the-release-that-wakes-a-role-on-a-followed-topic).
 
+#### Rolling back the release that wakes a root architect its own exit stopped
+
+See the [Legion v30.24.0 rollback guide](https://github.com/cybermonklabs/legion/blob/62547fb3c5fee32fccfc7d3eb6a1ab15b167b798/docs/rollbacks/sections/rolling-back-the-release-that-wakes-a-root-architect-its-own-exit-stopped.md#rolling-back-the-release-that-wakes-a-root-architect-its-own-exit-stopped).
+Those steps apply to rolling back that release to its predecessor, not to rolling back the current release.
+
 #### Rolling back the release whose experiment sets how each issue is done
 
 This section is a file of its own: [`docs/rollbacks/20261123165139_experiment_assignment_plan.md`](rollbacks/20261123165139_experiment_assignment_plan.md#rolling-back-the-release-whose-experiment-sets-how-each-issue-is-done).
@@ -551,10 +556,6 @@ Moved to [`docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md`](kuber
 #### The daemon's own Dispatch credential: `dispatch_token_broker`
 
 Moved to [`docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md`](kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker).
-
-#### The controller's own Dispatch credential: `controller_only_exchange`
-
-Moved to [`docs/kubernetes/the-controllers-own-dispatch-credential-controller_only_exchange.md`](kubernetes/the-controllers-own-dispatch-credential-controller_only_exchange.md#the-controllers-own-dispatch-credential-controller_only_exchange).
 
 #### The daemon's own Envoy credential: no `envoy_token_file`
 

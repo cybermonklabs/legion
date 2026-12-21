@@ -79,6 +79,7 @@ func newAgentStartRigOf(t *testing.T, suspended bool, agent stepplan.AgentID) *a
 			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 			}},
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		}}
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Exempt: true, Start: supervise.StartWork{Agent: agent}}); err != nil {
 		t.Fatalf("spawn the earlier agent: %v", err)

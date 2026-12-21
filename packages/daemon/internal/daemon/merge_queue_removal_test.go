@@ -107,7 +107,7 @@ const dequeueRetry = 20 * time.Millisecond
 // The reads of GitHub are counted from the moment the event is published. The daemon's per-issue
 // read asks the same path once for every issue with an open pull request as the runtime starts
 // (readIssuesAtStart), and logs no line when it ends, so the boot waits until GitHub has counted
-// that read and its reviews read, its last call, for every issue before any case publishes. The
+// that read, its one call, for every issue before any case publishes. The
 // per-issue read asks again only after a recorded handoff, and the merge-state ladder only after
 // an opened, synchronize, push, check, review or base-push fact, a start read GitHub answered
 // `unknown`, or a second read of a conflicting head that read no answer, and no case records or
@@ -848,7 +848,7 @@ func (r *dequeueRig) boot(t *testing.T) {
 			t.Logf("the end of the daemon's log:\n%s", log[max(0, len(log)-idleRigLogTailBytes):])
 		}
 	})
-	r.await(t, "the start read of every issue's pull request and its reviews (readIssuesAtStart)", func() bool {
+	r.await(t, "the start read of every issue's pull request (readIssuesAtStart)", func() bool {
 		for _, issue := range r.issues {
 			if !r.github.startRead(issue.number) {
 				return false

@@ -17,12 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The queue the merger's start after the owner's sign-off waits in, on the rig of
@@ -73,7 +75,7 @@ func (r *priorityWakeRig) engine() *workflow.Engine {
 		r.t.Fatal(err)
 	}
 	return workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Pods: tables,
-		ReviewAppLogin: reviewReadApp, Clock: r.clock.Now}, quietLogger())
+		ReviewAppLogin: reviewReadApp, Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
 }
 
 // queuedStarts is every start of role on issue the outbox holds, oldest first, each read whole
@@ -197,7 +199,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 		r.t.Fatalf("seed the plan and the pull request of %s: %v", key, err)
 	}
 	engine := r.engine()
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		admitted, err := r.records.Issue(ctx, tx, key)
 		if err != nil {
@@ -217,7 +219,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 			r.t.Fatalf("mark the run of %s as one of the line before the retro beside the merge: %d rows, %v", key, tag.RowsAffected(), err)
 		}
 	}
-	applyFact(r.t, r.pool, "api", "implemented-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
+	applyCompletion(r.t, r.pool, "implemented-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
 		Role: claim.RoleImplementer, Claim: mustClaimToken(r.t, key, claim.RoleImplementer), Summary: "implemented",
 		Commit: head, HandoffRecord: "implement-" + key, HandoffVersion: 1}, engine)
 	r.wantPhase(key, phase.Accepting, "the implementer's completion")
@@ -226,7 +228,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	seedReviewerSession(r.t, r.pool, "LEGION", key, "ses-reviewer")
 	applyFact(r.t, r.pool, "github", "approved-"+key, intake.PullRequestReview{Repo: "acme/widgets", Number: number,
 		State: "approved", CommitID: head, HeadSHA: head, Author: reviewReadApp,
-		Body: "ship it" + legionFooter("ses-reviewer", head)}, engine)
+		Body: "ship it", Submitted: submittedFor(mustClaimToken(r.t, key, claim.RoleReviewer), head, 0)}, engine)
 	// The real outbox verifies the last own-step head before the merge gate opens.
 	var reviewed record.Run
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -243,7 +245,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	applyFact(r.t, r.pool, "outbox", "verified-head-"+key, intake.TaskJoined{Issue: key, Generation: 1, Task: "a",
 		Branch: claim.IssueBranch(key), Head: head, Inputs: map[string]string{"head:a": head}, SourceHeads: map[string]string{},
 		ReadAttestations: true, AttestationPosition: 3, AttestationEntry: reviewed.Entry.Entry}, engine)
-	applyFact(r.t, r.pool, "api", "reviewed-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
+	applyCompletion(r.t, r.pool, "reviewed-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
 		Role: claim.RoleReviewer, Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Summary: "approved",
 		Commit: head, HandoffRecord: "review-" + key, HandoffVersion: 1}, engine)
 	if oldLine {
@@ -273,7 +275,7 @@ func (r *priorityWakeRig) signOff(key string, engine *workflow.Engine) {
 // completeRetro applies the implementer's completion of key's retro at commit.
 func (r *priorityWakeRig) completeRetro(key, commit string, engine *workflow.Engine) {
 	r.t.Helper()
-	applyFact(r.t, r.pool, "api", "retro-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
+	applyCompletion(r.t, r.pool, "retro-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleImplementer,
 		Claim: mustClaimToken(r.t, key, claim.RoleImplementer), Summary: "retro done", Commit: commit}, engine)
 }
 

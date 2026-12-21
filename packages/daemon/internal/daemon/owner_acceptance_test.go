@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // ownerBound is the silence bound of the owner's tests below (config.Config.WorkerSilence).
@@ -75,7 +76,7 @@ func ownerEngine(t *testing.T, st *store.Store, records record.Store, at time.Ti
 		t.Fatalf("read the pod tables: %v", err)
 	}
 	return workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Pods: tables, Clock: func() time.Time { return at }}, quietLogger())
+		Pods: tables, Clock: func() time.Time { return at }}, quietLogger(), workflowtest.Core)
 }
 
 // ownerRoot is LEGION-208, a root of its own, standing in phase at with status.
@@ -194,7 +195,7 @@ func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts 
 // answering each publish and sup supervising the owner's claim.
 func ownerRunner(pool *store.Pool, records record.Store, publisher outboxNotices, sup *supervisor, now func() time.Time) *outbox {
 	return &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-		project: "legion", now: now}
+		project: "legion", now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 }
 
 // architectStarts is how many starts of key's architect the outbox holds: a relaunch of the owner.
@@ -464,6 +465,16 @@ const legacyReviewerRunsMigration = 20261210084214
 // release before holds none of it either.
 const generationBoundsMigration = 20261215102522
 
+// signOffTimeMigration adds the moment of each sign-off to step_sign_offs, a table the step runs
+// make (20261217084900_step_sign_off_time), so it applies only after the step runs and the release
+// before holds none of it either.
+const signOffTimeMigration = 20261217084900
+
+// noRoundCountMigration drops the round counts of phases and plan_tasks
+// (20261217084908_no_round_count), columns the step runs copy, so it applies only after the step
+// runs; the release before writes those columns.
+const noRoundCountMigration = 20261217084908
+
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // one issue at accepting on the default steps and another at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
@@ -488,7 +499,8 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
-			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration
+			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
+			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()
@@ -522,7 +534,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Clock: func() time.Time { return now }}, quietLogger())
+		Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 	apply := func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
 		result, err := intake.ApplyFact(ctx, pool, "api", id, fact, engine)

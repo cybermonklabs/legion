@@ -129,6 +129,48 @@ func TestWorkingCopyStartsTheIssueCopyAtItsBranchAfterAMerge(t *testing.T) {
 	}
 }
 
+// The configured budget reaches both copy preparation and the next-change move. Only the final
+// jj new waits: with the compiled default instead of the role's budget it would finish and
+// leave the copy on the next change's head.
+func TestWorkingCopyUsesTheRolesSlowCommandTimeout(t *testing.T) {
+	t.Parallel()
+	v, ws, head := mergedIssue(t)
+	roleBin := t.TempDir()
+	moving := filepath.Join(roleBin, "moving")
+	jj := `#!/bin/sh
+if [ "$1" = new ]; then
+	touch "$WINIT_MOVING" && sleep 6 || exit 1
+fi
+exec "$WINIT_REAL_JJ" "$@"
+`
+	if err := execfile.Write(filepath.Join(roleBin, "jj"), []byte(jj), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	v.env["PATH"] = roleBin + string(filepath.ListSeparator) + v.env["PATH"]
+	v.env["WINIT_MOVING"] = moving
+	v.env["LEGION_SLOW_COMMAND_TIMEOUT"] = "4s"
+	newRunner := v.proc.newRunner
+	var prepBudget time.Duration
+	v.proc.newRunner = func(env []string, timeout time.Duration, tools map[string]string) workspace.Runner {
+		prepBudget = timeout
+		return newRunner(env, timeout, tools)
+	}
+
+	code, stdout, stderr := v.workingCopy("--branch", "legion/"+workingCopyIssue, "--base", "main", "--merged-head", head)
+	if prepBudget != 4*time.Second {
+		t.Errorf("copy preparation used %s, want the role's 4 s budget", prepBudget)
+	}
+	if _, err := os.Stat(moving); err != nil {
+		t.Fatalf("next-change start never reached jj new: %v; exit %d, stdout %q, stderr %q", err, code, stdout, stderr)
+	}
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "Command timed out after 4 s") {
+		t.Errorf("next-change start = exit %d, stdout %q, stderr %q; want its 4 s timeout", code, stdout, stderr)
+	}
+	if parent := v.commitAt(t, ws, "@-"); parent != head {
+		t.Errorf("the timed-out start moved the working copy to %s, want it left on %s", parent, head)
+	}
+}
+
 // Work in the session's own working copy that no bookmark holds would be lost once a move left it
 // behind, so the start refuses: it names that work, the jj command that saves it, and requires
 // coordination with the owning architect before the role moves or retries.

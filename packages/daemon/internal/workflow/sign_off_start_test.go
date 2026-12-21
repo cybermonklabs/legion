@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -266,7 +267,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		var marked bool
 		// The move runs in a transaction with the commit scope a fact's has (store.Transact), and
 		// the sentinel rolls it back after the merger's start is written.
-		err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 			ctx = engine.OpenFact(ctx)
 			issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
 			if err != nil {
@@ -281,6 +282,11 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 				return err
 			}
 			if err := engine.transition(ctx, tx, s, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{}, pr, "the retro's end"); err != nil {
+				return err
+			}
+			// The merger's start is handed to the workflow core, which decides it at the fact's
+			// settle: the move's fact settles before the sentinel rolls it back.
+			if err := engine.SettleFact(ctx, tx); err != nil {
 				return err
 			}
 			if err := tx.QueryRow(ctx, `select coalesce(bool_or((payload->>'afterSignOff')::boolean), false) from outbox

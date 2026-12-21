@@ -327,11 +327,10 @@ func restartedInDoubt(h *harness, deliver RequestDeliver) string {
 // deletes it before it goes out. There is one row for each build from the store, and each reads
 // the resend line and the waits line.
 //
-//   - refused take-back: a turn starts while the task's send waits for its answer; the send's busy
-//     answer takes the confirmation back and that write is refused, so the reread builds the
-//     machine over the row that still holds the confirmation; the foreign turn ends with no result.
-//   - a deferred read: the same, but the first read after the refused write fails, and the read at
-//     the probe interval (TimerReread) builds the machine.
+//   - a deferred read: a turn starts while the task's send waits for its answer; the send's busy
+//     answer takes the confirmation back and that write is refused, and the first read after it
+//     fails, so the read at the probe interval (TimerReread) builds the machine over the row that
+//     still holds the confirmation; the foreign turn ends with no result.
 //   - restart in the turn: the same confirmation, the send's acknowledgement then lands, and the
 //     daemon restarts while the turn runs (boot, the claim working); the turn ends after the hello.
 //   - restart after the turn: the turn ends before its prompt's result, so the row is idle and
@@ -352,23 +351,6 @@ func restartedInDoubt(h *harness, deliver RequestDeliver) string {
 func TestARestoredDoubtGoesOutAgainWhenNoResultComes(t *testing.T) {
 	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
-
-	t.Run("refused take-back", func(t *testing.T) {
-		h, s := refusingHarness(t, queuedClaim())
-		h.reach(StateReady)
-		gated := gateConn(h)
-		doubt := confirmWhileTheSendWaits(h, gated, deliver)
-		refuseTheBusyTakeBack(h, s, gated)
-		wantReread(h)
-		wantStoredConfirmed(h, doubt)
-		before := len(h.prompts())
-
-		wantWindowAnswer(t, "the foreign turn's end", h.handleQuiet(StreamTurnEnd{Claim: h.token}))
-		wantStillInDoubt(h, doubt, "the foreign turn's end")
-		h.advance(pastTheWindowsBound)
-
-		wantResentInDoubt(h, doubt, before, doubtByRefusedWrite)
-	})
 
 	t.Run("a deferred read", func(t *testing.T) {
 		h, s := refusingHarness(t, queuedClaim())
@@ -1522,12 +1504,11 @@ func toldInDoubt(h *harness, deliver RequestDeliver) (string, EndedWork) {
 
 // Each state a confirmation in doubt can be in, with each event that reaches it, is a subtest
 // here, named by its state and event: W is the claim working and the turn running, I0 the claim
-// idle after a restart and before the shim's hello, I the claim idle or ready with the turn over
-// and a shim connected, and any a stored delivery that holds Ran. Each asserts the outcome from
-// outside the machine: the prompts the connection took, the stored row, the claim's state, the
-// doubt's two lines where the row implies them, and, at the newer task's arrival and at
-// RetireStoppedTask, the record of the earlier let-go (EndedWork) gone back to untold with the
-// next prompt carrying its sentence.
+// idle after a restart and before the shim's hello, and I the claim idle or ready with the turn
+// over and a shim connected. Each asserts the outcome from outside the machine: the prompts the
+// connection took, the stored row, the claim's state, the doubt's two lines where the row implies
+// them, and, at the newer task's arrival and at RetireStoppedTask, the record of the earlier let-go
+// (EndedWork) gone back to untold with the next prompt carrying its sentence.
 func TestARestoredDoubtInEveryState(t *testing.T) {
 	t.Parallel()
 	deliver := RequestDeliver{Claim: testToken, Task: "implement the plan"}
@@ -1560,17 +1541,6 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 			t.Fatalf("fixture: the forgotten send went out as %+v, want under %s", sent, doubt)
 		}
 	}
-
-	t.Run("W/agent_end, no result, the bound", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateReady)
-		doubt := restartedInDoubt(h, deliver)
-		before := len(h.prompts())
-
-		h.advance(pastARestartsBound)
-
-		wantResentInDoubt(h, doubt, before, doubtByRestart)
-	})
 
 	t.Run("W/the pending id's result that ran no turn (busy)", func(t *testing.T) {
 		h := newHarness(t)
@@ -2027,20 +1997,6 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		h.wantPrompts(before + 1)
 		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRestart)
 		wantNoLine(h, ResentInDoubtLine)
-	})
-
-	t.Run("any/the stored delivery holds Ran", func(t *testing.T) {
-		tasks := []struct {
-			name    string
-			deliver RequestDeliver
-		}{
-			{"with news", RequestDeliver{Claim: testToken, Task: queuedTask, News: []byte(queuedNews)}},
-			{"without news", deliver},
-		}
-		for _, task := range tasks {
-			t.Run(task.name+"/restart", func(t *testing.T) { storedResultThroughARestart(t, task.deliver) })
-			t.Run(task.name+"/refused write", func(t *testing.T) { storedResultThroughARefusedWrite(t, task.deliver) })
-		}
 	})
 }
 

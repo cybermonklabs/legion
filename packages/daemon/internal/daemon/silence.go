@@ -39,28 +39,35 @@ func silenceEventID(prefix string, token claim.Token, generation uint64, lastSte
 	return fmt.Sprintf("%s:%s:%d:%s", prefix, token, generation, lastStep.UTC().Format(time.RFC3339Nano))
 }
 
-// workerBackgroundEventID is the identity of one standing report of background work: the claim
-// token, the claim's launch and the moment of the report. An Oh My Pi session reports when its
-// reading changes and at the end of each of its turns (packages/pi-legion/extensions/legion.ts:
-// its five-second interval sends a reading when it changed, or when the last one did not reach
-// the daemon, and its `session_stop` handler sends one whatever it says, unless that stop was
-// aborted), and a Claude Code worker at its Stop hook alone
-// (packages/claude-envoy/src/legion-phase-hook.ts, sendActivity). So a hung job of a worker that
-// takes no turn leaves one report standing and one notice, and a turn the worker takes while the
-// job runs leaves a report of a later moment, which is a notice of its own once it too has stood
-// past the bound. It is not the last step, which a hung job freezes too: an id keyed on it would
-// be spent the first minute the silence bound passed, hours before the background bound, and
-// nobody would be told.
-func workerBackgroundEventID(token claim.Token, generation uint64, reported time.Time) string {
-	return fmt.Sprintf("worker-background:%s:%d:%s", token, generation, reported.UTC().Format(time.RFC3339Nano))
+// workerBackgroundEventID is the identity of one stretch of background work: the claim token, the
+// claim's launch and the moment the stretch began, when the session first reported the work
+// running in the reports that have each said it runs since (supervise.Claim's
+// ActivityBackgroundSince). An Oh My Pi session reports when its reading changes and at the end
+// of each of its turns (packages/pi-legion/extensions/legion.ts: its five-second interval sends a
+// reading when it changed, or when the last one did not reach the daemon, and its `session_stop`
+// handler sends one whatever it says, unless that stop was aborted), and a Claude Code worker at
+// its Stop hook alone (packages/claude-envoy/src/legion-phase-hook.ts, sendActivity). So a job
+// that runs on while the session sends reading after reading is one stretch and one notice, and a
+// report that nothing runs ends the stretch: the work reported running after it is a stretch of
+// its own, and a notice of its own once it too has run past the bound. It is not the newest
+// report's moment, which such readings move every few minutes, so a job that hangs while its
+// session keeps reporting would never stand past the bound; and it is not the last step, which a
+// hung job freezes too: an id keyed on it would be spent the first minute the silence bound
+// passed, hours before the background bound, and nobody would be told.
+func workerBackgroundEventID(token claim.Token, generation uint64, since time.Time) string {
+	return fmt.Sprintf("worker-background:%s:%d:%s", token, generation, since.UTC().Format(time.RFC3339Nano))
 }
 
 // tellSilentPhaseWorkers applies, over claims whose silence deadline came (wakeDueSilences), one
 // intake.WorkerSilent for each claim that is up and between turns, in no update round, with its
 // last step past this deployment's bound (config.Config.WorkerSilence) and no report of its
 // session's own explaining that quiet (workflow.ReportExplainsQuiet), and one
-// intake.WorkerBackgroundStalled for each of those whose background report stands past the longer
-// bound (backgroundStalledFact).
+// intake.WorkerBackgroundStalled for each claim up and between turns, in no update round, whose
+// session has reported background work running for longer than the longer bound
+// (backgroundStalledFact), whatever its last step: a session reports at the end of every turn, so
+// a worker whose agent takes a turn every few minutes while its job runs for hours is never past
+// the silence bound, and the controller's tick names it all the same
+// (workflow.BackgroundStalledWorker).
 //
 // The sweep filters on the live claim and the handler decides: the record can have moved since
 // these claims were read, so each handler re-reads it inside the fact's own transaction and
@@ -98,15 +105,17 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 	}
 	bound := s.cfg.WorkerSilence
 	now := s.plan.clock.Now()
-	// judgedClaim is a claim past the bound, by its index in claims, and whether it is silent:
-	// whether its session's report explains none of its quiet. The handler refuses a claim whose
-	// report explains its quiet, so no silence fact is minted for one.
+	// judgedClaim is a claim past the bound, or one whose session reports background work, by its
+	// index in claims, and whether it is silent: whether its session's report explains none of
+	// its quiet. The handler refuses a claim whose report explains its quiet, so no silence fact
+	// is minted for one, and a claim reporting background work is never silent.
 	type judgedClaim struct {
 		index  int
 		silent bool
 	}
-	// judged is every claim past the bound, in claim order, but an architect's; silentIssues is
-	// the issue of each silent one, an architect's among them, which the wait mark is read for.
+	// judged is every claim past the bound or reporting background work, in claim order, but an
+	// architect's; silentIssues is the issue of each silent one, an architect's among them, which
+	// the wait mark is read for.
 	var judged []judgedClaim
 	var silentIssues []string
 	var owners []supervise.Claim
@@ -121,7 +130,11 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 		if c.UpdateRound != "" {
 			continue
 		}
-		if !workflow.PastBound(c.Step.LastStep(), bound, now) {
+		// A claim whose session reports background work is judged for its background fact
+		// whatever its last step: a session reports at the end of every turn, so a worker whose
+		// agent takes a turn every few minutes while its job runs for hours is never past the
+		// silence bound, and the tick names it all the same (workflow.BackgroundStalledWorker).
+		if !c.ActivityBackground && !workflow.PastBound(c.Step.LastStep(), bound, now) {
 			continue
 		}
 		silent := !workflow.ReportExplainsQuiet(c.ActivityBackground, c.ActivityNextReminderAt, now)
@@ -449,17 +462,19 @@ func (s *supervision) issuesReleasedForWait(ctx context.Context, issues []string
 }
 
 // backgroundStalledFact is the fact for a claim whose session reports background work of its own
-// running with that report past bound (config.Config.WorkerBackground), and false for any other.
-// It tells and never prompts, since nothing the daemon reads tells a long job from a hung one.
+// running, with the stretch of reports that have each said so begun more than bound ago
+// (config.Config.WorkerBackground, supervise.Claim's ActivityBackgroundSince), and false for any
+// other. It tells and never prompts, since nothing the daemon reads tells a long job from a hung
+// one.
 func backgroundStalledFact(c *supervise.Claim, bound time.Duration, now time.Time) (sweptFact, bool) {
-	reported := c.ActivityAt
-	if !c.ActivityBackground || !workflow.PastBound(reported, bound, now) {
+	since := c.ActivityBackgroundSince
+	if !c.ActivityBackground || !workflow.PastBound(since, bound, now) {
 		return sweptFact{}, false
 	}
 	return sweptFact{
-		ID: workerBackgroundEventID(c.Token, c.Generation, reported),
+		ID: workerBackgroundEventID(c.Token, c.Generation, since),
 		Fact: intake.WorkerBackgroundStalled{Issue: c.Issue, Role: c.Role, Claim: c.Token, Generation: c.ServingRun(),
-			ReportedAt: reported, Kinds: c.ActivityKinds, Bound: bound},
+			Since: since, Kinds: c.ActivityKinds, Bound: bound},
 		token: c.Token,
 	}, true
 }

@@ -63,12 +63,9 @@ import (
 // for the issue's admission slot in a phase that keeps one and for none in accepting, retro or merging. A role a start
 // already covers (StartFor) gets no second.
 //
-// The sweep runs first so the resume reads the trees it closed as lingering. The log of each role
-// of the deployment whose name a plan's own role takes (noteShadowedRoles) comes next. The owners'
-// read (queuedPhaseOwners) comes next, and the status repair runs on the issues and running roots
-// that read holds, before any start. The read writes nothing, and the repair writes none of the
-// pull requests, claims and queued starts the read takes beside the issues, so the read answers
-// what it would answer after the repair.
+// The sweep marks closed trees before the boot reads them. The boot stops only the
+// task starts whose role or model is still missing, hands back refused starts the
+// deployment can now satisfy, and then reads the queued owners for status repair.
 func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) (intake.Result, error) {
 	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
@@ -77,6 +74,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 		return intake.Result{}, err
 	}
 	if err := e.stopLostRoles(ctx, tx); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.handBackRefusedStarts(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
 	owners, err := e.queuedPhaseOwners(ctx, tx)
@@ -149,6 +149,41 @@ func (e *Engine) startQueuedOwners(ctx context.Context, tx pgx.Tx, owners phaseO
 		}
 		e.logOnCommit(ctx, "workflow: the "+by+" starts a queued claim that owns its issue's phase", "issue", issue.Key, "role", owner.role,
 			"phase", at)
+	}
+	return nil
+}
+
+// handBackRefusedStarts has the workflow core start again each start of a step of the project's
+// issues in the workflow that the engine refused because the deployment no longer defined the
+// step's role or model (refuseLostStart), and that the core still owes (CoreEvents.HandBack): the
+// deployment is set when the engine is built, so a boot is where a role or a model comes back. Each
+// starts once, on the refused start's own obligation, where this deployment defines its role or
+// lists its model; the pass over the runs no start counted opened none for it
+// (OpenUncountedRuns). A start stopLostRoles stopped before it stands stopped, and starts nothing.
+//
+// Each issue's hand-back runs under a savepoint of its own (pg.Savepoint). One that fails, on a
+// kept effect that does not decode or a start whose run holds another entry than the one the core
+// owes (CoreEvents.HandBack), is rolled back whole and logged at ERROR once the boot commits, and
+// the pass goes on to the next issue: that one issue's start stays refused, and a boot fact that
+// failed instead would retry without end while AwaitBoot holds every merge, close and check
+// opening of the project.
+func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
+	issues, err := e.store.Issues(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, issue := range issues {
+		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
+			continue
+		}
+		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+			return e.coreEvents.HandBack(ctx, tx, issue.Key)
+		}); err != nil {
+			pg.OnCommit(ctx, func() {
+				e.log.Error("workflow: the boot hands back no refused start of an issue, since its hand-back failed; the boot goes on with the project's other issues",
+					"issue", issue.Key, "error", err)
+			})
+		}
 	}
 	return nil
 }
@@ -545,8 +580,8 @@ func (e *Engine) startQueuedOwner(ctx context.Context, tx pgx.Tx, owner queuedOw
 // boot's fact (AwaitBoot); the boot moves it into verifying, whose close
 // waits for those issues as a term (closeMerged; D16, door 4). Each is re-read before its move: a
 // child's close may have moved the merged issues above it. An issue it moves is told close-waits
-// once, at that move. The sweep skips merges recorded as merges into the branches of other issues'
-// pull requests (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose
+// once, at that move. The sweep skips merges recorded as merges into other issues' branches
+// (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose
 // merge a pull request of its set still holds (closeMerged). Then it reads again, completes the
 // merge snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete)
 // from its merged row (completeSnapshotFromRow), since a release before could enter verifying with

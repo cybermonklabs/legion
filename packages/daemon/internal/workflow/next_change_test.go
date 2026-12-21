@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -508,12 +507,11 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 		place     int
 		entry     int64
 		entryTask string
-		last      string
 		completed bool
 	}
 	seeded := []record.PhaseRow{
-		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 1, HandoffCommit: headOne, LastHandoff: "implement-t"},
-		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 0, HandoffCommit: headTwo, LastHandoff: "retro-t"},
+		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 1, HandoffCommit: headOne},
+		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 0, HandoffCommit: headTwo},
 		{Role: claim.RoleArchitect, Claim: "architect", StepTask: "t", StepPlace: 3, Entry: 3, EntryTask: "Accept the first step."},
 		{Role: claim.RoleArchitect, Claim: "architect", StepTask: "t", StepPlace: 5, Entry: 5, EntryTask: "Accept the last step."},
 	}
@@ -526,7 +524,7 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 		{record.StepPlace{Task: "t", Kind: record.PlaceStep, Place: 1}, record.RunEntry{Entry: 2, Task: "Implement the change."}},
 		{record.StepPlace{Task: "t", Kind: record.PlaceRetro}, record.RunEntry{Entry: 4, Task: "Write the retro."}},
 	}
-	implementer := kept{claim.RoleImplementer, "", 0, 0, "", "retro-t", false}
+	implementer := kept{claim.RoleImplementer, "", 0, 0, "", false}
 	for _, tc := range []struct {
 		name   string
 		issue  string
@@ -535,9 +533,9 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 		want   []kept
 	}{
 		{name: "a child", issue: waitChild, merged: mergedChild, merge: waitChildMerge,
-			want: []kept{{claim.RoleArchitect, "", 0, 5, "", "", false}, implementer}},
+			want: []kept{{claim.RoleArchitect, "", 0, 5, "", false}, implementer}},
 		{name: "a tree root", issue: waitRoot, merged: mergedRoot, merge: waitRootMerge,
-			want: []kept{{claim.RoleArchitect, "t", 3, 3, "Accept the first step.", "", false}, {claim.RoleArchitect, "t", 5, 5, "Accept the last step.", "", false}, implementer}},
+			want: []kept{{claim.RoleArchitect, "t", 3, 3, "Accept the first step.", false}, {claim.RoleArchitect, "t", 5, 5, "Accept the last step.", false}, implementer}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -570,7 +568,7 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 			var got []kept
 			for _, row := range rows {
 				if row.Role == claim.RoleImplementer || row.Role == claim.RoleArchitect {
-					got = append(got, kept{row.Role, row.StepTask, row.StepPlace, row.Entry, row.EntryTask, row.LastHandoff, row.Completed()})
+					got = append(got, kept{row.Role, row.StepTask, row.StepPlace, row.Entry, row.EntryTask, row.Completed()})
 				}
 			}
 			if !reflect.DeepEqual(got, tc.want) {
@@ -1115,7 +1113,8 @@ func issuePhaseRow(t *testing.T, rig *waitRig, key string, role claim.Role) stru
 // On a plan whose task a needs task b, done, and returns out of its retro: the owner's stop of a and
 // a version that changes it restart a, and that restart's start names the defect again; a version
 // that instead removes a and keeps b gives the carry back, so the defect stands open and uncarried,
-// the merge leaves it open, and the change after the merge carries it. On that plan with a stopped
+// the merge leaves it open, and the change after the merge carries it, started once the retro
+// beside the merge reports (an open run holds the change, R22). On that plan with a stopped
 // at its merge, the restart carries the merger's first report for a, and the return out of a's next
 // merge names that report beside the merger's second. No start of another task names a defect
 // carried for a.
@@ -1263,9 +1262,17 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].carriedBy != 0 || rows[0].merged || rows[0].withdrawn {
 			t.Fatalf("the defects after the merge = %+v, want defect %d open and uncarried: no start named it, so the merge leaves it open", rows, id)
 		}
-		// The merger's completion is owed, which holds the change until an hour after the merge.
+		// The merger's completion is owed, which holds the change until an hour after the merge. The
+		// retro beside c's merge is still open then, and an open run holds the change too (R22): the
+		// read past the hour starts none, and the retro's report, which ends the last open run, starts
+		// it (changeAfterRunEnds).
 		rig.now = merged.Add(time.Hour)
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+		rig.noChange(waitRoot, waitGeneration)
+		if result := rig.fact(intake.RetroReport{Issue: waitRoot, Claim: claim.Token(treeRoleToken(t, waitRoot, claim.RoleImplementer)),
+			Generation: waitGeneration, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}); result.Refusal != nil {
+			t.Fatalf("the report of the retro beside c's merge = %+v, want it taken", result.Refusal)
+		}
 		rig.started(waitRoot, changeGeneration, 1)
 		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].carriedBy != changeGeneration || rows[0].merged {
 			t.Fatalf("the defects after the read = %+v, want defect %d carried by the change after the merge, generation %d", rows, id, changeGeneration)
@@ -1506,63 +1513,6 @@ func TestAMergedChangesOldFailStartsNoThirdChange(t *testing.T) {
 	}
 }
 
-// newCapWaitRig is newWaitRig with a review round cap of reviewRoundCap.
-func newCapWaitRig(t *testing.T, reviewRoundCap int) *waitRig {
-	t.Helper()
-	rig := &waitRig{t: t, pool: migratedPool(t), now: waitMergedAt.Add(time.Minute)}
-	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
-		ProductionCheckBound: 48 * time.Hour, ReviewRoundCap: reviewRoundCap, Clock: func() time.Time { return rig.now }}, nil)
-	rig.apply = applyFacts(t, rig.pool, rig.engine)
-	return rig
-}
-
-// With review_round_cap 2, five next changes start one after another, each ending with no pull
-// request when its check passes. The second and the fourth each tell the architect and the
-// controller once (next-change-count); the first, third and fifth tell neither. No count stops one.
-func TestEachMultipleOfTheRoundCapTellsTheCountAndGoesOn(t *testing.T) {
-	t.Parallel()
-	rig := newCapWaitRig(t, 2)
-	mergedRoot(t, rig)
-	wantTold := []int{0, 1, 1, 2, 2}
-	for i := range 5 {
-		generation := uint64(waitGeneration + i)
-		rig.readAt(waitRoot, generation, answerOf(waitRoot, nil, failingAt("c-after", waitRootMerge, "result-"+string(rune('a'+i)))))
-		rig.started(waitRoot, generation+1, i+1)
-		if got := len(noticesOfKind(t, rig.pool, waitRoot, "next-change-count")); got != wantTold[i] {
-			t.Fatalf("after change %d the architect's next-change-count notices = %d, want %d", i+1, got, wantTold[i])
-		}
-		if got := rig.controllerNotices(waitRoot, "next-change-count"); got != wantTold[i] {
-			t.Fatalf("after change %d the controller's next-change-count notices = %d, want %d", i+1, got, wantTold[i])
-		}
-		rig.readAt(waitRoot, generation+1, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-		rig.stands(waitRoot, phase.Verifying, "testing")
-	}
-}
-
-// The count names each change's pull request (D7), not the newest merged one alone. The root
-// merged #42, its first change merged #44, and the second change, the cap's first multiple,
-// names both.
-func TestTheCountNamesEachChangesPullRequest(t *testing.T) {
-	t.Parallel()
-	rig := newCapWaitRig(t, 2)
-	mergedRoot(t, rig)
-	rig.read(waitRoot, answerOf(waitRoot, nil, failingAt("c-after", waitRootMerge, "result-1")))
-	rig.started(waitRoot, changeGeneration, 1)
-	rig.changeMerges(waitRoot, 44, waitLaterMerge, headTwo)
-	rig.read(waitRoot, answerOf(waitRoot, nil, failingAt("c-after", waitLaterMerge, "result-2")))
-	rig.started(waitRoot, changeGeneration+1, 2)
-
-	told := noticesOfKind(t, rig.pool, waitRoot, "next-change-count")
-	if len(told) != 1 {
-		t.Fatalf("the next-change-count notices = %+v, want one at the second change", told)
-	}
-	for _, number := range []string{"#42", "#44"} {
-		if !strings.Contains(told[0].Reason, number) {
-			t.Errorf("the count notice %q names no pull request %s: want each change's", told[0].Reason, number)
-		}
-	}
-}
-
 // A reason that comes while a change is open starts no second generation: the read of an issue
 // whose change is open goes to the judge of that change (judgeOpenChange), which starts nothing,
 // so the reason waits for the change after it. And where a caller reaches StartNextChange itself
@@ -1685,7 +1635,7 @@ func TestAChangeWhosePullRequestMergesInItsRetroEndsAtItsMerge(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
 	rig.standIn(waitRoot, phase.Retro, "retro")
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, waitRoot, claim.RoleImplementer)})
 	rig.pullRequestMerges(waitRoot, 44, waitLaterMerge, headTwo)
 	if got := rig.issue(waitRoot); got.Phase != phase.Retro || got.NextChange != changeGeneration || got.Merge.Number != 44 {
 		t.Fatalf("%s after #44 merged in its retro stands in %s with change %d open and the snapshot of #%d, want retro, change %d and #44",
@@ -1702,7 +1652,7 @@ func TestAChangeWhosePullRequestMergesInItsRetroEndsAtItsMerge(t *testing.T) {
 		t.Fatalf("the stored wait's end after the read = %+v, want none: change %d opened #44", ended, changeGeneration)
 	}
 
-	if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim", Generation: changeGeneration,
+	if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, waitRoot, claim.RoleImplementer), Generation: changeGeneration,
 		Summary: "retro done", Commit: headTwo}); result.Refusal != nil {
 		t.Fatalf("the change's retro completion = %+v, want it taken", result.Refusal)
 	}

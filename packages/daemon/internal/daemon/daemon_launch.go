@@ -25,47 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// appOwners is, for a daemon of runtimeName, the owner accounts the addressing of every launch
-// of a role names as the ones its own GitHub App is installed on and its token reaches the
-// repositories of its work on (specs.appOwners, daemon.RepositoriesClause): the owners that App
-// was last read installed on (appauth.Installed: the last gh bundle of it, or, while none has been
-// built, the boot's proof of its key), which costs the launch no read of its own, less every one
-// no repository of the project's live records is of, and every one the role's container holds no
-// directory for.
-//
-// An installed owner is not always one the role's container holds a directory for. A bundle names
-// the repositories of its claim, so an owner none of them is of has no directory, and the project's
-// live repositories bound those (repositories.liveRepositories). A mint GitHub answers
-// definitively about the owner's installation — not installed there after all, suspended, granted
-// none of the role's permissions, the narrowing refused — leaves that
-// owner's directory out of the bundle (appauth's mintBundle, recorded in left), and so does a
-// login that is no directory's name (appauth's bundleDirs). Under the Kubernetes runtime there
-// is a third way: an issue pod projects only the directories every one of its roles' bundles
-// holds (sandbox's gitHubBundles), and its roles run as two Apps, so an owner the other App is
-// not installed on, or whose directory the other App's mint left out, is in no container of
-// the pod, the implementer's included (sandbox.PodAppRoles). A tmux pane holds its own role's
-// bundle and no other, so there the role's own App is the whole answer. The clause says the
-// role's token reaches the repositories of its work on each owner it names, which is false of any
-// such owner, so it is not named. The rule is asked of the one place that holds it and not written
-// a second time: appauth.AddressingDirs is the directories a bundle of those Apps built now would
-// hold — GitHubDirs' set, which is what the Kubernetes drift check reads a pod against, but read
-// from the boot's proof of an App's key while no bundle of it has been built — and the owners
-// kept are the installed ones it names. It names one more directory for each owner a configured
-// rename moved a repository away from, which is no installed owner and so is never one of these.
-//
-// The boot's proof of each App's key records its owners before any launch (proveAppKeys), so
-// every launch of a daemon with a workflow has an answer to name; a daemon with no GitHub Apps has
-// none, and its addressing names no owner. GitHubDirs itself names nothing until a bundle of
-// those Apps is built, since no pod may be compared against the boot's read, so it is not what
-// this asks.
-//
-// app is the App the claim's role acts as on its issue, which the launch resolved once
-// (resolveClaimRole): a role of the deployment's is named the owners of the App its github_app
-// names (plan.deploymentApps), a role of the issue's plan the owners of the App of its type, and
-// an issue pod runs those roles beside Legion's, so a role of a plan reaches what its pod's other
-// roles reach (sandbox.PodAppRoles, which reads role with plan.deploymentApps). A role that acts as
-// no App (app "") or whose pod's Apps cannot be read holds no bundle, so its addressing names no
-// owner.
+// appOwners answers the installed owners the role's App reaches, using the boot proof until
+// the first bundle has been built and excluding owners whose directories could not be minted.
 func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim.Role) []string {
 	return func(app appauth.AppRole, role claim.Role) []string {
 		if app == "" {
@@ -87,7 +48,7 @@ func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim
 		if !read {
 			return nil
 		}
-		held := appauth.AddressingDirs(p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, p.repositories.liveRepositories, roles, ghrepo.Repository{})
+		held := appauth.AddressingDirs(p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, roles, ghrepo.Repository{})
 		return slices.DeleteFunc(owners, func(owner string) bool { return !slices.Contains(held, owner) })
 	}
 }
@@ -203,6 +164,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		roleFile: p.roleFile, controllerRoleFile: p.controllerRoleFile,
 		variants: variants, mergedHeads: mergedHeads,
 		gitBase: cfg.GitOrigin.Base, paneModes: p.paneModes,
+		slowCommandTimeout: cfg.SlowCommandTimeout,
 	}
 }
 
@@ -232,15 +194,15 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 // worker_backends puts on Claude Code that is none of Legion's, the one case where a role of the
 // plan, which runs on Oh My Pi, changes the answer, and it reads it under ctx, the context of the
 // call that asks, so each reader asks this only of a claim the cheap terms of the stale-plugin rule
-// find stale (supervise.StaleRefusesCalls, staleForTheLane). A caller that holds a transaction of
-// the store hands in backends that read through it (stateNoPluginInstall): the pool refuses such a
-// caller a second connection (poolguard.ErrNestedAcquire).
+// find stale (supervise.RelaunchReplacesStalePlugin, staleForTheLane). A caller that holds a
+// transaction of the store hands in backends that read through it (stateNoPluginInstall): the
+// pool refuses such a caller a second connection (poolguard.ErrNestedAcquire).
 //
 // A read of the issue's plan that fails is the error, and the answer beside it says nothing of
 // the claim: no reader takes it as a claim an install moves or as one no install moves. Each logs
 // the error once, or returns it, and decides nothing on it — no call refused, no relaunch posted,
 // no registration charged, no count made — and asks again at its next call or pass
-// (staleForTheLane, supervise.StaleRefusesCalls, supervise's staleRegistration).
+// (staleForTheLane, supervise.RelaunchReplacesStalePlugin, supervise's staleRegistration).
 func noPluginInstall(ctx context.Context, cfg config.Config, backends roleBackend, c supervise.Claim) (bool, error) {
 	if cfg.Runtime.Name != "kubernetes" {
 		return false, nil
@@ -299,4 +261,13 @@ func podStarts(cfg config.Config, clock supervise.Clock, settle time.Duration) *
 		return supervise.NewPodStartsSettling(clock, settle)
 	}
 	return supervise.NewPodStarts(clock)
+}
+
+// Only Kubernetes pods have a gateway-class mark to update.
+func gatewayClassWriter(cfg config.Config, rt runtime.Runtime) (runtime.GatewayClassWriter, bool) {
+	if cfg.Runtime.Name != "kubernetes" {
+		return nil, false
+	}
+	marks, ok := rt.(runtime.GatewayClassWriter)
+	return marks, ok
 }

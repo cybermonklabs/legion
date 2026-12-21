@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -68,6 +67,10 @@ type supervision struct {
 	// the stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf)
 	// and the pod-update walk for a start that waits on its pod or a claim on it
 	// (readPodPlanRoles); nil in a supervision a test builds by hand reads no plan.
+	// planRole is the reader of a role an issue's plan defines that run builds (planRoleOf), which
+	// the stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf)
+	// and the pod-update walk for a start that waits in a slot of another name (readPodPlanRoles);
+	// nil in a supervision a test builds by hand reads no plan.
 	planRole planRoleReader
 	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
 	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
@@ -393,8 +396,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		FirstMessageKeepEnds:    p.firstMessageKeepEnds,
 		Secrets:                 p.secretsEnroller,
 		Registrar:               p.secretsRegistrar,
-		ControllerOnlyExchange:  cfg.ControllerOnlyExchange,
 		StepStands:              p.stepStands,
+		RecordStartFailure:      p.recordStartFailure,
 		WaitHolds:               p.waitHolds,
 		WaitTaskCurrent:         p.waitTaskCurrent,
 		LookHolds:               p.lookHolds,

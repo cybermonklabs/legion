@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // freshSessionHarness is the one daemon both doors are driven against: the operator's bearer and
@@ -325,7 +326,7 @@ func freshSessionWorkflow(t *testing.T) (*harness, record.Store) {
 	t.Helper()
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	return freshSessionHarness(t, engine), records
 }
 

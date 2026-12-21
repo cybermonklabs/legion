@@ -331,8 +331,9 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 // answers only that the launch it ran was of a start whose work its issue left
 // (supervise.StartLeftAlone), which suspended the claim with no process started and is no fault
 // either: the machine wrote its own line (the boot's relaunch of a launch the previous daemon left,
-// a project's resume letting out a launch its pause held). It reports whether the failure is a
-// fault.
+// a project's resume letting out a launch its pause held), or unless an operator's or the
+// controller's stop cut its launch short (supervise.ErrStartStopped), a request a person made. It
+// reports whether the failure is a fault.
 func (s *supervisor) decisionFailed(token claim.Token, what string, err error, failed string) bool {
 	if s.ctx.Err() != nil {
 		s.log.Info("supervise: the daemon's stop ended a decision; the next boot takes the claim up",
@@ -341,6 +342,11 @@ func (s *supervisor) decisionFailed(token claim.Token, what string, err error, f
 	}
 	if supervise.StartLeftAlone(err) {
 		s.log.Info("supervise: the launch this decision ran was of a start whose work its issue has left; it started no process",
+			"claim", token, "event", what, "error", err)
+		return false
+	}
+	if errors.Is(err, supervise.ErrStartStopped) {
+		s.log.Info("supervise: an operator's or the controller's stop cut the launch this decision ran short; it started no process",
 			"claim", token, "event", what, "error", err)
 		return false
 	}

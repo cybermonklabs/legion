@@ -43,12 +43,11 @@ func (r warmUpRole) write(pod *guardPod, exe string, agentAnon uint64) {
 	)
 }
 
-// warmUp is r's CodeGraph warm-up, pid, a direct child of r's shim that holds anon: the image's
-// node on codegraph.js, as the `codegraph` script runs it once it has exec'd.
-func (r warmUpRole) warmUp(pid int, anon uint64) guardProcess {
-	const node = "/opt/codegraph/node"
-	return guardProcess{pid: pid, ppid: r.shim, exe: node, ns: r.ns, anon: anon,
-		args: []string{node, "--liftoff-only", "--disable-warning=ExperimentalWarning", "/opt/codegraph/lib/dist/bin/codegraph.js", "index"}}
+// warmUp is r's detached session-copy build after role-init adopts it. The fixture charges its
+// requested memory to the build process; a child can contribute more (git).
+func (r warmUpRole) warmUp(exe string, pid int, anon uint64) guardProcess {
+	return guardProcess{pid: pid, ppid: r.init, exe: exe, ns: r.ns, anon: anon,
+		args: []string{"legion", shimArgument, "host", "warm-codegraph-run", "/legion/workspaces/acme/widgets/demo-1.agent." + r.role + "-1"}}
 }
 
 // git is a git that ppid, a process of r's, started, pid, holding anon: what a warm-up runs.
@@ -147,7 +146,7 @@ func TestIssuePodMemoryGuardEndsTheCodeGraphWarmUpBeforeNewCommands(t *testing.T
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 50*guardMiB)
 	architect.write(pod, exe, 1800*guardMiB)
-	pod.add(architect.warmUp(warmUp, 900*guardMiB), architect.git(warmUpGit, warmUp, 60*guardMiB))
+	pod.add(architect.warmUp(exe, warmUp, 900*guardMiB), architect.git(warmUpGit, warmUp, 60*guardMiB))
 	pod.setAnon(2800 * guardMiB)
 	rig, _ := serveIssuePodGuard(t, pod, architect)
 	pod.add(architect.command(commands[0], 90*guardMiB))
@@ -188,7 +187,7 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 		pod := newGuardPod(t)
 		pod.addLauncher(exe, 50*guardMiB)
 		tester.write(pod, exe, 1500*guardMiB)
-		pod.add(tester.warmUp(warmUp, 1500*guardMiB), tester.git(warmUpGit, warmUp, 500*guardMiB))
+		pod.add(tester.warmUp(exe, warmUp, 1500*guardMiB), tester.git(warmUpGit, warmUp, 500*guardMiB))
 		pod.setAnon(2800 * guardMiB)
 		rig, managers := serveIssuePodGuard(t, pod, tester)
 		readAt(rig, 2900*guardMiB)
@@ -212,8 +211,8 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 		pod.addLauncher(exe, 50*guardMiB)
 		tester.write(pod, exe, 1200*guardMiB)
 		reviewer.write(pod, exe, 600*guardMiB)
-		pod.add(tester.warmUp(testerWarmUp, 800*guardMiB), tester.git(testerGit, testerWarmUp, 300*guardMiB),
-			reviewer.warmUp(reviewerWarmUp, 300*guardMiB), reviewer.git(reviewerGit, reviewerWarmUp, 150*guardMiB))
+		pod.add(tester.warmUp(exe, testerWarmUp, 800*guardMiB), tester.git(testerGit, testerWarmUp, 300*guardMiB),
+			reviewer.warmUp(exe, reviewerWarmUp, 300*guardMiB), reviewer.git(reviewerGit, reviewerWarmUp, 150*guardMiB))
 		pod.setAnon(2800 * guardMiB)
 		rig, managers := serveIssuePodGuard(t, pod, tester, reviewer)
 		pod.add(reviewer.git(reviewerGit, reviewerWarmUp, 170*guardMiB))
@@ -232,7 +231,7 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 		pod := newGuardPod(t)
 		pod.addLauncher(exe, 50*guardMiB)
 		tester.write(pod, exe, 2000*guardMiB)
-		pod.add(tester.warmUp(warmUp, 300*guardMiB), tester.command(command, 200*guardMiB))
+		pod.add(tester.warmUp(exe, warmUp, 300*guardMiB), tester.command(command, 200*guardMiB))
 		pod.setAnon(2800 * guardMiB)
 		rig, managers := serveIssuePodGuard(t, pod, tester)
 		readAt(rig, 2900*guardMiB)
@@ -250,7 +249,7 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 		pod := newGuardPod(t)
 		pod.addLauncher(exe, 50*guardMiB)
 		tester.write(pod, exe, 1500*guardMiB)
-		pod.add(tester.warmUp(warmUp, 700*guardMiB), tester.command(command, 200*guardMiB))
+		pod.add(tester.warmUp(exe, warmUp, 700*guardMiB), tester.command(command, 200*guardMiB))
 		pod.setAnon(2800 * guardMiB)
 		rig, managers := serveIssuePodGuard(t, pod, tester)
 		pod.add(tester.command(command, 220*guardMiB))
@@ -277,12 +276,12 @@ func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
 		pod.addLauncher(exe, 50*guardMiB)
 		tester.write(pod, exe, 1500*guardMiB)
 		git := tester.git(warmUpGit, warmUp, 250*guardMiB)
-		pod.add(tester.warmUp(warmUp, 100*guardMiB), git, tester.command(grower, 200*guardMiB), tester.command(command, 200*guardMiB))
+		pod.add(tester.warmUp(exe, warmUp, 100*guardMiB), git, tester.command(grower, 200*guardMiB), tester.command(command, 200*guardMiB))
 		pod.setAnon(2800 * guardMiB)
 		rig, managers := serveIssuePodGuard(t, pod, tester)
-		pod.add(tester.warmUp(warmUp, 110*guardMiB), tester.command(grower, 230*guardMiB))
+		pod.add(tester.warmUp(exe, warmUp, 110*guardMiB), tester.command(grower, 230*guardMiB))
 		readAt(rig, 2900*guardMiB)
-		pod.add(tester.warmUp(warmUp, 120*guardMiB), tester.command(grower, 260*guardMiB))
+		pod.add(tester.warmUp(exe, warmUp, 120*guardMiB), tester.command(grower, 260*guardMiB))
 		readAt(rig, 3700*guardMiB)
 		if kills := rig.signal.kills(); !slices.Equal(kills, []int{grower, warmUp}) {
 			t.Fatalf("at the reading at the urgent share the guard signalled %v, want the command %d, the most grown, and the warm-up %d alone beside it; its log:\n%s",

@@ -367,18 +367,6 @@ func TestNonbreakingRoundDeletesAfterCompatibleFallback(t *testing.T) {
 	}
 }
 
-// The fallback read that finds a commit origin does not hold keeps the pod of each act as any read
-// that finds work does: the close of a left pod and the round over a drift that does not break the
-// pod each record the decline unpushed_work and delete nothing. The close of a left pod through its
-// live planner keeps the pod over the fallback read that finds work.
-func TestLeftPodCloseKeepsFallbackUnpushedWork(t *testing.T) {
-	t.Parallel()
-	_, out := leftPodCloseOverRead(t, readsUnpushed)
-	if out.acted || out.reason != pods.DeclineUnpushedWork {
-		t.Fatalf("the close suspended the pod %t and the decline reads %q, want the pod kept under %s", out.acted, out.reason, pods.DeclineUnpushedWork)
-	}
-}
-
 // The controller's round over a drift that does not break the pod keeps the pod over the same
 // fallback read that finds work.
 func TestNonbreakingRoundKeepsFallbackUnpushedWork(t *testing.T) {

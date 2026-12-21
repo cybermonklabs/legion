@@ -166,14 +166,14 @@
             },
             "pluginContract": 46,
             "updateState": "none",
+            "lastTurnStart": "2126-09-22T09:14:00Z",
             "wake": {
               "kind": "plugin-refresh",
               "dueAt": "2126-09-22T09:17:56Z"
             }
           },
           "handoffCommit": "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40",
-          "pass": 1,
-          "rounds": 1
+          "pass": 1
         }
       },
       "pullRequest": {
@@ -356,7 +356,6 @@
             "launchProfile": "rebuilt"
           },
           "pass": 3,
-          "rounds": 2,
           "backwardMoves": {
             "reviewing-implementing": 1,
             "testing-implementing": 1
@@ -381,8 +380,7 @@
             "id": "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
             "version": 1
           },
-          "pass": 0,
-          "rounds": 0
+          "pass": 0
         }
       },
       "pullRequest": {
@@ -472,8 +470,7 @@
             "reviewDecision": "changes_requested"
           },
           "counts": {
-            "pass": 3,
-            "rounds": 2
+            "pass": 3
           }
         }
       ]
@@ -556,8 +553,7 @@
             "pendingCause": "died",
             "leakCheckCause": "the shared public leak check could not be installed: GitHub answered the read of example-org/deployment at leak-check-v3 with HTTP 404: Not Found"
           },
-          "pass": 1,
-          "rounds": 1
+          "pass": 1
         }
       },
       "designGate": {
@@ -606,8 +602,7 @@
           "claim": "legion-legion-legion-210-implementer",
           "holdReason": "escalated",
           "counts": {
-            "pass": 1,
-            "rounds": 1
+            "pass": 1
           }
         }
       ]
@@ -640,8 +635,7 @@
               "lastSendError": "post the prompt: dial tcp 10.42.0.17:13371: connect: connection refused"
             }
           },
-          "pass": 0,
-          "rounds": 1
+          "pass": 0
         }
       },
       "designGate": {
@@ -695,8 +689,7 @@
           "givenEntry": 1,
           "phaseEntryRole": "implementer",
           "counts": {
-            "pass": 0,
-            "rounds": 1
+            "pass": 0
           }
         }
       ]
@@ -722,8 +715,7 @@
             "pluginContract": 0,
             "updateState": "none"
           },
-          "pass": 0,
-          "rounds": 0
+          "pass": 0
         }
       },
       "designGate": {
@@ -922,8 +914,7 @@
             "updateState": "none"
           },
           "handoffCommit": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
-          "pass": 1,
-          "rounds": 0
+          "pass": 1
         },
         "reviewer": {
           "claim": {
@@ -945,8 +936,7 @@
             "pluginContract": 46,
             "updateState": "none"
           },
-          "pass": 1,
-          "rounds": 0
+          "pass": 1
         }
       },
       "pullRequest": {
@@ -1023,8 +1013,7 @@
             "checkRuns": 0
           },
           "counts": {
-            "pass": 1,
-            "rounds": 0
+            "pass": 1
           }
         }
       ]
@@ -1072,7 +1061,6 @@
           },
           "handoffCommit": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
           "pass": 2,
-          "rounds": 1,
           "backwardMoves": {
             "reviewing-implementing": 1
           }
@@ -1097,8 +1085,7 @@
             "pluginContract": 46,
             "updateState": "none"
           },
-          "pass": 2,
-          "rounds": 1
+          "pass": 2
         }
       },
       "pullRequest": {
@@ -1193,8 +1180,7 @@
             "toldState": "behind"
           },
           "counts": {
-            "pass": 2,
-            "rounds": 1
+            "pass": 2
           }
         }
       ]
@@ -1247,8 +1233,7 @@
             "pluginContract": 46,
             "updateState": "none"
           },
-          "pass": 0,
-          "rounds": 0
+          "pass": 0
         }
       },
       "slot": {
@@ -1306,8 +1291,7 @@
           "givenEntry": 1,
           "phaseEntryRole": "implementer",
           "counts": {
-            "pass": 0,
-            "rounds": 0
+            "pass": 0
           }
         }
       ]
@@ -1367,8 +1351,7 @@
           "phaseEntry": 1,
           "phaseEntryRole": "checker",
           "counts": {
-            "pass": 0,
-            "rounds": 0
+            "pass": 0
           }
         }
       ]
@@ -1406,8 +1389,7 @@
               }
             }
           },
-          "pass": 0,
-          "rounds": 0
+          "pass": 0
         }
       },
       "designGate": {
@@ -1444,8 +1426,7 @@
           "claim": "legion-legion-legion-241-checker",
           "holdReason": "escalated",
           "counts": {
-            "pass": 0,
-            "rounds": 0
+            "pass": 0
           }
         }
       ]
@@ -1454,11 +1435,11 @@
   "pendingStatusWrites": [],
   "heldOutboxRows": [
     {
-      "id": 3,
+      "id": 4,
       "kind": "supervise",
       "issue": "LEGION-208",
       "waitedSeconds": 150,
-      "waitsOn": 2
+      "waitsOn": 3
     }
   ],
   "wakesWaiting": [
@@ -1893,10 +1874,10 @@
     "worker_background_hours": 6,
     "pod_update_max_open_rounds": 6,
     "pod_update_rounds_per_minute": 2,
-    "review_round_cap": 4,
     "controller": "daemon",
     "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
+    "consumer_names": "fresh",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"

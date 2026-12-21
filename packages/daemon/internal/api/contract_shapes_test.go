@@ -1480,6 +1480,64 @@ func TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes(t *testing.T) {
 	shapeGate(t, packageEntryFixtures)
 }
 
+// A worker's last turn start arrived with contract 86. Both the served state and its frozen
+// record omit it at 85 and carry it at 86. The issue-record answer, which arrived at 193, serves
+// and records the same field. The fixture includes the daemon's recorded working claim of
+// LEGION-207, so the route reads a real timestamp rather than an empty optional field.
+func TestWorkerLastTurnStartArrivesAtContract86(t *testing.T) {
+	const statePath = "issues.*.workers.*.claim.lastTurnStart"
+	const recordPath = "workers.*.claim.lastTurnStart"
+	records := loadContractShapes(t)
+	for _, caller := range callerKinds {
+		t.Run(caller.name, func(t *testing.T) {
+			served := servedShapes(t, caller)
+			for _, tc := range []struct {
+				contract int
+				answer   AnswerID
+				path     string
+				want     bool
+			}{
+				{85, AnswerState, statePath, false},
+				{86, AnswerState, statePath, true},
+			} {
+				key := shapeKey{contract: tc.contract, answer: tc.answer}
+				actual, ok := served[key]
+				if !ok {
+					t.Fatalf("contract %d, %s: caller served no answer", tc.contract, tc.answer)
+				}
+				record, ok := records[key]
+				if !ok {
+					t.Fatalf("contract %d, %s: no frozen record", tc.contract, tc.answer)
+				}
+				if got := slices.Contains(actual.paths, tc.path); got != tc.want {
+					t.Errorf("contract %d, %s: served %q = %t, want %t", tc.contract, tc.answer, tc.path, got, tc.want)
+				}
+				if got := slices.Contains(record.KeyPaths, tc.path); got != tc.want {
+					t.Errorf("contract %d, %s: record describes %q = %t, want %t", tc.contract, tc.answer, tc.path, got, tc.want)
+				}
+			}
+			// A missing contract-86 key is the original fault. The gate must name it.
+			key := shapeKey{contract: 86, answer: AnswerState}
+			broken := records[key]
+			broken.KeyPaths = slices.DeleteFunc(slices.Clone(broken.KeyPaths), func(path string) bool { return path == statePath })
+			if problems := shapeProblems(key, served[key], broken); !slices.ContainsFunc(problems, func(problem string) bool {
+				return strings.Contains(problem, statePath)
+			}) {
+				t.Fatalf("removing %q from contract 86 produced %v, want the gate to name the missing key", statePath, problems)
+			}
+			if caller.reaches(193) {
+				key = shapeKey{contract: 193, answer: AnswerIssueRecord}
+				actual, servedOK := served[key]
+				record, recorded := records[key]
+				if !servedOK || !recorded || !slices.Contains(actual.paths, recordPath) || !slices.Contains(record.KeyPaths, recordPath) {
+					t.Errorf("contract 193, issue-record: served=%t recorded=%t, paths=%v, record=%v; want %q in both",
+						servedOK, recorded, actual.paths, record.KeyPaths, recordPath)
+				}
+			}
+		})
+	}
+}
+
 // shapeGate is the case above over the registry in use, its entries' fixtures read from dir:
 // packageEntryFixtures for the entries this package registers, and a directory of test data for
 // a test registry's (TestTheGateComposesATestRegistrysEntriesInItsStampedOrder).

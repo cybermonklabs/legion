@@ -489,20 +489,15 @@ func TestATaskSentAgainKeepsItsSentenceUntilATurnRunsItToItsResult(t *testing.T)
 }
 
 // The drop of a death's waiting relaunch by a report that finds the process running clears only a
-// cause that relaunch left pending (dropOutlivedRelaunch, Claim.PendingCause). A death of a ready
-// claim holding nothing charged its relaunch's launch failure and recorded died pending, so the
-// drop clears the cause, and sets the launch failures to 0 over the agent already up, as the
-// dropped relaunch's ready would. The end of a start by Oh My Pi's own lookup that never
-// registered is one the policy charges nothing (endOutcome, Charges): its relaunch recorded no
-// cause, and the cause pending is the earlier death's that this start is the relaunch of, so the
-// drop leaves it, and the start, still coming up, keeps that death's launch failure until its own
-// ready.
+// cause that relaunch left pending (dropOutlivedRelaunch, Claim.PendingCause). The end of a start
+// by Oh My Pi's own lookup that never registered is one the policy charges nothing (endOutcome,
+// Charges): its relaunch recorded no cause, and the cause pending is the earlier death's that this
+// start is the relaunch of, so the drop leaves it, and the start, still coming up, keeps that
+// death's launch failure until its own ready. A death whose relaunch did leave its cause pending is
+// TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath's.
 //
-// The negative controls: dropOutlivedRelaunch leaving the cause pending fails the first row (and
-// every row of TestASweepReportThatFindsTheProcessRunningDropsTheWaitingRelaunchOfItsDeath), and
-// dropOutlivedRelaunch clearing died pending whatever the policy says of the end fails the second;
-// dropOutlivedRelaunch without its reset fails the first row at its count after the report, and
-// the reset made whatever the kept agent's state fails the second.
+// The negative controls: dropOutlivedRelaunch clearing died pending whatever the policy says of the
+// end fails this test, and so does its reset made whatever the kept agent's state.
 func TestADroppedDeathRelaunchClearsOnlyTheCauseItsDeathLeftPending(t *testing.T) {
 	t.Parallel()
 	// pending fails unless the claim and the store each count failures launch failures and hold
@@ -527,37 +522,22 @@ func TestADroppedDeathRelaunchClearsOnlyTheCauseItsDeathLeftPending(t *testing.T
 				held, c.DeathCharged)
 		}
 	}
-	t.Run("a death of a ready claim holding nothing", func(t *testing.T) {
-		h := pacedHarness(t, wakeRate)
-		h.reach(StateReady)
-		queueAhead(h, 1)
-		h.observe(runtime.Gone)
-		if c := h.claim(); c.Budgets.LaunchFailures != 1 || c.PendingCause != CauseDied {
-			t.Fatalf("the death's relaunch left %d launch failures and %q pending, want its one charge and %q", c.Budgets.LaunchFailures,
-				c.PendingCause, CauseDied)
-		}
-		running(t, h)
-		pending(t, h, "after the report", 0, "")
-		h.wantState(StateReady)
+	c := byIDQueued(1)
+	c.PendingCause = CauseDied
+	r := newByIDRig(t, c, func(h *harness) {
+		olderLauncher(h)
+		h.pace = pacedDeps(wakeRate)
+		h.pace(&h.deps)
 	})
-	t.Run("the end of a start by Oh My Pi's own lookup that never registered, which is charged nothing", func(t *testing.T) {
-		c := byIDQueued(1)
-		c.PendingCause = CauseDied
-		r := newByIDRig(t, c, func(h *harness) {
-			olderLauncher(h)
-			h.pace = pacedDeps(wakeRate)
-			h.pace(&h.deps)
-		})
-		r.startByAgentLookup()
-		queueAhead(r.harness, 1)
-		r.observe(runtime.Gone)
-		if ends := r.records.prefixed(unchargedEndLine); len(ends) != 1 {
-			t.Fatalf("the end was logged %d times by %q, want once: an end charged nothing", len(ends), unchargedEndLine)
-		}
-		pending(t, r.harness, "after the end", 1, CauseDied)
-		running(t, r.harness)
-		pending(t, r.harness, "after the report", 1, CauseDied)
-	})
+	r.startByAgentLookup()
+	queueAhead(r.harness, 1)
+	r.observe(runtime.Gone)
+	if ends := r.records.prefixed(unchargedEndLine); len(ends) != 1 {
+		t.Fatalf("the end was logged %d times by %q, want once: an end charged nothing", len(ends), unchargedEndLine)
+	}
+	pending(t, r.harness, "after the end", 1, CauseDied)
+	running(t, r.harness)
+	pending(t, r.harness, "after the report", 1, CauseDied)
 }
 
 // A report that finds an agent already up running while the relaunch of the death it ends waits

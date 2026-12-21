@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -25,7 +26,8 @@ func (w *workflowRuntime) useRankWake() {
 
 // engineConfig is the workflow engine's configuration from the daemon's and the review App's bot
 // login from its boot lease: its own project's production_check is the role that works the checks
-// a merge opens (empty, it opens none), its own project's default steps are what an issue whose
+// a merge opens (empty, it opens none), its own project's review_on_github says whether a review of
+// the review App decides a round, its own project's default steps are what an issue whose
 // owner gives no plan runs, the file's deployment (config.Config.Deployment: Legion's own roles of
 // a step and each role of `roles`, each with its type, its model and its harness, and the listed
 // models) is the engine's, which a stored step takes the type of its role from, through
@@ -36,24 +38,36 @@ func (w *workflowRuntime) useRankWake() {
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
-		Project: cfg.Project, Steps: cfg.Gates.Steps(), ReviewRoundCap: cfg.ReviewRoundCap,
+		Project: cfg.Project, Steps: cfg.Gates.Steps(),
 		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
 		Deployment:          cfg.Deployment(),
 		ReviewAppLogin:      reviewAppLogin,
+		CommentReviews:      project.CommentReviews,
 		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
 		WorkspaceDir: engineWorkspaceDir(cfg),
 	}
 }
 
-// composeWorkflow is the workflow engine over records from engineCfg, its admission from cfg on
-// the daemon's one clock (workflowAdmission), and the chain every fact applies through
-// (admit.Handlers): the composition openWorkflow boots with. The runtime rig of the kept-facts
-// tests composes its handlers with it too, so it runs the daemon's own chain.
-func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow.Config, clock func() time.Time, log *slog.Logger) (*workflow.Engine, *admit.Admission, []intake.Handler) {
-	engine := workflow.New(records, engineCfg, log)
+// promptReview is the review the daemon's own project's reviewer submits on GitHub, which boot
+// composes the reviewer's and the merger's texts for (prompts.NewForReview), as the engine judges
+// that project's reviews by it (engineConfig).
+func promptReview(cfg config.Config) prompts.Review {
+	if cfg.Projects[cfg.Project].CommentReviews {
+		return prompts.ReviewComment
+	}
+	return prompts.ReviewApprove
+}
+
+// composeWorkflow is the workflow engine over records from engineCfg and the workflow core core
+// builds over it (workflow.CoreDoor), its admission from cfg on the daemon's one clock
+// (workflowAdmission), and the chain every fact applies through (admit.Handlers): the composition
+// openWorkflow boots with. The runtime rig of the kept-facts tests composes its handlers with it
+// too, so it runs the daemon's own chain.
+func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow.Config, core workflow.CoreDoor, clock func() time.Time, log *slog.Logger) (*workflow.Engine, *admit.Admission, []intake.Handler) {
+	engine := workflow.New(records, engineCfg, log, core)
 	admission := workflowAdmission(records, engine, cfg, clock, log)
 	return engine, admission, admit.Handlers(records, cfg.Project, engine, admission)
 }

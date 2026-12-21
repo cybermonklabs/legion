@@ -25,6 +25,10 @@ const copyWorkRevset = `(::@ ~ ::(remote_bookmarks() | tags())) ~ (empty() & des
 // working copies with it, and the session's end removes them (RemoveSessionCopies).
 const AgentEnv = "LEGION_AGENT"
 
+// SlowCommandTimeoutEnv carries the deployment's positive slow-command timeout as a Go duration.
+// If it is absent, `legion working-copy` uses its default command budget.
+const SlowCommandTimeoutEnv = "LEGION_SLOW_COMMAND_TIMEOUT"
+
 // agentCopyMarker stands between the name of a branch's working copy (<KEY> for the issue's own
 // branch, <KEY>.<part> for a task's, workspaceName) and the agent session whose copy it is, in
 // the copy's directory and jj workspace name: <KEY>.agent.<agent>. Each agent session works in a

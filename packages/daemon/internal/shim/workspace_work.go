@@ -39,8 +39,9 @@ func (s *shim) workspaceWork(request shimwire.WorkspaceWork) {
 // agent left there as well. The read leaves out the request's merged heads and their ancestors
 // (shimwire.WorkspaceWork.MergedHeads), the commits of the issue's merged pull requests that a
 // squash merge left on no branch of origin. It answers the working copy's commit, whether that
-// commit holds a change, and every work commit (workspace.WorkRevset less those heads), newest
-// first; the one thing it writes is jj's snapshot of each working copy.
+// commit holds a change, and every work commit (workspace.WorkRevset less those heads and less what
+// origin's refs reach in Git, workspace.ReadWork), newest first; the one thing it writes is jj's
+// snapshot of each working copy.
 func (s *shim) readWorkspaceWork(request shimwire.WorkspaceWork) (head string, changed bool, work []string, err error) {
 	opened, done, err := s.openWorkspace(time.Duration(request.TimeoutMs) * time.Millisecond)
 	if err != nil {

@@ -19,13 +19,14 @@ type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
 	// Claim identifies the worker's stored run where it uses a claim other than the role's own.
-	Claim   claim.Token `json:"claim,omitempty"`
-	Phase   phase.Phase `json:"phase,omitempty"`
-	Summary string      `json:"summary,omitempty"`
-	Verdict string      `json:"verdict,omitempty"`
-	Version int         `json:"version,omitempty"`
-	Reason  string      `json:"reason,omitempty"`
-	Topic   string      `json:"topic,omitempty"`
+	Claim      claim.Token    `json:"claim,omitempty"`
+	Phase      phase.Phase    `json:"phase,omitempty"`
+	Summary    string         `json:"summary,omitempty"`
+	Verdict    string         `json:"verdict,omitempty"`
+	Version    int            `json:"version,omitempty"`
+	Reason     string         `json:"reason,omitempty"`
+	Topic      string         `json:"topic,omitempty"`
+	Obligation *ObligationRef `json:"obligation,omitempty"`
 	// Failure is why the claim failed, carried by the notices of a claim's failure and by no
 	// other kind (validateOutboxPayload): the hold a phase worker's failed claim puts its issue
 	// in and the worker-died that names the death (workflow's claimFailed). It is absent where
@@ -149,8 +150,8 @@ type Notice struct {
 	// carries none.
 	Held []HeldIssue `json:"held,omitempty"`
 	// Silent is every issue of the project whose phase worker is one nothing will prompt
-	// (workflow.SilentPhaseWorker), and every one whose worker's own
-	// report of background work has stood past its bound, which the daemon never prompts
+	// (workflow.SilentPhaseWorker), and every one whose worker's own session has reported
+	// background work running for longer than its bound, which the daemon never prompts
 	// (workflow.BackgroundStalledWorker, SilentIssue.BackgroundSince), as admission derives the
 	// list (admit.Admission.silentWorkers). Only a tick controller notice carries it, as Blocked
 	// does: the tick is the turn that posts the day's report, and a tick with nothing silent
@@ -221,6 +222,27 @@ type Notice struct {
 	// (validateOutboxPayload). The notice is delivered only while that run is open: a notice of a
 	// run that ended is stale, and the daemon's executor finishes it undelivered.
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
+}
+
+// validateObligation refuses a notice of issue whose obligation is incomplete, a core obligation
+// owner notice without its obligation or without a recipient claim of issue's project, and a claim
+// on any other kind.
+func (n Notice) validateObligation(issue string) error {
+	if err := n.Obligation.validate(); err != nil {
+		return err
+	}
+	if n.Kind != CoreObligationOwnerNotice {
+		if n.Claim != "" {
+			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
+		}
+		return nil
+	}
+	project, ok := n.Claim.Project()
+	_, _, valid := n.Claim.Cut()
+	if !ok || !valid || !claim.KeyOfProject(project, issue) || n.Obligation == nil {
+		return fmt.Errorf("a core obligation owner notice requires its obligation and a recipient claim of the same project")
+	}
+	return nil
 }
 
 // NoticeStep is one run of a step of an issue as an owner-step notice names it: the place of the
@@ -605,10 +627,13 @@ func (b BlockedIssue) MarshalJSON() ([]byte, error) {
 // It lives here beside BlockedIssue, below its reader, for the same reason that one does: one
 // shape of the fact, named where every reader of the notice can see it.
 //
-// BackgroundSince is set on an entry of the other kind alone: a worker whose own session's
-// report of background work has stood past `worker_background_hours`
-// (workflow.BackgroundStalledWorker), which the daemon tells of and never prompts. It is the
-// moment of that report (RoleClaim.ActivityAt), and absent from a plain silence's entry.
+// BackgroundSince is set on an entry of the other kind alone: a worker whose own session has
+// reported background work running for longer than `worker_background_hours`
+// (workflow.BackgroundStalledWorker), which the daemon tells of and never prompts. It is when the
+// session first reported that work running, in the stretch of reports that have each said it runs
+// since (RoleClaim.ActivityBackgroundSince): the newest report is no measure, since a session
+// reports at every turn's end and on each change of what it reads. It is absent from a plain
+// silence's entry.
 //
 // Silent is text rather than a number of seconds or a time.Duration, and it is
 // time.Duration.String's own text rounded to the minute ("2h30m0s"): the controller reads this

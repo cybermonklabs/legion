@@ -251,7 +251,7 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 		}
 	}
 	for _, c := range group {
-		slot := claimSlot(c)
+		slot := c.Slot()
 		if named(podWaitKey{role: c.Role, slot: slot}) || podOf(podLocator(c)) != pod {
 			continue
 		}
@@ -266,7 +266,7 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 }
 
 // awaitingPodClaim is a claim awaitingPodClaims takes, with the slot its process runs in
-// (claimSlot) and what the pod lacks of it (startPodLack), as the one read that took it answered.
+// (supervise.Claim.Slot) and what the pod lacks of it (startPodLack), as the one read that took it answered.
 type awaitingPodClaim struct {
 	claim supervise.Claim
 	slot  claim.Agent
@@ -275,34 +275,20 @@ type awaitingPodClaim struct {
 
 // awaitingPodClaims is each claim of group that records no process and whose launch waits on pod
 // (supervise.Claim.AwaitsPod) because the pod was built without its role or the slot its token
-// names (startPodLack, claimSlot, running no `legion working-copy`: a claim's launch waits for no
-// such command), in the group's order, with that slot and that lack, each read once of the claim
-// (awaitingPodClaim). A claim is judged by the role of its step (the zero podPlanRoles): the walk's
-// reading of the plan judges a role by its slot for the waiting starts alone
-// (podPlanRoles.judged). waitingRoles names each claim with the lack that took it. waitBegan reads
-// the same rule of a claim itself. A claim that waits only for its review role's recorded review
-// commits is no claim of this selector: waitingRoles names it apart, and waitBegan dates it.
+// names. It reads the claim's slot and role once. The caller handles claims waiting for
+// a review commit separately. A claim's launch does not run `legion working-copy`.
 func awaitingPodClaims(rt runtime.Runtime, issue, pod string, group []supervise.Claim) []awaitingPodClaim {
 	var claims []awaitingPodClaim
 	for _, c := range group {
 		if c.Locator != nil || podOf(c.AwaitsPod) != pod {
 			continue
 		}
-		slot := claimSlot(c)
+		slot := c.Slot()
 		if lack := startPodLack(rt, issue, pod, slot, c.Role, false, podPlanRoles{}); lack.Any() {
 			claims = append(claims, awaitingPodClaim{claim: c, slot: slot, lack: lack})
 		}
 	}
 	return claims
-}
-
-// claimSlot is the slot of its pod that c's process runs in (claim.Token.Slot), and its role's own
-// name where the token names no slot, as a start of an issue's role runs in its role's slot.
-func claimSlot(c supervise.Claim) claim.Agent {
-	if slot, ok := c.Token.Slot(); ok {
-		return slot
-	}
-	return claim.Agent(c.Role)
 }
 
 // tellWaitOnce queues one pod-wait-held notice of issue of each wait of waiting, a role, the slot

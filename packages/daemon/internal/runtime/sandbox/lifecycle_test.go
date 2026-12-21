@@ -11,7 +11,6 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -364,7 +363,6 @@ func TestAnIssueSandboxReadmittedSinceItsDeleteWasDecidedStays(t *testing.T) {
 	store.readmit = func() { loc = g.spawn(spec) }
 	g = newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeSuspended, oldTree)},
 		withOptions(func(o *Options) { o.Store = store }))
-	g.dyn.PrependReactor("patch", "sandboxes", applySandboxPatches(&versionedTracker{ObjectTracker: generationTracker{g.dyn.Tracker()}}))
 	g.dyn.PrependReactor("delete", "sandboxes", fenceSandboxDeletes(g))
 	store.close(testTree)
 	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
@@ -413,18 +411,4 @@ func (s *readmittingStore) TreeLive(ctx context.Context, project, tree string) (
 		})
 	}
 	return s.fakeStore.TreeLive(ctx, project, tree)
-}
-
-// versionedTracker stores a Sandbox patch under a new resourceVersion, as the API server does for
-// every write; the fake's tracker leaves the version alone.
-type versionedTracker struct {
-	k8stesting.ObjectTracker
-	writes atomic.Int64
-}
-
-func (t *versionedTracker) Patch(gvr schema.GroupVersionResource, obj k8sruntime.Object, ns string, opts ...metav1.PatchOptions) error {
-	if object, err := metaOf(obj); err == nil && gvr == sandboxGVR {
-		object.SetResourceVersion(fmt.Sprintf("rv-%d", t.writes.Add(1)))
-	}
-	return t.ObjectTracker.Patch(gvr, obj, ns, opts...)
 }

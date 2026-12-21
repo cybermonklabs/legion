@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -40,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // agentSandbox is the Agent Sandbox a cluster must have installed for the runtime (LEGION-206
@@ -191,8 +193,16 @@ func logPlugins(log *slog.Logger, plugins *runtime.PluginInstall, source string)
 // openSupervision hands the factory the address every pod dials (shimAddress).
 func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan) error {
 	p.stream = "tcp://" + net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.WorkerStreamPort))
+	// The holder a launch tells of a gateway-class mark it could not write through (launchMarks),
+	// made here and bound once the workflow is open: the factory is built before the workflow
+	// exists (daemon.run). A replaced runtime is handed it through the test's own seam, so a
+	// runtime that stands in for the Sandbox runtime's launch calls the daemon's own.
+	p.launchMarks = &launchMarks{}
 	if o.runtime != nil {
 		p.newRuntime, p.probe = o.runtime, o.probe
+		if o.launchMarkRefused != nil {
+			o.launchMarkRefused(p.launchMarks.refused)
+		}
 		return nil
 	}
 	boot, err := sandboxBootOf(cfg, reads)
@@ -225,9 +235,14 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
+	opts.LaunchMarkRefused = p.launchMarks.refused
 	opts.Paused = p.pauseFlag.paused
-	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, p.repositories.liveRepositories, cfg.RepositoryRenames,
-		cfg.Project, p.installed, p.left, o.githubAPI, p.memoryGuardKills, p.volumeReports, nil)
+	// A test's own edit of them (overrides.editSandboxOptions), none in production.
+	if o.editSandboxOptions != nil {
+		o.editSandboxOptions(&opts)
+	}
+	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames,
+		p.installed, p.left, o.githubAPI, p.memoryGuardKills, p.volumeReports, nil)
 	p.clusterCheck = boot.clusterCheck
 	p.claimsCheck = func(ctx context.Context, st *store.Store) error {
 		legacy, err := st.HasLegacySandboxClaims(ctx, p.project)
@@ -246,8 +261,6 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 		}
 		return sandboxed.ProbeImage(ctx, boot.probe)
 	}
-	// A live proof whose roles run a stub agent, never Oh My Pi, stands in for the image probe
-	// (overrides.probe); the runtime it is handed is still the one built above.
 	if o.probe != nil {
 		p.probe = o.probe
 	}
@@ -433,8 +446,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Sandbox:    sandboxConfig(k.Sandbox),
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
-		Dispatch:               credential,
-		ControllerOnlyExchange: cfg.ControllerOnlyExchange,
+		Dispatch: credential,
 		// With no envoy_token_file, a role's listener credential is its pod's exchange identity,
 		// and a launch into a kept pod built before it waits for the pod's round.
 		ListenerBroker: cfg.ListenerPresentsBrokerToken(),
@@ -491,11 +503,14 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 //   - the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
 //     already pins an Oh My Pi that takes the flag, and the probe requires that image's plugin contract;
 //   - the capability whose role-init prepares the recorded review commits of a review role a
-//     deployment defines (api.DaemonAPIReviewRoles).
+//     deployment defines (api.DaemonAPIReviewRoles);
+//   - the window of contracts whose issue pods were made with gh directories for their task's
+//     owners alone (api.DaemonAPINarrowedGitHub up to api.DaemonAPIInstallationWideGitHub).
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
 		WorkingCopy: api.DaemonAPISessionWorkingCopies(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
-		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles()}
+		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles(),
+		GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the
@@ -564,8 +579,7 @@ func providersSecrets(cfg config.Config, lookup func(string) (string, bool)) []s
 // logs its own outcome (cipher.Client.Login); one that fails is retried by the client, and
 // pod enrollment waits for it. With the block's exchange_audience set, the same client is the
 // machines' Registrar too (newRegistrar), which registers each session a machine asks for its pod:
-// every role's, or under controller_only_exchange the controller's alone
-// (supervise.Deps.ControllerOnlyExchange); unset, the Registrar is nil and no registration is ever
+// every role's; unset, the Registrar is nil and no registration is ever
 // made. The client itself is returned too, read-only, so the state route can show the login's
 // current status (source.State, cipher.Client.LoginStatus). Never part of launchSecrets, so no pod
 // is ever handed the daemon's key, token or credential. Nil, nil, nil without the block.
@@ -580,7 +594,7 @@ func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, s
 }
 
 // secretsBrokerClient is the HTTP client of the daemon's agent-secrets login (newSecretsLogin):
-// a 30 s bound on each call, over http.DefaultTransport with a record of each TLS handshake
+// a 30 s bound on each call, over clientBase with a record of each TLS handshake
 // timeout it meets (tlsTimeouts), which hands the call the transport's own error. Every call this
 // client makes to the broker carries a Proof header of its own, so a 3xx answered for the broker -
 // by the broker, or by anyone who can answer for it - must not hand that proof to a host this
@@ -589,7 +603,7 @@ func newSecretsLogin(cfg config.Config, log *slog.Logger) (supervise.Enroller, s
 func secretsBrokerClient() *http.Client {
 	return &http.Client{
 		Timeout:       30 * time.Second,
-		Transport:     tlstimeout.Transport(http.DefaultTransport, tlsTimeouts),
+		Transport:     tlstimeout.Transport(clientBase, tlsTimeouts),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
@@ -667,41 +681,8 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 	return corev1.ResourceRequirements{Requests: requests, Limits: limits}, nil
 }
 
-// sandboxRuntime builds the Agent Sandbox runtime, whose informers run for ctx (supervision's
-// lifetime), over the worker stream and with the workflow's App tokens as every pod's provisioning
-// token source (the implement App's, minted for the repository it provisions) and every tree
-// role's gh bundle (appauth.GitHubBundles, minted as the App the role acts as on its issue, which
-// roleApps, the boot's one reader of a claim's App, names: the App of each role the deployment
-// defines, or of the type of a role the plan of the claim's issue defines, read from the store; a
-// directory for each owner of a repository the claim works that the role's App is installed on,
-// read from GitHub at every bundle, the claim's repositories beside the pod's read from the
-// records of dispatchProject (claimRepositoriesOf), and one for each owner a configured rename
-// moved a repository away from while served answers the name it moved to is served), with the
-// controller's own bundle beside it
-// (appauth.ControllerCredential), which a controller's launch and its refresh both ask by owner,
-// naming the repositories live answers (repositories.liveRepositories),
-// and the directory set those directories are compared with (appauth.GitHubDirs), which the
-// runtime reads a running pod's gh projection against — a pod lacking an owner's directory
-// holds no token of that owner (sandbox's movedGhDirs) — the three over two records of what
-// the bundles found, both the plan's own (plan.installed, plan.left): the owners each App's
-// last bundle read installed (appauth.Installed),
-// which is what the drift check may honestly compare a pod against without a call to GitHub of
-// its own, and the directories the mints found GitHub refuses (appauth.LeftOut), so the set
-// a pod is compared against is the set a mint produces and an owner left out of every bundle of
-// the Apps that pod runs is named by no comparison of it — the roles the runtime asks for being
-// its pod's own, so the implement App's refusal of an owner costs the controller's pod, which
-// runs the review App alone, nothing — with
-// serving as the rule every provisioning token's repository is read through
-// (repositories.serving, the repository state's own, so a configured rename's mint follows the
-// owner whose installation holds the repository now), with the repositories the project works as
-// the ones its repository caches follow (cached: those of its live issue records and of the
-// launches since their last read, workflowRuntime.cacheRepositories), and registers its launcher
-// acceptor on the stream listener. A daemon with no GitHub Apps hands it no
-// tokens, and sandbox.New's own refusal names what is missing. Boot has already run the cluster
-// check (plan.clusterCheck): Agent Sandbox is installed and no Sandbox of a layout before this
-// one — per-claim pods, or issue pods on one tree volume — remains. githubAPI is GitHub's REST
-// root ("" is https://api.github.com), which the shared public leak check is read under
-// (leakCheckSource).
+// sandboxRuntime builds the Sandbox runtime with installation-wide role and controller tokens,
+// repository routing, the cache source, and the shared credential drift records.
 //
 // kills is the memory guards' kill holder (memoryGuardKills).
 //
@@ -714,12 +695,12 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 // factory built and put into opts.LeakCheck, so the test checks that reader and not one it built
 // itself (controllerSweepKindRuntime).
 func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Repository) bool,
-	serving func(ghrepo.Repository) ghrepo.Repository, live func() []ghrepo.Repository, renames ghrepo.Renames, dispatchProject string,
+	serving func(ghrepo.Repository) ghrepo.Repository, renames ghrepo.Renames,
 	installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
 	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories = listener, address, st, cached
+		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
 		// The boot's one reader of a role's App, which the credential and each walk's memo of
 		// bundles read alike: the deployment's roles, and a role of an issue's plan from the store.
 		opts.RoleApps = roleApps
@@ -756,11 +737,13 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 			// (appauth.LeftOut). Both are the daemon's own (plan.installed, plan.left), which
 			// every launch's addressing reads its role's App's owners out of beside the drift
 			// check.
-			opts.Tokens = newImplementTokens(apps, serving)
-			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.RoleApps, claimRepositoriesOf(st, dispatchProject), opts.Log)
-			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, live, opts.Log)
+			if err := implementLeases(&opts, apps, serving); err != nil {
+				return nil, err
+			}
+			opts.GitHubBundles = appauth.GitHubBundles(apps, served, renames, installed, left, opts.RoleApps, opts.Log)
+			opts.ControllerCredential = appauth.ControllerCredential(apps, served, renames, installed, left, opts.Log)
 			opts.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-				return appauth.GitHubDirs(served, renames, installed, left, live, roles, repo)
+				return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
 			}
 		}
 		rt, err := sandbox.New(ctx, rc, opts)
@@ -969,16 +952,9 @@ func volumeMissing(missing []shimwire.LauncherVolumeMissing) []record.VolumeMiss
 	return kept
 }
 
-// implementTokens is the workflow's implement App as a sandbox's provisioning token source: every
-// pod's workspace-init clones with an installation token naming the repository it fetches alone
-// and narrowed to reading (the read lease's set, appauth's readPermissions, each permission at
-// read: appauth.Tokens.ReadToken), nothing a clone, a fetch or a repository cache could write
-// with. Every refusal is returned as it came, with no second mint: GitHub's trouble
-// (appauth.TransientError, a 5xx or a rate-limited 422), an App with no installation on the owner
-// (appauth.ErrNotInstalled), and an installation that refuses the narrowing — a permission it is
-// not granted, or a repository it does not hold (appauth.ErrNarrowingRefused) — alike. A refused
-// reading lease fails the mint: the owner's write token would answer it with a wider credential,
-// handed to the process that provisions a pod.
+// implementTokens is the workflow's implement App as a sandbox's provisioning token source.
+// Its token reaches the installation at read-only permissions. A refused read lease fails
+// the mint rather than falling back to the owner's write token.
 //
 // It is the one token source the Sandbox runtime's three mint sites share (runtime/sandbox's
 // provision, its gh credential refresh and its repository cache Secret), so the repository a
@@ -1007,11 +983,27 @@ func (t *implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (st
 	if t.serving != nil {
 		repo = t.serving(repo)
 	}
-	lease, err := t.apps.ReadToken(ctx, appauth.Implement, repo.Owner(), []string{repo.Name()})
+	lease, err := t.apps.ReadToken(ctx, appauth.Implement, repo.Owner())
 	if err != nil {
 		return "", err
 	}
 	return lease.Token, nil
+}
+
+// implementLeases gives opts the implement App's leases through apps, with serving as the map a
+// mint's repository goes through (newImplementTokens): the provisioning token a pod clones with
+// (sandbox.Options.Tokens), and the reader of origin's branches and tags that every workspace read
+// listing work is weighed against (sandbox.Options.OriginTips), which presents the same token. The
+// reader reaches the deployment's git origin (opts.GitBaseURL, trusting opts.GitCA for it alone, as
+// a pod's git does), so a bundle that holds no certificate is refused here, at boot.
+func implementLeases(opts *sandbox.Options, apps appauth.Tokens, serving func(ghrepo.Repository) ghrepo.Repository) error {
+	tokens := newImplementTokens(apps, serving)
+	originTips, err := workspace.NewOriginTips(workspace.GitOrigin{Base: opts.GitBaseURL}, opts.GitCA, tokens.Token)
+	if err != nil {
+		return fmt.Errorf("the reader of origin's branches and tags: %w", err)
+	}
+	opts.Tokens, opts.OriginTips = tokens, originTips
+	return nil
 }
 
 // leakCheckSource is the daemon's reader of the shared public leak check the deployment names
@@ -1036,11 +1028,9 @@ func leakCheckSource(apps appauth.Tokens, githubAPI string, setting leakguard.Se
 	return source
 }
 
-// leakCheckToken mints the token the shared public leak check is read with: the implement App's
-// read lease naming repository alone (appauth.Tokens.ReadToken, whose read permissions hold all a
-// tarball read needs). It mints nothing else: an installation that refuses that lease is refused,
-// with no wider token in its place, since the owner's own write token would add only what a
-// tarball read never uses.
+// leakCheckToken mints the implement App's installation-wide read lease for the shared public leak
+// check (appauth.Tokens.ReadToken). An installation that refuses the lease is refused without
+// falling back to the owner's write token.
 //
 // The error's text is the cause sentence's own words after leakguard.RefusalPrefix
 // (leakguard.Source.Token): GitHub refusing the reading permissions (appauth.NarrowingRefused) is
@@ -1049,7 +1039,7 @@ func leakCheckSource(apps appauth.Tokens, githubAPI string, setting leakguard.Se
 // owner.
 func leakCheckToken(apps appauth.Tokens, repository ghrepo.Repository) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
-		lease, err := apps.ReadToken(ctx, appauth.Implement, repository.Owner(), []string{repository.Name()})
+		lease, err := apps.ReadToken(ctx, appauth.Implement, repository.Owner())
 		switch {
 		case err == nil:
 			return lease.Token, nil
@@ -1059,4 +1049,174 @@ func leakCheckToken(apps appauth.Tokens, repository ghrepo.Repository) func(cont
 			return "", fmt.Errorf("the daemon could not mint its read-only token for %s: %w", repository, err)
 		}
 	}
+}
+
+// launchMarks is the seam between the Kubernetes runtime, which prepareSandbox builds before the
+// workflow opens, and the workflow's queue of a gateway_class row: the runtime's launch tells it of
+// each gateway-class mark that is due on its pod (sandbox.Options.LaunchMarkRefused), and the boot
+// binds it to the workflow's queue the moment the workflow is open (plan.launchMarks, daemon.run),
+// before the runtime is built. A daemon under `runtime: kubernetes` always opens the workflow
+// (config's checkKubernetesKeys refuses a file that names no dispatch_url), so only a boot that
+// skipped the bind leaves it unbound, and an unbound holder logs each word it drops.
+//
+// The launch's word never waits on the store: refused hands it to the holder's own drainer, which
+// queues each target's row and, where the queue fails, tries it again until it lands or the
+// daemon stops (drain). The holder owns that retry from the moment refused returns.
+type launchMarks struct {
+	queue func(context.Context, ...runtime.GatewayClassTarget) error
+	log   *slog.Logger
+	// mu guards pending and closed. pending holds each word refused took and the drainer has not
+	// taken yet, one per target, so a burst of words waits in full whatever its size and a target
+	// told twice before its row is queued is queued once. closed is set, under mu, on every way the
+	// drainer ends, before its last read of pending: a word refused sees after that is logged at
+	// Error at once, and every word that went in before it is queued or logged by that read.
+	// ready wakes the drainer when refused adds a word.
+	mu      sync.Mutex
+	pending map[runtime.GatewayClassTarget]struct{}
+	order   []runtime.GatewayClassTarget
+	closed  bool
+	ready   chan struct{}
+}
+
+const (
+	// launchMarksTry bounds one queue of a word's row before the store's commit grace (a second for
+	// the commit's reply and one for a lost reply's outcome, pg's commitReplyBound and
+	// outcomeReadBound), so a try takes 12 s at the most; launchMarksPause is the pause before the
+	// next. The drainer's stop ends a try in flight at once, the store's grace apart.
+	launchMarksTry   = 10 * time.Second
+	launchMarksPause = time.Second
+)
+
+// bind gives the holder the workflow's queue of gateway_class rows
+// (workflowRuntime.enqueueGatewayClass) and the log a word's fate is told in, and starts its drainer
+// on ctx. It answers the drainer's stop, which closes intake, ends the drainer and waits for it to
+// return (workflowRuntime.stopGatewayClassMarks); so no queue starts after the stop begins. A word
+// the drainer had not queued is logged at Error, and the daemon's next start finds its mark among
+// its differences (queueGatewayClassBoot). The drainer also ends, the same way, when ctx ends.
+func (m *launchMarks) bind(ctx context.Context, queue func(context.Context, ...runtime.GatewayClassTarget) error, log *slog.Logger) (stop func()) {
+	m.queue, m.log = queue, log
+	m.pending = map[runtime.GatewayClassTarget]struct{}{}
+	m.ready = make(chan struct{}, 1)
+	draining, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.drain(draining)
+	}()
+	return sync.OnceFunc(func() {
+		m.close()
+		cancel()
+		<-done
+	})
+}
+
+// refused hands the drainer one gateway_class row to queue for target, the launch's issue or the
+// controller, naming the uid of the Sandbox the launch wrote (none for a create whose answer the
+// launch never read), and returns at once, so the launch waits on no store: the row, queued in a
+// transaction of its own that wakes its lane as it commits, lands the mark at the row's pace
+// whatever becomes of the launch and its budget. A word the holder cannot take (unbound, or its
+// drainer ended) is logged at Error with the target, and the next start of the daemon finds that
+// mark among its differences (queueGatewayClassBoot).
+func (m *launchMarks) refused(_ context.Context, target runtime.GatewayClassTarget) {
+	if m.queue == nil {
+		slog.Default().Error("daemon: the gateway-class write a launch could not make was not queued: the holder of the launch's word was never bound to the workflow (daemon.go, plan.launchMarks.bind)",
+			"issue", target.Issue, "controller", target.Controller, "uid", target.SandboxUID)
+		return
+	}
+	m.mu.Lock()
+	closed := m.closed
+	if !closed {
+		if _, waiting := m.pending[target]; !waiting {
+			m.pending[target] = struct{}{}
+			m.order = append(m.order, target)
+		}
+	}
+	m.mu.Unlock()
+	if closed {
+		m.drop(target)
+		return
+	}
+	select {
+	case m.ready <- struct{}{}:
+	default:
+	}
+}
+
+// close closes the holder's intake: refused logs every later word at Error.
+func (m *launchMarks) close() {
+	m.mu.Lock()
+	m.closed = true
+	m.mu.Unlock()
+}
+
+// next takes the oldest word waiting, false where none is.
+func (m *launchMarks) next() (runtime.GatewayClassTarget, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.order) == 0 {
+		return runtime.GatewayClassTarget{}, false
+	}
+	target := m.order[0]
+	m.order = m.order[1:]
+	delete(m.pending, target)
+	return target, true
+}
+
+// drain queues each word refused hands it, oldest first, one at a time, each try bounded by
+// launchMarksTry and marked as a concurrent worker's (pg.Worker): a queue that fails is logged at
+// Warn and tried again after launchMarksPause, until it lands or ctx ends. Once ctx ends, it closes
+// the holder's intake (close) and logs at Error every word it had not queued, and the daemon's next
+// start finds its mark among its differences.
+func (m *launchMarks) drain(ctx context.Context) {
+	defer m.dropPending()
+	defer m.close()
+	for {
+		target, ok := m.next()
+		if !ok {
+			select {
+			case <-ctx.Done():
+				return
+			case <-m.ready:
+				continue
+			}
+		}
+		for {
+			attempt, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), launchMarksTry)
+			err := m.queue(attempt, target)
+			cancel()
+			if err == nil {
+				break
+			}
+			if ctx.Err() != nil {
+				m.drop(target)
+				return
+			}
+			m.log.Warn("daemon: the gateway-class write a launch could not make is not queued yet; trying again",
+				"issue", target.Issue, "controller", target.Controller, "uid", target.SandboxUID, "error", err)
+			select {
+			case <-ctx.Done():
+				m.drop(target)
+				return
+			case <-time.After(launchMarksPause):
+			}
+		}
+	}
+}
+
+// dropPending logs every word still waiting (drop); drain calls it after closing the intake, so no
+// word enters after it.
+func (m *launchMarks) dropPending() {
+	for {
+		target, ok := m.next()
+		if !ok {
+			return
+		}
+		m.drop(target)
+	}
+}
+
+// drop logs at Error one word the drainer did not queue before it ended.
+func (m *launchMarks) drop(target runtime.GatewayClassTarget) {
+	m.log.Error("daemon: the gateway-class write a launch could not make was not queued; the daemon's next start finds the mark among its differences",
+		"issue", target.Issue, "controller", target.Controller, "uid", target.SandboxUID)
 }

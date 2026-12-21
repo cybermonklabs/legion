@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // twoStepsRoot and twoStepsKey are the tree and the member twoReviewerSteps seeds.
@@ -108,7 +109,7 @@ func twoReviewerSteps(t *testing.T, pool *pgxpool.Pool, second supervise.ClaimSt
 // twoStepsEngine is the workflow engine of these repairs, of the test project.
 func twoStepsEngine() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 }
 
 // reviewerStartsOf is each start of the reviewer of twoStepsKey the outbox holds, as its task, the
@@ -388,7 +389,7 @@ func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 							t.Fatalf("apply the silence: %v, unspent %t; want unspent %t", err, result.Unspent, tc.background && !tc.covered)
 						}
 						background := intake.WorkerBackgroundStalled{Issue: twoStepsKey, Role: claim.RoleReviewer, Claim: token, Generation: 1,
-							ReportedAt: reported, Kinds: []string{"async-job"}, Bound: backgroundBound}
+							Since: reported, Kinds: []string{"async-job"}, Bound: backgroundBound}
 						if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", "mixed-phase-background", background, twoStepsEngine()); err != nil {
 							t.Fatal(err)
 						}

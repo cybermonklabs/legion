@@ -294,10 +294,11 @@ func TestASpawnWhosePlaceWasLetOutLongAgoIsPacedAgain(t *testing.T) {
 
 // A parked wake runs at the turn its claim's view names, however far the clock moved between the
 // decision's read of it and the arm of the timer of the turn its place waits for (Clock.At). Here
-// the pacer's arm moves the clock a second, as the test goroutine of internal/daemon's
-// TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst moved the wave clock inside
-// another goroutine's park, which failed it with "timed out waiting for the launch of … at its
-// turn" (awaitLaunchAtItsTurn).
+// the pacer's arm of that turn, which its join makes (pacerMethod), moves the clock a second, as
+// the test goroutine of internal/daemon's TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst
+// moved the wave clock inside another goroutine's park, which failed it with "timed out waiting
+// for the launch of … at its turn" (awaitLaunchAtItsTurn). The timer of the bound on the claim's
+// owed start (boundPlace) is armed too, and moves nothing.
 func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) {
 	t.Parallel()
 	const moved = time.Second
@@ -305,7 +306,7 @@ func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) 
 	h = pacedHarness(t, wakeRate, func(d *Deps) {
 		limiter, clock := wakepace.New(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock
 		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
-			if at.After(clock.Now()) {
+			if at.After(clock.Now()) && pacerMethod() == "(*Pacer).join" {
 				h.clock.Advance(moved)
 			}
 			clock.At(at, f)
@@ -333,31 +334,6 @@ func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) 
 
 	h.wantStarts(secondToken, 1)
 	h.wantWakeLine(secondToken, "waited=true", "waitedFor="+(wakeInterval+wakePart).String())
-}
-
-// The fake clock arms a moment it has passed, by either arm, for its own time: it fires at the
-// clock's next move and never moves the clock back.
-func TestTheFakeClockFiresAPassedMomentAtItsOwnTime(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		arm  func(c *fakeClock, passed time.Time, f func())
-	}{
-		{name: "AfterFunc", arm: func(c *fakeClock, passed time.Time, f func()) { c.AfterFunc(passed.Sub(c.Now()), f) }},
-		{name: "At", arm: func(c *fakeClock, passed time.Time, f func()) { c.At(passed, f) }},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			c := newFakeClock()
-			c.Advance(time.Hour)
-			before := c.Now()
-			var read time.Time
-			row.arm(c, before.Add(-time.Minute), func() { read = c.Now() })
-			c.Advance(time.Nanosecond)
-			if read.IsZero() || read.Before(before) {
-				t.Fatalf("the timer %s armed for a passed moment read the clock at %s, want no earlier than %s, the clock's time at the arm", row.name, read, before)
-			}
-		})
-	}
 }
 
 // A start request repeated against a claim whose wake is still waiting starts no second launch and

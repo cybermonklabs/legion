@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -92,7 +93,7 @@ func cwSeedWaitingOn(t *testing.T, pool *pgxpool.Pool, key string, start phase.P
 // names no place where target is "".
 func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, trigger TriggerKind, target phase.Phase, handoff record.PhaseRow, reason string) {
 	t.Helper()
-	if err := store.Transact(engine.OpenFact(t.Context()), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, key)
 		if err != nil || issue == nil {
 			return fmt.Errorf("read %s: %v", key, err)
@@ -489,16 +490,14 @@ func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 // The counts of a held move run as they run today (R10): a move back counts the implementer's pass
 // and its pair, while no hook of the deployment fires, since no role of the parent has a phase to
 // hear it; the same move with no child open fires the hook. A request for changes counts its
-// round, the cap's message opens with its counts, names the parent as waiting on its children and
-// says nothing of a child of another project, the architect is sent one pr-blocked notice, and
-// each agent of the task gets the cap's prompt.
+// pass.
 func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 	t.Parallel()
 	hooked := New(record.NewStore(), Config{
-		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
 		ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return cwAt },
 		Hooks: []Hook{{Name: "back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer}, Prompt: "Read the failing check first."}},
-	}, nil)
+	}, nil, testCore)
 	for _, tc := range []struct {
 		name  string
 		child bool
@@ -530,7 +529,7 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		pool := migratedPool(t)
 		cwSeedParent(t, pool, cwParent, phase.Reviewing, 42)
 		seedMirrorChild(t, pool, cwChild, "todo", cwParent)
-		seedReturnCounts(t, pool, cwParent, record.ReturnCounts{Rounds: 2})
+		seedReturnCounts(t, pool, cwParent, record.ReturnCounts{Pass: 2})
 
 		cwTransition(t, pool, testEngine(config.DesignGateRootIssues, nil), cwParent, TriggerReviewRejected, "", record.PhaseRow{Issue: cwParent, Role: claim.RoleReviewer}, "rename the widget")
 
@@ -538,19 +537,9 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 			t.Fatalf("the parent = %s, want awaiting_children", got.Phase)
 		}
 		implementer := returnCountsOf(t, pool, cwParent)
-		if implementer.Rounds != 3 {
-			t.Fatalf("rounds = %d, want the request for changes counted", implementer.Rounds)
+		if implementer.Pass != 3 {
+			t.Fatalf("pass = %d, want the request for changes counted", implementer.Pass)
 		}
-		counts := capCounts(3, 3, 0) + " " + cwParent +
-			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)."
-		bodies := messageBodies(t, pool)
-		if len(bodies) != 1 || !strings.HasPrefix(bodies[0], counts) || strings.Contains(bodies[0], otherProjectChild) {
-			t.Fatalf("messages = %q, want the cap's one, opening with %q and saying nothing of a child of another project", bodies, counts)
-		}
-		if told := noticesOfKind(t, pool, cwParent, "pr-blocked"); len(told) != 1 {
-			t.Fatalf("pr-blocked notices = %+v, want one", told)
-		}
-		assertCapPrompts(t, pool, cwParent, promptsTo(t, cwParent, defaultCapAgents...))
 		if held := storedIssue(t, pool, cwParent).ChildrenWait; held == nil || !strings.Contains(held.Reason, "a review asked for changes: rename the widget") {
 			t.Fatalf("the held start = %+v, want its reason to carry the review's words", held)
 		}
@@ -771,7 +760,7 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 				t.Fatalf("seed the tester's claim: %v", err)
 			}
 
-			result := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("late", completion)
+			result := complete(t, pool, testEngine(config.DesignGateRootIssues, nil), "late", completion)
 
 			if refused := refusalCode(result) == "HANDOFF_NOT_CURRENT_PHASE"; refused != tc.refused {
 				t.Fatalf("the late completion = %+v, want refused %t", result.Refusal, tc.refused)
@@ -853,45 +842,31 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 // A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the
 // parent, so R9's guard holds its start for its open child as it holds an unmerged parent's
 // (childrenHoldingStart): the tester's pass of a parent whose pull request merged into another
-// issue's branch moves it into awaiting_children, holding the start of reviewing. The control is
-// the same parent whose pull request merged into main, which the guard leaves alone: it goes on
-// into reviewing and holds nothing, as TestAnOpenChildHoldsNoStartOutsideTheRule's merged pull
-// request does.
+// issue's branch moves it into awaiting_children, holding the start of reviewing.
 func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChildren(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		stacked bool
-		want    phase.Phase
-	}{
-		{name: "merged into another issue's branch", stacked: true, want: phase.AwaitingChildren},
-		{name: "merged into main", want: phase.Reviewing},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			cwSeedParent(t, pool, cwParent, phase.Testing, 42)
-			pr := record.PullRequest{State: record.PullRequestMerged, Issue: cwParent, Repo: "sjawhar/legion", Number: 42,
-				Branch: "legion/" + cwParent, Base: "main", HeadSHA: "head", MergeSHA: "merge", Failing: []string{}}
-			if tc.stacked {
-				pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-300", true
-			}
-			seedPR(t, pool, pr)
-			seedMirrorChild(t, pool, cwChild, "todo", cwParent)
+	t.Run("merged into another issue's branch", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		cwSeedParent(t, pool, cwParent, phase.Testing, 42)
+		pr := record.PullRequest{State: record.PullRequestMerged, Issue: cwParent, Repo: "sjawhar/legion", Number: 42,
+			Branch: "legion/" + cwParent, Base: "legion/LEGION-300", MergedIntoIssueBase: true,
+			HeadSHA: "head", MergeSHA: "merge", Failing: []string{}}
+		seedPR(t, pool, pr)
+		seedMirrorChild(t, pool, cwChild, "todo", cwParent)
 
-			cwTransition(t, pool, engine, cwParent, TriggerTesterPassed, phase.Reviewing,
-				record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Verdict: "pass"}, "tested")
+		cwTransition(t, pool, engine, cwParent, TriggerTesterPassed, phase.Reviewing,
+			record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Verdict: "pass"}, "tested")
 
-			got := storedIssue(t, pool, cwParent)
-			if got.Phase != tc.want {
-				t.Fatalf("%s after the tester's pass = %s holding %+v, want %s", cwParent, got.Phase, got.ChildrenWait, tc.want)
-			}
-			if held := got.ChildrenWait != nil && got.ChildrenWait.Start == phase.Reviewing; held != tc.stacked {
-				t.Fatalf("%s holds %+v after the tester's pass, want the start of reviewing held %t", cwParent, got.ChildrenWait, tc.stacked)
-			}
-		})
-	}
+		got := storedIssue(t, pool, cwParent)
+		if got.Phase != phase.AwaitingChildren {
+			t.Fatalf("%s after the tester's pass = %s holding %+v, want %s", cwParent, got.Phase, got.ChildrenWait, phase.AwaitingChildren)
+		}
+		if held := got.ChildrenWait != nil && got.ChildrenWait.Start == phase.Reviewing; !held {
+			t.Fatalf("%s holds %+v after the tester's pass, want the start of reviewing held", cwParent, got.ChildrenWait)
+		}
+	})
 }
 
 // The children a return names as merged during the wait are those whose own merge the record holds

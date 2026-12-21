@@ -2106,7 +2106,6 @@ projects:
 gates:
   design: off
 admission_cap: 2
-review_round_cap: 3
 linger_hours: 0.3
 instructions: /tmp/stage4b/instructions.md
 github_apps:
@@ -2242,8 +2241,7 @@ func TestAgentSecretsBlockRefusals(t *testing.T) {
 }
 
 // runtime.kubernetes.agent_secrets.exchange_audience is the audience of a second projected token
-// each enrolled pod carries (the daemon-launched controller's pod alone under
-// controller_only_exchange without dispatch_token_broker), the one the secrets broker's exchange
+// each enrolled pod carries, the one the secrets broker's exchange
 // trades for a broker token (BROKER_EXCHANGE_K8S_AUDIENCE). It lives inside the agent_secrets
 // block, so a file that sets it and names no broker is refused for the broker it names none of; it
 // may not be empty, and it may not be the enrollment's own audience, since the broker verifies the

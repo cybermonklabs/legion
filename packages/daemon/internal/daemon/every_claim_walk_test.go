@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -265,7 +266,7 @@ func retireLookReachesSecondClaim(t *testing.T) {
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
-		ProductionCheckBound: 48 * time.Hour}, quietLogger())
+		ProductionCheckBound: 48 * time.Hour}, quietLogger(), workflowtest.Core)
 	const root, child = "LEGION-207", "LEGION-209"
 	parent := root
 	putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -355,7 +356,7 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	removals := 0
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		trees: outboxTreeStore(t, pool, root), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil }}}
+		acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil }}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	payload := record.WorkspaceRemove{Linger: 4, Tree: root}
 	err = runner.removeWorkspace(ctx, mustOutboxRow(t, child, payload, now), payload)
 	if !errors.Is(err, wait.ErrWaiting) {

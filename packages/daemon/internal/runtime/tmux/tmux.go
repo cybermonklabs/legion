@@ -393,6 +393,7 @@ func New(opts Options) (*Runtime, error) {
 		return nil, fmt.Errorf("tmux runtime: resolve the legion binary panes run: %w", err)
 	}
 	paneEnv := PaneUserEnvironment(environ, opts.PaneUser.Account())
+	modelHostsPastTheAirlock(paneEnv, opts.PaneEnv, environ)
 	var providerKeys []string
 	if opts.ProviderEnvDir != "" {
 		if providerKeys, err = readProviderKeyNames(opts.ProviderEnvDir); err != nil {

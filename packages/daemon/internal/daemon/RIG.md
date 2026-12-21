@@ -66,7 +66,7 @@ The server runs in that checkout and serves its web files unless an explicit `sc
 An explicit `scratchDispatchOptions.binary`, an archived checkout's server, uses an empty private database and migrates it on its first start.
 Without one, testbuild builds the server, or takes the one `LEGION_E2E_PREBUILT_ENVOY` names, and the server uses a private clone of the database this process's first boot migrated.
 
-In an issue pod a run starts from a clone of the head under `$TMPDIR`, never from the shared workspace, whose files the issue's other roles change:
+In an issue pod, run from a clone of the exact head under `$TMPDIR` so edits in the session's working copy cannot change the proof:
 
 ```sh
 d=$(mktemp -d "$TMPDIR/rig.XXXXXX") && git clone -q "$LEGION_WORKSPACE" "$d/legion" && git -C "$d/legion" checkout -q --detach <head>
@@ -251,7 +251,7 @@ The smoke's steps, in order:
 | The rig, its seed and its model | `startRig(t, rigOptions{script, model, dispatch})`, `r.seed`, `r.token`, `r.boot`, `r.step`, `r.fails`, `clockAt`; `r.listenerHealth()` | every step |
 | A daemon restarted on its own port | `r.restartDaemon()`, which answers when the old daemon stopped and when the new one served; the panes, the runtime and the relay stay | 7 |
 | The daemon's own connection to a shim | `conn, ok := r.conn(token)`, then `conn.GetState(ctx)` | 7 |
-| A role's notices | `r.noticesFor(session, kind)`, every notice of kind the listener stored for one session, each stored message read with `noticeIn` and kept with the notice (`data`), which step 9 reads for the controller's session; and `r.roleNotices(token, kind)`, the same read for the live holder of token's role, which fails the step where the listener names no live holder of the role, so no check reads an absence from a role nobody held; `TestNoticeInFindsTheDaemonsNoticeInTheListenersStoredMessage` (`rig_notices_test.go`, untagged) holds `noticeIn` to `testdata/rig/stored-role-message.json`, the message the pinned listener stored for the holder in a run's step 5, formatted, in which it finds the kind, the claim and the reason the step published, and no notice once the payload's `kind` is deleted; the listener stores a role's message on the holder's `notifications.agent.<session>` alone, so that one message is every form it stores | 5, 9 |
+| A role's notices | `r.noticesFor(session, kind)` reads notices the listener stored for the session; `r.roleNotices(token, kind)` resolves the role's live holder first and fails if there is none. Both read the stored message with `noticeIn`. Step 5 checks the kind, claim and reason on the live message and writes `stored-role-message.json` to the evidence. Step 9 reads the controller's notices. | 5, 9 |
 | A scratch Dispatch | `rigOptions{dispatch: true}` starts `r.scratch`; `createScratchDispatchIssue(r.t, r.scratch.base)` | 3, 6 |
 | The runtime | `r.rt.current(token)`, a claim's latest launch: the pane `localRuntime` started (`*localPane`), with its `spec`, `pid`, `cmd`, `locator` and `running()`; every secret of a spec beside its boot token written as a launch file (`rigSecretFiles`, which `startRig` sets as `localRuntime.secretFiles`); a state home of each claim's own, and the end of what a generation left under it (`rigRoleStateHome`, which `startRig` sets as `localRuntime.stateHome`, and `endRoleProcesses`) | 4, 7, 9, 10, 11; the teardown check |
 | The controller's launch | `r.cfg.ControllerLaunch = config.ControllerLaunchDaemon` before `r.boot()`: `localRuntime`'s launch runs the controller in window `controller`, from `<state>/controller` | 9 |
@@ -324,8 +324,8 @@ lingering it reports a real look pending, holds another role's turn, and proves 
 control pod is released while that role's pod stays. It then stops both roles and checks that a
 real changed jj workspace makes the launcher's unowned-pod read decline the release. The decline's
 workspace-kept notice then keeps the pod by a different hold per standing: outside a lingering tree
-it waits for the suspended architect, and that pending delivery to a role of the pod keeps the pod
-before its disk is weighed (`IdleHoldUnownedDelivery`, `workflow/idle.go`); in a lingering tree the
+it waits for the architect whose session ended, and the pending delivery keeps the pod before its
+disk is weighed (`IdleHoldUnownedDelivery`, `workflow/idle.go`); in a lingering tree the
 notice goes to the controller, and the decline itself keeps the pod (`IdleHoldUnownedUnpushedWork`).
 After the change clears and a real checker turn makes the decline stale, a lingering tree's pod goes
 on a clean read, while verifying's and done's wait for the architect's notices until a delivery to
@@ -334,7 +334,24 @@ the architect takes them and nothing waits for a role of the pod.
 `TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork` separately exercises the pass and outbox
 against the fake pod runtime, including the clean read after the decline is made stale.
 
+`TestAWaitingProductionCheckerReceivesMessagesAndRunsEachLook` sends role-topic, direct-session
+and Dispatch-comment messages to the live checker and checks that it receives each one without
+moving the saved check or issue. It also checks that two competing looks send no overlapping
+worker-stream prompts, that each sends once under its own look ID, and that the final looks
+and closed-check cleanup run.
+
 ```sh
 go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
   -run '^TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod$'
+go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
+  -run '^TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork$'
+go -C packages/daemon test -count=1 -v -timeout 15m ./internal/daemon \
+  -run '^TestAWaitingProductionCheckerReceivesMessagesAndRunsEachLook$'
 ```
+
+Set `LEGION_TEST_PG_DSN` to an isolated test server.
+Without Docker, also set `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` to a dedicated JetStream server.
+Run checks longer than three minutes in an external build job.
+The Bazel race tests use an external PostgreSQL server. The competing-look test runs in `//packages/daemon/internal/daemon:daemon_group5_test`.
+
+The end-to-end proof `scripts/e2e/production-check-look-id.sh` checks that reports name their look and that completed tasks are retired.

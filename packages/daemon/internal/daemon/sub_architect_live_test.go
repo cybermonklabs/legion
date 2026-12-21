@@ -469,12 +469,11 @@ func (r *subArchitectLive) failureStep() {
 	r.clock.pass(subArchitectClockLag)
 	release()
 	r.note("advanced the daemon's clock by one hour to wall time; the next phase start can retry %s without clearing its failure history", architect)
-	handoff := r.board.handoff(c, "plan", planner.session)
 	mark = len(r.rt.Calls())
-	if status, failure := planner.complete("planned", handoff); status != http.StatusOK {
+	if status, failure := planner.complete("planned", handoffReport(c, planner.session, "plan")); status != http.StatusOK {
 		t.Fatalf("the planner's completion of %s = %d %s %s, want 200", c, status, failure.Code, failure.Error)
 	}
-	r.note("drove POST /legion/v1/handoff/complete of %s's planner naming its plan record %s: 200", c, handoff)
+	r.note("drove POST /legion/v1/handoff/complete of %s's planner with its plan report: 200", c)
 	r.waitFor(c+" in implementing", c, func(got api.Issue) bool { return got.Phase == phase.Implementing })
 	relaunch := r.launchSince(architect, mark)
 	launches := launchesSince(r.rt.Runtime, architect, mark)
@@ -1010,13 +1009,13 @@ func (c *subArchitectSession) grant() string {
 	return granted.GrantID
 }
 
-// complete reports this role's completion of the phase it works, from the turn it is in, naming
-// version 1 of handoffID, a handoff record this claim's session wrote, as the `legion` tool's
-// handoff_complete does: the status and, for any answer but 200, the refusal.
-func (c *subArchitectSession) complete(summary, handoffID string) (int, api.Failure) {
+// complete reports this role's completion of the phase it works, from the turn it is in, carrying
+// report, the phase's handoff report, as the `legion` tool's handoff_complete does: the status and,
+// for any answer but 200, the refusal.
+func (c *subArchitectSession) complete(summary, report string) (int, api.Failure) {
 	c.r.t.Helper()
 	return c.r.answer(c.r.d.request(http.MethodPost, "/legion/v1/handoff/complete",
-		api.HandoffCompleteRequest{GrantID: c.grant(), Summary: summary, HandoffID: handoffID, HandoffVersion: 1}, false))
+		api.HandoffCompleteRequest{GrantID: c.grant(), Summary: summary, Report: report}, false))
 }
 
 // linkedDispatch is the run's Dispatch as the daemon reads it: the package's board (liveDispatch),

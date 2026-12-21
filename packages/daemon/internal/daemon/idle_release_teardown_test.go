@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,11 +13,14 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The teardown of the release of a pod no claim owns (outbox.releaseIssue): the answer it acts on,
@@ -62,6 +66,53 @@ func TestATeardownTheRuntimeFindsUnauthorizedCancelsTheRelease(t *testing.T) {
 	if got := rig.storedClaim(t, rig.token); got.State != supervise.StateFailed || got.Budgets.LaunchFailures != stoppedImplementerFailures {
 		t.Fatalf("the claim = %s after %d launch failures, want it as the failure left it: the release changes no claim",
 			got.State, got.Budgets.LaunchFailures)
+	}
+}
+
+// If a root leaves the workflow under the teardown's pod lock, the unowned release cancels.
+// It must not start a claim or overtake the close that takes the Sandbox and its role Secrets.
+func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *testing.T) {
+	t.Parallel()
+	rig := newIdleRig(t)
+	ctx := context.Background()
+	rig.stoppedImplementer(t, false)
+	engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	rig.runner.handlers = []intake.Handler{engine}
+	spawns, resumes := len(rig.rt.CallsOf("Spawn")), len(rig.rt.CallsOf("Resume"))
+	if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
+		t.Fatalf("queued rows = %v, want only the unowned release's check and teardown", got)
+	}
+
+	var parked sync.Once
+	rig.rt.beforeAuthorize = func() {
+		parked.Do(func() {
+			result, err := intake.ApplyFact(ctx, rig.pool, "dispatch", "park", intake.DispatchIssue{
+				Key: rig.issue.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+				Status: "backlog", Title: rig.issue.Title, Rank: rig.issue.Rank}, engine)
+			if err != nil || result.Refusal != nil {
+				t.Errorf("park the root: result %+v, error %v", result, err)
+			}
+		})
+	}
+	rig.drain(t)
+
+	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue", "SuspendIssue"}) {
+		t.Fatalf("teardowns asked = %v, want the refused release followed by the close", asked)
+	}
+	if _, deleted := rig.rt.reads(); deleted != 1 || rig.rt.refusals() != 1 {
+		t.Fatalf("teardowns deleted %d pods and were refused %d times, want one of each", deleted, rig.rt.refusals())
+	}
+	if rig.marked(t) || len(rig.records(t).Releases) != 0 {
+		t.Fatal("the cancelled release left its mark or recorded a release")
+	}
+	var left int
+	if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1
+		and kind in ('supervise', 'issue_suspend', 'issue_release')`, rig.issue.Key).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 || len(rig.rt.CallsOf("Spawn")) != spawns || len(rig.rt.CallsOf("Resume")) != resumes {
+		t.Fatalf("the cancelled release and close left %d lifecycle rows or asked the runtime to launch; want neither", left)
 	}
 }
 
@@ -303,7 +354,8 @@ func (r *idleRig) restarted(t *testing.T) *outbox {
 	return &outbox{
 		pool: r.pool, records: r.issues, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: r.st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
-		now: func() time.Time { return time.Now().Add(time.Minute) },
+		now:           func() time.Time { return time.Now().Add(time.Minute) },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Minute) },
 	}
 }
 

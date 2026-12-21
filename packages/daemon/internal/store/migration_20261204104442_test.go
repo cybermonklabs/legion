@@ -135,12 +135,13 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 			// rewrites, and that of 20261218150500 first gives back the check 20261218150000 left.
 			runTheWaysBack(t, openWayBackConn(t, st), 20261208231848, 0, "LEGION")
 			for run := 1; run <= 2; run++ {
-				execAll(t, st, wayBackOf(t, generationBoundsVersion, generationBoundsRelease), wayBackOf(t, 20261208231848, "declared waits"),
-					wayBackOf(t, stepRunsVersion, stepRunsRelease))
+				execAll(t, st, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
+					wayBackOf(t, 20261208231848, "declared waits"), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 				if got := rowsAsText(t, st, taskPullRequestRows); !slices.Equal(got, pending) {
 					t.Fatalf("way-back run %d left %q, want the other rows whole %q and all three feature kinds gone", run, got, pending)
 				}
-				if timesRecorded(t, st, stepRunsVersion) != 0 || timesRecorded(t, st, 20261208231848) != 0 || timesRecorded(t, st, generationBoundsVersion) != 0 {
+				if timesRecorded(t, st, stepRunsVersion) != 0 || timesRecorded(t, st, 20261208231848) != 0 || timesRecorded(t, st, generationBoundsVersion) != 0 ||
+					timesRecorded(t, st, signOffTimeVersion) != 0 {
 					t.Fatalf("way-back run %d retained a converted migration version", run)
 				}
 			}

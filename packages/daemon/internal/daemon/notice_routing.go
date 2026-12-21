@@ -379,6 +379,14 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 // a ready's release (releaseWaiting) all ask this, so each finds a notice the same architect.
 // project is the tree's claim project token.
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
+	if notice.Kind == record.CoreObligationOwnerNotice {
+		ownerProject, ok := notice.Claim.Project()
+		_, _, valid := notice.Claim.Cut()
+		if !ok || !valid || ownerProject != project {
+			return "", fmt.Errorf("obligation notice has no owner claim in project %s", project)
+		}
+		return notice.Claim, nil
+	}
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}

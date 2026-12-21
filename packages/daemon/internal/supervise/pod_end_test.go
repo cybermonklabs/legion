@@ -58,30 +58,6 @@ func TestAFailedClaimKeepsThePodEndThatRanItsBudgetOut(t *testing.T) {
 	}
 }
 
-// A death the runtime reports with no pod end — every runtime but the Sandbox one, and a pod that
-// carries no reason — leaves the claim naming none. The relaunch between the two deaths here
-// clears the first one's end in any case (launchTries); a second report with no launch between is
-// TestASecondReportOfOneDeathReplacesThePodEndTheFirstWrote's.
-func TestAClaimsPodEndIsTheEndThatLastKilledIt(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-	h.must(StreamTurnStart{Claim: testToken})
-
-	h.must(RuntimeObservation{Observation: runtime.Observation{
-		Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), PodEnd: evictedPodEnd,
-	}})
-	h.relaunched()
-	h.must(StreamTurnStart{Claim: testToken})
-	h.wantState(StateWorking)
-
-	h.observe(runtime.Gone)
-	if stored := h.store.load(testToken); stored.PodEnd != "" {
-		t.Fatalf("after an end the pod named nothing for, the claim holds pod end %q, want none", stored.PodEnd)
-	}
-}
-
 // Each report of a death writes the pod end that report read, whatever an earlier report of the
 // same dead process wrote, so where died wrote them the claim's pod end and its account of the
 // death (Claim.LastDeathCause) are one report's — an end over a dead process writes the

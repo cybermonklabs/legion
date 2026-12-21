@@ -323,11 +323,11 @@ close_run_pull_requests() {
 # The record keeps a phases row for each step a role runs of an issue's plan, and one for the
 # implementer's retro, and one row for each role of an issue with no plan rows: what the role's
 # `handoff_complete` reported at the completion the daemon accepted — for a file-backed phase
-# (planning, implementing, testing, reviewing) the Dispatch handoff record the role wrote with
-# `dispatch handoff-write` under its own session, its id and version, which the daemon read back
-# from Dispatch and held to the claim's session, and the head that record's body names, which the
-# `legion` tool holds to be the commit the workspace stands on, pushed to `legion/<issue>@origin`,
-# for the implementer's implementing round and which a planner's, a tester's or a reviewer's record
+# (planning, implementing, testing, reviewing) the Dispatch handoff record the daemon wrote from
+# the report that completion carried, under the session the role's claim registered, its id and
+# version, and the head that report names, which the `legion` tool holds to be the commit the
+# workspace stands on, pushed to `legion/<issue>@origin`,
+# for the implementer's implementing round and which a planner's, a tester's or a reviewer's report
 # naming none leaves out; for retro and the merger the commit the workspace stands on — emptied
 # when that row's step runs again (for an issue with no plan rows, when the role's next phase
 # starts on its one row), and, on the implementer's one row of an issue with no plan rows, the
@@ -350,22 +350,21 @@ role_handoff() {
     where p.issue = '$issue' and p.role = '$role' and p.handoff_commit <> ''${phases:+ and i.phase in ($phases)}
     order by p.entry desc, p.step_task collate \"C\" desc, p.step_place desc limit 1"
 }
-# review_round ISSUE prints the issue's review rounds (each review that requested changes, and on a
-# task each failed step of the type review whose agent is not the owner): 0 before the first. The
-# daemon keeps it where it keeps every count of returns (record.ReturnCounts,
+# review_round ISSUE prints how many times a review sent the issue's work back to implementing: 0
+# before the first. The daemon counts no review rounds; this reads the count of the move back
+# `reviewing-implementing` where it keeps every count of returns (record.ReturnCounts,
 # record.Postgres.PutReturnCounts): on the task the plan runs, for an issue with plan rows at its
-# generation, and on the implementer's one phases row, the row of no step, for one with none; the
-# implementer of an issue with plan rows has a row for each step it runs and one for its retro, and
-# none of them holds the rounds.
+# generation, and on the implementer's one phases row, the row of no step, for one with none. A move
+# made while the daemon's request to merge the base forward was open is counted under no pair.
 review_round() {
   local planned
   planned=$(db_value "select exists (select 1 from issue_plans p join issues i on i.key = p.issue and i.generation = p.generation
     where p.issue = '$1')")
   if [ "$planned" = t ]; then
-    db_value "select coalesce((select t.rounds from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
+    db_value "select coalesce((select (t.backward_moves->>'reviewing-implementing')::int from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
       where t.issue = '$1' and t.state = 'running'), 0)"
   else
-    db_value "select coalesce((select rounds from phases where issue = '$1' and role = 'implementer' and step_task = '' and step_place = 0), 0)"
+    db_value "select coalesce((select (backward_moves->>'reviewing-implementing')::int from phases where issue = '$1' and role = 'implementer' and step_task = '' and step_place = 0), 0)"
   fi
 }
 # handoff_word ROLE prints the word of the Dispatch handoff record ROLE's file-backed phase ends
@@ -387,12 +386,14 @@ role_handoff_record() {
 }
 # assert_handoff_record ISSUE ROLE PHASE ROUND: ROLE's completion of that phase round named a
 # Dispatch handoff record, and Dispatch holds that record (GET /api/v1/handoffs/<id>) as ISSUE's
-# handoff of the phase's word at the version the completion reported, written by the session ROLE's
-# claim registered — no other pane wrote another role's handoff, and none was committed. The
-# implementer's completion also reports its pushed tip, which is authored and committed by its own
-# App, read from the issue's workspace (the implementer pushed it from there).
+# handoff of the phase's word at the version the completion reported, written by the daemon of the
+# run's project as itself (author session legion-daemon:$project, on its broker token) with the
+# session ROLE's claim registered as its step_session — the daemon wrote no role's record for
+# another role's session, and none was committed. The implementer's completion also reports its
+# pushed tip, which is authored and committed by its own App, read from the issue's workspace (the
+# implementer pushed it from there).
 assert_handoff_record() {
-  local issue=$1 role=$2 phase=$3 round=$4 word handoff id version session record commit identity want
+  local issue=$1 role=$2 phase=$3 round=$4 word handoff id version session record commit identity want daemon
   [ "$(review_round "$issue")" = "$round" ] || fail "$issue is at review round $(review_round "$issue"), not $round, at its $role $phase handoff"
   word=$(handoff_word "$role") || fail "the $role's $phase ends with no handoff record"
   handoff=$(role_handoff_record "$issue" "$role")
@@ -401,9 +402,10 @@ assert_handoff_record() {
   session=$(issue_worker_session "$issue" "$role") && [ -n "$session" ] ||
     fail "the daemon's state names no session for $issue's $role"
   record=$(dispatch_get "handoffs/$id") || fail "Dispatch could not read $issue's $role $phase round $round handoff record $id: $record"
-  jq -e --arg issue "$issue" --arg word "$word" --argjson version "$version" --arg session "$session" \
-    '.issue_key == $issue and .phase == $word and .version == $version and .author.kind == "session" and .author.id == $session' <<<"$record" >/dev/null ||
-    fail "Dispatch holds $issue's $role $phase round $round handoff record $id as $(jq -c '{issue_key, phase, version, author}' <<<"$record"), want $issue's $word handoff version $version written by session $session, the $role's claim session"
+  daemon="legion-daemon:$project"
+  jq -e --arg issue "$issue" --arg word "$word" --argjson version "$version" --arg session "$session" --arg daemon "$daemon" \
+    '.issue_key == $issue and .phase == $word and .version == $version and .author.kind == "session" and .author.id == $daemon and .step_session == $session' <<<"$record" >/dev/null ||
+    fail "Dispatch holds $issue's $role $phase round $round handoff record $id as $(jq -c '{issue_key, phase, version, author, step_session}' <<<"$record"), want $issue's $word handoff version $version written by session $daemon, the daemon, with step_session $session, the $role's claim session"
   if [ "$role" = implementer ]; then
     commit=$(role_handoff "$issue" implementer)
     [ -n "$commit" ] || fail "$issue's implementer $phase round $round completion reported no commit"
@@ -414,7 +416,7 @@ assert_handoff_record() {
     want="$(role_app implementer)|$(role_app implementer)"
     [ "$identity" = "$want" ] || fail "$issue's implementer $phase round $round commit $commit is authored|committed by $identity, want $want"
   fi
-  note "$role $phase round $round handoff: Dispatch record $id, $word version $version, written by the $role's session $session${commit:+; pushed tip $commit authored and committed by $identity}"
+  note "$role $phase round $round handoff: Dispatch record $id, $word version $version, written by $daemon for the $role's session $session${commit:+; pushed tip $commit authored and committed by $identity}"
 }
 # assert_round_handoff ISSUE ROUND: the issue reached testing on the implementer's own completion
 # of that implementing round (its pushed tip reported beside its record), never on a push alone.

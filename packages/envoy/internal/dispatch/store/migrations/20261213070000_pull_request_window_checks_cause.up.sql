@@ -1,10 +1,18 @@
 -- 20261213070000_pull_request_window_checks_cause.up.sql
+-- replaces: 20261213070000_pull_request_window_checks_cause.up.sql sha256:16bec0434b1f423d10cc93aba25fcce57e88163a30db7c5541da5692ee3cafab
 --
 -- A transaction's start time cannot tell whether its answer committed during a CI record read.
--- A sequence-backed write version lets that read compare under the checks row's lock instead.
+-- A sequence-backed write version lets that read compare under the checks row's lock instead: a
+-- failed read marks an existing checks row unread and stores its reason in one transaction, only
+-- where the row's version is still the one it took before its CI read, and it holds that lock
+-- through the reason write (delivery's keepChecksFailure). With no checks row then, it locks the
+-- facts row and looks again for a checks row in a fresh statement, so a committed insert stops
+-- the reason write.
 -- Both builds name their columns, so the nullable column needs no backfill or default.
 -- Every write, including the preceding build's, gets a fresh token; deleting and reinserting a
--- head's row cannot recreate a token a read captured.
+-- head's row cannot recreate a token a read captured. An untouched old row's null version
+-- compares equal to itself, and an unchanged observation of checks already read writes no row,
+-- so it is no answer to a failed read beside it.
 --
 -- Checks reasons stay on the facts row, also before a checks row exists. A clean answer clears
 -- only its head's reason, so the preceding build's later mark cannot revive an earlier failure.
@@ -15,7 +23,7 @@
 -- Neither the mark nor the reason write moves updated_at.
 --
 -- Adding the nullable column takes ACCESS EXCLUSIVE on the checks table, bounded by the runner's
--- five-second lock_timeout. No existing row is read or rewritten.
+-- lock_timeout (pgmigrate.LockTimeout). No existing row is read or rewritten.
 create sequence pull_request_window_checks_versions as bigint;
 
 alter table pull_request_window_checks add column version bigint;

@@ -44,7 +44,7 @@ func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]stri
 		}
 	}
 	logs := &syncBuffer{}
-	return &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, supervisor: sup, log: jsonLogger(logs)}, logs
+	return &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, supervisor: sup, log: jsonLogger(logs), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}, logs
 }
 
 // askRow is the ask of askedRound to role, as row id.

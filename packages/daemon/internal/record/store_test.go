@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -678,11 +679,10 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		},
 	}
 	phase := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-208-implementer", HandoffCommit: "aabbcc",
-		HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 3, Pass: 3, Rounds: 2, Verdict: "pass",
-		// The counts of two kinds of move and the cap the row told for read back as they were
-		// written: the map keeps a count for each pair it holds, and nothing of either is lost to
-		// the column the other rides in.
-		BackwardMoves: map[string]int{"testing-implementing": 2, "reviewing-implementing": 1}, CapTold: 3, StepTask: "a", StepPlace: 2}
+		HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 3, Pass: 3, Verdict: "pass",
+		// The counts of two kinds of move read back as they were written: the map keeps a count
+		// for each pair it holds.
+		BackwardMoves: map[string]int{"testing-implementing": 2, "reviewing-implementing": 1}, StepTask: "a", StepPlace: 2}
 	gate := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 7, ApprovedVersion: &approved}
 	slot := Slot{Issue: issue.Key, Index: 0, AdmittedAt: updatedAt}
 
@@ -1609,8 +1609,8 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			seedAt(t, tx, issue, issue.Phase)
 			// The release before names each column it writes, and reviewed_head is none of them.
-			_, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, decision)
-				values ($1, 'reviewer', 'reviewer', '', 0, '', '{"state": "approved", "head": "bbb222"}')`, issue.Key)
+			_, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, decision)
+				values ($1, 'reviewer', 'reviewer', '', '', '{"state": "approved", "head": "bbb222"}')`, issue.Key)
 			must(t, err)
 		})
 		row := reviewerOf(t, st, issue.Key)
@@ -3135,9 +3135,11 @@ func TestReviewOrderMigrationCarriesTheReviewersMarkToThePullRequest(t *testing.
 				reconciled, pushes, head_counted, planned_red, state)
 				values ('LEGION-208', 'sjawhar/legion', 42, 'legion/LEGION-208', 'head', now(), 'webhook', '', '[]', '[]',
 				0, 0, '[]', 0, '', false, '[]', '', false, 'open')`,
-			`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, last_handoff, decision, review_seen)
-				values ('LEGION-208', 'reviewer', 'review-claim', '', 0, '', '',
-				'{"state": "approved", "body": "ship it", "head": "head", "id": 12}', 12)`,
+			// The phases table of that schema holds the review round count (dropped by
+			// 20261217084908), not null with no default, so the row names it.
+			`insert into phases (issue, role, claim, handoff_commit, verdict, last_handoff, decision, review_seen, rounds)
+				values ('LEGION-208', 'reviewer', 'review-claim', '', '', '',
+				'{"state": "approved", "body": "ship it", "head": "head", "id": 12}', 12, 0)`,
 		} {
 			_, err := tx.Exec(ctx, statement)
 			must(t, err)
@@ -4325,7 +4327,7 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 }
 
 // changeGenerationSeed records a tree root and its child, each with a merged pull request, an
-// implementer's phases row with its handoff and rounds, an architect's phases row, a spec gate,
+// implementer's phases row with its handoff and pass, an architect's phases row, a spec gate,
 // and a holder's told row, and the root an architect's told row: what a next change of either
 // meets.
 func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Time) {
@@ -4337,9 +4339,9 @@ func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Ti
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 40 + i, Branch: "legion/" + issue.Key,
 			HeadSHA: "head-" + issue.Key, HeadUpdatedAt: at.Add(time.Duration(i) * time.Minute), State: PullRequestMerged}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: claim.Token("implementer-" + issue.Key),
-			HandoffCommit: "handoff-" + issue.Key, Pass: 2, Rounds: 3, Verdict: "pass", Summary: "the work"}))
+			HandoffCommit: "handoff-" + issue.Key, Pass: 2, Verdict: "pass", Summary: "the work"}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: claim.Token("architect-" + issue.Key),
-			Entry: 4, EntryTask: "Decompose the tree. Issue: " + issue.Key + ".", Rounds: 1}))
+			Entry: 4, EntryTask: "Decompose the tree. Issue: " + issue.Key + "."}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "doc-" + issue.Key,
 			LatestVersion: 3, ApprovedVersion: new(3)}))
 		must(t, records.RaiseTold(ctx, tx, issue.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
@@ -4349,7 +4351,7 @@ func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Ti
 
 // A next change of an issue clears the facts of the generation it leaves and keeps the gate:
 // the merged pull request goes, with its clock kept in cleared_pull_requests, and the implementer's
-// handoff and rounds go, while the design gate's rows and what the holders took of the gate stay,
+// handoff goes, while the design gate's rows and what the holders took of the gate stay,
 // so the change asks no person for a new approval and owes nobody news. For a tree root, the tree's
 // architect's phases row and its told row stay whole too: the architect runs on the tree's
 // generation, which a next change leaves. A child's own architect runs on the child's generation,
@@ -4366,7 +4368,7 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 	parent := root.Key
 	child.Parent = &parent
 	const kept = `select table_name || ' ' || row_text from (
-			select 'phases' as table_name, issue, row(issue, role, claim, handoff_commit, pass, rounds, verdict, summary, entry, entry_task)::text as row_text from phases
+			select 'phases' as table_name, issue, row(issue, role, claim, handoff_commit, pass, verdict, summary, entry, entry_task)::text as row_text from phases
 			union all select 'design_gates', issue, row(issue, step, artifact_id, latest_version, approved_version)::text from design_gates
 			union all select 'design_news_told', issue, row(issue, audience, versions)::text from design_news_told
 			union all select 'pull_requests', issue, row(issue, repo, number, state)::text from pull_requests) facts
@@ -4403,9 +4405,9 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 					switch {
 					case strings.HasPrefix(row, "pull_requests "):
 					case strings.HasPrefix(row, "phases ") && strings.Contains(row, ",implementer,"):
-						want = append(want, "phases ("+tc.cleared.Key+`,implementer,implementer-`+tc.cleared.Key+`,"",2,0,"","",0,"")`)
+						want = append(want, "phases ("+tc.cleared.Key+`,implementer,implementer-`+tc.cleared.Key+`,"",2,"","",0,"")`)
 					case strings.HasPrefix(row, "phases ") && strings.Contains(row, ",architect,") && !tc.architectKept:
-						want = append(want, "phases ("+tc.cleared.Key+`,architect,architect-`+tc.cleared.Key+`,"",0,0,"","",4,"")`)
+						want = append(want, "phases ("+tc.cleared.Key+`,architect,architect-`+tc.cleared.Key+`,"",0,"","",4,"")`)
 					default:
 						want = append(want, row)
 					}

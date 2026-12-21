@@ -340,10 +340,11 @@ func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time
 	if err := requireLaunched("workspace-read", microVM); err != nil {
 		return err
 	}
-	home, err := containWorkspaceRead(cover, dir, microVM)
+	home, release, err := containWorkspaceRead(cover, dir, microVM)
 	if err != nil {
 		return fmt.Errorf("workspace-read: %w", err)
 	}
+	defer release()
 	var answer workspaceReadAnswer
 	answer.Head, answer.Changed, answer.Work, err = readWith(context.Background(), nestedReadStarter, dir, issue, home, budget, mergedHeads)
 	if err != nil {

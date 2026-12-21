@@ -62,6 +62,8 @@ The stops and the suspension carry the newest turn start the pass read, so a tur
 While that check waits on the lane, the pass holds the pod as its own act under way (`releasing`), which no record counts.
 The close also keeps the pod while a role stop or a Sandbox suspension of the issue is still queued, or a look of the issue's production check or a retro after its close is open (`tree_not_live`); while the project is paused (`paused`); while a live claim is in a turn, starting or stopping (`in_turn`); while a stopped claim records a process (`unowned_claim_process`); while a delivery waits for a role of the pod (`delivery_waiting`); and while a live role has reported nothing since its last turn or reports background work of its own (`unreported`, `background_work`).
 Every other pod of an issue that has left the workflow, or whose tree lingers, is held as `tree_not_live` while its close is still to come or still running.
+When a tree starts lingering, it keeps a verifying member's production-check worker and any agent doing that member's retro.
+The member's last open check or retro queues teardown of its Sandbox when it ends and neither kind of work remains open. The pod does not wait for the tree's linger to end or for an idle timer.
 A child whose Sandbox the runtime does not hold, which is nearly every such child, is passed over with no line and no record.
 
 **What the read counts.**

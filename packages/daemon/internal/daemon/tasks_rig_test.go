@@ -996,7 +996,7 @@ func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	address := r.built.address
 	r.built.mu.Unlock()
 	_, name, _ := spec.Claim.Cut()
-	session := "ses_" + string(name) + "_" + randomSuffix(t)[:6]
+	session := r.newSession(string(name))
 	if resumed := resumedSession(spec); resumed != "" {
 		session = resumed
 	}
@@ -1356,7 +1356,7 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 			"head": step.branch, "base": base, "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
 	}
 	req := api.HandoffCompleteRequest{Summary: "implemented task " + step.task, Commit: last}
-	req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, "implement")
+	req.Report = r.report(c.session, "implement")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the completion of the implementer of task %s = %d %s, want 200", step.task, status, body)
 	}
@@ -1410,7 +1410,7 @@ func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 	head := r.repo.Head(t, step.branch)
 	r.waitProcessed(r.personReviews(number, "APPROVED", head))
 	req := api.HandoffCompleteRequest{Summary: "approved task " + step.task, Commit: head}
-	req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, "review")
+	req.Report = r.report(c.session, "review")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the completion of the reviewer of task %s = %d %s, want 200", step.task, status, body)
 	}
@@ -1464,7 +1464,7 @@ func (r *tasksRig) test(c *stepClaimant, step taskStep) {
 		r.tested[path] = string(content)
 	}
 	req := api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: r.inPod(step.dir, "rev-parse", "HEAD")}
-	req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, "test")
+	req.Report = r.report(c.session, "test")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the tester's completion of task %s = %d %s, want 200", step.task, status, body)
 	}

@@ -67,7 +67,8 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 	s := specs{
 		stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners, secrets: secrets,
 		roleOf: every.RoleOf, deployed: deploymentApps(every.Roles),
-		gitBase: every.GitOrigin.Base,
+		gitBase:            every.GitOrigin.Base,
+		slowCommandTimeout: 7 * time.Second,
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
 		},
@@ -96,6 +97,13 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 		spec, err := s.SpawnSpec(context.Background(), c)
 		if err != nil {
 			t.Fatalf("the %s's SpawnSpec: %v", c.Role, err)
+		}
+		wantBudget := "7s"
+		if c.Role == claim.RoleController {
+			wantBudget = ""
+		}
+		if got := spec.Env[workspace.SlowCommandTimeoutEnv]; got != wantBudget {
+			t.Fatalf("the %s's working-copy timeout is %q, want %q", c.Role, got, wantBudget)
 		}
 		for name := range spec.Env {
 			carried["env "+numberedClass(name)] = true

@@ -39,11 +39,12 @@ import (
 //     (ownersAcceptanceRepair): run 2 of a run that release started under the architect above,
 //     and an owner it left failed, which is started again.
 //
-// No path tells while an owner-step of the same run waits to go (owedOwnersStep), and a path that
-// finds the owner's last report explaining its wait tells nothing until that report's bound has
-// passed (ReportExplainsQuiet). The owner's silence runs from the latest of its last step, the
-// run's start and the end of the run's last owner-step, told or not (OwnerSilentSince,
-// record.Run.NoticeEndedAt), so a notice that reached no turn opens a silence of its own.
+// No path tells while an owner-step of the same run waits to go (owedOwnersStep), and the pass's
+// fact tells nothing while the owner's own session reports background work of its own
+// (ownerSilent); the backstop reads no report, since the release stopped the owner's process. The
+// owner's silence runs from the latest of its last step, the run's start and the end of the run's
+// last owner-step, told or not (OwnerSilentSince, record.Run.NoticeEndedAt), so a notice that
+// reached no turn opens a silence of its own.
 
 // ownersAcceptance is the owner's acceptance s's task stands in on its walk: the step of accepting
 // (standingStep), where the task stands at accepting with no hold (TaskScope.standing), of an issue
@@ -328,14 +329,14 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 		c.Step.LastStep().After(fact.LastStep) {
 		return intake.Result{}, nil
 	}
-	now := e.now()
-	if ReportExplainsQuiet(c.ActivityBackground, c.ActivityNextReminderAt, now) {
+	if c.ActivityBackground {
 		return intake.Result{Unspent: true}, nil
 	}
 	owed, err := e.owedOwnersSteps(ctx, tx, *issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
+	now := e.now()
 	var result intake.Result
 	for _, step := range owed {
 		if !OwnerSilentPast(OwnerSilentSince(fact.LastStep, step.run), SilenceBound(*issue, fact.Bound), now) {

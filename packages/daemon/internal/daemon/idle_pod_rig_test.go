@@ -309,8 +309,8 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	runner := &outbox{
 		pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
-		now:    func() time.Time { return time.Now().Add(time.Minute) },
-		tokens: outboxTokens{}, stateDir: t.TempDir(),
+		now: func() time.Time { return time.Now().Add(time.Minute) }, coreNow: func() time.Time { return time.Now().Add(time.Minute) },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, tokens: outboxTokens{}, stateDir: t.TempDir(),
 		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + request.Issue}, nil
 		}},

@@ -12,11 +12,11 @@
 # completion naming the head it tested is answered 409 HANDOFF_STALE_ENTRY naming both heads
 # (`stale head refused`), the same completion naming no commit is answered 409 HANDOFF_STALE_ENTRY
 # (`behind with no head`), and the same completion naming the head the record holds is answered 200,
-# which puts the issue in reviewing (`behind at the head`). From reviewing, a phase the tester no
-# longer works, the same completion sent again and one naming a newer record of the phase are each
-# answered 409 HANDOFF_NOT_CURRENT_PHASE in the engine's words, naming no task as owed, recording
-# nothing and leaving the issue in reviewing (`after a taken behind completion`). The registered
-# reviewer then requests the move back to testing, with nothing pushed between, and the same
+# which puts the issue in reviewing (`behind at the head`). From reviewing, the same completion
+# sent again is answered 409 HANDOFF_ALREADY_RECORDED and one carrying a corrected report 409
+# HANDOFF_RETRY_CHANGED, as retries of the completion taken, each naming no task as owed,
+# recording nothing and leaving the issue in reviewing (`after a taken behind completion`). The
+# registered reviewer then requests the move back to testing, with nothing pushed between, and the same
 # completion at that same head is answered 409 HANDOFF_STALE_ENTRY, naming the move back (`behind
 # after a backward move`). Each HANDOFF_STALE_ENTRY refusal records nothing and leaves the issue in
 # testing. The move back is the real one, over POST

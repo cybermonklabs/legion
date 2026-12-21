@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -76,6 +77,7 @@ func (r *priorityWakeRig) open() {
 	r.t.Cleanup(sup.stop)
 	r.runner = &outbox{log: log, pool: r.pool, records: r.records, supervisor: sup, trees: r.st,
 		project: "legion", dispatchProject: "LEGION", now: r.clock.Now, tokens: outboxTokens{}, stateDir: r.stateDir,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now,
 		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/" + request.Issue}, nil
 		}}}
@@ -162,7 +164,7 @@ func (r *priorityWakeRig) report(c supervise.Claim, kind string) {
 	}
 	w := &workflowRuntime{}
 	w.outboxWake.Store(r.runner)
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: pods, MessageMarked: w.messageMarked, Clock: r.clock.Now}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: pods, MessageMarked: w.messageMarked, Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
 	session, role, topic := "", string(c.Token), ""
 	switch kind {
 	case intake.ListenerWakeAgent:

@@ -343,7 +343,6 @@ func wantOthersWaiting(t *testing.T, others []*Machine, why string) {
 // admits the (K+1)th claim onto that credit, and the path's wake then parks with no credit,
 // reading 9 waiting plugin-refresh wakes against the bound of 8.
 func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
-	t.Parallel()
 	const queueDepth = 12
 
 	t.Run("path_1_write_failed", func(t *testing.T) {
@@ -556,7 +555,6 @@ func TestRefreshBoundEachPathKeepsTheLaneWithinTheRate(t *testing.T) {
 // gate.held to max(3, 1) = 3; T's turn ends and drops gate.held to 2; the gate admits 6 more
 // claims, leaving 3 + 6 = 9 plugin-refresh wakes waiting against the bound of 8.
 func TestRefreshBoundAHiddenWakeCannotLiftTheLaneOverTheRate(t *testing.T) {
-	t.Parallel()
 	// 3 retries (R1..R3) + 1 running-turn claim (T) + 7 extra stale idle claims so the gate,
 	// never the claim supply, bounds the post-turn admissions.
 	r := newBoundRig(t, 11, boundRigOptions{})
@@ -643,7 +641,6 @@ func TestRefreshBoundAHiddenWakeCannotLiftTheLaneOverTheRate(t *testing.T) {
 // This test passes on main at 8868205a18f3 as well as after the change, and fails for the
 // refused design that makes a retry or let-out ask the gate and wait for a free credit.
 func TestRefreshBoundARetryEntersThePacingAtItsTimer(t *testing.T) {
-	t.Parallel()
 	const queueDepth = 12
 
 	// fillRest takes the other K-1 credits from r.gate so the gate has no free credit while the
@@ -900,7 +897,6 @@ func (s *pauseOnLaunchWriteStore) PutClaim(ctx context.Context, c Claim) error {
 // main gave the credit back as that wait began; every other row reaches its road's parked wake and
 // fails there.
 func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
-	t.Parallel()
 	const queueDepth = 12
 
 	t.Run("A01_path_1_at_turn_of_lane_wake", func(t *testing.T) {
@@ -1387,7 +1383,6 @@ func TestRefreshBoundEveryRoadIntoThePacingHoldsACredit(t *testing.T) {
 // This test passes on main at 8868205a18f3 as well as after the change; after the change it
 // catches any leak where a new hold is kept after its wait is dropped.
 func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
-	t.Parallel()
 	t.Run("G1_retry_starts_process", func(t *testing.T) {
 		r := newBoundRig(t, 1, boundRigOptions{})
 		u := r.machines[0]
@@ -1645,7 +1640,6 @@ func TestRefreshBoundEachHeldCreditComesBack(t *testing.T) {
 // The negative control is main at 8868205a18f3: main already gave the credit back when the launch
 // left the pacing, so freeCredits(gate) reads wakeRate (8) instead of wakeRate-1 (7).
 func TestRefreshBoundACorrectionKeepsTheCreditOfALaunchThatWaitsOutsideThePacing(t *testing.T) {
-	t.Parallel()
 	checkTwoCorrections := func(t *testing.T, r *boundRig, u *Machine, wait string) {
 		t.Helper()
 		if w := u.View().WakeWaiting; w != nil {

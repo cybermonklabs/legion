@@ -87,8 +87,8 @@ type schedulingPlan struct {
 
 type schedulingTokens struct{ *workflowTokenRecorder }
 
-func (schedulingTokens) ReadToken(ctx context.Context, app appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
-	return (outboxTokens{}).ReadToken(ctx, app, owner, repositories)
+func (schedulingTokens) ReadToken(ctx context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {
+	return (outboxTokens{}).ReadToken(ctx, app, owner)
 }
 
 func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim.Role) *schedulingRig {

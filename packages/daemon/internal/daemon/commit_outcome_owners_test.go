@@ -174,7 +174,7 @@ func recordWakes(w *workflowRuntime, keys ...record.LaneKey) []func() int {
 		lanes[key] = lane
 		landed[i] = func() int { return len(lane.wake) }
 	}
-	w.outboxWake.Store(&outbox{running: true, lanes: lanes})
+	w.outboxWake.Store(&outbox{running: true, lanes: lanes, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now})
 	return landed
 }
 

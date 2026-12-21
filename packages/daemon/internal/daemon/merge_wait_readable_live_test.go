@@ -35,11 +35,12 @@
 // (liveDispatch, in live_proof_test.go), and Envoy's listener the package's noticeListener. The
 // two Apps' tokens are workflowTokenRecorder's placeholders, which is also where the review App's
 // login comes from: appLoginsAtBoot asks the lease for it and gets `legion-review[bot]`, the
-// reviewAppLogin this package already spells (pull_request_reads_test.go). No agent runs: the fake
-// runtime launches whatever claim a move starts, and the proof acts as no role. The seeded
-// reviewer runs retain their entry tasks and step rows, so the review handler and the state
-// projection read the same round. Each suspended reviewer claim keeps its own session, which its
-// reviews name together with the stored run's entry.
+// reviewAppLogin this package already spells (pull_request_reads_test.go). The fake runtime
+// launches the queued reviewer on its retained session. The proof registers the reviewer and
+// submits each review through the daemon's review route with that claim's grant. The route
+// posts it as the review App on the stand-in's reviews route (githubReviews) and records it
+// against the reviewer. The reviewer runs retain their entry tasks and step rows, so the
+// review handler and state projection read the same round.
 package daemon
 
 import (
@@ -64,6 +65,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -81,9 +83,9 @@ const mergeWaitBase = "main"
 const mergeWaitBaseTip = "5a0c3e1f7b9d2468ace013579bdf2468ace13579"
 
 // The two heads the proof drives: the head the round is approved at, and the head a push moves it
-// to. They are full commit SHAs because a review the review App submits decides a round only when
-// the head its Legion footer names is the pull request's current head, and the daemon reads no
-// shorter spelling there (intake.PullRequestReview.LegionHead, over reviewround.IsHead).
+// to. They are full commit SHAs, as GitHub spells a head, since the review the review App submits
+// for the reviewer names the head it read and the round is decided at the pull request's current
+// head.
 const (
 	mergeWaitFirstHead  = "4c1d0b9a7e52f38610d4c2b7a9e5f0318d6b2c47"
 	mergeWaitSecondHead = "8b3e5f1c9d04a7268f1b3c5d7e9a0b2c4d6e8f13"
@@ -117,10 +119,21 @@ type mergeWaitReadableLive struct {
 	// for the synchronize that moves the stuck issue's head: the lifecycle fence orders by GitHub's
 	// own clock (classify.LateLifecycle), so the second is after the first.
 	openedAt, pushedAt time.Time
-	// seq numbers the envelopes, so no two carry one event id, and reviewID numbers the reviews,
-	// so each is newer than the one before it (record.ReviewOrder).
-	seq      int64
-	reviewID int64
+	// seq numbers the envelopes, so no two carry one event id.
+	seq int64
+	// built is what the daemon's runtime was given, the worker stream's address among it, and
+	// reviewers each reviewer claim the proof registered, by issue.
+	built     *built
+	reviewers map[string]*mergeWaitReviewer
+}
+
+// mergeWaitReviewer is a reviewer claim as the proof registered it: its session, the capability
+// secret its registration gave, the launch it registered on and the worker-stream connection it
+// dialled with that launch's boot token.
+type mergeWaitReviewer struct {
+	session, secret string
+	generation      uint64
+	sh              *shim
 }
 
 // TestTheMergeWaitSaysWhatAReviewRoundWaitsOnFromGitHubLive drives the six steps of the proof
@@ -160,6 +173,7 @@ func newMergeWaitReadableLive(t *testing.T) *mergeWaitReadableLive {
 		stuck: proof.cfg.Project + "-1", moving: proof.cfg.Project + "-2", closed: proof.cfg.Project + "-3",
 		stuckNumber: int(number) + 1, movingNumber: int(number) + 2, closedNumber: int(number) + 3,
 		openedAt: opened, pushedAt: opened.Add(30 * time.Minute),
+		built: &built{}, reviewers: map[string]*mergeWaitReviewer{},
 	}
 	r.github = newMergeWaitGitHub(t)
 	// GitHub answers `mergeable: true` for a draft as surely as for a head it would merge now, which
@@ -173,7 +187,7 @@ func newMergeWaitReadableLive(t *testing.T) *mergeWaitReadableLive {
 	// The runtime provisions each claim's workspace itself (fake.Runtime's InPod), so the start a
 	// move makes reaches the fake's launch without the daemon cloning acme/widgets from github.com.
 	r.rt.InPod = true
-	o := fakeRuntime(r.rt, &built{})
+	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
@@ -215,7 +229,7 @@ func (r *mergeWaitReadableLive) seed() {
 			}); err != nil {
 				return err
 			}
-			task := fmt.Sprintf("Review pull request #%d at %s.", seeded.number, seeded.head) + reviewround.Sentences("", 1)
+			task := fmt.Sprintf("Review pull request #%d at %s.", seeded.number, seeded.head) + reviewround.RoundSentence("")
 			run, err := recordtest.SeedEntry(ctx, tx, r.records, seeded.key, claim.RoleReviewer,
 				record.RunEntry{Entry: 1, Task: task, Given: task,
 					GivenPull: record.PullRequestSnapshot{Known: true, Repo: liveRepo, Number: seeded.number}}, time.Time{})
@@ -248,9 +262,9 @@ func (r *mergeWaitReadableLive) seed() {
 		}
 		r.admitSuspended(r.token(key, claim.RoleReviewer), key, claim.RoleReviewer, "ses-reviewer-"+strings.ToLower(key))
 	}
-	r.note("seeded: %s in reviewing on open pull request #%d at %s, %s in reviewing on open #%d at %s, and %s in reviewing with #%d recorded closed at %s, its reviewer's approval standing there; each reviewer run holds entry 1 and its task; the reviewer's claim of %s and of %s suspended by the daemon with distinct sessions kept; base %s, GitHub's clock %s",
+	r.note("seeded: %s in reviewing on open pull request #%d at %s, %s in reviewing on open #%d at %s, and %s in reviewing with #%d recorded closed at %s, its reviewer's approval standing there; each reviewer run holds entry 1 and its task; two reviewer claims are queued with distinct sessions kept; base %s, GitHub's clock %s",
 		r.stuck, r.stuckNumber, mergeWaitShort(mergeWaitFirstHead), r.moving, r.movingNumber, mergeWaitShort(mergeWaitMovingHead),
-		r.closed, r.closedNumber, mergeWaitShort(mergeWaitClosedHead), r.stuck, r.moving,
+		r.closed, r.closedNumber, mergeWaitShort(mergeWaitClosedHead),
 		mergeWaitBase, r.openedAt.Format(time.RFC3339))
 }
 
@@ -286,7 +300,7 @@ func (r *mergeWaitReadableLive) mergeWaitAppears() {
 	r.publishChecks(r.stuckNumber, mergeWaitFirstHead, "lint", "unit")
 	r.note("drove CI's settlement of #%d at %s: lint and unit reported, both concluded, so every check GitHub reported on the head is over (classify.ChecksConcludedOnHead)",
 		r.stuckNumber, mergeWaitShort(mergeWaitFirstHead))
-	r.publishReview(r.stuck, r.stuckNumber, "approved", mergeWaitFirstHead)
+	r.submitReview(r.stuck, record.ReviewApprove, mergeWaitFirstHead)
 	r.note("drove the reviewer's APPROVE of %s, the head the pull request stands at, while GitHub answers that head mergeable_state %q",
 		mergeWaitShort(mergeWaitFirstHead), "draft")
 
@@ -432,7 +446,7 @@ func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 		mergeWaitShort(moved.PullRequest.Head), r.stuck, mergeWaitShort(mergeWaitFirstHead))
 
 	r.publishChecks(r.stuckNumber, mergeWaitSecondHead, "unit")
-	r.publishReview(r.stuck, r.stuckNumber, "approved", mergeWaitSecondHead)
+	r.submitReview(r.stuck, record.ReviewApprove, mergeWaitSecondHead)
 	r.note("drove CI's settlement of the new head, one run of unit, and the reviewer's APPROVE of %s", mergeWaitShort(mergeWaitSecondHead))
 	testwait.Eventually(t, "the daemon's read of the new head, which GitHub answers nothing for", func() bool {
 		return r.github.refusals(r.stuckNumber) > 0
@@ -478,7 +492,7 @@ func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 // the same value and only one of them is what the daemon writes.
 func (r *mergeWaitReadableLive) theNegativeControl() {
 	t := r.t
-	r.publishReview(r.moving, r.movingNumber, "changes_requested", mergeWaitMovingHead)
+	r.submitReview(r.moving, record.ReviewRequestChanges, mergeWaitMovingHead)
 	r.note("drove the reviewer's REQUEST_CHANGES of %s at %s, which ends its round", r.moving, mergeWaitShort(mergeWaitMovingHead))
 	rejected := r.waitForIssue(r.moving, "the issue "+r.moving+" back in implementing",
 		func(got api.Issue) bool { return got.Phase == phase.Implementing })
@@ -630,20 +644,90 @@ func (r *mergeWaitReadableLive) publishChecks(number int, head string, names ...
 	r.publishSettlementOf(number, head, r.seq, names, nil)
 }
 
-func (r *mergeWaitReadableLive) publishReview(issue string, number int, state, head string) {
+// submitReview is key's reviewer submitting a review of event through the daemon's route
+// (daemon.submitReview), which posts it as the review App at the head the record holds, head,
+// and applies it with its record as the reviewer's.
+func (r *mergeWaitReadableLive) submitReview(key string, event record.ReviewEvent, head string) {
 	r.t.Helper()
-	run := roleEntryRun(r.t, r.st.Pool(), issue, claim.RoleReviewer)
-	if run.Entry.Entry < 1 || run.Entry.Task == "" {
-		r.t.Fatalf("%s's reviewer has no stored entry task: %+v", issue, run.Entry)
+	submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: r.reviewerGrant(key), Event: event,
+		Body: "The reviewer's " + string(event) + " of " + head + "."})
+	if submitted.Head != head {
+		r.t.Fatalf("the daemon posted %s's reviewer's %s at %s, want %s", key, event, submitted.Head, head)
 	}
-	reviewer, found, err := r.st.ReadClaim(context.Background(), run.Claim)
-	if err != nil || !found || reviewer.Session == "" {
-		r.t.Fatalf("read the session of %s's stored reviewer claim %s: found %t, error %v, session %q",
-			issue, run.Claim, found, err, reviewer.Session)
+}
+
+// reviewerGrant starts a queued reviewer if the workflow has not already started it. Each new
+// launch must register its retained session again before its agent can mint a grant (for example,
+// after a head change the earlier generation's grant cannot be used).
+func (r *mergeWaitReadableLive) reviewerGrant(key string) string {
+	t := r.t
+	t.Helper()
+	token := r.token(key, claim.RoleReviewer)
+	if !r.launchedClaim(token) {
+		status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
+			api.DeliverRequest{Task: "Review the pull request at its recorded head."}, true)
+		if status != http.StatusOK && status != http.StatusAccepted {
+			t.Fatalf("start the queued reviewer %s = %d %s", token, status, body)
+		}
 	}
-	r.seq++
-	r.reviewID++
-	r.publishReviewAs(number, state, head, legionEntryFooter(reviewer.Session, head, run.Entry.Entry), r.seq, r.reviewID)
+	testwait.Eventually(t, "the launch of "+string(token), func() bool { return r.launchedClaim(token) })
+	launch := lastLaunch(t, r.rt, token)
+	held := r.reviewers[key]
+	if held == nil || held.generation != launch.Generation {
+		held = r.registerReviewer(token, "ses-reviewer-"+strings.ToLower(key), launch)
+		r.reviewers[key] = held
+	}
+	status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
+		api.GrantRequest{SessionID: held.session, Secret: held.secret, Tree: key, Issue: key}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the grant of %s = %d %s, want 200", token, status, body)
+	}
+	var granted api.GrantResponse
+	if err := json.Unmarshal(body, &granted); err != nil {
+		t.Fatalf("decode the grant of %s: %v", token, err)
+	}
+	return granted.GrantID
+}
+
+// launchedClaim says whether the fake runtime has launched token.
+func (r *mergeWaitReadableLive) launchedClaim(token claim.Token) bool {
+	for _, call := range r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
+			return true
+		}
+	}
+	return false
+}
+
+// registerReviewer brings launch of token to a registered, ready session, as the reviewer's
+// pane's shim and agent do: the session holds its role on the proof's Envoy stand-in, dials the
+// worker stream with the launch's boot token, registers and reports ready.
+func (r *mergeWaitReadableLive) registerReviewer(token claim.Token, session string, launch runtime.SpawnSpec) *mergeWaitReviewer {
+	t := r.t
+	t.Helper()
+	r.built.mu.Lock()
+	address := r.built.address
+	r.built.mu.Unlock()
+	r.notices.holds(string(token), session)
+	sh := dialShim(t, address, launch.BootToken)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
+		AgentID: session, PluginContract: api.DaemonAPIVersion(),
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("register %s = %d %s, want 200", token, status, body)
+	}
+	var registered claim.RegisterResponse
+	if err := json.Unmarshal(body, &registered); err != nil {
+		t.Fatalf("decode the registration of %s: %v", token, err)
+	}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("ready %s = %d %s, want 204", token, status, body)
+	}
+	r.note("registered %s's launch of generation %d as session %s, ready", token, launch.Generation, session)
+	return &mergeWaitReviewer{session: session, secret: registered.Secret, generation: launch.Generation, sh: sh}
 }
 
 // publishPush publishes the implementer's push of to onto from on issue's branch (publishPushOf).
@@ -730,6 +814,8 @@ type mergeWaitGitHub struct {
 	// is in none of them: nothing reads it, since the merge-state ladder reads only a record held
 	// open and the per-issue read lists the branch instead.
 	pulls map[int]*mergeWaitPull
+	// reviews is the reviews the daemon's review submission route creates and lists.
+	reviews githubReviews
 }
 
 // mergeWaitPull is one pull request as the stand-in answers it, and what a step has done to that
@@ -817,6 +903,9 @@ func (g *mergeWaitGitHub) pull(number int) *mergeWaitPull {
 }
 
 func (g *mergeWaitGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if g.reviews.serve(w, req) {
+		return
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if req.Method == http.MethodPost && req.URL.Path == "/graphql" {
@@ -886,9 +975,6 @@ func (g *mergeWaitGitHub) answer(w http.ResponseWriter, path string) bool {
 	}
 	for number, pull := range g.pulls {
 		switch rest {
-		case fmt.Sprintf("/pulls/%d/reviews", number):
-			g.write(w, []any{})
-			return true
 		case fmt.Sprintf("/pulls/%d", number):
 			if pull.withheld {
 				pull.refused++

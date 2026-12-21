@@ -20,15 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestALaterVersionChangesTheTextOfAHeldParentTestingTask runs check c-text-parent through the whole daemon.
-// The implementer of a parent with a done child completes and ends its turn. The tester's agent is
-// in a turn of its own when its claim comes ready, so it answers the send of its start task busy,
-// and the start waits with "Text one": a ready task goes out at once, whatever turn another agent
-// of the issue is in, so only the tester's own turn holds it. The owner changes only the text to
-// "Text two", then the tester's turn ends and the daemon sends the tester's task again. The stored
-// task's line after the closing fence is the daemon's base-merge sentence, which workflow's
-// TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine checks word for word; the sent task
-// keeps that line unchanged.
+// A tester receives a ready task while the implementer's turn is still open. The tester's
+// own busy turn holds delivery, so the owner can update the queued text without rewriting
+// the base-merge sentence or changing the delivery ID.
 func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
@@ -47,22 +41,21 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	holdsText(t, "implementer", takeText(implementer), one, two)
 
 	r.github.open("legion/"+r.key, r.number)
-	handoff, version := r.writeHandoff(implementer.session, "implement")
 	if status, body := r.complete(implementer, api.HandoffCompleteRequest{
-		Summary: "implemented", Commit: stepRecordsHead, HandoffID: handoff, HandoffVersion: version,
+		Summary: "implemented", Commit: stepRecordsHead, Report: r.report(implementer.session, "implement"),
 	}); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s, want 200", status, body)
 	}
-	implementer.endTurn()
 	r.waitPhase(phase.Testing)
 	tester := r.workerInATurn(claim.RoleTester)
 	var queued *api.DeliveryView
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the tester's agent to answer the send of its start task busy", func() bool {
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the tester to answer busy while the implementer's turn is open", func() bool {
 		held := r.d.claim(tester.token)
 		queued = held.Pending
 		return tester.busyRefusals() > 0 && claimHeldIn(held, supervise.StateWorking, nil) &&
 			queued != nil && queued.Phase == phase.Testing && queued.DeliveredAt == nil
 	})
+	implementer.endTurn()
 	select {
 	case prompt := <-tester.prompts:
 		t.Fatalf("the tester took %q, want its agent's busy answer: it is in a turn of its own", prompt.Message)

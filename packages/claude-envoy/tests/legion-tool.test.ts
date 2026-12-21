@@ -29,6 +29,10 @@ async function daemonFixture(name: string): Promise<unknown> {
  * the generation of the next change that carries it. */
 const DEFECT_RECORDED = { defect: "41", state: "recorded", nextChange: 4 }
 
+/** What the daemon answers a review it posted as the review App: GitHub's id of the review and the
+ * head it was posted at. */
+const REVIEW_POSTED = { reviewId: 3021984, head: "b".repeat(40) }
+
 interface Request {
   readonly method: string
   readonly path: string
@@ -50,6 +54,7 @@ async function daemon(
     "/legion/v1/handoff/complete": await daemonFixture("handoff-complete.json"),
     "/legion/v1/phase/backward": {},
     "/legion/v1/defects/report": DEFECT_RECORDED,
+    "/legion/v1/reviews/submit": REVIEW_POSTED,
   }
   const requests: Request[] = []
   const stub = (async (input, init) => {
@@ -105,11 +110,17 @@ const implementer: ClaimCapability = {
 const paneEnv = {
   LEGION_ISSUE: implementer.issue,
   LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
+  LEGION_REVIEW_HEAD: "b".repeat(40),
 }
 
 /** The branch-head lookup of a tool that must never signal readiness for an update. */
 const noBranchHead = async (): Promise<never> => {
   throw new Error("no branch-head lookup expected")
+}
+
+/** The report lookup of a call that completes nothing. */
+const noReport = async (): Promise<never> => {
+  throw new Error("no handoff report lookup expected")
 }
 
 const grantRequest = {
@@ -329,25 +340,26 @@ test("a named look of a running issue reaches the daemon through executeLegionTo
   })
 })
 
-test("handoff_complete finds the record and commit for the issue's phase and the claim's role, then mints its grant and posts them", async () => {
+test("handoff_complete sends the report it is given and the commit the pane finds for it, then mints its grant and posts them", async () => {
   const { client, requests } = await daemon()
   const lookups: string[] = []
+  const report = JSON.stringify({ head: "a".repeat(40), note: "Run `bun test` in the pod." })
   const answer = await executeLegionTool(
     {
       daemon: client,
       claim: () => implementer,
       env: paneEnv,
-      handoffReport: async (issue: HandoffRecordFields, role: LegionStepRole) => {
+      handoffReport: async (
+        issue: HandoffRecordFields,
+        role: LegionStepRole,
+        given: string | undefined,
+      ) => {
         lookups.push(`${issue.phase} ${role}`)
-        return {
-          commit: "a".repeat(40),
-          handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-          handoffVersion: 2,
-        }
+        return { commit: "a".repeat(40), ...(given === undefined ? {} : { report: given }) }
       },
       branchHead: noBranchHead,
     },
-    { op: "handoff_complete", summary: "Implemented it.", verdict: "pass" },
+    { op: "handoff_complete", summary: "Implemented it.", verdict: "pass", report },
   )
   expect(lookups).toEqual(["implementing implementer"])
   expect(answer).toEqual(await daemonFixture("handoff-complete.json"))
@@ -362,11 +374,48 @@ test("handoff_complete finds the record and commit for the issue's phase and the
         summary: "Implemented it.",
         verdict: "pass",
         commit: "a".repeat(40),
-        handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-        handoffVersion: 2,
+        report,
       },
     },
   ])
+})
+
+// The review footer goes: the reviewer's review reaches GitHub through the daemon, which posts it
+// as the review App at the head its record holds and records whose it is.
+test("submit_review posts the review, its inline comments and the pull request it names, and answers the review's id and head", async () => {
+  const { client, requests } = await daemon()
+  const reviewer = { ...implementer, role: "reviewer" as const }
+  const comments = [{ path: "src/a.ts", line: 3, side: "RIGHT", body: "This branch never runs." }]
+  const answer = await executeLegionTool(
+    {
+      daemon: client,
+      claim: () => reviewer,
+      env: paneEnv,
+      handoffReport: noReport,
+      branchHead: noBranchHead,
+    },
+    {
+      op: "submit_review",
+      event: "request_changes",
+      body: "The test misses the empty case.",
+      comments,
+      pull_request: { repo: "acme/widgets", number: 1247 },
+      head: "a".repeat(40),
+    },
+  )
+  expect(answer).toEqual(REVIEW_POSTED)
+  expect(requests.map(({ path }) => path)).toEqual([
+    "/legion/v1/grants",
+    "/legion/v1/reviews/submit",
+  ])
+  expect(requests.at(-1)?.body).toEqual({
+    grantId: "grant-for-one-command",
+    event: "request_changes",
+    head: "a".repeat(40),
+    body: "The test misses the empty case.",
+    comments,
+    pullRequest: { repo: "acme/widgets", number: 1247 },
+  })
 })
 
 test("ready_for_update reads the running step's directory and branch from the daemon fixture", async () => {
@@ -549,14 +598,14 @@ test("a handoff report the pane refuses posts nothing and mints nothing", async 
         env: paneEnv,
         handoffReport: async () => {
           throw new Error(
-            "LEGION-208 has no implement handoff in Dispatch that this session wrote: write it with `dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`, then complete again",
+            "your implement report names no head: complete again with the report's `head` set to the 40-character lower-case commit you pushed as `@-`",
           )
         },
         branchHead: noBranchHead,
       },
-      { op: "handoff_complete", summary: "Done." },
+      { op: "handoff_complete", summary: "Done.", report: "{}" },
     ),
-  ).rejects.toThrow("LEGION-208 has no implement handoff in Dispatch")
+  ).rejects.toThrow("your implement report names no head")
   expect(requests.map(({ path }) => path)).toEqual(["/legion/v1/issues/LEGION-208/record"])
 })
 

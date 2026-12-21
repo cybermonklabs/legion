@@ -371,27 +371,20 @@ func (c *liveSession) grant() string {
 	return granted.GrantID
 }
 
-// handoff seeds on the run's Dispatch board version 1 of this claim's record of phase word,
-// written by this claim's own registered session, as `dispatch handoff-write` leaves it, and
-// answers its id. A completion of a file-backed phase names a record, and the daemon reads it
-// back from Dispatch and refuses one another session wrote (api/handoff.go's handoffRecord), so
-// a completion that names one writes its own first, as a worker does.
-func (c *liveSession) handoff(word string) string {
-	return c.p.board.handoff(c.p.key, word, c.session)
+// report is the handoff report of phase word this claim's completion carries, which the daemon
+// writes to the run's Dispatch board as the phase's record under this claim's session: the same
+// for each completion of word by this session, as a worker that sends one completion again sends
+// one report.
+func (c *liveSession) report(word string) string {
+	return handoffReport(c.p.key, c.session, word)
 }
 
-// complete reports this role's completion of the phase it works, from the turn it is in, naming
-// handoffID, a handoff record of that phase this claim wrote, and returns the status and the
-// refusal the daemon answered. Every record the board seeds is version 1 of its own id, so each
-// completion that names one names version 1 and a record of its own, and no two are the same one;
-// a completion with handoffID "" names no record and no version.
-func (c *liveSession) complete(summary, commit, verdict, handoffID string) (int, api.Failure) {
+// complete reports this role's completion of the phase it works, from the turn it is in, carrying
+// report, the handoff report of that phase ("" for none), and returns the status and the refusal
+// the daemon answered.
+func (c *liveSession) complete(summary, commit, verdict, report string) (int, api.Failure) {
 	c.p.t.Helper()
-	req := api.HandoffCompleteRequest{Summary: summary, Commit: commit, Verdict: verdict, HandoffID: handoffID}
-	if handoffID != "" {
-		req.HandoffVersion = 1
-	}
-	return c.completeWith(req)
+	return c.completeWith(api.HandoffCompleteRequest{Summary: summary, Commit: commit, Verdict: verdict, Report: report})
 }
 
 // completeWith posts req, the completion whole as a pane sends it, with a grant minted for this
@@ -494,9 +487,10 @@ func (c *liveClaimant) endTurn() {
 // liveGitHub is GitHub's REST API for acme/widgets as a live proof's daemon reads it: the one
 // pull request at the head the driver last pushed, with its base and the `mergeable` the driver
 // last set, true until it sets one (conflicts; readPullRequest), the `mergeable_state` a proof
-// sets (mergeState), and its reviews as none (readReviews). Its GraphQL endpoint answers a batch's
-// query of pull requests by number (the daemon's chunkQuery) with each it serves, as GraphQL
-// spells the same answer (liveBatchNode), null for any other, and every other query as knowing no
+// sets (mergeState), and the reviews the daemon submits (githubReviews). Its GraphQL endpoint
+// answers a batch's query of pull requests by number (the daemon's chunkQuery) with each it
+// serves, as GraphQL spells the same answer (liveBatchNode), null for any other, and every other
+// query as knowing no
 // pull request. It also answers what a launch and a disarm read: any repository, with the proof's
 // base as its default branch, and each branch of the proof's repository its also does not answer
 // at a commit (the issue's branch at the pull request's head, any other at liveBaseSHA), at which
@@ -521,7 +515,10 @@ type liveGitHub struct {
 	// also is what one proof's stand-in answers beyond that, each answer by its path under
 	// /repos/acme/widgets.
 	also map[string]any
-	mu   sync.Mutex
+	// reviews is the reviews of every pull request it answers, which the daemon's review
+	// submission lists and creates.
+	reviews githubReviews
+	mu      sync.Mutex
 	// sha is the pull request's head on GitHub, which a push moves.
 	sha string
 	// conflicting is what GitHub's lazily computed `mergeable` answers: false once the base has
@@ -555,6 +552,9 @@ func (g *liveGitHub) conflicts(yes bool) {
 }
 
 func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if g.reviews.serve(w, req) {
+		return
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if req.Method == http.MethodPost && req.URL.Path == "/graphql" {
@@ -618,8 +618,6 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 	switch {
 	case rest == "":
 		g.write(w, map[string]any{"full_name": liveRepo, "default_branch": g.base})
-	case rest == fmt.Sprintf("/pulls/%d/reviews", g.number):
-		g.write(w, []any{})
 	case rest == fmt.Sprintf("/pulls/%d", g.number):
 		pull := map[string]any{
 			"number": g.number, "state": "open", "mergeable": !g.conflicting,

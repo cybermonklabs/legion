@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The engine names, in the working copy line each task opens with, the directory the runtime the
@@ -82,7 +83,7 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 				t.Fatalf("the working copy line of a record that holds no repository = %q, want %q", got, branchAlone)
 			}
 			const rest = "\nContinue root. Issue: LEGION-208. Phase: implementing."
-			engine := workflow.New(nil, cfg, quietLogger())
+			engine := workflow.New(nil, cfg, quietLogger(), workflowtest.Core)
 			if got, want := engine.WorkingCopyAtSend(branchAlone+rest, issue.Key, ghrepo.Repository{}, ""), tc.unnamed+rest; got != want {
 				t.Fatalf("the task sent to a process whose launch named no repository = %q, want %q", got, want)
 			}

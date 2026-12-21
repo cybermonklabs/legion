@@ -86,12 +86,13 @@ func (s *shim) sinceCommandsEnded() time.Duration {
 // reaches — so no further waiting would end it: it is logged and left, and the shim's exit reaches
 // the daemon rather than being held past the stop grace at which the launcher kills it.
 //
-// The two readings the bound is built from are on two clocks, because they have to be: the wait
-// itself is taken from the shim's own clock (s.clock, which a test drives step by step), and
-// Clock hands out waits and has no reading of the time, so what the commands have already spent
-// is read from this process's monotonic clock instead — as an offset from s.started, which keeps
-// a wall clock stepped mid-stop from making that span negative, which would stretch this wait
-// past the bound it means to give, or enormous, which would leave no wait at all.
+// The two readings the bound is built from are on two clocks: the wait itself is taken from the
+// shim's own clock (s.clock, which a test drives step by step), and what the commands have already
+// spent is read from this process's monotonic clock — as an offset from s.started, which keeps a
+// wall clock stepped mid-stop from making that span negative, which would stretch this wait past
+// the bound it means to give, or enormous, which would leave no wait at all. A test's clock moves
+// only when the test moves it, so its reading (Clock.Now, which the redial log uses) would count
+// the test's steps and not the real time the commands' stop has spent.
 func (s *shim) drainCommands() {
 	if s.commandsInFlight.Load() == 0 {
 		return

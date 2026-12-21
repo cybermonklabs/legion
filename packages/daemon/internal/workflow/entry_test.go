@@ -38,8 +38,8 @@ var seededRaisedAt = time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)
 // (record.RunEntry, record.Run.StartedAt), and carries the number on the start's payload, all in
 // the transition's own transaction. The issue's run cannot do this work: one run holds every phase
 // entry, so the testing phase the tester is given after a failed round and an implementing pass
-// has to be told from the testing phase before it by something the run does not carry
-// (intake.EntryFence).
+// has to be told from the testing phase before it by something the run does not carry (the
+// entry, which rule 8 of the workflow core's report reads at a completion).
 //
 // Entering one phase twice is the case that proves the number is raised rather than set: the
 // implementer is started in implementing, completes, and is started there again, which leaves its
@@ -58,7 +58,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	apply := func(eventID string, fact intake.Fact) {
 		t.Helper()
-		result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "fact", eventID, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "fact", eventID, fact, completion(pool, engine, eventID), engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", eventID, err)
 		}
@@ -264,10 +264,9 @@ func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 }
 
 // The entry a start raises carries the move that raised it: whether that start was a move back
-// to an earlier phase. One rule reads it, the entry fence (intake.EntryFence), which the
-// completion route judges and the workflow's handoff again (record.RunEntry.MovedBack), and
-// nothing else of the record can answer it: Pass rises on every move back and a phase is never
-// re-entered without one, so no count tells it.
+// to an earlier phase. One rule reads it, rule 8 of the workflow core's report, at a completion
+// (record.RunEntry.MovedBack), and nothing else of the record can answer it: Pass rises on every
+// move back and a phase is never re-entered without one, so no count tells it.
 //
 // Both readings are written, never only the true one: a role whose standing entry a move back
 // raised is handed a forward move's entry next, and a value carried over would make the fence
@@ -521,22 +520,29 @@ func entryRunOf(t *testing.T, pool *pgxpool.Pool, role claim.Role) record.Run {
 	return entryOf(t, pool, entryIssue, role)
 }
 
-// entryRow is role's phases row on the issue.
+// entryRow is role's phases row on the issue. A role's rows are kept by place, and a completion is
+// recorded on the row of the step its run ran, so the row read is the one whose completion is the
+// latest, and the role's first row where none holds a completion.
 func entryRow(t *testing.T, pool *pgxpool.Pool, role claim.Role) record.PhaseRow {
 	t.Helper()
 	var row record.PhaseRow
+	found := false
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		rows, err := record.NewStore().Phases(t.Context(), tx, entryIssue)
 		if err != nil {
 			return err
 		}
 		for _, held := range rows {
-			if held.Role == role {
-				row = held
-				return nil
+			if held.Role != role {
+				continue
+			}
+			if !found || (held.Completed() && (!row.Completed() || held.CompletedAt.After(row.CompletedAt))) {
+				row, found = held, true
 			}
 		}
-		t.Fatalf("the issue holds no %s phases row", role)
+		if !found {
+			t.Fatalf("the issue holds no %s phases row", role)
+		}
 		return nil
 	})
 	return row

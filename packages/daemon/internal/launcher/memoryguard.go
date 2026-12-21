@@ -27,6 +27,13 @@ var newMemoryGuard = memoryguard.New
 // directory and clock.
 var newGuest = memoryguard.NewGuest
 
+// newCensus builds an issue pod's process census from the classifier and the log the launcher
+// gives the pod's guard (serveMemoryGuard). It is memoryguard.NewCensus, held in a package variable
+// as newMemoryGuard is, so that a test can point the census the launcher built at a fake /proc and
+// clock, which memoryguard.CensusConfig takes, and keep the classifier and the log the launcher
+// gave it.
+var newCensus = memoryguard.NewCensus
+
 // guestSessionDrain is the guest watch's SessionDrain: how long after a role's session process
 // leaves /proc a SIGKILL the role's processes show can still be its role-init's. The guest watch
 // runs in a microVM pod, whose role-init is the child subreaper of the role's processes rather
@@ -121,6 +128,24 @@ const maxWaitingMemoryKills = 32
 // watch's own line and nothing else. In the
 // single-role form every process is the controller's, whose classifier marks no warm-up set, so
 // every kill is reported to its one manager.
+//
+// Beside an issue pod's guard, under gVisor alone, it runs the process census
+// (memoryguard.Census, dispatch://INFRA-9324) on a goroutine of its own, with the guard's
+// classifier and lines: 2 seconds after each census ends the census lists the pod's processes
+// again with stat-level reads, and logs each role's new hourly highs of its process count and of
+// its largest command tree. It ends nothing, and it changes none of the guard's decisions. It
+// shares two things with the guard: the log writer, roleLog.linef, which holds its lock while it
+// writes, so a census line being written can make a guard line wait for that one write, as a
+// role's output already can; and the classifier, which copies each role's running generation
+// and the launcher's held processes under their locks at each census as at each of the guard's
+// scans. The census queues its lines for a writer of its own: its per-role rows never wait for
+// room in the queue, after a panic it waits up to a second to queue its off line, and at ctx's end
+// it waits up to a second more for its writer, leaving a writer still held in a write to end with
+// the process. That bounds the census's own join of its writer and nothing else: the channel this
+// answers closes only once every goroutine it started has returned, the guard's and each role's
+// sender of kill reports among them, and the guard and the launcher's other goroutines can still
+// wait on the shared log writer's lock. The controller's pod and a microVM pod run none: the
+// ceilings its lines are to size are an issue pod's roles'.
 func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
 	singleRole := cfg.RolesDir == ""
@@ -161,7 +186,7 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 			}
 		}
 	}
-	var watch func(context.Context)
+	var watch, census func(context.Context)
 	if cfg.runsGuest() {
 		logf("launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel stops one process")
 		watch = newGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain}).Run
@@ -171,6 +196,9 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 			m.memoryGuard = guard
 		}
 		watch = guard.Run
+		if !controllerPod {
+			census = newCensus(memoryguard.CensusConfig{Classify: classify, Logf: logf}).Run
+		}
 	}
 	var running sync.WaitGroup
 	for _, m := range managers {
@@ -186,6 +214,13 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 		defer running.Done()
 		watch(ctx)
 	}()
+	if census != nil {
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			census(ctx)
+		}()
+	}
 	go func() {
 		running.Wait()
 		close(done)
@@ -220,18 +255,16 @@ const (
 //
 // It spares, outside every role, the launcher itself, each process the launcher holds (pidGuard:
 // the test database's script, the leak-check install's run of the check, each cache trimmer
-// sweep's deleter) with its descendants, and the test database's server with its backends, since
-// ending one backend makes the postmaster end and restart every backend, which stops every role's
-// test database at once. In each role it spares the role-init itself, not its
-// descendants; the shim, the oldest direct child of the role-init that is this binary run as
-// `worker-shim` (an orphan the role leaves is adopted by the role-init too); every direct child of
-// the shim, which is the agent before and after its start wrapper execs it, the secrets renewer and the working copy's adoption, and never an orphan,
-// since a shim under role-init adopts none (only the controller pod's single-role shim reaps
-// orphans, reapingShim, and its classifier tells them from the shim's own, shimOwnChildren); Oh My
-// Pi's helpers but its eval kernel, each reached from the agent through a chain of helpers; and a
-// Claude Code role's `claude` and its MCP server. A session copy's CodeGraph build and all it
-// starts may be ended: `legion working-copy` starts it detached, its end ends no session, and the
-// next `legion working-copy` of the copy runs it again or finds the index its last build left.
+// sweep's deleter) with its descendants, but the init of the pod's watchman, which it holds as a
+// server, with the children that init starts itself alone (protectServers), and the test database's
+// server with its backends, since ending one backend makes the postmaster restart every backend.
+// In each role it spares the role-init itself, not its descendants; the shim, the oldest direct
+// child of the role-init that is this binary run as `worker-shim`; every direct child of the shim,
+// including the agent and the secrets renewer; Oh My Pi's helpers but its eval kernel; and a
+// Claude Code role's `claude` and its MCP server. A shim under role-init adopts no orphans;
+// the controller's single-role shim does and identifies its own children (shimOwnChildren).
+// A session copy's CodeGraph build and its descendants may be ended: `legion working-copy` starts
+// the build detached, and the next use of that copy starts a build again or finds the index.
 //
 // It marks each session copy's CodeGraph build (codegraphBuild) and every process under it as a
 // set of its own (memoryguard.Class.WarmUp, the build's own pid), each pid once: two builds can
@@ -259,7 +292,7 @@ const (
 // It marks as a session process (memoryguard.Class.Session), whose end ends its role's session,
 // each role-init, its shim, and every direct child of the shim: the agent (a Claude Code role's
 // bridge), and the shim's other children, which no place in the tree tells from it (the secrets
-// renewer, the working copy's adoption). That superset of the agent costs
+// renewer and requests the shim answers). That superset of the agent costs
 // kills left unnamed, and a wrong name only within the one limit of the guest watch's rule ("What
 // the sign does not show" in docs/kubernetes.md). Nothing below the agent is one: an Oh My Pi
 // helper can end alone.
@@ -270,7 +303,7 @@ const (
 // another executable and is no agent, and once it has the agent is that process. A Claude Code
 // start has no agent executable, and so no agent: its shim's child is `legion claude-bridge`, a
 // Legion process, and the `claude` the bridge runs is Claude Code's, not Oh My Pi's. Nothing else
-// is an agent: not the secrets renewer, the working copy's adoption, an Oh My
+// is an agent: not the secrets renewer, a request the shim answers, an Oh My
 // Pi helper, its eval kernel, a process the launcher holds, the test database, a role-init, a shim,
 // a command, nor a command or an orphan that runs the agent's executable, which is never the
 // shim's direct child; a process whose executable does not read is none either. The agent stays
@@ -318,7 +351,7 @@ type runningRole struct {
 // classify is the classifier itself (memoryguard.Classifier).
 func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class {
 	c.pids.mu.Lock()
-	held := c.pids.held()
+	trees, servers := c.pids.trees(), c.pids.servers()
 	c.pids.mu.Unlock()
 	var inits []runningRole
 	for _, m := range c.managers {
@@ -332,14 +365,16 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	protected := map[int]bool{c.launcher: true}
 	session := map[int]bool{}
 	agents := map[int]bool{}
-	// The launcher's own children and the test database, each with every process under it.
-	whole := held
+	// The launcher's own children and the test database, each with every process under it, and
+	// each server of the launcher's with the children it starts itself alone (protectServers).
+	whole := trees
 	for _, p := range t.Children(c.launcher) {
 		if filepath.Base(p.Exe) == "postgres" && c.isTestPG(t, p.PID) {
 			whole = append(whole, p.PID)
 		}
 	}
 	protectTrees(t, whole, protected)
+	protectServers(t, servers, protected)
 
 	// A role-init in the launcher's own PID namespace, a microVM pod's, gives no role by its
 	// namespace: every process of the pod is in it.
@@ -435,6 +470,28 @@ func protectTrees(t *memoryguard.Table, roots []int, protected map[int]bool) {
 	}
 }
 
+// protectServers spares each of servers, a server the launcher holds (pidGuard.servers), and each
+// direct child of it that runs one of serverPrograms, and nothing under those: the pod's watchman's
+// init, watchman and the watchman and jj clients of the init's own steps, and not the command a
+// client's trigger has watchman start, which is that client's work. The executable is what tells
+// the init's own children from the orphans it adopts: in a gVisor pod the init is the first process
+// of its PID namespace, so a process a trigger's command leaves running passes to it as a direct
+// child. An orphan that runs watchman or jj is taken for the init's own: that is the rule's cost.
+func protectServers(t *memoryguard.Table, servers []int, protected map[int]bool) {
+	for _, pid := range servers {
+		protected[pid] = true
+		for _, child := range t.Children(pid) {
+			if serverPrograms[filepath.Base(child.Exe)] {
+				protected[child.PID] = true
+			}
+		}
+	}
+}
+
+// serverPrograms are the executables, by base name, of the children the init of the pod's watchman
+// starts itself (Watchman, primeWatchman): watchman, as the server and as its client, and jj.
+var serverPrograms = map[string]bool{"watchman": true, "jj": true}
+
 // controllerClassifier is the controller pod's memoryguard.Classifier (INFRA-3531): which
 // processes the guard must spare, and whose role each process is. The controller's pod has no
 // role-init: the launcher is PID 1 of the controller's container, and its generation is the shim
@@ -488,7 +545,7 @@ func newControllerClassifier(m *manager, pids *pidGuard) *controllerClassifier {
 // classify is the classifier itself (memoryguard.Classifier).
 func (c *controllerClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class {
 	c.pids.mu.Lock()
-	held := c.pids.held()
+	trees, servers := c.pids.trees(), c.pids.servers()
 	c.pids.mu.Unlock()
 	shimPID := 0
 	c.manager.mu.Lock()
@@ -499,7 +556,8 @@ func (c *controllerClassifier) classify(t *memoryguard.Table) map[int]memoryguar
 
 	protected := map[int]bool{c.launcher: true}
 	session := map[int]bool{}
-	protectTrees(t, held, protected)
+	protectTrees(t, trees, protected)
+	protectServers(t, servers, protected)
 	if shim, ok := t.Get(shimPID); ok && isShim(c.exe, shim) {
 		protected[shim.PID] = true
 		session[shim.PID] = true

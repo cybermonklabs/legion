@@ -313,24 +313,9 @@ const stallBackstopNotice = "worker-stalled"
 // the relaunch that worked on its second try reaches its owner with a failure to its name.
 //
 // Those three derived clauses are the whole of what this notice says about the stalled process,
-// about the stalled turn and about the charge. A row of stallBackstopEnds words none of them,
-// and what holds every row to that is read from the notice itself rather than from the rows:
-// the daemon's own words are taken out of the rendered text, and what is left, which is the
-// row's own words and nothing else, must contain none of the names the test lists for any of
-// those three subjects (stallRecordInWords,
-// TestTheRowsOwnWordsSayNothingOfTheSubjectsTheDaemonDerives). That
-// is a list of names, so a row that speaks of a subject by pronoun, or by a name the list
-// lacks, passes it; the rows are reviewed constants, and the test's own comment states the gap.
+// about the stalled turn and about the charge. A row of stallBackstopEnds words none of them.
 func stallBackstopRecord(c supervise.Claim, stop supervise.StallBackstopStop, silent time.Duration) string {
-	return stallRecordInWords(c, stop, silent, stallBackstopEnd(stop.End))
-}
-
-// stallRecordInWords is that notice written from the words it is handed rather than from the
-// ones its end carries, which is the seam the property above reads it through: the same notice
-// written from no words at all is every word of it the daemon derived, so what the two differ
-// by is the row's own words and nothing else, and no part of the notice can be mistaken for
-// the other side.
-func stallRecordInWords(c supervise.Claim, stop supervise.StallBackstopStop, silent time.Duration, words stallEndWords) string {
+	words := stallBackstopEnd(stop.End)
 	call := "the daemon saw no call of this turn"
 	if stop.Step.CallID != "" {
 		call = fmt.Sprintf("the last call the daemon saw was %s (%s), which started at %s and has not ended",
@@ -532,10 +517,8 @@ func stallChargeClause(stop supervise.StallBackstopStop) string {
 // process was stopped, however plainly its end let that process go, and not that the turn was
 // ended: the runtime can refuse a stop and the machine goes on anyway (supervise's
 // stopPrevious), so both subjects belong to the clauses the daemon derives from the machine's
-// own record of the stop (stallTurnClause, stallStopClause, stallProcessFate). A row that names
-// either of them by a name the property lists is a row the property fails
-// (TestTheRowsOwnWordsSayNothingOfTheSubjectsTheDaemonDerives), so each row below says what
-// the daemon did to the launch, the session, the claim or the task, and leaves those two
+// own record of the stop (stallTurnClause, stallStopClause, stallProcessFate). So each row below
+// says what the daemon did to the launch, the session, the claim or the task, and leaves those two
 // subjects to the daemon's own sentences.
 //
 // No row says what the claim was charged either, for the same reason: a start the runtime

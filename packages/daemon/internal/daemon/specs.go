@@ -69,7 +69,8 @@ type specs struct {
 	// (workspace.GitOriginCASecret): a role's leak guard reads the two, and a pod reviewer's
 	// role-init the origin it fetches the review commits from. "" is GitHub, and a launch is then
 	// told nothing.
-	gitBase string
+	gitBase            string
+	slowCommandTimeout time.Duration
 	// roleOf is the role of the deployment named name, and whether `roles` defines one
 	// (config.Config.RoleOf): a launch of such a role runs its prompt's copy
 	// (rolePromptPaths) and its model, unless the plan of the claim's issue defines a role of its
@@ -151,23 +152,7 @@ type specs struct {
 	// Nil for a daemon with no workflow, whose launches work no repository and are told of no
 	// correction.
 	repository func(ctx context.Context, issue string) (launchRepository, error)
-	// appOwners is the owner accounts the role's own GitHub App is installed on AND the role's gh
-	// bundle holds a directory for, lowercased and sorted: the reach a worker's addressing names
-	// beside its own issue's repository, and the controller's after its design gate steps
-	// (RepositoriesClause). The two conditions are one rule, GitHubDirs': an installed owner the
-	// last bundle left out — not installed, suspended, granted none, permissions refused, or a
-	// login that is no directory name — holds no token this role could use, so naming it would
-	// promise a reach the role does not have. Under runtime: kubernetes the Apps read are the
-	// POD's (sandbox.PodAppRoles): an issue pod projects only the directories both Apps' bundles
-	// hold, so an owner one App alone reaches is in no container of that pod and `legion gh`
-	// refuses it there, while a tmux pane holds the role's own bundle and reads that App alone.
-	// The daemon answers it from what GitHub last answered of that App's installations
-	// (appauth.Installed, plan.appOwners): the boot's proof of the App's key first, then the last
-	// gh bundle of it, which costs no read of its own on a launch. It is asked for the App the
-	// launch's resolution of the claim's role names (resolveClaimRole), since a role of the issue's
-	// plan acts as the App of its type there, and for the claim's role, whose pod's Apps it reads
-	// under Kubernetes. The daemon sets it at boot whether or not a workflow is configured; a nil
-	// one, and a daemon with no GitHub Apps, names no owner, as an App installed nowhere does.
+	// appOwners names the installed owners whose tokens the role's pod or pane can use.
 	appOwners func(app appauth.AppRole, role claim.Role) []string
 	// owner is the architect that owns a claim on an issue that is not its tree's root, as the
 	// store records the architect claims of the issue's tree at the launch
@@ -277,6 +262,9 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	spec.Env[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
 	if s.gitBase != "" {
 		spec.Env[workspace.GitBaseURLVariable] = s.gitBase
+	}
+	if c.Role != claim.RoleController && s.slowCommandTimeout > 0 {
+		spec.Env[workspace.SlowCommandTimeoutEnv] = s.slowCommandTimeout.String()
 	}
 	part, err := s.backendPart(c, spec.Backend)
 	if err != nil {
@@ -887,14 +875,13 @@ func (s specs) issueTrailer(repository ghrepo.Repository, issue string) string {
 	return ""
 }
 
-// stallLimitVariables are the seven numbers a Legion session's turn runs on, in name order: how
+// stallLimitVariables are the six numbers a Legion session's turn runs on, in name order: how
 // many delivered reminders in a row change nothing before the architect is told, the bound for a
 // tool call no deadline judges, the grace over the deadline a call itself declared, how long the
-// worker waits for a reminder after a settle, how long after a resume on an open phase, the gap
-// between the recovery ladder's steps, and how long a reply that said what it waits on buys. A
-// session told none of them runs on the defaults its plugin holds
-// (packages/pi-shared/src/stall-limits.ts), so the daemon passes exactly the ones its own
-// environment holds and no more. Both runtimes forward spec.Env verbatim — a pane's -e pairs
+// worker waits for a reminder after a settle, how long after a resume on an open phase, and the
+// gap between the recovery ladder's steps. A session told none of them runs on the defaults its
+// plugin holds (packages/pi-shared/src/stall-limits.ts), so the daemon passes exactly the ones
+// its own environment holds and no more. Both runtimes forward spec.Env verbatim — a pane's -e pairs
 // (runtime/tmux's panePairs) and a pod launcher's start command (runtime/sandbox's
 // mainEnvironment) — so SpawnSpec, after its fork, is the one seam that serves them all, the
 // controller's launch among them.
@@ -905,7 +892,6 @@ var stallLimitVariables = []string{
 	"LEGION_STALL_REMINDER_MS",
 	"LEGION_STALL_RESUME_MS",
 	"LEGION_STALL_STEP_MS",
-	"LEGION_STALL_WAITING_MS",
 }
 
 // stalePluginInstall is spec.Plugins for c's launch (LEGION-164): the daemon's resolved pair,
@@ -1241,31 +1227,15 @@ type launchRepository struct {
 	Corrected     *RepositoryCorrection
 }
 
-// RepositoriesClause tells an agent how far its GitHub token reaches, as a clause that ends in a
-// full stop and starts in lower case, to follow a worker's `; `: "your role's GitHub App is
-// installed on the owners a, b, and its token reaches only the repositories of your work there."
-// owners are the owner accounts of the role's own App that a repository of the project's live
-// records is of, lowercased and sorted (specs.appOwners). Every token the daemon mints names the
-// repositories of the task it serves — a role's, its issue's and those of its issue's pull
-// requests, an architect's those of its tree, the controller's the project's — so the clause
-// tells the agent the accounts it acts on and that nothing else of them is reached; its own
-// issue's repository is named before this clause.
-//
-// It names no repository list: the repositories of a role's work move as its issue's pull
-// requests do, and its gh bundle holds a directory per owner of one of them.
-//
-// An App installed on no such owner is told so plainly, with the GitHub owner the role has, none:
-// a clause that named nothing would read as one the daemon failed to fill, and a controller whose
-// review App reaches no repository of the project is launched on an empty gh bundle
-// (runtime.ErrNoGitHubOwner), so this clause is what tells it that its gh acts as nobody.
+// RepositoriesClause tells a role which installed accounts its GitHub tokens reach.
 func RepositoriesClause(owners []string) string {
 	if len(owners) == 0 {
 		return "your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
 	}
 	if len(owners) == 1 {
-		return "your role's GitHub App is installed on the owner " + owners[0] + ", and its token reaches only the repositories of your work there."
+		return "your role's GitHub App is installed on the owner " + owners[0] + ", and its token reaches every repository its installation holds there."
 	}
-	return "your role's GitHub App is installed on the owners " + strings.Join(owners, ", ") + ", and its token reaches only the repositories of your work there."
+	return "your role's GitHub App is installed on the owners " + strings.Join(owners, ", ") + ", and its token reaches every repository its installation holds there."
 }
 
 // RepositoriesSentence is RepositoriesClause as a sentence of its own, for the controller's

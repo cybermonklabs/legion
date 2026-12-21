@@ -119,7 +119,7 @@ func TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 				failures := &claimFailures{}
 				clock := time.Now()
 				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-					now: func() time.Time { return clock }, stateDir: t.TempDir(), handlers: []intake.Handler{failures}}
+					now: func() time.Time { return clock }, stateDir: t.TempDir(), handlers: []intake.Handler{failures}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: tc.role,
 					Generation: 1, Phase: tc.phase, Task: "Work on it.", ResendEntry: tc.resend}, clock))
 
@@ -198,7 +198,7 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 			t.Fatalf("restore the stored claims: %v", err)
 		}
 		return sup, &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, project: "legion",
-			now: func() time.Time { return clock }, stateDir: t.TempDir()}
+			now: func() time.Time { return clock }, stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	}
 	tester := func(sup *supervisor) supervise.Claim {
 		t.Helper()

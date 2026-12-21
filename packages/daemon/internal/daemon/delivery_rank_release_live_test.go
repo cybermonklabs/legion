@@ -162,7 +162,7 @@ func (p *deliveryRankProof) firstRead() {
 	board := p.board()
 	b := board.project("B", 1)
 	b.cfg.EnvoyURL = p.stateListener()
-	proxy := newRankProxy(p.t, b.baseURL, nil)
+	proxy := b.board.dispatchProxy(nil)
 	b.cfg.DispatchURL = proxy.url
 	held := proxy.hold(p.t)
 	b.boot()

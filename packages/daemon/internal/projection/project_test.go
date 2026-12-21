@@ -109,6 +109,16 @@ func (s projectionStore) OwedStarts(context.Context, pgx.Tx, string) ([]record.O
 	return s.owed, nil
 }
 
+// WaitingRuns and Runs are the declared-wait reads of the line's facts (record.ReadLineFacts):
+// these fixtures declare no wait, and so hold no run.
+func (projectionStore) WaitingRuns(context.Context, pgx.Tx, string) ([]record.Run, error) {
+	return nil, nil
+}
+
+func (projectionStore) Runs(context.Context, pgx.Tx, []string) ([]record.Run, error) {
+	return nil, nil
+}
+
 func (s projectionStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) {
 	return s.issues, nil
 }
@@ -546,17 +556,17 @@ func TestProjectShowsALaunchWithNoProcessWithoutALocator(t *testing.T) {
 }
 
 // A worker's view shows the handoff of its current phase as its completion left it: the Dispatch
-// handoff record a file-backed phase's completion named, with its version, and the commit a
-// completion reported; a worker whose phase has not completed shows neither.
-func TestProjectShowsTheHandoffRecordAWorkerNamed(t *testing.T) {
+// handoff record the daemon wrote of a file-backed phase's report, with its version, and the
+// commit a completion reported; a worker whose phase has not completed shows neither.
+func TestProjectShowsTheHandoffRecordOfAWorkersCompletion(t *testing.T) {
 	const record1 = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
 	tester, implementer, reviewer := realToken("LEGION-208", claim.RoleTester), realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-208", claim.RoleReviewer)
 	store := projectionStore{
 		issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Status: "needs_review", Phase: phase.Reviewing}},
 		phases: map[string][]record.PhaseRow{"LEGION-208": {
-			{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, HandoffCommit: "head", HandoffRecord: "implement-record", HandoffVersion: 2, Rounds: 1},
+			{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, HandoffCommit: "head", HandoffRecord: "implement-record", HandoffVersion: 2, Pass: 1},
 			{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, HandoffRecord: record1, HandoffVersion: 3},
-			{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer, LastHandoff: "review-record"},
+			{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer},
 		}},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{
@@ -575,7 +585,7 @@ func TestProjectShowsTheHandoffRecordAWorkerNamed(t *testing.T) {
 		t.Fatalf("the implementer's handoff = record %+v, commit %q; want %+v at head", got, workers[claim.RoleImplementer].HandoffCommit, want)
 	}
 	if got := workers[claim.RoleReviewer]; got.HandoffRecord != nil || got.HandoffCommit != "" {
-		t.Fatalf("the reviewer mid-round shows handoff %+v, commit %q; want none: the record it named last round is not this round's", got.HandoffRecord, got.HandoffCommit)
+		t.Fatalf("the reviewer mid-round shows handoff %+v, commit %q; want none", got.HandoffRecord, got.HandoffCommit)
 	}
 }
 
@@ -1252,7 +1262,7 @@ func TestProjectShowsEachWorkerItsIssuesBackwardMoveCounts(t *testing.T) {
 		issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: "LEGION-208", Status: "in_progress", Phase: phase.Implementing}},
 		phases: map[string][]record.PhaseRow{"LEGION-208": {
-			{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Rounds: 7, ConflictRounds: 1, BackwardMoves: counts},
+			{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, BackwardMoves: counts},
 			{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester},
 		}},
 	}
@@ -1266,9 +1276,9 @@ func TestProjectShowsEachWorkerItsIssuesBackwardMoveCounts(t *testing.T) {
 	}
 
 	workers := got.Issues["LEGION-208"].Workers
-	if !reflect.DeepEqual(workers[claim.RoleImplementer].BackwardMoves, counts) || workers[claim.RoleImplementer].Rounds != 7 {
-		t.Fatalf("the implementer's view counts %v over %d rounds, want %v over 7: the counts the record holds are what the route serves",
-			workers[claim.RoleImplementer].BackwardMoves, workers[claim.RoleImplementer].Rounds, counts)
+	if !reflect.DeepEqual(workers[claim.RoleImplementer].BackwardMoves, counts) {
+		t.Fatalf("the implementer's view counts %v, want %v: the counts the record holds are what the route serves",
+			workers[claim.RoleImplementer].BackwardMoves, counts)
 	}
 	if len(workers[claim.RoleTester].BackwardMoves) != 0 {
 		t.Fatalf("the tester's view counts %v, want none: the counts are kept on the implementer's row alone",
@@ -1294,11 +1304,11 @@ func TestProjectShowsATasksCountsAndAnIssueWithNoPlanRowsItsImplementersRow(t *t
 		issues: []record.Issue{issue("LEGION-208"), issue("LEGION-209")},
 		phases: map[string][]record.PhaseRow{
 			"LEGION-208": {{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: planned}},
-			"LEGION-209": {{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: unplanned, Pass: 2, Rounds: 1, BackwardMoves: rowMoves}},
+			"LEGION-209": {{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: unplanned, Pass: 2, BackwardMoves: rowMoves}},
 		},
 		planTasks: []record.PlanTask{{Issue: "LEGION-208", Generation: 1, Task: "a", State: record.TaskRunning,
 			Place:  record.TaskPlace{Kind: record.PlaceStep, Position: 1},
-			Counts: record.ReturnCounts{Pass: 5, Rounds: 3, BackwardMoves: taskMoves, CapTold: 3}}},
+			Counts: record.ReturnCounts{Pass: 5, BackwardMoves: taskMoves}}},
 		runs: storedRuns(t, startedRun{key: "LEGION-208", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer},
 			place: 1, token: planned, entry: 1}),
 	}
@@ -1311,18 +1321,18 @@ func TestProjectShowsATasksCountsAndAnIssueWithNoPlanRowsItsImplementersRow(t *t
 		t.Fatalf("Project: %v", err)
 	}
 	for _, want := range []struct {
-		key          string
-		pass, rounds int
-		moves        map[string]int
-		where        string
+		key   string
+		pass  int
+		moves map[string]int
+		where string
 	}{
-		{"LEGION-208", 5, 3, taskMoves, "its task's"},
-		{"LEGION-209", 2, 1, rowMoves, "its implementer's phases row's"},
+		{"LEGION-208", 5, taskMoves, "its task's"},
+		{"LEGION-209", 2, rowMoves, "its implementer's phases row's"},
 	} {
 		view := got.Issues[want.key].Workers[claim.RoleImplementer]
-		if view.Pass != want.pass || view.Rounds != want.rounds || !reflect.DeepEqual(view.BackwardMoves, want.moves) {
-			t.Fatalf("the implementer's view of %s counts pass %d, rounds %d, moves %v; want %s %d, %d and %v",
-				want.key, view.Pass, view.Rounds, view.BackwardMoves, want.where, want.pass, want.rounds, want.moves)
+		if view.Pass != want.pass || !reflect.DeepEqual(view.BackwardMoves, want.moves) {
+			t.Fatalf("the implementer's view of %s counts pass %d, moves %v; want %s %d and %v",
+				want.key, view.Pass, view.BackwardMoves, want.where, want.pass, want.moves)
 		}
 	}
 }

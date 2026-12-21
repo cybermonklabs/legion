@@ -148,7 +148,7 @@ export interface PhaseReminder {
    * no continuation — its reminder comes from the timer this arms instead — and Claude Code's
    * `StopFailure`, the one settle it ignores the answer of, is exactly a refused turn. A settle
    * whose `backgroundWork` is set is a turn ending with the session's own background job still
-   * running, which buys the same quiet wait a WAITING line does. */
+   * running, which buys a quiet wait of `reminderMs` before the next reminder. */
   readonly settle: (turn: TurnEnd) => Promise<string | undefined>;
   /** Terminal `agent_end`: retry a `session_stop` continuation that started no turn. The host
    * takes no continuation on a route that refuses one (`AgentSession.#emitSessionStopEvent`).
@@ -723,11 +723,12 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // claim at once, and the next reminder is dropped. Any other refusal fails nothing, so the
       // reminders keep this pace for as long as the provider refuses. Among those is a report
       // that carries `code: "cyber_policy"` (Oh My Pi's own class for OpenAI's cyber-policy
-      // refusal), whatever its status: that refusal ends only the turn that got it
-      // (`classifyProviderError` in the daemon's `internal/supervise/providererror.go`). So is a
-      // report that carries no status and no code. The daemon sends the `provider-errors` notice
-      // once when the worker's turns that ended in a provider error, reminders' and prompts'
-      // alike, reach six in a row (`providerErrorRunReached` in the daemon says to whom).
+      // refusal), whatever its status (`classifyProviderError` in the daemon's
+      // `internal/supervise/providererror.go`): Oh My Pi keeps nothing of that refusal past the
+      // request it answers (`RefusalWalk`, `packages/ai/src/refusal-walk.ts` at the pinned tag).
+      // So is a report that carries no status and no code. The daemon sends the `provider-errors`
+      // notice once when the worker's turns that ended in a provider error, reminders' and
+      // prompts' alike, reach six in a row (`providerErrorRunReached` in the daemon says to whom).
       advance(turn);
       continued = false;
       if (stall.state !== "awaiting-update") {
@@ -768,7 +769,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     // carries the one this settling message earned, for when the wait has been long enough.
     if (!remind) {
       continued = false;
-      if (stall.state === "waiting") armReminder(text, deps.limits.waitingMs);
+      if (stall.state === "waiting") armReminder(text, deps.limits.reminderMs);
       return undefined;
     }
     // The continuation is the first reminder of a run and the only one of it: the worker has
@@ -797,8 +798,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // The run of reminders the restored count belongs to keeps its notice: a relaunch mid-run
       // neither repeats one the listener accepted nor mints a second key for one it refused. No
       // record holds `awaiting-update` (`recordedPhaseStall`): the relaunch this session resumed
-      // on is the update round ending, so a restored `waiting` is a WAITING reply's, which the
-      // reminder times out as it always did.
+      // on is the update round ending, so a restored `waiting` is a quiet wait the reminder ends.
       reported = entry?.reported ?? false;
       reportKey = entry?.reportKey;
       lastMessage = entry?.lastMessage ?? "";
@@ -810,7 +810,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       const startedAt = generation;
       // A wait this process restored or declared is its copy of the daemon's, which may have
       // ended while the process was away, so only the daemon's answer keeps the timer off. With
-      // no wait known, the timer's own read is the only one, and any kept news goes now.
+      // no wait known, the timer's own read is the only one, and any kept news goes now: where
+      // that read names a standing wait the process holds no copy of, a declaration whose answer
+      // was lost, the timer sends nothing into it (`quietReminderText` of no reply is none).
       let quiet = false;
       if (standing === undefined) await sendNews();
       else {

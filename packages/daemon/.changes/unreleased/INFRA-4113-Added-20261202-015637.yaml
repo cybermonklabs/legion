@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  Each worker works in the working copy of the task named in its start. The daemon preserves the branch across a restart (migration `20261204000300_delivery_branch`).
+  Each worker uses its own session's working copy of the branch named in its task. The daemon preserves the branch across a restart (migration `20261204000300_delivery_branch`).
   Tasks with several needs join them on a separate `.join` branch before incorporating their work. Legion refuses a plan version that changes a running or held task's pull request base.
 time: 2026-12-02T01:56:37Z
 custom:

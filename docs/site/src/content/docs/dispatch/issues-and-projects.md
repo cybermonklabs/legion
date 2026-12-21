@@ -161,7 +161,7 @@ The Board has a column per status. Drag a card to reorder it or to change its st
 
 Dropping a card in Done closes the issue. Moving it out of Done reopens it.
 
-Icebox and Done start as narrow folded columns. They still take drops. **Show Icebox & Done**
+Icebox and Done start as narrow folded columns. They still take drops. **Show Icebox and Done**
 opens them in full, and Dispatch remembers that choice.
 
 A card with a parent or an open child stays where it is while Dispatch checks the move. When the
@@ -175,7 +175,7 @@ you were moving this card - refreshed, try again." The Board shows the fresh ord
 
 ### Lanes
 
-**Show lanes**, beside **Show Icebox & Done**, splits the Board into horizontal bands, one per
+**Show lanes**, beside **Show Icebox and Done**, splits the Board into horizontal bands, one per
 priority: P0 down to P3, then a band for issues with no priority. Cards keep their rank order
 within each band. The choice persists per signed-in user, not in the page address, so it survives
 a reload.
@@ -253,9 +253,10 @@ Each option count applies the search and every other column's filter, not its ow
 The **Search issues** box matches every word across keys, titles, epics, assignees, creators, claim holders and labels.
 A word of five or more characters can be one edit away.
 
-The Board keeps the **Filters** strip: Labels requires every selected label, and Search matches keys and titles.
+The Board keeps the **Filter** strip: Labels requires every selected label, and Search matches keys and titles.
 The List and Board share **Needs you** (open asks) and **Unread** (unseen activity).
 The List folds unclaimed work into its **Claimed by** column: its **Nobody or lapsed** value lists the issues nobody holds plus those whose claim the server would hand over. The Board keeps its **Unclaimed** chip, and both read the same `unclaimed=1` address parameter.
+The Board's **Roots only** chip, held in the address as `roots=1`, shows only issues with no parent; a card you move while it is on lands between the cards shown, and the issues it hides keep their order.
 The Board's active-filter chips remove individual picks.
 Filters, table sort, grouping, search and page live in the address, so a reload or shared link restores them.
 
@@ -477,6 +478,8 @@ role. Start the comment with `/btw ` or `/aside ` to choose how a mentioned agen
 Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
 The words go into the box that answers them as a quote, with the cursor on the line under it.
 For a message, the box at the foot of the tab then replies to that message.
+
+Paste or drop a picture into the box to show it inline, or any other file to attach it.
 
 Press `Ctrl+Enter` (`⌘Enter` on a Mac) to send. `Enter` alone starts a new line.
 

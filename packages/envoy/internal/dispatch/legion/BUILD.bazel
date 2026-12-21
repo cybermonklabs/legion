@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags odatrace
+
 go_library(
     name = "legion",
     srcs = [
@@ -60,6 +62,7 @@ go_test(
         "released_hold_test.go",
         "session_title_test.go",
         "setting_write_test.go",
+        "sqlstate_sites_test.go",
         "state_message_in_turn_test.go",
         "state_message_rank_test.go",
         "state_message_step_role_test.go",
@@ -97,7 +100,9 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testnatsstream",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",

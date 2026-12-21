@@ -732,13 +732,14 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 
 // waitsOnWorkOutsideItsTree says whether issue is a started issue that gave its slot back and
 // waits on work outside its own tree: an entry of the waiting line of the kind
-// record.LineWaitingOnIssue whose wait is still open (record.LineEntry.Waits, blockers.waitsOf),
-// and each open child of it either released by the daemon (record.OpenChild.Released) or of
-// another project than issue's (claim.KeyOfProject). An entry of that kind whose wait has ended
-// waits for a row like any other entry and is no such issue.
+// record.LineWaitingOnIssue whose wait is still open (record.LineEntry.Waits and WaitingOn,
+// blockers.waitsOf), and each open child of it either released by the daemon
+// (record.OpenChild.Released) or of another project than issue's (claim.KeyOfProject). An entry
+// of that kind whose wait has ended waits for a row like any other entry and is no such issue.
 // Outside is read from the waiting tree's side: nothing that tree has still to do itself moves
 // the wait, though a released child it waits on is a member of the tree, whose own work is its
-// own workers'.
+// own workers'. A worker's declared wait is such a wait too: it ends by its own time at the
+// latest, or by the news or new work its worker waits for, and no slot of this project moves it.
 //
 // It is one of the two waits of the daemon's own that silence a member whether or not the
 // project's line can move (everyIssueWaitsByDesign), beside an issue in verifying
@@ -796,7 +797,7 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 		}
 	} else {
 		entry, stands := h.line[issue.Key]
-		if !stands || entry.Kind != record.LineWaitingOnIssue || len(entry.Waits) == 0 {
+		if !stands || entry.Kind != record.LineWaitingOnIssue || len(entry.Waits) == 0 && entry.WaitingOn == "" {
 			return false
 		}
 		open = h.childWaits[issue.Key].Open
@@ -854,7 +855,8 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //     a holder never carries: it is an entry of the line that holds no slot
 //     (record.LineEntry.Holds);
 //  3. the free-slot term: some entry of the line waits on no other issue (blockers.LineWaitsOn,
-//     the rule the promotion itself reads per kind) and the promotion starts it under the cap
+//     the rule the promotion itself reads per kind) nor on its worker's declared wait
+//     (record.LineEntry.WaitingOn), and the promotion starts it under the cap
 //     and the P0 bound (capLets, the cap's half the promotion reads too, under the pass's own
 //     rule — facts — over the holders counted as the promotion counts them,
 //     record.SlotHolders): it takes a row the holders the cap counts (record.SlotRule.CapCounted)
@@ -906,7 +908,7 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 			// An entry no decision ranks waits for the fresh read (record.RankLine).
 			continue
 		}
-		if len(blockers.LineWaitsOn(rows, entry)) == 0 && a.capLets(entry, held, facts, gate) {
+		if len(blockers.LineWaitsOn(rows, entry)) == 0 && entry.WaitingOn == "" && a.capLets(entry, held, facts, gate) {
 			// An entry the promotion of this very pass starts: the line moves.
 			return true
 		}

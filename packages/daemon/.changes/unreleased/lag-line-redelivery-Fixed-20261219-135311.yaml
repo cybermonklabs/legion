@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  The intake no longer writes `intake: a durable consumer is behind its stream; every event it has
+  not reached yet waits for it` for a message it delivers again after a failure. Such a message
+  keeps the time it was first stored, so the line named its own age as the consumer's lag, and
+  read as one failing event holding back every event after it, which it does not: the consumer
+  hands on the events stored after it while it waits out its retry, and each failure already
+  writes the warning with `retry_in` and `delivered`. The line is still written for an old
+  message's first delivery.
+time: 2026-12-19T13:53:11Z
+custom:
+    Issue: lag-line-redelivery

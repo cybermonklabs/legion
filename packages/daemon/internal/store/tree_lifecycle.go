@@ -294,6 +294,9 @@ type TreeReleaser interface {
 	CleanupTree(ctx context.Context, tree string) error
 }
 
+// releasingTree is a tree whose reserved cleanup a caller runs now (Store.releasing).
+type releasingTree struct{ project, tree string }
+
 // CleanupReservedTree finishes the cleanup of tree that its caller reserved at epoch, for the
 // workflow (ReserveWorkflowTreeCleanup) or the operator (ReserveOperatorTreeCleanup). One short
 // transaction proves epoch is still the tree's unconfirmed reservation and reads the tree's claims:
@@ -301,7 +304,15 @@ type TreeReleaser interface {
 // tree's resources and the reservation is confirmed, after which only a fresh root admission opens
 // the tree's next epoch. A caller whose reservation is no longer current releases nothing. A retry
 // after a failed release runs it again: releasing what is already gone succeeds.
+//
+// Only one caller releases a tree's resources. A caller racing a release waits; a caller
+// that arrived after confirmation receives treelifecycle.ErrLifecycleClosed.
 func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser TreeReleaser) error {
+	running := releasingTree{project: project, tree: tree}
+	if _, taken := s.releasing.LoadOrStore(running, struct{}{}); taken {
+		return wait.Errorf("cleanup of tree %s waits for another caller's cleanup of it to end", tree)
+	}
+	defer s.releasing.Delete(running)
 	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.CheckReservation(ctx, tx, project, tree, epoch); err != nil {
 			return err

@@ -338,10 +338,6 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 		name  string
 		paths []path
 	}{
-		{"the retry of a retired claim", []path{{
-			claim:   byIDClaim(StateQueued, 3),
-			trigger: func(r *byIDRig) { r.must(RequestRetry{Claim: testToken}) },
-		}}},
 		{"the operator's retry of a failed claim", []path{{
 			claim:   byIDClaim(StateFailed, 3),
 			trigger: func(r *byIDRig) { r.must(RequestAskedRetry{Claim: testToken, By: AskedByOperator}) },
@@ -368,7 +364,6 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 			},
 		}}},
 		{"the spawn of a queued claim", []path{
-			{name: "a claim queued at the generation of its last launch", claim: byIDClaim(StateQueued, 2), trigger: spawn},
 			{
 				name:  "an unfinished launch released to queued",
 				claim: unfinishedLaunch(byIDClaim(StateLaunching, 2)),

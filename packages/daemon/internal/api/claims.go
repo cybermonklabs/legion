@@ -512,13 +512,12 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 // container outlived its stop — would otherwise add its provider's refusals to the run the daemon
 // counts for the pane that replaced it, and its unprompted refusals to that claim's run of
 // provider-error turns, which a refusal that cannot clear fails the claim on (supervise's
-// turnOutcome). A retired claim's current boot token, reporting for that launch's generation, is
-// answered 409 CLAIM_RETIRED, whether the daemon still holds the claim's machine (supervise refuses
-// the report) or not (the stored claim is read). A token of an earlier launch is refused
-// InvalidBootToken; a report for another generation is refused StaleGeneration while the machine
-// is held and InvalidBootToken once it is not. The visibility route uses the same check so a
-// stale pane cannot read through the newer launch; its retired claim's 409 says the read was
-// refused rather than that a report was not recorded (bootOperation.retiredRefusal).
+// turnOutcome). A queued claim whose session ended answers 409 CLAIM_RETIRED, the wire code, for
+// the ended launch's token and generation, whether its machine is still held or the stored claim
+// is read. An earlier launch's token is refused InvalidBootToken; another generation is refused
+// StaleGeneration while the machine is held and InvalidBootToken once it is not. Repository
+// visibility uses the same identity checks: an ended session's 409 says the read was refused
+// rather than that a report was not recorded (bootOperation.endedRefusal).
 func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64, operation bootOperation) (claim.Token, *supervise.Machine, bool) {
 	name := string(operation)
 	launch, known, err := s.bootTokens.Resolve(r.Context(), caller.BootToken)
@@ -598,24 +597,31 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 // a 500 the session's next one replaces.
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	var req claim.ActivityRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, s.claimSecretCheck) {
+		return
+	}
+	if !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
 	) {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "a required field is missing")
 		return
 	}
 	if req.Activity.At.IsZero() {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "activity.at is required")
 		s.refuse(w, r, http.StatusBadRequest, "activity.at is required")
 		return
 	}
 	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
-		s.refuseReportClaim(w, r, req.ClaimToken)
+		reason := s.refuseReportClaim(w, r, req.ClaimToken)
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", reason)
 		return
 	}
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
 	if s.claimActivity == nil {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "the daemon has no store to record session activity in")
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon has no store to record session activity in")
 		return
 	}
@@ -627,6 +633,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !known {
+		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", claim.InvalidSecret.Message)
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
@@ -638,24 +645,18 @@ const claimRetired = "CLAIM_RETIRED"
 // refuseReportClaim names a claim whose session has ended (queued) after a report's
 // authentication fails. A live machine's state takes precedence over the row; a machine absent
 // from memory is read from the store. Neither report records anything on this path.
-func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token) {
-	var ended bool
-	if machine, found := s.supervisor.Machine(token); found {
-		ended = machine.Claim().State == supervise.StateQueued
-	} else {
-		c, found, err := s.supervisor.ClaimOfProject(r.Context(), token)
-		if err != nil {
-			s.logRequestFailure(r, err, "api: could not read the claim of a report", "claim", token)
-			s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of the report")
-			return
-		}
-		ended = found && c.State == supervise.StateQueued
+func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token) string {
+	c, _, found, read := s.claimWithoutSecret(w, r, token, "a report", "the report")
+	if !read {
+		return "could not read the claim of the report"
 	}
-	if ended {
-		s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim's session has ended; the report was not recorded")
-		return
+	if found && c.State == supervise.StateQueued {
+		reason := bootTurnOutcome.endedRefusal()
+		s.writeFailure(w, r, http.StatusConflict, claimRetired, reason)
+		return reason
 	}
 	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+	return claim.InvalidSecret.Message
 }
 
 // removedReleaseRecordsRoute answers an older plugin's read_release_records, which this daemon no

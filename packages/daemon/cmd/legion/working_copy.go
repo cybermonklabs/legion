@@ -57,7 +57,16 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 					return fmt.Errorf("--base starts the working copy of the issue's own branch for a next change, and %s is no issue's own branch: run this command with --branch %s alone", branch, branch)
 				}
 			}
-			own, made, err := makeSessionCopy(cmd, ws, jj, dir, branch, agent)
+			// Older panes were launched without a configured budget.
+			budget := programbound.Of(&commandBudget)
+			if value, supplied := ws.lookup(workspace.SlowCommandTimeoutEnv); supplied {
+				configured, err := time.ParseDuration(value)
+				if err != nil || configured <= 0 {
+					return fmt.Errorf("%s must be a positive duration", workspace.SlowCommandTimeoutEnv)
+				}
+				budget = configured
+			}
+			own, made, err := makeSessionCopy(cmd, ws, budget, jj, dir, branch, agent)
 			if err != nil {
 				return err
 			}
@@ -68,7 +77,7 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 				warmSessionCopy(cmd, ws, own)
 			}
 			if base != "" {
-				return startWorkingCopy(cmd.Context(), stdout, ws, jj, own, branch, base, mergedHead)
+				return startWorkingCopy(cmd.Context(), stdout, ws, budget, jj, own, branch, base, mergedHead)
 			}
 			fmt.Fprintln(stdout, own)
 			return nil
@@ -85,8 +94,7 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 // release before (workspace.ProvisionShared), and prints what the start did. Its commands share
 // one slow-command budget, as one step of a role's turn. A refusal goes out in the start's own
 // words, which name the jj command out of it.
-func startWorkingCopy(ctx context.Context, stdout io.Writer, ws workspaceProcess, jj, dir, branch, base, mergedHead string) error {
-	budget := programbound.Of(&commandBudget)
+func startWorkingCopy(ctx context.Context, stdout io.Writer, ws workspaceProcess, budget time.Duration, jj, dir, branch, base, mergedHead string) error {
 	bounded, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	started := time.Now()
@@ -118,7 +126,7 @@ func startWorkingCopy(ctx context.Context, stdout io.Writer, ws workspaceProcess
 // file; it was made now where its files were written now. The lock waits and the commands before
 // the checkout share one slow-command budget; the checkout gets workspace.CheckoutTimeout, since a
 // whole checkout outlives that budget.
-func makeSessionCopy(cmd *cobra.Command, ws workspaceProcess, jj, dir, branch string, agent legionclaim.Agent) (string, bool, error) {
+func makeSessionCopy(cmd *cobra.Command, ws workspaceProcess, budget time.Duration, jj, dir, branch string, agent legionclaim.Agent) (string, bool, error) {
 	target := ""
 	if agent != "" {
 		var err error
@@ -130,7 +138,6 @@ func makeSessionCopy(cmd *cobra.Command, ws workspaceProcess, jj, dir, branch st
 	if !ok {
 		return "", false, fmt.Errorf("git is not on PATH (%s), and the working copy of %s is made with git", ws.getenv("PATH"), branch)
 	}
-	budget := programbound.Of(&commandBudget)
 	bounded, cancel := context.WithTimeout(cmd.Context(), budget)
 	defer cancel()
 	run := ws.runner(budget, map[string]string{"git": git, "jj": jj})

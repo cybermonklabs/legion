@@ -222,7 +222,7 @@ type Issue struct {
 	ChildrenWait *ChildrenWait
 	// ChildrenWaitedAt is when the parent last moved into awaiting_children, nil for a parent that
 	// never did. It outlives the phase, which the late-completion guard needs: it refuses a
-	// completion of a phase whose entry was raised before this moment (workflow's leftItsPhase).
+	// completion of a phase whose entry was raised before this moment (the workflow core's leftItsPhase).
 	ChildrenWaitedAt *time.Time
 	// MembersOwed says that a re-admission, or the next change a request started, started this
 	// root's generation and its tree has not yet run in it, so the members left mid-phase, and the
@@ -602,14 +602,18 @@ type RepositoryChange struct {
 	Reason  string
 }
 
-// Lingers says whether the root lingers after its close: its linger deadline is set, and
-// re-admission clears it.
+// Lingers says whether the root lingers after its close: its linger deadline is set, and a
+// re-admission or a request on the root clears it (admit's readmit and continueChange). A request
+// on a closed root whose merge the record does not know waits for its merge read first, and clears
+// the linger only when the read's answer starts the root's next change (admit's applyMergeRead).
 func (i Issue) Lingers() bool { return i.LingerUntil != nil }
 
 // Lingering says whether the root's linger is still running at now: its deadline is set and now
 // is before it. It is not Lingers, which answers whether a deadline was ever armed and stays
-// true for ever after: nothing clears LingerUntil but a re-admission (admit's readmit), so a
-// tree whose linger expired long ago, and a root a person parked, each still answer Lingers.
+// true for ever after: nothing clears LingerUntil but a re-admission or a request on the root
+// (admit's readmit and continueChange, the latter after the request's merge read where it waits
+// for one), so a tree whose linger expired long ago, and a root a person parked, each still answer
+// Lingers.
 // Where a rule asks whether the tree is being torn down now, rather than whether it ever left
 // the workflow, it asks this: the held list's tree_closed word (HeldReasonOf), which reads a
 // parked root's member as tree_parked once that root's linger has run out, and the route that

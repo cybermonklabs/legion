@@ -100,6 +100,8 @@ func startInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bool, branch
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: claim.IssueBranch(issue.Key)}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+		now: time.Now,
 	}
 	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 		Task: "Implement it.", Generation: issue.Generation, Phase: startPhase, Branch: branch, StartAt: startAt}, time.Now())

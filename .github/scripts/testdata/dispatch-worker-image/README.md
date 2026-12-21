@@ -85,11 +85,14 @@ The other lists are runs-list-success.json with its run's `status` and `conclusi
 | runs-list-in-progress.json | run-in-progress.json, in_progress and null |
 | runs-list-failure.json | run-failure.json, completed and failure |
 | runs-list-newer-in-progress.hand-made.json | run-in-progress.json, in_progress and null; before it, run 48520315144 |
-| runs-list-nine-newer-in-progress.hand-made.json | run-in-progress.json, in_progress and null; before it, runs 49240349357, 49166906780, 48887453439, 48880490017, 48862454532, 48667102244, 48520315144, 48520251307 and 48520149222 |
+| runs-list-ten-newer-in-progress.hand-made.json | run-in-progress.json, in_progress and null; before it, the synthetic run 49240349358 and runs 49240349357, 49166906780, 48887453439, 48880490017, 48862454532, 48667102244, 48520315144, 48520251307 and 48520149222 |
 | runs-list-queued-in-progress.hand-made.json | run-cancelled.json, completed and cancelled; before it, run 48520251307 in run-in-progress.json's state, in_progress and null, and before that, run 48520315144 in run-queued.json's, queued and null |
 | runs-list-queued-success-in-progress.hand-made.json | run-cancelled.json, completed and cancelled; before it, run 48520149222 in run-in-progress.json's state, in_progress and null, then run 48520251307 in run-success.json's, completed and success, then run 48520315144 in run-queued.json's, queued and null |
 | runs-list-newer-success.hand-made.json | run-queued.json, queued and null; before it, run 48520315144 in run-success.json's state, completed and success |
 | runs-list-newer-failure.hand-made.json | run-queued.json, queued and null; before it, run 48520315144 in run-failure.json's state, completed and failure |
+
+runs-list-probes.hand-made.json lists two probes of the dispatched run's commit and no other run: run 48520315144 in run-success.json's state, completed and success, then run 48520251307 in run-in-progress.json's, in_progress and null.
+The harness writes each run's `display_title` from worker-image.yaml's own `run-name`, evaluated with workflow_expressions.py for a dispatch with `publish: false`, the second one with a made-up `request_id`, so a rewording of that title or of the script's filter fails the case.
 
 The harness builds synthetic completeness envelopes in its work directory without changing these captured files.
 
