@@ -102,8 +102,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- Dispatch's server reaches Envoy only through public packages, the contracts and published bus operations, and each of its packages imports only what its module note allows, except where `.golangci-boundaries.yml` lists an exclusion: those files still import Envoy's internals, use the bus client's raw NATS handles or break the module order.
-  CI's lint refuses a new break, in an excluded file as in any other; to change the order, change a note and run `go run ./cmd/dispatch-modules write`.
+- Dispatch's server reaches Envoy only through public packages, the contracts and published bus operations, and each of its packages imports only what its module note allows, except where `.golangci-boundaries.yml` lists an exclusion or `cmd/dispatch-modules/baseline.txt` holds a line: those files still import Envoy's internals, use the bus client's raw NATS handles or break the module order.
+  CI's lint refuses a new break, in an excluded file as in any other.
+  Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline.
+  Where the change from the run's base, other than a move, changes one of the inputs that `.github/scripts/dispatch-modules-mode.sh` lists, CI runs `check --exact`, which fails where the markers or the baseline differ from write's.
+  A build constraint that empties or fills a package while its directory keeps a non-test Go file gets plain `check`, which passes; the next pull request that gets `check --exact` fails on that marker.
+  The committed `.golangci-boundaries.yml` holds nothing between the markers of its module rules and its baseline exclusions, so two pull requests that add a package do not both edit it.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 ## Delegated credentials

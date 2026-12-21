@@ -21,7 +21,7 @@ var createdWithoutJITExempt = map[string]string{
 }
 
 // Every database a Go file of this module creates runs with JIT off, as production's does
-// (docs/testing.md, "A database a Go test creates"): a function whose body holds a string literal
+// (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates"): a function whose body holds a string literal
 // that opens a database's creation also calls WithoutJIT (internal/testpg/testdb) on it. The check
 // reads every Go file of the module, tests included, so a new helper written without the call, or
 // an edit that drops one, fails here naming its file and function, with no database needed. A
@@ -31,7 +31,7 @@ func TestEveryCreatedDatabaseRunsWithoutJIT(t *testing.T) {
 	t.Parallel()
 	if offences := creationsWithJIT(t, "../..", createdWithoutJITExempt); len(offences) > 0 {
 		t.Fatalf("%d functions create a database and leave JIT on:\n\t%s\n"+
-			"run testdb.WithoutJIT on each database the function creates (docs/testing.md, \"A database a Go test creates\")",
+			"run testdb.WithoutJIT on each database the function creates (docs/testing/a-database-a-go-test-creates.md, \"A database a Go test creates\")",
 			len(offences), strings.Join(offences, "\n\t"))
 	}
 }

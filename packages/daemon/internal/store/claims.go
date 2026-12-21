@@ -35,7 +35,7 @@ var _ supervise.Store = (*Store)(nil)
 // rolling the image back need a database restore.
 // The two marks of how a claim answered its update round are an exception, dropped by
 // migration 20261113110610 once no rule read them: an operator who rolls the image back runs the
-// statements in docs/kubernetes.md under "Rolling back the release whose update round ends at its
+// statements in docs/rollbacks/20261113082214_outbox_kinds_with_the_update_ask.md under "Rolling back the release whose update round ends at its
 // bound" first, which add them again and let a roll forward run the migration again, and needs no
 // restore.
 //
@@ -2038,7 +2038,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			// task names no review round (supervise's Delivery.message).
 			RoundNamed: orFalse(roundNamed),
 			// A delivery of the release before can hold a look id that its task does not give
-			// (docs/kubernetes.md, "Rolling back the release whose look report gives its look id"),
+			// (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the release whose look report gives its look id"),
 			// or none, which reads as none. An id holds the task only where it is the current look
 			// id of the look the task names (record.LookHolds).
 			LookID: lookID,

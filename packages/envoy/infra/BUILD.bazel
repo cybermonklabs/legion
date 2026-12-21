@@ -1,22 +1,8 @@
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "go_binary", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_vet_darwin")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
-filegroup(
-    name = "context_files",
-    srcs = glob(
-        ["**"],
-        exclude = CONTEXT_EXCLUDED,
-    ),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
 
 # Files the tests of other packages read, each named in the data of that test.
 # keep
@@ -28,40 +14,6 @@ exports_files(
         "//packages/envoy/internal/bus/kvrecords:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
-)
-
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-        "//packages/envoy/infra/aws:all_files",
-        "//packages/envoy/infra/aws/rendering:all_files",
-        "//packages/envoy/infra/buckets:all_files",
-        "//packages/envoy/infra/cmd/envoy-infra:all_files",
-        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:all_files",
-        "//packages/envoy/infra/core:all_files",
-        "//packages/envoy/infra/gcp:all_files",
-        "//packages/envoy/infra/host:all_files",
-        "//packages/envoy/infra/host/heldportwrapper:all_files",
-        "//packages/envoy/infra/internal/flagerr:all_files",
-        "//packages/envoy/infra/internal/natschart:all_files",
-        "//packages/envoy/infra/internal/providers:all_files",
-        "//packages/envoy/infra/internal/pulumitest:all_files",
-        "//packages/envoy/infra/internal/textcheck:all_files",
-        "//packages/envoy/infra/nats:all_files",
-        "//packages/envoy/infra/provider:all_files",
-        "//packages/envoy/infra/render:all_files",
-        "//packages/envoy/infra/roles:all_files",
-        "//packages/envoy/infra/routes:all_files",
-        "//packages/envoy/infra/scripts:all_files",
-        "//packages/envoy/infra/seed:all_files",
-        "//packages/envoy/infra/topology:all_files",
-    ],
-    visibility = ["//visibility:public"],
 )
 
 # The module files a host go reads, for //:go_work (bazel/go/srcs.bzl).
