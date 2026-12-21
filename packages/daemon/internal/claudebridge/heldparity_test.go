@@ -400,8 +400,8 @@ func contractDispatch(t *testing.T) (*http.Client, string, func() []string) {
 	}
 }
 
-// heldParityRun is what one run of the frame script left: the journal's records, each with its
-// seq and time left out, and how often the bridge wrote each line to Claude Code.
+// heldParityRun is what one run of the frame script left: the journal's records as runHeldParity
+// compares them, and how often the bridge wrote each line to Claude Code.
 type heldParityRun struct {
 	records []JournalRecord
 	writes  [2]int
@@ -426,7 +426,13 @@ func runOrdinal[T comparable](seen map[T]int, name T) int {
 // the frame's step runs; each answer and each settled line is required as it comes, so a run whose
 // answers or receipts differ fails there. Each run starts a Claude Code and a capture of its own,
 // so a record names its process and its capture by the order in which the run first named each: a
-// record that names none, or another than the run's others, still differs.
+// record that names none, or another than the run's others, still differs. Whether a take's
+// first evidence is the frame's echo or its row is a race the bridge does not decide, and so is
+// whether the evidence that follows a take on the row comes before a sync covers that row, and is
+// journaled as a take of its own (provesRowTake): so each Send's take records are one take, its
+// first, in its place, with an echo or a row as one evidence. A take of another Send, one on a
+// result, which follows the echo on the same stream, or one in another place among the other
+// records, still differs.
 func runHeldParity(t *testing.T, name string, held HeldReporter) heldParityRun {
 	t.Helper()
 	files := &journalFiles{}
@@ -459,8 +465,18 @@ func runHeldParity(t *testing.T, name string, held HeldReporter) heldParityRun {
 	uuid := line["uuid"].(string)
 	r.waitFor("the Send's take recorded", func() bool { return r.journalHolds(JournalTake, uuid) != nil })
 	run := heldParityRun{writes: [2]int{r.writes(exactUUID), r.writes(uuid)}}
-	pids, starts, captures := map[int]int{}, map[string]int{}, map[string]int{}
+	pids, starts, captures, takes := map[int]int{}, map[string]int{}, map[string]int{}, map[JournalAttempt]bool{}
 	for _, record := range r.journal() {
+		if record.Kind == JournalTake {
+			a := JournalAttempt{ID: record.ID, UUID: record.UUID}
+			if takes[a] {
+				continue
+			}
+			takes[a] = true
+			if record.Evidence == JournalEvidenceEcho || record.Evidence == JournalEvidenceRow {
+				record.Evidence, record.RowFound = "", false
+			}
+		}
 		record.Seq, record.At = 0, time.Time{}
 		record.ClaudePID = runOrdinal(pids, record.ClaudePID)
 		if n := runOrdinal(starts, record.ClaudeStart); n != 0 {
@@ -478,9 +494,9 @@ func runHeldParity(t *testing.T, name string, held HeldReporter) heldParityRun {
 // stand-in Dispatch whose answers are the contract's shapes, and with the no-op reporter a pane
 // without Dispatch gets (TestHeldReporterOfAPaneWithoutDispatchIsANoOp). The journal's decisions,
 // the inbox's answers, the queue's order, the replays and the acknowledgements are the same: the
-// answers and receipts are required step by step in both runs, and the journal's records and the
-// writes of each line to Claude Code are compared whole. The reporting run did report: the Send's
-// attempt held behind_undecided, then cleared.
+// answers and receipts are required step by step in both runs, and the journal's records, each
+// Send's takes as one (runHeldParity), and the writes of each line to Claude Code are compared. The
+// reporting run did report: the Send's attempt held behind_undecided, then cleared.
 func TestHeldReportsChangeNoBridgeDecision(t *testing.T) {
 	client, url, reports := contractDispatch(t)
 	reporter := NewHeldReporter(HeldReporterConfig{DispatchURL: url, SessionID: "bridge-session", HTTP: client})
@@ -499,8 +515,7 @@ func TestHeldReportsChangeNoBridgeDecision(t *testing.T) {
 	}
 	for i := range max(len(reporting.records), len(silent.records)) {
 		if got, want := recordOf(reporting, i), recordOf(silent, i); got != want {
-			t.Errorf("the journal with held reports differs from the journal without at record %d of %d and %d:\nwith:    %s\nwithout: %s",
-				i, len(reporting.records), len(silent.records), got, want)
+			t.Errorf("the journal with held reports differs from the journal without at record %d:\nwith:    %s\nwithout: %s", i, got, want)
 			break
 		}
 	}
