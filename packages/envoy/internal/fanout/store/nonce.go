@@ -173,11 +173,11 @@ func (o *Owner) noteLiveNoncesLocked() {
 // purgeSettledNoncesLocked purges each nonce key whose settle_seq the accepted checkpoint reaches,
 // by a marker that leaves the stream nonceMarkerTTL after it is stored, in state batches of at most
 // maxBatchMessages markers, each message conditional on the owner key's revision as every state
-// batch's is (commitOwnedLocked), and forgets each key it purged. A batch the stream does not
-// commit stops the owner, but for one answered ErrWriteUnavailable, which leaves its keys and the
-// later chunks to the owner's next commit; a settled key it leaves is purged by the first commit of
-// the owner that reads it at its activation. The keys it holds before, the activation's among them
-// at its first commit, and the markers it stores count towards Peaks.
+// batch's is (commitOwnedLocked), and forgets each key it purged. A batch that fails stops the
+// owner only where a read finds the owner key moved; one answered ErrWriteUnavailable leaves its
+// keys and the later chunks to the owner's next commit, and a settled key it leaves is purged by
+// the first commit of the owner that reads it at its activation. The keys it holds before, the
+// activation's among them at its first commit, and the markers it stores count towards Peaks.
 func (o *Owner) purgeSettledNoncesLocked(ctx context.Context) error {
 	o.noteLiveNoncesLocked()
 	var settled []string

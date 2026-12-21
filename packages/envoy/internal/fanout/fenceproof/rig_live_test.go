@@ -561,8 +561,8 @@ func (w *world) proveAbandonedBatch() {
 	}
 	conn.Close()
 	proxy.Cut()
-	if err := testwait.Receive(t, "the abandoned batch's writer to stop", done); !errors.Is(err, store.ErrStateWriteRefused) {
-		t.Fatalf("abandoning the state batch did not stop its writer: %v", err)
+	if err := testwait.Receive(t, "the abandoned batch's writer to answer", done); !errors.Is(err, store.ErrWriteUnavailable) || owner.Err() != nil {
+		t.Fatalf("the abandoned state batch answered %v with its writer's stop %v, want store.ErrWriteUnavailable and its term kept", err, owner.Err())
 	}
 	w.startArm(nil)
 	if _, exists := w.lastState(key); exists {

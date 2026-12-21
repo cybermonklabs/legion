@@ -1,0 +1,23 @@
+Control commit-stops-on-any-failure of fanout-v-engine: a checkpoint's state batch or a nonce purge
+that fails other than as a wrong last sequence (10071 or 10164), a batch whose answer a writer hold
+cut among them, stops the owner at once, with no read of the owner key, so a hold during a due
+commit ends an owner whose key still holds its revision.
+It must fail both rows of TestAWriterHoldDuringADueCommitStopsTheOwnerOnlyWhereItsKeyMoved: "the
+hold cuts the commit" at the owner's stop, and "a contender moves the owner key while the commit
+fails" at a stop that names no higher term:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAWriterHoldDuringADueCommitStopsTheOwnerOnlyWhereItsKeyMoved$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -440,6 +440,11 @@ func (o *Owner) commitOwnedLocked(ctx context.Context, what string, entries []batchEntry) error {
+ 		if err == nil {
+ 			return nil
+ 		}
++		if !wrongStateRevision(err) {
++			// Control commit-stops-on-any-failure: a batch that fails other than as a wrong last
++			// sequence stops the owner at once, with no read of the owner key.
++			return o.stopLocked(ErrStateWriteRefused, fmt.Errorf("%s: %w", what, err))
++		}
+ 		read, readErr := bus.ReadSubjectMessage(ctx, o.h.api, stateStream, subject, guardWriter)
+ 		switch {
+ 		case errors.Is(readErr, bus.ErrUnreadableSubject):

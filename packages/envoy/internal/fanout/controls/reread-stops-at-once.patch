@@ -11,17 +11,18 @@ at their count of the condition's reads before the stop:
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -422,7 +422,9 @@
- 		switch {
- 		case err == nil:
+@@ -440,6 +440,11 @@
+ 		if err == nil {
  			return nil
--		case !wrongStateRevision(err):
-+		default:
+ 		}
++		if wrongStateRevision(err) {
 +			// Control reread-stops-at-once: a wrong last sequence stops the owner at once, with no
 +			// read of the owner key.
- 			return o.stopLocked(ErrStateWriteRefused, fmt.Errorf("%s: %w", what, err))
- 		}
++			return o.stopLocked(ErrStateWriteRefused, fmt.Errorf("%s: %w", what, err))
++		}
  		read, readErr := bus.ReadSubjectMessage(ctx, o.h.api, stateStream, subject, guardWriter)
+ 		switch {
+ 		case errors.Is(readErr, bus.ErrUnreadableSubject):
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
 @@ -875,6 +875,9 @@

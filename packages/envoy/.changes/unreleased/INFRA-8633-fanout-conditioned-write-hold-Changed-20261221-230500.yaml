@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A fan-out owner's checkpoint batch or nonce purge that fails for any cause, not only one answered
+  "wrong last sequence" (10071 or 10164), now reads the owner key through the guard before the
+  owner acts. Before, any other failure stopped the owner at once, so a writer hold that ended its
+  connection during a due commit ended its term. Now the owner stops only where the key moved.
+  Where the key is still the owner's, the batch is sent again, up to the attempt bound. Where the
+  bound runs out or the read cannot decide, as under a hold, the write answers unavailable: the
+  owner keeps its term, acknowledges nothing past its last committed checkpoint and commits at its
+  next tick.
+time: 2026-12-21T23:05:00Z
+custom:
+    Issue: INFRA-8633

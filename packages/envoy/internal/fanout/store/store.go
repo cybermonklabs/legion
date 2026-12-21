@@ -127,14 +127,15 @@
 //
 // # Stops
 //
-// A state batch the stream does not commit, a fence write the owner cannot make for a cause other
-// than room, a retirement request refused by its copy fence, an authority record, index, pass record
-// or validation record with no answer within its wait, a liveness renewal refused while its key
-// holds another owner's renewal or none, a refused activation and a restore read after a writer
-// hold each stop the owner: it makes no further write, acknowledges nothing, renews nothing, ends
-// the context its pulls run under, and answers a StopError from then on. A replica that is to own
-// the partition again acquires it at a new term. A state batch or a control record the stream
-// answers as a wrong last sequence stops the owner only once a read of its condition, the owner key
+// A state batch that fails where a read finds its owner key moved, a fence write the owner cannot
+// make for a cause other than room, a retirement request refused by its copy fence, an authority
+// record, index, pass record or validation record with no answer within its wait, a liveness
+// renewal refused while its key holds another owner's renewal or none, a refused activation and a
+// restore read after a writer hold each stop the owner: it makes no further write, acknowledges
+// nothing, renews nothing, ends the context its pulls run under, and answers a StopError from then
+// on. A replica that is to own the partition again acquires it at a new term. A state batch that
+// fails for any cause, its answer lost to a writer hold among them, and a control record the stream
+// answers as a wrong last sequence stop the owner only once a read of its condition, the owner key
 // or the copy fence, at its stream's leader finds another writer's record there
 // (ErrWriteUnavailable).
 //
@@ -193,8 +194,8 @@ const MaxLostDeleteAnswers = 2
 
 // Why an owner stops, each a StopError's Cause.
 var (
-	// ErrStateWriteRefused is the stop at a state batch the stream did not commit: the owner key is
-	// no longer at the owner's revision, or the batch failed on its way.
+	// ErrStateWriteRefused is the stop at a state batch that failed where a read of the owner key
+	// at envoy_fanout's leader found another revision or value there, or none.
 	ErrStateWriteRefused = errors.New("store: a state batch was not committed")
 	// ErrFenceWriteFailed is the stop at a fence write the owner could not make: a version it could
 	// not store for a cause other than room, an older one it could not delete before storing, the
@@ -280,14 +281,14 @@ var ErrRecoverInPlace = errors.New("store: a stream was restored since the copy 
 var ErrSuperseded = errors.New("store: a higher term holds the partition")
 
 // ErrWriteUnavailable is wrapped by the error of an owner's write conditioned on the owner key's
-// revision or on its copy fence, a checkpoint's state batch, a nonce purge or a control record,
-// that the stream answered as a wrong last sequence (JetStream 10071 or 10164) while a read of the
-// condition's subject at its stream's leader found the owner's own record there, maxAttempts
-// times, or that such a read could not decide: no server version tells that answer apart from a
-// fault, so it is no proof that another writer moved the condition. Nothing more is written, the
-// owner keeps its term and liveness, acknowledges nothing past its last committed checkpoint and
-// does not stop, and the write is made again at its next cycle.
-var ErrWriteUnavailable = errors.New("store: a conditional write was refused as a wrong last sequence while its condition held, or its condition could not be read")
+// revision or on its copy fence, a checkpoint's state batch or a nonce purge that failed, or a
+// control record the stream answered as a wrong last sequence (JetStream 10071 or 10164), where a
+// read of the condition's subject at its stream's leader found the owner's own record there,
+// maxAttempts times, or could not decide: neither that answer, which no server version tells apart
+// from a fault, nor a batch with no answer proves that another writer moved the condition. Nothing
+// more is written, the owner keeps its term and liveness, acknowledges nothing past its last
+// committed checkpoint and does not stop, and the write is made again at its next cycle.
+var ErrWriteUnavailable = errors.New("store: a conditional write failed while its condition held, or its condition could not be read")
 
 // StopError is why an owner stopped, or why a contender's activation was refused. Cause is
 // ErrStateWriteRefused, ErrFenceWriteFailed, ErrFenceRefused, ErrActivationRefused, ErrRestored,
