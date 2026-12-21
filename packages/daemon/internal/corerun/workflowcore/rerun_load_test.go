@@ -13,24 +13,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A task at its merge whose stale step runs again in place (INFRA-3570 S3; CHECK's runner contract
-// of 2026-12-19 04:15Z) loads as the core reads it: the task waits for nothing itself, the wait for
-// an agent its row holds being its rerun's; while that rerun waits, the task holds no agent (a
-// merge reserves none); once it runs, the task holds the rerun step's agent at the rerun's place,
-// not the merger's.
+// A task at its merge whose stale step runs again in place loads as the core reads it: the task
+// waits for nothing itself, the wait for an agent its row holds being its rerun's; while that rerun
+// waits, the task holds no agent (a merge reserves none); once it runs, the task holds the rerun
+// step's agent at the rerun's place, not the merger's. A task that waits at its merge for its
+// attestation or for its join, while its rerun runs, holds that rerun's agent too: otherwise, after
+// a restart, the agent reads free and is given out a second time (CHECK's S3OnMain finding A2).
 func TestATaskAtItsMergeLoadsItsRerunsWaitAndAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
-		waits    bool
+		wait     record.StepWait
 		wantWait string
 		occupant bool
 		catches  string
 	}{
-		{name: "the rerun waits for its agent", waits: true, wantWait: "", occupant: false,
+		{name: "the rerun waits for its agent", wait: record.StepWaitAgent, wantWait: "", occupant: false,
 			catches: "the rerun's wait read as the task's own, or the merger's agent held while the rerun waits"},
-		{name: "the rerun runs", waits: false, wantWait: "", occupant: true,
+		{name: "the rerun runs", wantWait: "", occupant: true,
 			catches: "the merger's agent read as the task's occupant while its stale step runs again"},
+		{name: "the rerun runs while the task waits for its attestation", wait: record.StepWaitAttestation,
+			wantWait: string(record.StepWaitAttestation), occupant: true,
+			catches: "a rerun's agent read free while its task waits at its merge, so a restart gives it out twice"},
+		{name: "the rerun runs while the task waits for its join", wait: record.StepWaitJoin,
+			wantWait: string(record.StepWaitJoin), occupant: true,
+			catches: "a rerun's agent read free while its task waits for its join at its merge"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -51,11 +58,15 @@ func TestATaskAtItsMergeLoadsItsRerunsWaitAndAgent(t *testing.T) {
 				if err := store.SetTaskReruns(ctx, tx, issueKey, 7, "default", []int64{reviewer}); err != nil {
 					return err
 				}
-				if tc.waits {
-					since := epoch
-					return store.SetStepWait(ctx, tx, issueKey, 7, "default", record.StepWaitAgent, &since)
+				since := epoch
+				switch tc.wait {
+				case record.StepWaitJoin:
+					_, err := store.WaitForJoin(ctx, tx, issueKey, 7, "default", since)
+					return err
+				case record.StepWaitNone:
+					return nil
 				}
-				return nil
+				return store.SetStepWait(ctx, tx, issueKey, 7, "default", tc.wait, &since)
 			})
 			s := r.load(workflow.NewSettle(300))
 			var task workflow.Task
