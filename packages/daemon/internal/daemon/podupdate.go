@@ -2199,8 +2199,8 @@ const roundWorkspaceReadMinimum = 30 * time.Minute
 // (readWithMergedHeads), and a store that cannot answer them is an ordinary failed read too. The
 // read has at least 30 minutes to snapshot large working copies; a larger configured slow-command
 // budget is kept. One sweep interval is added for the request and answer. A read that runs out of
-// its bound fails. The sweep makes the reads one after another, so each holds later passes until it
-// finishes; a launch reads under the pod's launch turn (roundPodEndsAtLaunch).
+// its bound fails. The sweep makes its reads one after another, so N reads can hold its later passes
+// for up to N times that bound; a launch reads under the pod's launch turn (roundPodEndsAtLaunch).
 func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string, process runtime.Known, by roundReplacer, at time.Time, allHeads bool) workspaceRead {
 	read := workspaceRead{round: round, by: by, at: at, allHeads: allHeads}
 	budget := max(s.cfg.SlowCommandTimeout, roundWorkspaceReadMinimum)
