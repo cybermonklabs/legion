@@ -595,7 +595,15 @@ theorem gateInputCovered_false_iff {s : State} {t a : Task} {p : Int64} {id : St
     (hr : reads s.tasks t.id id = true) :
     gateInputCovered s t a p id = false ↔ coverFails s a p id = true := by
   unfold gateInputCovered coverFails
-  simp [hr, ← Bool.not_eq_true', Bool.not_and, Bool.not_or, bne]
+  simp only [hr, Bool.not_true, Bool.false_eq_true, ↓reduceIte, bne]
+  generalize (evidenceOf s.evidence id a.id p).2 = ok
+  generalize ((taskOf s.tasks id).1.passedHead == "") = blank
+  generalize (id == a.id) = own
+  generalize inputPassed (taskOf s.tasks id).1 = passed
+  generalize ((evidenceOf s.evidence id a.id p).1.sourceHead == (taskOf s.tasks id).1.passedHead) = source
+  generalize ((evidenceOf s.evidence id a.id p).1.verdict == VerdictPass) = verdict
+  generalize ((evidenceOf s.evidence id a.id p).1.readHead == "") = read
+  cases ok <;> cases blank <;> cases own <;> cases passed <;> cases source <;> cases verdict <;> cases read <;> decide
 
 /-- Transport the exact uncovered input, not every input of the attester, across the close. -/
 theorem gateMissingAt_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {t v v' : Task}
@@ -616,7 +624,7 @@ Readiness can travel back through the close without adding the attester's other 
 theorem gate_uncovered_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) (t : Task)
     (hBad : gateAttestationsCovered Z.s t = false) :
     ∃ a ∈ S.tasks, ∃ i id, GateMissingAt S t a i id := by
-  obtain ⟨a, ha, i, hi, id, hid, hp, hr, hmiss⟩ := gate_uncovered_of_false hBad
+  obtain ⟨a, ha, i, hi, id, hid, hp, hr, hmiss⟩ := SettleAttest.gate_uncovered_of_false hBad
   obtain ⟨j, hj, haj⟩ := List.getElem_of_mem ha
   have hZj : Z.s.tasks.getD j default = a := by simp [List.getD_eq_getElem?_getD, hj, haj]
   have hjS : j < S.tasks.length := by rwa [hF.length]
@@ -647,9 +655,13 @@ theorem staleGateInput_at_missing {s : State} {t a b : Task} {i : Nat}
     (show ∃ merger ∈ s.tasks, (gatedPassed merger &&
       decide (merger.«at» < Int64.ofNat merger.line.length) && !onMain merger &&
       reads s.tasks merger.id b.id && !gateInputCovered s merger a (Int64.ofNat (i + 1)) b.id) = true from
-      ⟨t, ht, by simp [gatePassed, hpos, hoff, hread, hstale]⟩)
+      ⟨t, ht, by
+        have pos : decide (t.«at» < Int64.ofNat t.line.length) = true := decide_eq_true hpos
+        simp only [gatePassed, pos, hoff, hread, hstale, Bool.not_false, Bool.true_and]⟩)
   rcases hPassed with h | h <;>
-    simp [staleGateInput, staleGateInputWith, taskOf_mem hN hb, h, hMerge, hHead, hw, bne_iff_ne]
+    simp only [staleGateInput, staleGateInputWith, taskOf_mem hN hb, h, hMerge, hHead, hw,
+      bne_iff_ne, beq_iff_eq, TaskPassed, TaskDone, Bool.true_or, Bool.or_true, Bool.not_false,
+      Bool.true_and, decide_true, ↓reduceIte]
 
 theorem staleGateOrdinal_at_missing {s : State} {t a b : Task} {i : Nat}
     (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks) (hb : b ∈ s.tasks)
@@ -658,8 +670,8 @@ theorem staleGateOrdinal_at_missing {s : State} {t a b : Task} {i : Nat}
     staleGateOrdinal s a i = true := by
   have read := staleGateInput_at_missing hN ht hb hg hoff hPassed hMerge hHead miss
   unfold staleGateOrdinal
-  exact Bool.and_eq_true.mpr ⟨miss.2.1,
-    List.any_eq_true.mpr ⟨b.id, miss.2.2.1, by rw [read]; rfl⟩⟩
+  rw [Bool.and_eq_true]
+  exact ⟨miss.2.1, List.any_eq_true.mpr ⟨b.id, miss.2.2.1, by rw [read]; rfl⟩⟩
 
 /-- The real settle repair moves a done off-main attester to a fresh join when a
 waiting gate finds stale evidence on an input at its passed head. -/
@@ -964,7 +976,7 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
       · rfl
   obtain ⟨k, hk, hp, id, hid, hc⟩ := attesterCovered_false hcov
   obtain ⟨hph, hsp⟩ := hH id (attestedInputs_sub hid)
-  have hcases := stale_or_failAtHead hP hc hph hsp
+  have hcases := stale_or_failAtHead hP hc hph fun hn => inputPassed_of_stepsPassed (hsp hn)
   cases himp : implements v
   · cases hon : onMain v
     · -- off main: its own evidence is stale or not a pass, and the copy reruns no such attester
@@ -1191,7 +1203,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     rw [inputsDone_congr fun id hid => ?_]
     · exact hDone
     · obtain ⟨u, hu, rfl⟩ := hNK t ht id hid
-      exact taskOf_back hVZ.1 hF.moved hN hu (stepsPassed_of_finished (hNeeds u hu hid))
+      exact taskOf_back hVZ.1 hF.moved hN hu (inputPassed_of_stepsPassed (stepsPassed_of_finished (hNeeds u hu hid)))
         (input_not_merges hI ht hu (List.mem_append_left _ hid))
   have hCAHZ : containsAttestationHeads Z.s t = containsAttestationHeads S t :=
     (containsAttestationHeads_agree hVZ hF.evidence t).symm
@@ -1233,7 +1245,10 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     unfold attesterInputs at hwi
     split at hwi
     · exact hne (List.mem_singleton.mp hwi)
-    · rw [(hIn w hw (List.mem_append_right _ hwi)).1] at hsp; exact absurd hsp (by decide)
+    · have eligible := (hIn w hw (List.mem_append_right _ hwi)).1
+      rw [inputPassed_eq_of_not_merges (input_not_merges hI ht hw (List.mem_append_right _ hwi))] at eligible
+      rw [eligible] at hsp
+      exact Bool.true_ne_false hsp
   have hACZ : attesterCovered Z.s t = true := by
     cases hc : attesterCovered Z.s t
     · exfalso
@@ -1261,12 +1276,13 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
             · have hFw : Finished w = false := by
                 cases h : Finished w
                 · rfl
-                · rw [inputPassed_of_stepsPassed (stepsPassed_of_finished h)] at hsp; exact absurd hsp (by decide)
-              have hWuw : WaitsFor S u w := WaitsFor.input hw' (List.mem_append_right _ hwi) (Or.inl hsp) hFw
+                · rw [stepsPassed_of_finished h] at hsp; exact Bool.true_ne_false hsp
+              have hpInput := (inputPassed_eq_of_not_merges (input_not_merges hI hu hw' (List.mem_append_right _ hwi))).trans hsp
+              have hWuw : WaitsFor S u w := WaitsFor.input hw' (List.mem_append_right _ hwi) (Or.inl hpInput) hFw
               have hnaw : ¬ Attesting w := by
                 intro haw
                 rcases haw with hp | ⟨-, hwa⟩
-                · rw [inputPassed_of_stepsPassed (stepsPassed_of_passed hp)] at hsp; exact absurd hsp (by decide)
+                · rw [stepsPassed_of_passed hp] at hsp; exact Bool.true_ne_false hsp
                 · obtain ⟨-, -, -, -, -, hgw', -, -, -⟩ := carried_of_inv hI hw'
                   obtain ⟨w', hw'', hid', himpw⟩ := implInput_task hI hwi
                   have : w' = w := C5Frames.eq_of_ids_nodup hN hw'' hw' (hid'.trans rfl)

@@ -477,7 +477,7 @@ theorem reportGate_copy : reportGate mergeAttested = report := by
 
 theorem stepGate_copy : stepGate mergeAttested = step := by
   funext s e
-  unfold stepGate step settleGate settle
+  unfold stepGate step settleGate settle settleAfterAttestations
   rw [reportGate_copy, pullRequestEventGate_copy, settleAttestationsGate_copy]
 
 /-- The planted step: the copy's step with the merge's gate `mergeAttested` replaced by `todayGate`. -/
