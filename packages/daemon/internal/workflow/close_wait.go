@@ -26,12 +26,13 @@ import (
 // which the stored wait names the items beneath by, and the links of its set that hold the close
 // (setHolds), which the architect is told of once (tellHolds).
 type closeView struct {
-	facts    record.CloseFacts
-	wait     record.CloseWait
-	answer   *record.CheckReadAnswer
-	assessed []record.ProductionCheck
-	members  []record.Issue
-	holds    []heldLink
+	facts       record.CloseFacts
+	wait        record.CloseWait
+	answer      *record.CheckReadAnswer
+	assessed    []record.ProductionCheck
+	countedRead bool
+	members     []record.Issue
+	holds       []heldLink
 }
 
 // closeWait is the one reader of the predicate's inputs: it reads each of them for issue in tx and
@@ -98,21 +99,20 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		NextChangeFollows: issue.NextChangeFollows, NextChangeFollowsRepo: issue.NextChangeFollowsRepo, Told: stored.UnlistedTold,
 	}
 	view := closeView{facts: facts, assessed: assessedOf(issue, checks), members: members, holds: holds}
-	if read != nil && read.Failure == "" {
-		if answer, ok := record.DecodeCheckAnswer(read.Answer); ok {
-			view.answer = &answer
-			scoped, err := record.CloseCheckFacts(ctx, e.store, tx, issue, e.cfg.RepositoryRenames, answer.Results.Checks)
-			if err != nil {
-				return closeView{}, err
-			}
-			view.facts.Merges = scoped.Merges
-			view.facts.OpenChildren = openDescendantSubtrees(answer.Children)
-			if len(answer.Unmerged) > 0 && view.facts.ReadCounts() {
-				view.facts.Unmerged = answer.Unmerged
-			}
+	decoded := facts.DecodeRead()
+	view.answer, view.countedRead = decoded.Answer(), decoded.CountsFor(facts)
+	if answer := view.answer; answer != nil {
+		scoped, err := record.CloseCheckFacts(ctx, e.store, tx, issue, e.cfg.RepositoryRenames, answer.Results.Checks)
+		if err != nil {
+			return closeView{}, err
+		}
+		view.facts.Merges = scoped.Merges
+		view.facts.OpenChildren = openDescendantSubtrees(answer.Children)
+		if view.countedRead {
+			view.facts.Unmerged = answer.Unmerged
 		}
 	}
-	view.wait = record.CloseWaitOf(view.facts)
+	view.wait = record.CloseWaitWithRead(view.facts, decoded)
 	return view, nil
 }
 
@@ -173,7 +173,7 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 		Withdrawn: slices.Clone(old.Withdrawn)}
 	stored.ReopenedParent = old.ReopenedParent
 	stored.HasChildren = old.HasChildren
-	if view.facts.ReadCounts() && view.answer != nil {
+	if view.countedRead {
 		stored.HasChildren = len(view.answer.Children) != 0
 	}
 	var keeps bool
@@ -1209,13 +1209,13 @@ func (e *Engine) closeWaitNoResult(ctx context.Context, tx pgx.Tx, issue record.
 // askAncestorsRead queues a read of the checks of each issue above issue that stands in
 // verifying: a change of what stands beneath an issue changes what its close waits for, and the
 // read is what reads its children from Dispatch after the change.
-func (e *Engine) askAncestorsRead(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+func (e *Engine) askAncestorsRead(ctx context.Context, tx pgx.Tx, issue record.Issue, alreadyAsked []string) error {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
 	for _, ancestor := range record.Above(issue, members) {
-		if !judgesIssueClose(ancestor) {
+		if slices.Contains(alreadyAsked, ancestor.Key) || !judgesIssueClose(ancestor) {
 			continue
 		}
 		if err := e.askCloseRead(ctx, tx, ancestor); err != nil {
@@ -1572,17 +1572,9 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 // change of an issue working it in any phase but done, so a change whose last reason was withdrawn
 // or passed ends with no other event. A parked change is not judged. The read is queued or made
 // due now before the stored read is judged under the existing freshness rules.
-func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []record.Issue, boot bool) error {
+func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []record.Issue) error {
 	for _, listed := range issues {
 		if !checksJudged(listed) {
-			continue
-		}
-		wait, err := storedWaitOf(listed)
-		if err != nil {
-			return err
-		}
-		parent := wait.HasChildren || wait.ReopenedParent
-		if parent && !boot {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
@@ -1595,7 +1587,12 @@ func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []reco
 		if err := e.askCloseRead(ctx, tx, *issue); err != nil {
 			return err
 		}
-		if parent {
+		wait, err := storedWaitOf(*issue)
+		if err != nil {
+			return err
+		}
+		// Recovery can ask Dispatch again, but cannot close a parent over the previous graph.
+		if wait.HasChildren || wait.ReopenedParent {
 			continue
 		}
 		if !judgesIssueClose(*issue) {
@@ -1632,16 +1629,19 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 		if told := issue.StandingToldAt; told != nil && told.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly) {
 			continue
 		}
-		view, err := e.closeWait(ctx, tx, *issue)
+		stored, err := storedWaitOf(*issue)
+		if err != nil {
+			return err
+		}
+		if stored.ChildWaitSince != nil {
+			continue
+		}
+		view, err := e.closeWaitFrom(ctx, tx, *issue, stored)
 		if err != nil {
 			return err
 		}
 		if view.wait.Done() || len(view.wait.OpenChildren) != 0 {
 			continue
-		}
-		stored, err := storedWaitOf(*issue)
-		if err != nil {
-			return err
 		}
 		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
 		if err != nil {

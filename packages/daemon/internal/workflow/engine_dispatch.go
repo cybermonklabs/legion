@@ -584,9 +584,19 @@ func (e *Engine) askAncestorsReadOnShownChange(ctx context.Context, tx pgx.Tx, i
 		recordedParent = *issue.Parent
 	}
 	if fact.Status != issue.DispatchStatus || fact.Parent != recordedParent {
-		return e.askAncestorsRead(ctx, tx, issue)
+		return e.askAncestorsRead(ctx, tx, issue, dispatchCloseAncestors(fact))
 	}
 	return nil
+}
+
+func dispatchCloseAncestors(fact intake.DispatchIssue) []string {
+	if fact.OutdatedBy != 0 || !(fact.StatusChanged || fact.ParentChanged || fact.Type == "issue.created") {
+		return nil
+	}
+	if len(fact.CloseAncestors) == 0 && fact.Parent != "" {
+		return []string{fact.Parent}
+	}
+	return fact.CloseAncestors
 }
 
 // rejectStaleHandover consumes a daemon-authored todo that was written for a closed tree but

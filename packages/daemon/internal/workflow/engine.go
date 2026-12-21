@@ -366,14 +366,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	}
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:
-		if fact.OutdatedBy == 0 && (fact.StatusChanged || fact.ParentChanged || fact.Type == "issue.created") {
-			ancestors := fact.CloseAncestors
-			if len(ancestors) == 0 && fact.Parent != "" {
-				ancestors = []string{fact.Parent}
-			}
-			if err := e.askDispatchAncestorsRead(ctx, tx, ancestors); err != nil {
-				return intake.Result{}, err
-			}
+		if err := e.askDispatchAncestorsRead(ctx, tx, dispatchCloseAncestors(fact)); err != nil {
+			return intake.Result{}, err
 		}
 		return e.dispatchIssue(ctx, tx, fact)
 	case intake.ForeignIssue:

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -21,8 +22,21 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 	t.Parallel()
 	ticks := make(chan time.Time)
 	clock := &replayClock{}
-	r, writes := newParentStatusRig(t, ticks, clock)
+	workingPlan := doneByChecksIssueSpec{title: "Balance a running control panel", number: doneByChecksGadgetsPull, head: doneByChecksGadgetsHead}
+	r, writes := newParentStatusRig(t, ticks, clock, workingPlan)
 	parent := r.key
+	workingParent := r.issues[1].key
+	r.on(workingParent)
+	r.walkPlanning()
+	workingChild := fileParentStatusChild(r, workingParent, "Retain the isolated dial", "icebox")
+	r.awaitApplied("the control parent's child is open", workingChild, func(event doneByChecksEvent) bool {
+		return treeStatusChange(event) == "icebox"
+	})
+	r.walkImplementing(workingPlan.head)
+	awaitParentBoardStatus(r, "testing")
+	workingTester := r.worker(claim.RoleTester)
+	r.taskOf(workingTester)
+	r.on(parent)
 	middle := fileParentStatusChild(r, parent, "An intermediate specification", "done")
 	grandchild := fileParentStatusChild(r, middle, "Follow the upstream prototype", "backlog")
 	r.walkPlanning()
@@ -47,7 +61,10 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 	assertNoParentStatusWrite(r, fence)
 	r.restart()
 	read = r.awaitCloseRead(parent, "the restart", read.readAt, parentSubtree(middle, 1, 2))
-	r.assertParentWaitTicks(ticks, clock, *waited, fence)
+	r.assertParentWaitTicks(ticks, clock, *waited, fence, workingTester.token)
+	testwait.Eventually(t, "the existing recovery read to finish before the child event", func() bool {
+		return outboxRowsOfKind(t, r.st.Pool(), parent, record.OutboxKindCloseRead) == 0
+	})
 	cue := clock.Now()
 
 	changed := func(event doneByChecksEvent) bool { return treeStatusChange(event) == "icebox" }
@@ -113,12 +130,12 @@ func TestARepairedParentAtPhaseDoneIsWrittenDoneOnceItsLastChildCloses(t *testin
 	assertParentWireWrites(r, writes, baseline, []string{"done"})
 }
 
-func newParentStatusRig(t *testing.T, ticks chan time.Time, clock *replayClock) (*doneByChecksRig, *doneByChecksProxy) {
+func newParentStatusRig(t *testing.T, ticks chan time.Time, clock *replayClock, other ...doneByChecksIssueSpec) (*doneByChecksRig, *doneByChecksProxy) {
 	t.Helper()
 	var proxy *doneByChecksProxy
 	r := newDoneByChecksRigWith(t, doneByChecksOptions{
-		issues: []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksVerification,
-			number: doneByChecksPull, head: stepRecordsHead}},
+		issues: append([]doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksVerification,
+			number: doneByChecksPull, head: stepRecordsHead}}, other...),
 		tune: func(o *overrides) {
 			o.controllerTicks, o.clock = ticks, clock
 		},
@@ -237,13 +254,23 @@ func parentSubtree(child string, done, total int) func(doneByChecksRead) error {
 	}
 }
 
-func (r *doneByChecksRig) assertParentWaitTicks(ticks chan<- time.Time, clock *replayClock, since time.Time, fence int64) {
+func (r *doneByChecksRig) assertParentWaitTicks(ticks chan<- time.Time, clock *replayClock, since time.Time, fence int64, workingTester claim.Token) {
 	t := r.t
 	t.Helper()
 	topic := notify.RoleTopicPrefix + string(r.token(claim.RoleArchitect))
 	notices := len(r.notices.acceptedOn(topic))
-	spawns := len(r.rt.CallsOf("Spawn"))
-	resumes := len(r.rt.CallsOf("Resume"))
+	parentLaunches := func() int {
+		count := 0
+		for _, method := range []string{"Spawn", "Resume"} {
+			for _, call := range r.rt.CallsOf(method) {
+				if call.Spec.Issue == r.key {
+					count++
+				}
+			}
+		}
+		return count
+	}
+	launches := parentLaunches()
 	for _, hours := range []int{23, 24, 48} {
 		at := since.Add(time.Duration(hours) * time.Hour)
 		clock.set(at)
@@ -256,9 +283,11 @@ func (r *doneByChecksRig) assertParentWaitTicks(ticks chan<- time.Time, clock *r
 		if showsParent := strings.Contains(report, r.key+" has waited for an open descendant since "); showsParent != (hours >= 24) {
 			t.Fatalf("at %d hours, the controller report names the waiting parent = %t: %s", hours, showsParent, report)
 		}
-		if len(r.notices.acceptedOn(topic)) != notices || len(r.rt.CallsOf("Spawn")) != spawns ||
-			len(r.rt.CallsOf("Resume")) != resumes {
+		if len(r.notices.acceptedOn(topic)) != notices || parentLaunches() != launches {
 			t.Fatalf("at %d hours, a tick sent a notice or started work while the parent waited", hours)
+		}
+		if got := r.d.claim(workingTester); got.State != string(supervise.StateWorking) {
+			t.Fatalf("at %d hours, the other parent's tester is %q, want it still working", hours, got.State)
 		}
 		var live bool
 		if err := r.st.Pool().QueryRow(t.Context(), "select exists(select from core_live_obligations where project=$1 and issue=$2)",

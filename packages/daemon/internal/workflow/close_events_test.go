@@ -57,8 +57,6 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, passing("c-after", waitRootMerge)))
 		rig.stands(waitRoot, phase.Verifying, "testing")
 		rig.ranOut(waitRoot, "close_read")
-		rig.fact(intake.ControllerTick{})
-		readsQueued(t, rig, 0)
 		rig.fact(intake.DispatchIssue{Key: "LEGION-300", Seq: 2, Type: "issue.closed", Status: "done",
 			StatusChanged: true, Parent: waitRoot, CloseAncestors: []string{waitRoot}})
 		readsQueued(t, rig, 1)

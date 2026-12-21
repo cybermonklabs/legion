@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -27,15 +26,13 @@ func judgesIssueClose(issue record.Issue) bool {
 func (e *Engine) parentCloseDecision(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView) (coreworkflow.ParentStatusDecision, error) {
 	open := false
 	if view.answer != nil && (len(view.answer.Children) != 0 || issue.Phase == phase.Done) {
-		plan, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		var err error
+		open, err = e.store.HasOpenTasks(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return coreworkflow.ParentStatusNoWrite, err
 		}
-		open = plan != nil && slices.ContainsFunc(plan.Tasks, func(task record.PlanTask) bool {
-			return task.State != record.TaskDone && task.State != record.TaskLeft
-		})
 	}
-	return coreworkflow.DecideParentStatus(open, view.facts.ReadCounts(), len(view.wait.OpenChildren) != 0,
+	return coreworkflow.DecideParentStatus(open, view.countedRead, len(view.wait.OpenChildren) != 0,
 		view.wait.Done(), issue.Status == record.DoneStatus), nil
 }
 

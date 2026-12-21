@@ -345,6 +345,14 @@ const (
 //   - Unmerged is taken as the facts give it, whether or not the read counts: the close never
 //     closes over a task's passed head that no merged head holds (LEGION 2026-12-18 15:49Z).
 func CloseWaitOf(f CloseFacts) CloseWait {
+	if !f.hasCurrentRead() {
+		return CloseWaitWithRead(f, DecodedCloseRead{})
+	}
+	return CloseWaitWithRead(f, f.DecodeRead())
+}
+
+// CloseWaitWithRead reuses the decoded answer of f.Read across the close and its projections.
+func CloseWaitWithRead(f CloseFacts, read DecodedCloseRead) CloseWait {
 	production := productionTerm(f)
 	wait := CloseWait{Production: production, OpenChange: f.OpenChange, Told: f.Told}
 	if len(f.Beneath) > 0 {
@@ -359,13 +367,13 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 	if len(f.Unmerged) > 0 {
 		wait.Unmerged = f.Unmerged
 	}
-	answer, counts := f.freshAnswer()
+	answer, counts := read.Answer(), read.CountsFor(f)
 	for _, defect := range f.Defects {
 		switch {
 		case !defect.Open():
 		case defect.Kind == DefectKindRequest:
 			wait.Requests = append(wait.Requests, strconv.FormatInt(defect.ID, 10))
-		case defect.Kind == DefectKindCheck && counts && f.passesAll(answer, defect.Check),
+		case defect.Kind == DefectKindCheck && counts && f.passesAll(*answer, defect.Check),
 			defect.Kind == DefectKindProduction && f.ProductionOn && production == "":
 		default:
 			wait.Defects = append(wait.Defects, strconv.FormatInt(defect.ID, 10))
@@ -376,7 +384,7 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 		return wait
 	}
 	for _, check := range answer.Results.Checks {
-		state, fresh := f.checkAtNewestMerge(check, answer)
+		state, fresh := f.checkAtNewestMerge(check, *answer)
 		switch {
 		case !fresh:
 			wait.Unread = true
@@ -384,7 +392,7 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 			wait.Checks = append(wait.Checks, state)
 		}
 	}
-	wait.Unlisted = unlistedChecks(answer)
+	wait.Unlisted = unlistedChecks(*answer)
 	wait.Tell, wait.Told = nil, wait.Unlisted
 	for _, id := range wait.Unlisted {
 		if !slices.Contains(f.Told, id) {
@@ -491,25 +499,38 @@ func liveWaitsForResult(reason string) bool {
 	return false
 }
 
-// freshAnswer is the newest read's answer where it counts for the close: the read answered, an
-// entry was stamped in the issue's generation (Entered not zero, EnteredGeneration the issue's),
-// the read is of that generation and began after that entry, so a read in flight across an entry
-// or of an earlier run is not fresh (CL-18/20), and its answer is one (DecodeCheckAnswer, CL-5).
-// It answers false for every other read and for none.
-func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
-	read := f.Read
-	if read == nil || read.Failure != "" || f.Entered.IsZero() || f.EnteredGeneration != f.Generation || read.Generation != f.Generation ||
-		!read.ReadAt.After(f.Entered) {
-		return CheckReadAnswer{}, false
-	}
-	return DecodeCheckAnswer(read.Answer)
+// DecodedCloseRead ties a decoded answer to the read that supplied it.
+type DecodedCloseRead struct {
+	source *CheckRead
+	answer *CheckReadAnswer
 }
 
-// ReadCounts says whether the newest read counts for the close (freshAnswer), whatever each of its
-// checks' bases holds.
+func (f CloseFacts) DecodeRead() DecodedCloseRead {
+	if f.Read == nil || f.Read.Failure != "" {
+		return DecodedCloseRead{}
+	}
+	answer, ok := DecodeCheckAnswer(f.Read.Answer)
+	if !ok {
+		return DecodedCloseRead{}
+	}
+	return DecodedCloseRead{source: f.Read, answer: &answer}
+}
+
+func (r DecodedCloseRead) Answer() *CheckReadAnswer { return r.answer }
+
+func (r DecodedCloseRead) CountsFor(f CloseFacts) bool {
+	return r.answer != nil && r.source == f.Read && f.hasCurrentRead()
+}
+
+func (f CloseFacts) hasCurrentRead() bool {
+	read := f.Read
+	return read != nil && read.Failure == "" && !f.Entered.IsZero() &&
+		f.EnteredGeneration == f.Generation && read.Generation == f.Generation && read.ReadAt.After(f.Entered)
+}
+
+// ReadCounts reports whether the newest read counts for the close, independent of its checks' bases.
 func (f CloseFacts) ReadCounts() bool {
-	_, counts := f.freshAnswer()
-	return counts
+	return f.hasCurrentRead() && f.DecodeRead().Answer() != nil
 }
 
 // DecodeCheckAnswer is a stored read's answer (CheckRead.Answer) as the close reads it, and false
