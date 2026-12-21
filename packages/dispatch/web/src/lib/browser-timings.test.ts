@@ -5160,68 +5160,156 @@ function holdTheEngine(): { readonly load: () => void; readonly restore: () => v
   };
 }
 
-// A body whose engine is still loading draws nothing of itself, so the hold on it kept that part
-// of the view from the reader, as a body still formatting does: an open left before its native
-// paint is bounded below by the moment that body drew.
-test("an Inbox open whose body waited for its engine, left before its native paint, is bounded below by that body's pending hold", async () => {
+/** Draws in the open's result a Markdown body whose engine is held (`holdTheEngine`), laid out as
+ *  Chromium lays it out: the result's box has its size, and an element in it with no words in it
+ *  yet, as the waiting body is, stands at no size where it is placed. Arms the open's watch and
+ *  runs `body`, whose `load` lets the engine draw and `leave` hides the tab. */
+async function withWaitingBody(
+  body: (page: {
+    readonly load: () => void;
+    readonly leave: () => void;
+    readonly screen: ReturnType<typeof mockFirstScreen>;
+    readonly frame: (at: number) => void;
+    readonly to: (at: number, reads?: number) => void;
+  }) => Promise<void>
+): Promise<void> {
   await markdownEngine.warmMarkdownRenderer();
   const engine = holdTheEngine();
   const layout = spyOn(Element.prototype, "getBoundingClientRect");
   try {
-    await withNativeInboxOpen(
-      async ({ timings, press, result, content, pane, screen, frame, to }) => {
-        // The result holds the waiting body alone.
-        pane.append(content);
-        layout.mockImplementation(function (this: Element) {
-          return result.contains(this) ? new DOMRect(0, 0, 200, 40) : new DOMRect(0, 0, 0, 0);
+    await withNativeInboxOpen(async (page) => {
+      const { timings, press, result, content, pane, screen, frame, to } = page;
+      // The result holds the waiting body alone.
+      pane.append(content);
+      layout.mockImplementation(function (this: Element) {
+        if (!result.contains(this)) return new DOMRect(0, 0, 0, 0);
+        return this === result || this.textContent !== ""
+          ? new DOMRect(0, 0, 200, 40)
+          : new DOMRect(0, 0, 0, 0);
+      });
+      const holder = document.createElement("div");
+      result.append(holder);
+      const markdown = "Words the engine draws.";
+      const view = renderWithQueries(
+        createElement(
+          InboxOpenGenerationContext,
+          { value: "1" },
+          createElement(InboxOpenPaintScope, {
+            children: createElement(MarkdownBody, {
+              markdown,
+              taskComments: WHOLE_TEXT,
+              tree: displayTree(markdown),
+            }),
+            threadId: "row-1",
+          })
+        ),
+        { container: holder }
+      );
+      try {
+        await mutationsDelivered();
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+        await body({
+          leave: () => {
+            Object.defineProperty(document, "hidden", { configurable: true, value: true });
+            document.dispatchEvent(new Event("visibilitychange"));
+          },
+          load: () => act(() => engine.load()),
+          frame,
+          screen,
+          to,
         });
-        const holder = document.createElement("div");
-        result.append(holder);
-        const markdown = "Words the engine draws.";
-        const view = renderWithQueries(
-          createElement(
-            InboxOpenGenerationContext,
-            { value: "1" },
-            createElement(InboxOpenPaintScope, {
-              children: createElement(MarkdownBody, {
-                markdown,
-                taskComments: WHOLE_TEXT,
-                tree: displayTree(markdown),
-              }),
-              threadId: "row-1",
-            })
-          ),
-          { container: holder }
-        );
-        try {
-          await mutationsDelivered();
-          let current = true;
-          timings.drawInboxOpenResult(press, OPEN_RESULT, () => current, false, PREFIX);
-          frame(216);
-          frame(232);
-          to(500);
-          act(() => engine.load());
-          await mutationsDelivered();
-          frame(516);
-          frame(532);
-          to(800);
-          current = false;
-          to(1_532);
-          expect(screen.mark).toHaveBeenCalledTimes(1);
-          expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({
-            missed_paint: {
-              incomplete: "target_unpainted",
-              lower_bound: { hold: "pending_markdown", kept_view: true, ms: 416 },
-            },
-            render_source: "frame_bound",
-          });
-        } finally {
-          view.unmount();
-        }
+      } finally {
+        view.unmount();
       }
-    );
+    });
   } finally {
     layout.mockRestore();
     engine.restore();
   }
+}
+
+// A body whose engine is still loading draws nothing of itself, so the hold on it kept that part
+// of the view from the reader, as a body still formatting does: an open left before its native
+// paint is bounded below by the moment that body drew.
+test("an Inbox open whose body waited for its engine, left before its native paint, is bounded below by that body's pending hold", async () => {
+  await withWaitingBody(async ({ load, leave, screen, frame, to }) => {
+    frame(216);
+    frame(232);
+    to(500);
+    load();
+    await mutationsDelivered();
+    frame(516);
+    frame(532);
+    to(800);
+    leave();
+    to(1_532);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({
+      missed_paint: {
+        incomplete: "target_unpainted",
+        lower_bound: { hold: "pending_markdown", kept_view: true, ms: 416 },
+      },
+      render_source: "frame_bound",
+    });
+  });
 });
+
+// While its engine is still loading, the body is an empty box at no size, and the result is still
+// drawing: an open the reader leaves then has taken no estimate, and sends no mark.
+test("an Inbox open left while its body still waits for its engine takes no estimate and sends no mark", async () => {
+  await withWaitingBody(async ({ leave, screen, frame, to }) => {
+    frame(216);
+    frame(232);
+    to(800);
+    leave();
+    to(20_000);
+    expect(screen.mark).not.toHaveBeenCalled();
+  });
+});
+
+// A part still formatting can stand empty, at no width, until its words are drawn, as an option
+// row's label does: it holds the open where it is placed in view, as a picture still loading does,
+// whether it lies in a body shown or carries the open's tag itself.
+test.each([
+  { part: "an empty part of a shown body", tagged: false },
+  { part: "an empty tagged part outside any body", tagged: true },
+] as const)(
+  "an Inbox open with $part still formatting takes no frame bound until that part is drawn",
+  async ({ tagged }) => {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      let width = 0;
+      const label = document.createElement("span");
+      label.setAttribute("data-markdown-pending", "true");
+      label.getBoundingClientRect = () => new DOMRect(0, 10, width, 16);
+      if (tagged) {
+        label.setAttribute("elementtiming", tag("label"));
+        result.append(label);
+      } else {
+        content.append(label);
+      }
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      frame(216);
+      frame(232);
+      to(1_300);
+      expect(screen.mark).not.toHaveBeenCalled();
+      label.removeAttribute("data-markdown-pending");
+      label.textContent = "Ship";
+      width = 40;
+      await mutationsDelivered();
+      frame(1_316);
+      to(1_340);
+      screen.emit([elementPaint(content, 1_320), ...(tagged ? [elementPaint(label, 1_320)] : [])]);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 1_220,
+            element_timing: "supported",
+            press_to_mark_ms: 1_240,
+            render_source: "element",
+          },
+        ],
+      ]);
+    });
+  }
+);
