@@ -1,4 +1,4 @@
-// scripts/e2e/answer-loop.sh runs this browser proof of Dispatch's Collaborators tab.
+// scripts/e2e/answer-loop.sh runs these browser proofs of Dispatch's issue pages.
 //
 //   bun scripts/e2e/lib/dispatch-user-turns.ts collaborator <dispatch-url> <login> <issue> <session> <role> <body> <seconds> <shots>
 //     opens <issue>'s Collaborators tab as <login>, reads every Legion agent it lists, follows the
@@ -15,6 +15,9 @@
 //   bun scripts/e2e/lib/dispatch-user-turns.ts mention <dispatch-url> <login> <issue> <session> <role-token> <body> <seconds> <shots>
 //     selects the stopped role from the Conversation's mention picker and reads the exact
 //     delivered comment, its persisted reply, and the rendered reply inside that comment's thread.
+//   bun scripts/e2e/lib/dispatch-user-turns.ts a21-mention <dispatch-url> <login> <issue> <role-token> <body> [omit-role]
+//     selects the implementer's role from the Conversation's mention picker and prints the submitted
+//     comment response. With omit-role, hides the initially visible option and sends nothing.
 //
 // Playwright is resolved from packages/dispatch, the package that owns the browser suite.
 import { createRequire } from "node:module";
@@ -376,8 +379,56 @@ async function mention(): Promise<void> {
   process.stdout.write(`${JSON.stringify(seen)}\n`);
 }
 
+async function a21Mention(): Promise<void> {
+  const [base, login, issue, token, body, omit] = args;
+  if (!base || !login || !issue || !token || !body || !/^[a-z\d-]+$/u.test(token)) {
+    refuse("usage: a21-mention <dispatch-url> <login> <issue> <role-token> <body> [omit-role]");
+  }
+  const issuePath = `/issues/${encodeURIComponent(issue)}`;
+  await withSignedInPage(login, async (page) => {
+    await page.goto(`${base}${issuePath}/conversation`);
+    const form = page.getByRole("form", { name: "Comment composer" });
+    const field = form.getByLabel("Comment");
+    await field.fill("@");
+    const list = page.getByRole("listbox", { name: "References" });
+    await list.waitFor({ timeout: 30_000 });
+    const option = `#ref-picker-role-${token}`;
+    const role = list.getByRole("option", { name: token }).and(list.locator(option));
+    await role.waitFor({ timeout: 30_000 });
+    if (omit === "omit-role") {
+      await page.addStyleTag({ content: `${option} { display: none !important; }` });
+      await role.waitFor({ state: "hidden", timeout: 3_000 });
+      if ((await field.inputValue()) !== "@") {
+        throw new Error("hiding the implementer's role changed the draft");
+      }
+      process.stdout.write('{"missing":true}\n');
+      return;
+    }
+    await role.click();
+    const picked = `[@${token}](dispatch://role/${token})`;
+    if ((await field.inputValue()) !== picked) {
+      throw new Error("the picker did not insert the implementer's role reference");
+    }
+    await field.press("End");
+    await field.pressSequentially(` ${body}`);
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (result) =>
+          new URL(result.url()).pathname === `/api/v1${issuePath}/comments` &&
+          result.request().method() === "POST",
+        { timeout: 30_000 }
+      ),
+      form.getByRole("button", { exact: true, name: "Send" }).click(),
+    ]);
+    if (!response.ok()) throw new Error("Dispatch did not accept the browser comment");
+    process.stdout.write(`${JSON.stringify(await response.json())}\n`);
+  });
+}
+
 if (import.meta.main) {
   if (command === "collaborator") await collaborator();
   else if (command === "mention") await mention();
-  else refuse(`unknown command ${command ?? "(none)"}: expected collaborator or mention`);
+  else if (command === "a21-mention") await a21Mention();
+  else
+    refuse(`unknown command ${command ?? "(none)"}: expected collaborator, mention or a21-mention`);
 }

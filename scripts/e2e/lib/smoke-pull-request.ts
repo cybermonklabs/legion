@@ -6,7 +6,7 @@
 // body of the caller's. Each call acts under the repository owner's installation token, which the
 // App's own credential command releases or mints; the token stays in this process.
 //
-//   bun scripts/e2e/lib/smoke-pull-request.ts open <legion.yaml> <owner/repo> <branch> <title>
+//   bun scripts/e2e/lib/smoke-pull-request.ts open <legion.yaml> <owner/repo> <branch> <title> [body]
 //     prints {"number":N,"branch":"<branch>","url":"<html url>","head":"<sha>"}
 //   bun scripts/e2e/lib/smoke-pull-request.ts comment <legion.yaml> <owner/repo> <number> <body>
 //     prints {"id":N,"user":"<login>"}
@@ -27,7 +27,7 @@ import { type AppRole, appCredentialSources } from "./app-logins";
 
 const api = "https://api.github.com";
 const usage = `usage:
-  bun scripts/e2e/lib/smoke-pull-request.ts open <legion.yaml> <owner/repo> <branch> <title>
+  bun scripts/e2e/lib/smoke-pull-request.ts open <legion.yaml> <owner/repo> <branch> <title> [body]
   bun scripts/e2e/lib/smoke-pull-request.ts comment <legion.yaml> <owner/repo> <number> <body>
   bun scripts/e2e/lib/smoke-pull-request.ts close <legion.yaml> <owner/repo> <number> <branch>
   bun scripts/e2e/lib/smoke-pull-request.ts delete-comment <legion.yaml> <owner/repo> <comment id>
@@ -77,7 +77,13 @@ async function expectOk(response: Response, what: string): Promise<unknown> {
   return response.status === 204 ? {} : await response.json();
 }
 
-export async function openPullRequest(call: Call, repo: string, branch: string, title: string) {
+export async function openPullRequest(
+  call: Call,
+  repo: string,
+  branch: string,
+  title: string,
+  body = `${title}\n`
+) {
   const info = await expectOk(await call("GET", `/repos/${repo}`), `GET /repos/${repo}`);
   const base = field(info, `GET /repos/${repo}`, "default_branch");
   const ref = await expectOk(
@@ -98,7 +104,7 @@ export async function openPullRequest(call: Call, repo: string, branch: string, 
     "commit the smoke file"
   );
   const pull = await expectOk(
-    await call("POST", `/repos/${repo}/pulls`, { title, head: branch, base, body: `${title}\n` }),
+    await call("POST", `/repos/${repo}/pulls`, { title, head: branch, base, body }),
     "open the pull request"
   );
   return {
@@ -139,9 +145,9 @@ if (import.meta.main) {
           commit_id: field(review, "the review", "commit_id"),
         })
       );
-    } else if (command === "open" && rest.length === 2) {
-      const [branch = "", title = ""] = rest;
-      console.log(JSON.stringify(await openPullRequest(call, repo, branch, title)));
+    } else if (command === "open" && (rest.length === 2 || rest.length === 3)) {
+      const [branch = "", title = "", body] = rest;
+      console.log(JSON.stringify(await openPullRequest(call, repo, branch, title, body)));
     } else if (command === "comment" && rest.length === 2) {
       const [number, body] = rest;
       const comment = await expectOk(
