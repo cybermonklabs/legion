@@ -688,7 +688,7 @@ func takesIssueBranch(task PlanTask, merging string, ok bool) bool {
 // unstarted says whether t has not started its work: it waits, or a stop took it before its first
 // step, at no act (TaskPlace.Started).
 func (t PlanTask) unstarted() bool {
-	return t.State == TaskWaiting || t.State == TaskStopped && !t.Place.Started()
+	return t.State == TaskWaiting
 }
 
 // BuiltinDeployment is the deployment of Legion's own roles of a step alone (plan.BuiltinRoles),
@@ -1615,7 +1615,7 @@ func (s *Postgres) DeletePlan(ctx context.Context, tx pgx.Tx, issue string, gene
 func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error {
 	describe := fmt.Sprintf("delete tasks %v of the plan of %s at generation %d", tasks, issue, generation)
 	rows, err := tx.Query(ctx, `delete from plan_tasks where issue = $1 and generation = $2 and task = any($3)
-		and state in ('waiting', 'stopped') returning task`, issue, int64(generation), tasks)
+		and state = 'waiting' returning task`, issue, int64(generation), tasks)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -1630,7 +1630,7 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 		}
 	}
 	if len(kept) > 0 {
-		return fmt.Errorf("%s: the plan holds no waiting or stopped task %v", describe, kept)
+		return fmt.Errorf("%s: the plan holds no waiting task %v", describe, kept)
 	}
 	if len(deleted) == 0 {
 		return nil

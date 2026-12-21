@@ -167,8 +167,8 @@ carries their merges.
 The rule holds after the first phase too. A child filed under an issue whose phases have started
 holds its next phase, and the daemon stops a phase that is under way and tells its worker to push
 what it has and stop. The issue then waits in `awaiting_children`: it holds no admission slot,
-Dispatch shows it `in_progress`, and no role of it works: the architect's `sign_off`,
-`request_backward_move` and `stop_task` on it are refused (`WAITING_ON_CHILDREN`). Once no child
+Dispatch shows it `in_progress`, and no role of it works: the architect's `sign_off`
+and `request_backward_move` on it are refused (`WAITING_ON_CHILDREN`). Once no child
 under it is open, it goes back by itself to the phase it held, a held test, review or acceptance
 as the first step of its plan after the implementer's (`testing` on the default steps) unless its
 pull request merged during the wait, with a task that names the children that merged during
@@ -285,8 +285,7 @@ hyphens, starting with a letter or a digit, at most 64 bytes) is refused, so the
 whatever the plan holds. An issue whose owner gives it no plan, or a task with
 no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `legion.yaml`,
 which are `planner implementer tester reviewer acceptance:owner` unless the project sets others;
-so does an issue whose work started before its owner gave it a plan, until the owner stops that
-task with `stop_task` and gives a plan whose one task replaces it.
+so does an issue whose work started before its owner gave it a plan.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
 earlier daemon refuses the whole file (`Unknown key "projects.<KEY>.default_steps"`).
 A version of `plan.md` that Dispatch serves as a stored file's bytes, one the document keeps from the file it was before a Markdown upload under `plan.md` made it the plan, is no plan: `register_plan` refuses it `409 PLAN_VERSION_STORED_FILE`, which names the version and asks for a version of the plan written as Markdown, and records nothing, never a plan with no tasks.
@@ -299,8 +298,8 @@ An issue that a project's experiment drew into a group whose issues run the proj
 steps (an arm's `plan: default`) runs the task `default`.
 Its owner can give a version that changes nothing but the text of that running task, which Legion
 takes as for any issue.
-Once the daemon records the issue, every other `register_plan` of its owner and every `stop_task`
-are answered `409 PLAN_NOT_TAKEN`, naming the group.
+Once the daemon records the issue, it refuses every other `register_plan` with
+`409 PLAN_NOT_TAKEN`, naming the group.
 A plan its owner or an earlier owner gave before the issue's first step is deleted at that step.
 Each version it deletes is logged as
 `workflow: a plan is not taken: the issue's group runs the project's default steps`.
