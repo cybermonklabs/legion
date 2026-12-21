@@ -37,6 +37,17 @@ func TestClaudeBridgeClosesCallerStdoutOnSetupFailure(t *testing.T) {
 	const returned = "startClaudeBridge returned instead of failing at its Remaining read"
 	const atRead = "no more than testwait.Margin is left as the child calls startClaudeBridge"
 	if os.Getenv(childEnv) == "1" {
+		// These checks copy testwait.Remaining's own failure condition, left <= Margin
+		// (testwait/remaining.go), and must be kept in step with it. They run before os.Create, so a
+		// failed check registers no stdout cleanup that would fail a second time.
+		deadline, finite := t.Deadline()
+		if !finite {
+			t.Fatal("the child has no deadline, so startClaudeBridge's Remaining read would not fail")
+		}
+		if left := time.Until(deadline); left > testwait.Margin {
+			t.Fatalf("the child's deadline %s is %s away, more than testwait.Margin (%s), so startClaudeBridge's Remaining read would not fail",
+				deadline.Format(time.RFC3339Nano), left, testwait.Margin)
+		}
 		stdout, err := os.Create(filepath.Join(t.TempDir(), "bridge-stdout"))
 		if err != nil {
 			t.Fatal(err)
@@ -48,10 +59,6 @@ func TestClaudeBridgeClosesCallerStdoutOnSetupFailure(t *testing.T) {
 			}
 			t.Log(closed)
 		})
-		if deadline, finite := t.Deadline(); !finite || time.Until(deadline) > testwait.Margin {
-			t.Fatalf("the child's deadline %s (finite %t) leaves more than testwait.Margin (%s), so startClaudeBridge's Remaining read would not fail",
-				deadline.Format(time.RFC3339Nano), finite, testwait.Margin)
-		}
 		t.Log(atRead)
 		startClaudeBridge(t, "", stdout)
 		t.Fatal(returned)
