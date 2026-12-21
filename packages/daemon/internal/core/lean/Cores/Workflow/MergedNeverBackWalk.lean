@@ -1463,6 +1463,17 @@ def MergedNeverBack.RejoinRef (a r : List Task) : Prop :=
 theorem MergedNeverBack.RejoinRef.refl (a : List Task) : MergedNeverBack.RejoinRef a a :=
   ⟨rfl, fun _ => Or.inl rfl⟩
 
+/-- Two reference updates compose when the second leaves each task changed by the first alone. -/
+theorem MergedNeverBack.RejoinRef.trans_disjoint {a b c : List Task}
+    (h1 : MergedNeverBack.RejoinRef a b) (h2 : MergedNeverBack.RejoinRef b c)
+    (hd : ∀ i, b.getD i default ≠ a.getD i default → c.getD i default = b.getD i default) :
+    MergedNeverBack.RejoinRef a c := by
+  refine ⟨h2.1.trans h1.1, fun i => ?_⟩
+  by_cases e : b.getD i default = a.getD i default
+  · simpa only [e] using h2.2 i
+  · rw [hd i e]
+    exact h1.2 i
+
 /-- The stepping `a` with the tasks `r`. -/
 def MergedNeverBack.withTasks (a : Stepping) (r : List Task) : Stepping := { a with s := { a.s with tasks := r } }
 
@@ -1793,17 +1804,21 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
 
 /-- **The settle of the attestations**, from a stepping the walk reached, the reference's lines shorter than `2 ^ 62`
 steps: the walk reaches its output from the reference with each task on main that the settle rejoined rejoined
-(`RejoinRef`), each other task as it was. The settle is the pass again until a pass is quiet
-(`settleRounds`); a task on main a pass rejoins runs and waits for its join after it, which no later clause reads, so
-it is rejoined once (`SettleInv`). -/
+(`RejoinRef`), each other task as it was. Where the reference changed, its task still runs waiting for its join.
+The settle is the pass again until a pass is
+quiet (`settleRounds`); a task on main a pass rejoins waits for its join after it, which no later clause reads, so it is
+rejoined once (`SettleInv`). -/
 theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
     (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62) :
     ∃ r, MergedNeverBack.RejoinRef a.s.tasks r ∧
-      KeepsMerged (MergedNeverBack.withTasks a r) (settleAttestations x) := by
+      KeepsMerged (MergedNeverBack.withTasks a r) (settleAttestations x) ∧
+      ∀ i, r.getD i default ≠ a.s.tasks.getD i default →
+        ((settleAttestations x).s.tasks.getD i default).state = TaskRunning ∧
+          ((settleAttestations x).s.tasks.getD i default).wait = WaitJoin := by
   have h0 : MergedNeverBack.SettleInv a x :=
     ⟨a.s.tasks, MergedNeverBack.RejoinRef.refl _, h.ref rfl, fun i hi => absurd rfl hi⟩
-  obtain ⟨r, hR, hk, -⟩ :=
+  obtain ⟨r, hR, hk, hJ⟩ :=
     SettleRepeat.settle_inv (MergedNeverBack.SettleInv a) (fun _ hx => MergedNeverBack.SettleInv.pass hL hx) x h0
-  exact ⟨r, hR, hk⟩
+  exact ⟨r, hR, hk, hJ⟩
 
 end Workflow
