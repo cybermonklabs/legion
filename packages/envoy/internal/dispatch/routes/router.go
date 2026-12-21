@@ -723,7 +723,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	email, err := r.ctx.SignInRule.Person(session.Claims)
 	if err != nil {
 		slog.Warn("dispatch: sign-in refused", append(r.ctx.SignInRule.RefusalLogFields(session.Claims), "reason", err)...)
-		writeSignInRefusedPage(w, email, err)
+		writeSignInRefusedPage(w, email, pending.Next, err)
 		return
 	}
 	subject := r.ctx.SignInRule.Subject(session.Claims)
@@ -1740,7 +1740,7 @@ func underAPIV1(path string) bool {
 // verified, each named by email; a Google sign-in that carries no email; or a sign-in that names
 // nobody by email. The page carries the page headers (setPageHeaders): it holds no script, so its
 // report-only policy names no hash source (unscriptedPagePolicy), and no site may frame it.
-func writeSignInRefusedPage(w http.ResponseWriter, email string, reason error) {
+func writeSignInRefusedPage(w http.ResponseWriter, email, next string, reason error) {
 	message := "This sign-in does not name a person by email. Sign in again, or with a different account."
 	switch {
 	case errors.Is(reason, identity.ErrNotMember):
@@ -1761,7 +1761,7 @@ func writeSignInRefusedPage(w http.ResponseWriter, email string, reason error) {
 <body style="font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem">
 <h1>Sign-in refused</h1>
 <p>%s</p>
-<p><a href="/auth/start">Sign in with a different account</a></p>
+<p><a href="%s">Sign in with a different account</a></p>
 </body></html>
-`, message)
+`, message, html.EscapeString("/auth/start?next="+url.QueryEscape(next)))
 }

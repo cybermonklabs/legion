@@ -1,3 +1,4 @@
+/** @stack real The server signs the reader in and redirects to the ask named in the sign-in link. */
 import { createAsk, createIssue, createProject, devSignInPath } from "./api";
 import { expect, test } from "./test";
 
@@ -23,7 +24,10 @@ test("sign-in returns a signed-out reader to their ask", async ({ page }) => {
     }
   );
   await page.goto(address);
-  await page.getByRole("link", { name: "Sign in with Google" }).click();
+  await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === "/auth/_dev/signin"),
+    page.getByRole("link", { name: "Sign in with Google" }).click(),
+  ]);
   await expect(page).toHaveURL(address);
   await expect(page.getByTestId("main-content").getByTestId(`ask-${ask.id}`)).toContainText(
     question

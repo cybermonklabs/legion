@@ -519,13 +519,26 @@ func TestSignInRefusesSomeoneOutsideTheGroupWithPageAndLog(t *testing.T) {
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
 	rig := newSignInRig(t, "")
-	response := rig.signIn(t, personClaims("other-group"))
+	const next = "/issues/CORE-1/asks/00000000-0000-4000-8000-000000000001?source=push%26email"
+	rig.issuer.SignInAs(personClaims("other-group"))
+	authURL, stateCookie := rig.start(t, "http://dispatch.test/auth/start?next="+url.QueryEscape(next))
+	code, state := rig.issuer.Authorize(t, authURL.String())
+	response := callbackOn(rig.handler, code, state, stateCookie)
 	if response.Code != http.StatusForbidden || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("callback: status %d Content-Type %q, want 403 text/html", response.Code, response.Header().Get("Content-Type"))
 	}
 	body := response.Body.String()
-	if !strings.Contains(body, rigEmail+" is not in the group that may use Dispatch") || !strings.Contains(body, `href="/auth/start"`) {
-		t.Errorf("refusal page does not name the person and offer another sign-in: %s", body)
+	if !strings.Contains(body, rigEmail+" is not in the group that may use Dispatch") {
+		t.Errorf("refusal page does not name the person: %s", body)
+	}
+	_, afterAnchor, foundAnchor := strings.Cut(body, `<a href="`)
+	href, _, foundLabel := strings.Cut(afterAnchor, `">Sign in with a different account</a>`)
+	if !foundAnchor || !foundLabel {
+		t.Fatalf("refusal page has no retry link: %s", body)
+	}
+	retry, err := url.Parse(href)
+	if err != nil || retry.Path != "/auth/start" || retry.Query().Get("next") != next {
+		t.Fatalf("retry link = %q, want /auth/start with next=%q; parse error %v", href, next, err)
 	}
 	if sessionCookie(response) != nil {
 		t.Error("someone outside the group received a session cookie")
@@ -535,6 +548,14 @@ func TestSignInRefusesSomeoneOutsideTheGroupWithPageAndLog(t *testing.T) {
 	}
 	if logged := logs.String(); !strings.Contains(logged, "sign-in refused") || !strings.Contains(logged, rigEmail) {
 		t.Errorf("refusal was not logged with the person: %q", logged)
+	}
+
+	rig.issuer.SignInAs(personClaims(rigGroup))
+	authURL, stateCookie = rig.start(t, "http://dispatch.test"+href)
+	code, state = rig.issuer.Authorize(t, authURL.String())
+	allowed := callbackOn(rig.handler, code, state, stateCookie)
+	if allowed.Code != http.StatusFound || allowed.Header().Get("Location") != next {
+		t.Errorf("retry callback: status %d Location %q, want 302 to %q", allowed.Code, allowed.Header().Get("Location"), next)
 	}
 }
 
@@ -776,7 +797,7 @@ func TestDomainSignInRefusesWithItsReasonOnThePageAndInTheLog(t *testing.T) {
 			if response.Code != http.StatusForbidden || !strings.HasPrefix(response.Header().Get("Content-Type"), "text/html") {
 				t.Fatalf("callback: status %d Content-Type %q, want 403 text/html", response.Code, response.Header().Get("Content-Type"))
 			}
-			if body := response.Body.String(); !strings.Contains(body, tc.page) || !strings.Contains(body, `href="/auth/start"`) {
+			if body := response.Body.String(); !strings.Contains(body, tc.page) || !strings.Contains(body, `href="/auth/start?next=%2Fissues%2FCORE-1"`) {
 				t.Errorf("refusal page does not say %q and offer another sign-in: %s", tc.page, body)
 			}
 			if sessionCookie(response) != nil {
