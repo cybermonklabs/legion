@@ -108,7 +108,7 @@ func newExcerptSide(t *testing.T, name, templateKey string, binary twoBuildExecu
 func soloDatabase(t *testing.T, key string, binary twoBuildExecutable) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(rawURL string) error {
-		migrateInOrder(t, rawURL, binary)
+		migrateInOrder(t, rawURL, laneStep{binary, "boot"})
 		ctx := context.Background()
 		config, err := store.ConnConfig(rawURL)
 		if err != nil {

@@ -52,6 +52,7 @@ type rolePod struct {
 	m          *Machine
 	roster     *countingRoster
 	enrollment string
+	principal  SessionPrincipal
 	key        *ecdsa.PrivateKey
 	grant      string
 	password   string
@@ -74,7 +75,14 @@ func newRolePod(t *testing.T, fresh []bool, listed bool) rolePod {
 	}
 	pod := personPod{person: fixtureOperator, service: podperson.LoginService, account: rolePodAccount}
 	enrollment, key := pod.enroll(t, m.Store, "pod-"+t.Name())
-	_, grant := grantOf(t, m, enrollment, key, "carried by the airlock", "AWS_KEY")
+	principal := fixturePrincipal(t, m, enrollment)
+	// Authentication is outside the decision whose roster reads this fixture counts.
+	roster.reads = 0
+	request, err := m.Create(t.Context(), principal, signRequest(t, m, key, "carried by the airlock", "AWS_KEY"), "")
+	if err != nil || request.GrantID == nil {
+		t.Fatalf("Create(AWS_KEY) = %+v, %v; want a grant at once", request, err)
+	}
+	grant := *request.GrantID
 	release, err := m.Values(t.Context(), grant, enrollment, ReleaseCall{})
 	if err != nil || release.Airlock == nil || release.Airlock.ProxyPassword == "" {
 		t.Fatalf("Values(AWS_KEY) = %+v, %v; want a placeholder release for the pod", release, err)
@@ -82,8 +90,11 @@ func newRolePod(t *testing.T, fresh []bool, listed bool) rolePod {
 	if roster.reads != 2 {
 		t.Fatalf("the request for AWS_KEY and its release read the roster %d times; want one reading each", roster.reads)
 	}
-	roster.listed, roster.fresh, roster.reads = listed, fresh, 0
-	return rolePod{m: m, roster: roster, enrollment: enrollment, key: key, grant: grant, password: release.Airlock.ProxyPassword}
+	// Authentication needs a fresh roster; only the decision sees the requested freshness.
+	roster.listed = listed
+	principal = fixturePrincipal(t, m, enrollment)
+	roster.fresh, roster.reads = fresh, 0
+	return rolePod{m: m, roster: roster, enrollment: enrollment, principal: principal, key: key, grant: grant, password: release.Airlock.ProxyPassword}
 }
 
 // rolePodDecisions are the decisions of the request machine that read whether the pod's roster
@@ -95,7 +106,7 @@ func newRolePod(t *testing.T, fresh []bool, listed bool) rolePod {
 var rolePodDecisions = map[string]func(t *testing.T, p rolePod) error{
 	"a request for a secret": func(t *testing.T, p rolePod) error {
 		t.Helper()
-		request, err := p.m.Create(t.Context(), p.enrollment, signRequest(t, p.m, p.key, "the pod asks", "AUTO_TOKEN"), "")
+		request, err := p.m.Create(t.Context(), p.principal, signRequest(t, p.m, p.key, "the pod asks", "AUTO_TOKEN"), "")
 		if err == nil && (request.State != "granted" || request.GrantID == nil) {
 			t.Fatalf("Create(AUTO_TOKEN) = %+v; want it granted at once to the person the roster lists", request)
 		}
@@ -183,7 +194,7 @@ func TestARolePodTheRosterDropsIsRefusedForGood(t *testing.T) {
 	if pod.roster.reads != 2 {
 		t.Fatalf("the two airlock reads read the roster %d times; want one reading each", pod.roster.reads)
 	}
-	request, err := pod.m.Create(t.Context(), pod.enrollment, signRequest(t, pod.m, pod.key, "the pod asks", "AUTO_TOKEN"), "")
+	request, err := pod.m.Create(t.Context(), pod.principal, signRequest(t, pod.m, pod.key, "the pod asks", "AUTO_TOKEN"), "")
 	if err != nil || request.State == "granted" || request.GrantID != nil {
 		t.Fatalf("Create(AUTO_TOKEN) from a pod the roster does not list = %+v, %v; want it refused the grant %s, who owns the secret, is given at once", request, err, fixtureOperator)
 	}
@@ -191,6 +202,46 @@ func TestARolePodTheRosterDropsIsRefusedForGood(t *testing.T) {
 		t.Fatalf("the request read the roster %d times; want one reading", pod.roster.reads)
 	}
 	requireRolePodGrantLive(t, pod)
+}
+
+// TestARequestWhoseRosterMovedSinceItsAuthenticationIsRetried: Create decides a request on the
+// principal authentication normalized (SessionPrincipal), from one roster reading, and its own
+// decision reads the roster again. Where the two readings name different people — the person was
+// listed at authentication and a fresh reading drops them, or the other way about — the request is
+// refused podperson.ErrRosterUnavailable, which the pod sends again and authenticates afresh, and
+// writes no request: it is decided on neither reading alone.
+//
+// Control: delete requesterFor's comparison of the principal's person with the decision's reading;
+// both rows write a request, the first decided as the person the roster no longer lists (AUTO_TOKEN
+// granted at once) and the second as a pod that acts for nobody (AUTO_TOKEN pending).
+func TestARequestWhoseRosterMovedSinceItsAuthenticationIsRetried(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                    string
+		authenticated, decision bool
+	}{
+		{"listed at authentication, dropped at the decision", true, false},
+		{"dropped at authentication, listed at the decision", false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pod := newRolePod(t, []bool{true}, row.authenticated)
+			var before int
+			if err := pod.m.Store.Pool.QueryRow(t.Context(), `select count(*) from requests where enrollment_id=$1`, pod.enrollment).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			pod.roster.listed = row.decision
+			request, err := pod.m.Create(t.Context(), pod.principal, signRequest(t, pod.m, pod.key, "the pod asks", "AUTO_TOKEN"), "")
+			if !errors.Is(err, podperson.ErrRosterUnavailable) {
+				t.Fatalf("Create(AUTO_TOKEN) after the roster moved = %+v, %v; want podperson.ErrRosterUnavailable", request, err)
+			}
+			var after int
+			if err := pod.m.Store.Pool.QueryRow(t.Context(), `select count(*) from requests where enrollment_id=$1`, pod.enrollment).Scan(&after); err != nil || after != before {
+				t.Fatalf("requests of the pod after the refusal = %d, %v; want %d, none written", after, err, before)
+			}
+			requireRolePodGrantLive(t, pod)
+		})
+	}
 }
 
 // requireGrantLive fails the test where the pod's grant was revoked: no reading of a roster ends a

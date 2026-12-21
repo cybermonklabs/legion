@@ -246,7 +246,7 @@ func closesAtTheNextLookup(t *testing.T, fake *clocktest.Fake, next time.Time, l
 // verifierClock is a stand-in clock wrapping a test's fake (used as the broker-token verifier's
 // Options.Now on a documentSocketTokenRig and as the identity cache's clock in
 // credential_check_test.go) that counts reads of Now and can hold them from a given moment on.
-// Every LiveUntil call reads it first (Verifier.known), as does every cache lookup that finds an
+// Every LiveKeptUntil call reads it first (Verifier.known), as does every cache lookup that finds an
 // entry, so a row can observe the server between a check's start and its answer.
 type verifierClock struct {
 	fake  *clocktest.Fake
@@ -481,12 +481,13 @@ func TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves(t *testing.T
 // and its heartbeat resolves that token again (callerStillResolves). The socket outlives several
 // heartbeats while the broker holds the token live, and closes with 1008 once the broker stops
 // holding it live and the answer the verifier remembered from the upgrade's introspection has run
-// out (AffirmativeCacheTTL): at the first heartbeat at or past that answer's end, which asks the
-// broker and hears the token is no longer live, while the heartbeats before it are answered from
-// the remembered answer. The heartbeats and the remembered answer's life run on one fake the row
-// moves a heartbeat at a time (newDocumentSocketTokenRig), and the order is read off it.
+// out (the introspection's send plus the validity the answer names): at the first heartbeat at or
+// past that answer's end, which asks the broker and hears the token is no longer live, while the
+// heartbeats before it are answered from the remembered answer. The heartbeats and the remembered
+// answer's life run on one fake the row moves a heartbeat at a time (newDocumentSocketTokenRig),
+// and the order is read off it.
 //
-// Each heartbeat resolves the token: the verifier reads its clock first on every Live call
+// Each heartbeat resolves the token: the verifier reads its clock first on every LiveKeptUntil call
 // (Verifier.known), and after each move the row waits for that heartbeat's read (verifierClock)
 // before it moves on, so a heartbeat that skips a beat or keeps an answer of its own past one
 // never makes the read the row waits for, and one that ticks on a clock of its own never arms the
@@ -511,13 +512,14 @@ func TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *tes
 	rig := newDocumentSocketTokenRig(t, heartbeat, fake)
 	caller := newBrokerCaller(t)
 	const token = "a-token-holding-the-live-socket-open"
-	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	answer := liveNamedToken(caller.jkt)
+	rig.broker.Says(token, answer)
 	presented := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live", presentedHeaders(presented)).read()
-	// The upgrade's introspection is remembered from the fake's moment, opened, until its life
-	// ends.
+	// The upgrade's introspection is sent at the fake's moment, opened, and its answer is
+	// remembered until its validity from then ends.
 	asked := rig.broker.Count()
-	lapsed := opened.Add(ciphertoken.AffirmativeCacheTTL)
+	lapsed := opened.Add(time.Duration(*answer.ValidFor) * time.Second)
 
 	// resolve moves the fake through the heartbeat at, once the socket has armed it, and waits for
 	// that heartbeat's resolution of the token: a read of the verifier's clock past those made

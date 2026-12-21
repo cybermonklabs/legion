@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/url"
 	"strconv"
@@ -29,11 +28,7 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-func resolveBootCore(env settingValues) (bootConfig, error) {
-	if err := refuseRemovedSettings(env); err != nil {
-		return bootConfig{}, err
-	}
-	warnRetiredSettings(env)
+func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot := bootConfig{
 		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
 		ProjectOwnerFallback:  strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
@@ -59,88 +54,66 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		LegionStateTokenDir:   strings.TrimSpace(env.get(legion.StateTokenDirVariable)),
 	}
 	if boot.DatabaseURL == "" {
-		return bootConfig{}, errors.New("DATABASE_URL required")
-	}
-	// Before the dev sign-in fence parses it (loopbackDatabase), which would print part of a
-	// password a refused DSN leaves in its host or in pgx's quote of it.
-	if err := pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL); err != nil {
-		return bootConfig{}, err
+		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
+	} else {
+		// Check the DSN before the dev sign-in fence parses it (loopbackDatabase).
+		problems.invalid("DATABASE_URL", pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL))
 	}
 	if boot.GitHubAPIBase != "" {
-		if err := gitHubAPIBaseRefusal(boot.GitHubAPIBase); err != nil {
-			return bootConfig{}, err
-		}
+		problems.invalid("DISPATCH_GITHUB_API_BASE", gitHubAPIBaseRefusal(boot.GitHubAPIBase))
 	}
 	if fallback := boot.ProjectOwnerFallback; fallback != "" {
 		if err := principal.CheckPersonLogin(fallback); err != nil {
-			return bootConfig{}, fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback))
+			problems.invalid("DISPATCH_PROJECT_OWNER_FALLBACK", fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback)))
 		}
 	}
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
-		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
+		err := errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
+		problems.group("conflict", err, "ENVOY_ACCOUNT_TOKEN_FILE", "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
 	}
-	if err := largeFileStorageRefusal(boot.LargeFileStorage); err != nil {
-		return bootConfig{}, err
-	}
+	problems.invalid(largeFileStorageVariable, largeFileStorageRefusal(boot.LargeFileStorage))
+	boot.GitHubLink = readGitHubLink(env, problems)
 	var err error
-	if boot.GitHubLink, err = readGitHubLink(env); err != nil {
-		return bootConfig{}, err
-	}
 	if agentTokens := env.get("DISPATCH_AGENT_TOKEN"); strings.TrimSpace(agentTokens) != "" {
 		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
-			return bootConfig{}, fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err)
+			problems.invalid("DISPATCH_AGENT_TOKEN", fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err))
 		}
 	}
 	if boot.LegionStateTokenURLs, err = statetoken.Parse(env.get(statetoken.URLsVariable)); err != nil {
-		return bootConfig{}, err
+		problems.invalid(statetoken.URLsVariable, err)
 	}
 	if setting := env.get("DISPATCH_SIGNING_KEY"); strings.TrimSpace(setting) != "" {
 		if boot.SigningKey, err = auth.ParseSigningKeys(setting); err != nil {
-			return bootConfig{}, fmt.Errorf("DISPATCH_SIGNING_KEY %w", err)
+			problems.invalid("DISPATCH_SIGNING_KEY", fmt.Errorf("DISPATCH_SIGNING_KEY %w", err))
 		}
 	}
-	boot.ListenAddr, boot.ListenSocket, err = resolveListen(env)
-	if err != nil {
-		return bootConfig{}, err
+	if problems.stop() {
+		return boot
 	}
-	pprofAddr, err := pprofAddress(env)
-	if err != nil {
-		return bootConfig{}, err
+	boot.ListenAddr, boot.ListenSocket = resolveListen(env, problems)
+	boot.PprofAddr, err = pprofAddress(env)
+	problems.invalid("DISPATCH_PPROF_PORT", err)
+	boot.MaxLiveRooms, err = positiveSetting(env, "DISPATCH_MAX_LIVE_ROOMS")
+	problems.invalid("DISPATCH_MAX_LIVE_ROOMS", err)
+	boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
+	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
+	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
+	problems.invalid(bus.ReplicasEnvVar, err)
+	if problems.stop() {
+		return boot
 	}
-	boot.PprofAddr = pprofAddr
-	if boot.MaxLiveRooms, err = positiveSetting(env, "DISPATCH_MAX_LIVE_ROOMS"); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS"); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar)); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.RoleHolderWindows, err = roleHolderWindows(env); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.APIV1End, err = apiV1End(env); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.SearchFillOff, err = fillOff(env, "DISPATCH_SEARCH_FILL"); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL"); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.MeaningVectorsFillPacing, err = meaningVectorsFillPacing(env); err != nil {
-		return bootConfig{}, err
-	}
-	return boot, nil
+	boot.RoleHolderWindows = roleHolderWindows(env, problems)
+	boot.APIV1End, err = apiV1End(env)
+	problems.invalid("DISPATCH_API_V1_END", err)
+	boot.SearchFillOff, err = fillOff(env, "DISPATCH_SEARCH_FILL")
+	problems.invalid("DISPATCH_SEARCH_FILL", err)
+	boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL")
+	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
+	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
+	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
+	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
+	return boot
 }
-
-// largeFileStorageVariable is the setting that names where the deployment keeps a file larger than
-// an upload may be (bootConfig.LargeFileStorage).
-const largeFileStorageVariable = "DISPATCH_LARGE_FILE_STORAGE"
 
 // largeFileStorageMaxBytes bounds DISPATCH_LARGE_FILE_STORAGE, so the refusal that ends with it
 // stays one line of about 300 bytes.
@@ -233,9 +206,10 @@ const defaultGitHubWebOrigin = "https://github.com"
 // DISPATCH_GITHUB_WEB_ORIGIN as weborigin.Parse writes it, GitHub's own when unset or blank; and
 // the one callback the App registers, DISPATCH_GITHUB_LINK_CALLBACK_URL trimmed, empty when
 // unset. A web origin that is no origin, and a callback that is no absolute http(s) URL or that
-// holds a user, a query or a fragment, refuse the start, naming the setting and never quoting a
-// credential the value could hold. The client secret is never quoted.
-func readGitHubLink(env settingValues) (routes.GitHubLink, error) {
+// holds a user, a query or a fragment, are each a problem under its own setting, so config check
+// names both and the start refuses, naming the setting and never quoting a credential the value
+// could hold. The client secret is never quoted.
+func readGitHubLink(env settingValues, problems *settingProblems) routes.GitHubLink {
 	link := routes.GitHubLink{
 		ClientID:     strings.TrimSpace(env.get("DISPATCH_APP_CLIENT_ID")),
 		ClientSecret: strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CLIENT_SECRET")),
@@ -243,23 +217,34 @@ func readGitHubLink(env settingValues) (routes.GitHubLink, error) {
 		CallbackURL:  strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CALLBACK_URL")),
 	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_GITHUB_WEB_ORIGIN")); raw != "" {
-		origin, err := weborigin.Parse(raw)
-		if err != nil {
-			return routes.GitHubLink{}, fmt.Errorf("DISPATCH_GITHUB_WEB_ORIGIN: %w", err)
+		if origin, err := weborigin.Parse(raw); err != nil {
+			problems.invalid("DISPATCH_GITHUB_WEB_ORIGIN", fmt.Errorf("DISPATCH_GITHUB_WEB_ORIGIN: %w", err))
+		} else {
+			link.WebOrigin = origin.String()
 		}
-		link.WebOrigin = origin.String()
 	}
 	if link.CallbackURL != "" {
-		const setting = "DISPATCH_GITHUB_LINK_CALLBACK_URL"
-		if err := credentialURLRefusal(setting, "the GitHub App's callback", link.CallbackURL); err != nil {
-			return routes.GitHubLink{}, err
-		}
-		parsed, err := url.Parse(link.CallbackURL)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			return routes.GitHubLink{}, fmt.Errorf("%s=%q (expected an absolute http(s) URL, the callback the GitHub App registers)", setting, redact.URL(link.CallbackURL))
+		if err := gitHubLinkCallbackRefusal(link.CallbackURL); err != nil {
+			problems.invalid("DISPATCH_GITHUB_LINK_CALLBACK_URL", err)
+			link.CallbackURL = ""
 		}
 	}
-	return link, nil
+	return link
+}
+
+// gitHubLinkCallbackRefusal is why raw, DISPATCH_GITHUB_LINK_CALLBACK_URL's value, is refused, or
+// nil: one credentialURLRefusal refuses, and one that is no absolute http(s) URL with a host,
+// named through redact.URL.
+func gitHubLinkCallbackRefusal(raw string) error {
+	const setting = "DISPATCH_GITHUB_LINK_CALLBACK_URL"
+	if err := credentialURLRefusal(setting, "the GitHub App's callback", raw); err != nil {
+		return err
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return fmt.Errorf("%s=%q (expected an absolute http(s) URL, the callback the GitHub App registers)", setting, redact.URL(raw))
+	}
+	return nil
 }
 
 // parsePort reads the port a setting names: decimal digits alone, 1-65535. The error names the
@@ -352,12 +337,21 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 // route reached and marks the event published with nothing sent (forwardOf), while the
 // listener, carrying the raise, still calls that holder unresponsive and keeps its claim: the
 // event reaches it never (dispatch://INFRA-392).
-func roleHolderWindows(env settingValues) (roles.Windows, error) {
-	live, horizon, err := envconf.SessionWindows(slog.Default(), env.lookup)
-	if err != nil {
-		return roles.Windows{}, err
+func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windows {
+	lookup := env.lookup
+	live, horizon, err := envconf.SessionWindows(problems.logger, lookup)
+	if err != nil && strings.HasPrefix(err.Error(), "invalid ENVOY_SESSION_LIVE_WINDOW ") {
+		const name = "ENVOY_SESSION_LIVE_WINDOW"
+		problems.invalid(name, err)
+		live, horizon, err = envconf.SessionWindows(problems.logger, func(key string) (string, bool) {
+			if key == name {
+				return "", false
+			}
+			return lookup(key)
+		})
 	}
-	return roles.Windows{Live: live, Horizon: horizon}, nil
+	problems.invalid("ENVOY_SESSION_GONE_HORIZON", err)
+	return roles.Windows{Live: live, Horizon: horizon}
 }
 
 // resolveListen says where the server serves. With DISPATCH_LISTEN_FD it is the inherited socket
@@ -367,24 +361,66 @@ func roleHolderWindows(env settingValues) (roles.Windows, error) {
 // ENVOY_LISTEN_HOST or PORT as unset too. Without DISPATCH_LISTEN_FD, it is the address
 // listenAddress builds, for main to bind. It only inspects the socket; main adopts it, so nothing a
 // caller of resolveBootConfig gets owns a descriptor.
-func resolveListen(env settingValues) (string, *listenfd.Socket, error) {
+func resolveListen(env settingValues, problems *settingProblems) (string, *listenfd.Socket) {
 	descriptor, set := env.lookup("DISPATCH_LISTEN_FD")
 	if !set {
 		address, err := listenAddress(env)
-		return address, nil, err
+		problems.invalid("DISPATCH_PORT", err)
+		return address, nil
 	}
 	socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
 	if err != nil {
-		return "", nil, err
+		problems.invalid("DISPATCH_LISTEN_FD", err)
+		// Every fix of the descriptor refuses a port listenAddress refuses: unset, the address is
+		// listenAddress's, and a socket takes only a port number equal to its own
+		// (listenfd.Socket.CheckAgainst), which no such port is.
+		_, err = listenAddress(env)
+		problems.invalid("DISPATCH_PORT", err)
+		return "", nil
 	}
 	setting := func(name string) listenfd.Setting {
 		value := strings.TrimSpace(env.get(name))
 		return listenfd.Setting{Name: name, Value: value, Set: value != ""}
 	}
 	if err := socket.CheckAgainst(setting("DISPATCH_LISTEN_HOST"), setting("DISPATCH_PORT")); err != nil {
-		return "", nil, err
+		// Keep the joined error for serving boot, while reporting each mismatched setting.
+		joined, ok := err.(interface{ Unwrap() []error })
+		if !ok {
+			problems.add("DISPATCH_LISTEN_FD", "conflict", err)
+			return "", nil
+		}
+		for _, refusal := range joined.Unwrap() {
+			name := "DISPATCH_PORT"
+			if strings.HasPrefix(refusal.Error(), "DISPATCH_LISTEN_HOST") {
+				name = "DISPATCH_LISTEN_HOST"
+			}
+			problems.add(name, "conflict", err)
+		}
+		return "", nil
 	}
-	return socket.Addr().String(), &socket, nil
+	return socket.Addr().String(), &socket
+}
+
+// listenMayBeLoopback says whether some fix of the listen settings leaves the server on a loopback
+// address, given listenAddr, resolveListen's address, which is "" where it refused one of them.
+// With DISPATCH_LISTEN_FD the server listens on the socket's address: a fix of a refused
+// descriptor may name a socket on any address, since the rule that DISPATCH_LISTEN_HOST match the
+// socket narrows no fix of the descriptor, and beside a socket that was read, no fix of a host or
+// port that does not match it moves the address. Without one, a fix of DISPATCH_PORT keeps
+// DISPATCH_LISTEN_HOST's host, which alone says whether the address is loopback.
+func listenMayBeLoopback(env settingValues, listenAddr string) bool {
+	if listenAddr != "" {
+		return routes.LoopbackHostPort(listenAddr)
+	}
+	if descriptor, set := env.lookup("DISPATCH_LISTEN_FD"); set {
+		socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
+		return err != nil || routes.LoopbackHostPort(socket.Addr().String())
+	}
+	host := strings.TrimSpace(env.get("DISPATCH_LISTEN_HOST"))
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	return routes.LoopbackIP(host)
 }
 
 // listenAddress builds the listen address from DISPATCH_LISTEN_HOST and DISPATCH_PORT
@@ -405,21 +441,27 @@ func listenAddress(env settingValues) (string, error) {
 	return net.JoinHostPort(host, port), nil
 }
 
-func meaningVectorsFillPacing(env settingValues) (api.MeaningVectorsPacing, error) {
+// meaningVectorsFillPacing reads the background meaning vector fill's pacing:
+// DISPATCH_MEANING_FILL_DUTY and DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND, each
+// api.DefaultMeaningVectorsPacing's value when unset or blank. A value it cannot read is a problem
+// under its own setting, so config check names each setting that is wrong.
+func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.MeaningVectorsPacing {
 	pacing := api.DefaultMeaningVectorsPacing
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
 		duty, err := strconv.ParseFloat(raw, 64)
 		if err != nil || !(duty >= api.MeaningVectorsMinDuty && duty <= 1) {
-			return api.MeaningVectorsPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw)
+			problems.invalid("DISPATCH_MEANING_FILL_DUTY", fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw))
+		} else {
+			pacing.Duty = duty
 		}
-		pacing.Duty = duty
 	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")); raw != "" {
 		rate, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || rate <= 0 {
-			return api.MeaningVectorsPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q (expected a positive whole number of bytes, such as 2097152)", raw)
+			problems.invalid("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", fmt.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q (expected a positive whole number of bytes, such as 2097152)", raw))
+		} else {
+			pacing.WALBytesPerSecond = rate
 		}
-		pacing.WALBytesPerSecond = rate
 	}
-	return pacing, nil
+	return pacing
 }
