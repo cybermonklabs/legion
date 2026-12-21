@@ -859,16 +859,17 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 // The table reads each item's text as today's keyword vector of its kind reads it, and each
 // item's vector as the vector today's arm of its kind matches. For an issue, a comment, an ask
 // with options and an answer, and a message, a row's vector is the item's own search column; a
-// document's is its document_search vector as it stands, and its text begins with its name and
-// slug, which are in its text and its name and not in its vector, as they are not in the vector
-// today's arm matches. Each text is the design's expression, which keeps an ask block out of a
-// document's text and puts search_text's space into a run of 17 underscore-joined segments. And a
-// comment whose vector would pass Postgres's 1 MB limit is written with the bounded vector
-// search_vector makes: its write and the worker's drain of it do not fail.
+// document's holds its document_search vector whole, each lexeme at the positions it has there,
+// with the words search_items' trigger adds after it, and its text begins with its name and slug.
+// Each text is the design's expression, which keeps an ask block out of a document's text and
+// puts search_text's space into a run of 17 underscore-joined segments. And a comment whose vector
+// would pass Postgres's 1 MB limit is written with the bounded vector search_vector makes: its
+// write and the worker's drain of it do not fail.
 //
 // Negative control: to_tsvector of that comment's body alone raises 54000, which is asserted
 // below, so the text does pass the limit. A document vector made from its name and slug beside
-// its markdown (search_vector of the two) fails the document_search equality; seen failing so.
+// its markdown (search_vector of the two), which moves the markdown's positions and halves the
+// markdown of a long document to fit the limit, fails the document_search check; seen failing so.
 func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -917,7 +918,9 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	for _, document := range []string{f.spec, f.projectDocument} {
 		var whole, named bool
 		if err := store.Pool.QueryRow(ctx, `
-			select s.search = d.search,
+			select not exists (select from unnest(d.search) dv
+			                    where not exists (select from unnest(s.search) sv
+			                                       where sv.lexeme = dv.lexeme and sv.positions @> dv.positions)),
 			       starts_with(s.text, search_text(a.name) || ' ' || search_text(a.slug) || E'\n')
 			  from search_items s
 			  join document_search d on d.artifact_id::text = s.id
@@ -926,7 +929,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 			t.Fatalf("compare document %s's vector: %v", document, err)
 		}
 		if !whole {
-			t.Errorf("document %s's vector is not its document_search vector", document)
+			t.Errorf("document %s's vector does not hold its document_search vector whole", document)
 		}
 		if !named {
 			t.Errorf("document %s's text does not begin with its name and slug", document)
