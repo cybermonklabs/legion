@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -2496,6 +2497,56 @@ func TestRecordedResultAnswersTheTimeItWasStored(t *testing.T) {
 	}
 	if read := checkOf(t, readResults(t, handler, issue.Key), "k1").Results; len(read) != 1 || !read[0].CreatedAt.Equal(stored) {
 		t.Fatalf("the results read carries %+v, want the one result at %s", read, stored)
+	}
+}
+
+// result.recorded carries the result's observed text, which the event store's signals read
+// (model.RecordEventFields): whole and unflagged within an event body's cap, and past it its first
+// part, as EventBody cuts it, flagged observed_truncated.
+func TestAResultRecordedEventCarriesItsObservedText(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "RESO", "Observed", "A spec\n")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
+	observed := []string{
+		"carried: the server records a result against a check.",
+		"carried in part\n\n" + strings.Repeat("o", contracts.DispatchEventBodyMax+10),
+	}
+	var ids []string
+	for _, text := range observed {
+		recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key,
+			resultBody("k1", "pass", headCommit, map[string]any{"observed": text})))
+		ids = append(ids, recorded.Result.ID)
+	}
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?after=0&limit=200", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read events: status=%d body=%.300s", response.Code, response.Body.String())
+	}
+	type resultEvent struct {
+		Type    string                        `json:"type"`
+		Payload model.CheckResultEventPayload `json:"payload"`
+	}
+	var events []model.CheckResultEventPayload
+	for _, event := range decodeBody[[]resultEvent](t, response) {
+		if event.Type == "result.recorded" {
+			events = append(events, event.Payload)
+		}
+	}
+	if len(events) != len(observed) {
+		t.Fatalf("result.recorded events = %d, want %d", len(events), len(observed))
+	}
+	for index, event := range events {
+		want, cut := model.EventBody(observed[index])
+		if cut != (index == 1) {
+			t.Fatalf("result %d: EventBody cut = %t, want only the long text cut", index, cut)
+		}
+		if event.ResultID != ids[index] || event.Observed != want || event.ObservedTruncated != cut {
+			t.Fatalf("result %d's event names result %s with %d bytes of observed text (cut %t), want result %s with the %d bytes EventBody leaves (cut %t)",
+				index, event.ResultID, len(event.Observed), event.ObservedTruncated, ids[index], len(want), cut)
+		}
+	}
+	if !strings.HasPrefix(events[0].Observed, "carried") || !strings.HasPrefix(events[1].Observed, "carried in part") || len(events[1].Observed) >= len(observed[1]) {
+		t.Fatalf("the events carry %q and %d bytes, want the first text whole and the second's first part", events[0].Observed, len(events[1].Observed))
 	}
 }
 

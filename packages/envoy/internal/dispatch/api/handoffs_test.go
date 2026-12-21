@@ -3,9 +3,11 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -304,22 +306,24 @@ func TestClosedIssueRefusesHandoffWritesAndKeepsItsReads(t *testing.T) {
 	}
 }
 
-// Each write appends one handoff.recorded on the issue, under the writing session: its payload is
-// exactly {handoff_id, phase, version}, never the body, and it notifies no one.
-func TestHandoffWriteAppendsHandoffRecordedWithoutTheBody(t *testing.T) {
+// Each write appends one handoff.recorded on the issue, under the writing session, and it notifies
+// no one: its payload is {handoff_id, phase, version} and the body, which the event store's signals
+// read (model.RecordEventFields). A body past an event body's cap (DISPATCH_EVENT_BODY_MAX) rides
+// as its first part, flagged body_truncated; one within it rides whole and unflagged.
+func TestAHandoffWriteAppendsHandoffRecordedWithItsBody(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Handoff event", "spec")
-	const secret = "the body never rides on the event"
-	first := recordedHandoff(t, handler, issue.Key, "test", `{"note":"`+secret+`"}`)
-	second := recordedHandoff(t, handler, issue.Key, "test", `{"note":"`+secret+` again"}`)
+	const note = "the body rides on the event"
+	bodies := []string{`{"note":"` + note + `"}`, `{"note":"` + note + ` again"}`, spilledHandoff(note)}
+	var written []model.HandoffSummary
+	for _, body := range bodies {
+		written = append(written, recordedHandoff(t, handler, issue.Key, "test", body))
+	}
 
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?after=0&limit=200", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read events: status=%d body=%s", response.Code, response.Body.String())
-	}
-	if strings.Contains(response.Body.String(), secret) {
-		t.Fatalf("an event carries the handoff body: %s", response.Body.String())
 	}
 	type recordedEvent struct {
 		Type    string                     `json:"type"`
@@ -333,18 +337,43 @@ func TestHandoffWriteAppendsHandoffRecordedWithoutTheBody(t *testing.T) {
 			recorded = append(recorded, event)
 		}
 	}
-	if len(recorded) != 2 {
-		t.Fatalf("handoff.recorded events = %d, want 2: %s", len(recorded), response.Body.String())
+	if len(recorded) != len(bodies) {
+		t.Fatalf("handoff.recorded events = %d, want %d: %s", len(recorded), len(bodies), response.Body.String())
 	}
-	for index, handoff := range []model.HandoffSummary{first, second} {
+	for index, handoff := range written {
 		event := recorded[index]
-		want := map[string]json.RawMessage{
-			"handoff_id": json.RawMessage(fmt.Sprintf("%q", handoff.ID)),
-			"phase":      json.RawMessage(`"test"`),
-			"version":    json.RawMessage(fmt.Sprint(handoff.Version)),
+		body, cut := model.EventBody(bodies[index])
+		if cut != (index == 2) {
+			t.Fatalf("handoff %d: EventBody cut = %t, want only the spilled body cut", index, cut)
 		}
-		if !reflect.DeepEqual(event.Payload, want) {
-			t.Fatalf("event %d payload = %s, want exactly handoff_id, phase and version of %#v", index, event.Payload, handoff)
+		wantKeys := []string{"body", "handoff_id", "phase", "version"}
+		if cut {
+			wantKeys = []string{"body", "body_truncated", "handoff_id", "phase", "version"}
+		}
+		if keys := slices.Sorted(maps.Keys(event.Payload)); !slices.Equal(keys, wantKeys) {
+			t.Fatalf("event %d payload keys %v, want %v", index, keys, wantKeys)
+		}
+		var payload struct {
+			HandoffID     string `json:"handoff_id"`
+			Phase         string `json:"phase"`
+			Version       int    `json:"version"`
+			Body          string `json:"body"`
+			BodyTruncated bool   `json:"body_truncated"`
+		}
+		raw, err := json.Marshal(event.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.HandoffID != handoff.ID || payload.Phase != "test" || payload.Version != handoff.Version ||
+			payload.Body != body || payload.BodyTruncated != cut {
+			t.Fatalf("event %d carries handoff %q phase %q version %d, %d bytes of body (cut %t); want %#v with the %d bytes EventBody leaves (cut %t)",
+				index, payload.HandoffID, payload.Phase, payload.Version, len(payload.Body), payload.BodyTruncated, handoff, len(body), cut)
+		}
+		if cut && (len(body) >= len(bodies[index]) || !strings.HasPrefix(bodies[index], body)) {
+			t.Fatalf("event %d carries %d bytes of a %d-byte body, want its first part", index, len(body), len(bodies[index]))
 		}
 		if event.Actor.Kind != "session" || event.Actor.ID != handoff.Author.ID || event.Notify {
 			t.Fatalf("event %d actor = %#v notify = %v, want the writing session and no notification", index, event.Actor, event.Notify)

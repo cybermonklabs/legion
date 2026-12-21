@@ -958,7 +958,7 @@ test("models the pull request close, its reason and its GitHub comment", () => {
   }
 });
 
-test("models a handoff record and its event, which never carries the body", () => {
+test("models a handoff record and its event, which carries the body cut as an event body", () => {
   const summary = {
     author: { id: "implementer-session", kind: "session" },
     created_at: "2026-10-26T12:00:00Z",
@@ -970,8 +970,12 @@ test("models a handoff record and its event, which never carries the body", () =
   const handoff = { ...summary, body: '{\n  "schemaVersion": 1\n}' } satisfies Handoff;
   expect(handoff.body).toBe('{\n  "schemaVersion": 1\n}');
 
-  const payload = { handoff_id: summary.id, phase: "implement", version: 2 };
+  const payload = { handoff_id: summary.id, phase: "implement", version: 2, body: handoff.body };
   expect(HandoffRecordedPayloadSchema.parse(payload)).toEqual(payload);
+  const cut = { ...payload, body: '{\n  "schemaVersion"', body_truncated: true as const };
+  expect(HandoffRecordedPayloadSchema.parse(cut)).toEqual(cut);
+  const { body: _body, ...earlier } = payload;
+  expect(HandoffRecordedPayloadSchema.parse(earlier)).toEqual(earlier);
   const event: DispatchEvent = {
     actor: summary.author,
     created_at: summary.created_at,
@@ -983,8 +987,12 @@ test("models a handoff record and its event, which never carries the body", () =
     type: "handoff.recorded",
   };
   expect(event.type).toBe("handoff.recorded");
-  // Strict: a body (or any field the Go writer does not emit) is refused, as is a version below 1.
-  expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, body: "{}" }).success).toBe(false);
+  // Strict: a field the Go writer does not emit is refused, as are a false body_truncated (the
+  // writer leaves it out) and a version below 1.
+  expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, text: "{}" }).success).toBe(false);
+  expect(
+    HandoffRecordedPayloadSchema.safeParse({ ...payload, body_truncated: false }).success
+  ).toBe(false);
   expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, version: 0 }).success).toBe(false);
   expect(
     HandoffRecordedPayloadSchema.safeParse({ ...payload, handoff_id: undefined }).success
@@ -1042,7 +1050,12 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
   expect(DispatchServerStartedPayloadSchema.parse(JSON.parse(envelope.payload))).toEqual({
     commit: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
     emits: ["step.recorded", "plan.recorded"],
-    emits_fields: [],
+    emits_fields: [
+      "result.recorded:observed",
+      "handoff.recorded:body",
+      "artifact.version:blocks",
+      "artifact.created:blocks",
+    ],
     started_at: "2026-10-27T12:00:00Z",
   });
 });
