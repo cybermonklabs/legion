@@ -369,20 +369,22 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 		return fmt.Errorf("record attestation of task %s by %s: missing head, step or verdict", a.Task, a.Attester)
 	}
 	err := tx.QueryRow(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report,
-			task_block_id, attester_block_id, step_id)
+			task_block_id, attester_block_id, step_id, publication_pulls)
 		select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, target.block_id, attester.block_id,
 			coalesce((select r.record->>'id' from step_starts r
 				where (r.issue, r.generation, r.task, r.kind, r.place, r.entry) = ($1,$2,$4,'step',$5,$6)
 					and (r.block_id = attester.block_id or r.block_id = '' and r.entry > 0)
 					and r.role = step.role and ($12 = '' or r.record->>'id' = $12)
-				order by (r.block_id = attester.block_id) desc, r.starts desc limit 1), '')
+				order by (r.block_id = attester.block_id) desc, r.starts desc limit 1), ''), '[]'::jsonb
 		from (values ($1::text, $2::bigint, $3::text, $4::text, $5::int)) as key(issue, generation, task, attester, position)
 		left join plan_tasks target on (target.issue, target.generation, target.task) = (key.issue, key.generation, key.task)
 		left join plan_tasks attester on (attester.issue, attester.generation, attester.task) = (key.issue, key.generation, key.attester)
 		left join plan_steps step on (step.issue, step.generation, step.task, step.position) = (key.issue, key.generation, key.attester, key.position)
 		on conflict (issue, generation, task, attester, position, task_block_id, attester_block_id) do update set entry = excluded.entry,
 		attempt = excluded.attempt, source_head = excluded.source_head, read_head = excluded.read_head,
-		verdict = excluded.verdict, report = excluded.report, step_id = excluded.step_id
+		verdict = excluded.verdict, report = excluded.report, step_id = excluded.step_id,
+		publication_pulls = coalesce(task_attestations.publication_pulls, jsonb_build_array(
+			jsonb_build_object('repo', '', 'pull_request', 0, 'head', task_attestations.read_head, 'carried', true)))
 		where (excluded.attempt, excluded.entry) >= (task_attestations.attempt, task_attestations.entry)
 		returning task_block_id, attester_block_id, step_id`,
 		a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict, a.Report, a.Step).
@@ -410,7 +412,12 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 		return 0, fmt.Errorf("read the saved attestation publications for task %s of %s: %w", a.Task, a.Issue, err)
 	}
 	if refresh || len(pulls) == 0 {
-		next, err := attestationPublicationPulls(ctx, tx, a, pulls)
+		previous := pulls
+		if previous == nil {
+			// A NULL list predates named publications. Its earlier verdict used the unnamed key.
+			previous = []AttestationPull{{Head: a.ReadHead, Carried: true}}
+		}
+		next, err := attestationPublicationPulls(ctx, tx, a, previous)
 		if err != nil {
 			return 0, err
 		}
@@ -442,12 +449,25 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 	return queued, nil
 }
 
-// The attester's verdict proves its own read head and the input's passed head. Neither is
-// a webhook observation. The input's implementation run identifies the pull request of that pass.
-// Other pull requests keep their launch heads or the last head an earlier verdict published.
+// The attester's verdict proves its own read head and the input's passed head. A current input
+// pull request at that verified head takes precedence, including when the core took the head from
+// the pull request rather than an implementation report. Otherwise use the implementation's
+// end-run pull request: unlike the attester's launch selection, the implementation can open or
+// replace its pull request after it starts. Other pull requests keep their recorded heads.
 func attestationPublicationPulls(ctx context.Context, tx pgx.Tx, a Attestation, previous []AttestationPull) ([]AttestationPull, error) {
 	var launch []AttestationPull
 	own, target := AttestationPull{Head: a.ReadHead}, AttestationPull{Head: a.SourceHead}
+	if a.Task != a.Attester {
+		current, err := pullRequestOfTask(ctx, tx, TaskID{issue: a.Issue, generation: a.Generation, id: a.Task}, "attestation input")
+		if err != nil {
+			return nil, err
+		}
+		if current != nil && current.HeadSHA == a.SourceHead {
+			target.Repo, target.Number = strings.ToLower(current.Repo), current.Number
+		}
+	}
+	haveTarget := target.Named()
+	var ended AttestationPull
 	err := tx.QueryRow(ctx, `with launched as (
 		select attestation_pulls, coalesce(nullif(given_pull_repo, ''), pr_repo) as repo,
 			coalesce(nullif(given_pull_number, 0), pr_number) as number
@@ -461,15 +481,18 @@ func attestationPublicationPulls(ctx context.Context, tx pgx.Tx, a Attestation, 
 	left join launched on true
 	left join lateral (
 		select pr_repo, pr_number from step_starts
-		where $7 <> $2 and issue = $1 and task = $7 and kind = 'step' and generation <= $5
+		where $10::boolean and $7 <> $2 and issue = $1 and task = $7 and kind = 'step' and generation <= $5
 			and (block_id = $9 or block_id = '' and entry > 0)
 			and record->>'type' = 'implementation' and run = 'ended' and end_commit = $8
 		order by generation desc, place desc, starts desc limit 1
 	) input on true`,
-		a.Issue, a.Attester, a.Position, a.Entry, int64(a.Generation), a.Step, a.Task, a.SourceHead, a.TaskBlockID).
-		Scan(&launch, &own.Repo, &own.Number, &target.Repo, &target.Number)
+		a.Issue, a.Attester, a.Position, a.Entry, int64(a.Generation), a.Step, a.Task, a.SourceHead, a.TaskBlockID, !haveTarget).
+		Scan(&launch, &own.Repo, &own.Number, &ended.Repo, &ended.Number)
 	if err != nil {
 		return nil, fmt.Errorf("read the launch of attestation step %q for task %s of %s: %w", a.Step, a.Task, a.Issue, err)
+	}
+	if !haveTarget {
+		target.Repo, target.Number = ended.Repo, ended.Number
 	}
 	pulls := make([]AttestationPull, 0, len(launch)+len(previous)+2)
 	add := func(pull AttestationPull, carried bool) {

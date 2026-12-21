@@ -1355,11 +1355,8 @@ type PullRequestOpened struct {
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
 
-// OpenedOn is the PullRequestOpened a read of GitHub that found pull open on branch of repo stands
-// for, as its webhook would have carried it, with its base, which the reads of the merge state
-// follow on before any of them has answered: the one literal of each read that applies an opened
-// (OpenedRead, and the daemon's per-issue read, issuePullRequest). Whether it is a reopen is each
-// reader's to say (Reopened).
+// OpenedOn turns GitHub's open pull request into the fact its webhook would carry. Keep the base
+// branch so merge-state reads know what to follow. The caller marks a reopen when it knows one.
 func OpenedOn(repo, branch string, pull githubrest.PullRequest) PullRequestOpened {
 	return PullRequestOpened{Repo: repo, Number: pull.Number, Branch: branch, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA, Body: pull.Body,
 		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: &pull.Draft}

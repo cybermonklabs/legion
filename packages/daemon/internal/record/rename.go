@@ -29,6 +29,8 @@ import (
 // repo_notes.resolved_repo (0047), the merge snapshot's issues.merge_repo (20261201223437) and the
 // repository of the merge a next change follows, issues.next_change_follows_repo (20261206031656).
 // The pass also writes pull_request_links.repo and the queued payloads listed in renamedPayloadKinds.
+// Pull request references in step starts and attestation publications follow the pull request
+// row, not a colliding pull request of another issue that holds the new name.
 // The claims' and claim capabilities' locators name a tmux pane or a Sandbox, and
 // processed_events.event_id only embeds one in a dedupe key. The pass leaves these stored names as
 // they are: issues.repo_before, the repository a correction moved the issue off, which is that
@@ -126,8 +128,10 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 		{RenameTablePullRequestLinks, `select l.issue, l.repo, ''::text from pull_request_links l join issues i on i.key = l.issue
 			where i.project = $1 and lower(l.repo) = lower($2) and ($3::text[] is null or l.issue = any($3))`},
 		{RenameTableOutbox, `select o.issue, o.payload->>'repo', ''::text from outbox o join issues i on i.key = o.issue
-			where i.project = $1 and o.kind in (` + string(renamedPayloadKinds) + `) and lower(o.payload->>'repo') = lower($2)
-			and ($3::text[] is null or o.issue = any($3))`},
+			where i.project = $1 and lower(o.payload->>'repo') = lower($2) and ($3::text[] is null or o.issue = any($3))
+				and (o.kind in (` + string(renamedPayloadKinds) + `) or (o.kind = '` + string(OutboxKindAttestationRecord) + `' and exists (
+					select 1 from pull_requests p where p.issue = o.issue and lower(p.repo) = lower($2)
+						and p.number = (o.payload->>'pull_request')::integer)))`},
 		{RenameTableReviewAssignments, `select a.issue, a.repo, ''::text from review_assignments a join issues i on i.key = a.issue
 			where i.project = $1 and lower(a.repo) = lower($2) and ($3::text[] is null or a.issue = any($3))`},
 	} {
@@ -268,13 +272,10 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests of %s: %w", to, from, issue, err)
 	}
 	written.Rows[RenameTablePullRequests] = int(tag.RowsAffected())
-	// Each run names its pull request by its repository and number (Run.PullRequest), so the name a
-	// run keeps follows the row it names onto the new name. A run naming a row the clear above
-	// deleted, whose number another issue holds on the new name, keeps the old name: the new one
-	// names that other issue's pull request.
-	if _, err := tx.Exec(ctx, `update step_starts s set pr_repo = $3 where s.issue = $1 and lower(s.pr_repo) = lower($2)
-		and exists (select 1 from pull_requests p where p.issue = $1 and p.repo = $3 and p.number = s.pr_number)`, issue, from, to); err != nil {
-		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests the runs of %s name: %w", to, from, issue, err)
+	// A run whose pull request collided with another issue's must not take that issue's new name.
+	queued, err := renamePullReferences(ctx, tx, issue, from, to, 0)
+	if err != nil {
+		return RenameWrite{}, err
 	}
 	var cleared int
 	if err := tx.QueryRow(ctx, `with moved as (
@@ -312,5 +313,54 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		}
 		written.Rows[write.table] = int(tag.RowsAffected())
 	}
+	written.Rows[RenameTableOutbox] += queued
 	return written, nil
+}
+
+// renamePullReferences changes only pull requests found on the destination under this issue.
+// A zero number selects all of them. Attestation records use lowercase repositories on the wire.
+func renamePullReferences(ctx context.Context, tx pgx.Tx, issue, from, to string, number int) (int, error) {
+	const pr = `lower(s.pr_repo) = lower($2) and s.pr_number in (select number from moved)`
+	const given = `lower(s.given_pull_repo) = lower($2) and s.given_pull_number in (select number from moved)`
+	launch := hasMovedAttestationPullSQL("s.attestation_pulls")
+	saved := hasMovedAttestationPullSQL("a.publication_pulls")
+	tag, err := tx.Exec(ctx, `with moved as (
+		select number from pull_requests where issue = $1 and lower(repo) = lower($3) and ($4::integer = 0 or number = $4)
+	), runs as (
+		update step_starts s set
+			pr_repo = case when `+pr+` then $3 else s.pr_repo end,
+			given_pull_repo = case when `+given+` then $3 else s.given_pull_repo end,
+			attestation_pulls = case when `+launch+` then `+renamedAttestationPullsSQL("s.attestation_pulls")+` else s.attestation_pulls end
+		where s.issue = $1 and ((`+pr+`) or (`+given+`) or `+launch+`)
+	), publications as (
+		update task_attestations a set publication_pulls = `+renamedAttestationPullsSQL("a.publication_pulls")+`
+		where a.issue = $1 and `+saved+`
+	)
+	update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb(lower($3)))
+	where issue = $1 and kind = $5 and lower(payload->>'repo') = lower($2)
+		and (payload->>'pull_request')::integer in (select number from moved)`,
+		issue, from, to, number, string(OutboxKindAttestationRecord))
+	if err != nil {
+		return 0, fmt.Errorf("write %s over %s on the saved pull request references of %s: %w", to, from, issue, err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+const movedAttestationPull = `lower(pull->>'repo') = lower($2) and (pull->>'pull_request')::integer in (select number from moved)`
+
+func hasMovedAttestationPullSQL(column string) string {
+	return `exists (select 1 from jsonb_array_elements(` + column + `) as refs(pull) where ` + movedAttestationPull + `)`
+}
+
+// Two saved names can become one after a rename. Keep the current read over a carried one, or
+// the earlier entry in the publication list, which lists current heads before older heads.
+func renamedAttestationPullsSQL(column string) string {
+	return `(select jsonb_agg(pull order by ord) from (
+		select distinct on (pull->>'repo', pull->>'pull_request') pull, ord
+		from (
+			select case when ` + movedAttestationPull + ` then jsonb_set(pull, '{repo}', to_jsonb(lower($3))) else pull end as pull, ord
+			from jsonb_array_elements(` + column + `) with ordinality as refs(pull, ord)
+		) renamed
+		order by pull->>'repo', pull->>'pull_request', coalesce((pull->>'carried')::boolean, false), ord
+	) unique_pulls)`
 }

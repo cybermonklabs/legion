@@ -230,16 +230,24 @@ func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo 
 }
 
 // MovePullRequest writes to as the repository of the pull request number of repo, repo compared
-// without case, and as the repository each run of its issue names it by (Run.PullRequest), in the
-// same statement, so a run names the pull request it named under its new name. It names the pull
-// request's issue among the writes of ctx only where a row matched (fact_writes.go): a pull request
-// the record holds no row of moves nothing, and keeps no mark.
+// without case. The run's stored selection and queued attestations follow the pull request's name
+// in the same transaction. The write names the pull request's issue among the writes of ctx only
+// where a row matched (fact_writes.go).
 func (s *Postgres) MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int, to string) error {
-	return writePullRequestOf(ctx, tx, fmt.Sprintf("move pull request %s#%d to %s", repo, number, to),
-		`with moved as (update pull_requests set repo = $3 where lower(repo) = lower($1) and number = $2 returning issue),
-		named as (update step_starts s set pr_repo = $3 from moved
-			where s.issue = moved.issue and lower(s.pr_repo) = lower($1) and s.pr_number = $2)
-		select issue from moved`, repo, number, to)
+	var issue string
+	err := tx.QueryRow(ctx, `update pull_requests set repo = $3 where lower(repo) = lower($1) and number = $2 returning issue`,
+		repo, number, to).Scan(&issue)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("move pull request %s#%d to %s: %w", repo, number, to, err)
+	}
+	if _, err := renamePullReferences(ctx, tx, issue, repo, to, number); err != nil {
+		return err
+	}
+	noteIssueWrite(ctx, issue)
+	return nil
 }
 
 // DeletePullRequest deletes the pull request number of repo, repo compared without case. It names
