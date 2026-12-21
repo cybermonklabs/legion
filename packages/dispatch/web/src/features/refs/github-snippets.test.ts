@@ -372,6 +372,97 @@ test("a link mounted after its repository was invalidated reads again rather tha
   }
 });
 
+/** A body of `html`, the link to `NOTES` alone in its first paragraph, drawn from the route's
+ *  `NOTES_LINES`, then painted again as a preserving repaint paints it once those lines are past
+ *  their deadline: the first paint's follow is cancelled and its figure stays on the page, and the
+ *  read the repaint starts answers `later`. Answers the body, the figure the first paint drew and
+ *  the repaint's cancel. */
+async function repaintedPastTheDeadline(
+  later: typeof NOTES_LINES,
+  html = `<p><a href="${NOTES}">${NOTES}</a></p>`
+): Promise<{
+  readonly root: HTMLElement;
+  readonly figure: Element | null;
+  readonly stop: () => void;
+}> {
+  setGitHubSnippetReader("repainted-figure-reader");
+  const start = Date.now();
+  setSystemTime(start);
+  const metadata = { repositoryId: "3130", deadline: start + 86_400_000 };
+  const first = Promise.withResolvers<GitHubSnippetRead>();
+  const second = Promise.withResolvers<GitHubSnippetRead>();
+  snippetRoute = spyOn(api, "getGitHubSnippet")
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise)
+    .mockRejectedValue(new Error("the route was read more often than the row answers"));
+  const root = document.createElement("div");
+  root.innerHTML = html;
+  const stopFirst = drawGitHubSnippets(root);
+  first.resolve({ snippet: NOTES_LINES, metadata });
+  await settled("the read of the first paint", first.promise);
+  const figure = root.firstElementChild;
+  expect(figure?.querySelector("code")?.textContent).toBe("one\ntwo");
+  stopFirst();
+  setSystemTime(start + AN_HOUR_MS);
+  const stop = drawGitHubSnippets(root);
+  expect(snippetRoute).toHaveBeenCalledTimes(2);
+  second.resolve({ snippet: later, metadata });
+  await settled("the read of the repaint", second.promise);
+  return { figure, root, stop };
+}
+
+test("a figure a preserving repaint keeps is redrawn in its place with the new lines a read past their deadline answers", async () => {
+  const { figure, root, stop } = await repaintedPastTheDeadline({
+    ...NOTES_LINES,
+    lines: ["uno", "dos"],
+  });
+  try {
+    expect(childNames(root)).toEqual(["FIGURE"]);
+    expect(root.querySelector("figure[data-github-snippet] code")?.textContent).toBe("uno\ndos");
+    // The new figure stands for the same paragraph, so the next preserving repaint keeps it too.
+    const source = drawnSources.get(figure as Node);
+    expect(source?.nodeName).toBe("P");
+    expect(drawnSources.get(root.firstElementChild as Node) === source).toBe(true);
+  } finally {
+    stop();
+  }
+});
+
+test("a figure a preserving repaint keeps stands when a read past its deadline answers the lines it draws", async () => {
+  const { figure, root, stop } = await repaintedPastTheDeadline({
+    ...NOTES_LINES,
+    lines: [...NOTES_LINES.lines],
+  });
+  try {
+    expect(root.firstElementChild === figure, "the figure the first paint drew").toBe(true);
+  } finally {
+    stop();
+  }
+});
+
+test("outside an Inbox scope, a snippet a preserving repaint redraws with newer lines settles with none of its paragraph's elementtiming", async () => {
+  // A body outside an Inbox scope tags its first text block with its caller's `elementTiming`.
+  const { root, stop } = await repaintedPastTheDeadline(
+    { ...NOTES_LINES, lines: ["uno", "dos"] },
+    `<p elementtiming="agent-live-content"><a href="${NOTES}">${NOTES}</a></p><p>Words after it.</p>`
+  );
+  try {
+    expect(root.innerHTML).toBe(
+      `<figure data-github-snippet="" class="my-3 overflow-hidden rounded-lg border border-line">` +
+        `<figcaption class="px-3 py-1.5 text-xs bg-surface-muted">` +
+        `<a href="${NOTES}" target="_blank" rel="noreferrer" class="flex min-w-0 flex-wrap items-baseline gap-x-2 text-link">` +
+        `<span class="min-w-0 truncate font-medium" data-snippet-part="file" title="acme/widgets/notes.txt">acme/widgets/notes.txt</span>` +
+        `<span class="min-w-0 truncate text-ink-muted-strong" data-snippet-part="lines" title="Lines 1 to 2">Lines 1 to 2</span>` +
+        `<span class="min-w-0 truncate text-ink-muted-strong" data-snippet-part="commit" title="${COMMIT}">c0ffee0</span>` +
+        `</a></figcaption>` +
+        `<pre class="m-0 rounded-none"><code>uno\ndos</code></pre></figure>` +
+        `<p>Words after it.</p>`
+    );
+  } finally {
+    stop();
+  }
+});
+
 test("a snippet's header names the repository, the path, the lines and the commit", () => {
   const link = parseGitHubLineLink(RANGE);
   if (link === undefined) throw new Error("the range link reads as no line link");

@@ -224,6 +224,26 @@ test("unknown languages never create a worker and valid plain output is cached",
   cancelCached();
 });
 
+test("outside an Inbox scope, a coloured code block keeps its caller's elementtiming on its block alone", () => {
+  // A body outside an Inbox scope marks its first text block, here the code block, with its
+  // caller's `elementTiming`.
+  const root = body("const x = 1");
+  root.firstElementChild?.setAttribute("elementtiming", "agent-live-content");
+  const cancel = drawCodeHighlights(root);
+  try {
+    const worker = FakeWorker.created[0];
+    worker.reply({ ready: true });
+    succeed(worker, 0);
+    expect(root.innerHTML).toBe(
+      `<pre data-language="js" elementtiming="agent-live-content"><code>` +
+        `<span class="proof-code-token" style="--code-light: #123456; --code-dark: #abcdef;">const x = 1</span>` +
+        `</code></pre>`
+    );
+  } finally {
+    cancel();
+  }
+});
+
 test("a focused code block stays the element the reader is on once its colours arrive", () => {
   const root = body("focused");
   const source = root.firstElementChild as HTMLElement;

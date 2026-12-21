@@ -70,6 +70,7 @@ import {
   showMermaidSvg,
 } from "@legion/proof-editor/mermaid";
 
+import { isInboxOpenIdentifier } from "../../lib/inbox-open-end";
 import { dangerText } from "../../theme/shell-classes";
 import { drawnSources } from "./drawn-sources";
 import type { DrawnSource, MermaidRequest } from "./mermaid-render.worker";
@@ -261,13 +262,16 @@ const drawnBlocks = new WeakSet<HTMLPreElement>();
 
 /** Replaces `pre` with its drawn figure, moving `pre` itself into the source disclosure; with no
  *  renderer (`unavailable`) it leaves `pre` as code. `key` is the source's key, under which an
- *  opened disclosure is remembered and read back on a later paint of the same source. The
- *  figure's own words, its disclosure's summary and a refusal's reason, carry `pre`'s
- *  `elementtiming`: they are what the reader sees in place of the words `pre` showed. */
+ *  opened disclosure is remembered and read back on a later paint of the same source. Where
+ *  `pre` carries an Inbox open's identifier (`isInboxOpenIdentifier`), the figure's own words, its
+ *  disclosure's summary and a refusal's reason, carry it too: they are what the reader sees in
+ *  place of the words `pre` showed. */
 function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): void {
   if ("unavailable" in drawn) return;
   const document = pre.ownerDocument;
-  const timing = pre.getAttribute("elementtiming");
+  const marked = pre.getAttribute("elementtiming");
+  // A caller's own mark outside an Inbox scope times only the text block it tagged.
+  const timing = marked !== null && isInboxOpenIdentifier(marked) ? marked : null;
   const figure = document.createElement("figure");
   figure.className = "dispatch-mermaid";
   const details = document.createElement("details");
