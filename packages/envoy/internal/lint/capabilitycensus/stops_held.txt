@@ -89,6 +89,7 @@ atcall docs.Service.AcceptSuggestion	docs.refuseCrossing 400 FIND_CROSSES_SPAN	1
 atcall docs.Service.AcceptSuggestion	docs.refuseCutLink 400 INVALID_OP	1
 atcall docs.Service.AcceptSuggestion	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
 atcall docs.Service.AcceptSuggestion	docs.refuseMisreadAccept 400 INVALID_OP	1
+atcall docs.Service.AcceptSuggestion	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.Service.AcceptSuggestion	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.AcceptSuggestion	docs.refuseReshapedReplacement 400 INVALID_OP	1
 atcall docs.Service.AcceptSuggestion	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
@@ -198,6 +199,7 @@ atcall docs.Service.ApplyOps	docs.refuseCodePipeInTableCell 400 INVALID_OP	1
 atcall docs.Service.ApplyOps	docs.refuseCodeThatReshapesItsBlock 400 INVALID_OP	1
 atcall docs.Service.ApplyOps	docs.refuseCrossing 400 FIND_CROSSES_SPAN	1
 atcall docs.Service.ApplyOps	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
+atcall docs.Service.ApplyOps	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.Service.ApplyOps	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.ApplyOps	docs.refuseReshapedReplacement 400 INVALID_OP	1
 atcall docs.Service.ApplyOps	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
@@ -303,6 +305,7 @@ atcall docs.Service.KeepAskBlockInStep	docs.refuseCodePipeInTableCell 400 INVALI
 atcall docs.Service.KeepAskBlockInStep	docs.refuseCodeThatReshapesItsBlock 400 INVALID_OP	1
 atcall docs.Service.KeepAskBlockInStep	docs.refuseCrossing 400 FIND_CROSSES_SPAN	1
 atcall docs.Service.KeepAskBlockInStep	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
+atcall docs.Service.KeepAskBlockInStep	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.Service.KeepAskBlockInStep	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.KeepAskBlockInStep	docs.refuseReshapedReplacement 400 INVALID_OP	1
 atcall docs.Service.KeepAskBlockInStep	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
@@ -410,6 +413,7 @@ atcall docs.Service.MarkQuote	docs.refuseCodePipeInTableCell 400 INVALID_OP	1
 atcall docs.Service.MarkQuote	docs.refuseCodeThatReshapesItsBlock 400 INVALID_OP	1
 atcall docs.Service.MarkQuote	docs.refuseCrossing 400 FIND_CROSSES_SPAN	1
 atcall docs.Service.MarkQuote	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
+atcall docs.Service.MarkQuote	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.Service.MarkQuote	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.MarkQuote	docs.refuseReshapedReplacement 400 INVALID_OP	1
 atcall docs.Service.MarkQuote	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
@@ -549,6 +553,7 @@ atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseCrossing 400 FIND_
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseCutLink 400 INVALID_OP	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseMisreadAccept 400 INVALID_OP	1
+atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseReshapedReplacement 400 INVALID_OP	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
@@ -665,6 +670,7 @@ atcall docs.Service.RejectSuggestion	docs.refuseCrossing 400 FIND_CROSSES_SPAN	1
 atcall docs.Service.RejectSuggestion	docs.refuseCutLink 400 INVALID_OP	1
 atcall docs.Service.RejectSuggestion	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
 atcall docs.Service.RejectSuggestion	docs.refuseMisreadAccept 400 INVALID_OP	1
+atcall docs.Service.RejectSuggestion	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.Service.RejectSuggestion	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.RejectSuggestion	docs.refuseReshapedReplacement 400 INVALID_OP	1
 atcall docs.Service.RejectSuggestion	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
@@ -801,6 +807,7 @@ atcall docs.Service.SetAskBlockText	docs.refuseDroppedInlines 400 ASK_BLOCK_TEXT
 atcall docs.Service.SetAskBlockText	docs.refuseDroppedOptionItem 400 ASK_BLOCK_TEXT	1
 atcall docs.Service.SetAskBlockText	docs.refuseEmptyQuestionEdit 400 ASK_BLOCK_TEXT	3
 atcall docs.Service.SetAskBlockText	docs.refuseNonParagraphs 400 ASK_BLOCK_TEXT	2
+atcall docs.Service.SetAskBlockText	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.Service.SetAskBlockText	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.SetAskBlockText	docs.refuseReshapedReplacement 400 INVALID_OP	1
 atcall docs.Service.SetAskBlockText	docs.refuseRewrittenOptionLine 400 ASK_BLOCK_TEXT	1
@@ -918,6 +925,7 @@ atcall docs.Service.WriteIssueAskStates	docs.refuseCodePipeInTableCell 400 INVAL
 atcall docs.Service.WriteIssueAskStates	docs.refuseCodeThatReshapesItsBlock 400 INVALID_OP	1
 atcall docs.Service.WriteIssueAskStates	docs.refuseCrossing 400 FIND_CROSSES_SPAN	1
 atcall docs.Service.WriteIssueAskStates	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
+atcall docs.Service.WriteIssueAskStates	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.Service.WriteIssueAskStates	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.WriteIssueAskStates	docs.refuseReshapedReplacement 400 INVALID_OP	1
 atcall docs.Service.WriteIssueAskStates	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
@@ -1025,6 +1033,7 @@ atcall docs.WriteDocumentText	docs.refuseCodePipeInTableCell 400 INVALID_OP	1
 atcall docs.WriteDocumentText	docs.refuseCodeThatReshapesItsBlock 400 INVALID_OP	1
 atcall docs.WriteDocumentText	docs.refuseCrossing 400 FIND_CROSSES_SPAN	1
 atcall docs.WriteDocumentText	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
+atcall docs.WriteDocumentText	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.WriteDocumentText	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.WriteDocumentText	docs.refuseReshapedReplacement 400 INVALID_OP	1
 atcall docs.WriteDocumentText	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
