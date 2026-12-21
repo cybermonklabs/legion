@@ -81,6 +81,7 @@ func (s windowTestSlot) TakeGraphQLSlot(context.Context, int64, bool) (func(), e
 }
 
 func TestGitHubReadinessUsesDistinctGraphQLLanesAndPacesOnlyRequestTime(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		bulk bool
