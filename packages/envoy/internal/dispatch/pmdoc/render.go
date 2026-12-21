@@ -131,7 +131,7 @@ type renderer struct {
 	// and wroteBlankEmptyCode records one written with a line between them (emptyCodeWrittenBare).
 	bareEmptyCode, wroteBlankEmptyCode bool
 	// spanBudget is how many more empty cells the tables' spans may add: maxSpanCells, or none in
-	// a spanless render (renderSpanless).
+	// a spanless render (renderSpanlessIn).
 	spanBudget   int
 	err          error
 	blockOffsets []BlockOffset
@@ -185,18 +185,14 @@ func Render(doc *Node) (string, error) {
 	return r.b.String(), nil
 }
 
-// renderSpanless is Render writing no cell for a table's spans: each cell once, and the header as
-// wide as the widest row as it holds cells (tableGrid). The read-back of one document-level block
-// at a time (ReadBackBlock) reads it so. It runs once for each block a write changed, where a
-// budget for each render would let a write across many tables add maxSpanCells cells for every one
-// of them; a render of the whole document, the one a write stores or reads back (NewMisread),
-// spends one budget in all. It writes each node no markdown spells as LossyAsBaseBytes does, as
-// the release before wrote it, so a write that leaves one is refused where that release refuses it.
-func renderSpanless(doc *Node) (string, error) {
-	return renderSpanlessIn(doc, nil)
-}
-
-// renderSpanlessIn is renderSpanless making its search through q (searcher).
+// renderSpanlessIn is Render writing no cell for a table's spans, its search made through q
+// (searcher): each cell once, and the header as wide as the widest row as it holds cells
+// (tableGrid). The read-back of one document-level block at a time (ReadBackBlock) reads it so. It
+// runs once for each block a write changed, where a budget for each render would let a write across
+// many tables add maxSpanCells cells for every one of them; a render of the whole document, the one
+// a write stores or reads back (NewMisread), spends one budget in all. It writes each node no
+// markdown spells as LossyAsBaseBytes does, as the release before wrote it, so a write that leaves
+// one is refused where that release refuses it.
 func renderSpanlessIn(doc *Node, q *searcher) (string, error) {
 	r, err := renderDocumentWithIn(doc, 0, true, false, renderAsGiven, nil, q)
 	if err != nil {

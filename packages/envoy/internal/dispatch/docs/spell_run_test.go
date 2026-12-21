@@ -60,7 +60,7 @@ func editInTry(ctx context.Context, service *Service, artifactID string, ops []m
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if _, err := service.ApplyOps(joined, artifactID, ops, spellRunAuthor, nil); err != nil {
@@ -517,7 +517,7 @@ func uploadRequest(t *testing.T, service *Service, artifactID, markdown string) 
 			if err != nil {
 				return err
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
 			if answer, err = service.ReplaceText(joined, artifactID, markdown, spellRunAuthor, nil); err != nil {

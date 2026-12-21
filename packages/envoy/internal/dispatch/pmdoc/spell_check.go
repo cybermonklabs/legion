@@ -352,10 +352,10 @@ func removeEntry(entries []spellEntry, index int, live liveEntries) bool {
 	trim := func(at int, cut func(string) string) bool {
 		text := entries[at].node.Text
 		spellScanWork.Add(uint64(len(text)))
-		switch kept := cut(text); {
-		case kept == text:
+		switch kept := cut(text); kept {
+		case text:
 			return false
-		case kept == "":
+		case "":
 			entries[at].node = nil
 			live[at] = at + 1
 		default:

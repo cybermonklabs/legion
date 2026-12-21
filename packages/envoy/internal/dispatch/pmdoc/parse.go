@@ -1023,7 +1023,7 @@ type BlockReadBack struct {
 }
 
 // ReadBackBlock reads a document-level block's markdown back once and answers both verdicts
-// (BlockReadBack). A table in it is written spanless (renderSpanless): the cells a span adds are
+// (BlockReadBack). A table in it is written spanless (renderSpanlessIn): the cells a span adds are
 // empty, which the parser refuses nowhere, and the header still reaches every cell a row holds, so
 // the parser's verdict is the one its markdown written with the spans gets, while each row reads
 // back as wide as its widest row as it holds cells, where written with its spans a row would read

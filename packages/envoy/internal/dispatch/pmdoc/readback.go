@@ -137,13 +137,9 @@ func OtherRenderer(stamp *int) bool {
 	return stamp == nil || *stamp != RendererVersion
 }
 
-func readBack(doc *Node, spanCells int) (*Node, error) {
-	written, err := readBackWritten(doc, spanCells)
-	return written.Tree, err
-}
-
-// readBackWritten is readBack with the markdown it read back, so a caller that stores that
-// markdown shares this reading of it.
+// readBackWritten is what doc's rendering reads back as, its tables' spans adding at most spanCells
+// cells, with the markdown it read back, so a caller that stores that markdown shares this reading
+// of it.
 func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 	return readBackWrittenIn(doc, spanCells, nil)
 }
@@ -279,7 +275,7 @@ func RefuseMisreadDocument(doc *Node) error {
 }
 
 // RefuseMisreadWrite refuses a write into a document; see RefuseMisreadDocument. It reads both
-// documents back as renderSpanless writes them. An insert checks its write with it once for each
+// documents back as renderSpanlessIn writes them. An insert checks its write with it once for each
 // operation of a batch, and a batch holds as many as a request carries, where a budget of span
 // cells for each read-back would let one batch spend two for every operation. An insert of blocks
 // writes markdown, which carries no span, between blocks no table holds - the document's, a typed

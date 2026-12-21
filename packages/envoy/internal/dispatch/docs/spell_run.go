@@ -541,12 +541,6 @@ func (r *spellRun) end() {
 	place.release()
 }
 
-// lockHeldForSearch reports whether a search started under r runs while a lock is held for it,
-// other than the spelling a request makes under its lock after its tries (spellPlace.Searching).
-func (r *spellRun) lockHeldForSearch() bool {
-	return r != nil && r.locked.Load() && !r.spellingUnderLock.Load()
-}
-
 // noteOwnerLock records that the write running in ctx took an owner lock: its run counts a lock
 // held from then on, and the hold is recorded from its first take to the end of its try
 // (noteOwnerLockHold).

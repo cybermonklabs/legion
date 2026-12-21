@@ -17,3 +17,9 @@ func (p *spellPlace) Searching() error {
 	}
 	return nil
 }
+
+// lockHeldForSearch reports whether a search started under r runs while a lock is held for it,
+// other than the spelling a request makes under its lock after its tries (spellPlace.Searching).
+func (r *spellRun) lockHeldForSearch() bool {
+	return r != nil && r.locked.Load() && !r.spellingUnderLock.Load()
+}

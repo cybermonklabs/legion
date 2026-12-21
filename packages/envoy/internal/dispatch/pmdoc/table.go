@@ -140,7 +140,7 @@ func (b *WriteBudget) setState(state writeBudgetState) {
 }
 
 // readBackBudget is the budget of one parse of a rendering. The renderer writes a row short
-// where its table's spans are left unwritten (renderSpanless) or past the cells its spans may add
+// where its table's spans are left unwritten (renderSpanlessIn) or past the cells its spans may add
 // (maxSpanCells), or where the tree holds a short row, so the cells its parse pads are the tree's
 // own, not a caller's: a table the browser editor pads whose spans the renderer writes whole pads
 // at most maxSpanCells cells in any read-back. A rendering's elements are its tree's, so they are
