@@ -1562,6 +1562,7 @@ MODULES = {
     "Cores.Workflow.StartAgentReport": [
         "Cores.Workflow.StartAgentMove",
         "Cores.Workflow.StartAgentSettle",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.StartAgentSettle": [
         "Cores.Workflow.StartAgentMove",
@@ -1583,6 +1584,7 @@ MODULES = {
         "Cores.Workflow.C5Settle",
         "Cores.Workflow.SettleRules",
         "Cores.Workflow.StartOneDecider",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.StartRunOnce": [
         "Cores.Workflow.Rows.StartsExact",
