@@ -10,7 +10,7 @@ import { movedNote, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
-import { keptWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
+import { reloadKeepingWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -249,12 +249,7 @@ function renderSessionRow(agent: Agent, client: QueryClient): RenderResult {
 
 /** Reloads the page with every write this tab kept. */
 function reloadAfterSend(dialog: RenderedDialog): QueryClient {
-  const previous = keptWrites().map((name) => [name, window.sessionStorage.getItem(name)] as const);
-  dialog.restore();
-  resetWriteStorage();
-  for (const [name, kept] of previous) {
-    if (kept !== null) window.sessionStorage.setItem(name, kept);
-  }
+  reloadKeepingWrites(dialog.restore);
   return new QueryClient();
 }
 

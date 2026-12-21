@@ -1523,15 +1523,17 @@ function focusCancel(pane: HTMLElement): HTMLElement {
   return cancel;
 }
 
-/** Presses the change's Cancel in `pane` with Enter, given the focus as the keyboard reaches it
- *  (`focusCancel`), then waits for `until` and for the page to settle. Answers whether Cancel is
- *  still in the page, and the scrolls made from the press on. */
+/** Presses the change's Cancel in `pane` with Enter: `focused`, a Cancel that already holds the
+ *  focus, or else the one given the focus as the keyboard reaches it (`focusCancel`). Then waits
+ *  for `until` and for the page to settle. Answers whether Cancel is still in the page, and the
+ *  scrolls made from the press on. */
 async function pressCancel(
   user: UserEvent,
   pane: HTMLElement,
-  until: () => void
+  until: () => void,
+  focused?: HTMLElement
 ): Promise<{ readonly cancel: boolean; readonly scrolls: WatchedScroll[] }> {
-  const cancel = focusCancel(pane);
+  const cancel = focused ?? focusCancel(pane);
   const scrolls: WatchedScroll[] = [];
   const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
   try {
@@ -1659,12 +1661,15 @@ test.each([
     try {
       const { box, pane } = await reads.open(user);
       await typeAndLeave(user, box);
-      const listedCancel = focusedListed ? focusCancel(pane) : null;
+      const listedCancel = focusedListed ? focusCancel(pane) : undefined;
       await reads.back(queryClient);
       keptInDone(pane, box, reads.listed);
-      if (listedCancel !== null) expect(listedCancel).toHaveFocus();
-      const { cancel, scrolls } = await pressCancel(user, pane, () =>
-        expect(address()).toBe("/?item=ask-2&show=done")
+      if (listedCancel !== undefined) expect(listedCancel).toHaveFocus();
+      const { cancel, scrolls } = await pressCancel(
+        user,
+        pane,
+        () => expect(address()).toBe("/?item=ask-2&show=done"),
+        listedCancel
       );
       expect({
         cancel,

@@ -34,6 +34,7 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
+import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
@@ -79,7 +80,6 @@ import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
-import { resetWriteStorage } from "../writes/write-storage";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 // The page itself is a lazy route of the app too, loaded here for the same reason; the rows below
 // read its hold's bound from it.
@@ -4413,15 +4413,17 @@ test("Stop trying ends a late broadcast, and Retry sends it again under the same
   }
 });
 
-/** A reload, as far as kept sends go: the page's code stops, so nothing it still runs keeps
- *  anything more, and what it kept is there for the page after it. */
-function reloadTab(): void {
-  const tab = window.sessionStorage;
-  const kept = Array.from({ length: tab.length }, (_, index) => tab.key(index)).flatMap((name) =>
-    name === null ? [] : [[name, tab.getItem(name) ?? ""] as const]
-  );
-  resetWriteStorage();
-  for (const [name, value] of kept) tab.setItem(name, value);
+/** A reload of `page`, as far as kept sends go: it goes, its view and the spies it set, and its
+ *  code stops, so nothing it still runs keeps anything more, and what it kept is there for the
+ *  page after it. */
+function reloadTab(page: {
+  readonly restore: () => void;
+  readonly view: { readonly unmount: () => void };
+}): void {
+  reloadKeepingWrites(() => {
+    page.view.unmount();
+    page.restore();
+  });
 }
 
 // W1. A broadcast out when the page reloads goes on after it under its key, and a refused one
@@ -4446,12 +4448,13 @@ test("a broadcast out or refused when the page reloads is there again after it",
     }
     await waitFor(() => expect(before.createBroadcast).toHaveBeenCalledTimes(2));
     out = posted(before, 1);
-  } finally {
+  } catch (error) {
     before.view.unmount();
     before.restore();
+    throw error;
   }
 
-  reloadTab();
+  reloadTab(before);
   const after = renderAgents();
   try {
     const sends = await screen.findByRole("region", { name: "Sends" });
@@ -4490,12 +4493,13 @@ test("a live-view send out when the page reloads is sent again under its key and
     expect(before.createAgentMessage).toHaveBeenCalledTimes(1);
     pressed = before.createAgentMessage.mock.calls[0];
     expect(pressed?.[3]).toBe(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE);
-  } finally {
+  } catch (error) {
     before.view.unmount();
     before.restore();
+    throw error;
   }
 
-  reloadTab();
+  reloadTab(before);
   send.mockClear();
   const after = renderAgents({ initialEntry: "/agents/planner-session/live" });
   try {
@@ -6323,12 +6327,13 @@ test("an edit typed over a refused row survives a reload", async () => {
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });
-  } finally {
+  } catch (error) {
     before.view.unmount();
     before.restore();
+    throw error;
   }
 
-  reloadTab();
+  reloadTab(before);
   const after = renderAgents();
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -6382,12 +6387,13 @@ test("a reply refused before a reload quotes no word of its message until the co
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });
-  } finally {
+  } catch (error) {
     before.view.unmount();
     before.restore();
+    throw error;
   }
 
-  reloadTab();
+  reloadTab(before);
   const after = renderAgents();
   // The session's conversation is read only once the row opens, and that read is held.
   const conversation = Promise.withResolvers<AgentConversationRead[]>();
@@ -6451,12 +6457,13 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
         window.sessionStorage.key(index)
       ).filter((name) => name?.startsWith("dispatch.write:"))
     ).toHaveLength(1);
-  } finally {
+  } catch (error) {
     alice.view.unmount();
     alice.restore();
+    throw error;
   }
 
-  reloadTab();
+  reloadTab(alice);
   const bob = renderAgents();
   bob.whoAmI.mockResolvedValue({ event_head: "0", kind: "user", login: "bob" });
   act(() => {

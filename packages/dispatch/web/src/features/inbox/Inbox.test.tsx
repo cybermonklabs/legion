@@ -1,4 +1,14 @@
-import { afterEach, beforeAll, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  jest,
+  type Mock,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
@@ -22,7 +32,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
-import { keptWrites } from "../../__tests__/kept-sends-harness";
+import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import {
@@ -61,6 +71,7 @@ import {
   issuePatchRequest,
   NetworkError,
   RequestTimeoutError,
+  type WriteBounds,
 } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
@@ -88,6 +99,7 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
   Project,
+  UpdateIssueInput,
 } from "../../api/types";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import { credentialPendingQuery } from "../credentials/pending";
@@ -110,7 +122,6 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { resetWriteStorage } from "../writes/write-storage";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { answerAskInput } from "./answer-ask";
 import { askCommentRequest } from "./ask-comment";
@@ -4743,15 +4754,40 @@ async function pickedBeforeReload(user: UserEvent, sent: () => void): Promise<Qu
       within(pane).getByRole("button", { name: pickNamed("Priority of CORE-1") })
     );
     await waitFor(sent);
-  } finally {
+  } catch (error) {
     unmount();
+    throw error;
   }
-  const kept = keptWrites().map((name) => [name, window.sessionStorage.getItem(name)] as const);
-  resetWriteStorage();
-  for (const [name, write] of kept) {
-    if (write !== null) window.sessionStorage.setItem(name, write);
-  }
+  reloadKeepingWrites(unmount);
   return signedInClient();
+}
+
+/** What each case of the row below works with: the reader's keyboard, CORE-1's row, and its save,
+ *  which every pick of CORE-1 makes and which answers only as the case ends it. */
+interface PriorityPickParts {
+  readonly first: InboxRow;
+  readonly patch: Mock<
+    (key: string, input: UpdateIssueInput, bounds: WriteBounds) => Promise<Issue>
+  >;
+  readonly save: {
+    readonly promise: Promise<Issue>;
+    readonly reject: (reason: unknown) => void;
+    readonly resolve: (issue: Issue) => void;
+  };
+  readonly user: UserEvent;
+}
+
+/** A case of the row below: the client of the page that draws the pick (`setUp`), the pick going
+ *  out from that page's Priority of CORE-1, `priority` (`pick`), and its end once another page
+ *  moved CORE-1 to P3 (`end`). */
+interface PriorityPickCase {
+  readonly end: (parts: PriorityPickParts, client: QueryClient) => Promise<void>;
+  readonly pick: (
+    parts: PriorityPickParts,
+    client: QueryClient,
+    priority: HTMLElement
+  ) => Promise<void>;
+  readonly setUp: (parts: PriorityPickParts) => Promise<QueryClient>;
 }
 
 // Only a Priority pick pressed on this page takes its row, while it is out and once it landed
@@ -4762,9 +4798,74 @@ async function pickedBeforeReload(user: UserEvent, sent: () => void): Promise<Qu
 // to P3 while the pick was out, which keeps it out of the filter. Once the pointer leaves, the row
 // goes from the list and the column, which leaves no row to go to: the focus the column's Priority
 // held stays on the body, where a loss the reader's own act caused goes to the list's own stop.
-test.each(["refused", "discarded", "resumed"] as const)(
+test.each<[string, PriorityPickCase]>([
+  [
+    "refused",
+    {
+      end: async ({ save }) => {
+        await act(async () => {
+          save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
+          await save.promise.catch(() => undefined);
+        });
+      },
+      pick: ({ user }, _client, priority) => pickP2FromKeys(user, priority),
+      setUp: async () => signedInClient(),
+    },
+  ],
+  [
+    "discarded",
+    {
+      end: async (_parts, client) => {
+        const waiting = writesOf(client)
+          .rows()
+          .find((write) => write.status === "queued");
+        if (waiting === undefined) throw new Error("no pick waits its turn");
+        await act(async () => {
+          writesOf(client).discard(waiting.id);
+        });
+      },
+      pick: ({ user }, client, priority) => {
+        act(() => {
+          void writesOf(client)
+            .run({
+              detail: null,
+              kind: plainWrite,
+              label: "CORE-1 set to done",
+              presentation: "indicator",
+              request: issuePatchRequest("CORE-1", { status: "done" }),
+              target: "issue:CORE-1",
+            })
+            .catch(() => undefined);
+        });
+        return pickP2FromKeys(user, priority);
+      },
+      setUp: async () => signedInClient(),
+    },
+  ],
+  [
+    "resumed",
+    {
+      end: async ({ first, save }) => {
+        await act(async () => {
+          save.resolve({ ...narrowIssueOf(first, "alice"), priority: 2 });
+          await save.promise;
+        });
+      },
+      pick: async (_parts, client, priority) => {
+        act(() => priority.focus());
+        await act(async () => {
+          writesOf(client).resume("alice");
+        });
+      },
+      setUp: ({ patch, user }) => {
+        patch.mockImplementationOnce(() => new Promise<never>(() => {}));
+        return pickedBeforeReload(user, () => expect(patch).toHaveBeenCalledTimes(1));
+      },
+    },
+  ],
+])(
   "a Priority pick %s takes nothing, so the open last row another page's priority keeps out of the filter leaves the focus on the body",
-  async (end) => {
+  async (_case, { end, pick, setUp }) => {
     const user = userEvent.setup();
     const narrow = widenToReadingPane();
     const first = inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 });
@@ -4775,11 +4876,8 @@ test.each(["refused", "discarded", "resumed"] as const)(
     const save = Promise.withResolvers<Issue>();
     const patch = answerIssuePatches().mockReturnValue(save.promise);
     const stopFixup = emulateChromiumFocusFixup();
-    if (end === "resumed") patch.mockImplementationOnce(() => new Promise<never>(() => {}));
-    const client =
-      end === "resumed"
-        ? await pickedBeforeReload(user, () => expect(patch).toHaveBeenCalledTimes(1))
-        : signedInClient();
+    const parts = { first, patch, save, user };
+    const client = await setUp(parts);
     const { unmount } = renderInbox("/?priority=P1", { client });
     try {
       const pane = await screen.findByTestId("inbox-pane");
@@ -4787,51 +4885,13 @@ test.each(["refused", "discarded", "resumed"] as const)(
       fireEvent.pointerOver(shortRow("ask-a"));
       const priority = within(pane).getByRole("button", { name: pickNamed("Priority of CORE-1") });
       const sent = patch.mock.calls.length;
-      if (end === "resumed") {
-        act(() => priority.focus());
-        act(() => writesOf(client).resume("alice"));
-      } else {
-        if (end === "discarded") {
-          act(() => {
-            void writesOf(client)
-              .run({
-                detail: null,
-                kind: plainWrite,
-                label: "CORE-1 set to done",
-                presentation: "indicator",
-                request: issuePatchRequest("CORE-1", { status: "done" }),
-                target: "issue:CORE-1",
-              })
-              .catch(() => undefined);
-          });
-        }
-        await pickP2FromKeys(user, priority);
-      }
+      await pick(parts, client, priority);
       await waitFor(() => expect(patch).toHaveBeenCalledTimes(sent + 1));
       getInbox.mockResolvedValue([{ ...first, priority: 3 }, second]);
       await act(async () => {
         await client.refetchQueries({ queryKey: ["inbox"] });
       });
-
-      if (end === "refused") {
-        await act(async () => {
-          save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
-          await save.promise.catch(() => undefined);
-        });
-      } else if (end === "discarded") {
-        const waiting = writesOf(client)
-          .rows()
-          .find((write) => write.status === "queued");
-        if (waiting === undefined) throw new Error("no pick waits its turn");
-        act(() => {
-          writesOf(client).discard(waiting.id);
-        });
-      } else {
-        await act(async () => {
-          save.resolve({ ...narrowIssueOf(first, "alice"), priority: 2 });
-          await save.promise;
-        });
-      }
+      await end(parts, client);
       await afterFrameAndTasks();
       expect(rowIds(), "the pointer keeps the row past the pick's end").toEqual(["ask-a"]);
       expect(priority).toHaveFocus();
