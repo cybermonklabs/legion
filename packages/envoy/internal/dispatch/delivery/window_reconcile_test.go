@@ -104,24 +104,26 @@ func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, 
 // beforeQuery, when set, is called as the fake begins to answer each GraphQL query, outside its
 // lock: the place a row's query takes its time on the reconcile's clock (windowPace.query).
 type windowTestGitHub struct {
-	mu                 sync.Mutex
-	requests           atomic.Int64
-	rulesETag          string
-	readinessRepos     map[string]bool
-	readinessPages     map[string]map[string]any
-	readinessQueryTime func(repo, query string)
-	readinessRuleTime  func(branch string)
-	restRetry          bool             // answer 502 once per pull request, then serve its payload
-	pulls              []map[string]any // The repository's open pull requests, in list order.
-	direct             map[int]map[string]any
-	rest               map[int]map[string]any
-	readers            map[string]bool
-	nextReviews        map[int][]any
-	spelling           string
-	base               string // the default branch's head the queue read answers; "base" when empty
-	failListOf         string // A repository whose open pull request list GitHub refuses as a whole.
-	stackRefused       bool   // The list refuses its first node's stack fields.
-	directRefused      bool   // GitHub refuses every direct read as a whole
+	mu                   sync.Mutex
+	requests             atomic.Int64
+	rulesETag            string
+	readinessRepos       map[string]bool
+	readinessPages       map[string]map[string]any
+	readinessQueryTime   func(repo, query string)
+	readinessRuleTime    func(branch string)
+	readinessBranchRules []any
+	readinessReviewNode  map[string]any
+	restRetry            bool             // answer 502 once per pull request, then serve its payload
+	pulls                []map[string]any // The repository's open pull requests, in list order.
+	direct               map[int]map[string]any
+	rest                 map[int]map[string]any
+	readers              map[string]bool
+	nextReviews          map[int][]any
+	spelling             string
+	base                 string // the default branch's head the queue read answers; "base" when empty
+	failListOf           string // A repository whose open pull request list GitHub refuses as a whole.
+	stackRefused         bool   // The list refuses its first node's stack fields.
+	directRefused        bool   // GitHub refuses every direct read as a whole
 	// refuseDirectReads is how many direct reads GitHub refuses as a whole, as directRefused does,
 	// before it answers the rest.
 	refuseDirectReads int
@@ -431,6 +433,10 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			}
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
 				"pullRequests": map[string]any{"totalCount": len(state.pulls), "pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
+		case strings.Contains(body.Query, "node(id:$id)"):
+			if state.readinessReviewNode != nil && body.Variables["id"] == state.readinessReviewNode["id"] {
+				data["node"] = state.readinessReviewNode
+			}
 		case strings.Contains(body.Query, "object(oid:$oid)"):
 			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
 			data["repository"] = map[string]any{"object": map[string]any{"statusCheckRollup": state.readinessPages[key]}}
@@ -488,6 +494,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		etag := state.rulesETag
 		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
 		branch, ruleTime := req.PathValue("branch"), state.readinessRuleTime
+		rules := state.readinessBranchRules
 		state.mu.Unlock()
 		if branch != "main" && ruleTime == nil {
 			http.NotFound(w, req)
@@ -509,6 +516,10 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 				w.WriteHeader(http.StatusNotModified)
 				return
 			}
+		}
+		if rules != nil {
+			mustEncode(t, w, rules)
+			return
 		}
 		mustEncode(t, w, []any{
 			map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}},
