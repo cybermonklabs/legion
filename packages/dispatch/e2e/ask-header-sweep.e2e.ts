@@ -264,14 +264,17 @@ function frameBoxes<Name extends string>(
 async function holdsQuestion(host: Locator, what: string, person = false): Promise<void> {
   await holdsTogether(frameSweeps(host, what, { person }));
   const head = frameHead(host);
+  // The card and byline sweep already settled the open row at its host width.
   const phoneStrip = (await readingView(host.page()).count()) > 0;
   const issue = head.locator("[data-ask-head-issue]");
   if (phoneStrip) await expect(issue).toHaveCount(0);
   else await expect(issue).toBeVisible();
+  // Read the drawn host's width to include it in the geometry sweep.
   const widest = Math.max(WIDEST, Math.round(await hostWidth(head, headFields())));
   const widths: number[] = [];
   for (let width = NARROWEST; width < widest; width += 4) widths.push(width);
   widths.push(widest);
+  // The open card is already visible; each requested width is measured in place.
   const readings = await frameBoxes(head, widths, {
     byline: BYLINE,
     controls: "[data-ask-head-controls]",
@@ -1032,12 +1035,14 @@ async function holdsMenuCopy(
     byline: BYLINE,
     copy: "[data-ask-more-menu] [data-copy-ref] button",
   };
+  // The open menu and visible copy button establish the baseline before the press.
   const before = await frameBoxes(head, widths, fields);
   await copy.click();
   const feedback = menu.locator(fails ? FAILED_COPY : COPIED);
   if (fails) {
     await expect(feedback).toContainText("Copy failed");
     await expectSelectableReference(feedback, reference ?? "", what);
+    // The displayed refusal is settled; these boxes measure its fit at each width.
     const positions = await frameBoxes(head, widths, {
       copy: fields.copy,
       failure: `[data-ask-more-menu] ${FAILED_COPY}`,
@@ -1104,11 +1109,14 @@ async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Pro
   await header.locator(HEAD_MORE).click();
   const copy = header.getByRole("menuitem", { name: /^Copy reference / });
   const copyBox = { copy: "[data-ask-more-menu] [data-copy-ref] button" };
+  await expect(copy).toBeVisible();
+  // The visible menu item is the baseline before the clipboard refusal.
   const beforeCopy = await frameBoxes(header, widths, copyBox);
   await copy.click();
   const words = header.locator(FAILED_COPY);
   await expect(words).toContainText("Copy failed");
   const after = await holdsAt(header, drawn, widths, `${what}, its copy failed`);
+  // The refusal is visible and measured at both widths before comparing its boxes.
   const afterCopy = await frameBoxes(header, widths, {
     ...copyBox,
     failure: `[data-ask-more-menu] ${FAILED_COPY}`,
@@ -1159,6 +1167,7 @@ async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Pro
         .toBeLessThanOrEqual(1);
     }
   }
+  // The open header stood through the sweep, so read its unchanged reference.
   const reference = await header.getAttribute("data-ask-copy");
   expect(reference, `${what}: the header's reference`).not.toBeNull();
   await expectSelectableReference(words, reference ?? "", what);
@@ -1236,6 +1245,8 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
     copy: "[data-ask-more-menu] [data-copy-ref] button",
     head: "header[data-ask-header]",
   };
+  await expect(copy).toBeVisible();
+  // The visible copy item and header provide the baseline before the press.
   const beforeCopy = await frameBoxes(header, widths, copyBox);
   await copy.click();
   const status = header.locator('[data-copy-status="copied"]');
@@ -1244,6 +1255,7 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
   // whether or not the control draws its mark.
   const marked = await header.locator("[data-copy-ref] button [data-copy-mark]").isVisible();
   const after = await read("while it says Copied");
+  // Copied is already shown; this samples the native block before the feedback expires.
   const afterCopy = await frameBoxes(header, widths, copyBox);
   for (const [index, { copy: to, head }] of afterCopy.entries()) {
     const from = beforeCopy[index];

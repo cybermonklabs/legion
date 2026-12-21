@@ -324,9 +324,9 @@ function AskByline({
         className="flex min-w-0 flex-wrap items-start gap-x-2"
         data-byline-line=""
       >
-        {/* Give the age its natural width before the name; both can still wrap at the narrowest width. */}
+        {/* Reserve the age before wrapping the name. In a narrow card, move the whole age below it. */}
         <span
-          className={`inline-grid min-h-(--byline-box) min-w-0 max-w-full items-baseline gap-x-2 @max-[24rem]/ask-body:gap-x-1 ${author.id === "" ? "grid-cols-1" : "grid-cols-[minmax(min-content,1fr)_auto]"}`}
+          className={`inline-grid min-h-(--byline-box) min-w-0 max-w-full items-baseline gap-x-2 @max-[24rem]/ask-body:gap-x-1 ${author.id === "" ? "grid-cols-1" : "grid-cols-[minmax(min-content,1fr)_auto] @max-[20rem]/ask-body:grid-cols-1"}`}
           data-byline-provenance=""
         >
           {author.id === "" ? null : (
@@ -337,14 +337,17 @@ function AskByline({
               {named}
             </span>
           )}
-          <span className="inline-flex min-w-min items-baseline gap-x-2 @max-[24rem]/ask-body:gap-x-1">
+          <span className="inline-flex min-w-min items-baseline gap-x-2 whitespace-nowrap @max-[24rem]/ask-body:gap-x-1">
             <span
-              className="inline-flex min-h-(--byline-box) items-center"
+              className="inline-flex min-h-(--byline-box) items-center @max-[20rem]/ask-body:min-h-0"
               data-byline-asked=""
               {...marks?.pageChrome}
             >
               {author.id === "" ? null : (
-                <span aria-hidden="true" className="mr-2 @max-[24rem]/ask-body:mr-1">
+                <span
+                  aria-hidden="true"
+                  className="mr-2 @max-[24rem]/ask-body:mr-1 @max-[20rem]/ask-body:hidden"
+                >
                   ·
                 </span>
               )}

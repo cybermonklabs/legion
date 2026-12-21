@@ -3,8 +3,9 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { patchIssue } from "./api";
 import { type Seeded, seedProject, seedSurface } from "./ask-card";
 import { expectDesignAudits } from "./design-audits";
-import { peekTrigger } from "./inbox-drawer";
+import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, readingView, selectRow } from "./inbox-pane";
+import { settledState } from "./settled";
 
 export const HEAD_WIDTHS = [1440, 1024, 390] as const;
 export type HeadSurface =
@@ -59,14 +60,7 @@ export async function openCardHead(
     case "drawer": {
       await page.goto(`/issues/${seed.issueKey}`);
       await peekTrigger(page).click();
-      const row = page
-        .getByRole("dialog", { name: "Inbox" })
-        .locator(`[data-inbox-row="${seed.askId}"]`)
-        .first();
-      await expect(row).toBeVisible();
-      if (!(await row.locator(`[data-ask-card="${seed.askId}"]`).isVisible())) {
-        await row.locator("time").first().click();
-      }
+      const row = await openDrawerRow(page, seed.askId);
       await expect(card).toBeVisible();
       return row;
     }
@@ -87,7 +81,11 @@ export async function openCardHead(
       const toggle = page
         .getByTestId("margin-sheet")
         .getByRole("button", { name: /^Open review panel/ });
-      if (await toggle.isVisible()) await toggle.click();
+      const state = await settledState("review margin", [
+        ["open", card],
+        ["closed", toggle],
+      ]);
+      if (state === "closed") await toggle.click();
       break;
     }
     case "block":
@@ -101,6 +99,7 @@ export async function openCardHead(
 
 async function box(locator: Locator) {
   await expect(locator).toBeVisible();
+  // The locator is already visible; the box is the geometry being measured.
   const measured = await locator.boundingBox();
   if (measured === null) throw new Error("A visible head place had no box");
   return measured;

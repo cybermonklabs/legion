@@ -11,11 +11,8 @@ import {
   withOpenedAsk,
 } from "./api";
 import { keptRewrite, OPTIONS, rewriteRule, seedProject, seedSurface } from "./ask-card";
-import { registerCardHeadDetailRealTests } from "./ask-card-head-fixes-detail";
-import {
-  registerCardHeadLayoutReal,
-  registerCardHeadLiveLayout,
-} from "./ask-card-head-fixes-layout";
+import { cardHeadDetailLiveChecks } from "./ask-card-head-fixes-detail";
+import { cardHeadLayoutChecks, checkLiveDecision } from "./ask-card-head-fixes-layout";
 import {
   auditCardHead,
   DOCUMENT_HEAD_SURFACES,
@@ -38,9 +35,34 @@ const agent = {
   as: "agent" as const,
 };
 test.use({ screenshot: "off" });
-registerCardHeadLiveLayout();
-registerCardHeadLayoutReal();
-registerCardHeadDetailRealTests();
+
+// SLOW(>=2s): opens the synchronized decision editor at three widths.
+test(
+  "row 13: the Inbox decision draws the byline above the live editor's question @phone",
+  ({ page }, info) => checkLiveDecision(page, info)
+);
+
+const layout = cardHeadLayoutChecks();
+test.describe("card head layout in documents", () => {
+  // Control: move priority to the right end of the issue line.
+  test(
+    "row 3: priority and urgency stand side by side in the margin and ask block @phone",
+    ({ page }, info) => layout.documentPriority(page, info)
+  );
+  // Control: repeat the kind in the byline.
+  test(
+    "row 13: the document margin and ask block draw their kind once @phone",
+    ({ page }, info) => layout.documentKinds(page, info)
+  );
+});
+
+const detail = cardHeadDetailLiveChecks();
+test("c-fixes 21: Answer and Change answer in Decisions write to Dispatch @phone", async ({
+  page,
+}) => {
+  test.slow();
+  await detail.writeDecisionAnswers(page);
+});
 
 async function inboxCard(page: Page, id: string, rowId = id): Promise<Locator> {
   await page.goto("/?assignee=everyone");
@@ -182,6 +204,7 @@ test("issue thread lists show the viewer's saved snooze", async ({ page }) => {
 
 async function position(part: Locator): Promise<number> {
   await expect(part).toBeVisible();
+  // The part is already visible; the box records its drawn position.
   const box = await part.boundingBox();
   if (box === null) throw new Error("the visible card part had no box");
   return box.y;

@@ -1326,7 +1326,10 @@ test("on a phone an approval of one document draws its chip in the item, which o
       "Awaiting approval"
     );
     const question = approvalItem(page).getByTestId("pane-approval-question");
+    await expect(question).toBeVisible();
+    // The question is visible; its box measures where the approval chip starts.
     const questionBox = await question.boundingBox();
+    // The chip is visible and named; its box measures the same layout.
     const chipBox = await chip.boundingBox();
     expect(questionBox, "the item's question has a visible box").not.toBeNull();
     expect(chipBox, "the item's approval chip has a visible box").not.toBeNull();

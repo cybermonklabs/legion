@@ -22,8 +22,7 @@ import {
 } from "./inbox-threads";
 import { nodeRow, nodeRows } from "./issue-page-g";
 import { sessionIds } from "./session-ids";
-import { stubbed } from "./stub/stub-test";
-import { test as realTest } from "./test";
+import { settledState } from "./settled";
 
 const writer = {
   actor: { id: "head-detail-writer", kind: "session" as const },
@@ -42,7 +41,7 @@ const replies = [
   "Reply 1: the floor was measured again this week.",
   "Reply 2: the offer still holds for the quarter.",
   "Reply 3: the mirror is ready for the move.",
-];
+] as const;
 
 async function projectIssue(title: string) {
   await createProject({ key: "DETAIL", name: "Card head detail" });
@@ -65,8 +64,13 @@ function card(scope: Page | Locator, id: string): Locator {
   return scope.locator(`[data-ask-card="${id}"]`).filter({ visible: true }).first();
 }
 
-export function registerCardHeadDetailStubTests(): void {
-  const threadsTest = stubbed(async () => {
+type DetailArgs<Seed extends () => Promise<unknown>> = {
+  page: Page;
+  scene: Awaited<ReturnType<Seed>>;
+};
+
+export function cardHeadDetailChecks() {
+  async function seedThreads() {
     await setLiveSessions([THREAD_SESSION]);
     const issue = await projectIssue("The mirror's nightly window");
     const firstReply = "The mirror's window moved an hour later last night.";
@@ -79,13 +83,10 @@ export function registerCardHeadDetailStubTests(): void {
         { first: firstAgent, glyph: "✦", kind: "Agent message", row: agentRowId(agent) },
       ],
     };
-  });
-  threadsTest.use({ screenshot: "off" });
-
-  // Control: repeat the thread's first message in its head.
-  threadsTest(
-    "c-fixes 19: reply and agent message heads name their kind without repeating the first message @phone",
-    async ({ page, scene }) => {
+  }
+  const threads = {
+    seed: seedThreads,
+    async read({ page, scene }: DetailArgs<typeof seedThreads>) {
       await holdReadMarks(page);
       for (const width of [1440, 390]) {
         await page.setViewportSize({ width, height: 900 });
@@ -101,10 +102,10 @@ export function registerCardHeadDetailStubTests(): void {
           await expect(pane.getByText(thread.first, { exact: true })).toHaveCount(1);
         }
       }
-    }
-  );
+    },
+  };
 
-  const decisionsTest = stubbed(async () => {
+  async function seedDecisions() {
     const issue = await projectIssue(decisionIssueTitle);
     const open = await createAsk(
       issue.key,
@@ -132,8 +133,7 @@ export function registerCardHeadDetailStubTests(): void {
     );
     const long = await createAsk(issue.key, { question: longQuestion, urgency: "low" }, writer);
     return { issue: issue.key, open: open.id, answered: answered.id, long: long.id };
-  });
-  decisionsTest.use({ screenshot: "off" });
+  }
 
   /** Reads actual text boxes, including clipping by ancestors, rather than just DOM text. */
   async function textCut(scope: Locator): Promise<string[]> {
@@ -248,7 +248,11 @@ export function registerCardHeadDetailStubTests(): void {
       const thread = own.getByRole("region", { name: "Replies" });
       await expect(thread.getByText("3 replies", { exact: true })).toBeVisible();
       const earlier = own.getByRole("button", { name: /^Show \d+ earlier repl/ });
-      if (await earlier.isVisible()) await earlier.click();
+      const shown = await settledState("the three seeded replies", [
+        ["collapsed", earlier],
+        ["expanded", thread.getByText(replies[0], { exact: true })],
+      ]);
+      if (shown === "collapsed") await earlier.click();
       for (const reply of replies) {
         const text = own.getByText(reply, { exact: true });
         await expect(text).toBeVisible();
@@ -274,10 +278,9 @@ export function registerCardHeadDetailStubTests(): void {
     }
   }
 
-  // Controls: restore the cut Decisions row, or clip the question, an option, a reply or the answer.
-  decisionsTest(
-    "c-fixes 21: Decisions and Inbox draw the same complete question cards @phone",
-    async ({ page, scene }) => {
+  const decisions = {
+    seed: seedDecisions,
+    async read({ page, scene }: DetailArgs<typeof seedDecisions>) {
       await holdReadMarks(page);
       for (const width of [1440, 390]) {
         await page.setViewportSize({ width, height: 900 });
@@ -294,6 +297,7 @@ export function registerCardHeadDetailStubTests(): void {
           const pane = await openInbox(page, item.row);
           await readDecisionCard(pane, item.id, scene.issue, item.question, item.state);
         }
+        // Check the same uncut cards in Decisions, including both answer controls.
         await page.goto(`/issues/${scene.issue}/decisions?issue_page=new`);
         await expect(nodeRows(page).first()).toBeVisible();
         for (const item of [
@@ -317,14 +321,14 @@ export function registerCardHeadDetailStubTests(): void {
           answered.getByRole("button", { name: "Save answer", exact: true })
         ).toBeVisible();
       }
-    }
-  );
+    },
+  };
 
   const names = {
     askedBack: "Legion reviewer HAC-1196: the header and the ask card, reads",
     open: "Legion planner HAC-1196: the header and the ask cards, drawn",
   } as const;
-  const namedTest = stubbed(async () => {
+  async function seedNames() {
     const back = { session_id: sessionIds.reviewer, title: names.askedBack, last_seen: Date.now() };
     const open = { session_id: sessionIds.planner, title: names.open, last_seen: Date.now() };
     await setLiveSessions([back, open]);
@@ -370,8 +374,7 @@ export function registerCardHeadDetailStubTests(): void {
       })
       .toEqual({ state: "open", waiting: "agent", author: open.session_id, turn: "agent" });
     return { issue: issue.key, askedBack: askedBack.id, open: waiting.id };
-  });
-  namedTest.use({ screenshot: "off" });
+  }
 
   /** Every word's rectangles expose breaks and clipping, including breaks inside the issue key. */
   async function bylineReading(byline: Locator) {
@@ -440,6 +443,7 @@ export function registerCardHeadDetailStubTests(): void {
     await expect(author).toBeVisible();
     await expect(author).toContainText(asker);
     await expect(byline.getByRole("button", { name: asker, exact: true })).toBeVisible();
+    // The named control is visible; word rectangles are the measurement this row asserts.
     const read = await bylineReading(byline);
     expect(read.broken, "no word or issue key breaks").toEqual([]);
     expect(read.clipped, "the asker's name is never clipped or ellipsized").toEqual([]);
@@ -526,10 +530,9 @@ export function registerCardHeadDetailStubTests(): void {
     return { wrapped: read.lineStarts.length > 1, cut: readChip.cut };
   }
 
-  // Controls: break the asker's issue key, ellipsize the asker, or wrap Asked of to two lines.
-  namedTest(
-    "c-fixes 25: long agent names stay whole in bylines and Asked of stays on one cut line @phone",
-    async ({ page, scene }) => {
+  const namesCase = {
+    seed: seedNames,
+    async read({ page, scene }: DetailArgs<typeof seedNames>) {
       await page.setViewportSize({ width: 390, height: 900 });
       await holdReadMarks(page);
       const readings: { wrapped: boolean; cut: boolean }[] = [];
@@ -590,10 +593,10 @@ export function registerCardHeadDetailStubTests(): void {
         names.askedBack,
         names.open
       );
-    }
-  );
+    },
+  };
 
-  const drawerTest = stubbed(async () => {
+  async function seedDrawer() {
     const issue = await projectIssue("Four drawer questions");
     const questions = ["Which image?", "Which mirror?", "Which window?", "Which floor?"];
     const asks = [];
@@ -602,82 +605,68 @@ export function registerCardHeadDetailStubTests(): void {
       asks.push({ id: ask.id, question });
     }
     return { issue: issue.key, asks };
-  });
-  drawerTest.use({ screenshot: "off" });
-
-  for (const [width, touch] of [
-    [1440, false],
-    [390, true],
-  ] as const) {
-    drawerTest.describe(`drawer mark at ${width}`, () => {
-      drawerTest.use({ hasTouch: touch });
-      // Control: omit the closed row's mark checkbox as eaf689bd did.
-      drawerTest(
-        `c-fixes: closed drawer rows can be marked and the open row regains its mark ${touch ? "@phone @phone-only" : ""}`,
-        async ({ page, scene }) => {
-          await page.setViewportSize({ width, height: 900 });
-          await page.goto(`/issues/${scene.issue}`);
-          const trigger = peekTrigger(page);
-          if (touch) await trigger.tap();
-          else await trigger.click();
-          const panel = drawer(page);
-          await expect(panel).toBeVisible();
-          expect(scene.asks).toHaveLength(4);
-          const shownRows = panel.locator("[data-inbox-row]");
-          await expect(shownRows).toHaveCount(4);
-          const secondId = await shownRows.nth(1).getAttribute("data-inbox-row");
-          const second = scene.asks.find((item) => item.id === secondId);
-          if (!second) throw new Error("The second drawer row is not a seeded question");
-          const row = (id: string) => panel.locator(`[data-inbox-row="${id}"]`).first();
-          const check = (item: { id: string; question: string }) =>
-            row(item.id).getByRole("checkbox");
-          const openTarget = row(second.id).locator("time").first();
-          if (touch) await openTarget.tap();
-          else await openTarget.click();
-          await expect(card(row(second.id), second.id)).toBeVisible();
-          await expect(row(second.id).getByRole("checkbox")).toHaveCount(0);
-          for (const item of scene.asks.filter((ask) => ask.id !== second.id)) {
-            const mark = check(item);
-            if (!touch) await row(item.id).hover();
-            if (touch) await mark.tap();
-            else await mark.click();
-            await expect(mark).toHaveAccessibleName(
-              new RegExp(`^Select .+: ${item.question.replace("?", "\\?")}$`)
-            );
-            await expect(mark).toBeChecked();
-            await expect(panel.getByText("1 selected", { exact: true })).toBeVisible();
-            if (touch) await mark.tap();
-            else await mark.click();
-            await expect(mark).not.toBeChecked();
-          }
-          const collapse = row(second.id).locator("[data-byline-asked]").first();
-          if (touch) await collapse.tap();
-          else await collapse.click();
-          if (!touch) await row(second.id).hover();
-          if (touch) await check(second).tap();
-          else await check(second).click();
-          await expect(check(second)).toHaveAccessibleName(
-            new RegExp(`^Select .+: ${second.question.replace("?", "\\?")}$`)
-          );
-          await expect(check(second)).toBeChecked();
-          await expect(panel.getByText("1 selected", { exact: true })).toBeVisible();
-        }
-      );
-    });
   }
+  const drawerCase = {
+    seed: seedDrawer,
+    async read({ page, scene }: DetailArgs<typeof seedDrawer>, width: number, touch: boolean) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`/issues/${scene.issue}`);
+      const trigger = peekTrigger(page);
+      if (touch) await trigger.tap();
+      else await trigger.click();
+      const panel = drawer(page);
+      await expect(panel).toBeVisible();
+      expect(scene.asks).toHaveLength(4);
+      const shownRows = panel.locator("[data-inbox-row]");
+      await expect(shownRows).toHaveCount(4);
+      // All four rows are drawn; the second row is chosen from the visible order.
+      const secondId = await shownRows.nth(1).getAttribute("data-inbox-row");
+      const second = scene.asks.find((item) => item.id === secondId);
+      if (!second) throw new Error("The second drawer row is not a seeded question");
+      const row = (id: string) => panel.locator(`[data-inbox-row="${id}"]`).first();
+      const check = (item: { id: string; question: string }) => row(item.id).getByRole("checkbox");
+      const openTarget = row(second.id).locator("time").first();
+      if (touch) await openTarget.tap();
+      else await openTarget.click();
+      await expect(card(row(second.id), second.id)).toBeVisible();
+      await expect(row(second.id).getByRole("checkbox")).toHaveCount(0);
+      for (const item of scene.asks.filter((ask) => ask.id !== second.id)) {
+        const mark = check(item);
+        if (!touch) await row(item.id).hover();
+        if (touch) await mark.tap();
+        else await mark.click();
+        await expect(mark).toHaveAccessibleName(
+          new RegExp(`^Select .+: ${item.question.replace("?", "\\?")}$`)
+        );
+        await expect(mark).toBeChecked();
+        await expect(panel.getByText("1 selected", { exact: true })).toBeVisible();
+        if (touch) await mark.tap();
+        else await mark.click();
+        await expect(mark).not.toBeChecked();
+      }
+      const collapse = row(second.id).locator("[data-byline-asked]").first();
+      if (touch) await collapse.tap();
+      else await collapse.click();
+      if (!touch) await row(second.id).hover();
+      if (touch) await check(second).tap();
+      else await check(second).click();
+      await expect(check(second)).toHaveAccessibleName(
+        new RegExp(`^Select .+: ${second.question.replace("?", "\\?")}$`)
+      );
+      await expect(check(second)).toBeChecked();
+      await expect(panel.getByText("1 selected", { exact: true })).toBeVisible();
+    },
+  };
 
-  const phoneIssueTest = stubbed(async () => {
+  async function seedPhoneIssue() {
     const title = "Ledger window";
     const issue = await projectIssue(title);
     const ask = await createAsk(issue.key, { question: "Does the window hold?" }, writer);
     return { id: ask.id, key: issue.key, title };
-  });
-  phoneIssueTest.use({ screenshot: "off" });
-
-  // Control: remove the issue from the phone reading strip, as in triage fix 4.
-  phoneIssueTest(
-    "triage 4: the phone reading view names its issue @phone",
-    async ({ page, scene }) => {
+  }
+  const phoneIssue = {
+    seed: seedPhoneIssue,
+    async read({ page, scene }: DetailArgs<typeof seedPhoneIssue>) {
       await page.setViewportSize({ width: 390, height: 900 });
       await openInbox(page, scene.id);
       const strip = readingView(page).locator("[data-inbox-reading-bar]");
@@ -688,15 +677,14 @@ export function registerCardHeadDetailStubTests(): void {
       await expect(issue).toContainText(scene.title);
       await expect(issue).toHaveAccessibleName(new RegExp(`${scene.key}.*${scene.title}`));
       await expect(card(inboxPane(page), scene.id).locator("[data-issue-unit]")).toHaveCount(0);
-    }
-  );
+    },
+  };
+  return { decisions, drawerCase, namesCase, phoneIssue, threads };
 }
 
-export function registerCardHeadDetailRealTests(): void {
-  realTest(
-    "c-fixes 21: Answer and Change answer in Decisions write to Dispatch @phone",
-    async ({ page }) => {
-      realTest.slow();
+export function cardHeadDetailLiveChecks() {
+  return {
+    async writeDecisionAnswers(page: Page) {
       const issue = await projectIssue("The ledger's decisions write their answers");
       for (const width of [1440, 390]) {
         const open = await createAsk(
@@ -752,6 +740,6 @@ export function registerCardHeadDetailRealTests(): void {
         ]);
         await expect(answeredRow).toContainText(changed);
       }
-    }
-  );
+    },
+  };
 }
