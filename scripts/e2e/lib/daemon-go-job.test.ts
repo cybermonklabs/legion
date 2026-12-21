@@ -59,7 +59,10 @@ const straceInputs = "a".repeat(64);
 const straceDigest = "b".repeat(64);
 const customTimeFlag = /--custom-time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/;
 const normalizedCopyCalls = (calls: string) =>
-  readFileSync(calls, "utf8").replaceAll(new RegExp(customTimeFlag.source, "g"), "--custom-time=<time>");
+  readFileSync(calls, "utf8").replaceAll(
+    new RegExp(customTimeFlag.source, "g"),
+    "--custom-time=<time>"
+  );
 /** Where the fixture bucket keeps that recorder: one place for every project's client. */
 const straceStore = `gs://example/out/builds/prepush-strace/${straceInputs}`;
 
@@ -1152,6 +1155,7 @@ function runSharedCopy(
     kind?: "legion-snapshot" | "gomodcache";
     liveContents: string | null;
     refreshFails?: boolean;
+    racingWriter?: boolean;
   }
 ) {
   const dir = scratch();
@@ -1181,10 +1185,11 @@ function runSharedCopy(
     join(bin, "gcloud"),
     `#!/bin/bash
 printf '%s\\n' "$*" >> "$CALLS"
+regional_generation=$(cat "$REGIONAL_FILE.gen" 2>/dev/null || echo 12)
 if [ "$1 $2 $3" = "storage objects describe" ]; then
   [ "$5" = '--format=value(generation)' ] || exit 2
   case "$4" in
-    "$REGIONAL") [ -f "$REGIONAL_FILE" ] && echo 12;;
+    "$REGIONAL") [ -f "$REGIONAL_FILE" ] && echo "$regional_generation";;
     "$CLIENT_OBJECT") [ -f "$LIVE_FILE" ] && echo 19;;
     *) exit 2;;
   esac
@@ -1193,7 +1198,7 @@ fi
 if [ "$1 $2 $3" = "storage objects update" ]; then
   [ "$#" -eq 6 ] && [[ $5 =~ ^${customTimeFlag.source}$ ]] || exit 2
   case "$4 $6" in
-    "$REGIONAL#12 --if-generation-match=12"|"$CLIENT_OBJECT#19 --if-generation-match=19");;
+    "$REGIONAL#$regional_generation --if-generation-match=$regional_generation"|"$CLIENT_OBJECT#19 --if-generation-match=19");;
     *) exit 2;;
   esac
   [ "$REFRESH_FAILS" = 0 ]
@@ -1202,14 +1207,19 @@ fi
 [ "$1" = storage ] && [ "$2" = cp ] || exit 2
 shift 2
 case "$1" in
-  "$REGIONAL"|"$REGIONAL#12") cp "$REGIONAL_FILE" "$2";;
+  "$REGIONAL"|"$REGIONAL#$regional_generation") cp "$REGIONAL_FILE" "$2";;
   "$CLIENT_OBJECT#7")
     [ -f "$CLIENT_FILE" ] || exit 44
+    if [ "$RACING_WRITER" = 1 ]; then
+      cp "$CLIENT_FILE" "$REGIONAL_FILE"
+      echo 14 > "$REGIONAL_FILE.gen"
+    fi
     cp "$CLIENT_FILE" "$2";;
   "$CLIENT_OBJECT"|"$CLIENT_OBJECT#19")
     [ -f "$LIVE_FILE" ] || exit 44
     cp "$LIVE_FILE" "$2";;
-  --if-generation-match=0)
+  --if-generation-match=*)
+    match=\${1#*=}
     [ "$2" = "--custom-metadata=sha256=$DIGEST" ] || exit 2
     shift 2
     if [ "$MANAGED" = refresh ]; then
@@ -1219,43 +1229,43 @@ case "$1" in
     [ "$#" -eq 2 ] && [ "$2" = "$REGIONAL" ] || exit 2
     cp "$1" "$UPLOADED" || exit 2
     [ "$MANAGED" = refresh ] || exit 1
+    if [ ! -f "$REGIONAL_FILE" ]; then regional_generation=0; fi
+    [ "$match" = "$regional_generation" ] || exit 44
+    cp "$1" "$REGIONAL_FILE" || exit 2
+    echo 13 > "$REGIONAL_FILE.gen"
     ;;
   *) exit 2;;
 esac
 `,
     { mode: 0o755 }
   );
-  const result = Bun.spawnSync(
-    [
-      "bash",
-      join(root, "scripts/e2e/lib/daemon-go-job-shared.sh"),
-      object,
-      "7",
-      sha,
-      output,
-      ...(managed ? ["refresh"] : []),
-    ],
-    {
-      env: {
-        ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
-        BUILD_IO_BUCKET: "regional-bucket",
-        CALLS: calls,
-        REGIONAL: regional,
-        REGIONAL_FILE: regionalFile,
-        CLIENT_OBJECT: object,
-        CLIENT_FILE: clientFile,
-        LIVE_FILE: liveFile,
-        MANAGED: managed ? "refresh" : "",
-        REFRESH_FAILS: options?.refreshFails ? "1" : "0",
-        DIGEST: sha,
-        UPLOADED: uploaded,
-      },
-      stdout: "pipe",
-      stderr: "pipe",
-    }
-  );
-  return { result, object, regional, sha, output, uploaded, calls, good };
+  const args = [
+    "bash",
+    join(root, "scripts/e2e/lib/daemon-go-job-shared.sh"),
+    object,
+    "7",
+    sha,
+    output,
+    ...(managed ? ["refresh"] : []),
+  ];
+  const env = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+    BUILD_IO_BUCKET: "regional-bucket",
+    CALLS: calls,
+    REGIONAL: regional,
+    REGIONAL_FILE: regionalFile,
+    CLIENT_OBJECT: object,
+    CLIENT_FILE: clientFile,
+    LIVE_FILE: liveFile,
+    MANAGED: managed ? "refresh" : "",
+    REFRESH_FAILS: options?.refreshFails ? "1" : "0",
+    RACING_WRITER: options?.racingWriter ? "1" : "0",
+    DIGEST: sha,
+    UPLOADED: uploaded,
+  };
+  const readCopy = () => Bun.spawnSync(args, { env, stdout: "pipe", stderr: "pipe" });
+  return { result: readCopy(), readCopy, object, regional, sha, output, uploaded, calls, good };
 }
 
 test("a valid regional shared copy avoids reading the client object", () => {
@@ -1291,22 +1301,34 @@ test.each([
   }
 );
 
-test("a corrupt managed regional copy is discarded even after its generation was renewed", () => {
-  const run = runSharedCopy("bad regional bytes\n", "trusted shared bytes\n", {
-    kind: "gomodcache",
-    liveContents: null,
-  });
-  expect(run.result.exitCode).toBe(0);
-  expect(readFileSync(run.output, "utf8")).toBe(run.good);
-  expect(normalizedCopyCalls(run.calls)).toBe(
-    `storage objects describe ${run.regional} --format=value(generation)\n` +
-      `storage objects update ${run.regional}#12 --custom-time=<time> --if-generation-match=12\n` +
-      `storage cp ${run.regional}#12 ${run.output}\n` +
-      `storage cp ${run.object}#7 ${run.output}\n` +
-      `storage cp --if-generation-match=0 --custom-metadata=sha256=${run.sha} --custom-time=<time> ${run.output} ${run.regional}\n`
-  );
-  expect(readFileSync(run.uploaded, "utf8")).toBe(run.good);
-});
+test.each([
+  ["when the corrupt generation is still live", false, 13],
+  ["without replacing a concurrently repaired generation", true, 14],
+] as const)(
+  "a second managed regional read uses the verified cache %s",
+  (_, racingWriter, next) => {
+    const run = runSharedCopy("bad regional bytes\n", "trusted shared bytes\n", {
+      kind: "gomodcache",
+      liveContents: null,
+      racingWriter,
+    });
+    expect(run.result.exitCode).toBe(0);
+    expect(readFileSync(run.output, "utf8")).toBe(run.good);
+    rmSync(run.output);
+    expect(run.readCopy().exitCode).toBe(0);
+    expect(readFileSync(run.output, "utf8")).toBe(run.good);
+    expect(normalizedCopyCalls(run.calls)).toBe(
+      `storage objects describe ${run.regional} --format=value(generation)\n` +
+        `storage objects update ${run.regional}#12 --custom-time=<time> --if-generation-match=12\n` +
+        `storage cp ${run.regional}#12 ${run.output}\n` +
+        `storage cp ${run.object}#7 ${run.output}\n` +
+        `storage cp --if-generation-match=12 --custom-metadata=sha256=${run.sha} --custom-time=<time> ${run.output} ${run.regional}\n` +
+        `storage objects describe ${run.regional} --format=value(generation)\n` +
+        `storage objects update ${run.regional}#${next} --custom-time=<time> --if-generation-match=${next}\n` +
+        `storage cp ${run.regional}#${next} ${run.output}\n`
+    );
+  }
+);
 
 test("a fixed copy returns the missing pinned version's status without reading the live object", () => {
   const run = runSharedCopy(null, null, { liveContents: "trusted shared bytes\n" });
@@ -1383,7 +1405,10 @@ test("a managed shared copy requests replay when neither source generation is re
 });
 
 test("a managed shared copy refuses a different digest from the current generation", () => {
-  const run = runSharedCopy(null, null, { kind: "gomodcache", liveContents: "replacement bytes\n" });
+  const run = runSharedCopy(null, null, {
+    kind: "gomodcache",
+    liveContents: "replacement bytes\n",
+  });
   expect(run.result.exitCode, run.result.stderr.toString()).toBe(1);
   expect(readFileSync(run.calls, "utf8")).toBe(
     `storage objects describe ${run.regional} --format=value(generation)\n` +

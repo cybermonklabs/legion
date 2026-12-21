@@ -3,7 +3,11 @@
 # a submitted Job already expects. Only snapshots and module archives use sliding expiry.
 set -euo pipefail
 object=$1 generation=$2 sha256=$3 file=$4 policy=${5:-fixed}
-check() { printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --status; }
+check() {
+  local actual
+  actual=$(sha256sum < "$file") || return 2
+  [ "${actual%% *}" = "$sha256" ]
+}
 current_generation() {
   local gen
   gen=$(gcloud storage objects describe "$1" --format='value(generation)') &&
@@ -25,7 +29,7 @@ if [ -n "${BUILD_IO_BUCKET:-}" ]; then
   fi
   regional="gs://$BUILD_IO_BUCKET/$name.sha256-$sha256"
 fi
-regional_read=$regional
+regional_read=$regional regional_generation='' refill_generation=0
 if [ -n "$regional" ] && [ "$policy" = refresh ]; then
   regional_read=''
   if regional_generation=$(current_generation "$regional" 2>/dev/null); then
@@ -34,9 +38,17 @@ if [ -n "$regional" ] && [ "$policy" = refresh ]; then
     regional_read="$regional#$regional_generation"
   fi
 fi
-if [ -n "$regional_read" ] && gcloud storage cp "$regional_read" "$file" 2>/dev/null && check; then
-  echo "shared input: $regional_read"
-  exit 0
+if [ -n "$regional_read" ] && gcloud storage cp "$regional_read" "$file" 2>/dev/null; then
+  check_status=0
+  check || check_status=$?
+  if [ "$check_status" -eq 0 ]; then
+    echo "shared input: $regional_read"
+    exit 0
+  fi
+  if [ "$check_status" -eq 1 ] && [ -n "$regional_generation" ]; then
+    # Repair the rejected version only if a concurrent writer has not already replaced it.
+    refill_generation=$regional_generation
+  fi
 fi
 source="$object#$generation"
 status=0 current=''
@@ -55,5 +67,5 @@ if [ -n "$current" ]; then
 fi
 echo "shared input: $source"
 if [ -n "$regional" ]; then
-  gcloud storage cp --if-generation-match=0 --custom-metadata="sha256=$sha256" "${time_flags[@]}" "$file" "$regional" 2>/dev/null || true
+  gcloud storage cp --if-generation-match="$refill_generation" --custom-metadata="sha256=$sha256" "${time_flags[@]}" "$file" "$regional" 2>/dev/null || true
 fi

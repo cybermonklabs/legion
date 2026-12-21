@@ -82,7 +82,8 @@ Before downloading a regional snapshot or module archive, the pod tries to renew
 A failed upload or renewal does not prevent the pod from using verified bytes.
 The NATS server copy still uses its source object name followed by `.sha256-<digest>`.
 On a regional miss or digest mismatch, the pod reads the submitted generation from the source bucket.
-If that download fails, the pod pins the current snapshot or module generation, verifies its bytes against the digest in the Job, and tries to renew that generation.
+After a regional snapshot or module digest mismatch, the pod uses verified source bytes to replace the corrupt generation only if it is still live.
+If the submitted generation's download fails, the pod pins the current snapshot or module generation, verifies its bytes against the digest in the Job, and tries to renew that generation.
 The pod stops without a cache-miss marker if either source download succeeds but its digest differs.
 If neither source generation is readable before tests start, the pod writes a cache-miss marker.
 The client submits at most one replacement Job within the original wait limit, and only when the marker matches the Job's sole failed pod and Kubernetes reports that pod's cache-miss exit.
