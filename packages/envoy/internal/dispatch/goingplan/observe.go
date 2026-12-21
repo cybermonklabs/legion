@@ -1,0 +1,262 @@
+package goingplan
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// Response is the status and body returned by the write route. It is not a
+// request to execute a change.
+type Response struct {
+	Status int
+	Body   json.RawMessage
+}
+
+// Observe reads the proposed change through the person's lookups when answer is
+// nil. Otherwise it takes the actual after value from the write's response and
+// retains the preflight observation; it never reads another writer's later state.
+func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (Observation, error) {
+	tool, args, err := fieldArguments(row)
+	if err != nil {
+		return Observation{}, err
+	}
+	if answer != nil {
+		return observeResponse(lookups, row, tool.Class, args, answer)
+	}
+	change, err := prepareFieldChange(ctx, lookups, row, tool, args, true)
+	if err != nil {
+		return Observation{}, err
+	}
+	shown := Observation{Fields: observedFields(row.Tool, tool.Class, args)}
+	var before, after any
+	switch tool.Class {
+	case goingtools.CreatePlain:
+		shown.Item = change.project
+		after = pickFields(change.body, "title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date")
+	case goingtools.Link:
+		shown.Item = change.ask.ID
+		if change.ask.IssueKey != nil {
+			shown.Issue = *change.ask.IssueKey
+		}
+		followers, err := readPlanItem[struct {
+			Followers *[]model.AskFollower `json:"followers"`
+		}](ctx, lookups, "ask_followers", change.ask.ID)
+		if err != nil {
+			return Observation{}, err
+		}
+		if followers.Followers == nil {
+			return Observation{}, fmt.Errorf("ask %s's read did not return its followers", change.ask.ID)
+		}
+		before = followingValue(slices.ContainsFunc(*followers.Followers, func(item model.AskFollower) bool {
+			return item.SessionID == lookups.SessionID
+		}))
+		after = followingValue(change.route.Method == http.MethodPut)
+	case goingtools.Claim, goingtools.Field:
+		issue := &change.issue
+		shown.Item, shown.Issue, shown.Claim = issue.Key, issue.Key, issueHolder(issue)
+		if tool.Class == goingtools.Claim {
+			before = shown.Claim
+			if change.route.Method == http.MethodPut {
+				after = lookups.Person
+			}
+		} else {
+			before = issueValues(issue, shown.Fields)
+			after = proposedIssueValues(issue, shown.Fields, change.body)
+		}
+	}
+	shown.Before, err = json.Marshal(before)
+	if err != nil {
+		return Observation{}, err
+	}
+	return observationAfter(shown, after)
+}
+
+func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args map[string]any, answer *Response) (Observation, error) {
+	shown := row.Observation
+	if shown.Item == "" {
+		return Observation{}, refusal("observe the change before reading its response")
+	}
+	shown.Fields = observedFields(row.Tool, class, args)
+	status := http.StatusOK
+	switch {
+	case class == goingtools.CreatePlain:
+		status = http.StatusCreated // An existing issue is not a created dependency.
+	case row.Tool == "dispatch_unfollow":
+		status = http.StatusNoContent
+	}
+	if answer.Status != status {
+		return Observation{}, fmt.Errorf("%s returned HTTP %d; expected %d", row.Tool, answer.Status, status)
+	}
+	if class == goingtools.Link {
+		if status == http.StatusOK {
+			var follower model.AskFollower
+			if err := json.Unmarshal(answer.Body, &follower); err != nil {
+				return Observation{}, fmt.Errorf("decode ask follower: %w", err)
+			}
+			if follower.SessionID == "" || follower.SessionID != lookups.SessionID {
+				return Observation{}, fmt.Errorf("follow response did not identify the bound session")
+			}
+		}
+		return observationAfter(shown, followingValue(status == http.StatusOK))
+	}
+	// The v2 PATCH and claim answers embed Issue, as does the create's
+	// response. The PATCH has no previous snapshot; Before stays the read.
+	var issue model.Issue
+	if err := json.Unmarshal(answer.Body, &issue); err != nil {
+		return Observation{}, fmt.Errorf("decode %s response: %w", row.Tool, err)
+	}
+	if issue.Key == "" {
+		return Observation{}, fmt.Errorf("%s response did not identify the issue", row.Tool)
+	}
+	if class == goingtools.CreatePlain {
+		if issue.Project != shown.Item {
+			return Observation{}, fmt.Errorf("create response project %q does not match %q", issue.Project, shown.Item)
+		}
+		shown.Item, shown.Issue, shown.Claim = issue.Key, issue.Key, issueHolder(&issue)
+		values := issueValues(&issue, observedFields(issueUpdate, goingtools.Field, args))
+		values["key"], values["title"], values["status"] = issue.Key, issue.Title, issue.Status
+		return observationAfter(shown, values)
+	}
+	if issue.Key != shown.Item || issue.Key != shown.Issue {
+		return Observation{}, fmt.Errorf("%s response issue %q does not match %q", row.Tool, issue.Key, shown.Item)
+	}
+	shown.Claim = issueHolder(&issue)
+	if class == goingtools.Claim {
+		return observationAfter(shown, shown.Claim)
+	}
+	return observationAfter(shown, issueValues(&issue, shown.Fields))
+}
+
+func observationAfter(shown Observation, value any) (Observation, error) {
+	after, err := json.Marshal(value)
+	if err != nil {
+		return Observation{}, err
+	}
+	shown.After = after
+	return shown, nil
+}
+
+func issueHolder(issue *model.Issue) *Holder {
+	if issue.Claim == nil {
+		return nil
+	}
+	return &Holder{Kind: issue.Claim.Actor.Kind, ID: issue.Claim.Actor.ID}
+}
+
+func followingValue(following bool) map[string]bool {
+	return map[string]bool{"following": following}
+}
+
+func observedFields(tool string, class goingtools.WriteClass, args map[string]any) []string {
+	switch class {
+	case goingtools.CreatePlain:
+		return []string{"issue"}
+	case goingtools.Claim:
+		return []string{"claim"}
+	case goingtools.Link:
+		return []string{"following"}
+	}
+	if tool != issueUpdate {
+		return []string{"blocked_by"}
+	}
+	var fields []string
+	for argument := range args {
+		field := argument
+		switch argument {
+		case "before", "after":
+			field = "rank"
+		case "labels_add":
+			field = "labels"
+		case "status", "title", "labels", "priority", "assignee", "route", "parent", "components",
+			"repo", "due_date", "external_links", "advances", "blocked_by":
+		default:
+			continue
+		}
+		if !slices.Contains(fields, field) {
+			fields = append(fields, field)
+		}
+	}
+	slices.Sort(fields)
+	return fields
+}
+
+func issueValues(issue *model.Issue, fields []string) map[string]any {
+	values := make(map[string]any, len(fields))
+	for _, field := range fields {
+		switch field {
+		case "title":
+			values[field] = issue.Title
+		case "status":
+			values[field] = issue.Status
+		case "priority":
+			values[field] = issue.Priority
+			values["resolved_priority"], values["priority_from"] = issue.ResolvedPriority, issue.PriorityFrom
+		case "labels":
+			values[field] = issue.Labels
+		case "assignee":
+			values[field] = issue.Assignee
+		case "route":
+			values[field] = issue.Route
+		case "parent":
+			values[field] = issue.Parent
+		case "blocked_by":
+			values[field] = issue.BlockedBy
+		case "components":
+			values[field] = issue.Components
+		case "repo":
+			values[field] = issue.Repo
+		case "due_date":
+			values[field] = issue.DueDate
+		case "external_links":
+			values[field] = issue.ExternalLinks
+		case "rank":
+			values[field] = issue.Rank
+		case "advances":
+			ids := make([]string, 0, len(issue.Advances))
+			for _, advance := range issue.Advances {
+				if !advance.Inherited {
+					ids = append(ids, advance.ID)
+				}
+			}
+			values[field] = map[string]any{"ids": ids, "revision": issue.AdvancesRevision}
+		}
+	}
+	return values
+}
+
+func proposedIssueValues(issue *model.Issue, fields []string, body map[string]any) map[string]any {
+	after := pickFields(body, fields...)
+	if added, ok := body["labels_add"].([]any); ok {
+		labels := append([]string{}, issue.Labels...)
+		for _, value := range added {
+			label := value.(string)
+			if !slices.Contains(labels, label) {
+				labels = append(labels, label)
+			}
+		}
+		after["labels"] = labels
+	}
+	if added, ok := body["needs_add"].([]string); ok {
+		blockers := append([]string{}, issue.BlockedBy...)
+		for _, key := range added {
+			if !slices.Contains(blockers, key) {
+				blockers = append(blockers, key)
+			}
+		}
+		after["blocked_by"] = blockers
+	}
+	if removed, ok := body["needs_remove"].([]string); ok {
+		blockers := append([]string{}, issue.BlockedBy...)
+		after["blocked_by"] = slices.DeleteFunc(blockers, func(key string) bool { return slices.Contains(removed, key) })
+	}
+	if ids, ok := body["advances"]; ok {
+		after["advances"] = map[string]any{"ids": ids}
+	}
+	return after
+}

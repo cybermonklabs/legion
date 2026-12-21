@@ -46,10 +46,10 @@ func TestE3ObserveFieldResponses(t *testing.T) {
 
 	for _, tc := range []struct {
 		name, tool, arguments string
-		current                model.Issue
-		answer                 any
-		fields                 []string
-		before, after          string
+		current               model.Issue
+		answer                any
+		fields                []string
+		before, after         string
 	}{
 		{"field values as read and returned", "dispatch_issue_update",
 			`{"issue":"acme/worker#42","title":"Proposed title","status":"testing","priority":1,"labels_add":["urgent"],"advances":["delivery"],"advances_revision":81}`,
@@ -82,7 +82,7 @@ func TestE3ObserveFieldResponses(t *testing.T) {
 			found[e3ReadKey{"issue", "DSP-17"}] = tc.current
 			lookups := newE3Lookups(t, found)
 			row := e3Row(tc.tool, tc.arguments)
-			shown, err := observeE3Red(e3Context(t), lookups, row, nil)
+			shown, err := Observe(e3Context(t), lookups, row, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,7 +94,7 @@ func TestE3ObserveFieldResponses(t *testing.T) {
 			row.Observation = shown
 			// An after observation comes from the route answer, not a later
 			// read that could see another writer's values.
-			landed, err := observeE3Red(e3Context(t), newE3Lookups(t, nil), row, &e3Answer{http.StatusOK, e3JSON(t, tc.answer)})
+			landed, err := Observe(e3Context(t), newE3Lookups(t, nil), row, &Response{http.StatusOK, e3JSON(t, tc.answer)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -120,7 +120,7 @@ func TestE3ObserveFollowerResponses(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		tool, before, after string
-		following            bool
+		following           bool
 	}{
 		{"dispatch_follow", `{"following":false}`, `{"following":true}`, false},
 		{"dispatch_unfollow", `{"following":true}`, `{"following":false}`, true},
@@ -135,18 +135,18 @@ func TestE3ObserveFollowerResponses(t *testing.T) {
 			found[e3ReadKey{"ask_followers", e3AskID}] = followersRead{Followers: followers}
 			row := e3Row(tc.tool, `{"ask":"ab12cd34"}`)
 			lookups := newE3Lookups(t, found)
-			shown, err := observeE3Red(e3Context(t), lookups, row, nil)
+			shown, err := Observe(e3Context(t), lookups, row, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			checkE3ObservedItem(t, shown, e3AskID, "DSP-17", []string{"following"})
 			checkE3JSON(t, "before", shown.Before, tc.before)
 			row.Observation = shown
-			answer := e3Answer{status: http.StatusNoContent}
+			answer := Response{Status: http.StatusNoContent}
 			if !tc.following {
-				answer = e3Answer{http.StatusOK, e3JSON(t, model.AskFollower{SessionID: e3Session})}
+				answer = Response{http.StatusOK, e3JSON(t, model.AskFollower{SessionID: e3Session})}
 			}
-			landed, err := observeE3Red(e3Context(t), newE3Lookups(t, nil), row, &answer)
+			landed, err := Observe(e3Context(t), newE3Lookups(t, nil), row, &answer)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -159,7 +159,7 @@ func TestE3ObservePlainCreateUsesReturnedKey(t *testing.T) {
 	t.Parallel()
 	row := e3Row("dispatch_issue", `{"project":"DSP","title":"New parent"}`)
 	lookups := newE3Lookups(t, e3ReadFixtures())
-	shown, err := observeE3Red(e3Context(t), lookups, row, nil)
+	shown, err := Observe(e3Context(t), lookups, row, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,11 +167,29 @@ func TestE3ObservePlainCreateUsesReturnedKey(t *testing.T) {
 	checkE3JSON(t, "before", shown.Before, `null`)
 	checkE3JSON(t, "after (proposed)", shown.After, `{"title":"New parent"}`)
 	row.Observation = shown
-	answer := e3Answer{http.StatusCreated, e3JSON(t, model.Issue{Key: "DSP-106", Project: "DSP", Number: 106, Title: "New parent", Status: "triage"})}
-	landed, err := observeE3Red(e3Context(t), newE3Lookups(t, nil), row, &answer)
+	answer := Response{http.StatusCreated, e3JSON(t, model.Issue{Key: "DSP-106", Project: "DSP", Number: 106, Title: "New parent", Status: "triage"})}
+	landed, err := Observe(e3Context(t), newE3Lookups(t, nil), row, &answer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkE3ObservedItem(t, landed, "DSP-106", "DSP-106", []string{"issue"})
 	checkE3JSON(t, "after (returned)", landed.After, `{"key":"DSP-106","title":"New parent","status":"triage"}`)
+}
+
+func TestE3ObserveRejectsUnsuccessfulCreate(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusOK, http.StatusConflict} {
+		row := e3Row("dispatch_issue", `{"project":"DSP","title":"New parent"}`)
+		lookups := newE3Lookups(t, e3ReadFixtures())
+		shown, err := Observe(e3Context(t), lookups, row, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.Observation = shown
+		answer := Response{status, e3JSON(t, model.Issue{Key: "DSP-106", Project: "DSP"})}
+		landed, err := Observe(e3Context(t), newE3Lookups(t, nil), row, &answer)
+		if err == nil || landed.Issue != "" {
+			t.Fatalf("status %d made a dependency resolvable: %+v, %v", status, landed, err)
+		}
+	}
 }

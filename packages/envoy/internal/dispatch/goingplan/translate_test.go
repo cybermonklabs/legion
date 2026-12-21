@@ -21,45 +21,16 @@ const (
 	e3Session   = "c7afd638-5b1b-45cb-8e76-7e4c987f4681"
 )
 
-// The reads are already bound to the person. The callback has no way to
-// dispatch a write or substitute a different person's credential.
-type e3Lookups struct {
-	person  Holder
-	session string
-	read    func(context.Context, string, string) (json.RawMessage, error)
-}
-
-type e3Call struct {
-	method string
-	path   string
-	body   json.RawMessage
-}
-
-// Compile-first red probes only. The implementation commit must remove them
-// and call Translate and Observe directly; these are not production adapters.
-func translateE3Red(context.Context, e3Lookups, Row) ([]e3Call, error) {
-	return nil, errors.New("E3 Translate is unbound")
-}
-
-func observeE3Red(context.Context, e3Lookups, Row, *e3Answer) (Observation, error) {
-	return Observation{}, errors.New("E3 Observe is unbound")
-}
-
-// A nil answer requests an observation before execution. A non-nil answer
-// supplies the actual route status/body; no write is sent by these tests.
-type e3Answer struct {
-	status int
-	body   json.RawMessage
-}
-
 type e3ReadKey struct{ kind, name string }
 
-func newE3Lookups(t *testing.T, found map[e3ReadKey]any) e3Lookups {
+// The callback stands in for reads already scoped to the signed-in person.
+// It has no way to dispatch a write or substitute a credential.
+func newE3Lookups(t *testing.T, found map[e3ReadKey]any) Lookups {
 	t.Helper()
-	return e3Lookups{
-		person:  Holder{Kind: "user", ID: "owner@example.test"},
-		session: e3Session,
-		read: func(ctx context.Context, kind, name string) (json.RawMessage, error) {
+	return Lookups{
+		Person:    Holder{Kind: "user", ID: "owner@example.test"},
+		SessionID: e3Session,
+		Read: func(ctx context.Context, kind, name string) (json.RawMessage, error) {
 			if ctx.Value(e3ActorKey{}) != t {
 				t.Fatalf("%s lookup %q lost the caller's context", kind, name)
 			}
@@ -125,6 +96,12 @@ func TestE3TranslateFieldCalls(t *testing.T) {
 		{"merge external links without losing their metadata", "dispatch_issue_update",
 			`{"issue":"acme/worker#42","external_links":["https://example.test/held","https://example.test/new"],"expected_sequence":72}`,
 			"PATCH", "/api/v2/issues/DSP-17", `{"expected_sequence":72,"external_links":[{"kind":"pull_request","url":"https://example.test/held"},{"url":"https://example.test/new"}]}`},
+		{"fence a link merge on the snapshot it replaces", "dispatch_issue_update",
+			`{"issue":"acme/worker#42","external_links":["https://example.test/new"]}`,
+			"PATCH", "/api/v2/issues/DSP-17", `{"expected_sequence":73,"external_links":[{"kind":"pull_request","url":"https://example.test/held"},{"url":"https://example.test/new"}]}`},
+		{"fence the replacement of own advances", "dispatch_issue_update",
+			`{"issue":"DSP-17","advances":["delivery"]}`,
+			"PATCH", "/api/v2/issues/DSP-17", `{"advances":["delivery"],"advances_revision":81}`},
 		{"clear external links and labels", "dispatch_issue_update", `{"issue":"DSP-17","external_links":[],"labels":[],"expected_sequence":72}`,
 			"PATCH", "/api/v2/issues/DSP-17", `{"expected_sequence":72,"external_links":[],"labels":[]}`},
 		{"add named blocker without replacing the list", "dispatch_issue_blocker_add", `{"issue":"DSP-17","blocked_by":["DSP-8"]}`,
@@ -146,14 +123,14 @@ func TestE3TranslateFieldCalls(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			calls, err := translateE3Red(e3Context(t), newE3Lookups(t, e3ReadFixtures()), e3Row(tc.tool, tc.args))
+			calls, err := Translate(e3Context(t), newE3Lookups(t, e3ReadFixtures()), e3Row(tc.tool, tc.args))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(calls) != 1 || calls[0].method != tc.method || calls[0].path != tc.path {
+			if len(calls) != 1 || calls[0].Method != tc.method || calls[0].Path != tc.path {
 				t.Fatalf("calls = %+v; want one %s %s", calls, tc.method, tc.path)
 			}
-			checkE3JSON(t, "body", calls[0].body, tc.body)
+			checkE3JSON(t, "body", calls[0].Body, tc.body)
 		})
 	}
 }
@@ -169,19 +146,19 @@ func e3ReadFixtures() map[e3ReadKey]any {
 		Key: "DSP-17", Number: 17, Project: "DSP", Title: "Original title", Status: "todo", Rank: "h",
 		LastSeq: 73, Labels: []string{"kept"}, Parent: new("DSP-4"), BlockedBy: []string{"DSP-5"},
 		PriorityFrom: new("DSP-4"), ResolvedPriority: new(2), AdvancesRevision: 81,
-		Advances: []model.IssueAdvance{{ID: "cleanup"}, {ID: "inherited", Inherited: true}},
+		Advances:      []model.IssueAdvance{{ID: "cleanup"}, {ID: "inherited", Inherited: true}},
 		ExternalLinks: []model.ExternalLink{{URL: "https://example.test/held", Kind: "pull_request"}},
 	}
 	// The repo slug plus pull-request number is an existing issue reference.
 	// Its native key deliberately differs from the PR number and repo name.
 	return map[e3ReadKey]any{
 		{"issue", e3IssueSlug}: issue,
-		{"issue", "DSP-17"}: issue,
-		{"issue", "DSP-8"}: model.Issue{Key: "DSP-8", Number: 8, Project: "DSP", Title: "Parent", Status: "todo"},
-		{"issue", "DSP-7"}: model.Issue{Key: "DSP-7", Number: 7, Project: "DSP", Title: "Neighbour", Status: "todo"},
-		{"project", "DSP"}: model.Project{Key: "DSP", Name: "Dispatch"},
-		{"ask", e3AskPrefix}: model.Ask{ID: e3AskID, IssueKey: new("DSP-17"), Question: "Proceed?", State: "open"},
-		{"ask", e3AskID}: model.Ask{ID: e3AskID, IssueKey: new("DSP-17"), Question: "Proceed?", State: "open"},
+		{"issue", "DSP-17"}:    issue,
+		{"issue", "DSP-8"}:     model.Issue{Key: "DSP-8", Number: 8, Project: "DSP", Title: "Parent", Status: "todo"},
+		{"issue", "DSP-7"}:     model.Issue{Key: "DSP-7", Number: 7, Project: "DSP", Title: "Neighbour", Status: "todo"},
+		{"project", "DSP"}:     model.Project{Key: "DSP", Name: "Dispatch"},
+		{"ask", e3AskPrefix}:   model.Ask{ID: e3AskID, IssueKey: new("DSP-17"), Question: "Proceed?", State: "open"},
+		{"ask", e3AskID}:       model.Ask{ID: e3AskID, IssueKey: new("DSP-17"), Question: "Proceed?", State: "open"},
 	}
 }
 
@@ -189,9 +166,32 @@ func TestE3TranslateDoesNotBypassPersonLookup(t *testing.T) {
 	t.Parallel()
 	denied := errors.New("issue reference not visible to the person")
 	lookups := newE3Lookups(t, map[e3ReadKey]any{{"issue", e3IssueSlug}: denied})
-	calls, err := translateE3Red(e3Context(t), lookups, e3Row("dispatch_claim", `{"issue":"acme/worker#42"}`))
+	calls, err := Translate(e3Context(t), lookups, e3Row("dispatch_claim", `{"issue":"acme/worker#42"}`))
 	if !errors.Is(err, denied) || len(calls) != 0 {
 		t.Fatalf("denied target yielded calls %+v and error %v; want lookup refusal and no call", calls, err)
+	}
+}
+
+func TestE3TranslateDoesNotBypassRelationLookup(t *testing.T) {
+	t.Parallel()
+	denied := errors.New("parent not visible to the person")
+	found := e3ReadFixtures()
+	found[e3ReadKey{"issue", "acme/other#1"}] = denied
+	row := e3Row("dispatch_issue_update", `{"issue":"DSP-17","parent":"acme/other#1"}`)
+	calls, err := Translate(e3Context(t), newE3Lookups(t, found), row)
+	if !errors.Is(err, denied) || len(calls) != 0 {
+		t.Fatalf("denied parent yielded calls %+v and error %v; want lookup refusal and no call", calls, err)
+	}
+}
+
+func TestE3TranslateDoesNotFollowWithoutBoundSession(t *testing.T) {
+	t.Parallel()
+	lookups := newE3Lookups(t, nil)
+	lookups.SessionID = ""
+	row := e3Row("dispatch_follow", `{"ask":"ab12cd34"}`)
+	calls, err := Translate(e3Context(t), lookups, row)
+	if err == nil || len(calls) != 0 {
+		t.Fatalf("unbound session yielded calls %+v and error %v; want refusal and no call", calls, err)
 	}
 }
 
@@ -212,13 +212,13 @@ func TestE3SymbolicCreateDependencyStaysUnresolved(t *testing.T) {
 		{"issue", "DSP-2"}: model.Issue{Key: "DSP-2", Parent: new("DSP-9"), Status: "todo"},
 	})
 	row := plan.Rows[1]
-	shown, err := observeE3Red(e3Context(t), lookups, row, nil)
+	shown, err := Observe(e3Context(t), lookups, row, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkE3JSON(t, "before", shown.Before, `{"parent":"DSP-9"}`)
 	checkE3JSON(t, "after", shown.After, `{"parent":"$0"}`)
-	calls, err := translateE3Red(e3Context(t), lookups, row)
+	calls, err := Translate(e3Context(t), lookups, row)
 	if err == nil || len(calls) != 0 {
 		t.Fatalf("unresolved create dependency produced calls %+v or no refusal: %v", calls, err)
 	}
