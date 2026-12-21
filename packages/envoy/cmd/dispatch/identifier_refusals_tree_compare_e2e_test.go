@@ -281,14 +281,75 @@ func identifierTreeTestFiles(root, dir string) (map[string]string, error) {
 	return declared, nil
 }
 
+// identifierTreeNamedCases are the lone-CR cases that Verification v18 (c-enforcement-production)
+// runs as their tree tests on the tree a rehearsal image is built from: the window's head-row and
+// queue reads, the code-owners read, the gate fault, the two writes of the log column, the stack
+// merge with no recorded request, the outside-merge refusal's merge commit id, and the direct
+// RefuseMerge retry over a reason seeded between migrations. The two reads of the window and the
+// two writes of the log column are a case each, so the list says which pinned test runs each one.
+var identifierTreeNamedCases = []string{
+	"the window's head-row reads",
+	"the window's queue read",
+	"the code-owners read",
+	"the gate fault",
+	"the log column's write in EndStaging",
+	"the log column's write in RecordLandingDeparture",
+	"the stack merge with no recorded request",
+	"the outside-merge refusal's merge commit id",
+	"the direct RefuseMerge retry over a reason seeded between migrations",
+}
+
 // identifierTreeListProblems names each way the pinned list does not hold of the tree at root, the
-// repository's root: a file it copies that the tree lacks, a pinned test that no test file of its
-// package declares or that a file the list does not copy declares, a selector that does not pick
-// the test alone at its top level or does not compile, and a path the tree holds no file of.
+// repository's root: a named case its items do not map, or map twice, an item that is no named case
+// or that maps to other than one pinned test, a pinned test that runs no item, two items of one
+// test that do not each say which of its subtests run them, a file it copies that the tree lacks,
+// a pinned test that no test file of its package declares or that a file the list does not copy
+// declares, a selector that does not pick the test alone at its top level or does not compile, and
+// a path the tree holds no file of.
 func identifierTreeListProblems(list identifierTreeList, root string) []string {
 	var problems []string
 	if len(list.Tests) == 0 {
 		problems = append(problems, "the list pins no test")
+	}
+	for _, named := range identifierTreeNamedCases {
+		if !slices.ContainsFunc(list.Items, func(i identifierTreeListItem) bool { return i.Item == named }) {
+			problems = append(problems, fmt.Sprintf("Verification v18 names the case %q, which no item of the list maps", named))
+		}
+	}
+	itemsOf := map[string][]identifierTreeListItem{}
+	seenItems := map[string]bool{}
+	for _, item := range list.Items {
+		if seenItems[item.Item] {
+			problems = append(problems, fmt.Sprintf("the case %q is mapped twice", item.Item))
+		}
+		seenItems[item.Item] = true
+		if !slices.Contains(identifierTreeNamedCases, item.Item) {
+			problems = append(problems, fmt.Sprintf("the item %q is no case Verification v18 names", item.Item))
+		}
+		pinned := 0
+		for _, e := range list.Tests {
+			if e.Package == item.Package && e.Test == item.Test {
+				pinned++
+			}
+		}
+		if pinned != 1 {
+			problems = append(problems, fmt.Sprintf("the case %q maps to %s of %s, which the list pins %d times", item.Item, item.Test, item.Package, pinned))
+		}
+		if _, err := regexp.Compile(item.Subtests); err != nil {
+			problems = append(problems, fmt.Sprintf("the subtests %q of the case %q: %v", item.Subtests, item.Item, err))
+		}
+		itemsOf[item.Package+" "+item.Test] = append(itemsOf[item.Package+" "+item.Test], item)
+	}
+	for _, e := range list.Tests {
+		items := itemsOf[e.Package+" "+e.Test]
+		if len(items) == 0 {
+			problems = append(problems, fmt.Sprintf("the pinned test %s runs no case Verification v18 names", e.Test))
+		}
+		for _, item := range items {
+			if len(items) > 1 && item.Subtests == "" {
+				problems = append(problems, fmt.Sprintf("%s runs %d cases, and the case %q does not say which of its subtests run it", e.Test, len(items), item.Item))
+			}
+		}
 	}
 	for _, file := range list.Copied {
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(file))); err != nil {
@@ -332,8 +393,11 @@ func identifierTreeListProblems(list identifierTreeList, root string) []string {
 	return problems
 }
 
-// Each pinned owner tree test is a test of this tree, declared in a file the step copies, with a
-// selector that picks it alone, and a list that pins a test the tree lacks fails naming it.
+// Each case Verification v18 names for the rehearsal tree maps to exactly one pinned owner tree
+// test, saying which subtests where a test runs two, and each pinned test is a test of this tree,
+// declared in a file the step copies, with a selector that picks it alone. A list that pins a test
+// the tree lacks, leaves a case unmapped, maps one to a test it does not pin, or leaves a shared
+// test's subtests unsaid fails naming it.
 func TestIdentifierTreeListNamesTestsOfTheTree(t *testing.T) {
 	t.Parallel()
 	list, err := readIdentifierTreeList(identifierTreeListPath)
@@ -344,13 +408,38 @@ func TestIdentifierTreeListNamesTestsOfTheTree(t *testing.T) {
 	if problems := identifierTreeListProblems(list, root); len(problems) > 0 {
 		t.Fatalf("the pinned list does not hold of this tree:\n  %s", strings.Join(problems, "\n  "))
 	}
-	missing := list
-	missing.Tests = slices.Clone(list.Tests)
-	gone := &missing.Tests[0]
-	gone.Test += "Gone"
-	gone.Run = "^" + gone.Test + "$"
-	want := fmt.Sprintf("the pinned test %s (%s) is declared in no test file of %s", gone.Test, gone.Case, gone.Package)
-	if problems := identifierTreeListProblems(missing, root); !slices.Contains(problems, want) {
-		t.Fatalf("a list pinning a test the tree lacks was not refused naming it: %q", problems)
+	controls := []struct {
+		name string
+		edit func(l *identifierTreeList) string
+	}{
+		{"a pinned test the tree lacks", func(l *identifierTreeList) string {
+			gone := &l.Tests[0]
+			gone.Test += "Gone"
+			gone.Run = "^" + gone.Test + "$"
+			return fmt.Sprintf("the pinned test %s (%s) is declared in no test file of %s", gone.Test, gone.Case, gone.Package)
+		}},
+		{"a named case no item maps", func(l *identifierTreeList) string {
+			gone := l.Items[len(l.Items)-1].Item
+			l.Items = l.Items[:len(l.Items)-1]
+			return fmt.Sprintf("Verification v18 names the case %q, which no item of the list maps", gone)
+		}},
+		{"a case mapped to a test the list does not pin", func(l *identifierTreeList) string {
+			item := &l.Items[0]
+			item.Test += "Elsewhere"
+			return fmt.Sprintf("the case %q maps to %s of %s, which the list pins 0 times", item.Item, item.Test, item.Package)
+		}},
+		{"a test of two cases that does not say which subtests run one", func(l *identifierTreeList) string {
+			item := &l.Items[0]
+			item.Subtests = ""
+			return fmt.Sprintf("%s runs 2 cases, and the case %q does not say which of its subtests run it", item.Test, item.Item)
+		}},
+	}
+	for _, control := range controls {
+		edited := list
+		edited.Items, edited.Tests = slices.Clone(list.Items), slices.Clone(list.Tests)
+		want := control.edit(&edited)
+		if problems := identifierTreeListProblems(edited, root); !slices.Contains(problems, want) {
+			t.Errorf("%s was not refused naming it (%q): %q", control.name, want, problems)
+		}
 	}
 }

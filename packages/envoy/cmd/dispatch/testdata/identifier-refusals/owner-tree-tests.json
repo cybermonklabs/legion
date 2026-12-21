@@ -1,4 +1,53 @@
 {
+  "items": [
+    {
+      "item": "the window's head-row reads",
+      "package": "internal/dispatch/delivery",
+      "test": "TestWindowReconcileRecordsAndLogsEachUnreadCause",
+      "subtests": "^a_refused_(head_repair's_|repair_while_the_head_row_and_facts_disagree$)"
+    },
+    {
+      "item": "the window's queue read",
+      "package": "internal/dispatch/delivery",
+      "test": "TestWindowReconcileRecordsAndLogsEachUnreadCause",
+      "subtests": "^(a_refused_queue_read's_|a_read_of_the_merge_queue_GitHub_refuses$)"
+    },
+    {
+      "item": "the code-owners read",
+      "package": "internal/dispatch/delivery",
+      "test": "TestWindowReconcileReadsTheCodeOwners"
+    },
+    {
+      "item": "the gate fault",
+      "package": "internal/dispatch/mergebot",
+      "test": "TestMergeBotReadyStoresTheTextOfAFailedRereadWithLineFeeds"
+    },
+    {
+      "item": "the log column's write in EndStaging",
+      "package": "internal/dispatch/mergebot",
+      "test": "TestMergeBotStagingStoresEachLoneCRInAFailedBuildsLogLineAsALineFeed"
+    },
+    {
+      "item": "the log column's write in RecordLandingDeparture",
+      "package": "internal/dispatch/mergebot/mergebotstore",
+      "test": "TestRecordLandingDepartureStoresEachLoneCRInItsLogLineAsALineFeed"
+    },
+    {
+      "item": "the stack merge with no recorded request",
+      "package": "internal/dispatch/mergebot",
+      "test": "TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown"
+    },
+    {
+      "item": "the outside-merge refusal's merge commit id",
+      "package": "internal/dispatch/mergebot",
+      "test": "TestMergeBotJournalsEachRefusalsKindAndTimes"
+    },
+    {
+      "item": "the direct RefuseMerge retry over a reason seeded between migrations",
+      "package": "internal/dispatch/mergebot/mergebotstore",
+      "test": "TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw"
+    }
+  ],
   "copied": [
     "packages/envoy/internal/lonecr/lone_cr.go",
     "packages/envoy/internal/githubtest/githubtest.go",

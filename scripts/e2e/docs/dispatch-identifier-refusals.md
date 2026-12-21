@@ -1590,23 +1590,27 @@ It never counts as an image run.
 
 Some lone-CR cases are reached by no request of the drive, since the GitHub stand-ins of neither harness model them or no request reaches them.
 With every part, once the drive passes, the harness runs those cases as their owners' tree tests on the image's source tree (`--recovery-commit`) and on `B`'s tree, through `lib/owner-tree-tests.ts`.
-The pinned list, `packages/envoy/cmd/dispatch/testdata/identifier-refusals/owner-tree-tests.json`, names each case's test by its package under `packages/envoy` and its `-run` selector, with the files of the case's path from its input to the stored value:
+The pinned list, `packages/envoy/cmd/dispatch/testdata/identifier-refusals/owner-tree-tests.json`, pins each test by its package under `packages/envoy` and its `-run` selector, with the files of its case's path from its input to the stored value.
+Its `items` map each case Verification v18 names for the rehearsal tree to exactly one pinned test; the two reads of the window and the two writes of the log column are a case each:
 
-| Case | Package | Test and selector |
-| --- | --- | --- |
-| The window's head-row reads and its merge-queue read | `internal/dispatch/delivery` | `TestWindowReconcileRecordsAndLogsEachUnreadCause`, its subtests `a_refused_…` and `a_read_of_the_merge_queue_GitHub_refuses` |
-| The code-owners read | `internal/dispatch/delivery` | `TestWindowReconcileReadsTheCodeOwners` |
-| The gate fault: `FailLanding`, `revokeStagingTx` and `RecordLandingDeparture` | `internal/dispatch/mergebot` | `TestMergeBotReadyStoresTheTextOfAFailedRereadWithLineFeeds` |
-| The log column's write in `EndStaging` | `internal/dispatch/mergebot` | `TestMergeBotStagingStoresEachLoneCRInAFailedBuildsLogLineAsALineFeed` |
-| The log column's write in `RecordLandingDeparture` | `internal/dispatch/mergebot/mergebotstore` | `TestRecordLandingDepartureStoresEachLoneCRInItsLogLineAsALineFeed` |
-| The stack merge with no recorded request | `internal/dispatch/mergebot` | `TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown` |
-| The outside-merge refusal's merge commit id | `internal/dispatch/mergebot` | `TestMergeBotJournalsEachRefusalsKindAndTimes`, its subtests `merged_outside_the_landing,_over_that_refusal_stored_raw_…` |
-| The direct `RefuseMerge` retry over a reason seeded between migrations | `internal/dispatch/mergebot/mergebotstore` | `TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw` |
+| Case (`item`) | Package | Pinned test | Its subtests that run the case (`subtests`) |
+| --- | --- | --- | --- |
+| the window's head-row reads | `internal/dispatch/delivery` | `TestWindowReconcileRecordsAndLogsEachUnreadCause` | `^a_refused_(head_repair's_\|repair_while_the_head_row_and_facts_disagree$)` |
+| the window's queue read | `internal/dispatch/delivery` | `TestWindowReconcileRecordsAndLogsEachUnreadCause` | `^(a_refused_queue_read's_\|a_read_of_the_merge_queue_GitHub_refuses$)` |
+| the code-owners read | `internal/dispatch/delivery` | `TestWindowReconcileReadsTheCodeOwners` | all |
+| the gate fault | `internal/dispatch/mergebot` | `TestMergeBotReadyStoresTheTextOfAFailedRereadWithLineFeeds` | all |
+| the log column's write in EndStaging | `internal/dispatch/mergebot` | `TestMergeBotStagingStoresEachLoneCRInAFailedBuildsLogLineAsALineFeed` | all |
+| the log column's write in RecordLandingDeparture | `internal/dispatch/mergebot/mergebotstore` | `TestRecordLandingDepartureStoresEachLoneCRInItsLogLineAsALineFeed` | all |
+| the stack merge with no recorded request | `internal/dispatch/mergebot` | `TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown` | all |
+| the outside-merge refusal's merge commit id | `internal/dispatch/mergebot` | `TestMergeBotJournalsEachRefusalsKindAndTimes`, selector `…/^merged_outside_the_landing,_over_that_refusal_stored_raw_` | all it selects |
+| the direct RefuseMerge retry over a reason seeded between migrations | `internal/dispatch/mergebot/mergebotstore` | `TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw` | all |
+
+The window's test runs two cases, so each of its items says which of its subtests run it; its selector also runs `a_refused_direct_read's_…`, the same owner's write of a refused direct read.
 
 The list also names the files the step copies from the head checkout into both trees, which lack them: the pinned tests' files and their support, `lonecr`, the stand-ins' recorder and the database dumper.
 Both trees get the same copies, and the step checks each copy's SHA-256 against the head's.
 On each tree it runs each pinned test with `IDENTIFIER_TREE_DUMP_DIR`, so the test leaves the dump of its whole database and of each request its stand-ins recorded.
-A pinned test that does not build, does not run, skips, runs no subtest its selector names or leaves no dump, on either tree, fails the step naming it.
+A pinned test that does not build, does not run, skips, runs no subtest its selector names or leaves no dump, on either tree, fails the step naming it, and so does a case none of whose subtests ended.
 The tests assert `H`'s conversions, so on `B`'s tree and on a tree that reverts them their own failures are recorded and not judged; on `H`'s tree each must pass.
 
 `TestIdentifierTreeDumpsCompareBToH`, from the head, judges the dumps of the image's source tree (`IDENTIFIER_TREE_DUMP_REHEARSAL`) against `B`'s (`IDENTIFIER_TREE_DUMP_B`) by the rehearsal's rule, with no R4 permission, reading the history from `IDENTIFIER_TREE_REHEARSAL_HISTORY`.
@@ -1615,7 +1619,8 @@ Where commits do, each difference is recorded with those commits.
 On either path, a table column, or the bodies the code sent the stand-ins, that holds fewer lone CRs on the image's source tree than on `B`'s is a kept protection: it fails by name, with a value of `B`'s the tree lacks.
 The judge's controls convert a lone CR that `B` keeps, which must fail as a kept protection on each path, and change another value, which must fail on `B`'s own path and be recorded where a commit changed it.
 `TestIdentifierTreeRehearsalJudgeControls` holds the judge to the same controls on dumps it writes itself.
-`TestIdentifierTreeListNamesTestsOfTheTree` holds the list to the head's tree: each pinned test is declared in a file the list copies, its selector picks it alone at the top level, and each file of its path exists; a list that names a test the tree lacks fails naming it.
+`TestIdentifierTreeListNamesTestsOfTheTree` holds the list to the cases and to the head's tree: each named case maps to exactly one pinned test and each pinned test runs a case, a test that runs two cases says which subtests run each, each pinned test is declared in a file the list copies, its selector picks it alone at the top level, and each file of its path exists.
+A list that leaves a case unmapped, maps one to a test it does not pin, leaves a shared test's subtests unsaid, or names a test the tree lacks fails naming it.
 
 Each run of the step also takes two controls of its own.
 The first pinned test, taken out of its file in the tree under test, must fail naming it.

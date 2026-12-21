@@ -5,10 +5,11 @@
 // TestIdentifierTreeDumpsCompareBToH from the head: by H's rule where the other tree is H's, and by
 // the rehearsal's where it is the tree a rehearsal image is built from. A pinned test that does not
 // build, does not run, skips, runs no subtest its selector names, or leaves no dump on either tree
-// fails naming it; so does a test of H's tree that fails. Each run takes two controls: the tree's
-// run of the first pinned test with that test taken out of its file must fail naming it, and the
-// judge must fail naming the test whose dump the control changed (on H's side a stand-in's answer
-// status, on a rehearsal's side a lone CR written as a line feed).
+// fails naming it; so does a test of H's tree that fails, and a case of the list's items none of
+// whose subtests ended. Each run takes two controls: the tree's run of the first pinned test with
+// that test taken out of its file must fail naming it, and the judge must fail naming the test
+// whose dump the control changed (on H's side a stand-in's answer status, on a rehearsal's side a
+// lone CR written as a line feed).
 //
 // dispatch-identifier-refusals-recovery.sh's rehearse runs it in the harness container on the
 // image's source tree; a run on H's own tree from source claims no image execution and says so in
@@ -35,7 +36,8 @@ import {
 import { dirname, join, relative, resolve } from "node:path";
 
 export type ListTest = { case: string; package: string; test: string; run: string; path: string[] };
-export type TreeList = { copied: string[]; tests: ListTest[] };
+export type ListItem = { item: string; package: string; test: string; subtests?: string };
+export type TreeList = { items: ListItem[]; copied: string[]; tests: ListTest[] };
 
 const listPath = "packages/envoy/cmd/dispatch/testdata/identifier-refusals/owner-tree-tests.json";
 
@@ -89,6 +91,28 @@ export function testProblems(
   if (dumps === 0) problems.push(`${at} left no dump`);
   if (mustPass && !outcome.passed) problems.push(`${at} failed`);
   return problems;
+}
+
+// itemProblems names each case mapped to the pinned test whose subtests, as its item says, include
+// none that ended in the test's run on a tree.
+export function itemProblems(
+  tree: string,
+  items: ListItem[],
+  entry: ListTest,
+  log: string
+): string[] {
+  const prefix = `${entry.test}/`;
+  const ended = log.split("\n").flatMap((line) => {
+    const name = /^\s+--- (?:PASS|FAIL): (\S+) \(/.exec(line)?.[1];
+    return name?.startsWith(prefix) ? [name.slice(prefix.length).split("/")[0]] : [];
+  });
+  return items
+    .filter((item) => item.package === entry.package && item.test === entry.test && item.subtests)
+    .filter((item) => !ended.some((name) => new RegExp(item.subtests as string).test(name)))
+    .map(
+      (item) =>
+        `the case "${item.item}" ran no subtest of ${entry.test} matching ${item.subtests} on ${tree}`
+    );
 }
 
 // convertFirstLoneCR writes the first lone CR of a JSON text's strings, a \r escape that no \n
@@ -287,13 +311,9 @@ if (import.meta.main) {
       const run = runTest(root, entry, join(args.out, "dumps", name));
       const logFile = join(logs, `${entry.test}.log`);
       writeFileSync(logFile, run.log);
-      const found = testProblems(
-        `${name}'s tree ${commits[name]}`,
-        entry,
-        run.outcome,
-        run.dumps,
-        name === "h"
-      );
+      const tree = `${name}'s tree ${commits[name]}`;
+      const found = testProblems(tree, entry, run.outcome, run.dumps, name === "h");
+      if (run.outcome.ran) found.push(...itemProblems(tree, list.items, entry, run.log));
       problems.push(...found);
       say(
         `${name} ${commits[name]} ${entry.test}: exit=${run.code} built=${run.outcome.built} ran=${run.outcome.ran} passed=${run.outcome.passed} subtests=${run.outcome.subtests} dumps=${run.dumps}${found.length ? ` PROBLEM: ${found.join("; ")}` : ""}`
