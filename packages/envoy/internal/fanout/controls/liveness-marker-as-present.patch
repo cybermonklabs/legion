@@ -8,14 +8,14 @@ It must fail TestADrainedOwnersDeletedLivenessKeyIsAbsentWithNoAlert in both arm
 
 --- a/packages/envoy/internal/fanout/store/witness.go
 +++ b/packages/envoy/internal/fanout/store/witness.go
-@@ -86,6 +86,10 @@
- 		return keyUnavailable(logger(c.cfg), stream, key, err)
+@@ -94,6 +94,10 @@ func (c *Contender) livenessFree(ctx context.Context) error {
+ 		return keyUnavailable(logger(c.cfg), livenessStream, key, err)
  	case err != nil:
  		return fmt.Errorf("store: weigh the read of %s that answered not found: %w", key, err)
 +	case read.Read.Listed && read.Read.Marker:
 +		// Control liveness-marker-as-present: a marker the index lists is a key that a read again
 +		// does not hand over.
-+		return keyUnavailable(logger(c.cfg), stream, key, bus.ErrNoMessage)
++		return keyUnavailable(logger(c.cfg), livenessStream, key, bus.ErrNoMessage)
  	case !read.Read.Listed || read.Read.Marker:
  		return nil
  	}

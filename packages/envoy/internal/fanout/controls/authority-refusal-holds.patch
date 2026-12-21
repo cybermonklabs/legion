@@ -7,14 +7,15 @@ It must fail TestAFormerOwnersAuthorityPassTheCopyFenceRefusesStopsIt:
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -913,6 +913,10 @@
+@@ -1004,6 +1004,11 @@ func (o *Owner) fencedWrite(ctx context.Context, fenceLocked func() Fence, subje
  		case readErr != nil:
- 			return fence, true, 0, fmt.Errorf("store: %w: the stream answered %w, and the copy fence's read failed: %w", ErrWriteUnavailable, err, readErr)
+ 			return fence, true, 0, fmt.Errorf("store: %w: the stream answered %w, and the fence's read failed: %w", ErrWriteUnavailable, err, readErr)
  		case !o.holdsCopyFenceLocked(read, fence):
-+			// Control authority-refusal-holds: only a refused retirement request stops the owner.
-+			if subject != native.RetirementRequestSubject(uint64(o.cfg.Partition)) {
++			// Control authority-refusal-holds: of the copy fence's refusals, only a refused retirement
++			// request stops the owner.
++			if ofPass && fence.Stream == bus.Stream {
 +				return fence, true, 0, err
 +			}
  			return fence, true, 0, o.stopLocked(ErrFenceRefused, err)
- 		case attempt == maxAttempts:
- 			return fence, true, 0, fmt.Errorf("store: %w: the stream answered %d sends as a wrong last sequence while %s held the owner's version at %d: %w", ErrWriteUnavailable, maxAttempts, fence.Subject, fence.Seq, err)
+ 		case ofPass:
+ 			return fence, true, 0, o.stopLocked(ErrUnanswered, fmt.Errorf("the write of a pass on %s was answered %v while %s held the owner's version at %d, so it may be stored", subject, err, fence.Subject, fence.Seq))

@@ -5,16 +5,21 @@ It must fail TestAPausedOldHolderIsRefusedEveryWrite for both arms, including it
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -902,7 +902,12 @@
- 	fence := copyFenceOf(o.cfg.Partition)
- 	fence.Seq = o.record.CopyFenceSeq
+@@ -990,7 +990,17 @@ func (o *Owner) fencedWrite(ctx context.Context, fenceLocked func() Fence, subje
+ 	}
+ 	fence := fenceLocked()
  	for attempt := 1; ; attempt++ {
 -		seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
-+		// Control no-copy-fence-headers: the control record carries no copy-fence condition.
-+		ack, err := o.h.js.Publish(ctx, subject, body)
 +		var seq uint64
-+		if ack != nil {
-+			seq = ack.Sequence
++		var err error
++		if fence.Stream == bus.Stream {
++			// Control no-copy-fence-headers: a control record carries no copy-fence condition.
++			var ack *jetstream.PubAck
++			if ack, err = o.h.js.Publish(ctx, subject, body); ack != nil {
++				seq = ack.Sequence
++			}
++		} else {
++			seq, err = o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
 +		}
  		if !errors.Is(err, bus.ErrWrongLastSequence) {
  			return fence, true, seq, err

@@ -9,31 +9,30 @@ It must fail TestALivenessKeyThatAgesOutBetweenTheReadsIsAbsent:
 
 --- a/packages/envoy/internal/fanout/store/witness.go
 +++ b/packages/envoy/internal/fanout/store/witness.go
-@@ -80,6 +80,27 @@
+@@ -88,6 +88,26 @@ func (c *Contender) livenessFree(ctx context.Context) error {
+ 	case !errors.Is(err, jetstream.ErrKeyNotFound):
  		return fmt.Errorf("store: read %s's liveness again: %w", slotName(c.cfg.Partition), err)
  	}
- 	stream := "KV_" + topology.FanoutLivenessBucket
 +	// Control liveness-stops-at-second-read: the stream's index and one get of the key decide, with
 +	// no read of the index again after that get finds no message, so a key that ages out between
 +	// the reads is a key its leader does not hand over.
-+	subject := "$KV." + topology.FanoutLivenessBucket + "." + key
-+	status, err := c.h.client.StreamStatus(ctx, stream, subject)
++	status, err := c.h.client.StreamStatus(ctx, livenessStream, livenessSubject(key))
 +	if err != nil {
 +		return err
 +	}
-+	if status.Subjects[subject] == 0 {
++	if status.Subjects[livenessSubject(key)] == 0 {
 +		return nil
 +	}
-+	msg, err := c.h.client.LastBySubject(ctx, stream, subject)
++	msg, err := c.h.client.LastBySubject(ctx, livenessStream, livenessSubject(key))
 +	switch {
 +	case errors.Is(err, bus.ErrNoMessage):
-+		return keyUnavailable(logger(c.cfg), stream, key, err)
++		return keyUnavailable(logger(c.cfg), livenessStream, key, err)
 +	case err != nil:
 +		return err
 +	case nats.Header(msg.Header).Get(kvOperationHeader) != "":
 +		return nil
 +	}
 +	return c.liveOwner(msg.Data)
- 	read, err := bus.ReadSubjectMessage(ctx, c.h.api, stream, "$KV."+topology.FanoutLivenessBucket+"."+key, guardWriter)
+ 	read, err := bus.ReadSubjectMessage(ctx, c.h.api, livenessStream, livenessSubject(key), guardWriter)
  	switch {
  	case errors.Is(err, bus.ErrUnreadableSubject):

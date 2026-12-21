@@ -8,16 +8,16 @@ It must fail TestABackfillHoldsWhileARecordItsChainNamesIsUnansweredAndNotAgedOu
 
 --- a/packages/envoy/internal/fanout/store/backfill.go
 +++ b/packages/envoy/internal/fanout/store/backfill.go
-@@ -175,46 +175,20 @@
- 		}
+@@ -177,46 +177,20 @@ func (b *Backfill) readAuthority(ctx context.Context, pending protocol.Pending)
  		read.FirstStoredAt = first.Time
  	}
--	start, _, found, err := c.firstPassAfter(ctx, pending.Through)
+ 	from := max(pending.Through, pending.PassAfter)
+-	start, _, found, err := c.firstPassAfter(ctx, from)
 -	if err != nil {
 -		return protocol.Read{}, err
 -	}
 -	if !found {
--		return protocol.Read{}, fmt.Errorf("store: the stream holds no pass record after the backfill's last repository event at %d yet", pending.Through)
+-		return protocol.Read{}, fmt.Errorf("store: the stream holds no pass record after %d, past the backfill's last repository event at %d, yet", from, pending.Through)
 -	}
 -	if err := c.passesBack(ctx, start, func(pass protocol.Source) bool {
 -		return pass.Seq < pending.After && pass.StoredAt.Before(pending.Since)
@@ -28,21 +28,21 @@ It must fail TestABackfillHoldsWhileARecordItsChainNamesIsUnansweredAndNotAgedOu
 -	for _, src := range c.sources() {
 -		if src.Subject != native.AuthorityPassSubject || src.Seq <= pending.After {
 -			continue
-+	msg, err := b.owner.h.client.NextBySubjectSince(ctx, bus.Stream, "notifications.envoy.authority.>", pending.Since.Add(-protocol.AuthorityRewriteInterval))
-+	for {
-+		if errors.Is(err, bus.ErrNoMessage) {
-+			return protocol.Read{}, fmt.Errorf("store: the authority read answered no message before the first pass record after %d", pending.Through)
- 		}
+-		}
 -		link, err := passLink(src)
- 		if err != nil {
+-		if err != nil {
 -			return protocol.Read{}, fmt.Errorf("store: the pass subject's message at %d: %w", src.Seq, err)
 -		}
 -		if link.Validation || walked[link.Record.AuthorityIndexSeq] {
 -			continue
--		}
++	msg, err := b.owner.h.client.NextBySubjectSince(ctx, bus.Stream, "notifications.envoy.authority.>", pending.Since.Add(-protocol.AuthorityRewriteInterval))
++	for {
++		if errors.Is(err, bus.ErrNoMessage) {
++			return protocol.Read{}, fmt.Errorf("store: the authority read answered no message before the first pass record after %d", from)
+ 		}
 -		walked[link.Record.AuthorityIndexSeq] = true
 -		index, err := c.index(ctx, link.Record.AuthorityIndexSeq, src.StoredAt)
--		if err != nil {
+ 		if err != nil {
  			return protocol.Read{}, err
  		}
 -		indexAt := c.read[link.Record.AuthorityIndexSeq].StoredAt
@@ -53,7 +53,7 @@ It must fail TestABackfillHoldsWhileARecordItsChainNamesIsUnansweredAndNotAgedOu
 -				}
 -			}
 +		read.Sources = append(read.Sources, b.source(pending, msg))
-+		if msg.Subject == native.AuthorityPassSubject && msg.Sequence > pending.Through {
++		if msg.Subject == native.AuthorityPassSubject && msg.Sequence > from {
 +			return read, nil
  		}
 +		msg, err = b.owner.h.client.NextBySubject(ctx, bus.Stream, "notifications.envoy.authority.>", msg.Sequence+1)

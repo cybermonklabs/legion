@@ -5,8 +5,8 @@ It must fail TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition:
 
 --- a/packages/envoy/internal/fanout/protocol/backfill.go
 +++ b/packages/envoy/internal/fanout/protocol/backfill.go
-@@ -189,6 +189,16 @@
- // the source with a marker. It is false while the read holds no pass after the source.
+@@ -194,6 +194,16 @@ func (p *Partition) resumeBackfillAuthority(read Read) (Result, error) {
+ // the source with a marker. It is false while the read holds no deciding pass after the source.
  func (p *Partition) authorityAt(item backfillItem, c chains, read Read) (githubDecision, bool, error) {
  	src := item.src
 +	// Control backfill-today-authority: a backfilled repository's event is decided by the authority
@@ -19,6 +19,6 @@ It must fail TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition:
 +		admitted, reason, marked := p.authorityFor(p.held.context, src, p.setInForce(item.repository), fresh)
 +		return githubDecision{admitted: admitted, reason: reason, marked: marked}, true, nil
 +	}
+ 	control := p.held.source.ControlStreamID
  	notRetained := githubDecision{reason: WithheldAuthorityNotRetained, marked: true}
- 	at := slices.IndexFunc(c.passes, func(pass chainPass) bool { return pass.src.Seq > src.Seq })
- 	if at < 0 {
+ 	at := slices.IndexFunc(c.passes, func(pass chainPass) bool { return pass.src.Seq > src.Seq && p.decidesAt(pass, src, control) })
