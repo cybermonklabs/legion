@@ -78,6 +78,18 @@ if (($# == 0)); then
   caller_env=$'caller-count\ncaller-index\ncaller-key\ncaller-value'
   [[ $(count=caller-count i=caller-index key=caller-key value=caller-value gh caller-env) == "$caller_env" ]] ||
     fail 'gh changed caller environment variables'
+  # shellcheck disable=SC2016 # The alias reads its own positional arguments.
+  "$stock" alias set caller-argv --shell 'printf "%s\n" "$@"'
+  [[ $(gh caller-argv first 'two words' last) == $'first\ntwo words\nlast' ]] ||
+    fail 'gh changed caller argument boundaries'
+  joined=$work/gh-joined-args
+  # shellcheck disable=SC2016 # Change only the argument expansion in the final exec.
+  sed '/^exec /s/"\$@"$/"$*"/' "$(command -v gh)" >"$joined"
+  chmod +x "$joined"
+  joined_status=0
+  joined_output=$("$joined" caller-argv first 'two words' last 2>&1) || joined_status=$?
+  [[ $joined_status == 1 && $joined_output == *'unknown command "caller-argv first two words last"'* ]] ||
+    fail "the joined-arguments control did not reject the joined command: $joined_output"
   expect_routed cli/cli
   printf 'gh routing: stock and first-only controls failed discovery; wrapper preserved discovery, other pairs, and the parent route\n'
   exit
