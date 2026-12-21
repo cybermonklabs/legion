@@ -196,7 +196,10 @@ func (s TaskScope) stepsToStart() []TaskScope {
 // reason are its whole round's outcome and rejection body, including linked pull requests,
 // invalidated says a head or decision needs another review, waiting says only GitHub's merge state
 // holds the round, onItsWay says the review holds an approval while a push is on its way, and told
-// is the task's current head.
+// is the task's current head. Where GitHub does not decide the reviewer's step (githubDecides
+// false: the task's own work, or every input the step attests, is on main), byReport is set and
+// none of review, reason, invalidated, waiting and onItsWay is read: the reviewer's report alone
+// decides its step (INFRA-3570 spec v135, "A review round"), at reported (reportedReviewHead).
 type joinedStep struct {
 	place       int
 	row         record.PhaseRow
@@ -206,23 +209,34 @@ type joinedStep struct {
 	invalidated bool
 	waiting     bool
 	onItsWay    bool
+	byReport    bool
+	reported    string
 }
 
 // passed says whether the step's report is a pass: the tester's verdict pass, the reviewer's
 // approval. An approval that stands on unchanged heads and waits only on GitHub's merge state
 // (waiting) is a pass: GitHub's answer decides when the join may advance, not the review's verdict.
+// A reviewer's step its report decides (byReport) passes on any verdict of its completion but a
+// fail, as the workflow core reads a reviewer's verdict where GitHub does not decide (verdictOf).
 func (j joinedStep) passed() bool {
 	if j.row.Role == claim.RoleReviewer {
+		if j.byReport {
+			return j.row.Verdict != "fail"
+		}
 		return j.review == roundApproved || j.waiting
 	}
 	return j.row.Verdict == "pass"
 }
 
-// head is the commit the step's report is of: the head the reviewer's decision read, and the
-// commit every other role's completion reported, or, for a completion that named none (a handoff
-// record whose body names no readable head), the head its run started at (told).
+// head is the commit the step's report is of: the head the reviewer's decision read, or, where its
+// report decides its step (byReport), the head that report decides at (reported); and the commit
+// every other role's completion reported, or, for a completion that named none (a handoff record
+// whose body names no readable head), the head its run started at (told).
 func (j joinedStep) head() string {
 	if j.row.Role == claim.RoleReviewer {
+		if j.byReport {
+			return j.reported
+		}
 		if j.review == roundRejected && (j.row.Decision == nil || j.row.Decision.State != "changes_requested") {
 			return j.told
 		}
@@ -232,6 +246,22 @@ func (j joinedStep) head() string {
 		return j.row.Decision.Head
 	}
 	return cmp.Or(j.row.HandoffCommit, j.told)
+}
+
+// reportedReviewHead is the head the report of the reviewer's step of s's task decides that step
+// at where GitHub does not decide it (githubDecides false), own the round's own pull request and
+// row the reviewer's phases row: the workflow core's passedReviewHead there. An attester whose inputs
+// are on main and whose own work is not passes at its joined head, the head its review read; a task
+// whose own work is on main at the head its completion reported, or, where it reported none, at
+// the head of an approval its row holds; told where none of these names a head.
+func reportedReviewHead(s TaskScope, own *record.PullRequest, task record.PlanTask, row record.PhaseRow, told string) string {
+	switch {
+	case !ownWorkOnMain(s, own) && task.JoinedHead != "":
+		return task.JoinedHead
+	case row.HandoffCommit == "" && row.Decision != nil && row.Decision.State == "approved":
+		return cmp.Or(row.Decision.Head, told)
+	}
+	return cmp.Or(row.HandoffCommit, told)
 }
 
 // workFrom is the step of w's task whose work the steps standing at from read: the first step
@@ -293,6 +323,12 @@ func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place
 //     on: keep every report and decision, and wait for GitHub's later answer. A failed step does
 //     not wait for that answer: it returns the task at once, as above, with the waiting approval
 //     reported as the approval it is.
+//   - Where GitHub does not decide the reviewer's step (githubDecides false: the task's own work,
+//     or every input the step attests, is on main), its report alone decides it (byReport): it
+//     passes on its completion's verdict at the head its report decides at (reportedReviewHead),
+//     no approval, merge-state wait or set-aside decision of GitHub's passes, holds or starts it
+//     again, and a step that has not completed holds the join (INFRA-3570 spec v135, "A review
+//     round").
 //
 // Each step of the join ends its run with its own report (nameJoinEnds), passed or failed, the
 // failed ones returning to the step the task returns to.
@@ -347,13 +383,29 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 			if err != nil {
 				return err
 			}
-			r := e.reviewRound(s.roundAt(), row, pulls)
-			steps[i].review, steps[i].reason = r.outcome, r.body
-			steps[i].invalidated = r.invalidated
-			steps[i].waiting = r.waitsOnMergeState && !r.invalidated
-			steps[i].onItsWay = r.codeOnItsWay
-			if pr != nil {
-				steps[i].told = pr.HeadSHA
+			decides, err := e.githubDecides(ctx, tx, s, pulls.own)
+			if err != nil {
+				return err
+			}
+			switch {
+			case !decides && !row.Completed():
+				// Where GitHub does not decide the reviewer's step (githubDecides false: the task's
+				// own work, or every input the step attests, is on main), its report alone decides it
+				// (INFRA-3570 spec v135, "A review round"): no approval on GitHub passes it and no
+				// round of GitHub's starts it again, so a step that reported nothing yet holds the
+				// join until its completion.
+				return nil
+			case !decides:
+				steps[i].byReport, steps[i].reported = true, reportedReviewHead(s, pulls.own, task, row, steps[i].told)
+			default:
+				r := e.reviewRound(s.roundAt(), row, pulls)
+				steps[i].review, steps[i].reason = r.outcome, r.body
+				steps[i].invalidated = r.invalidated
+				steps[i].waiting = r.waitsOnMergeState && !r.invalidated
+				steps[i].onItsWay = r.codeOnItsWay
+				if pr != nil {
+					steps[i].told = pr.HeadSHA
+				}
 			}
 		}
 		if !steps[i].passed() {
