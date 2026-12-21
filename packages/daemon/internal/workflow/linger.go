@@ -447,10 +447,9 @@ func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.
 // endTasks ends each task of issue's run where it stands, in the state a leave at status gives it,
 // with the phase to (moveTask on each task's scope, leaveState), at the place the task stands
 // (Walk.Place), whether to is done or verifying, on the scopes read on issue as the caller passes
-// it, and gives issue the running steps and the own state the last move left (moveTask, which
-// reads that state from every task of the plan as the moves leave them: to's own once each task
-// is done or left). A leave ends its tasks here (endTaskWithLeave), and so does the end of a next
-// change with no pull request (endChange).
+// it. A bulk end replaces any earlier verifying with the state the caller requested, regardless
+// of which task moves last. The last move reads that state from every task as the moves leave
+// them (moveTask): to's own once each task is done or left.
 func (e *Engine) endTasks(ctx context.Context, tx pgx.Tx, issue *record.Issue, to phase.Phase, status string) error {
 	scopes, err := e.scopes(ctx, tx, *issue)
 	if err != nil {
@@ -458,6 +457,7 @@ func (e *Engine) endTasks(ctx context.Context, tx pgx.Tx, issue *record.Issue, t
 	}
 	for i := range scopes {
 		s := &scopes[i]
+		s.issue.OwnState = record.IssueStateNone
 		if err := e.moveTask(ctx, tx, s, to, s.walk.Place, leaveState(s.walk, status)); err != nil {
 			return err
 		}
@@ -752,11 +752,24 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 // records a wait on its pull request, only when a checking role is configured: a wait comes only
 // of the issue's own merge, since mergesOfRun passes over any other merge into another issue's
 // branch. A merge with neither a carrier nor a wait records nothing, and its missing path is logged
-// where the project checks production.
+// where the project checks production. A path a merge into another issue's join branch strands
+// (stackedCheckPath.stranded) records nothing either: the merge notice of pr's own merge into a join
+// branch told the architect so (otherIssueBaseReason), and a later merge into one, of a base pr's
+// change went on through, is told now (strandedNotice). A stacked merge whose carrier is found here
+// also queues the close of the other tasks' open pull requests (closeOtherTasksOnceCarried), for a
+// carrier whose merge no handler applied as a carrier, such as a carrier recorded with no event
+// applied.
 func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, paths []stackedCheckPath, wake bool) error {
 	for at, pr := range merges {
 		path := paths[at]
 		switch {
+		case path.stranded != nil:
+			if path.stranded.Repo == pr.Repo && path.stranded.Number == pr.Number {
+				continue
+			}
+			if err := e.strandedNotice(ctx, tx, issue, pr.Branch, path.stranded); err != nil {
+				return err
+			}
 		case path.waitFor != "" && e.checkRole() != "":
 			e.logOnCommit(ctx, "workflow: production check waits for a later merge to carry the change past other issues' branches",
 				"issue", issue.Key, "pullRequest", pr.Number, "base", path.waitFor, "defaultBranch", issue.DefaultBranch)
@@ -764,6 +777,11 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 				return err
 			}
 		case path.carrier != nil:
+			if pr.MergedIntoIssueBase {
+				if err := e.closeOtherTasksOnceCarried(ctx, tx, issue, pr.Branch, path); err != nil {
+					return err
+				}
+			}
 			if err := e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), wake); err != nil {
 				return err
 			}

@@ -127,6 +127,7 @@ import { type Write, writesOf } from "./features/writes/write-store";
 import { useColumnEdges, useFloatEdges } from "./hooks/useColumnEdges";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
+import { addressPath, copyAddress } from "./lib/page-address";
 import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";
 import { ROUTE_COMPONENTS } from "./route-table";
@@ -298,6 +299,9 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
  *  write resumes (`Writes.leavingToSignIn`). */
 function SignInPage(): ReactNode {
   const queryClient = useQueryClient();
+  const { pathname, search } = useLocation();
+  const query = copyAddress();
+  query.set("next", pathname + search);
   return (
     <ShellMessagePage title="Make the next decision clear.">
       <p className={`mt-3 ${textSecondaryOnSurface}`}>
@@ -305,7 +309,7 @@ function SignInPage(): ReactNode {
       </p>
       <a
         className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-        href="/auth/start"
+        href={addressPath("/auth/start", query)}
         onClick={(event) => {
           // A press that opens the link elsewhere leaves this page in place.
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
