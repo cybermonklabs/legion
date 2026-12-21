@@ -75,7 +75,7 @@ import {
   LegionWaveReleaseResponse,
 } from "@legion/contracts/legion-api";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import { messageFor } from "@legion/envoy-client/errors";
+import { markClass, messageFor } from "@legion/envoy-client/errors";
 import type { z } from "zod";
 
 /**
@@ -497,6 +497,7 @@ export class LegionDaemonApiError extends Error {
     this.name = "LegionDaemonApiError";
   }
 }
+markClass(LegionDaemonApiError, "legion.pi-shared.LegionDaemonApiError");
 
 /** Whether `error` is the answer a daemon gives a route it has no handler for: a 404 in its
  * refusal shape with no code, so a daemon that predates the route. pi-legion's report of a

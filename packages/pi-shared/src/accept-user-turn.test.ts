@@ -11,6 +11,7 @@ import {
   MOVED_ACCEPTED_SEND_REPLY,
 } from "@legion/contracts";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
+import type * as DispatchHttp from "@legion/envoy-client/dispatch-http";
 import {
   type DispatchClient,
   DispatchProxyRefusalError,
@@ -19,6 +20,7 @@ import {
   DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http";
 import { turn } from "@legion/test-fixtures/fake-clock";
+import { moduleCopy } from "@legion/test-fixtures/module-copy";
 import {
   acceptUserTurn,
   actOnAttempt,
@@ -609,6 +611,47 @@ test("a final accept refusal drops only its reservation and a forged repeat stay
     expect(await acceptUserTurn(input)).toBeUndefined();
     expect(accepts).toBe(1);
     expect(session.refusals.at(-1)?.reason).toBe("handled");
+  }
+});
+
+// Under Oh My Pi, the client that asks for the accept can be another copy of `dispatch-http.ts` than
+// the one this module imports: the extension's import of it carries the loader's `?mtime=` query,
+// and this package's import does not (`moduleCopy`). Its firm refusal still keeps the card: the
+// accept answers no turn and leaves nothing unresolved, which the host would send back to the
+// listener as a nak.
+test("a final accept refusal made by another copy of the client's module keeps the card and leaves nothing unresolved", async () => {
+  const other = await moduleCopy<typeof DispatchHttp>(
+    Bun.resolveSync("@legion/envoy-client/dispatch-http", import.meta.dir),
+    2
+  );
+  expect(other.DispatchServiceError).not.toBe(DispatchServiceError);
+  for (const [code, status] of [
+    ["ACCEPT_FORBIDDEN", 403],
+    ["ACCEPT_WRITTEN_BY_AGENT", 409],
+  ] as const) {
+    let accepts = 0;
+    const session = host({
+      accept: () => {
+        accepts++;
+        throw new other.DispatchServiceError(code, status, "a permanent refusal");
+      },
+    });
+    const reservations = new Set<string>();
+    const accepted = await acceptUserTurn({
+      ...session,
+      rendered: renderInbound(personSends(`copy-${code}`), SESSION, DIRECT),
+      handle: (key: string, delivery: DispatchDelivery) => {
+        session.handle(key, delivery);
+        reservations.add(key);
+      },
+      canRecover: (key: string) => reservations.has(key),
+      retireReservation: (key: string) => {
+        reservations.delete(key);
+      },
+    }).catch((error: unknown) => error);
+    expect(accepted).toBeUndefined();
+    expect(reservations.size).toBe(0);
+    expect(accepts).toBe(1);
   }
 });
 

@@ -18,7 +18,7 @@ import { errorClass, requestForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { z } from "zod";
 import { credentialDeadline, type RequestCredential } from "./bearer";
-import { messageFor, reachedNothing } from "./errors";
+import { markClass, messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { machineID, machineLabel } from "./machine";
 import type { TmuxPlace } from "./tmux-place";
@@ -1055,6 +1055,7 @@ export class EnvoyApiError extends Error {
     this.notSent = notSentAnswer && shown.afterUnanswered !== true;
   }
 }
+markClass(EnvoyApiError, "legion.envoy-client.EnvoyApiError");
 
 /**
  * Whether `error` is the listener's bus-outage answer: an `EnvoyApiError` with status 503 whose

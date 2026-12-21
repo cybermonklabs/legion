@@ -94,6 +94,29 @@ export function reachedNothing(error: unknown): boolean {
 }
 
 /**
+ * Makes `value instanceof cls` read a mark that `Symbol.for(key)` names, which every copy of `cls`
+ * sets on its prototype, rather than the identity of one copy's prototype. Oh My Pi's extension
+ * loader can give a process more than one copy of a module: it loads a package module an
+ * extension imports with a `?mtime=` cache-busting query, and the same file without it where
+ * another package imports it. An error one copy's class made is then no instance of the other
+ * copy's class, so a check in the other copy misreads it. `key` is written out, never read off the
+ * class, whose name a bundler may change. A subclass that is not marked itself keeps the ordinary
+ * check, so a check names exactly the class it names.
+ */
+export function markClass(cls: abstract new (...args: never[]) => object, key: string): void {
+  const mark = Symbol.for(key);
+  Object.defineProperty(cls.prototype, mark, { value: true });
+  Object.defineProperty(cls, Symbol.hasInstance, {
+    value(this: unknown, value: unknown): boolean {
+      if (this !== cls) return Function.prototype[Symbol.hasInstance].call(this, value);
+      return (typeof value === "object" || typeof value === "function") && value !== null
+        ? mark in value
+        : false;
+    },
+  });
+}
+
+/**
  * An error whose message its writer composed from nothing a NATS server setting holds, so a log
  * prints it whole (`natsFailureReason`, below), where it prints only the code of nats.js's and
  * the runtime's own errors: this package's own reasons (a hub with no auth service, a trade

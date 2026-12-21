@@ -8,6 +8,7 @@
 
 import type { ConsumerDelivery } from "./consumer-delivery";
 import { envoyNoticeText } from "./delivery-ledger";
+import { markClass } from "./errors";
 import type { InboundUnavailable } from "./inbound-outage";
 import { registrationTopics } from "./stream-topics";
 import { type DeliveryRequest, EnvoyApiError, expandSubscriptionTopics } from "./transport";
@@ -115,6 +116,7 @@ function projectRefusedTopics(
  * (`relayMissing`).
  */
 export class NoRelaySubjectError extends Error {}
+markClass(NoRelaySubjectError, "legion.envoy-client.NoRelaySubjectError");
 
 /**
  * Why a registration is refused once its session's stop has begun (R24 of

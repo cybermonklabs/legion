@@ -180,7 +180,7 @@ import {
   type SessionHeldAnswer,
   WRITE_ROWS,
 } from "./dispatch-write-rows";
-import { fetchFailed, LoggableError, reachedNothing } from "./errors";
+import { fetchFailed, LoggableError, markClass, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
@@ -289,6 +289,7 @@ export class DispatchServiceError extends Error {
     this.hint = details.hint;
   }
 }
+markClass(DispatchServiceError, "legion.envoy-client.DispatchServiceError");
 
 /**
  * An answer that is not Dispatch's JSON, so whatever answers in its place (a proxy, a load
@@ -329,6 +330,7 @@ export class DispatchGatewayError extends DispatchServiceError {
     this.mayHaveReachedDispatch = mayHaveReachedServer(status);
   }
 }
+markClass(DispatchGatewayError, "legion.envoy-client.DispatchGatewayError");
 
 /** The two headers Cipher's proxy writes on an answer of its own (`proxy/record.go`, `ownAnswer`):
  *  its code, and whether the request may have left the proxy (`false`, `unknown`, or `true` on a
@@ -350,6 +352,7 @@ const PROXY_FORWARDED_HEADER = "Cipher-Proxy-Forwarded";
 export class DispatchProxyRefusalError extends DispatchServiceError {
   override readonly fromDispatch = false;
 }
+markClass(DispatchProxyRefusalError, "legion.envoy-client.DispatchProxyRefusalError");
 
 /** A `Cipher-Proxy-Code` as the proxy writes one (`proxy.go`, `record.go`): an upper-case word of
  *  at most 64 characters. A CONNECT answer comes over the plain-HTTP hop to the proxy, so a code of
@@ -511,6 +514,7 @@ export class DispatchWriteUnsettledError extends Error {
     this.answer = answer;
   }
 }
+markClass(DispatchWriteUnsettledError, "legion.envoy-client.DispatchWriteUnsettledError");
 
 /** Why a write is taken to be still running on Dispatch (`DispatchWriteUnsettledError.running`). */
 export interface WriteRunning {
@@ -583,6 +587,7 @@ export class DispatchWriteLandedError extends Error {
     );
   }
 }
+markClass(DispatchWriteLandedError, "legion.envoy-client.DispatchWriteLandedError");
 
 /**
  * A call that writes nothing (`markdownRoundTrip`, `fileRoundTrip`, `related`, `dryRunResult`)
@@ -613,6 +618,7 @@ export class DispatchAnswerNotKeptError extends Error {
     );
   }
 }
+markClass(DispatchAnswerNotKeptError, "legion.envoy-client.DispatchAnswerNotKeptError");
 
 /** `value`, a parsed body, as Dispatch's error shape: its members where it is an object, and none
  *  where it is not, each read unchecked. A body is Dispatch's own refusal where its `error` is a
@@ -684,6 +690,7 @@ export class DispatchNoRouteError extends DispatchServiceError {
     super("NOT_FOUND", 404, NO_ROUTE_ROLLING_RELEASE_MESSAGE);
   }
 }
+markClass(DispatchNoRouteError, "legion.envoy-client.DispatchNoRouteError");
 
 /**
  * A request that got no answer from Dispatch at the transport, named by the Dispatch URL as
@@ -710,6 +717,7 @@ export class DispatchUnreachableError extends Error {
     this.code = /^[A-Z][A-Z0-9_]*$/.test(failure) ? failure : undefined;
   }
 }
+markClass(DispatchUnreachableError, "legion.envoy-client.DispatchUnreachableError");
 
 /**
  * A read of a route that answers `as_of` (the plan's kind "answers", dispatch://INFRA-4620): the
@@ -1839,6 +1847,7 @@ export class DispatchAnswerMissingError extends Error {
     );
   }
 }
+markClass(DispatchAnswerMissingError, "legion.envoy-client.DispatchAnswerMissingError");
 
 /**
  * A call whose path holds a value that names nothing (`pathNamesNothingPattern`: Go's white space
@@ -1899,6 +1908,7 @@ export class AirlockTunnelRefusedError extends Error {
     );
   }
 }
+markClass(AirlockTunnelRefusedError, "legion.envoy-client.AirlockTunnelRefusedError");
 
 /** `error` as the airlock's refusal of a tunnel where it is Bun's `ERR_PROXY_TUNNEL`, or undefined.
  *  Bun keeps the CONNECT answer's headers on the error, where the proxy names its code. */
@@ -1940,6 +1950,7 @@ export class AirlockRefusedError extends Error {
     super(`the airlock proxy answered ${status} ${code} itself, and sent nothing on: ${body}`);
   }
 }
+markClass(AirlockRefusedError, "legion.envoy-client.AirlockRefusedError");
 
 /**
  * An answer the airlock proxy gave itself after the write may have reached Dispatch

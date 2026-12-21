@@ -47,7 +47,7 @@ import {
   type TradedToken,
 } from "./broker-credential";
 import type { NatsSeed } from "./envoy-settings";
-import { LoggableError, natsFailureReason } from "./errors";
+import { LoggableError, markClass, natsFailureReason } from "./errors";
 
 /** The variable that names which credential a session's NATS connection presents: `broker` or
  *  `none`. `envoy.natsAuth` names it in the file, and the variable overrides that field. */
@@ -165,6 +165,7 @@ export class NoSessionNamedError extends LoggableError {
     this.name = "NoSessionNamedError";
   }
 }
+markClass(NoSessionNamedError, "legion.envoy-client.NoSessionNamedError");
 
 /**
  * How long {@link BrokerNatsCredential.ready} waits for a trade: nats.js's own dial timeout, so a

@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import * as path from "node:path";
+import { moduleCopy } from "@legion/test-fixtures/module-copy";
 import { bearerCredential } from "../bearer";
+import type * as DispatchHttp from "../dispatch-http";
 import {
   DispatchClient,
   DispatchGatewayError,
@@ -106,4 +109,27 @@ test("a read its caller stopped with a coded reason is not told Dispatch is unre
   const error = await client.getIssue("DSP-1").catch((caught: unknown) => caught);
   expect(error).not.toBeInstanceOf(DispatchUnreachableError);
   expect(String((error as Error).message)).not.toContain("unreachable");
+});
+
+// Oh My Pi's extension loader loads a package module that an extension imports with a `?mtime=`
+// query, and the same file without it where another package imports it, so a process can hold two
+// copies of `dispatch-http.ts` (`moduleCopy`). An error one copy made is an instance of the other
+// copy's class.
+test("an error that another copy of dispatch-http.ts made is an instance of this copy's class, and of no other", async () => {
+  const other = await moduleCopy<typeof DispatchHttp>(
+    path.join(import.meta.dir, "..", "dispatch-http.ts"),
+    1
+  );
+  expect(other.DispatchServiceError).not.toBe(DispatchServiceError);
+  const refused = new other.DispatchServiceError("ACCEPT_FORBIDDEN", 403, "another session's");
+  const gateway = new other.DispatchGatewayError(502, "answered 502", "ask again");
+  expect(refused instanceof DispatchServiceError).toBe(true);
+  expect(gateway instanceof DispatchServiceError).toBe(true);
+  expect(gateway instanceof DispatchGatewayError).toBe(true);
+  expect(refused instanceof DispatchGatewayError).toBe(false);
+  expect(new Error("plain") instanceof DispatchServiceError).toBe(false);
+  // A subclass that is not marked keeps the ordinary check.
+  class Unmarked extends DispatchServiceError {}
+  expect(new Unmarked("X", 400, "x") instanceof DispatchServiceError).toBe(true);
+  expect(refused instanceof Unmarked).toBe(false);
 });

@@ -20,7 +20,7 @@ import {
   DispatchWriteLandedError,
   writeOutcomeUnknown,
 } from "@legion/envoy-client/dispatch-http";
-import { messageFor } from "@legion/envoy-client/errors";
+import { markClass, messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
 import { type AcceptedUserTurn, handledAttemptKey, parseAttemptKey } from "./dispatch-user-turn";
 
@@ -106,6 +106,7 @@ export class UserTurnAcceptanceUnresolvedError extends Error {
     );
   }
 }
+markClass(UserTurnAcceptanceUnresolvedError, "legion.pi-shared.UserTurnAcceptanceUnresolvedError");
 
 /** A frame of a Send a release before write receipts recorded handled, where Dispatch, or the
  *  host's record of the Send's words (`HandledSendWords`, "unread"), cannot tell whether the Send
@@ -114,6 +115,7 @@ export class UserTurnAcceptanceUnresolvedError extends Error {
  *  and no turn, and each redelivery reads again (`handledTurn`). A host that reports held Sends
  *  reports it held while it stays so. */
 export class UserTurnUndecidedError extends UserTurnAcceptanceUnresolvedError {}
+markClass(UserTurnUndecidedError, "legion.pi-shared.UserTurnUndecidedError");
 
 /** What a frame Dispatch accepted became: the delivery the host answers on, and the turn it
  *  injects. */
