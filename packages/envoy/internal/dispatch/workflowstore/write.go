@@ -68,10 +68,10 @@ const RunsChannel = "dispatch_workflow_runs"
 // stands after the write. It sets each field the write states that the node does not hold yet,
 // appending one value tuple for each, and leaves each field the node holds as it is, appending
 // nothing for it. So a start and an end merge in either order, a write that runs again changes
-// nothing, and a later end never replaces an earlier one. The one field taken otherwise is
-// returned_to: the result of a run and the step it returned to are one fact, the outcome one end
-// reported, so only the write that sets the result sets it, and a node that holds a result keeps
-// the destination its own end named, none included.
+// nothing, and a later end never replaces an earlier one. The write that sets the result also
+// sets its returned_to, including no destination. The first write that names a plan sets its
+// plan_id and plan_document together, including no document for a default plan. It does not
+// require Dispatch to have received either the plan or its document.
 //
 // The write that finds no node makes it, whichever of the two it is, and states the `part_of`
 // relation to the issue; it must name the step's whole identity (task, kind, step, role and
@@ -235,15 +235,18 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 			}
 			return nil
 		},
-		// A run's result and the step it returned to are one fact, so the write takes returned_to
-		// only where the node holds no result. attributes() admits returned_to only beside a
-		// failed or stopped result, so the write that states it states a result too.
+		// Each of these optional attributes belongs to the fact its companion first recorded.
 		sets: func(held map[string]json.RawMessage, name string) bool {
-			if name != AttributeReturnedTo {
+			switch name {
+			case AttributeReturnedTo:
+				_, ended := held[AttributeResult]
+				return !ended
+			case AttributePlanDocument:
+				_, hasPlan := held[AttributePlanID]
+				return !hasPlan
+			default:
 				return true
 			}
-			_, ended := held[AttributeResult]
-			return !ended
 		},
 		relations: func(setting map[string]string) []tuple {
 			if report, sets := setting[AttributeReport]; sets {
@@ -459,9 +462,10 @@ type attribute struct {
 
 // attributes checks every field the write states against its form and answers the write's id in
 // its canonical spelling with the fields it states, in one order whatever order they were given
-// in. A text field that is empty states nothing; a ReturnedTo of 0 is place 0 and states it; a
-// rating and its reason are stated together, of a retro, or neither is; an experiment and its
-// variant are stated together, or neither is, and so are a pull request's repository and number.
+// in. An empty text states nothing except for plan_id, which must be a UUID when supplied.
+// A ReturnedTo of 0 is place 0 and states it; a rating and its reason are stated together, of a
+// retro, or neither is; an experiment and its variant are stated together, or neither is, and
+// so are a pull request's repository and number.
 // An empty list of answers states a run whose agent made no call.
 func (write StepWrite) attributes() (string, []attribute, error) {
 	parsed, err := uuid.Parse(write.ID)
@@ -598,6 +602,31 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 		if err := fixCheckOfKind(id, kind); err != nil {
 			return "", nil, err
 		}
+	}
+	if write.PlanID != nil {
+		plan, err := uuid.Parse(*write.PlanID)
+		if err != nil {
+			return "", nil, refusal(ErrStepInput, "plan_id %q is not a UUID: it names the plan the run took", *write.PlanID)
+		}
+		canonical := plan.String()
+		stated = append(stated, attribute{AttributePlanID, canonical, canonical})
+	}
+	if document := write.PlanDocument; document != nil {
+		if write.PlanID == nil {
+			return "", nil, refusal(ErrStepInput, "plan_document requires plan_id: it names the document version of the plan the run took")
+		}
+		artifact, err := uuid.Parse(document.ArtifactID)
+		if err != nil {
+			return "", nil, refusal(ErrStepInput, "plan_document.artifact_id %q is not a UUID: it names the plan's document", document.ArtifactID)
+		}
+		if document.Version < 1 {
+			return "", nil, refusal(ErrStepInput, "plan_document.version %d is not a document version: versions count from 1", document.Version)
+		}
+		encoded, err := json.Marshal(model.StepPlanDocument{ArtifactID: artifact.String(), Version: document.Version})
+		if err != nil {
+			return "", nil, fmt.Errorf("encode the plan document of step %s: %w", id, err)
+		}
+		stated = append(stated, attribute{AttributePlanDocument, json.RawMessage(encoded), string(encoded)})
 	}
 	rated, err := write.rating(id, kind)
 	if err != nil {
@@ -867,6 +896,9 @@ type stepAttributes struct {
 	FixCheck     string        `json:"fix_check"`
 	Repo         string        `json:"repo"`
 	PullRequest  int           `json:"pull_request"`
+
+	PlanID       string                  `json:"plan_id"`
+	PlanDocument *model.StepPlanDocument `json:"plan_document"`
 }
 
 // stepFrom reads one node row's attributes as the step they hold, and madeBy, the row's made_by,
@@ -890,6 +922,7 @@ func stepFrom(id string, attributes, madeBy []byte) (Step, error) {
 		Generation: held.Generation, Place: held.Step, ReturnedTo: held.ReturnedTo,
 		StartedAt: held.StartedAt, EndedAt: held.EndedAt,
 		StartCommit: held.StartCommit, EndCommit: held.EndCommit, FixCheck: held.FixCheck, MadeBy: maker,
+		PlanID: held.PlanID, PlanDocument: held.PlanDocument,
 	}
 	if held.Rating != 0 {
 		step.Rating = &StepRating{Rating: held.Rating, Reason: held.RatingReason}

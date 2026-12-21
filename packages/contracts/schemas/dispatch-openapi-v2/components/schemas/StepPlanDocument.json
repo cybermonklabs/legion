@@ -2,9 +2,11 @@
   "additionalProperties": false,
   "properties": {
     "artifact_id": {
+      "format": "uuid",
       "type": "string"
     },
     "version": {
+      "minimum": 1,
       "type": "integer"
     }
   },

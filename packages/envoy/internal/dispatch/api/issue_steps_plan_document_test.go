@@ -8,6 +8,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type stepsDocument struct {
@@ -221,4 +224,124 @@ func TestIssueStepsRunWithoutStartTakesItsGenerationsNewestPlan(t *testing.T) {
 		t.Fatalf("tasks = %+v", read.Tasks)
 	}
 	requireStepsDocument(t, "run without start plan_document", read.Tasks[0].Steps[0].PlanDocument, &stepsDocument{artifact, 5})
+}
+
+func TestIssueStepsKeepThePlanRecordedBeforeItsPlanWrite(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "LEG", "Run received before its plan")
+	daemon := daemonSessionOf("LEG")
+	runID, planID, artifact := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	started := databaseClock(t, database)
+	taken := model.StepPlanDocument{ArtifactID: artifact, Version: 3}
+	putStepOK(t, handler, issue, runID, withFields(stepIdentity(daemon), map[string]any{
+		"started_at": started, "plan_id": planID, "plan_document": taken,
+	}))
+
+	// Dispatch first receives the plan after the run started, at a version the run did not take.
+	awaitDatabasePast(t, database, started)
+	current := model.StepPlanDocument{ArtifactID: artifact, Version: 5}
+	putPlanRecordOK(t, handler, issue, planID, map[string]any{
+		"actor": daemon, "generation": 1, "source": "owner", "artifact_id": artifact, "version": 5,
+		"tasks": []map[string]any{{"id": "default", "steps": []string{"planner", "implementer"}}},
+	})
+	route := "/api/v2/issues/" + issue + "/steps/" + runID
+	ended := sessionRequest(t, handler, http.MethodPut, route, map[string]any{
+		"actor": daemon, "ended_at": databaseClock(t, database), "result": "passed",
+	})
+	if ended.Code != http.StatusOK {
+		t.Fatalf("end the run: %d %s", ended.Code, ended.Body.String())
+	}
+	changed := sessionRequest(t, handler, http.MethodPut, route, map[string]any{
+		"actor": daemon, "plan_id": uuid.NewString(), "plan_document": current,
+	})
+	if changed.Code != http.StatusOK {
+		t.Fatalf("repeat the write with other provenance: %d %s", changed.Code, changed.Body.String())
+	}
+
+	tasks := readSteps(t, handler, issue).Tasks
+	if len(tasks) != 1 || tasks[0].Task != "default" || len(tasks[0].Steps) != 1 {
+		t.Fatalf("read tasks with the run: %+v", tasks)
+	}
+	if got := tasks[0].Document; got == nil || *got != current {
+		t.Errorf("task document = %+v, want %+v", got, current)
+	}
+	run := tasks[0].Steps[0]
+	if run.ID != runID || run.Result != "passed" || run.PlanID != planID || run.PlanDocument == nil || *run.PlanDocument != taken {
+		t.Errorf("run = %s, want %s passed with plan %s document %+v", asJSON(t, run), runID, planID, taken)
+	}
+
+	// A sparse body cannot reuse the stored plan_id to make an otherwise invalid write a no-op.
+	missingID := sessionRequest(t, handler, http.MethodPut, route, map[string]any{
+		"actor": daemon, "plan_document": taken,
+	})
+	if code, _ := refusalOf(t, missingID); missingID.Code != http.StatusBadRequest || code != apicode.StepInput.Name() {
+		t.Errorf("write document without plan_id: %d %s, want 400 STEP_INPUT", missingID.Code, missingID.Body.String())
+	}
+}
+
+func TestIssueStepsDoNotAttachADocumentToARecordedDefaultPlan(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createTestIssue(t, handler, "LEG", "Run of a documentless plan")
+	daemon := daemonSessionOf("LEG")
+	runID, planID, artifact := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	putStepOK(t, handler, issue, runID, stepIdentity(daemon))
+	route := "/api/v2/issues/" + issue + "/steps/" + runID
+	recorded := sessionRequest(t, handler, http.MethodPut, route, map[string]any{"actor": daemon, "plan_id": planID})
+	if recorded.Code != http.StatusOK {
+		t.Fatalf("record the default plan: %d %s", recorded.Code, recorded.Body.String())
+	}
+
+	// Without a start, the fallback would select this owner's plan of the same generation.
+	putPlanRecordOK(t, handler, issue, planID, map[string]any{
+		"actor": daemon, "generation": 1, "source": "owner", "artifact_id": artifact, "version": 5,
+		"tasks": []map[string]any{{"id": "default", "steps": []string{"planner", "implementer"}}},
+	})
+	putStepOK(t, handler, issue, runID, map[string]any{
+		"actor": daemon, "plan_id": planID, "plan_document": model.StepPlanDocument{ArtifactID: artifact, Version: 5},
+	})
+	answer := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/steps", nil, "alice")
+	if answer.Code != http.StatusOK {
+		t.Fatalf("read the default run: %d %s", answer.Code, answer.Body.String())
+	}
+	runs := decodeBody[struct {
+		Items []stepsDocumentRun `json:"items"`
+	}](t, answer).Items
+	if len(runs) != 1 || runs[0].ID != runID || runs[0].PlanID != planID {
+		t.Fatalf("runs = %+v, want run %s of plan %s", runs, runID, planID)
+	}
+	requireStepsDocument(t, "recorded default run plan_document", runs[0].PlanDocument, nil)
+}
+
+func TestIssueStepWritesRefuseInvalidPlanProvenance(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createTestIssue(t, handler, "LEG", "A malformed plan reference")
+	daemon := daemonSessionOf("LEG")
+	plan, artifact := uuid.NewString(), uuid.NewString()
+	for _, tc := range []struct {
+		name   string
+		fields map[string]any
+	}{
+		{"bad plan ID", map[string]any{"plan_id": "not-a-uuid"}},
+		{"empty plan ID", map[string]any{"plan_id": ""}},
+		{"document without plan ID", map[string]any{"plan_document": model.StepPlanDocument{ArtifactID: artifact, Version: 3}}},
+		{"bad artifact ID", map[string]any{"plan_id": plan, "plan_document": model.StepPlanDocument{ArtifactID: "not-a-uuid", Version: 3}}},
+		{"missing document version", map[string]any{"plan_id": plan, "plan_document": map[string]any{"artifact_id": artifact}}},
+		{"negative document version", map[string]any{"plan_id": plan, "plan_document": model.StepPlanDocument{ArtifactID: artifact, Version: -1}}},
+	} {
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			t.Run(prefix+"/"+tc.name, func(t *testing.T) {
+				route := prefix + "/issues/" + issue + "/steps/" + uuid.NewString()
+				refused := sessionRequest(t, handler, http.MethodPut, route, withFields(stepIdentity(daemon), tc.fields))
+				if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != apicode.StepInput.Name() {
+					t.Errorf("write invalid plan provenance: %d %s, want 400 STEP_INPUT", refused.Code, refused.Body.String())
+				}
+			})
+		}
+	}
+	if got := readSteps(t, handler, issue).Tasks; len(got) != 0 {
+		t.Errorf("refused writes made tasks: %+v", got)
+	}
 }

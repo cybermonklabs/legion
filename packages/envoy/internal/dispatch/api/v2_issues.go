@@ -1386,6 +1386,16 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
 		held := body
 		held.stepRecordInput = stepHeld(body.stepRecordInput, stored)
+		if body.PlanID != nil || body.PlanDocument != nil {
+			// Let the store refuse an empty ID or a document stated without an ID.
+			if deref(body.PlanID) == "" {
+				return false
+			}
+			held.PlanID = &stored.PlanID
+			if body.PlanDocument != nil {
+				held.PlanDocument = stored.PlanDocument
+			}
+		}
 		return putChangesNothing(body, held, noSetterRecorded, "")
 	})
 }

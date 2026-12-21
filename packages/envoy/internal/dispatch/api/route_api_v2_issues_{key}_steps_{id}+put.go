@@ -12,8 +12,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Write one run of one step of the issue's workflow, a bearer naming its session in actor: the Legion daemon writes it at the run's start and at its " +
 			"end under one id, the uuid it derives for the run. Each field the record does not hold yet is set and " +
 			"every field it holds is left, but returned_to, which only the write that sets the result sets, so a start and an end land in " +
-			"either order; a field left out or null states nothing, and so does an empty text, while returned_to 0 " +
+			"either order; a field left out or null states nothing, and empty text other than plan_id states nothing, while returned_to 0 " +
 			"names place 0, the retro's. The first write of a run names its task, step, kind, role and generation. " +
+			stepPlanWriteText +
 			"repo and pull_request name the pull request the run worked on, its repository as owner/name and its " +
 			"number from 1, stated together or not at all; the Legion daemon names the pull request given to the " +
 			"run, else its task's own pull request when the run started. end_commit is the head an acceptance a " +

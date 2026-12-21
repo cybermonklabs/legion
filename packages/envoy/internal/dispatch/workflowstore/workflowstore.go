@@ -116,6 +116,8 @@ const (
 // CI check failed at that head, holds AttributeFixCheck, the block id of that check in the issue's
 // Verification document. A run may hold AttributeRepo and AttributePullRequest, the repository and
 // the number of the pull request it worked on, both or neither.
+// AttributePlanID and AttributePlanDocument record the actual plan the run took, independent of
+// when Dispatch receives that plan's own node. The document's value tuple holds it as JSON text.
 const (
 	AttributeIssue        = "issue"
 	AttributeProject      = "project"
@@ -145,6 +147,8 @@ const (
 	AttributeFixCheck     = "fix_check"
 	AttributeRepo         = "repo"
 	AttributePullRequest  = "pull_request"
+	AttributePlanID       = "plan_id"
+	AttributePlanDocument = "plan_document"
 )
 
 // The attributes of a plan beside its issue, its project and its generation: its source, the
@@ -214,6 +218,11 @@ type Step struct {
 	Answers                                                                                              *[]StepAnswer
 	StartedAt, EndedAt                                                                                   *time.Time
 	MadeBy                                                                                               model.Actor
+
+	// PlanID is empty when no producer recorded a plan, and PlanDocument is nil for a recorded
+	// default plan or an unknown plan.
+	PlanID       string
+	PlanDocument *model.StepPlanDocument
 }
 
 // MadeBySession says whether the session named made the run: its write made the node, which the
@@ -278,6 +287,11 @@ type StepWrite struct {
 	PullRequest                                                                               *StepPullRequest
 	Answers                                                                                   *[]StepAnswer
 	StartedAt, EndedAt                                                                        *time.Time
+
+	// PlanID names the plan the run took; nil states nothing. PlanDocument requires PlanID.
+	// The first write that states PlanID sets both, including the absence of a document.
+	PlanID       *string
+	PlanDocument *model.StepPlanDocument
 }
 
 // StepRead is a run as the read of its issue answers it: its node, and its attempt, the place of

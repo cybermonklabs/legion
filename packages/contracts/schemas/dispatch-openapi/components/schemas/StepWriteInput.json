@@ -62,6 +62,23 @@
         "string"
       ]
     },
+    "plan_document": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/StepPlanDocument"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "plan_id": {
+      "format": "uuid",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "profile": {
       "type": [
         "null",

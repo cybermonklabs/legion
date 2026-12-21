@@ -69,6 +69,7 @@ func (step StepRead) Record() model.StepRecord {
 		StartedAt: step.StartedAt, EndedAt: step.EndedAt, Result: step.Result, ReturnedTo: step.ReturnedTo,
 		Report: textOrNull(step.Report), StartCommit: textOrNull(step.StartCommit),
 		EndCommit: textOrNull(step.EndCommit), FixCheck: textOrNull(step.FixCheck),
+		PlanID: step.PlanID, PlanDocument: step.PlanDocument,
 	}
 	if step.Answers != nil {
 		record.Answers = make([]model.StepAnswer, len(*step.Answers))

@@ -4705,11 +4705,11 @@ type HandoffRecordedEventPayload struct {
 // worked on, its repository as owner/name and its number, both null where the record holds none:
 // a run of a Legion daemon before the field, or one that named no pull request (PUT
 // /api/v1/issues/{key}/steps/{id}, and PUT /api/v2/issues/{key}/steps/{id}, write them).
-// On a steps read PlanID names the run's plan in force at its start, including a default plan.
-// PlanDocument names the document and version of that plan, or null if it has no document.
-// When no plan of the run's generation was made at or before its start, PlanID is omitted and
-// PlanDocument is null. A run with no start takes the newest plan of its generation.
-// A write does not read the plan, so its answer omits PlanID and gives a null PlanDocument.
+// PlanID and PlanDocument name the plan and document version the daemon recorded for the run.
+// A recorded ID alone names a default plan with no document. A steps read looks up the plan only
+// for a run with no recorded ID: the newest plan of its generation made by its start, or the
+// newest of its generation if the run has no start. With no such plan, PlanID is omitted and
+// PlanDocument is null. A write response returns only the recorded values, without the lookup.
 type StepRecord struct {
 	PlanDocument *StepPlanDocument `json:"plan_document"`
 	PlanID       string            `json:"plan_id,omitempty" format:"uuid"`
@@ -4753,8 +4753,8 @@ type StepAnswer struct {
 
 // StepPlanDocument identifies the document and version a workflow plan was made from.
 type StepPlanDocument struct {
-	ArtifactID string `json:"artifact_id"`
-	Version    int    `json:"version"`
+	ArtifactID string `json:"artifact_id" format:"uuid" required:"true"`
+	Version    int    `json:"version" minimum:"1" required:"true"`
 }
 
 // AttestationRecord is one attestation of an issue as the routes give it: the verdict one testing

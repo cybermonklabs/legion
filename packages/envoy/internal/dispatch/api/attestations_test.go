@@ -256,6 +256,8 @@ func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 		{"another person", "bob", under + uuid.NewString(), acceptanceBody(), http.StatusForbidden, apicode.StepWriter.V1Name(), "is not that person"},
 		{"a run of another role", "alice", under + uuid.NewString(), withFields(acceptanceBody(), map[string]any{"role": "reviewer"}), http.StatusForbidden, apicode.StepWriter.V1Name(), "records an acceptance alone"},
 		{"the daemon's run", "alice", under + daemons + "/commit-set", map[string]any{"end_commit": hexOf("f")}, http.StatusForbidden, apicode.StepWriter.V1Name(), "writes only an acceptance it made itself"},
+		{"a person claiming plan provenance on v1", "alice", under + uuid.NewString(), withFields(acceptanceBody(), map[string]any{"plan_id": uuid.NewString()}), http.StatusForbidden, apicode.StepWriter.V1Name(), "this writer states no plan_id"},
+		{"a person claiming plan provenance on v2", "alice", "/api/v2/issues/" + issue + "/steps/" + uuid.NewString(), withFields(acceptanceBody(), map[string]any{"plan_id": uuid.NewString()}), http.StatusForbidden, apicode.StepWriter.Name(), "this writer states no plan_id"},
 		{"the rating route", "alice", under + uuid.NewString() + "/rating", withFields(acceptanceBody(), map[string]any{"rating": 3, "rating_reason": "A reason."}), http.StatusForbidden, apicode.StepWriter.V1Name(), ""},
 	} {
 		refused := dispatchRequest(t, handler, http.MethodPut, tc.target, tc.body, tc.login)

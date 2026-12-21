@@ -128,16 +128,27 @@ type stepRecordInput struct {
 	PullRequest *int               `json:"pull_request"`
 }
 
-// stepWriteInput is the body PUT /api/v1/issues/{key}/steps/{id} and its /api/v2 route take: the
-// shared body (stepRecordInput) and end_commit, the head a person's acceptance accepts, which it
-// names in the write that makes it, so its acceptance id (workflowstore.AcceptanceStepID) is judged
-// against it there. The daemon's write takes none (putIssueStepFrom): the commits write sets a
-// run's commits, and the rating and experiment writes, which the daemon alone makes, declare no
-// end_commit.
+// stepWriteInput is the step run PUT body on /api/v1 and /api/v2. In addition to the shared body,
+// the daemon can name the plan the run took: plan_id and, for an owner's plan, plan_document.
+// A person's acceptance instead names the head it accepts in end_commit, which is used to
+// validate its acceptance id (workflowstore.AcceptanceStepID). The daemon sets a run's commits on
+// the commits route, and the rating and experiment writes declare none of these fields.
 type stepWriteInput struct {
 	stepRecordInput
-	EndCommit *string `json:"end_commit"`
+	EndCommit    *string                 `json:"end_commit"`
+	PlanID       *string                 `json:"plan_id" format:"uuid"`
+	PlanDocument *model.StepPlanDocument `json:"plan_document"`
 }
+
+const stepPlanWriteText = "The daemon can name the plan the run took with plan_id, a UUID, and " +
+	"plan_document, an optional {artifact_id, version} with a UUID and a version from 1. " +
+	"plan_document requires plan_id. The first write with plan_id fixes both, including no document " +
+	"for a default plan, even if Dispatch has not received the plan. The response does not look up missing plan fields. "
+
+const stepPlanReadText = "When the daemon recorded plan_id, Dispatch returns it and any plan_document it recorded. " +
+	"Otherwise Dispatch uses the newest plan of that generation made by the run's start, or the newest " +
+	"of that generation if the run has no start. plan_document is null without a document; " +
+	"plan_id is omitted without a known plan. "
 
 // stepAnswerInput is one entry of a step write's answers: a model that answered the run's agent
 // and its count of calls. It has the fields of workflowstore.StepAnswer and model.StepAnswer, so
@@ -232,6 +243,7 @@ func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	write := input.write()
+	write.PlanID, write.PlanDocument = input.PlanID, input.PlanDocument
 	if assignee {
 		write.EndCommit = input.EndCommit
 	}
@@ -657,18 +669,20 @@ func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
 			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task})
 		}
 		record := step.Record()
-		if runPlan := planInForce(plans, step); runPlan != nil {
-			record.PlanID = runPlan.ID
-			record.PlanDocument = stepPlanDocument(runPlan.Document)
+		if record.PlanID == "" {
+			if runPlan := planInForce(plans, step); runPlan != nil {
+				record.PlanID = runPlan.ID
+				record.PlanDocument = stepPlanDocument(runPlan.Document)
+			}
 		}
 		read.Tasks[index].Steps = append(read.Tasks[index].Steps, record)
 	}
 	return read
 }
 
-// planInForce finds the newest version of a run's generation that was made by its start. A run
-// without a start takes the newest version of its generation. A matching plan with no document
-// does not fall back to an older plan.
+// planInForce finds the newest plan version of a run's generation made by its start for older
+// writes that recorded no plan ID. A run without a start takes the newest of its generation.
+// A matching plan with no document does not fall back to an older plan.
 func planInForce(plans []workflowstore.MadePlan, step workflowstore.StepRead) *workflowstore.Plan {
 	for index := len(plans) - 1; index >= 0; index-- {
 		plan := &plans[index]
