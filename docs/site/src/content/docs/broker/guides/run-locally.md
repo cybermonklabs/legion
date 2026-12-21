@@ -357,10 +357,11 @@ standard output stays one row per login or grant for a script.
 `machine list` shows your own machines' logins and your pods' logins alone; Dispatch's
 machine-login page also lists every service's. `agent-secrets grant revoke <grant id>` ends a
 grant there, and `agent-secrets machine revoke <credential id>` one of your logins.
-`grant revoke` run in a session's shell is the session's own revoke, as `agent-secrets revoke`
-is: it ends only a grant given to the broker identity (enrollment) the session signs as. Run
-there, `machine list`, `machine revoke` and `grant list` are refused `IN_SESSION`, so the
-session's own commands cannot act as you:
+When a launcher key or the helper identifies a session, or `OMP_SESSION_ID`, `ENVOY_SESSION_ID`,
+`CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` is nonempty, `grant revoke` uses the same route as
+`agent-secrets revoke`. That route ends a grant only for the same enrollment and, when known, the
+same session. Inside the helper's registered process tree, `machine list`, `machine revoke`
+and `grant list` are refused `IN_SESSION`:
 
 ```console
 $ agent-secrets machine list

@@ -84,7 +84,9 @@ that runs the helper, people list and end their own machines' logins and their l
 login; a service's login is revoked on Dispatch's machine-login page. The helper refuses `machine
 list|revoke` and `grant list` to a process inside a registered session's process tree
 (`IN_SESSION`), so an agent's own commands cannot act as its operator. `grant revoke <grant_id>`
-run inside a session is the session's own revoke instead, which `agent-secrets revoke` makes too:
+uses the same route as `agent-secrets revoke` when a launcher key or the helper identifies a
+session, or when `OMP_SESSION_ID`, `ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or
+`CODEX_THREAD_ID` is nonempty:
 it signs as the broker identity the session's use command takes. The broker requires the same
 enrollment and, when known, the same session. Other grants get `NOT_YOURS` and stay their
 requester's, operator's or approver's to end. A private project's grant the session cannot see is
@@ -645,12 +647,10 @@ agent-secrets-helper sessions
 (each grant, on any session, whose recorded approver is you or a group that lists you, and each
 grant of a session that acts for you now), and `agent-secrets-helper sessions` the sessions this
 machine's helper holds.
-`grant revoke` takes a grant's id, whether or not `grant list` shows it: from your own shell it is
-the operator's revoke, which the broker allows by the same rule as **Revoke** on Dispatch's **Live
-grants** page, and from inside a session it ends a grant given to the broker identity (enrollment)
-the session signs as; a grant of another enrollment is refused `was given to another broker
-identity (enrollment)`. Every session of yours that signs as your `agent-secrets login` shares that
-one enrollment, and so its grants.
+`grant revoke` takes a grant's ID whether or not `grant list` shows it. From an operator's own
+shell with no agent session, it acts like **Revoke** on Dispatch's **Live grants** page. From an
+agent session, it revokes only a grant of the calling enrollment and, when known, the calling
+session. Otherwise it returns `NOT_YOURS`.
 
 Owners manage the secrets themselves, with no helper, under the credential of the first source
 the command finds: on AWS, the AWS SDK's own order, in the broker's account (access keys in

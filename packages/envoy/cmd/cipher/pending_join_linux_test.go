@@ -112,7 +112,7 @@ func ranWithTheValue(stdout string) bool {
 // The lines a use command says about a request it did not make: joinedLine where the broker joined
 // it to that request, behindLine and stillBehindLine where it waits behind it.
 const (
-	joinedLine      = ", made earlier in this session, asks for the same secrets, --target and --ttl, so the broker joined this command to it"
+	joinedLine      = "the broker joined this command to pending request"
 	behindLine      = "this command asks for its own once it is decided"
 	stillBehindLine = ", which holds one or more of these secrets, is still waiting for approval; no new request was made and nothing was run"
 )
