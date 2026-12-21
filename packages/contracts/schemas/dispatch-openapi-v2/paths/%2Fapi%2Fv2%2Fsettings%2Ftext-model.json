@@ -28,7 +28,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/GoingCapability"
+              "$ref": "#/components/schemas/TextModelSetting"
             }
           }
         }

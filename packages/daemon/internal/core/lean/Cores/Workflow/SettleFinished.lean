@@ -743,10 +743,10 @@ theorem TellsIn.rejoin {s s' : State} {told told' : List Told} {input source ver
     exact absurd (h1.1.1.symm.trans hni) (by decide)
 
 /-- A rejoin of a task that implements nothing and is not done keeps a state finished. -/
-theorem finished_rejoin {c : Stepping} {k : Nat} (h : Finished c) (hk : k < c.s.tasks.length)
+theorem finished_rejoin {c : Stepping} {k : Nat} {carried : Bool} (h : Finished c) (hk : k < c.s.tasks.length)
     (hi : implements (c.s.tasks.getD k default) = false) (hd : isDone (c.s.tasks.getD k default) = false) :
-    Finished (rejoinedFrom c k) := by
-  have hR : RejoinI c.s.tasks (rejoinedFrom c k).s.tasks := by
+    Finished (rejoinedFrom c k carried) := by
+  have hR : RejoinI c.s.tasks (rejoinedFrom c k carried).s.tasks := by
     refine ⟨by simp [rejoinedFrom], fun i => ?_⟩
     by_cases hik : i = k
     · subst hik
@@ -754,7 +754,7 @@ theorem finished_rejoin {c : Stepping} {k : Nat} (h : Finished c) (hk : k < c.s.
       exact ⟨hi, hd, by simp [rejoinedFrom, List.getD_eq_getElem?_getD, hk]⟩
     · left
       simp [rejoinedFrom, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
-  have hrej : Rej c.s (rejoinedFrom c k).s := ⟨hR.le, rfl, rfl⟩
+  have hrej : Rej c.s (rejoinedFrom c k carried).s := ⟨hR.le, rfl, rfl⟩
   refine ⟨stable_rej hrej h.1, fun t ht hit hp a ha h1 h2 h4 => ?_, fun t ht hp => ?_⟩
   · obtain ⟨i, hi', hv⟩ := hR.mem ht
     rcases hv with rfl | ⟨-, -, rfl⟩
