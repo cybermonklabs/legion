@@ -3993,6 +3993,9 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	m.registered(ctx)
+	if r.PluginContract != m.deps.PluginContract && m.claim.PluginRelaunchFor != m.deps.PluginContract && !m.launchWaits() {
+		return nil
+	}
 	return m.staleRegistration(ctx, r.PluginContract)
 }
 

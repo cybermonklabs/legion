@@ -105,7 +105,7 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 		if m, supervised := s.supervisor.Machine(c.Token); supervised {
 			c = m.Published()
 		}
-		if s.plan.pluginRelaunchable && (parked[c.Token] || !supervise.RelaunchesWithoutATask(c, s.plan.started)) {
+		if s.plan.pluginRelaunchable && (parked[c.Token] || !c.PluginRefreshWanted()) {
 			continue
 		}
 		stale, err := staleForTheLane(ctx, c, noInstall)
@@ -197,7 +197,7 @@ func staleForTheLane(ctx context.Context, c supervise.Claim, noPluginInstall fun
 func claimsToRefresh(ctx context.Context, claims []supervise.Claim, noPluginInstall func(context.Context, supervise.Claim) (bool, error), started time.Time) (int, error) {
 	left := 0
 	for _, c := range claims {
-		if !supervise.RelaunchesWithoutATask(c, started) {
+		if !c.PluginRefreshWanted() {
 			continue
 		}
 		stale, err := staleForTheLane(ctx, c, noPluginInstall)

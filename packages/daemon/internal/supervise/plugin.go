@@ -76,17 +76,24 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string) error {
 	if m.wake != nil {
 		return nil
 	}
-	if !HoldsCapability(m.claim.State) {
+	if !m.claim.PluginRefreshWanted() {
 		return nil
 	}
-	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
-	if m.claim.State == StateWorking && !controller {
-		if RelaunchesWithoutATask(m.current(), m.deps.Started) {
-			m.holdStaleRelaunch(trigger)
-		}
+	if m.claim.State == StateWorking {
+		m.holdStaleRelaunch(trigger)
 		return nil
+	}
+	holds, err := m.pendingWorkHolds(ctx)
+	if err != nil || !holds {
+		return err
 	}
 	return m.relaunchStale(ctx, WakePluginRefresh, trigger)
+}
+
+// PluginRefreshWanted checks for work before the release sweep posts a refresh.
+// The machine rechecks that work before replacing the process.
+func (c Claim) PluginRefreshWanted() bool {
+	return SaidReady(c.State) && HoldsWork(c.Pending)
 }
 
 // holdStaleRelaunch leaves the relaunch waiting for the agent's turn to end (turnEnded), which

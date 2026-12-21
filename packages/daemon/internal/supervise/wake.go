@@ -723,8 +723,17 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 	if !paced {
 		let = m.spendKeptPlace()
 	}
-	if waiting.pluginMark != nil && m.refreshOverturned() {
-		m.log.Info("supervise: this stale-plugin relaunch is dropped, since its claim speaks this daemon's contract or is in a turn; a claim in a turn keeps it, and moves to the current plugin at its next task, or when that turn ends with a task pending",
+	overturned := waiting.pluginMark != nil && m.refreshOverturned()
+	if !overturned && waiting.kind == WakePluginRefresh {
+		holds, err := m.pendingWorkHolds(ctx)
+		if err != nil {
+			m.watchAgain()
+			return err
+		}
+		overturned = !holds
+	}
+	if overturned {
+		m.log.Info("supervise: the stale-plugin relaunch no longer has work or the process is not ready to be replaced",
 			"kind", waiting.kind, "state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
 		m.watchAgain()
 		if m.spendStart() {

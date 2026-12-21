@@ -586,21 +586,9 @@ func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
-// The daemon relaunches a stale controller without waiting for a task, so its ready and idle
-// calls are refused unlike a worker's. A working controller still needs its grants to push before
-// the relaunch held for its turn's end. A failed plan read establishes no relaunch to wait for.
+// A managed controller uses the same adopted-process rule as a worker.
 func (s *server) staleController(ctx context.Context, c supervise.Claim) bool {
-	if c.State == supervise.StateWorking {
-		return false
-	}
-	stale, err := supervise.RelaunchReplacesStalePlugin(ctx, c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so the call is not refused as one from a stale plugin",
-				"claim", c.Token, "pluginContract", c.PluginContract, "daemonApiVersion", DaemonAPIVersion(), "error", err)
-		}
-		return false
-	}
+	_, stale := s.staleClaim(ctx, c)
 	return stale
 }
 

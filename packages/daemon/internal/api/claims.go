@@ -928,7 +928,7 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 // A failed plan read establishes no relaunch to wait for, so it refuses nothing. A caller that
 // hung up says nothing of the store; only a failed read under a live context is logged.
 func (s *server) staleClaim(ctx context.Context, c supervise.Claim) (int, bool) {
-	if c.State == supervise.StateReady || c.State == supervise.StateIdle || c.State == supervise.StateWorking {
+	if supervise.SaidReady(c.State) || c.PluginRelaunchFor != DaemonAPIVersion() {
 		return c.PluginContract, false
 	}
 	stale, err := supervise.RelaunchReplacesStalePlugin(ctx, c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
