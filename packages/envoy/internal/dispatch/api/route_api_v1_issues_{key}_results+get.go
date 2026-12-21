@@ -229,8 +229,9 @@ var _ = declareRoute(routeDecl{
 		"that may ask GitHub at once, each in a results slot of its own.\n\n" +
 		"A stored row that a whole history read proved at the pull request's head and base branch, under the current " +
 		"attribution rule, holds that history's commit keys and stands in for the history: a read of that pull request at " +
-		"the same head and base branch, on any Dispatch process, takes those keys and reads no history, while the pull " +
-		"request's links, cited issue, branch, title and body still decide first. The row is matched by its base branch, " +
+		"the same head and base branch, on any Dispatch process, takes those keys and reads no history. The keys stand in " +
+		"for the commit history alone: the attribution ranks them with the pull request's links, cited issue, branch, title " +
+		"and body in its one order of sources. The row is matched by its base branch, " +
 		"not its base commit, so a base branch that took in some of the head's commits keeps the larger history's keys " +
 		"until the head moves. Each process also keeps a memo of the whole histories its writers' reads validated through " +
 		"the comparison, by repository, base commit and head commit, within a share of the process's memory: a later read " +
