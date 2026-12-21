@@ -11,18 +11,22 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
   answerAgreements,
   answerAskAnswers,
+  answerIssueComments,
   answerThreadReads,
 } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type {
   AnswerAskInput,
   Ask,
   AskAnswer,
   AskRead,
+  Comment,
   DisplayTree,
   MyAgreementsResponse,
   MyAnswerRow,
@@ -51,6 +55,7 @@ import {
   shortRow,
 } from "./inbox-page-fixture";
 import { DISMISSED_STRIDE_PX, layDismissedRows } from "./inbox-window-fixture";
+import { clearReplyDraft } from "./reply-drafts";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1418,6 +1423,481 @@ test.each([390, 1024])(
     } finally {
       unmount();
       restoreViewport();
+    }
+  }
+);
+
+/**
+ * Done holding the reader's answered `ask-1` with its dismissed thread: one row, the thread's
+ * (`reply:ask-1`). `back` has the Dismissed read leave the thread out, as once someone else
+ * replies on it and Dispatch moves it back into the Inbox: Done then lists the ask again without
+ * the thread, under the ask's own id (`rowId`), so the row the reader was on has left Done.
+ */
+function answeredWithDismissedThread() {
+  let dismissed: MyReplyRow[] = [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")];
+  restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+  restores.push(
+    spyOn(api, "listMyReplies").mockImplementation(async (asked) =>
+      dismissedPage(asked.state === "dismissed" ? dismissed : [])
+    )
+  );
+  restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
+  restores.push(mockIssueReads());
+  restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([answerEntry()])));
+  restores.push(
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+  );
+  return {
+    back: async (client: QueryClient) => {
+      dismissed = [];
+      await act(async () => {
+        await client.invalidateQueries();
+      });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+    },
+    /** Change answer on the row, from its act line. Answers the column and the change's box,
+     *  which holds the recorded words. */
+    open: async (user: UserEvent) => {
+      await waitFor(() => expect(rowIds()).toEqual(["reply:ask-1"]));
+      await user.click(within(row("reply:ask-1")).getByRole("button", { name: "Change answer" }));
+      const pane = await screen.findByTestId("inbox-pane");
+      const box = await within(pane).findByLabelText("Your answer");
+      expect(box).toHaveValue("Go now.");
+      expect(within(pane).getByRole("button", { name: /^Move to Inbox/ })).toBeTruthy();
+      return { box, pane };
+    },
+  };
+}
+
+/** Words typed after the recorded ones, then the focus taken out of the box. */
+async function typeAndLeave(user: UserEvent, box: HTMLElement): Promise<void> {
+  await user.click(box);
+  await user.keyboard("{End} Hold the rest.");
+  act(() => box.blur());
+}
+
+/** The column still shows the change, its Move to Inbox gone with the row id it named, and the
+ *  page says nothing left: the ask is still in Done, under its own id. */
+function keptInDone(pane: HTMLElement, box: HTMLElement): void {
+  expect(rowIds()).toEqual(["ask-1"]);
+  expect(screen.getByTestId("inbox-pane")).toBe(pane);
+  expect(within(pane).getByLabelText("Your answer")).toBe(box);
+  expect(within(pane).queryByRole("button", { name: /^Move to Inbox/ })).toBeNull();
+  expect(screen.queryByText("This item left Done.")).toBeNull();
+  expect(screen.queryByText("This item left your Inbox.")).toBeNull();
+}
+
+// The change the reader is making keeps the row it is in after the row's id leaves Done, as in
+// the Inbox (`changeUnderWay`). The ask is still in Done under its own id, so the page says
+// nothing left, and the row draws no Move to Inbox for the thread row id it no longer has.
+test("in Done, a row whose answer the reader is changing keeps the column and the changed words when its thread goes back into the Inbox, draws no Move to Inbox, and the page says nothing left", async () => {
+  const width = widenToReadingPane();
+  const user = userEvent.setup();
+  const reads = answeredWithDismissedThread();
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  try {
+    const { box, pane } = await reads.open(user);
+    await typeAndLeave(user, box);
+    await reads.back(queryClient);
+    keptInDone(pane, box);
+    expect(box).toHaveValue("Go now. Hold the rest.");
+  } finally {
+    unmount();
+    width();
+  }
+});
+
+// A cancelled change leaves nothing to keep the row for: the column moves on to the ask as Done
+// lists it now.
+test("in Done, a row kept for a change of its answer lets the column move on once the reader cancels the change", async () => {
+  const width = widenToReadingPane();
+  const user = userEvent.setup();
+  const reads = answeredWithDismissedThread();
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  try {
+    const { box, pane } = await reads.open(user);
+    await typeAndLeave(user, box);
+    await reads.back(queryClient);
+    keptInDone(pane, box);
+
+    await user.click(within(pane).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(address()).toBe("/?item=ask-1&show=done"));
+    expect(within(screen.getByTestId("inbox-pane")).queryByLabelText("Your answer")).toBeNull();
+  } finally {
+    unmount();
+    width();
+  }
+});
+
+// An open change is the reader's writing whatever it holds: with nothing typed and the focus in
+// its box, the row stays, and `o`, which opens the selected row's page, lands in the box.
+test("in Done, Change answer open with the focus in its box and nothing typed keeps the row when its thread goes back into the Inbox, and o lands in the box", async () => {
+  const width = widenToReadingPane();
+  const user = userEvent.setup();
+  const reads = answeredWithDismissedThread();
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  try {
+    const { box, pane } = await reads.open(user);
+    await user.click(box);
+    const at = address();
+    await reads.back(queryClient);
+    keptInDone(pane, box);
+    expect(box).toHaveFocus();
+
+    await user.keyboard("{End}o");
+    expect(box).toHaveValue("Go now.o");
+    expect(box).toHaveFocus();
+    expect(address()).toBe(at);
+
+    await user.click(within(pane).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(address()).toBe("/?item=ask-1&show=done"));
+  } finally {
+    unmount();
+    width();
+  }
+});
+
+// Back at the recorded words the reader is still in the change: the row stays, the focus with
+// it, and `a`, which agrees with the selected row's answer, lands in the box.
+test("in Done, a change kept after its thread went back stays when the reader edits back to the recorded words, and a lands in the box with no agreement written", async () => {
+  const width = widenToReadingPane();
+  const user = userEvent.setup();
+  const reads = answeredWithDismissedThread();
+  const agreements = answerAgreements().mockImplementation(async () => ({ agreed: true }) as never);
+  restores.push(agreements);
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  try {
+    const { box, pane } = await reads.open(user);
+    await user.click(box);
+    await user.keyboard("{End} Hold");
+    await reads.back(queryClient);
+    keptInDone(pane, box);
+
+    await user.keyboard("{Backspace}{Backspace}{Backspace}{Backspace}{Backspace}");
+    expect(box).toHaveValue("Go now.");
+    keptInDone(pane, box);
+    expect(box).toHaveFocus();
+
+    await user.keyboard("a");
+    expect(box).toHaveValue("Go now.a");
+    expect(box).toHaveFocus();
+    expect(agreements).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    width();
+  }
+});
+
+// A change that picks another option and leaves the words alone is a change: the row stays with
+// the pick, the focus out of the form.
+test("in Done, a change that only picks another option keeps the row and the pick when its thread goes back into the Inbox with the focus out of the form", async () => {
+  const width = widenToReadingPane();
+  const user = userEvent.setup();
+  const reads = answeredWithDismissedThread();
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  try {
+    const { box, pane } = await reads.open(user);
+    const hold = within(pane).getByRole("radio", { name: "Hold" });
+    expect(hold).not.toBeChecked();
+    await user.click(hold);
+    expect(hold).toBeChecked();
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(document.activeElement).toBe(document.body);
+
+    await reads.back(queryClient);
+    keptInDone(pane, box);
+    expect(within(pane).getByRole("radio", { name: "Hold" })).toBe(hold);
+    expect(hold).toBeChecked();
+    expect(box).toHaveValue("Go now.");
+  } finally {
+    unmount();
+    width();
+  }
+});
+
+// The answers read can change between requests, leaving a row out while its reply is being written.
+function disappearingAnsweredRow(withThread = false) {
+  let answers = [answerEntry()];
+  let dismissed = withThread ? [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")] : [];
+  restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+  restores.push(
+    spyOn(api, "listMyReplies").mockImplementation(async () => dismissedPage(dismissed))
+  );
+  restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
+  restores.push(mockIssueReads());
+  restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
+  restores.push(
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+  );
+  return async (client: QueryClient) => {
+    answers = [];
+    dismissed = [];
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+  };
+}
+
+test.each([1440, 1024])(
+  "in Done at %i px, an answered row with a reply draft keeps the pane and words when the answers read leaves it out",
+  async (px) => {
+    const width = setInboxViewport({ width: px });
+    const user = userEvent.setup();
+    const disappear = disappearingAnsweredRow();
+    const { queryClient, unmount } = renderInbox("/?show=done&item=ask-1");
+    try {
+      const host = await waitFor(
+        () => screen.queryByTestId("inbox-pane") ?? screen.getByTestId("inbox-reading-view")
+      );
+      const box = await within(host).findByRole("textbox", { name: "Reply" });
+      await user.click(box);
+      await user.keyboard("Draft reply");
+      act(() => box.blur());
+      await disappear(queryClient);
+      expect(host.isConnected).toBe(true);
+      expect(within(host).getByRole("textbox", { name: "Reply" })).toBe(box);
+      expect(box).toHaveValue("Draft reply");
+      expect(screen.getByText("This item left Done.")).toBeTruthy();
+    } finally {
+      unmount();
+      width();
+    }
+  }
+);
+
+test.each([1440, 1024])(
+  "in Done at %i px, an answered row with an empty focused reply keeps focus when the answers read leaves it out",
+  async (px) => {
+    const width = setInboxViewport({ width: px });
+    const user = userEvent.setup();
+    const disappear = disappearingAnsweredRow();
+    const { queryClient, unmount } = renderInbox("/?show=done&item=ask-1");
+    try {
+      const host = await waitFor(
+        () => screen.queryByTestId("inbox-pane") ?? screen.getByTestId("inbox-reading-view")
+      );
+      const box = await within(host).findByRole("textbox", { name: "Reply" });
+      await user.click(box);
+      const at = address();
+      await disappear(queryClient);
+      expect(host.isConnected).toBe(true);
+      expect(within(host).getByRole("textbox", { name: "Reply" })).toBe(box);
+      expect(box).toHaveFocus();
+      await user.keyboard("o");
+      expect(box).toHaveValue("o");
+      expect(address()).toBe(at);
+    } finally {
+      unmount();
+      width();
+    }
+  }
+);
+
+// The send can outlive its draft: a pending reply still holds the form until it settles.
+test("in Done, an answered row with a reply in flight stays when the answers read leaves it out", async () => {
+  const width = widenToReadingPane();
+  const user = userEvent.setup();
+  const disappear = disappearingAnsweredRow(true);
+  const response = Promise.withResolvers<Comment>();
+  const send = answerIssueComments().mockReturnValue(response.promise);
+  restores.push(send);
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:ask-1"]));
+    const pane = await screen.findByTestId("inbox-pane");
+    const box = await within(pane).findByRole("textbox", { name: "Reply" });
+    await user.click(box);
+    await user.keyboard("Draft reply");
+    await user.click(within(pane).getByRole("button", { name: "Reply" }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    act(() => {
+      expect(clearReplyDraft("ask-1", "Draft reply")).toBe(true);
+      (document.activeElement as HTMLElement | null)?.blur();
+    });
+    await disappear(queryClient);
+    expect(screen.getByTestId("inbox-pane")).toBe(pane);
+    expect(within(pane).getByRole("button", { name: "Replying…" })).toBeTruthy();
+  } finally {
+    await act(async () => {
+      response.reject(new Error("Request refused"));
+      await response.promise.catch(() => {});
+    });
+    unmount();
+    width();
+  }
+});
+
+// Done names an answered ask by its dismissed thread while it has one, else by the ask. Both
+// names must receive the landing even if the row changes its name while a reply is out.
+test.each([
+  ["thread to ask, success", "reply:ask-1", "ask-1", true, false, "succeeds"],
+  ["ask to thread, success", "ask-1", "reply:ask-1", false, true, "succeeds"],
+  ["thread to ask, refusal", "reply:ask-1", "ask-1", true, false, "is refused"],
+  ["ask to thread, refusal", "ask-1", "reply:ask-1", false, true, "is refused"],
+] as const)(
+  "in Done, %s when the row changes identity during a reply",
+  async (_case, before, after, startsDismissed, endsDismissed, outcome) => {
+    const width = widenToReadingPane();
+    const user = userEvent.setup();
+    let dismissed: MyReplyRow[] = startsDismissed
+      ? [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")]
+      : [];
+    let answers = [answerEntry()];
+    restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+    restores.push(
+      spyOn(api, "listMyReplies").mockImplementation(async (asked) =>
+        dismissedPage(asked.state === "dismissed" ? dismissed : [])
+      )
+    );
+    restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
+    restores.push(mockIssueReads());
+    restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
+    restores.push(
+      spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+    );
+    const response = Promise.withResolvers<Comment>();
+    const send = answerIssueComments().mockReturnValue(response.promise);
+    restores.push(send);
+    const reply: Comment = {
+      ...commentDeliveryFields(),
+      anchor: null,
+      ask_id: "ask-1",
+      author: { id: "alice", kind: "user" },
+      body: "Alias-spanning reply",
+      created_at: "2026-10-12T03:00:00Z",
+      edited_at: null,
+      id: "comment-alias",
+      issue_key: "CORE-1",
+      reply_to: null,
+      resolved: false,
+      resolved_at: null,
+      resolved_by: null,
+      suggestion: null,
+      turn: null,
+    };
+    const { queryClient, unmount } = renderInbox(`/?show=done&item=${encodeURIComponent(before)}`);
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      const box = await within(pane).findByRole("textbox", { name: "Reply" });
+      await user.click(box);
+      await user.keyboard("Alias-spanning reply");
+      await user.click(within(pane).getByRole("button", { name: "Reply" }));
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+
+      dismissed = endsDismissed ? [dismissedAskThread("ask-1", "2026-10-08T04:00:00Z")] : [];
+      await act(async () => {
+        await queryClient.invalidateQueries();
+      });
+      await waitFor(() => expect(rowIds()).toEqual([after]));
+      await user.click(row(after));
+      await waitFor(() =>
+        expect(new URL(address(), "http://localhost").searchParams.get("item")).toBe(after)
+      );
+      const shown = screen.getByTestId("inbox-pane");
+      expect(within(shown).getByRole("button", { name: "Replying…" })).toBeTruthy();
+
+      answers = [];
+      dismissed = [];
+      act(() => {
+        (document.activeElement as HTMLElement | null)?.blur();
+      });
+      await act(async () => {
+        await queryClient.invalidateQueries();
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await afterFrameAndTasks();
+      expect(shown.isConnected).toBe(true);
+      expect(within(shown).getByRole("button", { name: "Replying…" })).toBeTruthy();
+
+      if (outcome === "succeeds") {
+        await act(async () => {
+          response.resolve(reply);
+          await response.promise;
+        });
+        await waitFor(() => expect(screen.queryByTestId("inbox-pane")).toBeNull());
+        expect(address()).toBe("/?show=done");
+      } else {
+        await act(async () => {
+          response.reject(new ApiError(400, { error: "The reply was refused." }));
+          await response.promise.catch(() => {});
+        });
+        expect(shown.isConnected).toBe(true);
+        expect(within(shown).getByRole("textbox", { name: "Reply" })).toHaveValue(
+          "Alias-spanning reply"
+        );
+        expect(await within(shown).findByRole("alert")).toBeTruthy();
+      }
+    } finally {
+      response.resolve(reply);
+      await response.promise.catch(() => {});
+      unmount();
+      width();
+    }
+  }
+);
+
+// Done's answered row replies from the ask's card, so a refused Reply leaves its words in that
+// card's box and the row must keep them (`askSendRefused` in `own-send-landing.ts`).
+test.each([
+  ["in the refusal's own commit", false],
+  ["in the commit of the read that leaves it out", true],
+])(
+  "in Done, an answered row whose Reply Dispatch refuses %s keeps the pane, the words and the refusal",
+  async (_case, together) => {
+    const width = widenToReadingPane();
+    const user = userEvent.setup();
+    let answers = [answerEntry()];
+    restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+    restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([])));
+    restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
+    restores.push(mockIssueReads());
+    restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
+    restores.push(
+      spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+    );
+    const sent = Promise.withResolvers<Comment>();
+    const reply = answerIssueComments().mockReturnValue(sent.promise);
+    restores.push(reply);
+    const leave = async (client: QueryClient) => {
+      answers = [];
+      await act(async () => {
+        await client.invalidateQueries();
+      });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+    };
+    const { queryClient, unmount } = renderInbox("/?show=done&item=ask-1");
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      const box = await within(pane).findByRole("textbox", { name: "Reply" });
+      await user.click(box);
+      await user.keyboard("Raise it");
+      await user.click(within(pane).getByRole("button", { name: "Reply" }));
+      await waitFor(() => expect(reply).toHaveBeenCalledTimes(1));
+
+      if (!together) {
+        await leave(queryClient);
+        expect(screen.getByTestId("inbox-pane")).toBe(pane);
+        expect(screen.getByText("This item left Done.")).toBeTruthy();
+      }
+      await act(async () => {
+        if (together) answers = [];
+        sent.reject(new ApiError(400, { error: "Dispatch refused this reply." }));
+        await sent.promise.catch(() => {});
+        if (together) await queryClient.invalidateQueries();
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await afterFrameAndTasks();
+
+      expect(rowIds()).toEqual([]);
+      expect(screen.getByTestId("inbox-pane")).toBe(pane);
+      expect(within(pane).getByRole("alert").textContent).toContain("Could not post your reply.");
+      expect(within(pane).getByRole("textbox", { name: "Reply" })).toBe(box);
+      expect(box).toHaveValue("Raise it");
+      expect(screen.getByText("This item left Done.").getAttribute("role")).toBe("status");
+    } finally {
+      unmount();
+      width();
     }
   }
 );

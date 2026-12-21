@@ -220,9 +220,9 @@ test("a plan role's header shows its id as the role's name, beside its type and 
     const header = documentEditor(page).locator(
       '[data-proof-block-type="plan_role"] [data-proof-block-summary]'
     );
-    // The document's one plan role, under the block's own name.
+    // The document's one plan role, under the block type's own name in plain words.
     await expect(header).toHaveCount(1);
-    await expect(header.locator("[data-proof-block-name]")).toHaveText("plan_role");
+    await expect(header.locator("[data-proof-block-name]")).toHaveText("plan role");
 
     // The role's name, drawn from the block's id, is the header's own text.
     await expect(header.locator("[data-proof-block-title]")).toHaveText("prober");

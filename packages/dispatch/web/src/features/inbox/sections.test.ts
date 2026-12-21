@@ -57,7 +57,7 @@ test("the cleared filter keeps every row, and Unassigned keeps the answered ask 
   expect(kept(["carol", "bob", VIEWER])).toEqual(["ask-bob", "ask-nobody", "c1", "ask-open"]);
 });
 
-test("an answered ask is the reader's row, waits on them in Waiting on, and is never in Later", () => {
+test("an answered ask is the reader's row, waits on them in Waiting on, and is never in Snoozed", () => {
   expect(isMine(onBob, VIEWER)).toBe(true);
   expect(isMine(openOnBob, VIEWER)).toBe(false);
   expect(sectionOf(onBob, Date.now())).toBe("human");

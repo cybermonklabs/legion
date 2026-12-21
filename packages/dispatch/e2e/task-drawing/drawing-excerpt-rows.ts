@@ -122,7 +122,7 @@ export async function referencedByRow(browser: Browser, testInfo: TestInfo): Pro
         }
       }
       const found = await foundExcerpts(answers, excerpt, read);
-      for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
+      for (const each of found) expectExcerptTree(each.tree, excerpt, excerpt.name);
       carried.push({ label: excerpt.name, tree: found[0].tree });
       if (excerpt.clamped) clamped.push({ label: excerpt.name, tree: found[0].tree });
       evidence.add({
@@ -173,7 +173,7 @@ export async function pickerBlockRow(browser: Browser, testInfo: TestInfo): Prom
         expect(markerAbsence(label, excerpt.form), `${excerpt.name}'s label`).toEqual([]);
         expect(markerAbsence(row, excerpt.form), `${excerpt.name}'s row`).toEqual([]);
         const found = await foundExcerpts(answers, excerpt, holder.read);
-        for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
+        for (const each of found) expectExcerptTree(each.tree, excerpt, excerpt.name);
         carried.push({ label: excerpt.name, tree: found[0].tree });
         evidence.add({
           block: { id: expectPickedBlock(picked, found), owner: found[0].node.parent ?? null },
@@ -216,7 +216,7 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
     for (const excerpt of [...seeded.citing.excerpts, seeded.ask, ...seeded.callouts]) {
       const drawings = await drawnExcerpts(referencedByPanel(listed), excerpt, "the head");
       const found = await foundExcerpts(listedAnswers, excerpt, read);
-      for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
+      for (const each of found) expectExcerptTree(each.tree, excerpt, excerpt.name);
       for (const drawn of drawings) {
         expect(
           commentsShown(drawn.text),
@@ -302,7 +302,7 @@ export async function excerptKeptRow(browser: Browser, testInfo: TestInfo): Prom
     await expectCutsHeld(seeded.citing, "the head");
     for (const { excerpt, label } of await pickerParts(picked, holder, "the head")) {
       const found = await foundExcerpts(pickedAnswers, excerpt, holder.read);
-      for (const each of found) expectExcerptTree(each.tree, excerpt, "head", excerpt.name);
+      for (const each of found) expectExcerptTree(each.tree, excerpt, excerpt.name);
       expect(commentsShown(label), `${excerpt.name}: the label projects the comment`).toBe(
         exactComments(found[0].tree)
       );

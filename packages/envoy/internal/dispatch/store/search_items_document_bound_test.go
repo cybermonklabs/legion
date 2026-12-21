@@ -2,10 +2,9 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 )
@@ -34,11 +33,10 @@ func TestSearchTableKeepsADocumentsWholeVectorBesideItsName(t *testing.T) {
 	fits := func(statement string, args ...any) bool {
 		t.Helper()
 		_, err := store.Pool.Exec(ctx, statement, args...)
-		var pgErr *pgconn.PgError
 		switch {
 		case err == nil:
 			return true
-		case errors.As(err, &pgErr) && pgErr.Code == "54000":
+		case ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded):
 			return false
 		}
 		t.Fatalf("make a vector: %v", err)

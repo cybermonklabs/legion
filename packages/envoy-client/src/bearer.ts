@@ -155,7 +155,8 @@ export interface ApproveRoute {
  * answers with that token (`BrokerTokenClient.token`), so the request still has its reserve to be
  * sent and answered, rather than going out on a deadline the credential has already spent; one
  * whose wait ends with none leaves the request its reserve to go without it, which a listener that
- * asks for no credential answers.
+ * asks for no credential answers. An Envoy attempt whose trade is still unanswered then sends
+ * nothing unless it is its caller's last word (`attemptOnce` in `transport.ts`).
  */
 export function credentialDeadline(deadline: AbortSignal, deadlineMs: number): AbortSignal {
   const reserveMs = Math.min(1_000, deadlineMs / 2);

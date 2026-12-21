@@ -198,6 +198,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 	// (pods.IdleClaim), read from the store by a query of its own.
 	{Field: "ActivityAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ActivityBackground", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "ActivityBackgroundSince", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ActivityKinds", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ActivityNextReminderAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "LastTurnStart", Column: ColumnAgents, Keys: []string{"lastTurnStart"},

@@ -17,7 +17,9 @@
 // asynchronously, and the runtime warns of a non-extractable `CryptoKey` turned into a
 // `KeyObject` (`KeyObject.from`, DEP0204). One signer serves both proofs, as `dpopproof.Sign` signs
 // both of the Go client's (`internal/cipherclient`: an HTTP request's and a NATS connection's), so
-// the two cannot drift.
+// the two cannot drift. The broker's own session proof (`sessionProof`), which names an
+// enrollment rather than a token, is a JWS of another `typ` and claim set, signed by the same
+// `signedJws`.
 
 import {
   createHash,
@@ -102,17 +104,34 @@ function targetUri(url: string): string {
 }
 
 /**
+ * The compact JWS of `header` and `claims`, signed with `privateKey`: ECDSA over SHA-256 in the
+ * IEEE P1363 form (`r || s`) a JWS carries (RFC 7518 Section 3.4). Every proof this package signs
+ * goes through it.
+ */
+function signedJws(
+  privateKey: KeyObject,
+  header: Readonly<Record<string, unknown>>,
+  claims: Readonly<Record<string, unknown>>
+): string {
+  const signingInput = `${Buffer.from(JSON.stringify(header)).toString("base64url")}.${Buffer.from(
+    JSON.stringify(claims)
+  ).toString("base64url")}`;
+  const signature = sign("sha256", Buffer.from(signingInput), {
+    key: privateKey,
+    dsaEncoding: "ieee-p1363",
+  });
+  return `${signingInput}.${signature.toString("base64url")}`;
+}
+
+/**
  * The key that signs with `privateKey` and embeds `publicJwk`, whichever kind it is: `typ:
  * dpop+jwt`, `alg: ES256` and the public JWK in the header, and `jti`, `htm`, `htu` and `iat` in
  * the claims, with `nonce` and `ath` added only where the request has them. The claim set is the
  * whole of what a proof carries, as `testdata/wire.json` names it, and both kinds of key and both
- * kinds of proof share this one signer so none can drift from it. The signature is ECDSA over
- * SHA-256 in the IEEE P1363 form (`r || s`) a JWS carries (RFC 7518 Section 3.4).
+ * kinds of proof share this one signer so none can drift from it.
  */
 function dpopKey(privateKey: KeyObject, publicJwk: JWK): DpopKey {
-  const header = Buffer.from(
-    JSON.stringify({ typ: "dpop+jwt", alg: ALGORITHM, jwk: publicJwk })
-  ).toString("base64url");
+  const header = { typ: "dpop+jwt", alg: ALGORITHM, jwk: publicJwk };
   const signed = (htm: string, htu: string, nonce?: string, accessToken?: string): string => {
     const claims: Record<string, string | number> = {
       jti: randomUUID(),
@@ -124,12 +143,7 @@ function dpopKey(privateKey: KeyObject, publicJwk: JWK): DpopKey {
     if (accessToken !== undefined && accessToken !== "") {
       claims["ath"] = createHash("sha256").update(accessToken).digest("base64url");
     }
-    const signingInput = `${header}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}`;
-    const signature = sign("sha256", Buffer.from(signingInput), {
-      key: privateKey,
-      dsaEncoding: "ieee-p1363",
-    });
-    return `${signingInput}.${signature.toString("base64url")}`;
+    return signedJws(privateKey, header, claims);
   };
   return {
     publicJwk,
@@ -181,21 +195,62 @@ export function dpopKeyOf(privateKey: KeyObject, name: string): DpopKey {
 }
 
 /**
+ * The private key `pkcs8Pem` holds. A key that does not parse is refused in this package's own
+ * words, naming what was read (`name`), with none of the runtime's text and no cause: a parse error
+ * can quote the bytes it was handed, which here are key material, and a cause is printed with the
+ * error wherever the error is printed whole.
+ */
+function pkcs8Key(pkcs8Pem: string, name: string): KeyObject {
+  try {
+    return createPrivateKey(pkcs8Pem);
+  } catch {
+    throw new Error(`read ${name}: it does not parse as a PKCS#8 PEM private key`);
+  }
+}
+
+/**
  * The key `pkcs8Pem` holds, as a DPoP key: a person's box key, which `agent-secrets login`
  * wrote as PKCS#8 PEM and the broker bound their sign-in to, so every trade of that sign-in
  * proves this key and no other; or a pod role's own agent-secrets key, which `agent-secrets
  * keygen` wrote and the role's registration names. `name` says whose key it is, for a refusal to
- * name. A key that is not P-256 is refused. A key that does not parse is refused in this
- * package's own words, naming what was read, with none of the runtime's text and no cause: a
- * parse error can quote the bytes it was handed, which here are key material, and a cause is
- * printed with the error wherever the error is printed whole.
+ * name. A key that is not P-256, or does not parse ({@link pkcs8Key}), is refused.
  */
 export async function importDpopKey(pkcs8Pem: string, name: string): Promise<DpopKey> {
-  let privateKey: KeyObject;
-  try {
-    privateKey = createPrivateKey(pkcs8Pem);
-  } catch {
-    throw new Error(`read ${name}: it does not parse as a PKCS#8 PEM private key`);
-  }
+  const privateKey = pkcs8Key(pkcs8Pem, name);
   return dpopKey(privateKey, publicJwkOf(privateKey, name));
+}
+
+/** The `typ` of the broker's own session proof (Go's `proof.typeHeader`), which is no DPoP
+ *  proof: it names an enrollment, not a token. */
+export const SESSION_PROOF_TYPE = "agent-secrets-proof+jwt";
+
+/**
+ * A session proof of the enrollment `enrollmentId` for one request, signed with the key `pkcs8Pem`
+ * holds, as Go's `proof.Sign` signs one (`packages/envoy/internal/cipher/proof/sign.go`): `typ`
+ * {@link SESSION_PROOF_TYPE}, `alg` ES256 and the public JWK in the header, and `jti`, `iat`,
+ * `htm`, `htu` and `eid` in the claims. The broker reads it from the `Proof` header of a session
+ * route, such as `GET /v1/enrollments/self`. `htu` is the target URI with no query, as the
+ * broker rebuilds it. `name` says whose key it is; a key that does not parse, or is not P-256, is
+ * refused as {@link importDpopKey} refuses it.
+ */
+export function sessionProof(
+  pkcs8Pem: string,
+  name: string,
+  enrollmentId: string,
+  method: string,
+  url: string
+): string {
+  if (enrollmentId === "") throw new Error(`${name} names no enrollment to prove`);
+  const privateKey = pkcs8Key(pkcs8Pem, name);
+  return signedJws(
+    privateKey,
+    { alg: ALGORITHM, jwk: publicJwkOf(privateKey, name), typ: SESSION_PROOF_TYPE },
+    {
+      jti: randomUUID(),
+      iat: Math.floor(Date.now() / 1000),
+      htm: method.toUpperCase(),
+      htu: targetUri(url),
+      eid: enrollmentId,
+    }
+  );
 }

@@ -539,7 +539,7 @@ The full lane's multiprocess job runs it with the other `*.multiprocess.e2e.ts` 
 It writes and attaches the same timeline and final page screenshot, and observes the same 150-second answer bound and post-answer send window, as the one-process rows.
 The harness also copies each server's output, every restart appended, to `dispatch-a.log` and `dispatch-b.log` in the directory the stack record names as `DISPATCH_E2E_PROCESS_LOG_DIR`, beside wherever the output goes; `processLogLines(target)` reads one process's lines, so a row asserts what that process logged.
 The proxy sends every `/_test/` request to both processes and answers with A's, so a row that reads one process's room or holds one process's appends calls that process's test hook at its own port with the dashboard's `Host` (`e2e/process-hooks.ts`: `yjsStateOn`, `holdPersistenceOn`, `injectOutsideSchemaOn`, `processRequest`).
-`e2e/ordinary-edits-checked.multiprocess.e2e.ts` compares its two concurrent body-row deletions with what `main` gives in one row that starts both processes on the envoy-dispatch `DISPATCH_E2E_MAIN_BINARY` names (a path, absolute or from `packages/envoy`, built from `main`), then on the run's own build; without the variable that row alone is skipped, naming it, and the file's row that asserts the same deletions on this build alone always runs.
+`e2e/ordinary-edits-checked.multiprocess.e2e.ts` checks two concurrent body-row deletions both through test hooks and through document sockets. Its socket row restarts both processes, then on each reads the yjs-state store (which holds the merge though it is outside the schema) and the API text, so it reads the merge that stays applied without a separate build of main.
 Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
 A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
@@ -870,7 +870,7 @@ Each viewport starts with `page.goto("/")`, because an in-app route change keeps
 Reaches within a viewport retain in-app route changes to avoid extra page loads.
 Each group keeps descriptor order and state dependencies.
 The List, Board and Inbox pick P3 to P1 to P2 to P0.
-The two Snoozes grow Later to 1 then 2 at 1440 and 3 then 4 at 390.
+The two Snoozes grow Snoozed to 1 then 2 at 1440 and 3 then 4 at 390.
 The assignee, repository, document comparison and saved multi-pick changes stay in their group across both widths.
 Only Issue properties and Settings runs Edit priorities, after its single-pick lists.
 Each viewport asserts the group's expected single-pick descriptor count before reading its lists.
@@ -1105,10 +1105,10 @@ That path counts the cut's literal comments without task-form classification or 
 
 The helpers are `e2e/task-drawing/`:
 
-- `fixtures.ts`: the corpus forms and negative shapes, the near set, and the search-origin sources of `packages/envoy/internal/dispatch/api/testdata/search_task_origins/`, with their eligible ordinals (`task-comments.json`, the oracle only) and pinned main's captured cut (`main.json`).
+- `fixtures.ts`: the corpus forms and negative shapes, the near set, and the search-origin sources of `packages/envoy/internal/dispatch/api/testdata/search_task_origins/`, with their eligible ordinals (`task-comments.json`, the oracle only) and the cut captured at f6e969538d9747d457ad3cf40e39593b7e7e07c6 (`main.json`), which the head's cut must keep.
 
 - `seed.ts`: a document by its published write, or by the authenticated `_test/stored-version` hook on Dispatch A's own port after the published write's answer is recorded, with the generator's Yjs update for either the corpus or the near set.
-  The stored-version hook uses `processHook` for the suite or `hookAt` with the isolated fleet's own target (`e2e/witness/surfaces.ts`).
+  The stored-version hook uses `processHook` (`e2e/witness/surfaces.ts`).
 
 - `paint-probes.ts`: the tree each drawing function was handed in the built page.
   It finds `paintInlineMarkdown`, `paintBlock`, `replaceBlockInSlices`, `buildBlockInSlices` and `plainLines` through the build's hidden source maps (`web/dist/source-maps/`) and serves each chunk with one statement at each function's start that reads its arguments and changes none.
@@ -1122,11 +1122,13 @@ The helpers are `e2e/task-drawing/`:
 
 - `mounts.ts`, `surfaces.ts`, `trees.ts`, `rows.ts`: the mounts, the reads of a page, the JSON tree checks and the checks the two files share.
 
-- `builds.ts`, `keys.ts`: the pinned build and its reference answers, and the caret placement and the comparison after each step.
+- `builds.ts`, `keys.ts`: the two contexts pinned to Dispatch A, the reference answers and the page opener, and the caret placement and the reading after each step.
 
-- `drawing-editor-rows.ts`, `drawing-source-rows.ts`, `drawing-excerpt-rows.ts`: the one-process rows' editor reads (the live editor, the current document read-only, a stored version drawn from its tree and from its Markdown, a definition's browser parse and the read-access selection), source-output reads and graph-excerpt reads, and the pending and failed fallbacks that the pinned-build file drives on both builds.
+- `drawing-editor-rows.ts`, `drawing-source-rows.ts`, `drawing-excerpt-rows.ts`: the one-process rows' editor reads (the live editor, the current document read-only, a stored version drawn from its tree and from its Markdown, a definition's browser parse and the read-access selection), source-output reads, including the pending and failed fallbacks, and graph-excerpt reads.
 
-- `fleets.ts`, `pinned-builds.ts`, `pinned-rows.ts`, `pinned-transitions.ts`: the keyed rows' isolated fleets, the contexts and page reads of the pinned-build comparison, its shared row drivers, and its keyboard, input-method and selection steps.
+- `reference-rows.ts`, `transitions.ts`: the multiprocess file's shared row drivers, and its keyboard, input-method and selection steps.
+
+- `transitions-hiding-off.ts`, `transitions-hiding-off.json`, `capture-transitions-hiding-off.sh`, `hiding-off.patch`: the expected document and selection after each transition step, what the step does when the comment is shown. The script re-records the file from this tree with `hiding-off.patch` applied (comment hiding switched off in the browser and the server), asserting every html node of every step drawn shown: `bash packages/dispatch/e2e/task-drawing/capture-transitions-hiding-off.sh` from the repository root.
 
 The `task drawing/read-access selection` row of the one-process file opens each form as its stored version and, its issue closed, read-only, and drags the mouse from just past the task's box into the block after the task's first paragraph.
 The page's selection must cover the comment's element, read from the DOM range the browser selects, and the element must draw no mark and paint no glyph: the live editor's mark of a selected comment draws in an editable view alone.
@@ -1139,36 +1141,28 @@ bunx playwright test --config=e2e/playwright.config.ts --project=chromium --work
 bunx playwright test --config=e2e/playwright.config.ts --project=iphone --workers=1 e2e/task-comment-drawing.e2e.ts --grep 'task drawing/inbox-question'
 ```
 
-The multiprocess file holds the head to pinned main, f6e969538d9747d457ad3cf40e39593b7e7e07c6, which never moves with main.
-Pinned main drawing the original tree must fail the head's marker-absence assertion, and a compact surface's words must equal pinned main's drawing of a clone of its own answer with exactly one identified comment atom removed (`serveReference`).
-A graph excerpt the head keeps the comment of, and the answer start that keeps it, must show the words pinned main shows of its own answer.
-The keyed transitions run each build alone against its own isolated Postgres database, so one build's schema-admission rules do not make the other build's editor read-only.
-Their round-robin proxy routes each context's page, API and sockets to its build without sharing a database.
-The head's document is seeded through its own stored-version hook, which refuses a tree the head does not accept and records the task count.
-Pinned main serves no such hook, and its own writes store the Markdown with the tree that build derives, so the same Yjs update and Markdown bytes are written into its database with SQL.
-Before the first key, each build's own HTTP document read must keep the fixture's Markdown byte for byte.
-A fresh reader of each build's document socket holds no editor and sends an empty state vector.
-It applies the server's updates through the first SyncStep2, which ends that first sync answer, and the full decoded tree must equal the fixture's tree.
-The other two-build rows keep the suite's shared-database harness.
-The remote-text transition opens a peer page of each build on that build's server and gives both peers the same keys.
-Each comparison of that row is recorded with the Yjs updates each peer sent since its key, so a difference between the observers shows whether the peers' updates differed too.
-Each keyboard transition must give the same tree and selection after every key on both builds.
-The input-method rows place the caret before and after the comment, compose a kana word with `Input.imeSetComposition` on each page's CDP session and commit its converted form with `Input.insertText`, the head's page first.
-They compare the tree, selection and drawing at the start, after every composition update and commit, and after Enter or each Backspace of the rows that continue with those keys.
+The multiprocess file runs when both processes serve this tree, as in CI's dashboard run; its contexts are pinned to Dispatch A, and its seeding writes go through the round-robin proxy, so either process may take them.
+A compact surface's words must equal the head's drawing of a copy of its own answer with exactly one identified comment atom removed, and that atom's ordinal taken out of a cut's eligible ordinals beside it (`serveReference`, `e2e/task-drawing/builds.ts`), so the copy hides nothing: the card question in one piece and in slices, the Inbox short row and its title and control name, the palette's document and ask hits with an answer's start, a reference's hover card and the `[[` picker's ask row.
+A negative shape or a control, of which the reference takes nothing out, must draw as the reference does and show each of its comments.
+The editor, version, source-fallback, body and graph-excerpt reads run in the one-process file; the server leaves a graph excerpt's hidden comment out of its tree, so a reference copy would take nothing out of it.
+Each transition seeds the fixture's own tree and block ids through Dispatch A's stored-version hook, which refuses a tree the head does not accept and records the task count.
+A fresh reader of the document's socket holds no editor and sends an empty state vector.
+It applies the server's updates through the first SyncStep2, which ends that first sync answer, and the full decoded tree must equal the fixture's tree before the first key.
+The remote-text transition opens a peer page, bob's, on the same server; after each of the peer's keys the head's tree must become the peer's before it is read, and each reading is recorded with the Yjs updates the peer sent since its key.
+The input-method rows place the caret before and after the comment, compose a kana word with `Input.imeSetComposition` on the page's CDP session and commit its converted form with `Input.insertText`.
+They read the drawing at the start, after every composition update and commit, and after Enter or each Backspace of the rows that continue with those keys.
 The selection rows, `task drawing/transition arrow-right-before`, `shift-arrow-right-before` and `arrow-left-after` in each form, place the caret before the comment and press ArrowRight, which puts a node selection over it, or Shift+ArrowRight, which puts a text selection over it, and then ArrowRight, or place it after the comment and press ArrowLeft, which puts a node selection over it, and then ArrowLeft.
-After each key the tree and selection must be pinned main's, and the head's selection must be that selection over the comment and then the caret past it.
+After each key the editor's selection must be that selection over the comment and then the caret past it.
 The page's selection must cover the comment and its box draw a mark the width of a caret while that selection stands, and neither at the start nor once the caret is past it, and the box must paint no glyph of the comment in any of the three.
 The mark is read from the element's computed outline: its style, width and colour, and the extent it outsets from the box (`DrawnMark`, `e2e/task-drawing/surfaces.ts`).
 An outline on an element that is not visible, or that is or lies inside an element at opacity 0 (`checkVisibility`), is drawn where no reader sees it, so it counts as no mark, and a mark wider than `CARET_MARK_MAX_WIDTH`, 3 px, is no caret's width and fails the row.
-After every step of every transition, each comment the head hides must draw a mark the width of a caret, and the page's selection must cover its element, exactly while the head's selection covers it (`expectMarksFollowSelection`).
-Every compared step is recorded in the row's evidence.
-It runs only where Dispatch B is that build, and skips every row naming the B it found otherwise:
+After every step of every transition, each `html` node must draw as the predicate reads the editor's own tree, and each comment the head hides must draw a mark the width of a caret, and the page's selection must cover its element, exactly while the editor's selection covers it (`expectMarksFollowSelection`); and the document and the selection must equal the step's entry in `transitions-hiding-off.json`, so a key that edits differently while the comment is hidden fails the row, naming the step.
+Every read step is recorded in the row's evidence.
+CI's multiprocess job runs the file with its other multiprocess specs in two concurrent one-worker dashboard shards (`e2e/multiprocess-run.sh`); to run it alone:
 
 ```bash
-packages/envoy/scripts/build-dispatch-build.sh --commit f6e969538d9747d457ad3cf40e39593b7e7e07c6 --out "$TMPDIR/pinned-drawing"
 cd packages/dispatch
-DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_BINARY_B="$TMPDIR/pinned-drawing/envoy-dispatch" DISPATCH_E2E_WEB_DIST_B="$TMPDIR/pinned-drawing/web" \
-  bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 e2e/task-comment-drawing.multiprocess.e2e.ts
+bun run e2e:multiprocess:run -- --project=chromium --workers=1 task-comment-drawing.multiprocess
 ```
 
 Every command runs after `bun run build:contracts` and a built `web/dist`, whose `source-maps/` the probes read.

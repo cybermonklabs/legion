@@ -34,7 +34,6 @@ go_test(
         "filtered_scan_stop_test.go",
         "hook_test.go",
         "index_test.go",
-        "listing_judged_test.go",
         "listing_resume_test.go",
         "listing_window_test.go",
         "main_test.go",

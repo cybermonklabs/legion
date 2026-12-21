@@ -320,6 +320,12 @@ bun_script_test(
 # holds no patch: a check that applied nothing has shown nothing. A fault mutates a spec or a
 # harness module as well as the app, so the copy holds every TypeScript file of e2e/ beside the
 # app program's files, and the Go file the concurrent_witness faults mutate.
+#
+# Four shards, among which the script deals the faults: each fault's tsc checks again what the
+# fault's change reaches, and a fault in the proof editor reaches most of the program. On an idle
+# arm64 machine of the build cluster such a fault took 21 to 25 s, as long as the first check of
+# the whole program, and merge group 1's 21 faults took 165 s in one run; on CI's loaded arm64
+# leg that run passed its 300 s timeout (run 50613743207).
 bun_script_test(
     name = "e2e_planted_faults_apply",
     command = [
@@ -340,6 +346,7 @@ bun_script_test(
     ],
     directory = ".",
     overlay = API_GENERATED,
+    shard_count = 4,
 )
 
 # Job test-arm64: the scripts program.
@@ -1168,10 +1175,11 @@ test_suite(
 
 # The multiprocess job (the full lane), against the harness's Postgres in Docker
 # (e2e/multiprocess-run.sh): the two-builds rows with B serving the previous release's dashboard
-# and the retention build on DISPATCH_E2E_RETENTION_BUILD; then the dashboard against two server
-# processes; then a sign-in across them. Where the multiprocess job's steps prepared the previous
-# release, the retention build and the stall directory (RUNNER_TEMP reaches the target), it reads
-# theirs; otherwise it prepares all three under its own $TEST_TMPDIR, the previous release with
+# and the retention build on DISPATCH_E2E_RETENTION_BUILD; then two concurrent, one-worker
+# dashboard shards, each against its own two-server stack; then a sign-in across them. Where the
+# job's steps prepared the previous release, retention build and stall directory (RUNNER_TEMP
+# reaches the target), it reads theirs; otherwise it prepares all three under its own $TEST_TMPDIR,
+# the previous release with
 # //packages/envoy/scripts:dispatch_build_prepare, so it needs no other test to run first.
 # leg-prepare:dispatch-host, on it and on each target below that takes its Chromium and Postgres
 # from the leg: before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this

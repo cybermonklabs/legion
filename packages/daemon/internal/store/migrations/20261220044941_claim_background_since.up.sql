@@ -1,0 +1,24 @@
+-- claims.activity_background_since is when the claim's session first reported background work of
+-- its own running, in the stretch of its reports that have each said such work runs since then.
+-- The session reports at the end of every turn and on each change of what it reads, so
+-- activity_at, the newest report, moves every few minutes while one job runs for hours, and a
+-- bound read against it (worker_background_hours) is never reached. The activity route writes
+-- this column with the other four (store's PutClaimActivity): it keeps the moment while each new
+-- report says work runs, it clears it when a report says nothing runs, and a launch clears it with
+-- the rest of the report (putClaim). Its three readers are the adoption hold's notice
+-- (internal/daemon's claimBackgroundWork), the silence sweep's background fact
+-- (backgroundStalledFact) and the controller tick's silent list (workflow.BackgroundStalledWorker).
+--
+-- A row whose stored report says work runs gets that report's own moment: the earlier reports of
+-- its stretch were never kept, so its age reads short by the time that stretch had already run.
+--
+-- The way back, run with the daemons stopped in one transaction: the preceding release neither
+-- reads nor writes this column, and it would leave a stale stretch start in place for the next
+-- roll forward to read.
+--
+-- begin;
+-- alter table claims drop column if exists activity_background_since;
+-- delete from schema_version where version = 20261220044941;
+-- commit;
+alter table claims add column activity_background_since timestamptz;
+update claims set activity_background_since = activity_at where activity_background and activity_at is not null;

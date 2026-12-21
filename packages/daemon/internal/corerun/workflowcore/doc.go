@@ -25,7 +25,8 @@
 //     issue's generation (record.ProcessedUnder; MarkProcessed per new mark).
 //   - PullRequest, Linked, Implementer: for a report or a pull request event, the task's pull request
 //     as the engine's completion reads it, every review and merge-state field of it, its check line
-//     (Engine.HeadChecks) and working copy (Engine.WorkingCopyArg); the open linked pull requests
+//     (Engine.HeadChecks), working copy (Engine.WorkingCopyArg) and review_on_github
+//     (Engine.CommentReviews); the open linked pull requests
 //     (Engine.LinkedPullRequests), whose changed decisions Save writes (Engine.PutLinkedDecision);
 //     the task's implementer (Engine.TaskWorker).
 //   - OpenChildren (Engine.ChildrenOpen), Beneath (record.WorkBeneath), Resting
