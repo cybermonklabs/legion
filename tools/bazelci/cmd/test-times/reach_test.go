@@ -61,8 +61,8 @@ func TestReachSaysUnknownForNoLabels(t *testing.T) {
 	if status != 2 {
 		t.Fatalf("status %d, want 2", status)
 	}
-	if want := "UNKNOWN: no labels read from " + f.dir + "/labels.txt\n"; stdout+stderr != want {
-		t.Fatalf("output %q, want %q", stdout+stderr, want)
+	if want := "UNKNOWN: no labels read from " + f.dir + "/labels.txt\n"; stdout != want || stderr != "" {
+		t.Fatalf("stdout %q, stderr %q: want stdout %q and nothing on stderr", stdout, stderr, want)
 	}
 }
 
