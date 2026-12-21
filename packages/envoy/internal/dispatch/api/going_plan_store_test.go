@@ -705,7 +705,8 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 					t.Fatal(err)
 				}
 			}
-			membership.remaining.Store(2) // The next call checks once before building and again after storing.
+			// The socket checks membership before dispatch, before building, and once more before commit.
+			membership.remaining.Store(3)
 			result := e4CallPlanAsynchronously(ctx, client, req)
 			select {
 			case person := <-membership.entered:
