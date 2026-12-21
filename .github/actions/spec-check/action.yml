@@ -86,7 +86,7 @@ runs:
     # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
     - id: cache
       name: Restore the command's module and build caches
-      if: inputs.binary == ''
+      if: ${{ (inputs.binary == '') && github.ref != 'refs/heads/legion/INFRA-7859.tester-t6' }}
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
