@@ -283,11 +283,11 @@ def WorkflowKept (R : RouteFn) : Prop :=
 /-- R7's work point and R14: "At the work point the composed step first gives the core that opened
 the obligation a work-point event naming it, and applies that core's step, its `Close` or `Moot`
 included; only then, if the obligation is still open, it tells its owner". At the runner's point
-event of an entry's work point, at or after it, whose owner was not told, the owner is told in that
+event of a normal entry's work point, at or after it, whose owner was not told, the owner is told in that
 step exactly when the core's answer there does not end the entry (`EndedByCore`). Every owner
 notice is of that case: no other event tells an owner. Both clauses read the entry's flags before
 the step, which the step itself writes; that a run tells an owner once is `WorkflowActsOnce`
-(`WorkflowOnce.lean`).
+(`WorkflowOnce.lean`). A work-only point never checks the owner.
 
 Hypothesis `Inv s.table`: as in `WorkflowCreated` (`inv_empty`, `workflow_keeps_inv`, test
 `TestLean_workflow_keeps_inv`); it keeps an entry the core ends from coming back before the owner
@@ -309,8 +309,8 @@ def WorkflowOwnerTold (R : RouteFn) : Prop :=
 /-- R7's alert point (INFRA-6532 R7, version of 2026-12-19): "The alert point is the deadline minus
 2r. If the obligation is still open, the step writes it on its issue as a Dispatch message and posts
 once in #fleet-alerts ... also when a turn of the owner read the notice ... No agent carries it, and
-the controller is not told". At the runner's point event of an entry's alert point, at or after it,
-of an entry not yet alerted, the step answers `issue_alert` for it, to no recipient; every
+the controller is not told". At or after a normal entry's alert point, if it has not yet been
+alerted, the step answers `issue_alert` for it, to no recipient; every
 `issue_alert` is of that case, to no recipient; and no step answers `controller_notice`. That a run
 alerts an entry at most once is `WorkflowActsOnce` (`WorkflowOnce.lean`); that a table run alerts
 each entry open at its alert point exactly once is `AlertOnce` (`TableSpec.lean`). -/
@@ -329,8 +329,8 @@ def WorkflowAlerted (R : RouteFn) : Prop :=
     (∀ f ∈ (R l s e).2, f.part = partTable → f.table.kind ≠ "controller_notice")
 
 /-- R14's outage item over the routed step. From a table whose entries in an outage item are in the
-item open now, the step keeps it so. At the runner's point event of an entry's outage point, at or
-after it, the entry is after the step in the open item with its fixed fields, and where it was in
+item open now, the step keeps it so. At or after a normal entry's outage point, the entry is
+in the open item with its fixed fields after the step, and where it was in
 no item the step answers `outage_join` for it with that item; every `outage_join` is of that case,
 with the item open after the step, never 0. An entry in an item stays in that item or leaves the
 table at every event ("The outage item does not close it"). An `outage_end` ends the item
