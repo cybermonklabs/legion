@@ -489,21 +489,21 @@ theorem entryRun_rule (runs : List Run) (task : String) (place : Int64) (role : 
   exact forIn_pair (q := fun v : Run => v.task == task && v.place == place && v.role == role)
     (gt := fun a b : Run => decide (a.entry > b.entry)) runs none
 
-/-- doc.go:438, a running task runs its step at its place, of `role` (LEGION's decision of 2026-12-19, #10082 design
+/-- doc.go:438, a running task runs its step at `place`, of `role` (LEGION's decision of 2026-12-19, #10082 design
 row 3, option (iii)): it does not wait for its agent (a held start raises no run while its agent is busy), and `Owed`
 holds no start of it at that place and role above the Entry of its run of the highest Entry there, 0 where it has none
 (a refused start, whose run the record does not hold). A task with no run there and nothing owed there runs its step. -/
-def RunsItsStep (s : State) (u : Task) (role : String) : Prop :=
-  u.wait ≠ WaitAgent ∧ ∀ o ∈ s.owed, o.task = u.id → o.place = u.«at» → o.role = role →
-    o.entry ≤ ((runThere s.runs u.id u.«at» role).getD default).entry
+def RunsItsStep (s : State) (u : Task) (place : Int64) (role : String) : Prop :=
+  u.wait ≠ WaitAgent ∧ ∀ o ∈ s.owed, o.task = u.id → o.place = place → o.role = role →
+    o.entry ≤ ((runThere s.runs u.id place role).getD default).entry
 
-instance (s : State) (u : Task) (role : String) : Decidable (RunsItsStep s u role) := by
+instance (s : State) (u : Task) (place : Int64) (role : String) : Decidable (RunsItsStep s u place role) := by
   unfold RunsItsStep; infer_instance
 
 /-- doc.go:438, runsAt(p, role): some running task stands at `p` with `role` on its place and runs that step. -/
 def RunsAt (s : State) (p : Phase) (role : String) : Prop :=
   ∃ u ∈ s.tasks, u.state = TaskRunning ∧
-    (stepOf u u.«at»).any (fun step => step.phase == p && step.role == role) = true ∧ RunsItsStep s u role
+    (stepOf u u.«at»).any (fun step => step.phase == p && step.role == role) = true ∧ RunsItsStep s u u.«at» role
 
 instance (s : State) (p : Phase) (role : String) : Decidable (RunsAt s p role) := by
   unfold RunsAt; infer_instance
@@ -518,7 +518,7 @@ only where every running task at `p` of `role` waits for its agent or has its ow
 theorem runsAt_before (s : State) (p : Phase) (role : String) :
     (RunsAt s p role → RunsAtBefore s.tasks p role) ∧
       (∀ u ∈ s.tasks, u.state = TaskRunning →
-        (stepOf u u.«at»).any (fun step => step.phase == p && step.role == role) = true → RunsItsStep s u role →
+        (stepOf u u.«at»).any (fun step => step.phase == p && step.role == role) = true → RunsItsStep s u u.«at» role →
         RunsAt s p role) :=
   ⟨fun ⟨u, hu, h1, h2, _⟩ => ⟨u, hu, h1, h2⟩, fun u hu h1 h2 h3 => ⟨u, hu, h1, h2, h3⟩⟩
 
@@ -530,17 +530,17 @@ theorem find?_isSome_any {α : Type} (c : α → Bool) : ∀ l : List α, (l.fin
     · exact find?_isSome_any c l
     · rfl
 
-/-- The copy's `runsStep` is `RunsItsStep` of the step's role. -/
-theorem runsStep_rule (s : State) (u : Task) (step : LineStep) :
-    runsStep s u step = decide (RunsItsStep s u step.role) := by
+/-- The copy's `runsStep` is `RunsItsStep` of the step's role, at the same place. -/
+theorem runsStep_rule (s : State) (u : Task) (place : Int64) (step : LineStep) :
+    runsStep s u place step = decide (RunsItsStep s u place step.role) := by
   rw [Bool.eq_iff_iff, runsStep_iff, decide_eq_true_iff, entryRun_rule]
   rfl
 
 theorem runsCond (s : State) (u : Task) (o : Option LineStep) (p : Phase) (role : String) :
     (o.isSome && u.state == TaskRunning && (o.getD default).phase == p && (o.getD default).role == role &&
-        runsStep s u (o.getD default)) =
+        runsStep s u u.«at» (o.getD default)) =
       (u.state == TaskRunning && (o.any fun step => step.phase == p && step.role == role) &&
-        decide (RunsItsStep s u role)) := by
+        decide (RunsItsStep s u u.«at» role)) := by
   cases o with
   | none => simp
   | some step =>
@@ -556,12 +556,13 @@ theorem runsAt_rule (s : State) (p : Phase) (role : String) :
   unfold runsAt
   rw [forIn_congr _ _ (g := fun u _ =>
       if (u.state == TaskRunning && ((stepOf u u.«at»).any fun step => step.phase == p && step.role == role) &&
-        decide (RunsItsStep s u role)) = true
+        decide (RunsItsStep s u u.«at» role)) = true
       then pure (ForInStep.done (some true, ())) else pure (ForInStep.yield (none, ()))) ?_,
     forIn_find _ (fun _ => true)]
   · have h : decide (RunsAt s p role) =
         s.tasks.any fun u => u.state == TaskRunning &&
-          ((stepOf u u.«at»).any fun step => step.phase == p && step.role == role) && decide (RunsItsStep s u role) := by
+          ((stepOf u u.«at»).any fun step => step.phase == p && step.role == role) &&
+            decide (RunsItsStep s u u.«at» role) := by
       unfold RunsAt
       rw [Bool.eq_iff_iff]
       simp [List.any_eq_true, and_assoc]
@@ -794,31 +795,89 @@ theorem reportedPhase_rule (s : State) (r : Report) (stands : Phase) :
         cases stepOf (s.tasks.getD ti default) run.place <;> rfl
     · simp [hp]
 
-/-- doc.go:461-462, current: reported is phase(T), and at step, runsAt(step, r.Role). -/
+/-- doc.go rule 9, current: reported is phase(T). Past rule 9a the report is then of T's active place and of T's own
+current run there (`Placed`). -/
 def IsCurrent (s : State) (t : Task) (r : Report) : Prop :=
-  reportedOf s r (phaseOf t) = phaseOf t ∧ (phaseOf t = StepPhase → RunsAt s StepPhase r.role)
+  reportedOf s r (phaseOf t) = phaseOf t
 
 instance (s : State) (t : Task) (r : Report) : Decidable (IsCurrent s t r) := by unfold IsCurrent; infer_instance
 
 /-- `report`'s `current` (Step.lean, `report`) is doc.go's. -/
 theorem current_rule (s : State) (t : Task) (r : Report) :
-    (reportedPhase s r (standing t) == standing t && (standing t != StepPhase || runsAt s StepPhase r.role)) =
-      decide (IsCurrent s t r) := by
-  rw [Bool.eq_iff_iff, decide_eq_true_iff, reportedPhase_rule, standing_rule, runsAt_rule]
-  unfold IsCurrent
-  by_cases h : phaseOf t = StepPhase <;> simp [h]
+    (reportedPhase s r (standing t) == standing t) = decide (IsCurrent s t r) := by
+  rw [Bool.eq_iff_iff, decide_eq_true_iff, reportedPhase_rule, standing_rule, beq_iff_eq]
+  rfl
 
-/-- A report is current at a step only where a running task at a step of its role runs that step (LEGION's decision of
-2026-12-19, #10082 design row 3, option (iii)): no task whose owed start has no run, refused or held for its agent,
-makes the report's role current. `runsAt_before` keeps every answer a task that runs its step gave. -/
-theorem current_needs_run (s : State) (t : Task) (r : Report)
-    (hc : (reportedPhase s r (standing t) == standing t && (standing t != StepPhase || runsAt s StepPhase r.role)) =
-      true) (hs : standing t = StepPhase) :
-    ∃ u ∈ s.tasks, u.state = TaskRunning ∧
-      (stepOf u u.«at»).any (fun step => step.phase == StepPhase && step.role == r.role) = true ∧
-      RunsItsStep s u r.role := by
-  rw [current_rule, decide_eq_true_iff] at hc
-  exact hc.2 (by rw [← standing_rule]; exact hs)
+/-! ## The place a report is of (doc.go rule 9a) -/
+
+/-- doc.go rule 9a: the place `p` of task `task`'s line is an active place of T: today T's own place on T's own line,
+never a place off its line (0). -/
+def ActivePlace (t : Task) (task : String) (p : Int64) : Prop := task = t.id ∧ 1 ≤ p ∧ p = t.«at»
+
+/-- doc.go rule 9a: r is of an active place of T and of T's own current run there: rolePlace(T, r.Role) is one, T
+runs its step there (a task that waits for its agent has no current run, whatever another task runs), and r's run,
+where it is of r.Role, is at an active place of T. A task whose own place is no active place (it stands at no place of
+its line) is outside rule 9a. -/
+def Placed (s : State) (t : Task) (r : Report) : Prop :=
+  ¬ ActivePlace t t.id t.«at» ∨
+    (ActivePlace t t.id (rolePlaceOf t r.role) ∧
+      ((stepOf t (rolePlaceOf t r.role)).isSome = true →
+        RunsItsStep s t (rolePlaceOf t r.role) ((stepOf t (rolePlaceOf t r.role)).getD default).role ∧
+        s.agentWaiters.any (fun w => w.task == t.id && w.place == rolePlaceOf t r.role && invalidAgentWait s w == "") =
+          false) ∧
+      ∀ run, ownRun s r = some run → run.role = r.role → ActivePlace t run.task run.place)
+
+instance (s : State) (t : Task) (r : Report) : Decidable (Placed s t r) := by
+  unfold Placed ActivePlace
+  cases ownRun s r with
+  | none =>
+    exact decidable_of_iff (¬ (t.id = t.id ∧ 1 ≤ t.«at» ∧ t.«at» = t.«at») ∨
+      ((t.id = t.id ∧ 1 ≤ rolePlaceOf t r.role ∧ rolePlaceOf t r.role = t.«at») ∧
+        ((stepOf t (rolePlaceOf t r.role)).isSome = true →
+          RunsItsStep s t (rolePlaceOf t r.role) ((stepOf t (rolePlaceOf t r.role)).getD default).role ∧
+          s.agentWaiters.any (fun w => w.task == t.id && w.place == rolePlaceOf t r.role && invalidAgentWait s w == "") =
+            false))) (by simp)
+  | some run =>
+    exact decidable_of_iff (¬ (t.id = t.id ∧ 1 ≤ t.«at» ∧ t.«at» = t.«at») ∨
+      ((t.id = t.id ∧ 1 ≤ rolePlaceOf t r.role ∧ rolePlaceOf t r.role = t.«at») ∧
+        ((stepOf t (rolePlaceOf t r.role)).isSome = true →
+          RunsItsStep s t (rolePlaceOf t r.role) ((stepOf t (rolePlaceOf t r.role)).getD default).role ∧
+          s.agentWaiters.any (fun w => w.task == t.id && w.place == rolePlaceOf t r.role && invalidAgentWait s w == "") =
+            false) ∧
+        (run.role = r.role → run.task = t.id ∧ 1 ≤ run.place ∧ run.place = t.«at»))) (by simp)
+
+/-- `report`'s `reportPlaced` (Step.lean) is doc.go's rule 9a. -/
+theorem reportPlaced_rule (s : State) (t : Task) (r : Report) :
+    reportPlaced s t (rolePlace t r.role) r = decide (Placed s t r) := by
+  rw [Bool.eq_iff_iff, decide_eq_true_iff, rolePlace_rule]
+  unfold reportPlaced activePlace Placed ActivePlace
+  rw [reportedRun_rule, stepAt_rule, runsStep_rule]
+  have himp : ∀ (b a : Bool) (P : Prop) [Decidable P],
+      ((!b || (decide P && !a)) = true) ↔ (b = true → P ∧ a = false) := by
+    intro b a P _; cases b <;> cases a <;> simp
+  cases ownRun s r with
+  | none =>
+    simp only [Bool.or_eq_true, decide_eq_true_iff, Bool.and_eq_true, beq_iff_eq, himp]; simp
+  | some run =>
+    simp only [Bool.or_eq_true, decide_eq_true_iff, Bool.and_eq_true, beq_iff_eq, himp, Option.getD_some,
+      Option.isSome_some, Bool.not_true, Bool.false_or, bne_iff_ne, ne_eq, Option.some.injEq, forall_eq']
+    by_cases hr : run.role = r.role <;> simp [hr, and_assoc]
+
+/-- A report rule 9a places, at a step place of its task that stands at a place of its line, is of the task's own place,
+where the task itself runs its step (`RunsItsStep`, and the run of rule 9a): no other task, and no task whose owed start
+has no run, refused or held for its agent, places a report. -/
+theorem placed_runs_its_step (s : State) (t : Task) (r : Report)
+    (hp : reportPlaced s t (rolePlace t r.role) r = true) (hs : (stepAt t (rolePlace t r.role)).2 = true)
+    (hat : 1 ≤ t.«at») :
+    rolePlace t r.role = t.«at» ∧ RunsItsStep s t t.«at» (stepAt t (rolePlace t r.role)).1.role := by
+  rw [reportPlaced_rule, decide_eq_true_iff] at hp
+  rw [stepAt_rule, rolePlace_rule] at hs ⊢
+  rcases hp with hn | ⟨⟨-, -, hpl⟩, hrun, -⟩
+  · exact absurd ⟨rfl, hat, rfl⟩ hn
+  · have hr := (hrun hs).1
+    refine ⟨hpl, ?_⟩
+    rw [hpl] at hr ⊢
+    exact hr
 
 /-! ## The scope of a report (doc.go:402-407) -/
 
@@ -1149,9 +1208,10 @@ T's. The copy follows it since LEGION's ruling of 2026-12-15 (18:57Z): `lateRevi
 task as well as their place and role, and `lateReviewReport_rule` proves it is `LateReview`. Before that ruling the copy
 tested place and role only, and where T's line gives the reviewer no place `report` takes `entry` from the reviewer's
 runs of every task (doc.go:417-420), so another task's reviewer run and row at the same place number made a report on T
-a late review that moved nothing. `Faults/LateReviewAnyTask.lean` plants that reading and `LateCase` refutes it;
-`other_row_changes_nothing` shows, on the same case, that the copy now judges the report on T as if the other task's row
-were not there. -/
+a late review that moved nothing. `Faults/LateReviewAnyTask.lean` plants that reading, and `refutes_rule` there refutes
+it at the function: on `LateCase`, `anyTaskLateReview` reads a late review where `LateReview` reads none. Since rule
+9a, `report` refuses a report whose role T's line gives no place before rule 14b is read, so another task's run or row
+can no longer reach rule 14b through `report`; `other_row_changes_nothing` shows the copy's answer on that case. -/
 
 /-- doc.go:490-494, rule 14b beside `current`: Attests, T implements nothing, entry is the reviewer's run of T's place,
 given, a step place, T waits for attestation, row is of that place, not completed, and its Decision is
@@ -1255,13 +1315,17 @@ theorem other_task_never_late (s : State) (t : Task) (row : Row) (entry : Run) (
     · exact absurd hr h
 
 /-- On `LateCase`, `U`'s reviewer row changes nothing in how `report` judges the reviewer's pass on `a`: the same effects
-and the same task `a`, now passed, as without that row (the Go test `TestReportOnATaskIsNotJudgedByAnotherTasksReviewerRow`
-of `infra-6532/late-review-test` asks the same). -/
+and the same task `a` as without that row (the Go test `TestReportOnATaskIsNotJudgedByAnotherTasksReviewerRow` asks
+the same). Both answers are rule 9a's one refusal, before rule 14b, and `a` stays running: the reviewer's run is
+`U`'s, of no place of `a`'s line, though its start recorded `a`'s phase. Rule 14b's own reading of T's run and row is
+`lateReviewReport_rule`, and `Faults/LateReviewAnyTask.refutes_rule` refutes the reading of any task's. -/
 theorem other_row_changes_nothing :
     (report LateCase.state 1 LateCase.pass).2 = (report LateCase.stateNoRow 1 LateCase.pass).2 ∧
       (report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default =
         (report LateCase.stateNoRow 1 LateCase.pass).1.tasks.getD 0 default ∧
-      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskPassed := by
+      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskRunning ∧
+      (report LateCase.state 1 LateCase.pass).2.map (fun f => (f.kind, f.refuse.code)) =
+        [(EffectRefuse, "HANDOFF_NOT_CURRENT_STEP")] := by
   decide +kernel
 
 /-! ## Two words of doc.go 416-420 the readings above take one way
@@ -1459,8 +1523,10 @@ example : LateReview LateCase.state LateCase.T { LateCase.row with task := "a" }
 #guard_msgs in #print axioms runsAt_rule
 /-- info: 'Workflow.CaseRules.runsAt_before' depends on axioms: [propext] -/
 #guard_msgs in #print axioms runsAt_before
-/-- info: 'Workflow.CaseRules.current_needs_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms current_needs_run
+/-- info: 'Workflow.CaseRules.placed_runs_its_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms placed_runs_its_step
+/-- info: 'Workflow.CaseRules.reportPlaced_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms reportPlaced_rule
 /-- info: 'Workflow.CaseRules.forIn_placed' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms forIn_placed
 /-- info: 'Workflow.CaseRules.rolePlace_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/

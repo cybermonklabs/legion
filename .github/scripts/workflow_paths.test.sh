@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for workflow_paths.py's YAML loader; .github/ci-notes/README.md describes the scope.
+# Tests for workflow_paths.py's YAML loader and its reading of a workflow's `on:` (events).
 # Run from anywhere: .github/scripts/workflow_paths.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
@@ -13,13 +13,25 @@ source "$script_dir/test-lib.sh"
 
 ln -s "$script_dir/workflow_paths.py" "$work/workflow_paths.py"
 
+# The target's declared PyYAML is on the caller's PYTHONPATH (bazel/tools/defs.bzl), which stays.
 unique_load() {
-  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$work" python3 -c 'import sys, json, yaml
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$work${PYTHONPATH:+:$PYTHONPATH}" python3 -c 'import sys, json, yaml
 import workflow_paths as wp
 try:
     print(json.dumps(yaml.load(sys.argv[1], Loader=wp.UniqueKeyLoader), sort_keys=True))
 except yaml.YAMLError as error:
     print("refused:", wp.one_line(error))' "$1"
+}
+
+# events_of <yaml>: the keys events() reads from the document, each as text, sorted, as JSON, or
+# the exception it raised.
+events_of() {
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$work" python3 -c 'import sys, json, yaml
+import workflow_paths as wp
+try:
+    print(json.dumps(sorted(map(str, wp.events(yaml.safe_load(sys.argv[1]))))))
+except Exception as error:
+    print("raised:", type(error).__name__)' "$1"
 }
 
 echo "case: UniqueKeyLoader refuses repeated written scalar keys, including aliases"
@@ -60,4 +72,16 @@ check "alias refusal precedes the constructor's merge-value error for a scalar v
 check "and so where it is written twice" \
   "$(contains "$(unique_load $'site: [b]\n&merge <<: {}\n*merge : {}\n*merge : {}\n')" "^refused: the mapping key '<<' of line 3 is the merge key of line 2 written as an alias (\*merge)")"
 
-summary "workflow_paths.py: YAML key uniqueness and valid alias/merge controls"
+echo "case: events() reads each form of on:, and an on: list item that is no event name names none"
+check "a string names its event" "$(is "$(events_of $'on: push\n')" '["push"]')"
+check "a list of event names names each" "$(is "$(events_of $'on: [push, pull_request]\n')" '["pull_request", "push"]')"
+check "a mapping names its keys" \
+  "$(is "$(events_of $'on:\n  push:\n  pull_request_target:\n    branches: [main]\n')" '["pull_request_target", "push"]')"
+check "a list holding a mapping, which GitHub's syntax does not take, names the events beside it and raises nothing" \
+  "$(is "$(events_of $'on: [push, {pull_request_target: {branches: [main]}}]\n')" '["push"]')"
+check "a list of a mapping alone names no event" \
+  "$(is "$(events_of $'on:\n  - pull_request_target:\n      branches: [main]\n')" '[]')"
+check "a list holding a number names the events beside it, not the number" \
+  "$(is "$(events_of $'on: [push, 42]\n')" '["push"]')"
+
+summary "workflow_paths.py: YAML key uniqueness, valid alias/merge controls and events()' reading of on:"

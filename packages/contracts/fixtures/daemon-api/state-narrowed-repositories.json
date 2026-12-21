@@ -1013,11 +1013,11 @@
   "pendingStatusWrites": [],
   "heldOutboxRows": [
     {
-      "id": 3,
+      "id": 4,
       "kind": "supervise",
       "issue": "LEGION-208",
       "waitedSeconds": 150,
-      "waitsOn": 2
+      "waitsOn": 3
     }
   ],
   "strandedClaims": [
@@ -1454,6 +1454,7 @@
     "controller": "daemon",
     "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
+    "consumer_names": "fresh",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"

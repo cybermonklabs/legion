@@ -1138,7 +1138,11 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
               reason := rejoinReason } }).2
   return st
 
-def settleAttestations (st : Stepping) : Stepping := Id.run do
+/-- Go's `settlePass` (`attest.go`), one whole pass of the settle of the attestations: the finish (`finishAttested`),
+then, over the tasks the finish left, each stale join rejoined, and each wait for attestation whose work stands moved
+on (its merge's gate read on the way), or rejoined where the task implements nothing and its work was rejected, its
+reviewer's row holds no report on this join, or its join is no longer current. -/
+def settlePass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
   let mut st := finishAttested st
@@ -1189,6 +1193,23 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
+
+/-- Go's loop in `settleAttestations`: the whole pass again, at most `fuel` passes, returning early when a pass changes
+nothing. A pass changes nothing where it emits no effect and makes no task done: every other write of a pass comes with
+an effect it emits (`SettleFixpoint.settle_pass_quiet`). -/
+def settleRounds : Nat → Stepping → Stepping
+  | 0, st => st
+  | fuel + 1, st =>
+    let next := settlePass st
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
+    else settleRounds fuel next
+
+/-- Go's `settleAttestations`: the whole pass (`settlePass`) repeated, reaching a fixpoint in at most one pass more than
+the task count (`SettleFixpoint.settle_bound`) and returning early when a pass changes nothing. A task the pass's own
+moves made finishable, rejoinable or releasable is settled in the same settle, and the settle's result is a fixpoint of
+the pass (`SettleFixpoint.settle_fixpoint`), also where the bound is reached right after a pass that changed something. -/
+def settleAttestations (st : Stepping) : Stepping :=
+  settleRounds (st.s.tasks.length + 1) st
 
 /-- Go's `afterMemberReport`: the task stands at its group's first active member again (`first`), the group takes the
 report where it was one, and settles; then, with no group set, the attestations settle where the report reached a
@@ -1323,24 +1344,36 @@ def runsFreeAt (s : State) (id : String) (place : Int64) : Bool :=
     (s.tasks.getD (taskIndex s.tasks id).1 default).«at» == place &&
     !s.agentWaiters.any (fun w => w.task == id && w.place == place && invalidAgentWait s w == "")
 
-/-- Go's `runsStep`: the task `t`, running at `step` at its place, runs that step: it does not wait for its agent (a
-held start, which raises no run while the agent is busy), and no start of it there is owed above the run the record
-holds there (`supersedingEntry`: a refused start, whose run the record does not hold). LEGION's decision of
-2026-12-19 (#10082 design row 3, option (iii)): a task whose owed start has no run makes no role current, as main,
-which stops such a task, never counts it. A task that runs no run and is owed nothing (a carried task) still runs its
-step. -/
-def runsStep (s : State) (t : Task) (step : LineStep) : Bool :=
-  let entry := (entryRun s.runs t.id t.«at» step.role).1.entry
-  t.wait != WaitAgent && supersedingEntry s.owed t.id t.«at» step.role entry == entry
+/-- Go's `runsStep`: the task `t`, running at `step` at `place`, runs that step: it does not wait for its agent (a held
+start, which raises no run while the agent is busy), and no start of it there is owed above the run the record holds
+there (`supersedingEntry`: a refused start, whose run the record does not hold). LEGION's decision of 2026-12-19
+(#10082 design row 3, option (iii)): a task whose owed start has no run makes no role run its phase (`runsAt`, which
+passes the task's own place), as main, which stops such a task, never counts it; nor does it have a current run there
+(rule 9a, which passes the place `activePlace` admitted). A task that runs no run and is owed nothing (a carried task)
+still runs its step. -/
+def runsStep (s : State) (t : Task) (place : Int64) (step : LineStep) : Bool :=
+  let entry := (entryRun s.runs t.id place step.role).1.entry
+  t.wait != WaitAgent && supersedingEntry s.owed t.id place step.role entry == entry
 
 /-- Go's `runsAt` (doc.go): some running task stands at `p` with `role` on its place and runs that step (`runsStep`). -/
 def runsAt (s : State) (p : Phase) (role : String) : Bool := Id.run do
   for t in s.tasks do
     let (step, ok) := stepAt t t.«at»
-    if ok && t.state == TaskRunning && step.phase == p && step.role == role && runsStep s t step then
+    if ok && t.state == TaskRunning && step.phase == p && step.role == role && runsStep s t t.«at» step then
       return true
   return false
 
+/-- Go's `ReportPlaced` (rule 9a): `r` is of an active place of `t` and of `t`'s own current run there: `rolePlace` gives
+`r.role` such a place, `t` runs its step there (`runsStep`: a task that waits for its agent has no current run, whatever
+another task runs), and `r`'s own run of `r.role`, where one is found, ran at an active place of `t`. A task whose own
+place is no active place (it stands at no place of its line) is outside rule 9a, and the rules after it answer its
+report as before. -/
+def reportPlaced (s : State) (t : Task) (place : Int64) (r : Report) : Bool :=
+  !activePlace t t.id t.«at» ||
+    (activePlace t t.id place && (!(stepAt t place).2 || (runsStep s t place (stepAt t place).1 &&
+      !s.agentWaiters.any (fun w => w.task == t.id && w.place == place && invalidAgentWait s w == ""))) &&
+      (!(reportedRun s r).2 || (reportedRun s r).1.role != r.role ||
+        activePlace t (reportedRun s r).1.task (reportedRun s r).1.place))
 
 /-- Go's `reportOn` (`step.go`): the report rules on `st0`, the stepping `report` makes; a member's report runs under
 `st0.group`, whose moves the group takes. It tests no key Applied holds and no write of the route: the runner's contracts make
@@ -1415,7 +1448,12 @@ def reportOn (st0 : Stepping) (r : Report) : Stepping := Id.run do
           st := owe st EffectOweEntry owed
       return fin st (refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause))
   let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
+  -- Rule 9a: phase alone would also read as current a report of another place of `t` whose phase is `t`'s, or one
+  -- another task running `r.role` makes current, so past this rule a report of `t`'s phase is of `t`'s active place and
+  -- of `t`'s own current run there.
+  if reported == stands && !reportPlaced s t place r then
+    return fin st (refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands))
+  let current := reported == stands
   if !current && !leftItsPhase s t row entry r then
     return fin st (refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue))
   if s.lingers then

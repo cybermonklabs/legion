@@ -1209,7 +1209,9 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			r.closeOnChecks(t, "LEGION-209", 3)
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)
-			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 0, 0)
+			// The production check's close in verifying queues the suspension while the tree
+			// lingers (checkClosed); the member's close on its checks queues none.
+			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 0, 1)
 			assertRetroHad(t, r.pool, "LEGION-209", 3)
 		}},
 		row{"c26 an issue in merging with an open pull request, a person's done", func(t *testing.T) {

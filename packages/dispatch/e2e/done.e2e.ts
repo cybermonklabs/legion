@@ -127,6 +127,8 @@ const agreeOf = (item: Locator) => item.locator("button[data-done-agree]");
 const changeOf = (item: Locator) => item.locator("button[data-done-change]");
 const reasonOf = (item: Locator) => item.locator("[data-done-unchangeable]");
 const actLineOf = (item: Locator) => item.locator("[data-done-act-line]");
+/** The time a row's head draws: for an answered ask, the reader's newest act on it. */
+const actedOf = (item: Locator) => item.locator("[data-inbox-row-head] > time");
 
 /** The card an answered ask opens in the reading column, or in the reading view below 1280 px. */
 function answerCard(page: Page, askId: string): Locator {
@@ -200,6 +202,36 @@ async function listPlace(page: Page): Promise<{ order: string[]; scroll: number 
   };
 }
 
+/** The time the row of `askId` draws as the reader's newest act on it, read before a save. */
+async function actedBefore(page: Page, askId: string, what: string): Promise<string> {
+  // Read before the save starts, when nothing in flight can move the row's drawn time.
+  const at = await actedOf(row(page, askId)).getAttribute("datetime");
+  if (at === null) throw new Error(`${what}: the row draws no time of the reader's last act`);
+  return at;
+}
+
+/** Holds that a save on `askId` left the list at `before`, its place, scroll position and row
+ *  order, once the list draws the answers read that holds the save: the row's time then moves off
+ *  `acted`. Until then the list draws the read from before the save, which keeps every place
+ *  whatever the save does, so a place read then passes for a save that moves the row. */
+async function expectPlaceKept(
+  page: Page,
+  askId: string,
+  before: { order: string[]; scroll: number },
+  acted: string,
+  what: string
+): Promise<void> {
+  await expect(
+    actedOf(row(page, askId)),
+    `${what}: after a save the list draws the answers read that holds it`
+  ).not.toHaveAttribute("datetime", acted);
+  await expect
+    .poll(() => listPlace(page), {
+      message: `${what}: after a save the list keeps its place, its scroll position and its row order (before: ${JSON.stringify(before)})`,
+    })
+    .toEqual(before);
+}
+
 /** Where a row's act line stands against its line two, read in one pass: under it, starting at
  *  the text's indent, Agree before Change answer, and which of the two the row carries
  *  (`both`, `agree`, `change` or `none`), so a row missing one fails where it should carry both. */
@@ -231,10 +263,36 @@ function placement(item: Locator) {
   });
 }
 
-/** Bring one of the proven loaded rows into the window before operating on its own controls. */
+/** Each page's loaded Done rows, as its last walk of the whole list read them (`walkDone`). A
+ *  document load forgets them, since the list it draws is drawn anew. */
+const walkedRows = new WeakMap<Page, readonly string[]>();
+
+/** The pages whose loads `walkDone` already listens for. */
+const watchedPages = new WeakSet<Page>();
+
+/** Walks the whole loaded list once (`loadedDoneIds`, which fails on a gap, a duplicate id, a
+ *  changed total or a scroll that cannot reach a row) and keeps its ids for `showDoneRow`. A row
+ *  walks once for each state of the list: after each document load, on its first `showDoneRow`,
+ *  and after each action that changes which rows the list holds, such as a filter. A pointer
+ *  save keeps the page, so the row walks once after it to show the list still holds every loaded
+ *  row once, in its order; so do the presses of Agree, which mark a row and keep the page, with
+ *  one walk after the last of them. A pick, which changes no row of the list, walks nothing. Each
+ *  walk is a step of the row, `walk Done's loaded list`, so the row's blob report counts its
+ *  walks. */
+async function walkDone(page: Page, expected?: number): Promise<string[]> {
+  if (!watchedPages.has(page)) {
+    watchedPages.add(page);
+    page.on("load", () => walkedRows.delete(page));
+  }
+  const ids = await test.step("walk Done's loaded list", () => loadedDoneIds(page, expected));
+  walkedRows.set(page, ids);
+  return ids;
+}
+
+/** Bring one of the proven loaded rows into the window before operating on its own controls,
+ *  from the list's last walk (`walkDone`). */
 async function showDoneRow(page: Page, id: string): Promise<void> {
-  const loaded = await loadedDoneIds(page);
-  await showLoadedRow(page, loaded, id);
+  await showLoadedRow(page, walkedRows.get(page) ?? (await walkDone(page)), id);
 }
 
 /** Counts the main frame's navigations away from the Inbox from now on: a Change answer that
@@ -290,7 +348,6 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
   const at = `done items at ${sizeOf(size)}`;
   const seed: DoneItems = await seedDoneItems();
   const name = (id: string) => seed.names.get(id) ?? "a filler thread";
-  const names = async (page: Page) => (await loadedDoneIds(page)).map(name);
   const { context, page } = await aliceAt(browser, size);
   try {
     await page.goto("/");
@@ -322,7 +379,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     await pressDone(page, at, "done");
 
     // Done lists every seeded item, even when its window does not draw all of them together.
-    const drawn = await loadedDoneIds(page, 18);
+    const drawn = await walkDone(page, 18);
     for (const [id, what] of seed.names) {
       await showDoneRow(page, id);
       await expect(row(page, id), `${at}: Done lists ${what}`).toBeVisible();
@@ -374,31 +431,32 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       `${at}: the token-without-approve answer: its row reads as the reader's own answer`
     ).toHaveText(WORDS.answered);
 
-    // R2: Answered by, An agent, through your token, shows exactly that one row.
-    const choices = await openField(page, "answered by");
-    await choices.getByRole("option", { name: WORDS.agentFilter }).click();
-    await page.keyboard.press("Escape");
-    await expect(choices).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("dialog", { name: /^Filters?$/ })).toHaveCount(0);
-    await hidePhoneOptions(page);
-    await expect
-      .poll(() => names(page), {
-        message: `${at}: Answered by: an agent shows exactly the approve-token answer's row`,
-      })
-      .toEqual([seed.names.get(seed.proxy)]);
-    const again = await openField(page, "answered by");
-    await again.getByRole("option", { name: WORDS.agentFilter }).click();
-    await page.keyboard.press("Escape");
-    await expect(again).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("dialog", { name: /^Filters?$/ })).toHaveCount(0);
-    await hidePhoneOptions(page);
-    await expect
-      .poll(async () => (await names(page)).length, {
-        message: `${at}: with Answered by cleared, Done lists every row again`,
-      })
-      .toBe(drawn.length);
+    // R2: Answered by, An agent, through your token, shows exactly that one row. Which rows a
+    // filter keeps is the server's to decide, whatever the width, so it is read at 1440 px alone.
+    if (size === WIDE) {
+      const choices = await openField(page, "answered by");
+      await choices.getByRole("option", { name: WORDS.agentFilter }).click();
+      await page.keyboard.press("Escape");
+      await expect(choices).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog", { name: /^Filters?$/ })).toHaveCount(0);
+      await hidePhoneOptions(page);
+      expect(
+        (await walkDone(page, 1)).map(name),
+        `${at}: Answered by: an agent shows exactly the approve-token answer's row`
+      ).toEqual([seed.names.get(seed.proxy)]);
+      const again = await openField(page, "answered by");
+      await again.getByRole("option", { name: WORDS.agentFilter }).click();
+      await page.keyboard.press("Escape");
+      await expect(again).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog", { name: /^Filters?$/ })).toHaveCount(0);
+      await hidePhoneOptions(page);
+      expect(
+        await walkDone(page, drawn.length),
+        `${at}: with Answered by cleared, Done lists every row again, in its order`
+      ).toEqual(drawn);
+    }
 
     // R4: the rows that can change offer Change answer; the others say main's reason.
     for (const id of [seed.browser, seed.proxy, seed.helper, seed.changed]) {
@@ -586,6 +644,14 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       [{ change: null, current: true, event: proxyEvent }],
       `${at}: the approve-token answer: the route returns the mark on that answer's event_id`
     );
+    // The presses of Agree since the last load (Enter, then the a key on each answer) mark rows
+    // and keep the page: walk again, so a press that changes the list's rows, their order or the
+    // positions it announces fails here, as the walk after the pointer save does for that save.
+    const beforeAgree = walkedRows.get(page) ?? [];
+    expect(
+      await walkDone(page, beforeAgree.length),
+      `${at}: after the presses of Agree Done lists every loaded row once, in its order`
+    ).toEqual(beforeAgree);
     await changeAndKeepPlace(page, seed, seed.proxy, proxyEvent, at, {
       prepare: () => takeInHand(page, seed.proxy),
       press: () => page.keyboard.press("r"),
@@ -607,6 +673,13 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     // R4 by the pointer, at every width: one click of Change answer on the question whose
     // answer was changed once, its current answer Hold saved back to Ship.
     await pointerChange(page, seed, seed.changed, at);
+    // The pointer save keeps the page, so its walk is the one before the save: walk again, so a
+    // save that drops or repeats a loaded row outside the window fails here.
+    const beforeSave = walkedRows.get(page) ?? [];
+    expect(
+      await walkDone(page, beforeSave.length),
+      `${at}: after the pointer save Done lists every loaded row once, in its order`
+    ).toEqual(beforeSave);
 
     // After both changes the view still draws no mark of disagreement: the changed rows say
     // Answer changed, and their act lines hold Agree and Change answer alone.
@@ -658,6 +731,7 @@ async function changeAndKeepPlace(
     before.scroll,
     `${what}: the list is scrolled when Change answer is pressed`
   ).toBeGreaterThan(0);
+  const acted = await actedBefore(page, askId, what);
   const left = watchPagesLeft(page);
   await keys.press();
   const card = await expectChangeForm(page, left, askId, what);
@@ -668,11 +742,7 @@ async function changeAndKeepPlace(
     })
     .toEqual([HOLD]);
   await leaveReadingView(page);
-  await expect
-    .poll(() => listPlace(page), {
-      message: `${what}: after a save the list keeps its place, its scroll position and its row order (before: ${JSON.stringify(before)})`,
-    })
-    .toEqual(before);
+  await expectPlaceKept(page, askId, before, acted, what);
   await expect(handledOf(row(page, askId)), `${what}: the row reads Answer changed`).toHaveText(
     WORDS.changed
   );
@@ -725,6 +795,7 @@ async function pointerChange(
     before.scroll,
     `${what}: the list is scrolled when Change answer is pressed`
   ).toBeGreaterThan(0);
+  const acted = await actedBefore(page, askId, what);
   const left = watchPagesLeft(page);
   await changeOf(row(page, askId)).click();
   const card = await expectChangeForm(page, left, askId, what, HOLD);
@@ -735,11 +806,7 @@ async function pointerChange(
     })
     .toEqual([SHIP]);
   await leaveReadingView(page);
-  await expect
-    .poll(() => listPlace(page), {
-      message: `${what}: after a save the list keeps its place, its scroll position and its row order (before: ${JSON.stringify(before)})`,
-    })
-    .toEqual(before);
+  await expectPlaceKept(page, askId, before, acted, what);
 }
 
 // SLOW(>=2s): c-done-items at one width; `doneItems` says what it costs.
@@ -1076,7 +1143,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
             .poll(loaded, { message: `Done drew the ${next} page` })
             .toBeGreaterThan(before);
         }
-        expect(await loadedDoneIds(page, seed.total)).toHaveLength(seed.total);
+        expect(await walkDone(page, seed.total)).toHaveLength(seed.total);
         await expect(showMore).toHaveCount(0);
       },
     },

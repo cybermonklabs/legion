@@ -4,7 +4,8 @@ import Cores.Workflow.SettleRules
 # What the passes of a `Settle` keep, and the join of the carried joins
 
 No pass of a `Settle` writes the event's time, `OpenRuns`, `Generation`, `Lingers`, `MergeCannotLand`,
-`OutOfWorkflow` or `TreeWaits` (`Kept`). `Kept.settleAttestations` and `Kept.releaseHeldRetro` prove it of the
+`OutOfWorkflow` or `TreeWaits` (`Kept`). `Kept.settleAttestations` (through each pass, `Kept.settlePass`) and
+`Kept.releaseHeldRetro` prove it of the
 attestation settle and of the release, so the run end reads the input's `OpenRuns` and the release writes the event's
 time; the proofs follow `Al` of Proofs.lean, one lemma per function, chosen by the head of the term (`kept_step`).
 
@@ -448,9 +449,12 @@ theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : S
   kept_unfold [Workflow.moveOn]
   repeat' kept_step
 
-theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) := by
-  kept_unfold [Workflow.settleAttestations]
+theorem Kept.settlePass {st : Stepping} (h : Kept a st) : Kept a (settlePass st) := by
+  kept_unfold [Workflow.settlePass]
   repeat' kept_step
+
+theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) :=
+  SettleRepeat.settle_inv (Kept a) (fun _ hx => Kept.settlePass hx) st h
 
 theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseHeldRetro st) := by
   kept_unfold [Workflow.releaseHeldRetro]

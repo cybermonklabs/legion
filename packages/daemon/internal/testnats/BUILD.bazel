@@ -1,9 +1,12 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags odatrace
+
 go_library(
     name = "testnats",
     srcs = [
         "container.go",
+        "cutproxy.go",
         "inprocess.go",
         "leakcheck.go",
         "nats.go",
@@ -16,6 +19,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/rolefile",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/natsversion",
         "//packages/envoy/testnatsinprocess",

@@ -7,6 +7,8 @@ load("//bazel/sh:defs.bzl", "harness_test")
 # daemon's legion with the host go, checks its vcs stamp against the checkout's HEAD and boots it on
 # the job's Postgres (LEGION_E2E_PG_DSN) with tmux, in the checkout: no-sandbox. Its data is
 # legion's sources (go_srcs) and the files its lines read.
+# resources:memory: its processes held 1,433 MB at once (run 50601219288's test-x86_64 (4), its
+# leg's `ci-leg: machine` line at 08:29:01Z), with a tenth more (INFRA-6469).
 # keep
 harness_test(
     name = "stage1_skeleton_test",
@@ -27,6 +29,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:1600",
         "x86_64",
     ],
 )
@@ -164,6 +167,7 @@ bun_test(
     bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
     data = [
         "e2e/README.md",
+        "markdown-tree.ts",
         "semantic-line-breaks.ts",
         ":e2e_files",
         "//:reads_scripts_guides",
@@ -175,9 +179,44 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the typecheck of the guides' layout checker and its tests (`bunx tsc --noEmit -p
-# scripts/tsconfig.guide-layout.json` from the root). Its data are the files that project includes,
-# whose two kubernetes patterns may match none.
+# Job test-arm64: the frozen indexes and the live proofs' links (`bun test --timeout=60000
+# scripts/frozen-indexes.test.ts` from the root). It reads the two indexes, their frozen copies and
+# the live proofs' documents; //:reads_scripts_guides holds docs/testing.md, and
+# //scripts/e2e/lib:all_files the helper sources that the documents link to, which :e2e_files
+# leaves out as another package's.
+bun_test(
+    name = "bun_test_frozen_indexes",
+    srcs = ["frozen-indexes.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "scripts/frozen-indexes.test.ts",
+    ],
+    data = [
+        "e2e/README.md",
+        "markdown-tree.ts",
+        ":e2e_files",
+        "//:reads_scripts_guides",
+        "//scripts/e2e/lib:all_files",
+    ] + glob(["testdata/frozen-indexes/*.txt"]),
+    directory = "",
+    script = None,
+)
+
+# Job test-arm64: the frozen Kubernetes index and ways-back guide (`bun test
+# scripts/kubernetes-guide-index-frozen.test.ts` from the root), which reads the two files and
+# holds their lines.
+bun_test(
+    name = "bun_test_kubernetes_guide_index_frozen",
+    srcs = ["kubernetes-guide-index-frozen.test.ts"],
+    bun_args = ["scripts/kubernetes-guide-index-frozen.test.ts"],
+    data = ["//:reads_scripts_guides"],
+    directory = "",
+    script = None,
+)
+
+# Job test-arm64: the typecheck of the guides' layout checker, the live proofs' link check and
+# their tests (`bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json` from the root). Its data
+# are the files that project includes, whose two kubernetes patterns may match none.
 bun_script_test(
     name = "typecheck_guide_layout",
     command = [
@@ -188,7 +227,11 @@ bun_script_test(
         "-p",
         "scripts/tsconfig.guide-layout.json",
     ],
-    data = ["tsconfig.guide-layout.json"] + glob(["semantic-line-breaks*.ts"]) + glob(
+    data = ["tsconfig.guide-layout.json"] + glob([
+        "frozen-indexes.test.ts",
+        "markdown-tree.ts",
+        "semantic-line-breaks*.ts",
+    ]) + glob(
         [
             "kubernetes-guide-*.ts",
             "kubernetes-rollback-layout*.ts",
@@ -236,6 +279,12 @@ exports_files(
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
     ],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
 )
 
 # The merge-order script, for the wrapper of //packages/daemon:worker_image, which runs it to set
@@ -290,6 +339,8 @@ exports_files(
 # bundle (scripts/e2e/docs/control-patches.md). It stands here, not in packages/dispatch, whose
 # typecheck targets the program census holds to one for each program
 # (//packages/dispatch:check_programs).
+# resources:memory: its processes held 2,390 MB at once (run 50601219288's test-arm64 (4), its
+# leg's `ci-leg: machine` line at 08:32:08Z), with a tenth more (INFRA-6469).
 ts_control_test(
     name = "control_issue_create_clients_settings_drops",
     # The command's own words, as //packages/dispatch:typecheck_app runs it: Bazel splits each word
@@ -307,11 +358,14 @@ ts_control_test(
     directory = "packages/dispatch",
     driver = "e2e/issue-create-clients.sh",
     patch = "e2e/testdata/issue-create-clients-settings-drops.patch",
+    tags = ["resources:memory:2700"],
 )
 
 # Job test-arm64: issue-create-clients.sh's signin-scopes control, applied to a copy of the tree
 # and type-checked as the driver type-checks it: contracts, cipher-client and the dashboard's app
 # program (scripts/e2e/docs/control-patches.md).
+# resources:memory: its processes held 2,430 MB at once (run 50592398535's test-arm64 (10), its
+# leg's `ci-leg: machine` line at 06:51:23Z), with a tenth more (INFRA-6469).
 ts_control_test(
     name = "control_issue_create_clients_signin_scopes",
     checks = """
@@ -337,12 +391,15 @@ ts_control_test(
     directory = "packages/dispatch",
     driver = "e2e/issue-create-clients.sh",
     patch = "e2e/testdata/issue-create-clients-signin-scopes.patch",
+    tags = ["resources:memory:2700"],
 )
 
 # Job test-arm64: live-conversation.ts's send-order controls, each applied to a copy of the tree and
 # the dashboard's app program type-checked, the program of the web build a person makes from the
 # patched tree for --web-dist (scripts/e2e/docs/live-conversation.md, scripts/e2e/docs/
 # control-patches.md).
+# resources:memory: case1's processes held 2,364 MB at once (run 50601219288's test-arm64 (12),
+# its leg's `ci-leg: machine` line at 08:30:13Z), with a tenth more (INFRA-6469).
 ts_control_test(
     name = "control_live_conversation_send_order_case1",
     command = [
@@ -358,8 +415,11 @@ ts_control_test(
     directory = "packages/dispatch",
     driver = "e2e/live-conversation.ts",
     patch = "e2e/testdata/send-order-case1-press-place.patch",
+    tags = ["resources:memory:2700"],
 )
 
+# resources:memory: case3's processes held 2,290 MB at once (run 50601219288's test-arm64 (11),
+# its leg's `ci-leg: machine` line at 08:32:54Z), with a tenth more (INFRA-6469).
 ts_control_test(
     name = "control_live_conversation_send_order_case3",
     command = [
@@ -375,6 +435,7 @@ ts_control_test(
     directory = "packages/dispatch",
     driver = "e2e/live-conversation.ts",
     patch = "e2e/testdata/send-order-case3-stored-time.patch",
+    tags = ["resources:memory:2600"],
 )
 
 # Job test-arm64: every control patch under scripts/e2e/testdata and scripts/e2e/controls, at any

@@ -134,6 +134,10 @@ type windowTestGitHub struct {
 	omitDirect  map[int]bool // omit the alias entirely, without a GraphQL error
 	beforeQuery func()
 	beforeQueue func()
+	// beforeList, when set, is called as each page of the open pull request list arrives, outside
+	// the fake's lock, after the read took its start on the database's clock: an event it records
+	// fences that page's writes off.
+	beforeList func()
 	// beforeQueueOf, when set, is called with the repository's name as each read of its merge queue
 	// arrives, after beforeQueue and outside the fake's lock.
 	beforeQueueOf       func(repo string)
@@ -294,6 +298,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		}
 		state.mu.Lock()
 		beforeQuery, beforeQueue, beforeQueueOf, beforeDirect, beforeDirectContext, beforeDirectOf, holdReviews := state.beforeQuery, state.beforeQueue, state.beforeQueueOf, state.beforeDirect, state.beforeDirectContext, state.beforeDirectOf, state.holdReviews
+		beforeList := state.beforeList
 		queueOf := state.nameWithOwner(body.Variables)
 		state.mu.Unlock()
 		if beforeQuery != nil {
@@ -301,6 +306,9 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		}
 		if beforeQueue != nil && strings.Contains(body.Query, "mergeQueue") {
 			beforeQueue()
+		}
+		if beforeList != nil && strings.Contains(body.Query, "pullRequests(states:OPEN") {
+			beforeList()
 		}
 		if beforeQueueOf != nil && strings.Contains(body.Query, "mergeQueue") {
 			beforeQueueOf(queueOf)
@@ -661,7 +669,7 @@ func TestWindowReconcileReadsFailedChecksFromTheCIRecord(t *testing.T) {
 			}
 			p := windowFactsOf(t, r, 7)
 			ready := mergewindow.Ready(mergewindow.PullRequest{Number: 7, Head: p.Head.HeadSHA, FactsHead: p.Facts.HeadSHA,
-				Approvals:    []mergewindow.Approval{{Reviewer: "alice", Commit: "head-7", Proof: mergewindow.Readiness{Ready: true}}},
+				Approvals:    []mergewindow.Approval{{Reviewer: "alice", Commit: "head-7"}},
 				FailedChecks: p.Facts.FailedChecks, ChecksHead: p.Facts.ChecksHead, Unread: p.Facts.Unread}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
 			if ready.Ready || (mode == "present") != (ready.Unread == "") {
 				t.Fatalf("Ready(#7) = %+v; want not ready, with something unread unless the record was read", ready)

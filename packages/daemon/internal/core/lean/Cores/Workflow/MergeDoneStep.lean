@@ -70,10 +70,10 @@ theorem settleBody_moves (settled : State) (t : Task) (st : Stepping) :
     | exact ⟨_, rfl, Or.inr (Or.inl rfl)⟩
     | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩)⟩ <;> simp_all)
 
-/-- The settle of the attestations: it rejoins tasks, and moves on a task that waits for its attestation, which no
-task does at a merge, so it stands at a step of its line that is no merge. -/
-theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleAttestations x) := by
-  rw [MergedNeverBack.settleAttestations_eq]
+/-- One pass of the settle of the attestations: it rejoins tasks, and moves on a task that waits for its attestation,
+which no task does at a merge, so it stands at a step of its line that is no merge. -/
+theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settlePass x) := by
+  rw [MergedNeverBack.settlePass_eq]
   split
   · exact h
   have hF : KeepsMain a (Workflow.finishAttested x) := KeepsMain.finishAttested h
@@ -161,6 +161,10 @@ theorem KeepsMain.handGroup {a x : Stepping} {ti : Nat} {start : Owe} (h : Keeps
   unfold Workflow.handGroup
   dsimp only
   exact KeepsMain.mk (key _ _) rfl
+
+/-- The settle of the attestations: its pass, again until a pass is quiet. -/
+theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleAttestations x) :=
+  SettleRepeat.settle_inv (KeepsMain a) (fun _ hx => KeepsMain.settlePass hx) x h
 
 namespace DoneKept
 
@@ -473,7 +477,7 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
     MainOut s (report s t r) := by
   have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
     KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact mainOut_refuse hk
   · rw [report_noRun h]
     obtain ⟨code, w, h1⟩ :=
@@ -486,6 +490,7 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h; rw [hw]; exact mainOut_refuse hk
   · obtain ⟨w, hw⟩ := report_behind (t := t) h; rw [hw]
     exact mainOut_refuse (kmn_ite (kmn_ite (KeepsMain.emit hk) (KeepsMain.owe hk)) hk)
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h; rw [hw]; exact mainOut_refuse hk
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact mainOut_refuseSpent hk
     · rw [hw]; exact mainOut_refuse hk

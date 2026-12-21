@@ -307,14 +307,15 @@ func foldAppended(base int64, versions []persistence.Version) int64 {
 // and decodes nothing between the read of the room's queue and the write, so the flush is the
 // lock, that read, the measures, and one statement.
 //
-// A flush of an instance that has dropped an update the gate refused stores nothing: the gate
-// refuses its run and the flush answers errRoomDroppedRefusal (gateAppend,
-// roomCursor.refusalDropped), as it does every other append of that instance in the transaction.
-// The room's state the transaction read holds that update, which the store never will, so neither
-// the instance's queued updates nor the transaction's own write rendered from that state may be
-// stored. The writers that read a room fork such an instance from the store instead (readFork,
-// captureLiveTextAndAuthors) and a settlement ends on it (settlement.roomRefusedUpdate), so this
-// answer is for a transaction that read the room before the instance's persistence marked it.
+// A flush of an instance that holds an update the store never will - one the gate refused, or one
+// ygo logged unobserved (classifyDrained) - stores nothing: the gate refuses its run and the flush
+// answers errRoomDroppedRefusal (gateAppend, roomCursor.refusalDropped), as it does every other
+// append of that instance in the transaction. The room's state the transaction read holds that
+// update, which the store never will, so neither the instance's queued updates nor the
+// transaction's own write rendered from that state may be stored. The writers that read a room
+// fork such an instance from the store instead (readFork, captureLiveTextAndAuthors) and a
+// settlement ends on it (settlement.roomRefusedUpdate), so this answer is for a transaction that
+// read the room before the instance was marked.
 func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush, through uint64) error {
 	updates, taking := s.flushRun(flush, through)
 	if len(updates) == 0 {
@@ -338,8 +339,8 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 // the updates they are stored as - each class's bytes with the content class and credit its
 // append takes (storedClasses). It records on flush the record it read the queue from and how far
 // the flush has stored, whether or not it took anything. It judges nothing: the gate, which the
-// run's append meets under the document's lock, refuses the run of an instance that has dropped an
-// update it refused (gateAppend, roomCursor.refusalDropped).
+// run's append meets under the document's lock, refuses the run of an instance that holds an
+// update the store never will (gateAppend, roomCursor.refusalDropped).
 func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, []*queuedClass) {
 	state := s.lockExistingState(flush.room)
 	if state == nil {

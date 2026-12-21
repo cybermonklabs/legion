@@ -348,9 +348,9 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) (hd : (x.s.tasks.map (·.id)).Nodu
     · have hf := (List.mem_filter.1 ho).2
       simp [hot] at hf
 
-/-- The settle of the attestations only adds effects. -/
-theorem grows_settleAttestations (st : Stepping) : ProgressEntry.Grows st (settleAttestations st) := by
-  unfold settleAttestations
+/-- One pass of the settle only adds effects. -/
+theorem grows_settlePass (st : Stepping) : ProgressEntry.Grows st (settlePass st) := by
+  unfold settlePass
   dsimp only [Id.run, pure, bind]
   split
   · exact ProgressEntry.Grows.refl _
@@ -364,16 +364,16 @@ theorem grows_settleAttestations (st : Stepping) : ProgressEntry.Grows st (settl
       | exact hx.trans (ProgressEntry.grows_rejoinAttester _ _)
       | exact hx.trans (ProgressEntry.grows_moveOn _ _ _ _ _)
 
-/-- The settle of the attestations keeps the invariant, where every move on keeps it. -/
-theorem settleAttestations_keeps_of
+/-- One pass of the settle keeps the invariant, where every move on keeps it. -/
+theorem settlePass_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → 0 ≤ x.s.lastEffect.toInt → IdsPositive (moveOn x ti c n w).effects →
         AgentInv (moveOn x ti c n w).s)
     (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s.lastEffect.toInt)
-    (hids : IdsPositive (settleAttestations st).effects) : AgentInv (settleAttestations st).s := by
+    (hids : IdsPositive (settlePass st).effects) : AgentInv (settlePass st).s := by
   have hgF := ProgressEntry.grows_finishAttested st
   revert hids
-  unfold settleAttestations
+  unfold settlePass
   dsimp only [Id.run, pure, bind]
   split
   · intro _
@@ -416,6 +416,44 @@ theorem settleAttestations_keeps_of
         | exact ⟨hxi, hx⟩
         | exact ⟨hrej.2, hrej.1⟩
         | exact hmv _ _ _ hm
+
+theorem grows_settleRounds (n : Nat) (st : Stepping) : ProgressEntry.Grows st (settleRounds n st) := by
+  induction n generalizing st with
+  | zero => exact ProgressEntry.Grows.refl _
+  | succ n ih =>
+    unfold settleRounds
+    dsimp only
+    split
+    · exact grows_settlePass st
+    · exact (grows_settlePass st).trans (ih (settlePass st))
+
+/-- The settle of the attestations only adds effects. -/
+theorem grows_settleAttestations (st : Stepping) : ProgressEntry.Grows st (settleAttestations st) :=
+  grows_settleRounds _ st
+
+/-- Repeating the pass keeps the invariant and passes each move the allocator's bounds. -/
+theorem settleAttestations_keeps_of
+    (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
+      ti < x.s.tasks.length → AgentInv x.s → 0 ≤ x.s.lastEffect.toInt → IdsPositive (moveOn x ti c n w).effects →
+        AgentInv (moveOn x ti c n w).s)
+    (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s.lastEffect.toInt)
+    (hids : IdsPositive (settleAttestations st).effects) : AgentInv (settleAttestations st).s := by
+  have walk (n : Nat) (x : Stepping) (hx : AgentInv x.s) (hx0 : 0 ≤ x.s.lastEffect.toInt)
+      (hi : IdsPositive (settleRounds n x).effects) : AgentInv (settleRounds n x).s := by
+    induction n generalizing x with
+    | zero => exact hx
+    | succ n ih =>
+      unfold settleRounds at hi ⊢
+      dsimp only at hi ⊢
+      by_cases hq : ((settlePass x).effects.length == x.effects.length &&
+          doneTasks (settlePass x).s.tasks == doneTasks x.s.tasks) = true
+      · rw [if_pos hq] at hi ⊢
+        exact settlePass_keeps_of hmove x hx hx0 hi
+      · rw [if_neg hq] at hi ⊢
+        have hp := StartAgentMove.idsPositive_of_grows (grows_settleRounds n (settlePass x)) hi
+        exact ih _ (settlePass_keeps_of hmove x hx hx0 hp)
+          (StartAgentMove.counter (grows_settlePass x) hx0 hp) hi
+  exact walk _ st h h0 hids
 
 /-! ## The return pass -/
 

@@ -1,6 +1,7 @@
 import Cores.Workflow.Progress
 import Cores.Workflow.C5Frames
 import Cores.Workflow.AgentWaitRules
+import Cores.Workflow.ProgressEntryMoves
 
 /-!
 # Each engine write keeps the invariant within a fact (`WriteKeeps`)
@@ -36,9 +37,12 @@ finds for each, whether the set holds the issue's close), or the write gives wha
   which carries what it must in any state (`carried_unstarted`, `ledger_unstarted`);
 - the engine's ancestry read writes `passedHeadOnMain` alone, which no clause of `Carried` reads (`keeps_ancestry`);
 - no clause of `Carried` reads the running steps or the issue's place in the workflow (`Keeps`);
-- the engine's review handler (`EngineWrite.reviewWrite`, SHARED row "Review handler") and the writes no constructor
-  models (`EngineWrite.unlisted`, the engine-write audit's gap) admit any state: each is one `sorry` case of
-  `writeKeeps`, commented with its row or gap.
+- the engine's review handler and its settle of a review round (`EngineWrite.reviewHandler`, `roundSettle`) write no
+  owed start, run, held start, occupant or task's own pull request; each task they leave is the task it was, one that
+  carries what it must in any state, or one idle at a step whose start they hand off (`handedOff`) or which stood idle
+  there before (`Moves`, `ledger_moves`, `ledger_reviewHandler`, `ledger_roundSettle`);
+- the writes no constructor models (`EngineWrite.unlisted`, the engine-write audit's gap) admit any state: that case
+  of `writeKeeps` is a `sorry`, commented with its gap.
 -/
 
 namespace Workflow
@@ -368,8 +372,8 @@ theorem ledger_keeps {P E : List (String × Int64)} {s s' : State} (hK : Keeps s
 
 /-- The answer of a read (main's E1, `answeredTask`) writes the task's joined inputs and the inputs its read compared
 alone. -/
-theorem keeps_readAnswer (s : State) (i : Nat) (inputs : List Input) (digest : String) :
-    Keeps s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest)) :=
+theorem keeps_readAnswer (s : State) (i : Nat) (inputs : List Input) (digest compared : String) :
+    Keeps s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest compared)) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, List.length_set, rel_set Same.refl ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩,
     rel_set SamePull.refl ⟨rfl, rfl⟩⟩
 
@@ -947,15 +951,971 @@ theorem not_noHolds_of_mem {s : State} {t : Task} (ht : t ∈ s.tasks)
   · exact h2 h
   · exact h3 h
 
+/-! ## The review handler and the settle of a review round
+
+The engine's review moves follow Go's `transition` (`ReviewHandler.lean`): they write no owed start, no run, no held
+start, no occupant of the core's and no task's own pull request, and hand each moved task's start off to the fact
+(`handedOff`). Each task such a write leaves is the task it was, field by field; a task that carries what it must in
+any state (`Settled`); or a task idle at a step (`MovedTask`, `Moves`). -/
+
+/-- A task that carries what it must in any state of a plan that attests as `a` says: `Local`, and neither idle nor
+waiting for its agent, so it reads no history and no held start. -/
+def Settled (a : Bool) (t : Task) : Prop := Local a t ∧ ¬ Idle t ∧ t.wait ≠ WaitAgent
+
+/-- What a review write makes of the task `t` at an index: a task of its id, line and own pull request that agrees with
+it field by field, one that carries what it must in any state, or one that runs idle at a step. -/
+def MovedTask (a : Bool) (t' t : Task) : Prop :=
+  t'.id = t.id ∧ t'.line = t.line ∧ SamePull t' t ∧
+    (Same t' t ∨ Settled a t' ∨ Idle t' ∧ (stepAt t' t'.«at»).2 = true)
+
+theorem Same.trans {a b c : Task} (h1 : Same a b) (h2 : Same b c) : Same a c :=
+  ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.1.trans h2.2.2.1, h1.2.2.2.1.trans h2.2.2.2.1,
+    h1.2.2.2.2.1.trans h2.2.2.2.2.1, h1.2.2.2.2.2.trans h2.2.2.2.2.2⟩
+
+theorem SamePull.trans {a b c : Task} (h1 : SamePull a b) (h2 : SamePull b c) : SamePull a c :=
+  ⟨h1.1.trans h2.1, h1.2.trans h2.2⟩
+
+theorem Settled.frame {a : Bool} {t' t : Task} (hT : Same t' t) (h : Settled a t) : Settled a t' :=
+  ⟨h.1.frame hT, fun hi => h.2.1 (hT.idle.1 hi), by rw [hT.2.2.2.2.1]; exact h.2.2⟩
+
+theorem MovedTask.refl (a : Bool) (t : Task) : MovedTask a t t :=
+  ⟨rfl, rfl, SamePull.refl t, Or.inl (Same.refl t)⟩
+
+theorem MovedTask.trans {a : Bool} {z y x : Task} (h1 : MovedTask a z y) (h2 : MovedTask a y x) :
+    MovedTask a z x := by
+  refine ⟨h1.1.trans h2.1, h1.2.1.trans h2.2.1, h1.2.2.1.trans h2.2.2.1, ?_⟩
+  rcases h1.2.2.2 with h | h | h
+  · rcases h2.2.2.2 with h' | h' | ⟨hi, hs⟩
+    · exact Or.inl (h.trans h')
+    · exact Or.inr (Or.inl (h'.frame h))
+    · refine Or.inr (Or.inr ⟨h.idle.2 hi, ?_⟩)
+      rw [stepAt_line h.2.1, h.2.2.1]
+      exact hs
+  · exact Or.inr (Or.inl h)
+  · exact Or.inr (Or.inr h)
+
+/-- A task verifying or done that waits for nothing is settled. -/
+theorem settled_finished {a : Bool} {t : Task} (hd : t.state = TaskDone ∨ t.state = TaskVerifying)
+    (hw : t.wait = "") : Settled a t := by
+  have hr : t.state ≠ TaskRunning := by rcases hd with h | h <;> rw [h] <;> decide
+  have hp : t.state ≠ TaskPassed := by rcases hd with h | h <;> rw [h] <;> decide
+  have hwa : t.wait ≠ WaitAttestation := by rw [hw]; decide
+  refine ⟨⟨?_, Or.inl hw, fun h => absurd h hr, fun h => ?_, fun h => absurd h hp, fun h => absurd h hwa⟩,
+    fun h => hr h.1, by rw [hw]; decide⟩
+  · rcases hd with h | h
+    · exact Or.inr (Or.inr (Or.inr h))
+    · exact Or.inr (Or.inr (Or.inl h))
+  · rcases h with h | h
+    · exact absurd h hp
+    · exact absurd h hwa
+
+/-- A task passed at its line's end, waiting for nothing, on a plan that attests, is settled. -/
+theorem settled_passed {a : Bool} {t : Task} (hp : t.state = TaskPassed) (hw : t.wait = "") (ha : a = true)
+    (hend : Int64.ofNat t.line.length < t.«at» + 1) (hlen : 0 < t.line.length) : Settled a t := by
+  have hr : t.state ≠ TaskRunning := by rw [hp]; decide
+  have hwa : t.wait ≠ WaitAttestation := by rw [hw]; decide
+  exact ⟨⟨Or.inr (Or.inl hp), Or.inl hw, fun h => absurd h hr, fun _ => ha, fun _ => ⟨hend, hlen⟩,
+    fun h => absurd h hwa⟩, fun h => hr h.1, by rw [hw]; decide⟩
+
+/-- A task running at a step and waiting for its attestation, on a plan that attests, is settled where it merges if
+it implements. -/
+theorem settled_waiting {a : Bool} {t : Task} (hr : t.state = TaskRunning) (hw : t.wait = WaitAttestation)
+    (hs : (stepAt t t.«at»).2 = true) (ha : a = true) (hm : implements t = true → merges t = true) :
+    Settled a t := by
+  have hp : t.state ≠ TaskPassed := by rw [hr]; decide
+  exact ⟨⟨Or.inl hr, Or.inr ⟨hr, Or.inr (Or.inr hw)⟩, fun _ => Or.inl hs, fun _ => ha, fun h => absurd h hp,
+    fun _ => hm⟩, fun h => by rw [h.2] at hw; exact absurd hw (by decide), by rw [hw]; decide⟩
+
+/-- The fields outside the tasks that `Carried` and a held start read, the same in `x` as in `s`. -/
+def Frame (s x : State) : Prop :=
+  x.generation = s.generation ∧ x.ownArchitect = s.ownArchitect ∧ x.attests = s.attests ∧ x.owed = s.owed ∧
+    x.openRuns = s.openRuns ∧ x.agentWaiters = s.agentWaiters ∧ x.closeHeld = s.closeHeld
+
+theorem Frame.refl (s : State) : Frame s s := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem Frame.trans {s x y : State} (h1 : Frame s x) (h2 : Frame x y) : Frame s y := by
+  obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := h1
+  obtain ⟨b1, b2, b3, b4, b5, b6, b7⟩ := h2
+  exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7⟩
+
+/-- Proves `Frame x y` where `y` writes no field of it. -/
+macro "frame_rfl" : tactic => `(tactic| exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
+
+/-- What a review write keeps of the state it starts from, `s`: every field outside the tasks `Carried` reads, the
+number of tasks, and each task as `MovedTask` says. -/
+structure Moves (s x : State) : Prop where
+  frame : Frame s x
+  len : x.tasks.length = s.tasks.length
+  tasks : ∀ k, MovedTask s.attests (x.tasks.getD k default) (s.tasks.getD k default)
+
+theorem Moves.refl (s : State) : Moves s s := ⟨Frame.refl s, rfl, fun _ => MovedTask.refl _ _⟩
+
+theorem Moves.trans {s x y : State} (h1 : Moves s x) (h2 : Moves x y) : Moves s y := by
+  refine ⟨h1.frame.trans h2.frame, h2.len.trans h1.len, fun k => ?_⟩
+  have h := h2.tasks k
+  rw [h1.frame.2.2.1] at h
+  exact h.trans (h1.tasks k)
+
+/-- A write of no task and no field of `Frame`. -/
+theorem Moves.congr {s x y : State} (h : Moves s x) (hf : Frame x y) (ht : y.tasks = x.tasks) : Moves s y :=
+  h.trans ⟨hf, by rw [ht], fun _ => by rw [ht]; exact MovedTask.refl _ _⟩
+
+/-- A write of one task, `v` at index `i`, and of no field of `Frame`. -/
+theorem Moves.put {s x y : State} {i : Nat} {v : Task} (h : Moves s x) (hf : Frame x y)
+    (ht : y.tasks = putTask x.tasks i v) (hv : MovedTask x.attests v (x.tasks.getD i default)) : Moves s y := by
+  refine h.trans ⟨hf, by rw [ht]; simp [putTask], fun k => ?_⟩
+  rw [ht]
+  show MovedTask x.attests ((x.tasks.set i v).getD k default) (x.tasks.getD k default)
+  by_cases hik : i = k
+  · subst hik
+    by_cases hlt : i < x.tasks.length
+    · rw [C5Frames.getD_set_self hlt]; exact hv
+    · rw [getD_ge (by simp; omega), getD_ge (by omega)]; exact MovedTask.refl _ _
+  · rw [getD_set_ne hik]; exact MovedTask.refl _ _
+
+/-- A write of the evidence alone. -/
+theorem Moves.evidence {s : State} {a b : Stepping} (h : Moves s a.s) (he : EvidenceOnly a b) : Moves s b.s := by
+  rw [he.2]
+  exact h.congr (by frame_rfl) rfl
+
+theorem Moves.arrived {s : State} {y : Stepping} (h : Moves s y.s) : Moves s (arrived y).s :=
+  h.congr (by frame_rfl) rfl
+
+/-- A review consumed writes `movedAt` alone (`seeReview`). -/
+theorem Moves.seeReview {s : State} {y : Stepping} (h : Moves s y.s) (v : ReviewFact) :
+    Moves s (Workflow.seeReview y v).s := by
+  unfold Workflow.seeReview
+  split
+  · exact h.congr (by frame_rfl) rfl
+  · exact h
+
+theorem seeReview_tasks (y : Stepping) (v : ReviewFact) : (seeReview y v).s.tasks = y.s.tasks := by
+  unfold seeReview
+  split <;> rfl
+
+theorem Moves.mem {s x : State} (h : Moves s x) {t' : Task} (ht : t' ∈ x.tasks) :
+    ∃ t ∈ s.tasks, MovedTask s.attests t' t := by
+  obtain ⟨k, hk, rfl⟩ := mem_getD ht
+  exact ⟨_, getD_mem (h.len ▸ hk), h.tasks k⟩
+
+theorem Moves.ids {s x : State} (h : Moves s x) : x.tasks.map (·.id) = s.tasks.map (·.id) := by
+  apply List.ext_getElem (by simp [h.len])
+  intro k h1 h2
+  have hk' : k < x.tasks.length := by simpa using h1
+  have hk : k < s.tasks.length := by simpa using h2
+  have := (h.tasks k).1
+  rw [getD_lt hk', getD_lt hk] at this
+  simpa using this
+
+/-- Every line of the written state is as short as the contract bounds the lines of `s` (`Rows.Contract`). -/
+theorem Moves.bound {s x : State} (h : Moves s x) (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62) (k : Nat) :
+    (x.tasks.getD k default).line.length < 2 ^ 62 := by
+  rw [(h.tasks k).2.1]
+  by_cases hk : k < s.tasks.length
+  · exact hB _ (getD_mem hk)
+  · rw [getD_ge (by omega)]
+    exact (by decide : (default : Task).line.length < 2 ^ 62)
+
+/-- A task idle at a step whose start the write did not hand off: the task of its id in `s` was idle at that place,
+with the same own pull request, so the history it carried carries over. -/
+theorem carried_idle {s s' : State} {t' u : Task} (hF : Frame s s') (hi' : Idle t')
+    (hs' : (stepAt t' t'.«at»).2 = true) (hid : t'.id = u.id) (hl : t'.line = u.line) (hat : t'.«at» = u.«at»)
+    (hp : SamePull t' u) (hu : Idle u) (hC : Carried s u) : Carried s' t' := by
+  obtain ⟨hg, -, -, ho, hr, -, hc⟩ := hF
+  obtain ⟨-, hM, hI, -⟩ := (carried_iff s u).1 hC
+  have hph : phaseAt t' = phaseAt u := by unfold phaseAt; rw [stepAt_line hl, hat]
+  have hpst : t'.state ≠ TaskPassed := by rw [hi'.1]; decide
+  have hwa : t'.wait ≠ WaitAttestation := by rw [hi'.2]; decide
+  refine (carried_iff s' t').2 ⟨⟨Or.inl hi'.1, Or.inl hi'.2, fun _ => Or.inl hs', fun h => ?_,
+    fun h => absurd h hpst, fun h => absurd h hwa⟩, fun _ hm => ?_, fun _ => ?_,
+    fun _ h => by rw [hi'.2] at h; exact absurd h (by decide)⟩
+  · rcases h with h | h
+    · exact absurd h hpst
+    · exact absurd h hwa
+  · exact mergeHeld_keeps hp hc (hM hu (hph.symm.trans hm))
+  · rcases hI hu with h | h | h | ⟨h1, h2, h3⟩ | ⟨h1, h2⟩ | h
+    · exact Or.inl (startOwed_of ho hid hat h)
+    · exact Or.inr (Or.inl (openRunAt_of (fun r hr' => by rw [hr]; exact hr') hg hid hat h))
+    · exact Or.inr (Or.inr (Or.inl (hph.trans h)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hph.trans h1, hp.1.trans h2, hp.2.trans h3⟩)))
+    · refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hph.trans h1, ?_⟩))))
+      rw [hp.1, onMain_samePull hp, hc]; exact h2
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (hat.trans h)))))
+
+/-- **A review write keeps every task's history, but the starts it hands off.** A task the write keeps field by field
+carries what it carried, and keeps its held start; a settled one carries what it must in any state and waits for no
+agent; one idle at a step waits for no agent, and is a start the write handed off (`handedOff`), or was idle at that
+place in `s`, its task of that id there (distinct ids), and carries the history it carried (`carried_idle`). -/
+theorem ledger_moves {P E : List (String × Int64)} {s s' : State} (hN : (s.tasks.map (·.id)).Nodup)
+    (hM : Moves s s') (hE : ∀ x, x ∉ E → x ∉ P ∧ x ∉ handedOff s s') (hL : Ledger P s) : Ledger E s' := by
+  have hF := hM.frame
+  obtain ⟨hg, ha, hat, ho, hr, hw, hc⟩ := hM.frame
+  refine ledger_intro (fun u hu => ?_) (fun u hu => ?_) (fun u hu hnot => ?_)
+  · obtain ⟨k, hk, rfl⟩ := mem_getD hu
+    have hkl : k < s.tasks.length := hM.len ▸ hk
+    obtain ⟨-, -, -, hm⟩ := hM.tasks k
+    rcases hm with hS | hS | ⟨hi, -⟩
+    · exact (Ledger.passed hL (getD_mem hkl)).frame hS
+    · exact hS.1.2.2.2.2.1
+    · exact passedEnd_of_ne (by rw [hi.1]; decide)
+  · obtain ⟨k, hk, rfl⟩ := mem_getD hu
+    have hkl : k < s.tasks.length := hM.len ▸ hk
+    obtain ⟨-, -, -, hm⟩ := hM.tasks k
+    rcases hm with hS | hS | ⟨hi, -⟩
+    · refine heldOwn_keeps hg ha hw (C5Frames.taskIndex_ids hM.ids _) ?_ hS (Ledger.held hL (getD_mem hkl))
+      rw [C5Frames.taskIndex_nodup hN hkl]
+      exact hS
+    · exact heldOwn_of_ne hS.2.2
+    · exact heldOwn_of_ne (by rw [hi.2]; decide)
+  obtain ⟨k, hk, rfl⟩ := mem_getD hu
+  have hkl : k < s.tasks.length := hM.len ▸ hk
+  obtain ⟨hnP, hnH⟩ := hE _ hnot
+  obtain ⟨hid, hl, hp, hm⟩ := hM.tasks k
+  rcases hm with hS | hS | ⟨hi, hst⟩
+  · rw [hS.1, hS.2.2.1] at hnP
+    refine carried_keeps hg ha hat ho (run_kept (fun r hr' => by rw [hr]; exact hr') hg hS) hw hc
+      (C5Frames.taskIndex_ids hM.ids _) ?_ hS hp (Ledger.carried hL (getD_mem hkl) hnP)
+    rw [C5Frames.taskIndex_nodup hN hkl]
+    exact hS
+  · exact (carried_iff s' _).2 ⟨hat ▸ hS.1, fun h => absurd h hS.2.1, fun h => absurd h hS.2.1,
+      fun _ h => absurd h hS.2.2⟩
+  · have hin' : ((s'.tasks.getD k default).id, (s'.tasks.getD k default).«at») ∈ idleSteps s' :=
+      List.mem_map.2 ⟨_, List.mem_filter.2 ⟨getD_mem hk, by
+        simp only [Bool.and_eq_true, beq_iff_eq]; exact ⟨⟨hi.1, hi.2⟩, hst⟩⟩, rfl⟩
+    have hin : ((s'.tasks.getD k default).id, (s'.tasks.getD k default).«at») ∈ idleSteps s :=
+      Classical.byContradiction fun hn => hnH (List.mem_filter.2 ⟨hin', by simpa using hn⟩)
+    obtain ⟨u, hu, hue⟩ := List.mem_map.1 hin
+    obtain ⟨hus, hup⟩ := List.mem_filter.1 hu
+    simp only [Bool.and_eq_true, beq_iff_eq] at hup
+    obtain ⟨⟨hur, huw⟩, -⟩ := hup
+    simp only [Prod.mk.injEq] at hue
+    have heq : u = s.tasks.getD k default :=
+      C5Frames.eq_of_ids_nodup hN hus (getD_mem hkl) (hue.1.trans hid)
+    subst heq
+    rw [← hue.1, ← hue.2] at hnP
+    exact carried_idle hF hi hst hue.1.symm hl hue.2.symm hp ⟨hur, huw⟩ (Ledger.carried hL hus hnP)
+
+/-! ### The engine's finish of passed tasks -/
+
+/-- What the engine's finish of passed tasks makes of a task: the task itself, or, where it was passed, done and waiting
+for nothing, its id, line and own pull request kept (`engineFinishPass`). -/
+def FinishTask (t' t : Task) : Prop :=
+  t' = t ∨ t.state = TaskPassed ∧ t'.state = TaskDone ∧ t'.wait = "" ∧ t'.id = t.id ∧ t'.line = t.line ∧ SamePull t' t
+
+structure Finish (s x : State) : Prop where
+  frame : Frame s x
+  len : x.tasks.length = s.tasks.length
+  tasks : ∀ k, FinishTask (x.tasks.getD k default) (s.tasks.getD k default)
+
+theorem Finish.refl (s : State) : Finish s s := ⟨Frame.refl s, rfl, fun _ => Or.inl rfl⟩
+
+theorem FinishTask.trans {z y x : Task} (h1 : FinishTask z y) (h2 : FinishTask y x) : FinishTask z x := by
+  rcases h1 with rfl | ⟨hp, hd, hw, hid, hl, hpl⟩
+  · exact h2
+  · rcases h2 with rfl | ⟨-, hd', -, -, -, -⟩
+    · exact Or.inr ⟨hp, hd, hw, hid, hl, hpl⟩
+    · exact absurd (hp.symm.trans hd') (by decide)
+
+theorem Finish.trans {s x y : State} (h1 : Finish s x) (h2 : Finish x y) : Finish s y :=
+  ⟨h1.frame.trans h2.frame, h2.len.trans h1.len, fun k => (h2.tasks k).trans (h1.tasks k)⟩
+
+theorem Finish.congr {s x y : State} (h : Finish s x) (hf : Frame x y) (ht : y.tasks = x.tasks) : Finish s y :=
+  h.trans ⟨hf, by rw [ht], fun _ => by rw [ht]; exact Or.inl rfl⟩
+
+/-- The task at index `i`, passed in `s`, made done and waiting for nothing. -/
+theorem Finish.done {s x : State} {i : Nat} (h : Finish s x) (hp : (s.tasks.getD i default).state = TaskPassed) :
+    Finish s { x with tasks := putTask x.tasks i { x.tasks.getD i default with state := TaskDone, wait := "" } } := by
+  have hlen := h.len
+  refine ⟨h.frame, by simp [putTask, h.len], fun k => ?_⟩
+  show FinishTask ((x.tasks.set i _).getD k default) (s.tasks.getD k default)
+  by_cases hik : i = k
+  · subst hik
+    by_cases hlt : i < x.tasks.length
+    · rw [C5Frames.getD_set_self hlt]
+      have hT := h.tasks i
+      refine Or.inr ⟨hp, rfl, rfl, ?_, ?_, ?_⟩
+      · show (x.tasks.getD i default).id = (s.tasks.getD i default).id
+        rcases hT with hT | hT
+        · rw [hT]
+        · exact hT.2.2.2.1
+      · show (x.tasks.getD i default).line = (s.tasks.getD i default).line
+        rcases hT with hT | hT
+        · rw [hT]
+        · exact hT.2.2.2.2.1
+      · show SamePull (x.tasks.getD i default) (s.tasks.getD i default)
+        rcases hT with hT | hT
+        · rw [hT]; exact SamePull.refl _
+        · exact hT.2.2.2.2.2
+    · rw [getD_ge (by simp; omega), getD_ge (by omega)]
+      exact Or.inl rfl
+  · rw [getD_set_ne hik]
+    exact h.tasks k
+
+theorem Finish.moves {s x : State} (h : Finish s x) : Moves s x := by
+  refine ⟨h.frame, h.len, fun k => ?_⟩
+  rcases h.tasks k with hk | ⟨-, hd, hw, hid, hl, hpl⟩
+  · rw [hk]; exact MovedTask.refl _ _
+  · exact ⟨hid, hl, hpl, Or.inr (Or.inl (settled_finished (Or.inl hd) hw))⟩
+
+/-- A tell of an input's head, under the engine's `keepCore`, writes the told marks alone. -/
+theorem keepTell_eq (x : Stepping) (input source verdict head : String) :
+    ∃ told, (keepCore x (tellInputHead x input source verdict head)).s = { x.s with told } := by
+  obtain ⟨⟨told, L, he⟩, -⟩ := tellInputHead_state x input source verdict head
+  refine ⟨told, ?_⟩
+  unfold keepCore
+  rw [he]
+
+/-- A tell of an input's head writes the told marks alone, so every task stands as it stood. -/
+theorem keepTell_tasks (x : Stepping) (input source verdict head : String) :
+    (keepCore x (tellInputHead x input source verdict head)).s.tasks = x.s.tasks := by
+  obtain ⟨told, he⟩ := keepTell_eq x input source verdict head
+  rw [he]
+
+theorem Finish.keepTell {s : State} {x : Stepping} {input source verdict head : String} (h : Finish s x.s) :
+    Finish s (keepCore x (tellInputHead x input source verdict head)).s := by
+  obtain ⟨told, he⟩ := keepTell_eq x input source verdict head
+  rw [he]
+  exact h.congr (by frame_rfl) rfl
+
+theorem Moves.keepTell {s : State} {x : Stepping} {input source verdict head : String} (h : Moves s x.s) :
+    Moves s (keepCore x (tellInputHead x input source verdict head)).s := by
+  obtain ⟨told, he⟩ := keepTell_eq x input source verdict head
+  rw [he]
+  exact h.congr (by frame_rfl) rfl
+
+/-- A loop in `Id` keeps an invariant each pass keeps, whether the pass goes on or stops. -/
+theorem id_forIn {α β : Type} (l : List α) (init : β) (f : α → β → Id (ForInStep β)) (I : β → Prop)
+    (h0 : I init) (hf : ∀ a ∈ l, ∀ b, I b → I (f a b).value) : I (forIn l init f : Id β) := by
+  induction l generalizing init with
+  | nil => exact h0
+  | cons a l ih =>
+    rw [List.forIn_cons]
+    have h1 := hf a List.mem_cons_self init h0
+    generalize f a init = m at h1 ⊢
+    cases m with
+    | yield y => exact ih y h1 fun a' ha' => hf a' (List.mem_cons_of_mem _ ha')
+    | done y => exact h1
+
+/-- A loop in `Id` whose state counts its passes: the pass over the element at index `j` starts at count `n + j` and
+goes on at `n + j + 1`. -/
+theorem id_forIn_count {α β : Type} [Inhabited α] (l : List α) (b : β) (n : Nat)
+    (f : α → β × Nat → Id (ForInStep (β × Nat))) (I : β → Prop) (h0 : I b)
+    (hf : ∀ j, j < l.length → ∀ b', I b' →
+      ∃ b'', (f (l.getD j default) (b', n + j) : Id (ForInStep (β × Nat))) =
+        ForInStep.yield (b'', n + j + 1) ∧ I b'') :
+    I (forIn l (b, n) f : Id (β × Nat)).1 := by
+  induction l generalizing b n with
+  | nil => exact h0
+  | cons a l ih =>
+    rw [List.forIn_cons]
+    obtain ⟨b'', hstep, hb''⟩ := hf 0 (by simp) b h0
+    simp only [List.getD_cons_zero, Nat.add_zero] at hstep
+    generalize f a (b, n) = m at hstep ⊢
+    rw [hstep]
+    refine ih b'' (n + 1) hb'' fun j hj b' hb' => ?_
+    have e1 : n + 1 + j = n + (j + 1) := by omega
+    rw [e1]
+    have hj' := hf (j + 1) (by simp; omega) b' hb'
+    simpa using hj'
+
+theorem finish_finishPass {x : Stepping} : Finish x.s (engineFinishPass x).s := by
+  unfold engineFinishPass
+  dsimp only
+  refine id_forIn_count x.s.tasks _ 0 _ (fun b : Stepping => Finish x.s b.s) ?_ fun j hj b hb => ?_
+  · refine id_forIn _ _ _ (fun b : Stepping => Finish x.s b.s) (Finish.refl _) fun t _ b hb => ?_
+    split
+    · exact hb
+    · exact id_forIn _ _ _ (fun c : Stepping => Finish x.s c.s) hb fun a _ c hc => by
+        split
+        · exact hc.keepTell
+        · exact hc
+  · simp only [Nat.zero_add]
+    split
+    · exact ⟨b, rfl, hb⟩
+    rename_i hnp
+    have hp : (x.s.tasks.getD j default).state = TaskPassed := by simpa using hnp
+    split
+    · exact ⟨b, rfl, hb⟩
+    · exact ⟨_, rfl, hb.done hp⟩
+
+theorem finish_finishRounds : ∀ (n : Nat) (x : Stepping), Finish x.s (engineFinishRounds n x).s
+  | 0, _ => Finish.refl _
+  | n + 1, x => by
+    unfold engineFinishRounds
+    dsimp only
+    split
+    · exact finish_finishPass
+    · exact finish_finishPass.trans (finish_finishRounds n _)
+
+theorem finish_finishAttested {x : Stepping} : Finish x.s (engineFinishAttested x).s :=
+  finish_finishRounds _ _
+
+theorem finish_mergeAttested {x : Stepping} {ti : Nat} : Finish x.s (engineMergeAttested x ti).2.s := by
+  unfold engineMergeAttested
+  dsimp only
+  split
+  · exact Finish.refl _
+  have hf : Finish x.s (engineFinishAttested x).s := finish_finishAttested
+  generalize hy : engineFinishAttested x = y at hf ⊢
+  refine bind_forIn_opt (c := (false, y)) (init := (none, ()))
+    (Q := fun d : Bool × Stepping => Finish x.s d.2.s) _ _ _ (Or.inl rfl) ?_ ?_
+  · intro u b hb
+    repeat' split
+    all_goals simp only [ForInStep.run]
+    all_goals first | exact Or.inr rfl | exact Or.inl rfl | exact hb
+  · rintro p (hp | hp) <;> simp only [hp]
+    · repeat' split
+      all_goals exact hf
+    · exact hf
+
+/-! ### The engine's moves -/
+
+theorem lt_of_running {l : List Task} {i : Nat} (h : (l.getD i default).state = TaskRunning) : i < l.length := by
+  refine Classical.byContradiction fun hn => ?_
+  rw [getD_ge (by omega)] at h
+  exact absurd h (by decide)
+
+/-- A task at a step has a line of one step at least. -/
+theorem line_pos {t : Task} (hs : (stepAt t t.«at»).2 = true) : 0 < t.line.length := by
+  unfold stepAt at hs
+  split at hs
+  · exact absurd hs (by decide)
+  · rename_i hc
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at hc
+    rcases Nat.eq_zero_or_pos t.line.length with h | h
+    · rw [h] at hc
+      have h1 := hc.1
+      have h2 := hc.2
+      rw [Int64.lt_iff_toInt_lt, Int64.toInt_one] at h1
+      have h0 : (Int64.ofNat 0).toInt = 0 := by decide
+      rw [gt_iff_lt, Int64.lt_iff_toInt_lt, h0] at h2
+      omega
+    · exact h
+
+/-- The engine's entry of the task at `ti` into its step: a row, the linked decisions, and the take of a merge into
+verifying, the task waiting for nothing. -/
+theorem moves_engineEnter {s : State} {y : Stepping} {ti : Nat} (h : Moves s y.s)
+    (hw : (y.s.tasks.getD ti default).wait = "") : Moves s (engineEnter y ti).s := by
+  unfold engineEnter
+  dsimp only [Id.run, pure]
+  repeat' split
+  all_goals first
+    | exact h
+    | exact h.congr (by frame_rfl) rfl
+    | exact h.put (by frame_rfl) rfl ⟨rfl, rfl, ⟨rfl, rfl⟩, Or.inr (Or.inl (settled_finished (Or.inr rfl) hw))⟩
+
+/-- The engine's entry writes the task at `ti` alone, so every other task stands as it stood. -/
+theorem engineEnter_task_ne {y : Stepping} {ti k : Nat} (h : k ≠ ti) :
+    (engineEnter y ti).s.tasks.getD k default = y.s.tasks.getD k default := by
+  unfold engineEnter
+  dsimp only [Id.run, pure]
+  repeat' split
+  all_goals first | rfl | exact getD_set_ne (Ne.symm h)
+
+/-- A task returned to its last implementation step is written at its own index alone. -/
+theorem return_task_ne {b : Stepping} {ii k : Nat} (h : k ≠ ii) :
+    (engineEnter (arrived { b with s.tasks := (putTask b.s.tasks ii
+      { b.s.tasks.getD ii default with
+        «at» := lastImplementation (b.s.tasks.getD ii default)
+        state := TaskRunning
+        wait := ""
+        pass := (b.s.tasks.getD ii default).pass + 1 }) }) ii).s.tasks.getD k default =
+      b.s.tasks.getD k default := by
+  rw [engineEnter_task_ne h]
+  exact getD_set_ne (Ne.symm h)
+
+/-- The engine's wait writes the task's wait alone, so the plan attests as it did and the task keeps its state, its
+line and its place (`engineWait`). -/
+theorem engineWait_task (y : Stepping) (ti : Nat) :
+    (engineWait y ti).s.attests = y.s.attests ∧
+      ((engineWait y ti).s.tasks.getD ti default).state = (y.s.tasks.getD ti default).state ∧
+      ((engineWait y ti).s.tasks.getD ti default).line = (y.s.tasks.getD ti default).line ∧
+      ((engineWait y ti).s.tasks.getD ti default).«at» = (y.s.tasks.getD ti default).«at» := by
+  unfold engineWait
+  dsimp only
+  split
+  · exact ⟨rfl, rfl, rfl, rfl⟩
+  · by_cases hlt : ti < y.s.tasks.length
+    · have hset : (putTask y.s.tasks ti { y.s.tasks.getD ti default with wait := WaitAttestation }).getD ti default
+          = { y.s.tasks.getD ti default with wait := WaitAttestation } := C5Frames.getD_set_self hlt
+      refine ⟨rfl, ?_, ?_, ?_⟩ <;> rw [hset]
+    · have hl : (putTask y.s.tasks ti { y.s.tasks.getD ti default with wait := WaitAttestation }).length
+          = y.s.tasks.length := by simp [putTask]
+      refine ⟨rfl, ?_, ?_, ?_⟩ <;> rw [getD_ge (by rw [hl]; omega), getD_ge (by omega)]
+
+/-- The engine's wait of the task at `ti` for its attestation, the task running at a step on a plan that attests. -/
+theorem moves_engineWait {s : State} {y : Stepping} {ti : Nat} (h : Moves s y.s)
+    (hr : (y.s.tasks.getD ti default).state = TaskRunning)
+    (hs : (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true)
+    (ha : y.s.attests = true)
+    (hm : implements (y.s.tasks.getD ti default) = true → merges (y.s.tasks.getD ti default) = true) :
+    Moves s (engineWait y ti).s := by
+  unfold engineWait
+  dsimp only
+  split
+  · exact h
+  · exact h.put (by frame_rfl) rfl ⟨rfl, rfl, ⟨rfl, rfl⟩, Or.inr (Or.inl (settled_waiting hr rfl hs ha hm))⟩
+
+/-- What the tail of `engineMoveOn` reads of the stepping `z` it runs on, `x` the stepping the move started from: the
+write so far, and the task at `ti` running at a step of `x`'s task's line, on a plan that attests as `x`'s does. -/
+def Tail (s : State) (x : Stepping) (ti : Nat) (z : Stepping) : Prop :=
+  Moves s z.s ∧ (z.s.tasks.getD ti default).state = TaskRunning ∧
+    (stepAt (z.s.tasks.getD ti default) (z.s.tasks.getD ti default).«at»).2 = true ∧
+    (z.s.tasks.getD ti default).line = (x.s.tasks.getD ti default).line ∧ z.s.attests = x.s.attests
+
+/-- The pass's heads written on the task at `ti`, which they leave as `Same` reads it. -/
+theorem tail_head {s : State} {x : Stepping} {ti : Nat} (hT : Tail s x ti x) (a b : String) :
+    Tail s x ti { x with s.tasks := (putTask x.s.tasks ti
+      { x.s.tasks.getD ti default with passedHead := a, joinedHead := b }) } := by
+  obtain ⟨h, hr, hs, -, -⟩ := hT
+  have hlt := lt_of_running hr
+  have hget : (putTask x.s.tasks ti { x.s.tasks.getD ti default with passedHead := a, joinedHead := b }).getD ti
+      default = { x.s.tasks.getD ti default with passedHead := a, joinedHead := b } :=
+    C5Frames.getD_set_self hlt
+  refine ⟨h.put (by frame_rfl) rfl ⟨rfl, rfl, ⟨rfl, rfl⟩, Or.inl ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩⟩, ?_, ?_, ?_,
+    rfl⟩ <;> rw [hget]
+  · exact hr
+  · exact hs
+
+/-- The engine's gate (`engineMergeAttested`) finishes passed tasks alone: the task at `ti`, running, stays. -/
+theorem tail_gate {s : State} {x y : Stepping} {ti : Nat} (hT : Tail s x ti y) :
+    Tail s x ti (engineMergeAttested y ti).2 := by
+  have hp : Finish y.s (engineMergeAttested y ti).2.s := finish_mergeAttested
+  generalize (engineMergeAttested y ti).2 = p at hp
+  obtain ⟨h, hr, hs, hl, ha⟩ := hT
+  have hk : p.s.tasks.getD ti default = y.s.tasks.getD ti default := by
+    rcases hp.tasks ti with hk | ⟨hpass, -⟩
+    · exact hk
+    · exact absurd (hr.symm.trans hpass) (by decide)
+  refine ⟨h.trans hp.moves, ?_, ?_, ?_, hp.frame.2.2.1.trans ha⟩ <;> rw [hk]
+  · exact hr
+  · exact hs
+  · exact hl
+
+/-- The gate in the `Option` walk of `engineMoveOn`, which reads its pure result (`some`). -/
+theorem optTail_gate {s : State} {x y : Stepping} {ti : Nat} (hT : Tail s x ti y) :
+    Opt (fun p : Bool × Stepping => Tail s x ti p.2) (some (engineMergeAttested y ti)) :=
+  opt_some (tail_gate hT)
+
+/-- The gate shut: the task waits for its attestation. Its guard (`engineMoveOn`) holds that the plan attests and the
+task (its line `x`'s task's) merges. -/
+theorem tail_wait {s : State} {x z : Stepping} {ti : Nat} {c : Task} {b1 b2 : Bool} (hT : Tail s x ti z)
+    (hg : (x.s.attests && merges c && b1 && b2) = true) (hc : c.line = (x.s.tasks.getD ti default).line) :
+    Moves s (engineWait z ti).s := by
+  obtain ⟨h, hr, hs, hl, ha⟩ := hT
+  simp only [Bool.and_eq_true] at hg
+  refine moves_engineWait h hr hs (ha.trans hg.1.1.1) fun _ => ?_
+  rw [merges_line hl, ← merges_line hc]
+  exact hg.1.1.2
+
+/-- The task at `ti` passes its line's end: passed on a plan that attests, else done. -/
+theorem tail_done {s : State} {x z : Stepping} {ti : Nat} (hT : Tail s x ti z)
+    (hc : (z.s.tasks.getD ti default).«at» + 1 > Int64.ofNat (z.s.tasks.getD ti default).line.length) :
+    Moves s (arrived { z with s.tasks := putTask z.s.tasks ti { z.s.tasks.getD ti default with
+      state := doneState z.s (z.s.tasks.getD ti default), wait := "" } }).s := by
+  obtain ⟨h, -, hs, -, -⟩ := hT
+  refine Moves.arrived (h.put (by frame_rfl) rfl ⟨rfl, rfl, ⟨rfl, rfl⟩, Or.inr (Or.inl ?_)⟩)
+  rcases ProgressEntry.doneState_cases z.s (z.s.tasks.getD ti default) with ⟨hp, ha⟩ | hd
+  · exact settled_passed hp rfl ha hc (line_pos hs)
+  · exact settled_finished (Or.inl hd) rfl
+
+/-- The task at `ti` arrives at its next place, a step of its line, idle; the engine enters it. -/
+theorem tail_next {s : State} {x z : Stepping} {ti : Nat} (hT : Tail s x ti z)
+    (hB : (x.s.tasks.getD ti default).line.length < 2 ^ 62)
+    (hc : ¬ (z.s.tasks.getD ti default).«at» + 1 > Int64.ofNat (z.s.tasks.getD ti default).line.length) :
+    Moves s (engineEnter (arrived { z with s.tasks := putTask z.s.tasks ti { z.s.tasks.getD ti default with
+      «at» := (z.s.tasks.getD ti default).«at» + 1, wait := "" } }) ti).s := by
+  obtain ⟨h, hr, hs, hl, -⟩ := hT
+  have hlt := lt_of_running hr
+  have hstep := ProgressEntry.stepAt_next hs (hl ▸ hB) hc
+  refine moves_engineEnter (Moves.arrived (h.put (by frame_rfl) rfl
+    ⟨rfl, rfl, ⟨rfl, rfl⟩, Or.inr (Or.inr ⟨⟨hr, rfl⟩, hstep⟩)⟩)) ?_
+  show ((z.s.tasks.set ti _).getD ti default).wait = ""
+  rw [C5Frames.getD_set_self hlt]
+
+/-- `engineMoveOn`'s tail on the stepping `st` (`ReviewHandler.lean`, written as there): the task at `ti` passes its
+line's end, or arrives at its next place and is entered. Reducible, so the walk of `engineMoveOn` meets it whole. -/
+@[reducible] def moveTail (st : Stepping) (ti : Nat) : Option Stepping := do
+  let mut st := st
+  let t := st.s.tasks.getD ti default
+  if t.«at» + 1 > Int64.ofNat t.line.length then
+    st := { st with s.tasks := putTask st.s.tasks ti { t with state := doneState st.s t, wait := "" } }
+    return arrived st
+  st := { st with s.tasks := putTask st.s.tasks ti { t with «at» := t.«at» + 1, wait := "" } }
+  return engineEnter (arrived st) ti
+
+theorem moves_moveTail {s : State} {x z : Stepping} {ti : Nat} (hT : Tail s x ti z)
+    (hB : (x.s.tasks.getD ti default).line.length < 2 ^ 62) :
+    Opt (fun y => Moves s y.s) (moveTail z ti) := by
+  unfold moveTail
+  dsimp only
+  refine opt_dite (fun hc => ?_) (fun hc => ?_)
+  · exact opt_pure (tail_done hT hc)
+  · exact opt_pure (tail_next hT hB hc)
+
+/-- **`transition(TriggerReviewApproved)` moves as `Moves` says**, its task running at a step: the pass's heads, the
+gate (`tail_gate`), shut leaving the task waiting for its attestation (`tail_wait`), and the arrival past the line's end
+or at the next step, idle (`moves_moveTail`). -/
+theorem moves_engineMoveOn {s : State} {x : Stepping} {ti : Nat} {row : Row} (h : Moves s x.s)
+    (hr : (x.s.tasks.getD ti default).state = TaskRunning)
+    (hs : (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true)
+    (hB : (x.s.tasks.getD ti default).line.length < 2 ^ 62) :
+    Opt (fun y => Moves s y.s) (engineMoveOn x ti row) := by
+  have T0 : Tail s x ti x := ⟨h, hr, hs, rfl, rfl⟩
+  have T1 : ∀ a b, Tail s x ti { x with s.tasks := (putTask x.s.tasks ti
+      { x.s.tasks.getD ti default with passedHead := a, joinedHead := b }) } := tail_head T0
+  unfold engineMoveOn
+  dsimp only
+  repeat' (first
+    | with_reducible exact moves_moveTail T0 hB
+    | with_reducible exact moves_moveTail (T1 _ _) hB
+    | with_reducible exact moves_moveTail hp hB
+    | with_reducible refine opt_dite (fun _ => ?_) (fun _ => ?_)
+    | with_reducible refine opt_bind (optTail_gate T0) fun p hp => ?_
+    | with_reducible refine opt_bind (optTail_gate (T1 _ _)) fun p hp => ?_)
+  all_goals
+    with_reducible refine opt_pure (tail_wait (x := x) (c := ?c) (b1 := ?b1) (b2 := ?b2) hp ?hg ?hc)
+    case hg => assumption
+    case hc => rfl
+
+/-- A loaded task whose round is open runs at a step: the round is open where the engine's standing
+(`engineStanding`, `record.PhaseAt`) is reviewing or the reviewer's step runs there, and that standing is done for a
+passed or done task and verifying for a verifying one, and a running step is a step of a task running or held. -/
+theorem running_of_open {t : Task} (ho : reviewRoundOpen t = true) (hl : LoadedState t) :
+    t.state = TaskRunning ∧ (stepAt t t.«at»).2 = true := by
+  unfold reviewRoundOpen at ho
+  rcases Bool.or_eq_true_iff.mp ho with hs | hr
+  · have hs : engineStanding t = Reviewing := by simpa using hs
+    unfold engineStanding enginePhaseAt at hs
+    rcases hst : stepAt t t.«at» with ⟨step, ok⟩
+    rw [hst] at hs
+    rcases hl with h | h | h | h <;> rw [h] at hs
+    · refine ⟨h, ?_⟩
+      cases ok
+      · simp (config := { decide := true }) at hs
+      · rfl
+    all_goals simp (config := { decide := true }) at hs
+  · unfold engineReviewerRunsAt at hr
+    rcases hst : stepAt t t.«at» with ⟨step, ok⟩
+    rw [hst] at hr
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hr
+    obtain ⟨⟨⟨⟨hok, -⟩, -⟩, hs⟩, -⟩ := hr
+    rcases hs with hs | hs
+    · exact ⟨hs, hok⟩
+    · rcases hl with h | h | h | h <;> rw [h] at hs <;> exact absurd hs (by decide)
+
+/-- A round that rejects or approves is open: a round not open is the default one (`engineReviewRound`). -/
+theorem open_of_outcome {s : State} {t : Task} {row : Row} {at' : Core.Time}
+    (h : (engineReviewRound s t row at').outcome = .roundRejected ∨
+      (engineReviewRound s t row at').outcome = .roundApproved) : reviewRoundOpen t = true := by
+  cases hn : reviewRoundOpen t
+  · have hd : engineReviewRound s t row at' = default := by
+      unfold engineReviewRound
+      simp [hn]
+    rw [hd] at h
+    rcases h with h | h <;> exact absurd h (by decide)
+  · rfl
+
+/-- The engine's refusal of a rejection whose failure is main's writes a told mark and the reviewer's message
+(`engineRejectionReturnsWork`): no field `Carried` reads, and no task. -/
+theorem returnsWork_frame (st : Stepping) (t : Task) (row : Row) (failed : List String) (other : Nat) :
+    Frame st.s (engineRejectionReturnsWork st t row failed other).2.s ∧
+      (engineRejectionReturnsWork st t row failed other).2.s.tasks = st.s.tasks := by
+  unfold engineRejectionReturnsWork engineTell
+  dsimp only [Id.run]
+  repeat' split
+  all_goals exact ⟨by frame_rfl, rfl⟩
+
+/-- The engine's refusal of a rejection whose task's own work is on main writes a told mark and the reviewer's message
+(`engineTellOwnOnMain`): no field `Carried` reads, and no task. -/
+theorem ownOnMain_frame (st : Stepping) (t : Task) (row : Row) (other : Nat) :
+    Frame st.s (engineTellOwnOnMain st t row other).2.s ∧
+      (engineTellOwnOnMain st t row other).2.s.tasks = st.s.tasks := by
+  unfold engineTellOwnOnMain engineTell
+  dsimp only [Id.run]
+  repeat' split
+  all_goals exact ⟨by frame_rfl, rfl⟩
+
+/-- The engine's rejection writes evidence, told marks and the engine's tells (`engineRejectedAttestation`): no field
+`Carried` reads, and no task. -/
+theorem rejected_frame (st : Stepping) (t : Task) (row : Row) (other : Nat) :
+    Frame st.s (engineRejectedAttestation st t row other).2.s ∧
+      (engineRejectedAttestation st t row other).2.s.tasks = st.s.tasks := by
+  unfold engineRejectedAttestation
+  dsimp only [Id.run]
+  repeat' (first
+    | exact returnsWork_frame _ _ _ _ _
+    | exact ownOnMain_frame _ _ _ _
+    | (refine bind_forIn_opt (c := (false, st)) (init := (none, ()))
+        (Q := fun d : Bool × Stepping => Frame st.s d.2.s ∧ d.2.s.tasks = st.s.tasks) _ _ _ (Or.inl rfl) ?_ ?_
+       · intro id b hb
+         repeat' split
+         all_goals simp only [ForInStep.run]
+         all_goals first | exact Or.inr rfl | exact Or.inl rfl | exact hb
+       · rintro p (hp | hp) <;> simp only [hp]
+         · exact returnsWork_frame _ _ _ _ _
+         · exact ⟨by frame_rfl, rfl⟩)
+    | split)
+  all_goals first
+    | exact ⟨by frame_rfl, rfl⟩
+    | (refine ((returnsWork_frame st t row _ other).imp (fun hf => ?_) (fun ht => ?_)) <;> assumption)
+
+theorem moves_engineRejected {s : State} {y : Stepping} {t : Task} {row : Row} {other : Nat} (h : Moves s y.s) :
+    Moves s (engineRejectedAttestation y t row other).2.s :=
+  h.congr (rejected_frame y t row other).1 (rejected_frame y t row other).2
+
+/-- The tell of a round stuck on the merge state writes a decision's told marks and the engine's tells alone
+(`engineTellStuckMergeState`). -/
+theorem moves_engineTellStuckMergeState {s : State} {y : Stepping} {t : Task} {row : Row} {r : Round}
+    {said : String} (h : Moves s y.s) : Moves s (engineTellStuckMergeState y t row r said).s := by
+  unfold engineTellStuckMergeState
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals first | exact h | exact h.congr (by frame_rfl) rfl
+
+/-- A round stuck otherwise clears a deferral on the row and tells the architect alone (`engineStuckRound`). -/
+theorem moves_engineStuckRound {s : State} {y : Stepping} {t : Task} {row : Row} {before r : Round}
+    {answered : Bool} {said : String} (h : Moves s y.s) :
+    Moves s (engineStuckRound y t row before r answered said).s := by
+  unfold engineStuckRound
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals first | exact h | exact h.congr (by frame_rfl) rfl
+
+/-- A failed input returned to its last implementation step, idle (`engineReturnAttested`); the engine enters it. -/
+theorem moves_return {s : State} {b : Stepping} {ii : Nat} (h : Moves s b.s)
+    (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62)
+    (h0 : ¬ (lastImplementation (b.s.tasks.getD ii default) == 0) = true) :
+    Moves s (engineEnter (arrived { b with s.tasks := (putTask b.s.tasks ii
+      { b.s.tasks.getD ii default with
+        «at» := lastImplementation (b.s.tasks.getD ii default)
+        state := TaskRunning
+        wait := ""
+        pass := (b.s.tasks.getD ii default).pass + 1 }) }) ii).s := by
+  have h0' : lastImplementation (b.s.tasks.getD ii default) ≠ 0 := by simpa using h0
+  have hstep := ((Rows.lastImplementation_spec _ (h.bound hB ii)).1 h0').1
+  refine moves_engineEnter (Moves.arrived (h.put (by frame_rfl) rfl
+    ⟨rfl, rfl, ⟨rfl, rfl⟩, Or.inr (Or.inr ⟨⟨rfl, rfl⟩, hstep⟩)⟩)) ?_
+  show ((b.s.tasks.set ii _).getD ii default).wait = ""
+  by_cases hlt : ii < b.s.tasks.length
+  · rw [C5Frames.getD_set_self hlt]
+  · rw [getD_ge (by simp; omega)]
+    rfl
+
+/-- The engine's `returnAttested`, on the attester at `ti`, running at a step of a plan that attests, implementing
+nothing: it waits for its attestation, tells the failed inputs' heads, and returns each failed input that passed to its
+last implementation step, idle (`moves_return`). Each return writes the task of a failed input, which the walk took
+passed, at an index the attester's, running, is not (`return_task_ne`). -/
+theorem moves_engineReturnAttested {s : State} {y : Stepping} {ti : Nat} {row : Row} (h : Moves s y.s)
+    (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62) (hr : (y.s.tasks.getD ti default).state = TaskRunning)
+    (hs : (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true)
+    (ha : y.s.attests = true) (hi : implements (y.s.tasks.getD ti default) = false) :
+    Opt (fun z => Moves s z.s) (engineReturnAttested y ti row) := by
+  have hm : implements (y.s.tasks.getD ti default) = true → merges (y.s.tasks.getD ti default) = true :=
+    fun h' => absurd (hi.symm.trans h') (by decide)
+  have hwait : Moves s (engineWait y ti).s := moves_engineWait h hr hs ha hm
+  unfold engineReturnAttested
+  dsimp only
+  split
+  · exact opt_failure_bind
+  generalize hT : engineWait y ti = x
+  have hx : Moves s x.s ∧ (x.s.tasks.getD ti default).state = TaskRunning := by
+    rw [← hT]
+    obtain ⟨-, hS, -, -⟩ := engineWait_task y ti
+    exact ⟨hwait, hS.trans hr⟩
+  obtain ⟨hxm, hxr⟩ := hx
+  refine opt_bind (J := fun z : Stepping =>
+      Moves s z.s ∧ z.s.tasks.getD ti default = x.s.tasks.getD ti default)
+    (opt_forIn (I := fun z : Stepping => Moves s z.s ∧ z.s.tasks.getD ti default = x.s.tasks.getD ti default)
+      _ _ _ ⟨hxm, rfl⟩ fun id _ b hb => opt_pure ⟨hb.1.keepTell, by
+        show (keepCore b (tellInputHead b _ _ _ _)).s.tasks.getD ti default = _
+        rw [keepTell_tasks]
+        exact hb.2⟩)
+    fun z hz => ?_
+  refine opt_bind (J := fun w : Stepping =>
+      Moves s w.s ∧ w.s.tasks.getD ti default = x.s.tasks.getD ti default)
+    (opt_forIn (I := fun w : Stepping => Moves s w.s ∧ w.s.tasks.getD ti default = x.s.tasks.getD ti default)
+      _ _ _ hz fun id _ b hb => ?_) fun w hw => ?_
+  · dsimp only [ForInStep.value]
+    split
+    · exact opt_pure hb
+    rename_i hnp
+    split
+    · exact opt_failure_bind
+    · rename_i h0
+      refine opt_pure ⟨moves_return hb.1 hB h0, ?_⟩
+      have hne : ti ≠ (taskIndex b.s.tasks id).1 := by
+        intro he
+        rw [← he, hb.2, hxr] at hnp
+        exact absurd hnp (by decide)
+      rw [return_task_ne hne]
+      exact hb.2
+  · exact opt_pure hw.1
+
+/-- The place a return of a task's own step sends it to is a step of its line. -/
+theorem returnPlace_step {c : Task} (hs : (stepAt c c.«at»).2 = true) : (stepAt c (returnPlace c 0)).2 = true := by
+  unfold returnPlace
+  have h0 : ¬ ((0 : Int64) > 0) := by decide
+  simp only [h0, ↓reduceIte]
+  split
+  · rename_i ht
+    exact ProgressEntry.returnTarget_step (by simpa using ht)
+  · exact hs
+
+/-- **`transition(TriggerReviewRejected)` moves as `Moves` says**, its task running at a step: an attester on a plan
+that attests returns its failed inputs (`moves_engineReturnAttested`); any other task returns to its return place, a
+step of its line, idle. -/
+theorem moves_engineReturnWork {s : State} {y : Stepping} {ti : Nat} {row : Row} (h : Moves s y.s)
+    (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62) (hr : (y.s.tasks.getD ti default).state = TaskRunning)
+    (hs : (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true) :
+    Opt (fun z => Moves s z.s) (engineReturnWork y ti row) := by
+  unfold engineReturnWork
+  dsimp only
+  split
+  · rename_i hg
+    simp only [Bool.and_eq_true, Bool.not_eq_true'] at hg
+    exact moves_engineReturnAttested h hB hr hs hg.1.1 hg.1.2
+  · have hlt := lt_of_running hr
+    refine opt_pure (moves_engineEnter (Moves.arrived (h.put (by frame_rfl) rfl
+      ⟨rfl, rfl, ⟨rfl, rfl⟩, Or.inr (Or.inr ⟨⟨hr, rfl⟩, returnPlace_step hs⟩)⟩)) ?_)
+    show ((y.s.tasks.set ti _).getD ti default).wait = ""
+    rw [C5Frames.getD_set_self hlt]
+
+/-- **The engine's settle of a review round moves as `Moves` says**, its task loaded: a round that rejects or approves
+is open, so its task runs at a step (`running_of_open`); a rejection writes the evidence alone and returns the work
+(`moves_engineReturnWork`), an approval writes the evidence alone and moves the task on (`moves_engineMoveOn`); a stuck
+round writes rows, linked decisions and the engine's tells alone. -/
+theorem moves_engineSettleReview {s : State} {y : Stepping} {ti : Nat} {row : Row} {before : Round}
+    {said : String} {answered : Bool} (h : Moves s y.s) (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62)
+    (hl : LoadedState (y.s.tasks.getD ti default)) :
+    Opt (fun z => Moves s z.s) (engineSettleReview y ti row before said answered) := by
+  unfold engineSettleReview
+  dsimp only
+  have hrun : (engineReviewRound y.s (y.s.tasks.getD ti default) row y.«at»).outcome = .roundRejected ∨
+      (engineReviewRound y.s (y.s.tasks.getD ti default) row y.«at»).outcome = .roundApproved →
+      (y.s.tasks.getD ti default).state = TaskRunning ∧
+        (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true :=
+    fun ho => running_of_open (open_of_outcome ho) hl
+  split
+  · rename_i hrj
+    obtain ⟨hr, hs⟩ := hrun (Or.inl (by simpa using hrj))
+    have he := rejected_frame y (y.s.tasks.getD ti default) row
+      (engineReviewRound y.s (y.s.tasks.getD ti default) row y.«at»).other
+    have ht : (engineRejectedAttestation y (y.s.tasks.getD ti default) row
+        (engineReviewRound y.s (y.s.tasks.getD ti default) row y.«at»).other).2.s.tasks = y.s.tasks := he.2
+    split
+    · split
+      · exact opt_pure (moves_engineRejected h)
+      · exact moves_engineReturnWork (moves_engineRejected h) hB (by rw [ht]; exact hr) (by rw [ht]; exact hs)
+    · exact moves_engineReturnWork h hB hr hs
+  · split
+    · rename_i hap
+      obtain ⟨hr, hs⟩ := hrun (Or.inr (by simpa using hap))
+      have he := (approveAttestation_shape y (y.s.tasks.getD ti default) row).1
+      have ht : (approveAttestation y (y.s.tasks.getD ti default) row).2.s.tasks = y.s.tasks := by rw [he.2]
+      split
+      · exact opt_pure (h.evidence he)
+      · exact moves_engineMoveOn (h.evidence he) (by rw [ht]; exact hr) (by rw [ht]; exact hs)
+          (by rw [ht]; exact h.bound hB ti)
+    · split
+      · split
+        · exact opt_pure (moves_engineTellStuckMergeState h)
+        · exact opt_pure (moves_engineStuckRound h)
+      · exact opt_pure h
+
+theorem moves_fst_ite {s : State} {c : Prop} [Decidable c] {a b : State × List Effect} (ha : Moves s a.1)
+    (hb : Moves s b.1) : Moves s (if c then a else b).1 := by
+  split
+  · exact ha
+  · exact hb
+
+/-- The handler's exit after its settle: the settle's state, or, where it errs, the state the handler read. -/
+theorem moves_settleMatch {s : State} {o : Option Stepping} (h : ∀ st, o = some st → Moves s st.s) :
+    Moves s (match o with
+      | some settled => (settled.s, settled.effects)
+      | none => ((s, []) : State × List Effect)).1 := by
+  cases o with
+  | none => exact Moves.refl s
+  | some st => exact h st rfl
+
+/-- **The review handler moves as `Moves` says**, its task loaded: each exit is the state it read, a stepping it reached
+by frames (the review consumed, a refusal or decision on the reviewer's row and the linked pull requests), the settle of
+the round from one (`moves_engineSettleReview`), or, where that settle errs, the state it read. -/
+theorem moves_reviewHandler {s : State} {«at» : Core.Time} {v : ReviewFact}
+    (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62)
+    (hl : LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default)) :
+    Moves s (Workflow.reviewHandler s «at» v).1 := by
+  unfold Workflow.reviewHandler
+  generalize hx : taskIndex s.tasks v.task = x at hl
+  obtain ⟨ti, found⟩ := x
+  generalize hb : ({ s := s, effects := [], «at» } : Stepping) = b
+  have hK : Moves s b.s := by rw [← hb]; exact Moves.refl s
+  have hbs : b.s = s := by rw [← hb]
+  dsimp only [Id.run, pure, bind]
+  dsimp only at hl
+  have hl' : LoadedState (b.s.tasks.getD ti default) := by rw [hbs]; exact hl
+  have hK2 : Moves s (seeReview b v).s := hK.seeReview v
+  have hl2 : LoadedState ((seeReview b v).s.tasks.getD ti default) := by rw [seeReview_tasks]; exact hl'
+  generalize seeReview b v = b2 at hK2 hl2
+  generalize s.tasks.getD ti default = t
+  generalize rowAt s.rows t.id (rolePlace t Reviewer) Reviewer = row0
+  generalize (entryRun s.runs t.id (rolePlace t Reviewer) Reviewer).1 = en
+  repeat' (first
+    | with_reducible refine moves_fst_ite ?_ ?_
+    | refine moves_settleMatch fun st hst => ?_)
+  all_goals first
+    | with_reducible exact Moves.refl s
+    | with_reducible exact hK
+    | with_reducible exact hK2
+    | (refine moves_engineSettleReview ?_ hB ?_ _ hst
+       · first | exact hK.congr (by frame_rfl) rfl | exact hK2.congr (by frame_rfl) rfl
+       · first | exact hl' | exact hl2)
+
+/-- **The settle of a review round moves as `Moves` says**, its task loaded (`moves_engineSettleReview`); where the
+settle errs it writes nothing. -/
+theorem moves_roundSettle {s : State} {«at» : Core.Time} {task : String} {before : Round} {said : String}
+    {answered : Bool} (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62)
+    (hl : LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default)) :
+    Moves s (roundSettle s «at» task before said answered).1 := by
+  unfold roundSettle
+  generalize hx : taskIndex s.tasks task = x at hl
+  obtain ⟨ti, found⟩ := x
+  dsimp only at hl ⊢
+  cases found
+  · exact Moves.refl s
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · rename_i st hst
+      exact moves_engineSettleReview (y := { s := s, effects := [], «at» }) (Moves.refl s) hB hl st hst
+    · exact Moves.refl s
+
+/-- **A write of the engine's review handler keeps every task's history, but the starts it hands off**
+(`EngineWrite.reviewHandler`), its reviewed task loaded: the write moves as `Moves` says (`moves_reviewHandler`), so
+`ledger_moves`. -/
+theorem ledger_reviewHandler {P : List (String × Int64)} {s : State} {«at» : Core.Time} {v : ReviewFact}
+    (hC : Contract s) (hl : LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default)) (hL : Ledger P s) :
+    Ledger ((P ++ handedOff s (Workflow.reviewHandler s «at» v).1).filter fun p => p ∉ ([] : List (String × Int64)))
+      (Workflow.reviewHandler s «at» v).1 :=
+  ledger_moves hC.1.1 (moves_reviewHandler hC.1.2.2 hl) (fun _ hx => not_mem_append_filter hx) hL
+
+/-- **A write of the engine's settle of a review round keeps every task's history, but the starts it hands off**
+(`EngineWrite.roundSettle`), its task loaded (`moves_roundSettle`, `ledger_moves`). -/
+theorem ledger_roundSettle {P : List (String × Int64)} {s : State} {«at» : Core.Time} {task : String}
+    {before : Round} {said : String} {answered : Bool} (hC : Contract s)
+    (hl : LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default)) (hL : Ledger P s) :
+    Ledger ((P ++ handedOff s (roundSettle s «at» task before said answered).1).filter
+        fun p => p ∉ ([] : List (String × Int64)))
+      (roundSettle s «at» task before said answered).1 :=
+  ledger_moves hC.1.1 (moves_roundSettle hC.1.2.2 hl) (fun _ hx => not_mem_append_filter hx) hL
+
 end Writes
 
 /-! ## Every write -/
 
 /-- **Each engine write keeps the invariant within a fact** (`WriteKeeps`): from `InvAt P s`, a write `EngineWrite s s'
 Q R` after which the contract, the absence of holds and the running steps hold leaves `InvAt ((P ++ Q).filter (· ∉ R))
-s'`. Three cases rest on a `sorry`, each at a configuration of the plan's lists: a re-admission in p-guarantee-reach
-PR-9's configuration (`Writes.ReadmitStalls`), a write of #10082's engine review handler (`reviewWrite`, admitting any
-state), and a write no constructor models (`unlisted`, admitting any state). -/
+s'`. Two cases rest on a `sorry`, each at a configuration of the plan's lists: a re-admission in p-guarantee-reach
+PR-9's configuration (`Writes.ReadmitStalls`), and a write no constructor models (`unlisted`, admitting any state). -/
 theorem writeKeeps : WriteKeeps := by
   intro s s' P Q R hI hW hC' hN' hO'
   obtain ⟨hC, -, hL, -⟩ := hI
@@ -965,8 +1925,8 @@ theorem writeKeeps : WriteKeeps := by
       x ∉ (P ++ Q).filter (fun p => p ∉ ([] : List (String × Int64))) → x ∉ P :=
     fun _ hx => (Writes.not_mem_append_filter hx).1
   cases hW with
-  | readAnswer i inputs digest _ _ _ _ =>
-    exact Writes.ledger_keeps (Writes.keeps_readAnswer _ i inputs digest) hnil hL
+  | readAnswer i inputs digest compared _ _ _ _ =>
+    exact Writes.ledger_keeps (Writes.keeps_readAnswer _ i inputs digest compared) hnil hL
   | joinAnswer i head inputs hj => exact Writes.ledger_joinAnswer hN hj hL
   | startRun r hg hrun => exact Writes.ledger_startRun hg hrun hL
   | runEnd r _ hover =>
@@ -992,9 +1952,8 @@ theorem writeKeeps : WriteKeeps := by
     exact absurd hN' (Writes.not_noHolds_of_mem (s := childrenHeld s i cw since mf) (Writes.mem_withTask hi)
       (Or.inr (Or.inr rfl)))
   | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL
-  | reviewWrite s' =>
-    -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)
-    sorry
+  | reviewHandler «at» v hl => exact Writes.ledger_reviewHandler hC hl hL
+  | roundSettle «at» task before said answered hl => exact Writes.ledger_roundSettle hC hl hL
   | unlisted s' =>
     -- GAP: EngineWrite.unlisted: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5). Closed by: the complete EngineWrite, proved on infra-6532/progress (INFRA-6532 plan task t-progress, dispatch://INFRA-6532/artifact/plan-md#b-t-progress), its own pull request after the cutover. A proof-coverage gap (assumption ledger R-1 and PG-W0: engine writes no constructor models), not a defect main shares.
     sorry
@@ -1009,6 +1968,10 @@ theorem writeKeeps : WriteKeeps := by
 #guard_msgs in #print axioms Writes.heldStart_phase
 /-- info: 'Workflow.Progress.Writes.closeAct_noMergeWaits' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Writes.closeAct_noMergeWaits
+/-- info: 'Workflow.Progress.Writes.ledger_reviewHandler' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Writes.ledger_reviewHandler
+/-- info: 'Workflow.Progress.Writes.ledger_roundSettle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Writes.ledger_roundSettle
 
 end Progress
 end Workflow

@@ -4,6 +4,7 @@ import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Rows.InputsOf
 import Cores.Workflow.EntryZeroRuns
+import Cores.Workflow.SettleWaits
 
 /-!
 # Contract C5 over the workflow core: an obligation opened once, closed at its outcome, mooted at its withdrawal
@@ -3444,10 +3445,10 @@ def SettleOK (s : State) (e : Event) (st : Stepping) : Prop :=
       T.wait = WaitAttestation → EntersBy s e T.id (T.«at» + 1))
 
 set_option maxHeartbeats 1000000 in
-theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
+theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     (hev : e.kind = EventReport ∧ C5Frames.TakenRead s e.report ∨ e.kind = EventSettle) :
-    Ok s e A (settleAttestations st) := by
-  unfold Workflow.settleAttestations
+    Ok s e A (settlePass st) := by
+  unfold Workflow.settlePass
   dsimp only [Id.run, pure, bind]
   split
   · exact h
@@ -3460,9 +3461,9 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
   have h0 : SettleFrame.Inv st (Workflow.finishAttested st).s.tasks 0 (Workflow.finishAttested st) := by
     obtain ⟨⟨ha, hm, hid, l, hl⟩, hd⟩ := hW
     refine ⟨⟨ha, hm, hid, l, hl, fun j => ?_⟩, fun k _ => SettleFrame.DoneOrSame.refl _⟩
-    rcases hd j with h | ⟨-, h⟩
+    rcases hd j with h | ⟨hp, h⟩
     · exact Or.inl h
-    · exact Or.inr (Or.inl h)
+    · exact Or.inr (Or.inl ⟨hp, h⟩)
   refine (SettleFrame.forIn_pos (P := fun n x => Ok s e A x ∧ (C5Frames.DistinctTasks s →
     SettleFrame.Inv st (Workflow.finishAttested st).s.tasks n x)) _ _ _ ⟨Ok.finishAttested h, fun _ => h0⟩ ?_).1
   intro n hn x ⟨hx, hxi⟩
@@ -3516,13 +3517,44 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
       | exact Ok.rejoinAttester hx hev hsa hsl
       | exact Ok.moveOn hx (fun hd' => absurd hd' hd)
 
+/-- A pass of the settle keeps `SettleOK`: each task it leaves running and waiting for its attestation is one its
+input held so (`SettleWaits.waits_pass`), so a later pass moves on only a task the settle's input could. -/
+theorem SettleOK.pass {st : Stepping} (h : SettleOK s e st) : SettleOK s e (settlePass st) := by
+  intro hd
+  obtain ⟨hN, hw⟩ := h hd
+  by_cases hg : st.s.attests = false ∨ st.s.lingers = true
+  · rw [SettleFrame.pass_idle st hg]
+    exact ⟨hN, hw⟩
+  have hg' : st.s.attests = true ∧ st.s.lingers = false := by
+    cases ha : st.s.attests <;> cases hl : st.s.lingers <;> simp_all
+  have hids := (SettleFrame.settled_pass st hN).2.2.1
+  refine ⟨by rw [hids]; exact hN, fun _ _ T hT hs hwa => ?_⟩
+  obtain ⟨j, hj, hjT⟩ := List.getElem_of_mem hT
+  have hget : (settlePass st).s.tasks.getD j default = T := by
+    simp [List.getD_eq_getElem?_getD, hj, hjT]
+  have hsame := SettleWaits.waits_pass st hN j (by rw [hget]; exact hs) (by rw [hget]; exact hwa)
+  rw [hget] at hsame
+  have hjl : j < st.s.tasks.length := by
+    rw [← SettleFrame.length_of_ids hids]; exact hj
+  have hmem : T ∈ st.s.tasks := by
+    rw [hsame]
+    simp [List.getD_eq_getElem?_getD, hjl]
+  exact hw hg'.1 hg'.2 T hmem hs hwa
+
+/-- The settle, its pass repeated until a pass changes nothing, keeps `Ok`: each pass does. -/
+theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
+    (hev : e.kind = EventReport ∧ C5Frames.TakenRead s e.report ∨ e.kind = EventSettle) :
+    Ok s e A (settleAttestations st) :=
+  (SettleRepeat.settle_inv (fun x => Ok s e A x ∧ SettleOK s e x)
+    (fun x hx => ⟨Ok.settlePass hx.1 hx.2 hev, SettleOK.pass hx.2⟩) st ⟨h, hset⟩).1
+
 /-! ## The reports and their outputs -/
 
 theorem report_cases (s : State) (r : Report) :
     InvalidReturnTo r ∨ NoRun s r ∨ StaleAttempt s r ∨
       (Serves s r ∧
         (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed)) ∨
-      AnotherAuthor s r ∨ RunSuperseded s r ∨ StaleEntryAhead s r ∨ StaleEntryBehind s r ∨
+      AnotherAuthor s r ∨ RunSuperseded s r ∨ StaleEntryAhead s r ∨ StaleEntryBehind s r ∨ StalePlace s r ∨
       (Judged s r ∧ RefusedLater s r) ∨
       Taken s r := by
   by_cases h0 : r.returnTo < 0
@@ -3561,9 +3593,13 @@ theorem report_cases (s : State) (r : Report) :
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5a))))))
   by_cases h5b : StaleEntryBehind s r
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5b)))))))
+  by_cases h9 : OtherPlace s r
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hW, h5a, h5b, h9⟩))))))))
   by_cases hRL : RefusedLater s r
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨⟨hW, h5a, h5b⟩, hRL⟩))))))))
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨⟨hW, h5a, h5b⟩, hRL⟩))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+      ⟨⟨hW, h5a, h5b, h9⟩, hRL⟩)))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+      ⟨⟨hW, h5a, h5b, h9⟩, hRL⟩)))))))))
 
 /-! ## The effects of every step -/
 
@@ -3755,7 +3791,7 @@ theorem takenOn_ok (hT : Taken s e.report) (hz : C5Frames.ReadState s e.report =
 theorem reportOn_good (he : e.kind = EventReport) (hz : C5Frames.ReadState s e.report = s)
     (hlr : C5Frames.LateMember s e.report → C5Frames.LateRead s e.report) :
     Good s e (reportOn { s, effects := [], «at» := e.«at» } e.report).out.2 := by
-  rcases report_cases s e.report with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s e.report with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [reportOn_invalidReturnTo h]; exact good_refuse (ok_init _ he)
   · rw [reportOn_noRun h]; exact good_servesNoRun he
   · obtain ⟨w, hw⟩ := reportOn_stale (t := e.«at») (g := none) h
@@ -3772,6 +3808,8 @@ theorem reportOn_good (he : e.kind = EventReport) (hz : C5Frames.ReadState s e.r
     rw [hw]
     exact good_refuse (ok_ite (ok_ite (ok_resend (ok_init _ he) rfl) (ok_owe (ok_init _ he) (Or.inr rfl) rfl))
       (ok_init _ he))
+  · obtain ⟨w, hw⟩ := reportOn_stalePlace (t := e.«at») (g := none) h
+    rw [hw]; exact good_refuse (ok_init _ he)
   · rcases reportOn_later (t := e.«at») (g := none) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact good_refuseSpent (ok_init _ he)
     · rw [hw]; exact good_refuse (ok_init _ he)
@@ -5477,7 +5515,7 @@ theorem member_good {ti : Nat} {m : Int64} (he : e.kind = EventReport) (hm : rep
     Good s e (afterMemberReport (reportOn (memberStart s e.«at» ti m) e.report) ti
       (s.tasks.getD ti default).«at»).out.2 := by
   have hS := ok_memberStart (s := s) (ti := ti) (m := m) he
-  rcases report_cases (memberStart s e.«at» ti m).s e.report with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases (memberStart s e.«at» ti m).s e.report with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · exact member_refusal _ (reportOn_invalidReturnTo_fin h) rfl (good_refuse hS)
   · exact member_refusal _ (reportOn_noRun_fin h) (servesNoRun_tasks _ _ _) (good_servesNoRun_of hS)
   · obtain ⟨w, hw⟩ := reportOn_stale_fin (t := e.«at») (g := some { place := m }) h
@@ -5494,6 +5532,8 @@ theorem member_good {ti : Nat} {m : Int64} (he : e.kind = EventReport) (hm : rep
     refine member_refusal _ (hw.trans (fin_congr _ ?_ ?_ ?_)) ?_
       (good_refuse (ok_ite (ok_ite (ok_resend hS rfl) (ok_owe hS (Or.inr rfl) rfl)) hS))
     all_goals (repeat' split) <;> rfl
+  · obtain ⟨w, hw⟩ := reportOn_stalePlace_fin (t := e.«at») (g := some { place := m }) h
+    exact member_refusal _ hw rfl (good_refuse hS)
   · rcases reportOn_later_fin (t := e.«at») (g := some { place := m }) hJ hRL with
       ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · exact member_refusal _ hw rfl (good_refuseSpent hS)
@@ -7406,7 +7446,7 @@ theorem reportOn_refused_again {s : State} {t : Core.Time} {g : Option GroupTake
       reportOn { s := x.1, effects := [], «at» := t, group := g } r =
         reportOn.fin { s := x.1, effects := [], «at» := t, group := g } y ∧
       y.1.tasks = x.1.tasks ∧ ∀ f ∈ y.2, f.kind ≠ EffectOpen := by
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · exact Or.inr ⟨_, _, reportOn_invalidReturnTo_fin h, rfl, rfl, rfl, reportOn_invalidReturnTo_fin h, rfl,
       noOpen_refuse⟩
   · obtain ⟨code, w, h1⟩ := servesNoRun_shape_on (s := s) (t := t) (g := g)
@@ -7492,6 +7532,11 @@ theorem reportOn_refused_again {s : State} {t : Core.Time} {g : Option GroupTake
       rw [runsFreeAt_same hsame, hf'] at e2
       simp only [Bool.false_eq_true, ↓reduceIte] at e2
       exact Or.inr ⟨_, _, e1, rfl, rfl, rfl, e2, rfl, noOpen_refuse⟩
+  · obtain ⟨w, e1⟩ := reportOn_stalePlace_fin (t := t) (g := g) h
+    have h' : StalePlace (refuse { s, effects := [], «at» := t, group := g } 409
+        "HANDOFF_NOT_CURRENT_STEP" w).1 r := h
+    obtain ⟨w', e2⟩ := reportOn_stalePlace_fin (t := t) (g := g) h'
+    exact Or.inr ⟨_, _, e1, rfl, rfl, rfl, e2, rfl, noOpen_refuse⟩
   · rcases reportOn_later_fin (t := t) (g := g) hJ hRL with ⟨code, w, e1⟩ | ⟨status, code, w, e1⟩
     · exact Or.inl ⟨_, _, e1⟩
     · rcases reportOn_later_fin (t := t) (g := g) (s := (refuse { s, effects := [], «at» := t, group := g } status

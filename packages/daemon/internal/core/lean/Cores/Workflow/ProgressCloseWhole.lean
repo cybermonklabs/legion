@@ -11,8 +11,8 @@ import Cores.Workflow.ProgressHeldBlocked
 
 `closeProgress_step` is `CloseProgressKept step`: the close's part of guarantee 1 stated in full, `CloseProgress step`
 (`ProgressWhole.lean`) where the close's result keeps `Kept` (`ProgressKept.lean`), with no exclusion. The proof splits
-on each stall #10082's copy leaves (`ProgressClose.lean`): first on the settle's stepping, where one more pass of the
-settle would change a task (`SettleUnfixed`), then on the close's result, one predicate each (`Excluded`'s fields).
+on each stall the copy leaves (`ProgressClose.lean`), on the close's result, one predicate each (`Excluded`'s
+fields).
 Each stall branch is a `sorry` commented with its classification row, its after-cutover pull request and the control
 that reaches it (`Workflow.Progress.Stalls`, `ProgressStalls.lean` and `ProgressStallsReview.lean`); the gap's branches
 name the invariant `SelfCovered`. The last branch is the reading `close_progress`. The close-shaped counterexamples of the
@@ -20,7 +20,8 @@ stalls are `Close.Cx.CloseCx` (`ProgressCloseCx.lean`, `ProgressCloseCx2.lean`, 
 after, `CloseOK`, `Kept` of the result, the stall, and no `Progressing`), and `Close.Cx.factKeepsProgress_false`
 refutes `FactKeepsProgress step`.
 
-The reading: the close is the settle of the attestations (one pass on #10082's copy, `settleFix`), the run end, the
+The reading: the close is the settle of the attestations (its pass repeated until a pass changes nothing, `settleFix`,
+so one more pass changes nothing of it: `settleFix_fixpoint`), the run end, the
 release of tasks held for their children, the carried joins, the settle's last pass (`returnLacking`), then the
 engine's acts before the `AgentAvailable` (`mid`: the end of the settle's apply and the hand-offs it queued), the
 release of the agents, then the engine's acts after it (`post`: that apply's end and its hand-offs; `closeFact_eq`).
@@ -694,13 +695,12 @@ theorem closeMoved_joined (x : Task) : CloseMoved x (SettleKeeps.joinedTask x) :
     show x.wait ≠ WaitAttestation
     rw [hw]; exact waitJoin_ne_attestation
 
-/-- **The close's result stands to the settle's stepping** (`settleFix`, one pass of #10082's settle of the
-attestations) as `FixRel` says, where one more pass would change no task of it (`hfix`, the negation of the SHARED
-stall `SettleUnfixed`): the run end and the release keep every task and the carried joins write only `joinUnqueued`
-(`settleInput_fix`), then the close reads as `closeRel` says. -/
+/-- **The close's result stands to the settle's stepping** (`settleFix`, the copy's settle of the attestations, its pass
+repeated until a pass changes nothing) as `FixRel` says: one more pass changes nothing of it (`settleFix_fixpoint`),
+the run end and the release keep every task and the carried joins write only `joinUnqueued` (`settleInput_fix`), then
+the close reads as `closeRel` says. -/
 theorem fixRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
-    (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s)
-    (hfix : ¬ SettleUnfixed (settleFix s «at»)) :
+    (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s) :
     FixRel (settleFix s «at») (closeFact step s «at» mid post) := by
   obtain ⟨hR, hrows⟩ := closeRel s «at» mid post hs hS hM
   obtain ⟨ht, hrw, hev, hat, hli, hoo⟩ := settleInput_fix s «at» hs hM.1
@@ -710,7 +710,7 @@ theorem fixRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv 
     exact closeMoved_joined _
   exact ⟨hR.length.trans (by rw [ht, List.length_map]), fun j => (hmZA j).trans (hR.moved j),
     hR.evidence.trans hev, hR.attests.trans hat, hR.lingers.trans hli, hR.outOfWorkflow.trans hoo,
-    fun j ha p r => (hrows j ha p r).trans (by rw [hrw]), Classical.byContradiction fun h => hfix h⟩
+    fun j ha p r => (hrows j ha p r).trans (by rw [hrw]), settleFix_fixpoint s «at» (nodup_of_inv hs)⟩
 
 /-- `HeldBlocked` reads the tasks, the held starts, the running steps, the generation and the issue's architect alone. -/
 theorem heldBlocked_congr {a b : State} (ht : b.tasks = a.tasks) (hw : b.agentWaiters = a.agentWaiters)
@@ -776,21 +776,21 @@ theorem close_heldBlocked (s : State) («at» : Core.Time) (mid post : List Act)
   rw [hg] at hpost ⊢
   exact post_heldBlocked post _ [] hpost (agentAvailable_blocked _ «at» hX)
 
-/-- **The reading of the close**: where one more pass of the settle would change no task of its stepping and the
-close's result holds none of the stalls #10082's copy leaves (`Excluded`), every open task of the result has a next
-move. One more pass leaves no finish, no rejoin and no move but at a shut gate (`fix_rule`, read through `fixRel`);
-every pass of the result records a read head (`Kept.passReadHead`); no held start's agent is free
+/-- **The reading of the close**: where the close's result holds none of the stalls the copy leaves (`Excluded`),
+every open task of the result has a next move. One more pass of the settle changes nothing of its stepping
+(`settleFix_fixpoint`), so it leaves no finish, no rejoin and no move but at a shut gate (`fix_rule`, read through
+`fixRel`); every pass of the result records a read head (`Kept.passReadHead`); no held start's agent is free
 (`close_heldBlocked`). -/
 theorem close_progress (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hX : Inv (runActs step (step s (NewSettle «at»)).1 mid))
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s)
-    (hK : Kept (closeFact step s «at» mid post)) (hfix : ¬ SettleUnfixed (settleFix s «at»))
+    (hK : Kept (closeFact step s «at» mid post))
     (hX' : Excluded (closeFact step s «at» mid post))
     (hR : ∀ t n, NoticeOwed (closeFact step s «at» mid post) t n → reaches n) :
     Progressing reaches (closeFact step s «at» mid post) :=
   progressing_of_settled reaches _ hS hX'
     (attestSettled_of_rel hS hK.passReadHead hX' (closeRel s «at» mid post hs hS hM).1
-      (fixRel s «at» mid post hs hS hM hfix)) hR (close_heldBlocked s «at» mid post hX hM)
+      (fixRel s «at» mid post hs hS hM)) hR (close_heldBlocked s «at» mid post hX hM)
 
 /-- `CloseProgress stepFn` (`ProgressWhole.lean`) where the close's result keeps `Kept`: the close's part of guarantee 1,
 in full, with no exclusion. -/
@@ -806,10 +806,6 @@ def CloseProgressKept (stepFn : State → Event → State × List Effect) : Prop
 (`close_progress`). -/
 theorem closeProgress_step : CloseProgressKept step := by
   intro reaches s «at» mid post hs hX hS hM hK hR
-  by_cases hfix : SettleUnfixed (settleFix s «at»)
-  · -- SHARED stall: Settle fixpoint. After-cutover PR: settle fixpoint (`infra-6532/settle-fixpoint`). Reached by:
-    -- `Workflow.Progress.Stalls.settleFixpoint_stalls`
-    sorry
   by_cases h1 : ∃ t ∈ (closeFact step s «at» mid post).tasks, MergeAtClosedPull (closeFact step s «at» mid post) t
   · -- SHARED stall: the classification-2026-12-18 row "Merger report with no pull request" (ClassifyB). After the
     -- cutover: infra-6532/merger-no-pull-refused 1921529e, infra-6532/merge-closed-pull 990193e6. Reached by:
@@ -850,8 +846,8 @@ theorem closeProgress_step : CloseProgressKept step := by
     sorry
   by_cases h9 : WorkNotStanding (closeFact step s «at» mid post)
   · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1).
-    -- After-cutover PR: the review handler as an engine write (`infra-6532/review-handler`). Reached by:
-    -- `Workflow.Progress.Stalls.workNotStanding_stalls`
+    -- After-cutover PR: the unstood rejoin (INFRA-6532 plan task t-g1-rhb). Reached by:
+    -- `Workflow.Progress.Stalls.workNotStanding_stalls`, `Workflow.Progress.Stalls.reviewHandler_stalls`
     sorry
   by_cases h10 : ¬ HeadsRecorded (closeFact step s «at» mid post)
   · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED (a pass at no head). After-cutover PR: the review handler as
@@ -867,7 +863,7 @@ theorem closeProgress_step : CloseProgressKept step := by
   by_cases h13 : FailedAtHead (closeFact step s «at» mid post)
   · -- GAP: SelfCovered. Closed by: the self-cover invariant over every engine write, proved on infra-6532/progress (05e22ad4: ProgressSelfCoveredStep10.runFacts_selfCovered, with KeptAll.frame in ProgressKeptAll.lean), ported to #10082 after the cutover
     sorry
-  exact close_progress reaches s «at» mid post hs hX hS hM hK hfix
+  exact close_progress reaches s «at» mid post hs hX hS hM hK
     ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h5, h6, h7, h8, h9,
       Classical.not_not.mp h10, h11, h12, h13⟩ hR
 

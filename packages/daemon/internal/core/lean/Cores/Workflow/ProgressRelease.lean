@@ -179,14 +179,14 @@ theorem readInputs_view {a b : State} {t u : Task} (hv : a.tasks.map SettleAttes
   rw [hJ, hN]
 
 /-- The read's answer (`answeredTask`) keeps what the readers of the attestation read of the task. -/
-theorem view_answered (s : State) (t : Task) (inputs : List Input) (digest : String) :
-    SettleAttest.view (answeredTask s t inputs digest) = SettleAttest.view t := rfl
+theorem view_answered (s : State) (t : Task) (inputs : List Input) (digest compared : String) :
+    SettleAttest.view (answeredTask s t inputs digest compared) = SettleAttest.view t := rfl
 
 /-- The read's answer changes no input a read compares: the inputs the task needs now (`readInputs`) read alike on the
 state the write leaves. -/
-theorem readInputs_answered (s : State) (i : Nat) (inputs : List Input) (digest : String) :
-    readInputs (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest))
-        (answeredTask s (s.tasks.getD i default) inputs digest) = readInputs s (s.tasks.getD i default) := by
+theorem readInputs_answered (s : State) (i : Nat) (inputs : List Input) (digest compared : String) :
+    readInputs (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest compared))
+        (answeredTask s (s.tasks.getD i default) inputs digest compared) = readInputs s (s.tasks.getD i default) := by
   refine readInputs_view ?_ rfl rfl rfl
   apply List.ext_getElem (by simp [withTask])
   intro k h1 h2
@@ -204,13 +204,13 @@ guard admits (`EngineWrite.readAnswer`, `ReadAnswerOK`) and writes it over the t
 the inputs the read compared (`answeredTask`, main's E1, which #10082 carries): those are the inputs the task needs now
 on the state the write leaves (`readInputs_answered`), so where the answer holds the task's own head at its joined
 head, the read stands (`readStands`) and no read of the task it writes is due. -/
-theorem read_releases (s : State) (i : Nat) (inputs : List Input) (digest : String) (hi : i < s.tasks.length)
+theorem read_releases (s : State) (i : Nat) (inputs : List Input) (digest compared : String) (hi : i < s.tasks.length)
     (hA : Attesting (s.tasks.getD i default)) (hD : ReadDue s (s.tasks.getD i default))
     (hok : ReadAnswerOK s i inputs)
-    (hc : headOf (answeredTask s (s.tasks.getD i default) inputs digest).joinedInputs
+    (hc : headOf (answeredTask s (s.tasks.getD i default) inputs digest compared).joinedInputs
       ("head:" ++ (s.tasks.getD i default).id) = (s.tasks.getD i default).joinedHead) :
     let t := s.tasks.getD i default
-    let t' := answeredTask s t inputs digest
+    let t' := answeredTask s t inputs digest compared
     EngineWrite s (withTask s i t') [] [] ∧ readStands (withTask s i t') t' = true ∧
       ¬ ReadDue (withTask s i t') t' := by
   intro t t'
@@ -221,10 +221,10 @@ theorem read_releases (s : State) (i : Nat) (inputs : List Input) (digest : Stri
     exact hj
   have hrs : readStands (withTask s i t') t' = true := by
     unfold readStands
-    rw [readInputs_answered s i inputs digest, hown, hok.2.1]
+    rw [readInputs_answered s i inputs digest compared, hown, hok.2.1]
     show (true && true && true && ((readInputs s t).1 == (readInputs s t).1)) = true
     simp
-  exact ⟨EngineWrite.readAnswer s i inputs digest hi hA hD hok, hrs, fun h => by
+  exact ⟨EngineWrite.readAnswer s i inputs digest compared hi hA hD hok, hrs, fun h => by
     rw [h.2.1] at hrs; exact Bool.false_ne_true hrs⟩
 
 /-- The answer of the read of a task's head that holds its own head at its joined head (`head:<task>`, the input
@@ -315,24 +315,38 @@ theorem headOf_putInput_unsorted :
 #guard_msgs in #print axioms headOf_putInput_unsorted
 
 /-- The own-head answer covers the task's own head: the write replaces the task's joined inputs with the answer, then
-puts the digest under the read's key (`readKey`), another key. -/
-theorem ownHead_covers (s : State) (t : Task) (digest : String) :
-    headOf (answeredTask s t (ownHeadAnswer t) digest).joinedInputs ("head:" ++ t.id) = t.joinedHead := by
+puts the digest under the read's key (`readKey`) and the compared inputs' value under `readComparedKey`, two other
+keys. -/
+theorem ownHead_covers (s : State) (t : Task) (digest compared : String) :
+    headOf (answeredTask s t (ownHeadAnswer t) digest compared).joinedInputs ("head:" ++ t.id) = t.joinedHead := by
   have hkey : OwnHeadRead.ownKey t ≠ readKey t := fun h => by
     have h2 := congrArg String.toList h
     simp only [OwnHeadRead.ownKey, readKey, String.toList_append] at h2
     exact absurd (List.append_cancel_right h2) (by decide)
+  have hkey2 : OwnHeadRead.ownKey t ≠ readComparedKey t := fun h => by
+    have h2 := congrArg String.length h
+    simp only [OwnHeadRead.ownKey, readComparedKey, String.length_append] at h2
+    have l1 : "head:".length = 5 := by decide
+    have l2 : "read:".length = 5 := by decide
+    have l3 : ".compared".length = 9 := by decide
+    omega
   have hne : compare (OwnHeadRead.ownKey t) (readKey t) ≠ .eq := fun h => hkey (Std.LawfulEqOrd.eq_of_compare h)
+  have hne2 : compare (OwnHeadRead.ownKey t) (readComparedKey t) ≠ .eq :=
+    fun h => hkey2 (Std.LawfulEqOrd.eq_of_compare h)
   generalize hx : ({ key := OwnHeadRead.ownKey t, head := t.joinedHead } : Input) = x
   generalize hy : ({ key := readKey t, head := digest } : Input) = y
-  have hJ : (answeredTask s t (ownHeadAnswer t) digest).joinedInputs = putInput (putInput [] x) y := by
-    rw [← hx, ← hy]
+  generalize hz : ({ key := readComparedKey t, head := compared } : Input) = z
+  have hJ : (answeredTask s t (ownHeadAnswer t) digest compared).joinedInputs =
+      putInput (putInput (putInput [] x) y) z := by
+    rw [← hx, ← hy, ← hz]
     simp only [answeredTask, ownHeadAnswer, List.foldl_cons, List.foldl_nil]
-  have hsorted := putInput_sorted (putInput_sorted List.Pairwise.nil x) y
-  have hmem : x ∈ putInput (putInput [] x) y := by
-    refine mem_put_of_mem (mem_put_self _ _ _) ?_
-    rw [← hx, ← hy]
-    exact hne
+  have hsorted := putInput_sorted (putInput_sorted (putInput_sorted List.Pairwise.nil x) y) z
+  have hmem : x ∈ putInput (putInput (putInput [] x) y) z := by
+    refine mem_put_of_mem (mem_put_of_mem (mem_put_self _ _ _) ?_) ?_
+    · rw [← hx, ← hy]
+      exact hne
+    · rw [← hx, ← hz]
+      exact hne2
   have hk : x.key = "head:" ++ t.id := by rw [← hx]; rfl
   have hh : x.head = t.joinedHead := by rw [← hx]
   rw [hJ, ← hk, headOf_mem hsorted hmem, hh]
@@ -340,18 +354,18 @@ theorem ownHead_covers (s : State) (t : Task) (digest : String) :
 /-- **M4, the own head**: where the engine's guard admits an answer of the task's read at all (its joined head not
 empty, the inputs its read compares ready, its pull request, where it has one, at its joined head), the answer holding
 its own head at its joined head is a write the engine makes, and ends the read's case. -/
-theorem read_releases_ownHead (s : State) (i : Nat) (digest : String) (hi : i < s.tasks.length)
+theorem read_releases_ownHead (s : State) (i : Nat) (digest compared : String) (hi : i < s.tasks.length)
     (hA : Attesting (s.tasks.getD i default)) (hD : ReadDue s (s.tasks.getD i default))
     (hj : (s.tasks.getD i default).joinedHead ≠ "")
     (hready : (readInputs s (s.tasks.getD i default)).2 = true)
     (hp : (s.tasks.getD i default).pullState = "" ∨
       (s.tasks.getD i default).pullHead = (s.tasks.getD i default).joinedHead) :
     let t := s.tasks.getD i default
-    let t' := answeredTask s t (ownHeadAnswer t) digest
+    let t' := answeredTask s t (ownHeadAnswer t) digest compared
     ReadAnswerOK s i (ownHeadAnswer t) ∧ EngineWrite s (withTask s i t') [] [] ∧
       readStands (withTask s i t') t' = true ∧ ¬ ReadDue (withTask s i t') t' :=
   ⟨ownHead_admitted s i hj hready hp,
-    read_releases s i _ digest hi hA hD (ownHead_admitted s i hj hready hp) (ownHead_covers s _ digest)⟩
+    read_releases s i _ digest compared hi hA hD (ownHead_admitted s i hj hready hp) (ownHead_covers s _ digest compared)⟩
 
 /-! ## M5 -/
 

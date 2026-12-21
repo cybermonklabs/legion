@@ -322,6 +322,13 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // to the phase in one row (issues_awaiting_shape, issues_children_wait_shape), and Postgres defers
 // no check. children_wait_owner ($65) is the name alone of the task the wait on the children
 // holds (ChildrenWait.Owner); the issue row's own key and generation qualify it.
+//
+// gateway_class_seq is the fencing counter of the issue's gateway-class mark. It is named nowhere
+// in the insert column list, so every newly recorded issue starts at the column's default 1. In the
+// update set it is raised by one only when $68 is true (PutStanding found the stored row's StartsNow
+// differs from the written issue's); otherwise the column keeps its stored value unchanged so a
+// copy read before another writer never writes it back. Its only other writer is
+// store.Store.RaiseGatewayClass, which also holds the row's lock (`for update`).
 var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
 		awaiting_ask, awaiting_gate_version, awaiting_artifact, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
 		ancestry, handed_over_from, told_parent, awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact, awaiting_answered_step, view_of,
@@ -372,7 +379,8 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		children_wait_readmission = excluded.children_wait_readmission,
 		issue_state = excluded.issue_state, children_wait_owner = excluded.children_wait_owner,
 		children_wait_pull_known = excluded.children_wait_pull_known, children_wait_pull_repo = excluded.children_wait_pull_repo,
-		children_wait_pull_number = excluded.children_wait_pull_number
+		children_wait_pull_number = excluded.children_wait_pull_number,
+		gateway_class_seq = case when $68::boolean then issues.gateway_class_seq + 1 else issues.gateway_class_seq end
 		returning ` + observedIssueColumns + `, now()`)
 
 // queueStateChange queues the state event of one write that moved changes of issue (StateChange),
