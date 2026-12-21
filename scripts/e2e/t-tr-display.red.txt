@@ -14,12 +14,17 @@
 # packages/dispatch's test:web preloads, which register the DOM the Verification tab renders into,
 # and packages/proof-editor's timeout. A cmd line reads RED for any failure, a file that does not
 # load at the base among them.
-# The browser rows this change adds or changes, "target checks show their current head and
-# provenance" (packages/dispatch/e2e/verification.e2e.ts) and "a reset ends the backend of a reset
-# its row gave up on, then empties the database" (packages/dispatch/e2e/reset.e2e.ts), are no kind
-# this tool runs, and no line names them. CI's browser shard runs each at the head. Each has its
-# control: the first fails against main's web build at the Bazel target label it reads, and the
-# second against main's e2e/reset.ts, which does not empty the five append-only CI report tables.
+# The two browser rows this change adds or changes are cmd lines at the end, run as
+# packages/dispatch's e2e script runs them (bun run e2e), with one row's title as the grep: "target
+# checks show their current head and provenance" (packages/dispatch/e2e/verification.e2e.ts, with
+# the helpers it imports that the base lacks or holds otherwise) and "a reset ends the backend of a
+# reset its row gave up on, then empties the database" (packages/dispatch/e2e/reset.e2e.ts, which
+# runs against the base's e2e/reset.ts). They need Chromium and a PostgreSQL server for the harness
+# (DISPATCH_E2E_PG_IMAGE or DISPATCH_E2E_PG_BIN, as packages/dispatch/e2e/README.md says), and a
+# short TMPDIR such as /tmp/r: the harness puts its PostgreSQL socket under the tool's TMPDIR, and
+# a socket path holds at most 107 bytes. Each fails at the base for the change's reason: the first
+# because blocks.json there declares no ci_config attribute of check, and the second because it
+# writes a row into each of the five append-only CI report tables, which the base lacks.
 # One added test is a guard, and no line names it: "a not-due head does not hide another head
 # without a result" (packages/dispatch/web/src/features/verification/VerificationTab.targets.test.tsx)
 # passes at the base, whose tab reads "No pass stands" for every answer no. Its planted fault, a
@@ -27,6 +32,25 @@
 # read "Not due at this head" and fail at VerificationTab.targets.test.tsx:227. The statement-rules
 # line "a not-due head does not hide another head with no result, a failure or an unknown answer"
 # holds the same rule on the issue page and fails at the base at its two-not-due-heads control.
+# The fixture-backed lines run the base's own test against an expected value this change adds to
+# a pmdoc fixture: the null ci_target, ci_test and ci_config of the checks of editor-frames-check,
+# requirements-tasks-and-checks and task-form-typed-check, in testdata/fixtures.json, in the
+# live-policy tree of task-form-typed-check in testdata/task-form-live.json, and in three decode
+# answers of testdata/engine-answers.json. They are the pmdoc go lines that name fixtures.json,
+# the proof-editor task-form-body and task-form-paste cmd lines, and the last cmd line, the
+# browser row "task-form readings:task-form-typed-check" (packages/dispatch/e2e/task-form.e2e.ts,
+# which needs what the browser rows above need): its plain-text paste is compared with the
+# live-policy tree, from which pasteComparable drops only the null attributes the installed schema
+# declares, so at the base the tree's three null attributes stay and the paste lacks them. A test
+# generated for each fixture has one line for each changed case; a test that reads every fixture
+# before its cases start has one line. No line covers the schema_defaults rule text and its
+# derivations entry in task-form-live.json and task-form-paste.json: no test compares them, since
+# pmdoc/gen/gen.ts writes them and only pmdoc/gen:check reads them, in the whole table it
+# regenerates.
+# task-form-paste.json changes nothing else. Stage 2 of task-form-paste.test.ts compares two
+# pastes the run makes, and stage 3 a paste with the fixture's box states, block types and words;
+# neither holds the attributes, and both pass at the base with the head's fixtures, as does
+# TestAFoldedHistoryReadsAsTheMergedHistory in docs.
 go packages/daemon/internal/intake ^TestCheckStateEventTakesEachTargetCase$ packages/daemon/internal/intake/decode_check_state_test.go
 go packages/daemon/internal/workflow ^TestCIOwnedCoversATargetCheck$ packages/daemon/internal/workflow/check_task_test.go
 go packages/daemon/internal/workflow ^TestTheCheckTaskNamesAnUnusableReadAndHowToReadTheChecks$ packages/daemon/internal/workflow/check_task_test.go
@@ -37,6 +61,38 @@ go packages/envoy/internal/dispatch/model ^TestTheCICaseTagIsContractsList$ pack
 go packages/envoy/internal/dispatch/store ^TestEveryCheckConstraintHasAKind$ packages/envoy/internal/dispatch/store/check_constraints_test.go
 go packages/envoy/internal/dispatch/pmdoc ^TestTargetSelectorsAreReadBeforeTheyCanBeCreated$ packages/envoy/internal/dispatch/pmdoc/ci_target_test.go
 go packages/envoy/internal/dispatch/pmdoc ^TestNoTwoTypeMigrationsRaiseBlocksToOneVersion$ packages/envoy/internal/dispatch/pmdoc/type_migrations_test.go
+go packages/envoy/internal/dispatch/pmdoc ^TestFixturesAreWithinSchema$ packages/envoy/internal/dispatch/pmdoc/fixtures_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestBlockPathOfHeadersOfTheFixturesAreThoseOfTheRowsAboveThem$ packages/envoy/internal/dispatch/pmdoc/block_path_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes$ packages/envoy/internal/dispatch/pmdoc/block_path_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes$ packages/envoy/internal/dispatch/pmdoc/block_path_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestExchangePreservesAllIdentifiedStructuralNodes$ packages/envoy/internal/dispatch/pmdoc/node_exchange_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestCanonicalRenderingIsUnchangedByExchangeSupport$ packages/envoy/internal/dispatch/pmdoc/node_exchange_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestOlderManifestsReadTypedBlockYjsFixtures$ packages/envoy/internal/dispatch/pmdoc/read_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestValidDocumentRenderWithLayoutIsTheValidatingRender$ packages/envoy/internal/dispatch/pmdoc/valid_layout_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestWalkMatchesTheReferenceWalk$ packages/envoy/internal/dispatch/pmdoc/walk_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestParseMatchesMilkdownForFixtures$/^editor-frames-check$ packages/envoy/internal/dispatch/pmdoc/parse_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestParseMatchesMilkdownForFixtures$/^requirements-tasks-and-checks$ packages/envoy/internal/dispatch/pmdoc/parse_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestParseMatchesMilkdownForFixtures$/^task-form-typed-check$ packages/envoy/internal/dispatch/pmdoc/parse_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestRenderParseRoundTrip$/^editor-frames-check$ packages/envoy/internal/dispatch/pmdoc/parse_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestRenderParseRoundTrip$/^requirements-tasks-and-checks$ packages/envoy/internal/dispatch/pmdoc/parse_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestRenderParseRoundTrip$/^task-form-typed-check$ packages/envoy/internal/dispatch/pmdoc/parse_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestReadMatchesProseMirrorJSON$/^editor-frames-check$ packages/envoy/internal/dispatch/pmdoc/read_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestReadMatchesProseMirrorJSON$/^requirements-tasks-and-checks$ packages/envoy/internal/dispatch/pmdoc/read_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestReadMatchesProseMirrorJSON$/^task-form-typed-check$ packages/envoy/internal/dispatch/pmdoc/read_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestRenderMatchesMilkdownForFixtures$/^editor-frames-check$ packages/envoy/internal/dispatch/pmdoc/render_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestRenderMatchesMilkdownForFixtures$/^requirements-tasks-and-checks$ packages/envoy/internal/dispatch/pmdoc/render_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestRenderMatchesMilkdownForFixtures$/^task-form-typed-check$ packages/envoy/internal/dispatch/pmdoc/render_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures$/^documents$/^fixture_editor-frames-check$ packages/envoy/internal/dispatch/pmdoc/layout_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures$/^documents$/^fixture_requirements-tasks-and-checks$ packages/envoy/internal/dispatch/pmdoc/layout_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures$/^documents$/^fixture_task-form-typed-check$ packages/envoy/internal/dispatch/pmdoc/layout_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestReadUnsharedReadsWhatReadReads$/^fixture$/^editor-frames-check$ packages/envoy/internal/dispatch/pmdoc/read_unshared_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestReadUnsharedReadsWhatReadReads$/^fixture$/^requirements-tasks-and-checks$ packages/envoy/internal/dispatch/pmdoc/read_unshared_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestReadUnsharedReadsWhatReadReads$/^fixture$/^task-form-typed-check$ packages/envoy/internal/dispatch/pmdoc/read_unshared_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestUpdateFromEmptyEqualsAuthoredByBrowser$/^editor-frames-check$ packages/envoy/internal/dispatch/pmdoc/update_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json packages/envoy/internal/dispatch/pmdoc/testdata/engine-answers.json
+go packages/envoy/internal/dispatch/pmdoc ^TestUpdateFromEmptyEqualsAuthoredByBrowser$/^requirements-tasks-and-checks$ packages/envoy/internal/dispatch/pmdoc/update_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json packages/envoy/internal/dispatch/pmdoc/testdata/engine-answers.json
+go packages/envoy/internal/dispatch/pmdoc ^TestUpdateFromEmptyEqualsAuthoredByBrowser$/^task-form-typed-check$ packages/envoy/internal/dispatch/pmdoc/update_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json packages/envoy/internal/dispatch/pmdoc/testdata/engine-answers.json
+go packages/envoy/internal/dispatch/pmdoc ^TestTaskFormInventory$/^typed$/^check$ packages/envoy/internal/dispatch/pmdoc/task_form_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
+go packages/envoy/internal/dispatch/pmdoc ^TestTaskFormReadings$/^corpus$/^task-form-typed-check$ packages/envoy/internal/dispatch/pmdoc/task_form_test.go packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json
 go packages/envoy/internal/dispatch/docs ^TestTargetSelectorsKeepTheCIOwnedRules$ packages/envoy/internal/dispatch/docs/ci_target_test.go
 go packages/envoy/internal/dispatch/docs ^TestCIConfigurationReaderProjectionPreservesStoredText$ packages/envoy/internal/dispatch/docs/ci_target_test.go
 go packages/envoy/internal/dispatch/docs ^TestCIConfigurationRefusalNamesItsOffendingAttribute$ packages/envoy/internal/dispatch/docs/ci_target_test.go
@@ -89,3 +145,8 @@ cmd packages/dispatch not-selected-target-reads-not-due packages/dispatch/web/sr
 cmd packages/dispatch unsafe-job-page-is-no-link packages/dispatch/web/src/features/verification/VerificationTab.targets.test.tsx packages/dispatch/web/src/features/verification/verification-tab-fixture.tsx -- bun test --no-install --timeout 60000 --preload ./web/src/__tests__/register-dom.ts --preload ./web/src/__tests__/setup.ts --preload @legion/test-fixtures/row-deadline ./web/src/features/verification/VerificationTab.targets.test.tsx -t a.job.page.that.is.no.http.or.https.address.shows.as.its.text,.never.as.a.link
 cmd packages/proof-editor size-created-from-19-read-by-this-manifest packages/proof-editor/tests/manifest-schema.test.ts -- bun test --no-install --timeout 47000 --preload @legion/test-fixtures/row-deadline ./tests/manifest-schema.test.ts -t task.skills.and.docs.are.created.at.16,.size.is.read.from.16.and.created.from.19,.and.a.version-15.editor.knows.none.of.them
 cmd packages/proof-editor target-selectors-read-not-created packages/proof-editor/tests/manifest-schema.test.ts -- bun test --no-install --timeout 47000 --preload @legion/test-fixtures/row-deadline ./tests/manifest-schema.test.ts -t this.manifest.s.editor.reads.a.check.s.stored.target.selectors.and.creates.none.of.them,.which.an.editor.of.21.creates
+cmd packages/proof-editor task-form-body-reads-the-typed-check packages/proof-editor/tests/task-form-body.test.ts packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json -- bun test --no-install --timeout 47000 --preload @legion/test-fixtures/row-deadline ./tests/task-form-body.test.ts -t task-form-typed-check:.a.body.reads.its.tasks.with.their.state,.an.empty.first.paragraph.and.the.blocks
+cmd packages/proof-editor live-parser-reads-the-typed-check packages/proof-editor/tests/task-form-paste.test.ts packages/envoy/internal/dispatch/pmdoc/testdata/task-form-live.json -- bun test --no-install --timeout 47000 --preload @legion/test-fixtures/row-deadline ./tests/task-form-paste.test.ts -t stage.1:.the.live.parser.reads.task-form-typed-check.as.its.live-policy.tree
+cmd packages/dispatch target-checks-show-their-current-head-and-provenance packages/dispatch/e2e/verification.e2e.ts packages/dispatch/e2e/verification-targets.ts packages/dispatch/e2e/verification.ts packages/dispatch/e2e/block-schema.ts -- bun run e2e -- e2e/verification.e2e.ts --project=chromium --workers=1 --retries=0 --grep=target.checks.show.their.current.head.and.provenance
+cmd packages/dispatch a-reset-empties-the-ci-report-tables packages/dispatch/e2e/reset.e2e.ts -- bun run e2e -- e2e/reset.e2e.ts --project=chromium --workers=1 --retries=0 --grep=a.reset.ends.the.backend.of.a.reset.its.row.gave.up.on,.then.empties.the.database
+cmd packages/dispatch task-form-typed-check-paste-keeps-its-live-tree packages/envoy/internal/dispatch/pmdoc/testdata/task-form-live.json -- bun run e2e -- e2e/task-form.e2e.ts --project=chromium --workers=1 --retries=0 --grep=task-form.readings:task-form-typed-check
