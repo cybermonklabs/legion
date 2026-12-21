@@ -1874,8 +1874,10 @@ const legionAgentSecretsLoginView = z.object({
  * carried the transition token of `dispatch_token_transition_file`, and `lastTransitionLaunchAt`,
  * when the latest of them was sent, null before the first; `liveLaunchesWithDispatchToken`,
  * the live launches whose start carried a Dispatch token, whichever daemon started them; and
- * `liveLaunchesComplete` (contract entry 20261221143320), whether that count holds every live
- * generation, false while a restarted daemon has not yet read each claim it adopted. A deployment
+ * `liveLaunchesComplete` (contract entry 20261221143320), whether that count holds the current
+ * generation of every claim, false while a restarted daemon has not yet read each claim it adopted.
+ * It can be true while a process a claim has let go still holds a token (Go
+ * `sandbox.DispatchTokens`, and the operator page on `dispatch_token_broker`). A deployment
  * removes `dispatch_token_transition_file` once the count is 0 and complete. Never a token. No
  * plugin code reads a field of it (`LEGION_ANSWER_READS` names none), so each is optional, and a
  * value that is present is still held to its type. */
