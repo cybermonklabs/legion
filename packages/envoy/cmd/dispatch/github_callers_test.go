@@ -85,9 +85,8 @@ import (
 //     a pass writes (pull_request_heads.go); and mergewindow/evaluator.go and evaluator_state.go,
 //     from the evaluator's pass (mergewindow.Run and Evaluator.Pass), whose first call, the check
 //     token's mint, stands for its contents token's mint, its renewal of the check token
-//     (Evaluator.renew, through mintCheckToken), its read of a held repository's installation
-//     (RepositoryInstallation), its App identity read, its check-run reads and its check-run
-//     writes, all on the context of the pass.
+//     (Evaluator.renew, through mintCheckToken), its App identity read, its check-run reads and
+//     its check-run writes, all on the context of the pass.
 //   - webhook_intake: delivery/intake.go, github_prs.go, github_runs.go and github_pages.go, from
 //     the GitHub intake and the job intake.
 //   - architecture_import: architecture/importer.go and flight.go, from the leased pass and the

@@ -1671,12 +1671,6 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
 )
 
-# keep
-exports_files(
-    ["testdata/asof_corpus_derive.test.sql"],
-    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
-)
-
 # The commands api_results_action_test builds with the host go, as their sources.
 # keep
 go_srcs(
