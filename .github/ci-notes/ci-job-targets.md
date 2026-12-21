@@ -132,7 +132,7 @@ Two kinds of change widen the universe to `//...`, every test the run can select
 - a change to a file a run of ci.yaml executes.
   Those files are no input of any test, so graph reach cannot select from them.
   `bazel run //tools/bazelci/cmd/ci-executed` prints them from `tools/bazelci/repositoryinputs/executed.go#ExecutedByCI`: ci.yaml's local calls and the scripts those steps execute, transitively, the files those steps read, and the Bazel tools they run; comments, messages and step names do not count.
-  Host legs run their installed executables directly, so the same reader takes their labels from `build-ci-report-tool.sh`'s `ci_bazel_tools` build map.
+  The reader takes tool labels from `bazel run` commands, not from the host legs' private build list in `build-ci-report-tool.sh`.
   `targets.py#execution_inputs` adds the source and BUILD files of those tools, from the deps of their labels.
   Another workflow, action or script selects only the tests whose inputs declare it.
 

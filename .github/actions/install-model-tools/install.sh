@@ -148,10 +148,15 @@ evaluator_version=$(ci_tools_field "$evaluator_row" version)
 quint_dir="$tools_dir/quint-$quint_version"
 # The releases install into distinct directories. Publish the environment only
 # after every requested payload has been checked and installed.
-install_row "$quint_row" "$quint_version" "$quint_dir" quint &
-installs=("$!")
-install_row "$evaluator_row" "$evaluator_version" "$quint_home/rust-evaluator-v$evaluator_version" quint_evaluator &
-installs+=("$!")
+installs=()
+install_rows=()
+start_install() {
+  install_row "$@" &
+  installs+=("$!")
+  install_rows+=("$1")
+}
+start_install "$quint_row" "$quint_version" "$quint_dir" quint
+start_install "$evaluator_row" "$evaluator_version" "$quint_home/rust-evaluator-v$evaluator_version" quint_evaluator
 
 if [[ $with_java == true ]]; then
   ci_tools_digest "$jre_row" >/dev/null
@@ -159,18 +164,22 @@ if [[ $with_java == true ]]; then
   jre_version=$(ci_tools_field "$jre_row" version)
   apalache_version=$(ci_tools_field "$apalache_row" version)
   java_home="$tools_dir/jre-$jre_version"
-  install_row "$jre_row" "$jre_version" "$java_home" bin/java &
-  installs+=("$!")
-  install_row "$apalache_row" "$apalache_version" "$quint_home/apalache-dist-$apalache_version" \
-    apalache/bin/apalache-mc apalache/lib/apalache.jar &
-  installs+=("$!")
+  start_install "$jre_row" "$jre_version" "$java_home" bin/java
+  start_install "$apalache_row" "$apalache_version" "$quint_home/apalache-dist-$apalache_version" \
+    apalache/bin/apalache-mc apalache/lib/apalache.jar
 fi
 
 failed=0
-for pid in "${installs[@]}"; do
-  wait "$pid" || failed=1
+for i in "${!installs[@]}"; do
+  if wait "${installs[i]}"; then
+    continue
+  else
+    status=$?
+    printf 'install-model-tools: %s install failed (exit %d)\n' "${install_rows[i]}" "$status" >&2
+    if [ "$failed" -eq 0 ]; then failed=$status; fi
+  fi
 done
-[ "$failed" -eq 0 ] || exit 1
+[ "$failed" -eq 0 ] || exit "$failed"
 
 printf 'QUINT=%s\nQUINT_VERSION=%s\nQUINT_HOME=%s\nQUINT_EVALUATOR_VERSION=%s\n' \
   "$quint_dir/quint" "$quint_version" "$quint_home" "$evaluator_version"

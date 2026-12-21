@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run the given Go executable and test flags. Under Bazel, keep Go's complete event stream,
 # including package and subtest names, and print its output in the human test log.
-# The caller sets pipefail so an error keeping or rendering the report also fails the target.
-go_test_report() {
+go_test_report() (
+  set -o pipefail
   local go_bin=$1 status
   shift
   if [ -z "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
@@ -18,4 +18,4 @@ go_test_report() {
   for status in "${PIPESTATUS[@]}"; do
     if [ "$status" -ne 0 ]; then return "$status"; fi
   done
-}
+)

@@ -11,8 +11,7 @@ esac
 build_tools() {
   local dir=$1
   shift
-  local name label package prefix=$dir/bazel- events=$dir/build.jsonl
-  # ci-executed reads the same map to include declared tool inputs in selection.
+  local name label binary execution_root= events=$dir/build.jsonl
   local -A ci_bazel_tools=(
     [ci-report]=//packages/envoy/cmd/ci-report:ci-report
     [spec-check]=//packages/envoy/cmd/spec-check:spec-check
@@ -25,19 +24,26 @@ build_tools() {
   for name; do labels+=("${ci_bazel_tools[$name]}"); done
   mkdir -p "$dir"
   : > "$events"
-  # A failure building one tool must not invalidate the others. Install only the
-  # outputs Bazel marks successful, not any stale executable left in bazel-bin.
-  bazel build --config=ci --keep_going --symlink_prefix="$prefix" \
-    --build_event_json_file="$events" "${labels[@]}" || true
+  # A failed target must not stop the others or let a stale executable get installed.
+  bazel build --config=ci --keep_going --build_event_json_file="$events" "${labels[@]}" || true
   for name; do
-    label=${ci_bazel_tools[$name]} package=${ci_bazel_tools[$name]%:*}
-    if jq -es --arg label "$label" \
-      'any(.[]; .id.targetCompleted.label == $label and .completed.success == true)' "$events" >/dev/null; then
-      if [ "$name" = test2json ]; then
-        install -m 0755 "${prefix}bin/${package#//}/$name" "$dir/$name"
-      else
-        install -m 0755 "${prefix}bin/${package#//}/${name}_/$name" "$dir/$name"
-      fi
+    label=${ci_bazel_tools[$name]}
+    binary=$(jq -rs --arg label "$label" '
+      def files($sets):
+        $sets[.id] | .files[]?, (.fileSets[]? | files($sets));
+      (map(select(.id.namedSet) | {key: .id.namedSet.id, value: .namedSetOfFiles})
+       | from_entries) as $sets
+      | .[]
+      | select(.id.targetCompleted.label == $label and .completed.success == true)
+      | [.completed.outputGroup[] | select(.name == "default") | .fileSets[] | files($sets)] as $outputs
+      | if ($outputs | length) == 1 then
+          $outputs[0] | [.pathPrefix[]?, .name] | join("/")
+        else error("expected one default output for " + $label)
+        end
+    ' "$events")
+    if [ -n "$binary" ]; then
+      if [ -z "$execution_root" ]; then execution_root=$(bazel info --config=ci execution_root); fi
+      install -m 0755 "$execution_root/$binary" "$dir/$name"
     fi
   done
 }
@@ -49,6 +55,10 @@ if [ "$tool" = --prepare ]; then
   fi
   build_tools "$destination" "${tools[@]}"
 elif [ -n "${CI_LEG_TOOLS:-}" ]; then
+  if [ ! -x "$CI_LEG_TOOLS/$tool" ]; then
+    printf 'build-ci-report-tool: %s is missing; the setup-bazel step "Record runner and service input identities" did not build it.\n' "$tool" >&2
+    exit 1
+  fi
   mkdir -p "$destination"
   install -m 0755 "$CI_LEG_TOOLS/$tool" "$destination/$tool"
 else
