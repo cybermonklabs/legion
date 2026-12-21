@@ -175,7 +175,8 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     const gap = await watchLiveGap(page);
     const text = documentTextRead(page, seed.artifactId);
     // The thread run serves the thread's replies only once the reader has moved the column.
-    const replies = run === "thread" ? await holdThreadReplies(page, seed.artifactId) : undefined;
+    const replies =
+      run === "thread" ? await holdThreadReplies(page, seed.artifactId, threadId) : undefined;
     const pane = inboxPane(page);
     // Before the first load, so the placement's limit and the socket's reconnect wait below are
     // timers of the page's own clock, which the row spends rather than waits out.
@@ -597,7 +598,7 @@ test("a thread whose replies are served after the placement opens at its anchore
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await holdReadMarks(page);
-    const replies = await holdThreadReplies(page, seed.artifactId);
+    const replies = await holdThreadReplies(page, seed.artifactId, seed.threadId);
     const pane = inboxPane(page);
     // Before the first load, so the placement's limit is a timer of the page's own clock.
     await page.clock.install();
