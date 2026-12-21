@@ -2290,7 +2290,9 @@ ENTRIES = {
 # Each model entry's lean.modules.
 MODELS = {
     "technical-read-probe": [
-        "Cores.Daemon.TableProofs",
+        "Cores.Daemon.TableWire",
+        "Cores.Daemon.TechnicalReadRouteWitness",
+        "Cores.Workflow.Codec",
     ],
     "tree": [
         "Cores.Tree",

@@ -142,14 +142,13 @@ structure ReviewDecision where
   stuck : List String := []
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.Approval` (INFRA-3570 spec v117, R13 and design row 13; the owner's answer to D7, INFRA-3570 ask
-cb294037): the approval of a task's own pull request is yes or no, and the merger reads it when it merges a head (the
-owner's words, dispatch://SAMI-1/comment/11a4fb20-53fd-433c-856e-88cbb0fd5e16: "Just approval boolean, true false"). A
-review that approves the head of the task's pull request sets it to yes; each reset event (`resetBy`) sets it to no when
-the event happens. It stores no commit and no approver: Legion reads no earlier approval to decide whether an approval
-counts, and no reset reads who approved. -/
+/-- `workflow.Approval` (Go `core/workflow/review.go:38-43` at c2101c3a): whether the task's own pull request is
+approved, and the commit the review approved (`head`). A review that approves the head of the task's pull request sets
+`yes` and `head` to that head (`startApproval`); a forward merge leaves `head` unchanged; each reset event (`resetBy`)
+clears both fields (`Approval{}`). The merger reads it when it merges a head. -/
 structure Approval where
   yes : Bool
+  head : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.PullRequest`. The fields after `decision` are S3's: the base branch (A5(b)), the newest deciding review
@@ -311,6 +310,10 @@ structure Run where
   /-- S3: when the run's entry was raised, runner time; 0 where the record holds none. A person's review submitted
   more than ten seconds before it is of an earlier run (INFRA-3570 spec v109, R27, "A review of an earlier run"). -/
   raisedAt : Core.Time := 0
+  /-- The number of the pull request the run names, or zero when it names no pull request (Go
+  `core/workflow/types.go:249-250` at c2101c3a; the loader's `runOf`, `corerun/workflowcore/load.go` at c2101c3a, loads
+  it from the recorded run). -/
+  pullRequest : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/
@@ -431,10 +434,11 @@ structure AgentWaitIdentity where
   claimAgent : String
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.OpenRun` (`settle.go`). `retroOpen` marks a run beside the merge, which no settle ends while its task
-waits at its merge: the retro's, and since S3 the run of a step whose pass went stale there and that runs again in place
-(LEGION, 2026-12-17 23:31Z, point 1: "a rerun at the merge is marked beside the merge, like the retro"). The loader
-sets it. -/
+/-- `workflow.OpenRun` (`settle.go`). `retroOpen` marks a run beside the merge that no settle ends while its task
+waits at its merge: only a retro whose generation's retro of no phase is open (Go
+`corerun/workflowcore/settle_inputs.go:52-58` at c2101c3a, whose `rerunOpen` is deleted). The run of an ordinary step
+that runs again in place at the merge is no longer marked: the core's `runOver` keeps it itself, under its standing and
+linger checks. The loader sets it. -/
 structure OpenRun where
   generation : Int64
   task : String
@@ -696,13 +700,10 @@ def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
-/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
-nothing, its task running at its review and owed to no one. The composed route opens the round obligation on it (LEGION
-2026-12-19 07:21:25Z; `Daemon.coreEffect`): kind `round`, subject `roundSubject`, episode the effect's id (the task's
-`round`), the start limit, owed by the issue's owner (its architect), whom the table tells at its points; it closes it
-`answered` at the reviewer's next report the route takes, and ends it at the core's round moot. The effect passes on
-to no one: its words to the reviewer are sent by nothing. -/
-def EffectRound : EffectKind := "round"
+/-- Go `EffectBindApproval` (`core/workflow/types.go:521` at c2101c3a): the move on from a review step on an approval
+(`moveOnWithApproval`) names the task, the approved head, the review run's entry and the pull request it approved
+(`Effect.bind`), and the runner binds the issue's slot to that approval (`corerun/workflowcore/carry.go`'s carrier). -/
+def EffectBindApproval : EffectKind := "bind_approval"
 
 
 
@@ -794,6 +795,15 @@ structure Message where
   body : String
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.ApprovalBinding` (Go `core/workflow/types.go:578-584` at c2101c3a): the pull request and review entry
+that let a task move on. -/
+structure ApprovalBinding where
+  task : String
+  head : String
+  entry : Int64
+  pullRequest : Int64
+  deriving DecidableEq, Repr, Inhabited
+
 structure Effect where
   id : Core.EffectID
   kind : EffectKind
@@ -812,9 +822,15 @@ structure Effect where
   join : Join
   agentWait : AgentWaitIdentity := default
   message : Message
+  /-- Go `Effect.Bind` (`core/workflow/types.go:575` at c2101c3a): the approval an `EffectBindApproval` binds. -/
+  bind : ApprovalBinding := default
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"
+/-- Go `ObligationRound` (`core/workflow/types.go:679-680` at c2101c3a): the table kind of an unanswered review
+round, which the core opens itself (`openRound`) and closes `answered` at the reviewer's accepted report (`report`).
+Go's `OpenedKinds` (`types.go:682-683`) lists it beside `step` and `start`. -/
+def ObligationRound : String := "round"
 def ObligationTechnicalRead : String := Core.TechnicalReadBound
 /-- Go no longer has `ObligationNotice`: the workflow core lost it with NoStop (`cc1283c4`), and `core/daemon` with
 LEGION's no-stop daemon side (`7f107042`). The copy keeps the word only for `C5.lean:510` (`MootOK.not_notice`). -/

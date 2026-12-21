@@ -89,12 +89,116 @@ theorem reversed_migration_site_plant :
     first.2.map (·.workflow.notice.task) = ["a"] ∧ reversed.2.map (·.workflow.notice.task) = ["b"] := by
   decide +kernel
 
+private def useLegacyReviewerTopic (s : State) (effects : List WorkflowEffect) : List WorkflowEffect :=
+  effects.map fun f =>
+    if f.part == partWorkflow && f.workflow.notice.kind == NoticeReviewStuck then
+      { f with workflow.notice.topic := roleTopicPrefix ++ (s.rows.headD default).claim }
+    else f
+
 /-- A carried phase row may still name the legacy reviewer. An expiry addresses the reviewer
 of the resolved task's line, not the claim the old row stored. -/
 theorem generic_reviewer_topic_plant :
     let effects := (delivery (start active) (ref "a")).2
+    let waiting := (delivery (start held) (ref "a")).2
     effects.map (·.workflow.notice.topic) = ["notifications.role.rev-a"] ∧
-      effects.map (·.workflow.notice.topic) ≠ ["notifications.role.legacy-reviewer"] := by
+    (useLegacyReviewerTopic active effects).map (·.workflow.notice.topic) = ["notifications.role.legacy-reviewer"] ∧
+    useLegacyReviewerTopic active effects ≠ effects ∧ useLegacyReviewerTopic held waiting = waiting := by
   decide +kernel
 
 end Daemon.TechnicalReadRouteWitness
+
+namespace Daemon
+
+open Core
+
+/-- The composed step must give the targeted episode to its workflow before asking for a retry. -/
+theorem technical_read_routes_before_retry (l : Limits) (st : WorkflowRouting) (at_ : Time)
+    (ref : ID) (issue : String) (kind : ref.kind = "technical_read") (subject : cut ref.subject = (issue, true)) :
+    workPoint l st at_ ref =
+      give l (core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode)) (retryWorkEvent at_ ref) := by
+  simp [workPoint, Workflow.ObligationTechnicalRead, TechnicalReadBound, kind, subject]
+
+namespace TechnicalReadWitness
+
+open Workflow
+
+private def ref : ID := ⟨"technical_read", "LEG-7/a/2/technical-read", 1⟩
+
+private def pr : PullRequest :=
+  { (default : PullRequest) with state := PullRequestOpen, repo := "acme/widgets", number := 42, head := "h2" }
+
+private def heldReview : State :=
+  { (default : State) with
+    issue := "LEG-7", lastEffect := 1, pullRequest := pr, technicalReadPull := pr,
+    tasks := [{ (default : Task) with
+      id := "a", «at» := 2, state := TaskHeld,
+      line := [{ (default : LineStep) with phase := Testing, role := Tester },
+               { (default : LineStep) with phase := Reviewing, role := Reviewer }] }],
+    rows := [{ (default : Row) with
+      task := "a", place := 2, role := Reviewer, record := "review", version := 1, completed := 200,
+      decision.deferred := ⟨"acme/widgets", 42, "h2", "review", 1, 1⟩ }] }
+
+private def initial : WorkflowState :=
+  let (table, _) := stepOpen defaultLimits Table.empty 200 ⟨ref.kind, ref.subject, ref.episode, "", TechnicalReadBound, 0⟩
+  { table, issues := [heldReview] }
+
+private def deliverWork (s : WorkflowState) (when_ : Time) :=
+  stepWorkflow defaultLimits s (workflowTableEvent (pointEvent when_ ref pointWork))
+
+/-- Holding a review keeps the work point; a replay before the retry is silent. -/
+theorem held_review_retries_same_episode :
+    let first := deliverWork initial 1800200
+    let second := deliverWork first.1 1860200
+    first.2 = [ofTable { id := 3, kind := "ask_point", ref, point := pointWork, at_ := 1860200 }] ∧
+    deliverWork first.1 1800200 = (first.1, []) ∧
+    second.2 = [ofTable { id := 5, kind := "ask_point", ref, point := pointWork, at_ := 1920200 }] ∧
+    (find? ref second.1.table.entries).map (fun e => (e.workPoint, e.retryPoint)) = some (1800200, 1920200) := by
+  decide +kernel
+
+/-- The resumed review expires the original episode, tells the reviewer place once, and does not retry. -/
+theorem resumed_review_expires_same_episode :
+    let held := (deliverWork initial 1800200).1
+    let running := { heldReview with tasks := heldReview.tasks.map fun t => { t with state := TaskRunning } }
+    let after := deliverWork { held with issues := [running] } 1860200
+    find? ref after.1.table.entries = none ∧
+    after.2.map (fun f => (f.part, f.workflow.notice.kind, f.workflow.notice.role, f.workflow.notice.place)) =
+      [(partWorkflow, NoticeReviewStuck, Reviewer, 2)] ∧
+    deliverWork after.1 1920200 = (after.1, []) := by
+  decide +kernel
+
+private def expiryNoticeEvenOnClean (r : WorkflowState × List WorkflowEffect) :
+    WorkflowState × List WorkflowEffect :=
+  if r.2.isEmpty then
+    let notice : Notice := { (default : Notice) with kind := NoticeReviewStuck }
+    let workflow : Effect := { (default : Effect) with kind := EffectNotice, notice }
+    (r.1, [{ part := partWorkflow, issue := "LEG-7", table := default, workflow }])
+  else r
+
+/-- A clean approval withdraws the wait silently. The same expiry on an undecided review tells. -/
+theorem clean_expiry_notice_plant :
+    let held := (deliverWork initial 1800200).1
+    let running := { heldReview with tasks := heldReview.tasks.map fun t => { t with state := TaskRunning } }
+    let clean := { pr with mergeState := MergeStateClean }
+    let approved := { running with
+      pullRequest := clean, technicalReadPull := clean,
+      rows := running.rows.map fun r => { r with decision.state := DecisionApproved, decision.head := "h2" } }
+    let quiet := deliverWork { held with issues := [approved] } 1860200
+    let stuck := deliverWork { held with issues := [running] } 1860200
+    find? ref quiet.1.table.entries = none ∧ quiet.2 = [] ∧
+    expiryNoticeEvenOnClean quiet ≠ quiet ∧ expiryNoticeEvenOnClean stuck = stuck := by
+  decide +kernel
+
+private def forgetRetry (s : WorkflowState) (when_ : Time) : WorkflowState × List WorkflowEffect :=
+  let r := deliverWork s when_
+  (r.1, r.2.filter fun f => !(f.part == partTable && f.table.kind == "ask_point" && f.table.ref == ref))
+
+/-- Omitting the retry request leaves a held review without a next work point. The early delivery
+control is silent with or without the plant. -/
+theorem retry_request_dropped_plant :
+    (deliverWork initial 1800200).2 ≠ (forgetRetry initial 1800200).2 ∧
+    deliverWork initial 1800199 = forgetRetry initial 1800199 := by
+  decide +kernel
+
+end TechnicalReadWitness
+
+end Daemon
