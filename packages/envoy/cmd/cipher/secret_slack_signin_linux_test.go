@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -16,20 +17,22 @@ import (
 )
 
 // TestASlackSignInTheBrowserBringsBackIsStored: the form listens at its redirect's port on
-// 127.0.0.1, so the browser Slack sends back completes the sign-in with no paste. A request for any
-// other path (a browser's favicon) is answered 404 and ends nothing; the GET of the redirect with
-// this sign-in's state and a code is answered a short plain page, and the form trades the code and
-// stores the sign-in, on each store.
+// 127.0.0.1 alone, so the browser Slack sends back completes the sign-in with no paste. A request
+// for any other path (a browser's favicon) is answered 404 and ends nothing; a GET of the redirect
+// with another state, or an error and another state, as any web page or local process can send to
+// the loopback, is answered 400 and ends nothing either, and the form waits on; the GET of the
+// redirect with this sign-in's state and a code is answered a short plain page, and the form trades
+// the code and stores the sign-in, on each store.
 //
 // The port is reserved on 127.0.0.1 with SO_REUSEADDR (testport.Reserve), which a Go listener's
 // bind takes on Linux alone, so the test is Linux's.
 //
 // The production changes that fail it: no listener, a listener on another address than the
-// redirect's, one that ends the sign-in on a request for another path, and one that answers the
-// browser nothing.
+// redirect's, one that ends the sign-in on a request for another path or on a redirect of another
+// state, and one that answers the browser nothing.
 func TestASlackSignInTheBrowserBringsBackIsStored(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL, slackResourceMetadataURL).
-	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
+	onEachSlackStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 		fake := useSlackFake(t, slackRotatingAnswer)
 		reservation, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
 		if err != nil {
@@ -40,6 +43,13 @@ func TestASlackSignInTheBrowserBringsBackIsStored(t *testing.T) {
 		run := startSlackRun(t, store.stores(), slackCreateArgs(redirect)...)
 		link := run.link(t)
 		requireAuthorizeLink(t, link, redirect)
+		// The link is printed once the listener is up. One on another address than the redirect's,
+		// such as 0.0.0.0, takes a connection to 127.0.0.2, which Linux routes over the loopback;
+		// one on 127.0.0.1 alone refuses it.
+		if conn, err := net.DialTimeout("tcp", "127.0.0.2:"+strconv.Itoa(port), 5*time.Second); err == nil {
+			_ = conn.Close()
+			t.Fatalf("the sign-in's listener took a connection to 127.0.0.2:%d; want it listening on 127.0.0.1 alone", port)
+		}
 
 		browser := &http.Client{Transport: &http.Transport{}, Timeout: time.Minute}
 		t.Cleanup(browser.CloseIdleConnections)
@@ -58,6 +68,18 @@ func TestASlackSignInTheBrowserBringsBackIsStored(t *testing.T) {
 		}
 		if status, _, _ := get("http://127.0.0.1:" + strconv.Itoa(port) + "/favicon.ico"); status != http.StatusNotFound {
 			t.Fatalf("GET /favicon.ico answered %d; want 404", status)
+		}
+		for _, forged := range []url.Values{
+			{"code": {slackTestCode}, "state": {"another-sign-ins-state"}},
+			{"error": {"access_denied"}, "state": {"another-sign-ins-state"}},
+			{"code": {slackTestCode}},
+		} {
+			if status, _, page := get(redirect + "?" + forged.Encode()); status != http.StatusBadRequest || !strings.Contains(page, "did not take this address") {
+				t.Fatalf("the redirect with %v answered %d %q; want 400 and the page that says it was not taken", forged, status, page)
+			}
+		}
+		if exchanges := fake.exchanges(); len(exchanges) != 0 {
+			t.Fatalf("the forged redirects traded %d codes; want none", len(exchanges))
 		}
 		before := time.Now()
 		status, contentType, page := get(redirect + "?" + url.Values{"code": {slackTestCode}, "state": {link.Get("state")}}.Encode())

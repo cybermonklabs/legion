@@ -809,6 +809,7 @@ func main() {
 		Policy: current, SecretsStore: storeBackend.Name(), SecretsPrefix: cfg.Secrets.Prefix(),
 		SettingsFields:     settingsFields,
 		PersonContainers:   personContainers(cfg, opened.Writer),
+		SlackTeams:         cfg.SlackTeams,
 		TrustedProxyHeader: cfg.TrustedProxyHeader,
 		Approval:           page,
 		Hold:               holdGate,
@@ -1726,9 +1727,10 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 			},
 			// The slack-login minter keeps each sign-in's refresh chain in the broker's own
 			// database, which every broker pod shares, so one refresh at a time replaces it
-			// whichever pod releases it. The local stack names its stand-in of Slack's token
+			// whichever pod releases it, and serves a sign-in made in a workspace
+			// BROKER_SLACK_TEAMS names alone. The local stack names its stand-in of Slack's token
 			// endpoint; empty, each chain refreshes at the Slack method its stored value names.
-			&secrets.SlackLogin{Chains: st, TokenURL: cfg.AirlockTestSlackTokenURL, Retry: retry}),
+			&secrets.SlackLogin{Chains: st, Teams: cfg.SlackTeams, TokenURL: cfg.AirlockTestSlackTokenURL, Retry: retry}),
 		// A GitHub App token a release minted and hands to nobody - a release that failed after
 		// the mint, or a name behind the airlock - goes back to GitHub through the same minter's
 		// endpoint and retry, a github-app-kms secret's as a github-app secret's, each counted

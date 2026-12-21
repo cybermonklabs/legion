@@ -671,6 +671,16 @@ type Config struct {
 	// is signed, and the policy refuses such a secret value-malformed at its first read. Unset, no
 	// github-app-kms secret is bound and none is served.
 	KMSAppSecrets map[string]string
+	// BROKER_SLACK_TEAMS: the Slack workspaces, whitespace-separated ids of Slack's such as
+	// T012AB3C4, a slack-login secret's sign-in may be made in (secrets.SlackLogin.Teams, which the
+	// broker fills from it). A release of a secret whose value's team_id is none of them is refused
+	// with secrets.ErrMintNotBound, logged class=binding, before its chain is read or Slack asked,
+	// and `agent-secrets` reads them from GET /v1/settings (slack_teams) and refuses a sign-in made
+	// in another workspace before it stores anything. Whoever reads the link the sign-in prints can
+	// approve it with their own Slack account, so the workspace is the deployment's to name. Unset,
+	// no slack-login secret is served and no sign-in is stored. An entry that is no id of Slack's,
+	// or one named twice, refuses the start.
+	SlackTeams []string
 	// BROKER_GITHUB_APP_OPERATIONS, BROKER_GITHUB_APP_REPOSITORIES: the App each caller of POST
 	// /v1/github/app-operations makes its operations as, and the repositories each account's
 	// operations may name. BROKER_GITHUB_APP_OPERATIONS is whitespace-separated
@@ -1798,6 +1808,24 @@ func parseKMSAppSecrets(setting, value string) (map[string]string, error) {
 		bindings[name] = version
 	}
 	return bindings, nil
+}
+
+// parseSlackTeams reads setting's whitespace-separated Slack workspace ids, each held to
+// secrets.SlackID, the rule a slack-login value's team_id is held to, so a setting never names a
+// workspace no value can. It refuses, naming setting and the entry: one that is no id of Slack's,
+// and one named twice. No entries answer nil, as an unset setting does.
+func parseSlackTeams(setting, value string) ([]string, error) {
+	var teams []string
+	for _, team := range strings.Fields(value) {
+		if !secrets.SlackID(team) {
+			return nil, fmt.Errorf("%s must be Slack workspace ids, such as T012AB3C4: a capital letter, then capital letters and digits, got %q", setting, team)
+		}
+		if slices.Contains(teams, team) {
+			return nil, fmt.Errorf("%s names the Slack workspace %s twice; name it once", setting, team)
+		}
+		teams = append(teams, team)
+	}
+	return teams, nil
 }
 
 // scopeAppRepositories reads setting's whitespace-separated <account>=<pattern>[,<pattern>…]
@@ -3586,6 +3614,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
+		return Config{}, err
+	}
+	if cfg.SlackTeams, err = parseSlackTeams("BROKER_SLACK_TEAMS", getenv("BROKER_SLACK_TEAMS")); err != nil {
 		return Config{}, err
 	}
 	if cfg.AppOperations, err = parseAppOperations("BROKER_GITHUB_APP_OPERATIONS", getenv("BROKER_GITHUB_APP_OPERATIONS")); err != nil {

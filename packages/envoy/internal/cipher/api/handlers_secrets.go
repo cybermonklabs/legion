@@ -66,6 +66,11 @@ type settingsResponse struct {
 	// undeclared kind or tier and to check a value's type before it sends it. It is absent on a
 	// broker that writes no container.
 	PersonContainers []policy.ContainerKind `json:"person_containers,omitempty"`
+	// SlackTeams is BROKER_SLACK_TEAMS, the Slack workspaces by id a slack-login secret's sign-in
+	// may be made in (Deps.SlackTeams): what `agent-secrets` reads to refuse a sign-in made in
+	// another workspace before it stores anything, as the broker refuses to serve one. It is absent
+	// on a broker that names none, which serves no slack-login secret.
+	SlackTeams []string `json:"slack_teams,omitempty"`
 	// Fields are the contributors' own fields (Deps.SettingsFields), written after the ones above
 	// by MarshalJSON: the store's and the identity providers', each documented in its own
 	// SettingsFields struct.
@@ -129,7 +134,7 @@ type settingsKind struct {
 // the cloud credential alone, with no identity at the broker at all.
 func (s *server) readSettings(w http.ResponseWriter, r *http.Request) {
 	resp := settingsResponse{Store: s.deps.SecretsStore, SecretsPrefix: s.deps.SecretsPrefix,
-		SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, Fields: s.deps.SettingsFields}
+		SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, SlackTeams: s.deps.SlackTeams, Fields: s.deps.SettingsFields}
 	if s.deps.PersonContainers.Writer != nil {
 		resp.PersonDomain, resp.PersonContainers = s.deps.PersonContainers.Domain, s.deps.PersonContainers.Kinds
 	}

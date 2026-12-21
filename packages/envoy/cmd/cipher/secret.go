@@ -1121,7 +1121,9 @@ func secretShowCommand(s *secretSession, name string) string {
 	return shellword.Command(s.backend.RerunPrefix(), "secret", "show", name)
 }
 
-// secretView is what list and show print of one secret: never its value.
+// secretView is what list and show print of one secret: never its value. Of a slack-login secret,
+// show alone names the Slack user and workspace its value's sign-in was made by and in, which are
+// no secret (SlackUser).
 type secretView struct {
 	// Name is the NAME a session asks for it as (or its name in the secret store, when it maps to none).
 	Name string `json:"name"`
@@ -1211,6 +1213,13 @@ type secretView struct {
 	Versions map[string][]string `json:"versions,omitempty"`
 	// Duplicates names every active source sharing this name; the broker serves none.
 	Duplicates []string `json:"duplicates,omitempty"`
+	// SlackUser and SlackTeam are, for a slack-login secret alone, the Slack user and workspace,
+	// by id, the sign-in its value holds was made by and in (secrets.SlackLoginValue), so its owner
+	// can tell whose Slack account the secret spends: whoever reads the link a sign-in prints can
+	// approve it with their own account. Show reads the value for them; both are absent from list,
+	// and from show where the value could not be read or decoded, which its stderr says.
+	SlackUser string `json:"slack_user,omitempty"`
+	SlackTeam string `json:"slack_team,omitempty"`
 }
 
 // withTags is v with the fields a secret's tags (AWS tags, or Secret Manager annotations) give.
@@ -1358,6 +1367,9 @@ func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr
 	}
 	view := viewOf(listing, s.settings.SecretsPrefix)
 	view.Store = s.storeName()
+	if view.Type == policy.TypeSlackLogin && view.HasValue {
+		view.SlackUser, view.SlackTeam = slackSignInOf(s, listing.Source, view.Name, form, stderr)
+	}
 
 	if *asJSON {
 		if err := writeIndentedJSON(stdout, view); err != nil {
@@ -1376,6 +1388,9 @@ func cmdSecretShow(opts secretstore.WriterOptions, args []string, stdout, stderr
 		view.Name, view.Store, view.SecretName, orDash(view.Owner), orDash(view.Tier), orDash(view.Type), orDash(view.GitHubOwners), orDash(view.Requesters), orDash(view.Scopes), orDash(view.Admin), orDashPtr(view.Project), orDashPtr(view.ProjectChannels), rollbackGuard, orDash(view.MaxGrant), orDash(view.DefaultGrant), formatTime(view.Created), formatTime(view.LastChanged))
 	fmt.Fprintf(stdout, "judge: %s\nguidance: %s\ndecides: %s\n", orDash(view.Judge), orDash(view.Guidance), whoDecides(view, s.settings))
 	fmt.Fprintf(stdout, "proxy: %s\nproxy_narrowed: %s\nkinds_rollback_guard: %s\n", orDash(view.Proxy), orDash(view.ProxyNarrowed), kindsGuard)
+	if view.Type == policy.TypeSlackLogin {
+		fmt.Fprintf(stdout, "slack_user: %s\nslack_team: %s\n", orDash(view.SlackUser), orDash(view.SlackTeam))
+	}
 	if len(view.Duplicates) > 0 {
 		fmt.Fprintf(stdout, "refused: name-duplicated\nduplicates: %s\n", strings.Join(view.Duplicates, ", "))
 	}
@@ -1497,6 +1512,9 @@ func cmdSecretCreate(opts secretstore.WriterOptions, args []string, stdout, stde
 	if err := s.requireTypeTag(name, policy.TypeFromTags(tags)); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
+	if err := slack.checkTeams(s.settings.SlackTeams); err != nil {
+		return secretFailIn(stderr, form, s, err)
+	}
 	ownerValue, err := s.ownerTag(*owner)
 	if err != nil {
 		return secretFailIn(stderr, form, s, err)
@@ -1522,7 +1540,7 @@ func cmdSecretCreate(opts secretstore.WriterOptions, args []string, stdout, stde
 	// created the empty secret but before its answer reaches the form.
 	pending := &pendingCreate{s: s, form: form, name: name, secretType: policy.TypeFromTags(tags), owner: ownerValue, tier: *tier, stdout: stdout, stderr: stderr, created: s.backend.PrepareCreate(s.id(slug), tags)}
 	return runCreate(pending, func(deadline time.Time) (string, error) {
-		value, err := slack.value(form, name, shellword.Command(s.backend.RerunPrefix(), command...), deadline, stderr)
+		value, err := slack.value(form, name, shellword.Command(s.backend.RerunPrefix(), command...), s.settings.SlackTeams, deadline, stderr)
 		if err == nil && policy.ValidType(f.Type) {
 			err = checkValueFor(f.Type, value)
 		}
@@ -1571,10 +1589,13 @@ func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr 
 	if err := slack.checkType(secretType, name+"'s type tag"); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
+	if err := slack.checkTeams(s.settings.SlackTeams); err != nil {
+		return secretFailIn(stderr, form, s, err)
+	}
 	if err := s.requireTypeTag(name, secretType); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
-	value, err := slack.value(form, name, shellword.Command(s.backend.RerunPrefix(), append([]string{"secret", "set", name}, slack.args()...)...), time.Time{}, stderr)
+	value, err := slack.value(form, name, shellword.Command(s.backend.RerunPrefix(), append([]string{"secret", "set", name}, slack.args()...)...), s.settings.SlackTeams, time.Time{}, stderr)
 	if err == nil && secretType != "" {
 		err = checkValueFor(secretType, value)
 	}

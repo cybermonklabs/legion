@@ -124,6 +124,7 @@ func TypeValue(secretType string) string {
 		fields["service_account_id"], fields["service_account"] = "svac_01exampletarget", "robot-1@acme-deployment.iam.gserviceaccount.com"
 	case policy.TypeSlackLogin:
 		fields["client_id"], fields["token_url"], fields["refresh_token"] = "client", "https://slack.com/api/oauth.v2.user.access", "refresh"
+		fields["team_id"], fields["user_id"] = "T012345", "U12345"
 	default:
 		panic(fmt.Sprintf("policytest.TypeValue: no value of type %q", secretType))
 	}

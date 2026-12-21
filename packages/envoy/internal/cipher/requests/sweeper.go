@@ -9,11 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
 // SweepRecoveredMessage is logged, at INFO, by Tick for one of its sweeps on the first run of that
 // sweep that succeeds after one that failed, followed by sweep=<the sweep's name in sweeps>. One
-// message names the recovery of all seven sweeps, the sweep field saying which, so one text finds
+// message names the recovery of all eight sweeps, the sweep field saying which, so one text finds
 // every recovery in the log. No broker metric counts a sweep or its outcome, and no alert this
 // repository describes reads these lines: a sweep's failures and recoveries are read in the log.
 //
@@ -23,7 +24,7 @@ import (
 // writes two lines for each sweep, not one every BROKER_SWEEP_SECONDS.
 const SweepRecoveredMessage = "broker sweeper: a sweep that failed succeeded again"
 
-// sweep is one of the seven sweeps Tick runs, in Tick's order: an index into sweeps and into
+// sweep is one of the eight sweeps Tick runs, in Tick's order: an index into sweeps and into
 // Sweeper.failing.
 type sweep int
 
@@ -35,6 +36,7 @@ const (
 	sweepSpentOAuthState
 	sweepExpiredBrowserSessions
 	sweepEndedGrantPlaceholders
+	sweepSlackLoginChains
 )
 
 // sweeps names each sweep: name is the sweep field of both of its lines, and failed the message
@@ -47,6 +49,7 @@ var sweeps = [...]struct{ name, failed string }{
 	sweepSpentOAuthState:        {"spent-oauth-state", "broker sweeper: delete spent OAuth state"},
 	sweepExpiredBrowserSessions: {"expired-browser-sessions", "broker sweeper: delete expired browser sessions"},
 	sweepEndedGrantPlaceholders: {"ended-grant-placeholders", "broker sweeper: delete the placeholders of grants that have ended"},
+	sweepSlackLoginChains:       {"slack-login-chains", "broker sweeper: retire the Slack login chains no secret holds"},
 }
 
 // Sweeper is the one thing that ends what no human decides: every tick it ends the enrollments
@@ -55,8 +58,10 @@ var sweeps = [...]struct{ name, failed string }{
 // pending agent_secret requests (waking each one's owner), denies on a broker with
 // BROKER_SIGNIN=off each pending one a broker with sign-in on left or leaves, under the committed
 // policy head alone (Machine.denyUndecidable), expires overdue pending machine logins,
-// deletes spent OAuth state (oauthstore.Store.Sweep), deletes expired browser sessions, and
-// deletes the airlock placeholders of grants that have ended — all
+// deletes spent OAuth state (oauthstore.Store.Sweep), deletes expired browser sessions,
+// deletes the airlock placeholders of grants that have ended, and retires the Slack login chains
+// whose secrets the store no longer holds and that have gone a day unused
+// (store.Store.RetireSlackLoginSources) — all
 // read fresh from Postgres, never from memory, so a restart resumes exactly where the rows are. A
 // lease that ran out while no broker was serving is not lapsed (enroll.Service.EndLapsed), so the
 // first sweep after an outage never ends it for that: the broker's serving clock
@@ -93,7 +98,7 @@ func (s *Sweeper) Run(ctx context.Context) {
 // Tick runs one sweep: lapsed enrollments, then the dormant enrollments whose carry window
 // passed, then agent_secret requests, then machine logins, then
 // spent OAuth state, then expired browser sessions, then the airlock placeholders of grants that
-// have ended. Each
+// have ended, then the Slack login chains no secret holds. Each
 // sweep's own failure does not stop the others — they share nothing but the ticker — and is
 // logged when it starts a run of failures, not at every tick of that run (settle).
 // Lapsed enrollments go first, so a request whose session is gone is cancelled with it rather
@@ -154,7 +159,52 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	if err == nil && deleted > 0 {
 		s.logger().Info("broker sweeper: deleted the placeholders of grants that have ended", "count", deleted)
 	}
+	// The chains of slack-login secrets the store no longer holds, as a deleted one's: each holds
+	// the sign-in's live refresh token, sealed under a key drawn from the seed, so a copy of the
+	// seed would open it for as long as it stayed (Machine.retireSlackLoginChains).
+	retired, err := s.Machine.retireSlackLoginChains(ctx)
+	s.settle(ctx, sweepSlackLoginChains, err)
+	if err == nil && retired > 0 {
+		s.logger().Info(SlackLoginChainsRetiredMessage, "count", retired)
+	}
 }
+
+// retireSlackLoginChains retires the Slack login chains of the secrets the store no longer holds
+// (store.Store.RetireSlackLoginSources), a decision of the policy's, so it decides under the set
+// this pod publishes, fenced to the committed head with a full validation of it younger than
+// PolicyAgeLimit (beginFenced): a pod behind the head, as one whose metadata reloads failed, or one
+// whose policy lists nothing at all, retires nothing and answers no error, leaving the chains to the
+// pods at the head. The store's own day of grace after a secret's last use is a second bound.
+func (m *Machine) retireSlackLoginChains(ctx context.Context) (int, error) {
+	set := m.Policy.Get()
+	holds, ok := m.Policy.StoreHolds(set)
+	if !ok {
+		return 0, nil
+	}
+	tx, err := m.beginFenced(ctx, set, true)
+	if errors.Is(err, errPolicyBehind) || errors.Is(err, policy.ErrPolicyStale) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	retired, err := m.Store.RetireSlackLoginSources(ctx, tx.Tx, holds)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return retired, nil
+}
+
+// SlackLoginChainsRetiredMessage is logged, at INFO, by Tick for each sweep that retired Slack
+// login chains, followed by count=, how many: chains whose every secret the store no longer holds
+// and has not used the chain for a day.
+// A retired chain's sign-in is refused from then on as one that needs a new sign-in. No token is
+// logged.
+const SlackLoginChainsRetiredMessage = "broker sweeper: retired the Slack login chains no secret holds"
 
 // settle logs a change in one sweep's state, keyed on whether its last run failed and never on
 // an error's text, as enroll.ServingClock.Run logs its beats: the sweep's failure line at the

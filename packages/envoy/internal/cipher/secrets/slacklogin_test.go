@@ -30,7 +30,12 @@ const (
 	slackResource    = "https://mcp.slack.com"
 	slackSeedAccess  = "seed-access-not-a-secret"
 	slackSeedRefresh = "seed-refresh-not-a-secret"
+	slackTeam        = "T012345"
+	slackUser        = "U12345"
 )
+
+// slackTeams is the Slack workspaces each row's minter serves: the seed's alone.
+var slackTeams = []string{slackTeam}
 
 // slackNow is the clock every row's minter reads, and slackSeedExpires the seed's access token's
 // expiry, two hours on: more than SlackLoginRefreshMargin, so a mint serves it as it is.
@@ -50,6 +55,8 @@ func slackValue(t *testing.T, changes map[string]any) string {
 		"ref" + "resh_token": slackSeedRefresh,
 		"acc" + "ess_token":  slackSeedAccess,
 		"expires_at":         slackSeedExpires.Format(time.RFC3339),
+		"team_id":            slackTeam,
+		"user_id":            slackUser,
 	}
 	for field, value := range changes {
 		if value == nil {
@@ -197,7 +204,7 @@ func (f *fakeSlack) sent() []url.Values {
 
 // slackMinter is a SlackLogin over chains that refreshes at slack and reads now from *clock.
 func slackMinter(chains secrets.SlackLoginChains, slack *fakeSlack, clock *time.Time) *secrets.SlackLogin {
-	return &secrets.SlackLogin{Chains: chains, TokenURL: slack.server.URL, HTTP: slack.server.Client(), Now: func() time.Time { return *clock }}
+	return &secrets.SlackLogin{Chains: chains, Teams: slackTeams, TokenURL: slack.server.URL, HTTP: slack.server.Client(), Now: func() time.Time { return *clock }}
 }
 
 // slackRequest is a release of the slack-login secret SLACK_LOGIN holding value.
@@ -210,7 +217,7 @@ func slackRequest(value string) secrets.MintRequest {
 // ParseValue would refuse is refused in ParseValue's words, with nothing encoded.
 func TestEncodeSlackLoginWritesWhatParseValueReads(t *testing.T) {
 	signIn := secrets.SlackLoginValue{
-		ClientID: slackClientID, TokenURL: slackTokenURL, Resource: slackResource,
+		ClientID: slackClientID, TokenURL: slackTokenURL, Resource: slackResource, TeamID: slackTeam, UserID: slackUser,
 		RefreshToken: slackSeedRefresh, AccessToken: slackSeedAccess, Expires: slackSeedExpires.Add(400 * time.Millisecond).In(time.FixedZone("east", 3600)),
 	}
 	encoded, err := secrets.EncodeSlackLogin(signIn)
@@ -616,7 +623,7 @@ func TestASlackLoginTakesOneChainsLockOnceAtATime(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 		})}
 		chains := &countingChains{}
-		minter := &secrets.SlackLogin{Chains: chains, TokenURL: "https://slack.invalid/api/oauth.v2.user.access", HTTP: client, Now: func() time.Time { return slackNow }}
+		minter := &secrets.SlackLogin{Chains: chains, Teams: slackTeams, TokenURL: "https://slack.invalid/api/oauth.v2.user.access", HTTP: client, Now: func() time.Time { return slackNow }}
 		value := slackValue(t, map[string]any{"expires_at": slackNow.Format(time.RFC3339)})
 		served := make(chan string, 2)
 		mint := func() {
@@ -773,7 +780,7 @@ func TestARefreshOutlivesACallerThatWentAway(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	clock := slackNow
-	minter := &secrets.SlackLogin{Chains: &memoryChains{}, TokenURL: server.URL, HTTP: server.Client(), Now: func() time.Time { return clock }}
+	minter := &secrets.SlackLogin{Chains: &memoryChains{}, Teams: slackTeams, TokenURL: server.URL, HTTP: server.Client(), Now: func() time.Time { return clock }}
 	value := slackValue(t, map[string]any{"expires_at": slackNow.Format(time.RFC3339)})
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -843,7 +850,7 @@ func TestASlackLoginReleaseWithTooLittleTimeLeftAsksSlackNothing(t *testing.T) {
 				chains := &slowChains{lockWait: time.Second + wire.RequestWriteMargin - (2*secrets.MintAttemptTimeoutForTest - time.Second)}
 				var logged logtest.Buffer
 				expires := slackNow.Add(row.lasts)
-				minter := &secrets.SlackLogin{Chains: chains, TokenURL: "https://slack.invalid/api/oauth.v2.user.access", HTTP: client, Now: func() time.Time { return slackNow }, Log: slog.New(slog.NewTextHandler(&logged, nil))}
+				minter := &secrets.SlackLogin{Chains: chains, Teams: slackTeams, TokenURL: "https://slack.invalid/api/oauth.v2.user.access", HTTP: client, Now: func() time.Time { return slackNow }, Log: slog.New(slog.NewTextHandler(&logged, nil))}
 				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				defer cancel()
 				minted, err := minter.Mint(ctx, slackRequest(slackValue(t, map[string]any{"expires_at": expires.Format(time.RFC3339)})))
@@ -965,7 +972,7 @@ func TestASlackLoginKeepsTimeToStoreWhatSlackAnswersLast(t *testing.T) {
 		// The caller's deadline is a second away, so the work ends wire.RequestWriteMargin past it,
 		// and the wait for the chain's row leaves it twelve seconds, more than a refresh needs.
 		chains := &slowChains{lockWait: time.Second + wire.RequestWriteMargin - 12*time.Second, write: 100 * time.Millisecond}
-		minter := &secrets.SlackLogin{Chains: chains, TokenURL: "https://slack.invalid/api/oauth.v2.user.access", HTTP: client, Now: func() time.Time { return slackNow }}
+		minter := &secrets.SlackLogin{Chains: chains, Teams: slackTeams, TokenURL: "https://slack.invalid/api/oauth.v2.user.access", HTTP: client, Now: func() time.Time { return slackNow }}
 		value := slackValue(t, map[string]any{"expires_at": slackNow.Format(time.RFC3339)})
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -978,6 +985,80 @@ func TestASlackLoginKeepsTimeToStoreWhatSlackAnswersLast(t *testing.T) {
 			t.Fatalf("the next release = %+v, %v after %d refreshes; want the stored token and no second refresh", again, err, refreshes)
 		}
 	})
+}
+
+// TestASlackRefreshRetriedPastItsHalfLosesNoRotation: a release whose turn at the chain comes with
+// 11.05 seconds of its work left refreshes under the half of them, and a retry that half cannot
+// hold is not made. Slack answers the first attempt 503 with Retry-After: 6, past that half, so the
+// refresh fails as Slack's and the release serves the stored token, which has half an hour left,
+// with nothing rotated. Were the refresh bounded by the work's own end, the retry would run, Slack
+// would rotate the chain on it at the last moment, and the write of its answer would find no time
+// left: the pair Slack rotated to would be lost.
+//
+// The named revert: bound the refresh by end, not by half of what is left.
+func TestASlackRefreshRetriedPastItsHalfLosesNoRotation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var refreshes int
+		client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			refreshes++
+			if refreshes == 1 {
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Retry-After": {"6"}}, Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
+			}
+			deadline, bounded := r.Context().Deadline()
+			if !bounded {
+				return nil, context.DeadlineExceeded
+			}
+			select {
+			case <-time.After(time.Until(deadline) - time.Millisecond):
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+			body := rotated("access-2", "refresh-2").body
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		})}
+		chains := &slowChains{lockWait: time.Second + wire.RequestWriteMargin - 11050*time.Millisecond, write: 100 * time.Millisecond}
+		minter := &secrets.SlackLogin{Chains: chains, Teams: slackTeams, TokenURL: "https://slack.invalid/api/oauth.v2.user.access", HTTP: client, Now: func() time.Time { return slackNow }, Retry: &secrets.Retry{}}
+		value := slackValue(t, map[string]any{"expires_at": slackNow.Add(30 * time.Minute).Format(time.RFC3339)})
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		minted, err := minter.Mint(ctx, slackRequest(value))
+		if err != nil || minted.Value != slackSeedAccess {
+			t.Fatalf("Mint = %+v, %v after %d refresh attempts; want the stored token served, nothing rotated", minted, err, refreshes)
+		}
+		if refreshes != 1 {
+			t.Fatalf("Slack was sent %d refresh attempts; want one, and no retry the refresh's half could not hold", refreshes)
+		}
+	})
+}
+
+// TestASlackLoginOfAnotherWorkspaceIsRefused: a minter serves a sign-in made in a Slack workspace
+// its Teams names alone. A value of another workspace, and every value under a minter that names
+// none, is refused as the deployment's binding (class binding), naming the workspace, before the
+// chain is read or Slack is asked.
+func TestASlackLoginOfAnotherWorkspaceIsRefused(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		teams []string
+	}{
+		{"another workspace", []string{"T999999"}},
+		{"no workspace named", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			slack := newFakeSlack(t, rotated("access-2", "refresh-2"))
+			clock := slackNow
+			chains := &memoryChains{}
+			minter := slackMinter(chains, slack, &clock)
+			minter.Teams = row.teams
+			value := slackValue(t, map[string]any{"expires_at": slackNow.Add(-time.Minute).Format(time.RFC3339)})
+			minted, err := minter.Mint(t.Context(), slackRequest(value))
+			if minted.Value != "" || secrets.MintErrorClass(err) != "binding" || !strings.Contains(err.Error(), slackTeam) {
+				t.Fatalf("Mint = a value of %d bytes, %v (class %s); want refused as binding, naming %s", len(minted.Value), err, secrets.MintErrorClass(err), slackTeam)
+			}
+			if sent := slack.sent(); len(sent) != 0 || len(chains.sealed) != 0 {
+				t.Fatalf("the refused release sent Slack %d refreshes and seeded %d chains; want neither", len(sent), len(chains.sealed))
+			}
+		})
+	}
 }
 
 // TestASlackRefreshFollowsNoRedirect: a refresh answered with a 307 or a 308 to another server
@@ -995,7 +1076,7 @@ func TestASlackRefreshFollowsNoRedirect(t *testing.T) {
 				http.Redirect(w, r, other.URL+r.URL.Path, status)
 			}))
 			t.Cleanup(redirecting.Close)
-			minter := &secrets.SlackLogin{Chains: &memoryChains{}, TokenURL: redirecting.URL + "/api/oauth.v2.user.access", HTTP: redirecting.Client(), Now: func() time.Time { return slackNow }}
+			minter := &secrets.SlackLogin{Chains: &memoryChains{}, Teams: slackTeams, TokenURL: redirecting.URL + "/api/oauth.v2.user.access", HTTP: redirecting.Client(), Now: func() time.Time { return slackNow }}
 			value := slackValue(t, map[string]any{"expires_at": slackNow.Add(-time.Minute).Format(time.RFC3339)})
 			minted, err := minter.Mint(t.Context(), slackRequest(value))
 			if minted.Value != "" || secrets.MintErrorClass(err) != "upstream" || !strings.Contains(err.Error(), fmt.Sprintf("Slack answered HTTP %d", status)) {
@@ -1051,7 +1132,7 @@ func TestASlackRefreshWhoseAnswerWasLostSaysSlackMayHaveRotated(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var logged logtest.Buffer
-			minter := &secrets.SlackLogin{Chains: &memoryChains{}, TokenURL: unreachable.URL, HTTP: &http.Client{Transport: &http.Transport{}}, Now: func() time.Time { return slackNow }, Log: slog.New(slog.NewTextHandler(&logged, nil))}
+			minter := &secrets.SlackLogin{Chains: &memoryChains{}, Teams: slackTeams, TokenURL: unreachable.URL, HTTP: &http.Client{Transport: &http.Transport{}}, Now: func() time.Time { return slackNow }, Log: slog.New(slog.NewTextHandler(&logged, nil))}
 			if row.replies != nil {
 				slack := newScripted(t, row.replies...)
 				minter.TokenURL, minter.HTTP = slack.server.URL, slack.server.Client()
@@ -1085,7 +1166,7 @@ func TestASlackRefreshCutByItsDeadlineSaysSlackMayHaveRotated(t *testing.T) {
 			return nil, r.Context().Err()
 		})}
 		var logged logtest.Buffer
-		minter := &secrets.SlackLogin{Chains: &memoryChains{}, TokenURL: "https://slack.invalid/api/oauth.v2.user.access", HTTP: client, Now: func() time.Time { return slackNow }, Log: slog.New(slog.NewTextHandler(&logged, nil))}
+		minter := &secrets.SlackLogin{Chains: &memoryChains{}, Teams: slackTeams, TokenURL: "https://slack.invalid/api/oauth.v2.user.access", HTTP: client, Now: func() time.Time { return slackNow }, Log: slog.New(slog.NewTextHandler(&logged, nil))}
 		value := slackValue(t, map[string]any{"expires_at": slackNow.Add(-time.Minute).Format(time.RFC3339)})
 		minted, err := minter.Mint(context.Background(), slackRequest(value))
 		if minted.Value != "" || secrets.MintErrorClass(err) != "upstream" || !strings.Contains(err.Error(), "did not answer in time") {

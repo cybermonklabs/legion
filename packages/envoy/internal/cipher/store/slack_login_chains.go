@@ -66,11 +66,15 @@ var slackLoginWaited func()
 // that refresh stored; past that wait it runs decide with refreshElsewhere set, and its decision
 // may not refresh.
 //
-// Each use records that its source holds the chain, and takes the source off its other chains
-// that nothing has seeded or refreshed for slackLoginChainStale. A chain with no source left is
-// retired, so an older sign-in's live refresh token does not stay here: the row loses its sealed
-// chain and stays, and a later use of that chain reads nil, since its seed's refresh token is one
-// Slack has replaced. A chain another source still holds is not retired.
+// A source joins a chain only while the chain is still its seed, never refreshed: the seed's
+// refresh token is then still Slack's live one, which a source holding it may spend. Once the
+// chain has been refreshed, its seed is a refresh token Slack has replaced, which proves nothing
+// of holding the chain, so a source not already on it reads nil and is not put on it: its secret
+// needs a new sign-in. Each use takes its source off its other chains that nothing has seeded or
+// refreshed for slackLoginChainStale, and RetireSlackLoginSources takes off the sources the policy
+// no longer lists. A chain with no source left is retired, so an older sign-in's live refresh
+// token does not stay here: the row loses its sealed chain and stays, and a later use of that
+// chain reads nil. A chain another source still holds is not retired.
 //
 // Each transaction names READ COMMITTED: under REPEATABLE READ, which a deployment's database may
 // default to, the insert or the select that waited on another pod's commit fails with 40001 in
@@ -166,12 +170,30 @@ func lockSlackLoginChain(ctx context.Context, tx pgx.Tx, source, chain string, s
 		on conflict (chain) do nothing`, chain, seed); err != nil {
 		return nil, false, fmt.Errorf("seed the Slack login chain: %w", err)
 	}
-	if err := tx.QueryRow(ctx, `select sealed from slack_login_chains where chain = $1 for update`, chain).Scan(&sealed); err != nil {
+	var refreshed, onIt bool
+	if err := tx.QueryRow(ctx, `select sealed, refreshed_at is not null from slack_login_chains where chain = $1 for update`, chain).Scan(&sealed, &refreshed); err != nil {
 		return nil, false, fmt.Errorf("lock the Slack login chain: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `insert into slack_login_chain_sources (chain, source) values ($1, $2)
-		on conflict (chain, source) do nothing`, chain, source); err != nil {
-		return nil, false, fmt.Errorf("record the Slack login chain's source: %w", err)
+	// A statement of its own, after the lock: under READ COMMITTED it reads what the use that held
+	// the lock before committed, its source included.
+	if err := tx.QueryRow(ctx, `select exists (select 1 from slack_login_chain_sources where chain = $1 and source = $2)`, chain, source).Scan(&onIt); err != nil {
+		return nil, false, fmt.Errorf("read the Slack login chain's sources: %w", err)
+	}
+	switch {
+	case onIt:
+		// The use's own stamp: a source used within slackLoginChainStale keeps its chain whatever a
+		// lagging pod's policy says (RetireSlackLoginSources).
+		if _, err := tx.Exec(ctx, `update slack_login_chain_sources set used_at = now() where chain = $1 and source = $2`, chain, source); err != nil {
+			return nil, false, fmt.Errorf("record the Slack login chain's use: %w", err)
+		}
+	case refreshed:
+		// The seed this source brings is a refresh token Slack has replaced: it opens nothing.
+		sealed = nil
+	default:
+		if _, err := tx.Exec(ctx, `insert into slack_login_chain_sources (chain, source) values ($1, $2)
+			on conflict (chain, source) do update set used_at = now()`, chain, source); err != nil {
+			return nil, false, fmt.Errorf("record the Slack login chain's source: %w", err)
+		}
 	}
 	// The sweep locks each of source's stale chains before it reads who holds it, and skips one
 	// another use holds: that use is registering a source on it or using it, and its registration,
@@ -192,9 +214,13 @@ func lockSlackLoginChain(ctx context.Context, tx pgx.Tx, source, chain string, s
 		if _, err := tx.Exec(ctx, `delete from slack_login_chain_sources where source = $1 and chain = any($2)`, source, stale); err != nil {
 			return nil, false, fmt.Errorf("take the source off its stale Slack login chains: %w", err)
 		}
+		// A chain whose refresh is still in flight keeps its sealed chain; the broker's sweep
+		// (RetireSlackLoginSources) retires it once that refresh has ended.
 		if _, err := tx.Exec(ctx, `update slack_login_chains c set sealed = null, retired_at = now()
 			where c.chain = any($1) and c.retired_at is null
-			and not exists (select 1 from slack_login_chain_sources o where o.chain = c.chain)`, stale); err != nil {
+			and not exists (select 1 from slack_login_chain_sources o where o.chain = c.chain)
+			and not exists (select 1 from slack_login_refreshes r where r.chain = c.chain
+				and r.started_at >= now() - make_interval(secs => $2))`, stale, slackLoginRefreshInFlight.Seconds()); err != nil {
 			return nil, false, fmt.Errorf("retire the Slack login's stale chains: %w", err)
 		}
 	}
@@ -243,4 +269,61 @@ func (s *Store) endSlackLoginRefresh(ctx context.Context, chain, holder string, 
 		return fmt.Errorf("store the Slack login chain: %w", err)
 	}
 	return nil
+}
+
+// RetireSlackLoginSources takes each source that listed reports false for, and that has gone
+// slackLoginChainStale without a use of the chain, off that chain, and retires each chain no source
+// is left on, as lockSlackLoginChain's sweep does: the row loses its sealed chain and stays, so the
+// seed of a deleted secret, whose refresh token Slack has replaced, opens nothing and seeds
+// nothing. It runs in tx, a READ COMMITTED transaction its caller commits: the sweep's, fenced to
+// the committed policy head that listed reads, so a pod whose policy is behind retires nothing
+// (requests.Machine.retireSlackLoginChains). The day's grace, which each use renews, is a second
+// bound beside that fence: a secret in use keeps its chain whatever any policy says. It locks each
+// chain before it reads the chain's sources, and skips a chain another use holds, or whose
+// refresh is in flight, sources included: that refresh's answer is stored for its source. It
+// answers how many chains it retired.
+func (s *Store) RetireSlackLoginSources(ctx context.Context, tx pgx.Tx, listed func(source string) bool) (int, error) {
+	rows, err := tx.Query(ctx, `select c.chain from slack_login_chains c where c.retired_at is null
+		and not exists (select 1 from slack_login_refreshes r where r.chain = c.chain
+			and r.started_at >= now() - make_interval(secs => $1))
+		order by c.chain for update of c skip locked`, slackLoginRefreshInFlight.Seconds())
+	if err != nil {
+		return 0, fmt.Errorf("lock the Slack login chains: %w", err)
+	}
+	chains, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(chains) == 0 {
+		return 0, err
+	}
+	rows, err = tx.Query(ctx, `select chain, source from slack_login_chain_sources where chain = any($1)
+		and used_at < now() - make_interval(secs => $2)`, chains, slackLoginChainStale.Seconds())
+	if err != nil {
+		return 0, fmt.Errorf("read the Slack login chains' sources: %w", err)
+	}
+	type held struct{ chain, source string }
+	sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (held, error) {
+		var h held
+		return h, row.Scan(&h.chain, &h.source)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("read the Slack login chains' sources: %w", err)
+	}
+	var goneChains, goneSources []string
+	for _, h := range sources {
+		if !listed(h.source) {
+			goneChains, goneSources = append(goneChains, h.chain), append(goneSources, h.source)
+		}
+	}
+	if len(goneChains) > 0 {
+		if _, err := tx.Exec(ctx, `delete from slack_login_chain_sources s using unnest($1::text[], $2::text[]) as g(chain, source)
+			where s.chain = g.chain and s.source = g.source`, goneChains, goneSources); err != nil {
+			return 0, fmt.Errorf("take the sources the policy no longer lists off their Slack login chains: %w", err)
+		}
+	}
+	tag, err := tx.Exec(ctx, `update slack_login_chains c set sealed = null, retired_at = now()
+		where c.chain = any($1)
+		and not exists (select 1 from slack_login_chain_sources o where o.chain = c.chain)`, chains)
+	if err != nil {
+		return 0, fmt.Errorf("retire the Slack login chains no source holds: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
 }

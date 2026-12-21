@@ -24,11 +24,13 @@ create table if not exists slack_login_chains (
 );
 
 -- Each stored secret's policy name (source) that has used a chain and has not since moved to
--- another chain for a day: the stored secrets that may still hold the chain's sign-in. A chain is
--- retired only once none is left.
+-- another chain for a day, nor gone a day unused while the store no longer holds it: the stored
+-- secrets that may still hold the chain's sign-in. used_at is the source's last use of the chain.
+-- A chain is retired only once none is left.
 create table if not exists slack_login_chain_sources (
   chain text not null,
   source text not null,
+  used_at timestamptz not null default now(),
   primary key (chain, source)
 );
 

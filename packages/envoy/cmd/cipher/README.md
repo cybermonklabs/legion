@@ -708,7 +708,8 @@ catches an unregistered name — the broker's refusal prints with its reason and
 ## Store a Slack sign-in
 
 A `slack-login` secret holds one person's Slack sign-in, made with a Slack app's OAuth client, and the broker releases that sign-in's access token.
-Its value is a JSON object: `client_id`, `token_url` (a method under `https://slack.com/api/`) and `refresh_token`, and, for a sign-in that has them, `access_token` with its `expires_at` (an RFC 3339 time), `resource` and `client_secret`.
+Its value is a JSON object: `client_id`, `token_url` (a method under `https://slack.com/api/`), `refresh_token`, and the `team_id` and `user_id` of the Slack workspace and user the sign-in was made in and by (each an id of Slack's, such as `T012AB3C4`), and, for a sign-in that has them, `access_token` with its `expires_at` (an RFC 3339 time), `resource` and `client_secret`.
+The broker serves a sign-in made in a workspace its `BROKER_SLACK_TEAMS` names alone, which its `GET /v1/settings` answers as `slack_teams`; a broker that names none serves no `slack-login` secret, and the forms below refuse a sign-in through it before they print a link or write anything.
 Slack replaces the refresh token at each refresh, so the broker keeps the sign-in's refresh chain in its own database, and the stored value only starts that chain: the app must have token rotation on.
 
 `secret create --type slack-login --slack-client-id ID` and `secret set NAME --slack-client-id ID` make the sign-in themselves, and read no value:
@@ -721,10 +722,12 @@ The form prints a link to Slack's authorization, `https://slack.com/oauth/v2_use
 `--default-grant session` keeps the first approved grant for the rest of the session, so a client that reruns the request when its token ends needs no second approval.
 Open the link and approve the sign-in in Slack.
 Slack then sends the browser to `--slack-redirect-uri`, `http://localhost:3118/callback` unless you name another, which must be one of the app's redirect URLs and is `http://localhost:PORT/PATH` or `http://127.0.0.1:PORT/PATH`.
-The form listens there, on 127.0.0.1 alone, and takes the browser's request.
+The form listens there, on 127.0.0.1 alone, and takes the browser's request that carries the link's state; a request of that address with another state, or none, as any web page or local process can send to the loopback, is answered 400 and ignored, and the form waits on.
 You can also paste the address the browser was sent to into standard input, and the form takes whichever comes first; where it cannot listen, as when another program holds the port, it says so, and the paste is the one way.
-It then trades the code at `https://slack.com/api/oauth.v2.user.access` with the verifier of the challenge and stores the sign-in through the checks, the broker's reread and the cleanup a typed value goes through.
-A redirect that carries another state than the link's, an error Slack sent instead of a code, a trade Slack refuses (it answers `"ok": false`) and an answer with no refresh token each store nothing and exit 1, naming Slack's error code where Slack sent one.
+It then trades the code at `https://slack.com/api/oauth.v2.user.access` with the verifier of the challenge and stores the sign-in through the checks, the broker's reread and the cleanup a typed value goes through, and stderr names the Slack user and workspace it was made by and in.
+Whoever reads the link can approve it with their own Slack account: a sign-in Slack answers as made in a workspace the broker does not serve is not stored, the form revokes the access token Slack issued for it and exits 1, naming the workspace and the ones the broker serves.
+`secret show` of a `slack-login` secret reads its value and prints the user and workspace as `slack_user:` and `slack_team:` lines (`slack_user` and `slack_team` in `--json`), so its owner can tell whose Slack account it spends; it prints nothing else of the value, and where the store refuses the read it prints `-` and says why on stderr.
+A pasted address that carries another state than the link's, an error Slack sent instead of a code, a trade Slack refuses (it answers `"ok": false`), an answer with no refresh token and one that names no Slack user and workspace each store nothing and exit 1, naming Slack's error code where Slack sent one in its own form.
 No line the form prints holds a token, the code or the verifier.
 A terminal shows the address you paste, which holds the code; the code works once, and only with the verifier, which the form sends to Slack alone.
 The form waits for the redirect as long as it would wait for a value: ten minutes for a `create` on GCP Secret Manager, which makes the secret before it has the value, and until the sign-in comes back or you end the form otherwise.

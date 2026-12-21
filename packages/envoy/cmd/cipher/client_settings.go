@@ -51,6 +51,10 @@ type Settings struct {
 	// broker that writes no container.
 	PersonDomain     string                 `json:"person_domain,omitempty"`
 	PersonContainers []policy.ContainerKind `json:"person_containers,omitempty"`
+	// SlackTeams is the Slack workspaces by id the broker serves a slack-login sign-in made in
+	// (api.settingsResponse.SlackTeams, BROKER_SLACK_TEAMS): the Slack sign-in refuses one made in
+	// another, and refuses to start where the broker names none, since it would serve nothing.
+	SlackTeams []string `json:"slack_teams,omitempty"`
 	// Fields is every other string member of the body, by its JSON name: the store's own fields,
 	// which its registry entry reads (store).
 	Fields map[string]string `json:"-"`
@@ -64,7 +68,7 @@ type Settings struct {
 type settingsJSON Settings
 
 // settingsFixedNames are the fixed fields' JSON names, which Fields never holds.
-var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "judge_keys": true, "approver_fields": true, "kinds": true, "person_domain": true, "person_containers": true}
+var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "judge_keys": true, "approver_fields": true, "kinds": true, "person_domain": true, "person_containers": true, "slack_teams": true}
 
 // UnmarshalJSON reads the fixed fields, and puts every other member whose value is a JSON string
 // into Fields; a member of any other kind is no store field, and is left out.

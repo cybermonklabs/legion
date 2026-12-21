@@ -850,6 +850,33 @@ func (c *Current) PendingValue(set *Set, name string) bool {
 	return ok && pendingAt(waiting.Created, c.now())
 }
 
+// StoreHolds answers, for set, a set c published, whether its store holds a secret of each policy
+// name in any state: served, refused, waiting for its value, or listed at all by the load or reread
+// that built the set. A name the store no longer lists, as a deleted secret's, it holds in none.
+// ok is false where set lists nothing at all, served, refused, pending or observed: a set that
+// enumerated nothing cannot tell a deleted secret from one it did not see, so a caller that would
+// end something for a name it does not hold ends nothing. A caller that ends something by it
+// fences set to the committed head first, so a set behind the head, as a pod's whose reloads
+// failed, ends nothing.
+func (c *Current) StoreHolds(set *Set) (holds func(name string) bool, ok bool) {
+	if set == nil || len(set.Secrets)+len(set.Refused)+len(set.Pending)+len(set.observed) == 0 {
+		return nil, false
+	}
+	return func(name string) bool {
+		if _, served := set.Secrets[name]; served {
+			return true
+		}
+		if c.CheckName(name) != nil {
+			return false
+		}
+		id := c.storeID(name)
+		_, refused := set.Refused[id]
+		_, pending := set.Pending[id]
+		_, observed := set.observed[id]
+		return refused || pending || observed
+	}, true
+}
+
 // merge sets name, whose whole name in the store is id, in set's maps as lk found it: the served
 // secret or no entry in Secrets, its value's version or no entry in versions, its refusal or no
 // entry in Refused, and its wait for a value or no entry in Pending. set's Version is not

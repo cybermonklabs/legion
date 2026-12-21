@@ -116,6 +116,9 @@ type Deps struct {
 	// BROKER_PERSON_DOMAIN, BROKER_PERSON_CONTAINERS and the broker's own writer of its store. Its
 	// zero value, no kinds, refuses every write PERSON_CONTAINERS_OFF.
 	PersonContainers PersonContainers
+	// SlackTeams is BROKER_SLACK_TEAMS, the Slack workspaces by id a slack-login secret's sign-in
+	// may be made in, which GET /v1/settings answers as slack_teams; nil answers none.
+	SlackTeams []string
 	// LauncherLimits bounds POST /v1/oauth/device_authorization and POST
 	// /v1/launcher-credentials/token; nil means DefaultLauncherLimits.
 	LauncherLimits *LauncherLimits

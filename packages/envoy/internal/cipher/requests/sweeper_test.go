@@ -178,7 +178,7 @@ func TestSweeperTickDeletesExpiredBrowserSessions(t *testing.T) {
 // TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain drives and fails under, held apart from
 // the table in sweeper.go, so a sweep dropped from that table fails the test rather than
 // shrinking it.
-const sweepsOfATick = 7
+const sweepsOfATick = 8
 
 // sweepLines renders the sweeps' own lines among records, each sweep's failure line and
 // SweepRecoveredMessage, as "LEVEL message sweep=<name>", leaving out a failure's error, whose
@@ -223,7 +223,9 @@ func TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain(t *testing.T) {
 	closed.Close()
 	down := &store.Store{Pool: closed}
 	capture := &logtest.Recorder{}
-	sweeper := &Sweeper{Enrollments: enrollments(t, down), Machine: &Machine{Store: down}, MachineLogins: machineLogins(t, &Machine{Store: down}), OAuth: oauthstore.New(closed), Interval: time.Hour, Log: slog.New(capture)}
+	// The failing machine reads the fixture's policy, as every Machine has one: the Slack login
+	// chain sweep decides under it, and fails at its fenced transaction's first statement.
+	sweeper := &Sweeper{Enrollments: enrollments(t, down), Machine: &Machine{Store: down, Policy: m.Policy}, MachineLogins: machineLogins(t, &Machine{Store: down}), OAuth: oauthstore.New(closed), Interval: time.Hour, Log: slog.New(capture)}
 
 	var failed, recovered []string
 	for _, sw := range sweeps {

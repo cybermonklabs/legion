@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -120,14 +121,21 @@ func TestASlackLoginChainIsSeededOnceAndReplacedUnderItsLock(t *testing.T) {
 }
 
 // TestTwoSecretsHoldingOneSignInShareItsChain: a chain is its sign-in's, whichever stored secret
-// holds that sign-in, as one does that a person stored under two names or copied to a new one. A
-// use under the second name reads what a use under the first stored, so the two never refresh one
-// refresh token apart.
+// holds that sign-in, as one does that a person stored under two names. A secret that uses the
+// chain before its first refresh, while its seed is still Slack's live refresh token, joins it, and
+// reads what a use under the first name stored after, so the two never refresh one refresh token
+// apart.
 func TestTwoSecretsHoldingOneSignInShareItsChain(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()
+	var seen []byte
+	for _, source := range []string{"SLACK_LOGIN", "COPY_OF_SLACK_LOGIN"} {
+		if err := st.WithSlackLoginChain(ctx, source, "chain-a", []byte("seed"), reading(&seen)); err != nil || string(seen) != "seed" {
+			t.Fatalf("%s's use before the first refresh read %q, %v; want the seed", source, seen, err)
+		}
+	}
 	if err := st.WithSlackLoginChain(ctx, "SLACK_LOGIN", "chain-a", []byte("seed"), refreshTo("refreshed")); err != nil {
-		t.Fatalf("the first secret's use: %v", err)
+		t.Fatalf("the first secret's refresh: %v", err)
 	}
 	var got []byte
 	if err := st.WithSlackLoginChain(ctx, "COPY_OF_SLACK_LOGIN", "chain-a", []byte("seed"), reading(&got)); err != nil {
@@ -135,6 +143,31 @@ func TestTwoSecretsHoldingOneSignInShareItsChain(t *testing.T) {
 	}
 	if string(got) != "refreshed" {
 		t.Fatalf("the second secret's use read %q; want the chain the first stored", got)
+	}
+}
+
+// TestASecretJoinsNoChainOnceItHasBeenRefreshed: a secret not yet on a chain that has been
+// refreshed reads no chain, and is not put on it: its value's seed is a refresh token Slack has
+// replaced, which proves nothing of holding the chain, so it must not open the chain's live token,
+// whatever tier the secret has. Its next use reads none either.
+func TestASecretJoinsNoChainOnceItHasBeenRefreshed(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	if err := st.WithSlackLoginChain(ctx, "SLACK_LOGIN", "chain-a", []byte("seed"), refreshTo("refreshed")); err != nil {
+		t.Fatalf("the first secret's refresh: %v", err)
+	}
+	for range 2 {
+		got := []byte("not read")
+		if err := st.WithSlackLoginChain(ctx, "SLACK_COPY", "chain-a", []byte("seed"), reading(&got)); err != nil {
+			t.Fatalf("the new secret's use: %v", err)
+		}
+		if got != nil {
+			t.Fatalf("a new secret read %q from a refreshed chain; want no chain", got)
+		}
+	}
+	var got []byte
+	if err := st.WithSlackLoginChain(ctx, "SLACK_LOGIN", "chain-a", []byte("seed"), reading(&got)); err != nil || string(got) != "refreshed" {
+		t.Fatalf("the first secret's use reads %q, %v; want its chain as it stored it", got, err)
 	}
 }
 
@@ -285,6 +318,43 @@ func TestAUseThatLostItsLockSendsNothing(t *testing.T) {
 	var got []byte
 	if err := st.WithSlackLoginChain(ctx, "SLACK_LOGIN", "chain-a", []byte("seed"), reading(&got)); err != nil || string(got) != "second's refresh" {
 		t.Fatalf("the chain reads %q, %v; want the second use's answer", got, err)
+	}
+}
+
+// TestAWriteOnADeadConnectionIsMadeAgain: the server ends every session of the pool while a
+// refresh is at Slack, as a failover or a restarted database proxy does, so the write of Slack's
+// answer first meets a dead connection. The write is made once more on a new one, and the answer
+// is stored: Slack has rotated the chain, and its new pair would otherwise be lost.
+//
+// The named revert: one try of the write (endSlackLoginRefresh's for range 2 made 1).
+func TestAWriteOnADeadConnectionIsMadeAgain(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	if err := st.WithSlackLoginChain(ctx, "SLACK_LOGIN", "chain-a", []byte("seed"), leave); err != nil {
+		t.Fatalf("seed the chain: %v", err)
+	}
+	err := st.WithSlackLoginChain(ctx, "SLACK_LOGIN", "chain-a", []byte("seed"), func([]byte, bool) (chainRefresh, error) {
+		return func(context.Context) ([]byte, error) {
+			conn, err := pgx.ConnectConfig(ctx, st.Pool.Config().ConnConfig.Copy())
+			if err != nil {
+				t.Errorf("connect beside the pool: %v", err)
+				return []byte("refreshed"), nil
+			}
+			defer conn.Close(ctx)
+			var ended int
+			if err := conn.QueryRow(ctx, `select count(pg_terminate_backend(pid)) from pg_stat_activity
+				where datname = current_database() and pid <> pg_backend_pid()`).Scan(&ended); err != nil {
+				t.Errorf("end the pool's sessions: %v", err)
+			}
+			return []byte("refreshed"), nil
+		}, nil
+	})
+	if err != nil {
+		t.Fatalf("a refresh whose pool lost its sessions at Slack = %v; want its answer stored", err)
+	}
+	var got []byte
+	if err := st.WithSlackLoginChain(ctx, "SLACK_LOGIN", "chain-a", []byte("seed"), reading(&got)); err != nil || string(got) != "refreshed" {
+		t.Fatalf("the chain reads %q, %v; want the refresh's answer", got, err)
 	}
 }
 
@@ -644,6 +714,71 @@ func TestAClaimThatCouldNotBeEndedIsNamed(t *testing.T) {
 	})
 	if !errors.Is(err, refused) || !strings.Contains(err.Error(), "store the Slack login chain: ") {
 		t.Fatalf("WithSlackLoginChain = %v; want the refusal and the claim that could not be ended", err)
+	}
+}
+
+// TestASweepTakesOffOnlyASourceUnusedForADay: RetireSlackLoginSources reads the policy of the
+// broker pod that runs it, which can lag another pod's: a secret created a moment ago is in one
+// pod's policy and not yet in another's. So the sweep takes a source the policy does not list off
+// its chain only once that source has gone a day without a use, and leaves alone a chain whose
+// refresh is in flight, sources included. A source used within the day keeps its chain whatever
+// the policy says; one unused for a day and unlisted, as a deleted secret's, is taken off, and its
+// chain, which no source is left on, is retired.
+func TestASweepTakesOffOnlyASourceUnusedForADay(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	// retire runs the sweep with a policy that lists nothing, in a transaction of its own, as the
+	// broker's fenced sweep runs it in its own.
+	retire := func() (int, error) {
+		tx, err := st.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+		if err != nil {
+			return 0, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		retired, err := st.RetireSlackLoginSources(ctx, tx, func(string) bool { return false })
+		if err != nil {
+			return 0, err
+		}
+		return retired, tx.Commit(ctx)
+	}
+	if err := st.WithSlackLoginChain(ctx, "NEW_SECRET", "fresh", []byte("seed"), refreshTo("refreshed")); err != nil {
+		t.Fatalf("a use of the new secret's chain: %v", err)
+	}
+	if retired, err := retire(); err != nil || retired != 0 {
+		t.Fatalf("a sweep that lists nothing, beside a source used a moment ago = %d retired, %v; want none", retired, err)
+	}
+	var got []byte
+	if err := st.WithSlackLoginChain(ctx, "NEW_SECRET", "fresh", []byte("seed"), reading(&got)); err != nil || string(got) != "refreshed" {
+		t.Fatalf("the new secret's chain reads %q, %v after the sweep; want it kept, and the secret still on it", got, err)
+	}
+	atSlack, answer := make(chan struct{}), make(chan struct{})
+	refreshing := make(chan error, 1)
+	go func() {
+		refreshing <- st.WithSlackLoginChain(ctx, "BUSY_SECRET", "busy", []byte("seed"), func([]byte, bool) (chainRefresh, error) {
+			return func(context.Context) ([]byte, error) {
+				close(atSlack)
+				<-answer
+				return []byte("busy refreshed"), nil
+			}, nil
+		})
+	}()
+	<-atSlack
+	if _, err := st.Pool.Exec(ctx, `update slack_login_chain_sources set used_at = now() - interval '25 hours'`); err != nil {
+		t.Fatal(err)
+	}
+	if retired, err := retire(); err != nil || retired != 1 {
+		t.Fatalf("a sweep that lists nothing, beside two sources unused for a day = %d retired, %v; want the one chain with no refresh in flight", retired, err)
+	}
+	close(answer)
+	if err := <-refreshing; err != nil {
+		t.Fatalf("the refresh in flight during the sweep: %v", err)
+	}
+	if err := st.WithSlackLoginChain(ctx, "BUSY_SECRET", "busy", []byte("seed"), reading(&got)); err != nil || string(got) != "busy refreshed" {
+		t.Fatalf("the chain whose refresh was in flight reads %q, %v; want its answer, and its secret still on it", got, err)
+	}
+	got = []byte("not read")
+	if err := st.WithSlackLoginChain(ctx, "NEW_SECRET", "fresh", []byte("seed"), reading(&got)); err != nil || got != nil {
+		t.Fatalf("the chain of a source unused for a day and unlisted reads %q, %v; want it retired", got, err)
 	}
 }
 

@@ -117,10 +117,11 @@ const (
 	// google-service-account's are (TagRules).
 	TypeAnthropicFederation = "anthropic-federation"
 	// TypeSlackLogin serves the access token of one Slack OAuth sign-in its stored value holds,
-	// {"client_id", "token_url", "refresh_token" and, for a sign-in made with them,
-	// "access_token", "expires_at", "resource" and "client_secret"}, from the refresh chain the
-	// broker keeps for that sign-in in its own database, refreshed at Slack under the chain's
-	// lock once the access token has less than an hour left (secrets.SlackLogin).
+	// {"client_id", "token_url", "refresh_token", "team_id", "user_id" and, for a sign-in made with
+	// them, "access_token", "expires_at", "resource" and "client_secret"}, from the refresh chain
+	// the broker keeps for that sign-in in its own database, refreshed at Slack under the chain's
+	// lock once the access token has less than an hour left, and only for a sign-in made in a
+	// workspace BROKER_SLACK_TEAMS names (secrets.SlackLogin).
 	TypeSlackLogin = "slack-login"
 	// TagMaxGrant bounds a request's signed grant lifetime for this secret (ParseMaxGrant).
 	TagMaxGrant = "max-grant"

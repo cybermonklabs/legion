@@ -98,7 +98,10 @@ type AnthropicFederationValue struct {
 // Resource the RFC 8707 resource the sign-in asked for, which each refresh asks for again, empty
 // for none. RefreshToken is the sign-in's refresh token, and AccessToken the access token handed
 // over with it, which lasts until Expires; a value that names no access token leaves both zero,
-// and its first release refreshes.
+// and its first release refreshes. TeamID is the Slack workspace the sign-in was made in and
+// UserID the Slack user who made it, each an id of Slack's (SlackID): the broker serves the
+// sign-in only in a workspace its deployment expects (SlackLogin.Teams), and `agent-secrets secret
+// show` names the user, so the owner can tell whose Slack account the secret holds.
 type SlackLoginValue struct {
 	ClientID     string
 	ClientSecret string
@@ -107,6 +110,8 @@ type SlackLoginValue struct {
 	RefreshToken string
 	AccessToken  string
 	Expires      time.Time
+	TeamID       string
+	UserID       string
 }
 
 // githubAppSecret, githubAppKMSSecret, googleLoginSecret, googleServiceAccountSecret,
@@ -151,6 +156,8 @@ type (
 		RefreshToken string `json:"refresh_token"`
 		AccessToken  string `json:"access_token,omitempty"`
 		ExpiresAt    string `json:"expires_at,omitempty"`
+		TeamID       string `json:"team_id"`
+		UserID       string `json:"user_id"`
 	}
 )
 
@@ -176,9 +183,10 @@ type (
 //     is one account ValidServiceAccountEmail accepts, and whose workspace_id, when it names one,
 //     is a wrkspc_ id.
 //   - slack-login: a JSON object naming a client_id, a token_url that is a method under
-//     https://slack.com/api/, and a refresh_token, with an access_token and its expires_at, an
-//     RFC 3339 time, together or not at all, a resource that is an absolute https URL when it
-//     names one, and a client_secret when the client has one.
+//     https://slack.com/api/, a refresh_token, and the team_id and user_id of the Slack workspace
+//     and user the sign-in was made in and by, each an id of Slack's (SlackID), with an
+//     access_token and its expires_at, an RFC 3339 time, together or not at all, a resource that is
+//     an absolute https URL when it names one, and a client_secret when the client has one.
 //
 // Any other type is refused. Every error wraps ErrMintStoredValue and never holds a byte of the
 // value: encoding/json's syntax errors quote the byte they stopped at, so no decode's own error
@@ -359,6 +367,9 @@ func parseSlackLogin(value string) (SlackLoginValue, error) {
 	if !slackMethod(secret.TokenURL) {
 		return SlackLoginValue{}, fmt.Errorf("%w: Slack login secret's token_url must be a method of https://slack.com/api/", ErrMintStoredValue)
 	}
+	if !SlackID(secret.TeamID) || !SlackID(secret.UserID) {
+		return SlackLoginValue{}, fmt.Errorf("%w: Slack login secret needs the team_id and user_id of the Slack workspace and user it was made in, each an id of Slack's: a capital letter, then capital letters and digits", ErrMintStoredValue)
+	}
 	var expires time.Time
 	if secret.AccessToken != "" || secret.ExpiresAt != "" {
 		parsed, err := time.Parse(time.RFC3339, secret.ExpiresAt)
@@ -372,8 +383,19 @@ func parseSlackLogin(value string) (SlackLoginValue, error) {
 	}
 	return SlackLoginValue{
 		ClientID: secret.ClientID, ClientSecret: secret.ClientSecret, TokenURL: secret.TokenURL, Resource: secret.Resource,
-		RefreshToken: secret.RefreshToken, AccessToken: secret.AccessToken, Expires: expires,
+		RefreshToken: secret.RefreshToken, AccessToken: secret.AccessToken, Expires: expires, TeamID: secret.TeamID, UserID: secret.UserID,
 	}, nil
+}
+
+// SlackID reports whether id has the shape of Slack's ids of workspaces and users, such as
+// T012AB3C4 and U012AB3C4: a capital letter, then one to 31 capital letters and digits. It is
+// what a value's team_id and user_id hold, and what BROKER_SLACK_TEAMS lists, so either can be
+// printed and compared as it is.
+func SlackID(id string) bool {
+	if len(id) < 2 || len(id) > 32 || id[0] < 'A' || id[0] > 'Z' {
+		return false
+	}
+	return !strings.ContainsFunc(id, func(r rune) bool { return (r < 'A' || r > 'Z') && (r < '0' || r > '9') })
 }
 
 // slackMethod reports whether raw is a method of Slack's Web API: https://slack.com/api/ and a
@@ -390,7 +412,7 @@ func slackMethod(raw string) bool {
 func EncodeSlackLogin(v SlackLoginValue) (string, error) {
 	secret := slackLoginSecret{
 		ClientID: v.ClientID, ClientSecret: v.ClientSecret, TokenURL: v.TokenURL, Resource: v.Resource,
-		RefreshToken: v.RefreshToken, AccessToken: v.AccessToken,
+		RefreshToken: v.RefreshToken, AccessToken: v.AccessToken, TeamID: v.TeamID, UserID: v.UserID,
 	}
 	if v.AccessToken != "" {
 		secret.ExpiresAt = v.Expires.UTC().Format(time.RFC3339)

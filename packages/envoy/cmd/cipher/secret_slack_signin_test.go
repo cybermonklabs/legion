@@ -33,7 +33,24 @@ const (
 	slackTestCode     = "4724469134.4644010092847.code-not-a-secret"
 	slackTestAccess   = "xoxp-access-not-a-secret"
 	slackTestRefresh  = "xoxe-1-refresh-not-a-secret"
+	// slackTestTeam is the workspace slackRotatingAnswer's sign-in is made in, which each test
+	// broker of a Slack sign-in serves (slackSettings).
+	slackTestTeam = "T012345"
 )
+
+// slackSettings is settings with the workspace slackRotatingAnswer's sign-in is made in as the one
+// the broker serves a Slack sign-in made in (Settings.SlackTeams).
+func slackSettings(settings Settings) Settings {
+	settings.SlackTeams = []string{slackTestTeam}
+	return settings
+}
+
+// onEachSlackStore is onEachStore with a broker that serves a sign-in made in slackTestTeam.
+func onEachSlackStore(t *testing.T, test func(t *testing.T, store typeStore, broker *secretBroker)) {
+	onEachStoreRig(t, func(t *testing.T, rig storeRig) {
+		test(t, rig.store, startSecretBrokerWith(t, slackSettings(rig.settings), rig.answer))
+	})
+}
 
 // slackTestAuthorize is the authorization endpoint the Slack MCP server's metadata names
 // (https://mcp.slack.com/.well-known/oauth-authorization-server), which the form's link opens.
@@ -324,7 +341,7 @@ func requireStoredSignIn(t *testing.T, value string, before, after time.Time) {
 	got := decoded.SlackLogin
 	expires := got.Expires
 	got.Expires = time.Time{}
-	want := secrets.SlackLoginValue{ClientID: slackTestClientID, TokenURL: "https://slack.com/api/oauth.v2.user.access", Resource: "https://mcp.slack.com", RefreshToken: slackTestRefresh, AccessToken: slackTestAccess}
+	want := secrets.SlackLoginValue{ClientID: slackTestClientID, TokenURL: "https://slack.com/api/oauth.v2.user.access", Resource: "https://mcp.slack.com", RefreshToken: slackTestRefresh, AccessToken: slackTestAccess, TeamID: slackTestTeam, UserID: "U12345"}
 	if got != want {
 		t.Fatalf("the stored sign-in = %+v, want %+v", got, want)
 	}
@@ -359,7 +376,7 @@ func requireNoCredential(t *testing.T, output string, verifier string) {
 // reads standard input as the value, and a revoke of a sign-in that came back in time.
 func TestASlackSignInPastedBackIsStoredAsASlackLogin(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL, slackResourceMetadataURL).
-	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
+	onEachSlackStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 		fake := useSlackFake(t, slackRotatingAnswer)
 		redirect, held := refusedRedirect(t)
 		run := startSlackRun(t, store.stores(), slackCreateArgs(redirect)...)
@@ -387,6 +404,16 @@ func TestASlackSignInPastedBackIsStoredAsASlackLogin(t *testing.T) {
 			t.Fatalf("Slack was sent %v beside the exchange; a sign-in that came back in time revokes nothing", calls)
 		}
 		requireNoCredential(t, run.output(), verifier)
+		if says := "Signed in to Slack as the user U12345, in the workspace " + slackTestTeam + "."; !strings.Contains(run.stderr.String(), says) {
+			t.Fatalf("stderr %q does not name the Slack user and workspace: want %q", run.stderr.String(), says)
+		}
+		// secret show names whose Slack account the secret spends, read from its value, and
+		// prints nothing else of it.
+		shown, stderr, code := runSecretOn(t, store.stores(), "show", "SLACK_LOGIN")
+		if code != 0 || !strings.Contains(shown, "slack_user: U12345\nslack_team: "+slackTestTeam+"\n") {
+			t.Fatalf("secret show: exit %d, stdout %q, stderr %q; want the Slack user and workspace", code, shown, stderr)
+		}
+		requireNoCredential(t, shown+stderr, verifier)
 	})
 }
 
@@ -398,7 +425,7 @@ func TestASlackSignInPastedBackIsStoredAsASlackLogin(t *testing.T) {
 // held, when --slack-client-id is given.
 func TestSecretSetSignsInToSlackOverASlackLogin(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL, slackResourceMetadataURL).
-	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
+	onEachSlackStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 		fake := useSlackFake(t, slackRotatingAnswer)
 		putSecret(t, store, policytest.TypeSecret("SLACK_LOGIN", "ada@example.com", policy.TierAgent, policy.TypeSlackLogin, policytest.TypeValue(policy.TypeSlackLogin)))
 		redirect, _ := refusedRedirect(t)
@@ -442,23 +469,28 @@ func TestASlackSignInThatIsRefusedStoresNothing(t *testing.T) {
 		paste     func(redirect, state string) string
 		exchanged bool
 		says      string
+		// hides is text of the redirect that no output may quote, "" for none.
+		hides string
 	}{
 		{"a state not this sign-in's", slackRotatingAnswer, func(redirect, _ string) string {
 			return redirected(redirect, url.Values{"code": {slackTestCode}, "state": {"another-sign-ins-state"}})
-		}, false, "state"},
+		}, false, "state", ""},
 		{"access_denied", slackRotatingAnswer, func(redirect, state string) string {
 			return redirected(redirect, url.Values{"error": {"access_denied"}, "state": {state}})
-		}, false, "access_denied"},
+		}, false, "access_denied", ""},
+		{"an error code not of Slack's shape", slackRotatingAnswer, func(redirect, state string) string {
+			return redirected(redirect, url.Values{"error": {"Denied-By-<NotSlacksShape>"}, "state": {state}})
+		}, false, "not of the shape of Slack's", "NotSlacksShape"},
 		{"invalid_code", `{"ok": false, "error": "invalid_code"}`, func(redirect, state string) string {
 			return redirected(redirect, url.Values{"code": {slackTestCode}, "state": {state}})
-		}, true, "invalid_code"},
+		}, true, "invalid_code", ""},
 		{"no refresh token", `{"ok": true, "access_token": "` + slackTestAccess + `", "token_type": "Bearer", "scope": "chat:write", "user_id": "U12345", "app_id": "A12345", "team": {"id": "T012345", "name": "Example Workspace"}, "enterprise": null, "is_enterprise_install": false}`, func(redirect, state string) string {
 			return redirected(redirect, url.Values{"code": {slackTestCode}, "state": {state}})
-		}, true, "refresh token"},
-		{"standard input ends with no listener", slackRotatingAnswer, func(string, string) string { return "" }, false, "standard input"},
+		}, true, "refresh token", ""},
+		{"standard input ends with no listener", slackRotatingAnswer, func(string, string) string { return "" }, false, "standard input", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
+			onEachSlackStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 				fake := useSlackFake(t, row.answer)
 				redirect, _ := refusedRedirect(t)
 				run := startSlackRun(t, store.stores(), slackCreateArgs(redirect)...)
@@ -484,6 +516,9 @@ func TestASlackSignInThatIsRefusedStoresNothing(t *testing.T) {
 					t.Fatalf("Slack was sent %d exchanges; want %d", len(exchanges), map[bool]int{false: 0, true: 1}[row.exchanged])
 				}
 				requireNoCredential(t, run.output(), verifier)
+				if row.hides != "" && strings.Contains(run.output(), row.hides) {
+					t.Fatalf("the output quotes %q of the redirect: %q", row.hides, run.output())
+				}
 			})
 		})
 	}
@@ -509,7 +544,7 @@ func TestTheSlackSignInFlagsAreRefusedWhereTheyDoNotApply(t *testing.T) {
 		return create("--type", policy.TypeSlackLogin, "--slack-client-id", slackTestClientID, "--slack-redirect-uri", redirect)
 	}
 	login := policytest.TypeValue(policy.TypeGoogleLogin)
-	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
+	onEachSlackStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 		fake := useSlackFake(t, slackRotatingAnswer)
 		putSecret(t, store, policytest.TypeSecret("LOGIN_KEY", "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, login))
 		putSecret(t, store, policytest.Secret("PLAIN_KEY", "ada@example.com", policy.TierAgent, "stored-value"))
@@ -563,7 +598,7 @@ func TestTheSlackSignInFlagsAreRefusedWhereTheyDoNotApply(t *testing.T) {
 func TestASlackLoginCreatedWithoutTheClientIDTakesItsValueFromStandardInput(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL, slackResourceMetadataURL).
 	value := policytest.TypeValue(policy.TypeSlackLogin)
-	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
+	onEachSlackStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		fake := useSlackFake(t, slackRotatingAnswer)
 		useStdin(t, value+"\n")
 		stdout, stderr, code := runSecretOn(t, store.stores(), "create", "SLACK_LOGIN", "--owner", "ada@example.com", "--tier", policy.TierAgent, "--type", policy.TypeSlackLogin)
@@ -593,7 +628,7 @@ func TestASlackSignInEndsAtTheCreatesWindow(t *testing.T) {
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
 	gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
-	broker := startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
+	broker := startSecretBrokerWith(t, slackSettings(gcpTestSettings()), gcpServedBy(fake, gcpTestSettings()))
 	slack := useSlackFake(t, slackRotatingAnswer)
 	restoreStdin := secretStdin
 	secretStdin = blockedStdin{}
@@ -655,7 +690,7 @@ func TestASlackSignInThatComesBackAfterTheCreatesWindowIsRevoked(t *testing.T) {
 			stores := newTestStores(t)
 			gcptest.UseFake(t, &stores.gcp, secretManager)
 			gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
-			broker := startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(secretManager, gcpTestSettings()))
+			broker := startSecretBrokerWith(t, slackSettings(gcpTestSettings()), gcpServedBy(secretManager, gcpTestSettings()))
 			slack := useSlackFake(t, slackRotatingAnswer)
 			// The create's window counts from the fake's moment, which stands still until this move.
 			slack.answerLate(func() { clk.Advance(valueReadWindow) })
@@ -710,4 +745,93 @@ func TestASlackCallThatGetsNoHTTPAnswerNamesNoTextOfIt(t *testing.T) {
 			t.Errorf("%s = %v; want a failure that quotes nothing of the answer", call, err)
 		}
 	}
+}
+
+// TestSecretShowOfASlackLoginTurnsOffCoreDumpsBeforeItReads: `secret show` of a slack-login secret
+// reads its value, which holds the sign-in's refresh token, to name its Slack user, so it turns off
+// core dumps first, as every form that holds a value does: a crash would otherwise write that value
+// to a core file. It names the user and workspace and nothing else of the value.
+//
+// The named revert: read the value with core dumps left on.
+func TestSecretShowOfASlackLoginTurnsOffCoreDumpsBeforeItReads(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and a package variable the package's other tests read (disableCoreDumps).
+	onEachSlackStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
+		putSecret(t, store, policytest.TypeSecret("SLACK_LOGIN", "ada@example.com", policy.TierAgent, policy.TypeSlackLogin, policytest.TypeValue(policy.TypeSlackLogin)))
+		turnedOff := 0
+		restore := disableCoreDumps
+		disableCoreDumps = func() error {
+			turnedOff++
+			return nil
+		}
+		t.Cleanup(func() { disableCoreDumps = restore })
+		shown, stderr, code := runSecretOn(t, store.stores(), "show", "SLACK_LOGIN")
+		if code != 0 || !strings.Contains(shown, "slack_user: U12345\nslack_team: "+slackTestTeam+"\n") {
+			t.Fatalf("secret show: exit %d, stdout %q, stderr %q; want the Slack user and workspace", code, shown, stderr)
+		}
+		if turnedOff == 0 {
+			t.Fatalf("secret show read the slack-login value with core dumps left on")
+		}
+		if strings.Contains(shown+stderr, `"ref`+`resh"`) {
+			t.Fatalf("secret show printed the value's refresh token: %q", shown+stderr)
+		}
+	})
+}
+
+// TestASlackSignInOfAWorkspaceTheBrokerDoesNotServeIsRevokedAndNotStored: whoever reads the link a
+// sign-in prints can approve it with their own Slack account. A sign-in Slack answers as made in a
+// workspace the broker does not serve (its slack_teams) is not stored, the access token Slack
+// issued for it is revoked, and stderr names the workspace and the ones the broker serves.
+func TestASlackSignInOfAWorkspaceTheBrokerDoesNotServeIsRevokedAndNotStored(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL, slackResourceMetadataURL).
+	onEachSlackStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
+		fake := useSlackFake(t, strings.Replace(slackRotatingAnswer, `"id": "`+slackTestTeam+`"`, `"id": "T999999"`, 1))
+		redirect, _ := refusedRedirect(t)
+		run := startSlackRun(t, store.stores(), slackCreateArgs(redirect)...)
+		link := run.link(t)
+		run.send(t, redirected(redirect, url.Values{"code": {slackTestCode}, "state": {link.Get("state")}}))
+		end := run.wait(t)
+		if end.code != 1 || !strings.Contains(run.stderr.String(), "made in the Slack workspace T999999, which the broker does not serve (it serves "+slackTestTeam+")") {
+			t.Fatalf("exit %d, stderr %q; want 1 naming the workspace the broker does not serve", end.code, run.stderr.String())
+		}
+		if store.has(t, "SLACK_LOGIN") {
+			t.Fatalf("the sign-in of another workspace left SLACK_LOGIN in the store")
+		}
+		if calls := fake.calls(); len(calls) != 1 || calls[0] != (slackCall{"POST /api/auth.revoke", "Bearer " + slackTestAccess}) {
+			t.Fatalf("Slack was sent %v beside the exchange; want the access token it issued revoked once", calls)
+		}
+	})
+}
+
+// TestASlackSignInThroughABrokerOfNoWorkspaceWritesNothing: a broker that names no Slack workspace
+// (no slack_teams) serves no slack-login secret, so `secret create` and `secret set` with
+// --slack-client-id refuse before they print a link, trade anything or write anything.
+func TestASlackSignInThroughABrokerOfNoWorkspaceWritesNothing(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (startSecretBrokerWith's t.Setenv) and package variables the package's other tests read (secretStdin, slackTokenURL, slackResourceMetadataURL).
+	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
+		fake := useSlackFake(t, slackRotatingAnswer)
+		value := policytest.TypeValue(policy.TypeSlackLogin)
+		putSecret(t, store, policytest.TypeSecret("SLACK_SET", "ada@example.com", policy.TierAgent, policy.TypeSlackLogin, value))
+		// The redirect is one nothing can listen at and standard input is empty, so a form that
+		// went on to sign in would end at once, having printed the link, rather than wait.
+		redirect, _ := refusedRedirect(t)
+		for _, args := range [][]string{
+			slackCreateArgs(redirect),
+			{"set", "SLACK_SET", "--slack-client-id", slackTestClientID, "--slack-redirect-uri", redirect},
+		} {
+			useStdin(t, "")
+			_, stderr, code := runSecretOn(t, store.stores(), args...)
+			if code != 1 || !strings.Contains(stderr, "names no Slack workspace") || strings.Contains(stderr, slackTestAuthorize) {
+				t.Fatalf("%v: exit %d, stderr %q; want 1 naming no workspace, before any link", args, code, stderr)
+			}
+		}
+		if store.has(t, "SLACK_LOGIN") || store.value(t, "SLACK_SET") != value {
+			t.Fatalf("the refused sign-ins wrote to the store")
+		}
+		if exchanges, calls := fake.exchanges(), fake.calls(); len(exchanges) != 0 || len(calls) != 0 {
+			t.Fatalf("Slack was sent %d exchanges and %v; want nothing", len(exchanges), calls)
+		}
+		if rereads, _ := broker.recorded(); len(rereads) != 0 {
+			t.Fatalf("rereads %v; want none", rereads)
+		}
+	})
 }

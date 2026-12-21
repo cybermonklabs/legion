@@ -592,16 +592,24 @@ back to the redirect address (`--slack-redirect-uri`, `http://localhost:3118/cal
 name another the app lists), or paste the address the browser was sent to into the terminal.
 The pasted address shows on the terminal; the code in it works once, and only with the verifier
 the form sends to Slack.
+Whoever reads the link can approve it with their own Slack account, so the form stores a sign-in
+made in a workspace the broker serves alone (its `BROKER_SLACK_TEAMS`): one of another workspace is
+refused and its access token revoked, and a broker that names none refuses the sign-in before it
+prints the link. The form names the Slack user and workspace it stored, and `agent-secrets secret
+show SLACK_MCP` prints them after as `slack_user:` and `slack_team:`; check they are yours.
 `--tier human` has a person approve each session's first request, and `--default-grant session`
 keeps that grant for the rest of the session, so a refresh needs no approval.
 
 To store a sign-in made elsewhere instead, leave out `--slack-client-id` and give the value on
 standard input: a JSON object of `client_id`, `token_url` (a method under
-`https://slack.com/api/`, such as `https://slack.com/api/oauth.v2.user.access`) and
-`refresh_token`, with `access_token` and its `expires_at` (RFC 3339) where the sign-in has them,
-and `resource` and `client_secret` where it was made with them.
+`https://slack.com/api/`, such as `https://slack.com/api/oauth.v2.user.access`), `refresh_token`,
+and the `team_id` and `user_id` Slack's answer to the sign-in named, with `access_token` and its
+`expires_at` (RFC 3339) where the sign-in has them, and `resource` and `client_secret` where it was
+made with them.
 Take a sign-in nothing else refreshes: each refresh replaces the refresh token, so two places
-refreshing one sign-in end each other's.
+refreshing one sign-in end each other's. For the same reason, store a sign-in in one secret: a
+second secret given the same value after the broker's first refresh of it is refused, needing a
+new sign-in, since the refresh token it holds is one Slack has replaced.
 
 The broker refreshes the sign-in itself once its access token has less than an hour left
 ([Concepts](/legion/broker/concepts/#requests-and-grants)).

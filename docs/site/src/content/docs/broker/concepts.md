@@ -703,15 +703,24 @@ marked with tags or annotations:
   Slack OAuth sign-in, released as the sign-in's current access token. For `google-service-account`
   and `anthropic-federation`, the account is the one the deployment binds the secret to
   (`BROKER_SERVICE_ACCOUNT_SECRETS`). A secret with a type must have a current value.
-  A `slack-login` value is the seed of a refresh chain the broker keeps in its own database,
-  sealed under a key drawn from the sign-in's refresh token: Slack replaces the refresh token at
-  each refresh, so the chain cannot stay in the secret store. The chain is the sign-in's, named by
-  a digest of its refresh token alone, so two secrets that hold one sign-in, as a copy made to
-  rename a secret does, share one chain and never refresh one refresh token apart. A new sign-in
-  starts a chain of its own. A use of a secret takes the secret off the other chains it used that
-  nothing has seeded or refreshed for a day, and the broker retires a chain no secret is left on:
-  it drops the chain and refuses its sign-in from then on as a login that needs a new sign-in,
-  without a call to Slack. A chain another secret still holds is not retired. A release serves the
+  A `slack-login` value names the Slack workspace and user its sign-in was made in and by
+  (`team_id`, `user_id`), and the broker serves only a sign-in made in a workspace its deployment
+  names (`BROKER_SLACK_TEAMS`; unset, none), since whoever reads a sign-in's link can approve it
+  with their own Slack account; `agent-secrets secret show` names the user. The value is the seed
+  of a refresh chain the broker keeps in its own database, sealed under a key drawn from the
+  seed's refresh token: Slack replaces the refresh token at each refresh, so the chain cannot stay
+  in the secret store. The database alone opens nothing; the database and a copy of the seed
+  together do. The chain is the sign-in's, named by a digest of the seed's refresh token, and a
+  secret joins it only while it has never been refreshed, while the seed is still Slack's live
+  refresh token: two secrets that hold one sign-in from its start share one chain and never
+  refresh one refresh token apart, and a secret that first brings the seed after the chain's first
+  refresh is refused as a login that needs a new sign-in. A new sign-in starts a chain of its own.
+  A use of a secret takes the secret off the other chains it used that nothing has seeded or
+  refreshed for a day, the broker's sweeper takes off every secret the store no longer holds, as a
+  deleted or renamed one, once it has gone a day without using the chain and only on a pod at the
+  committed policy head, and the broker retires a chain no secret is left on: it drops the chain
+  and refuses its sign-in from then on as a login that needs a new sign-in, without a call to
+  Slack. A chain another secret still holds is not retired. A release serves the
   chain's access token while an hour or more of it is left. Otherwise it claims the chain under the
   chain's row lock, in the transaction that read it, sends the refresh only once that claim is
   stored, and stores Slack's new pair, while the claim is still its own, before it serves it. A

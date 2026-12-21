@@ -837,7 +837,10 @@ echo "dev-broker: starting broker..." >&2
 # (see the header). The BROKER_AIRLOCK_* block is the proxy the profiles file's kind needs
 # (the header): its port, the front's URL, the stands' authority, which it signs with and trusts
 # upstream, and the github-tls stand's address; KUBERNETES_SERVICE_HOST is empty so a run in a pod
-# starts it as the local process it is.
+# starts it as the local process it is. BROKER_SLACK_TEAMS is the one Slack workspace the stack
+# serves a slack-login sign-in made in: DEV_BROKER_SLACK_TEAMS where it is set, such as a real
+# workspace's id for a sign-in made at Slack, else T0DEVSTACK, the team_id a slack-login value
+# written by hand for a stand-in Slack names.
 BROKER_DATABASE_URL="$POSTGRES_URL" \
 BROKER_PUBLIC_URL="$PUBLIC_URL" \
 BROKER_MACHINE_LOGIN_URL="http://127.0.0.1/credentials/machine" \
@@ -878,6 +881,7 @@ BROKER_AIRLOCK_CA_KEY_FILE="$CA_KEY_FILE" \
 BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE="$TEST_CA_FILE" \
 BROKER_AIRLOCK_TEST_RESOLVE="$GITHUB_RESOLVE" \
 BROKER_AIRLOCK_TEST_DIAL_ALLOW="$GITHUB_DIAL_ALLOW" \
+BROKER_SLACK_TEAMS="${DEV_BROKER_SLACK_TEAMS:-T0DEVSTACK}" \
 KUBERNETES_SERVICE_HOST='' \
 "$BROKER_BIN" > >(trap '' TERM INT; exec tee -a "$BROKER_LOG" >&2) 2>&1 &
 BROKER_PID=$!

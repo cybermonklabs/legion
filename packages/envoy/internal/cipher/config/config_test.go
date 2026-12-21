@@ -347,6 +347,36 @@ func TestKMSAppBindingSettingIsRead(t *testing.T) {
 	}
 }
 
+// TestSlackTeamsSettingIsRead: BROKER_SLACK_TEAMS names the Slack workspaces a slack-login
+// secret's sign-in may be made in, whitespace-separated ids, nil when unset. An entry that is no id
+// of Slack's, and a workspace named twice, each refuse the start, naming the setting and the entry.
+// Named revert: accept an entry of another shape, and its row loads.
+func TestSlackTeamsSettingIsRead(t *testing.T) {
+	cfg, err := Load(env(validEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SlackTeams != nil {
+		t.Fatalf("SlackTeams = %v, want nil when BROKER_SLACK_TEAMS is unset", cfg.SlackTeams)
+	}
+	e := validEnv()
+	e["BROKER_SLACK_TEAMS"] = " T012345\tE0ABC9 \n"
+	if cfg, err = Load(env(e)); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"T012345", "E0ABC9"}; !slices.Equal(cfg.SlackTeams, want) {
+		t.Fatalf("SlackTeams = %v, want %v", cfg.SlackTeams, want)
+	}
+	for _, entry := range []string{"t012345", "T012345,T067890", "T", "T012345"} {
+		e := validEnv()
+		e["BROKER_SLACK_TEAMS"] = "T012345 " + entry
+		_, err := Load(env(e))
+		if err == nil || !strings.HasPrefix(err.Error(), "BROKER_SLACK_TEAMS ") || !strings.Contains(err.Error(), entry) {
+			t.Errorf("Load(BROKER_SLACK_TEAMS with %q) = %v, want a refusal naming the setting and the entry", entry, err)
+		}
+	}
+}
+
 // TestAppOperationsBindingsAreReadFromTheirSetting: BROKER_GITHUB_APP_OPERATIONS binds each caller
 // of the App operations to the stored secret its operations are made as and the App id that
 // secret must name, whitespace-separated <caller>=<SECRET NAME>:<App id> entries; unset binds

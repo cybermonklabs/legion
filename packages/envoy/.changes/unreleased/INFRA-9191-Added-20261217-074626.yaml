@@ -1,12 +1,18 @@
 kind: Added
 body: |-
   The secret type `slack-login` serves one person's Slack OAuth sign-in. Its stored value is the
-  sign-in: `client_id`, `token_url` (a method under `https://slack.com/api/`), `refresh_token`, and
-  `access_token` with `expires_at`, `resource` and `client_secret` where the sign-in has them. Slack
-  replaces the refresh token at each refresh, so the broker keeps the sign-in's refresh chain in a
-  table of its own database (`slack_login_chains`, migration 0067), sealed under a key drawn from the
-  sign-in's refresh token. The chain is the sign-in's, named by a digest of its refresh token alone,
-  so two secrets that hold one sign-in share one chain. A release serves the chain's access token
+  sign-in: `client_id`, `token_url` (a method under `https://slack.com/api/`), `refresh_token`, the
+  `team_id` and `user_id` of the Slack workspace and user it was made in and by, and
+  `access_token` with `expires_at`, `resource` and `client_secret` where the sign-in has them. A new
+  setting, `BROKER_SLACK_TEAMS` (whitespace-separated Slack workspace ids), names the workspaces
+  the broker serves a sign-in made in: a sign-in of another workspace is refused `class=binding`
+  before Slack is asked, and unset, no `slack-login` secret is served. `GET /v1/settings` answers
+  the list as `slack_teams`. Slack replaces the refresh token at each refresh, so the broker keeps
+  the sign-in's refresh chain in a table of its own database (`slack_login_chains`, migration
+  0067), sealed under a key drawn from the seed's refresh token. The chain is the sign-in's, named
+  by a digest of that token, and a secret joins it only while it has never been refreshed: a secret
+  that first brings the seed after the first refresh is refused as a login that needs a new
+  sign-in. A release serves the chain's access token
   while an hour or more is left; it refreshes for no other reason. Otherwise it claims the chain in
   `slack_login_refreshes`, under the chain's row lock in the transaction that read it, sends the
   refresh only once that claim is stored, holding no database connection meanwhile, and stores
@@ -38,24 +44,29 @@ body: |-
   had too little time left for a refresh and the broker served its stored access token, which has
   not expired`. Each stored refresh is logged `broker: a Slack login was refreshed`. The chain's
   transactions name READ COMMITTED and are ended by the database after 75 seconds idle. A new
-  sign-in starts a chain
-  of its own; a use of a secret takes the secret off the other chains it used that nothing has
-  seeded or refreshed for a day (`slack_login_chain_sources`), and a chain no secret is left on is
-  retired: its sign-in is refused from then on as a login that needs a new sign-in, with no call to
-  Slack. The local stack points the minter at a stand-in with `BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL`,
-  which a production start refuses.
+  sign-in starts a chain of its own; a use of a secret takes the secret off the other chains it used
+  that nothing has seeded or refreshed for a day (`slack_login_chain_sources`), the broker's sweeper
+  takes off each secret the store no longer holds a day after its last use of the chain (logged `broker sweeper: retired the Slack login
+  chains no secret holds`), and a chain no secret is left on is retired: its sign-in is refused from
+  then on as a login that needs a new sign-in, with no call to Slack. The local stack points the
+  minter at a stand-in with `BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL`, which a production start
+  refuses.
   `agent-secrets secret create --type slack-login --slack-client-id <client id>` and
   `secret set NAME --slack-client-id <client id>` run Slack's OAuth sign-in with PKCE and store it;
   `--slack-redirect-uri` names the loopback redirect the app lists
   (`http://localhost:3118/callback` by default). Without `--slack-client-id`, the value is read from
-  standard input as every typed value is. A sign-in Slack completes after the create's window is
-  not stored: the form revokes the access token Slack issued with `auth.revoke` and says whether
-  that worked.
+  standard input as every typed value is. A broker that names no `slack_teams` refuses the sign-in
+  before a link is printed. The listener ignores a redirect that does not carry the link's state, so
+  a forged one ends nothing. A sign-in made in a workspace the broker does not serve, and one Slack
+  completes after the create's window, is not stored: the form revokes the access token Slack
+  issued with `auth.revoke` and says whether that worked. `secret show` of a `slack-login` secret
+  prints its Slack user and workspace (`slack_user`, `slack_team`).
   A release whose caller went away now writes its `broker: mint failed` line whenever the failure is
   not one the caller's leaving made: a refusal the minter makes before any call, an upstream's
   answer, and every failure of a `slack-login` refresh, which runs on past its caller to the
   release's bound and 15 seconds more. A call the caller's leaving cut short, in an attempt or in
-  the wait before the next one, still writes no line and is counted `cancelled`.
+  the wait before the next one, still writes no line and is counted `cancelled`; a `github-app-kms`
+  signature at Cloud KMS that the caller's leaving cut short writes no line either.
 time: 2026-12-17T07:46:26Z
 custom:
   Issue: INFRA-9191

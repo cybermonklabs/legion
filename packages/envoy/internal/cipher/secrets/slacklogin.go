@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -91,7 +92,9 @@ type SlackLoginChains interface {
 	// WithSlackLoginChain runs decide on the sealed chain under a lock that no other use of that
 	// chain, in any broker process, holds at the same time, having first stored seed as that chain
 	// where none is stored. source is the stored secret whose release uses it. sealed is nil where
-	// the store retired the chain. A use that finds another use's refresh in flight waits for it,
+	// the store retired the chain, or where source is not on a chain that has been refreshed: a
+	// source joins a chain only while it is still its seed, whose refresh token is then Slack's live
+	// one. A use that finds another use's refresh in flight waits for it,
 	// for half of what is left of ctx's time, and past that runs decide with refreshElsewhere set,
 	// when decide may not refresh. decide answers nil to leave the chain as it read it, or the
 	// refresh to make: the store claims the chain for it under the lock, and runs it only once the
@@ -108,11 +111,14 @@ type SlackLoginChains interface {
 // seed: Slack rotates the refresh token at each refresh and the token Slack replaced works no
 // more, so the chain lives in Chains, where one refresh at a time replaces it, and never in the
 // secret store, which only the secret's owner writes. Chains names the chain by a digest of the
-// sign-in's refresh token alone, so two stored secrets that hold one sign-in, as a copy made to
-// rename a secret does, share its chain and never refresh one refresh token apart, and a new
-// sign-in stored over the old one starts a chain of its own. It keeps the chain sealed with
-// AES-256-GCM under a key drawn from that refresh token (HKDF-SHA256): the secret store's key
-// protects the chain too, and the broker's database alone opens nothing.
+// sign-in's refresh token alone, so two stored secrets that hold one sign-in and first used it
+// before its first refresh share its chain and never refresh one refresh token apart; a secret
+// that first brings the sign-in after that refresh gets nothing of it, since the refresh token it
+// holds is one Slack has replaced, and needs a new sign-in. A new sign-in stored over the old one
+// starts a chain of its own. It keeps the chain sealed with AES-256-GCM under a key drawn from that
+// refresh token (HKDF-SHA256), so the broker's database alone opens nothing; the database and a copy
+// of the seed together do, which is why a chain is joined only before its first refresh and retired
+// once no stored secret holds it.
 //
 // A release reads the chain under its lock and serves its access token while SlackLoginRefreshMargin
 // or more of the token's life is left. Otherwise it claims the chain under that lock, refreshes it
@@ -138,14 +144,20 @@ type SlackLoginChains interface {
 // case (SlackLoginRotationLostMessage), and the next release refreshes once more with the replaced
 // refresh token, which only that grace period, whose length Slack does not publish, lets through.
 //
-// TokenURL, when set, is where every chain is refreshed in place of the stored token_url, as the
-// local stack points the minter at a stand-in Slack; HTTP is the client it refreshes through (the
-// minters' own when nil), which follows no redirect, since the refresh carries the refresh token
-// and any client secret; Now is its clock, Retry the policy its refresh is retried under, and Log
-// the logger of its refresh lines (slog's default when nil). It is used by pointer: it keeps the
-// gate of each chain it has served.
+// Teams is the Slack workspaces, by id, the deployment expects a sign-in to be made in
+// (BROKER_SLACK_TEAMS): a value whose team_id is none of them is refused with ErrMintNotBound
+// before its chain is read or Slack is asked, and with no Teams every value is. Someone who reads
+// the sign-in link `agent-secrets` prints can approve it with their own Slack account; one of
+// another workspace is refused here as at the form, and one of the same workspace is named by its
+// user in `agent-secrets secret show`. TokenURL, when set, is where every chain is refreshed in
+// place of the stored token_url, as the local stack points the minter at a stand-in Slack; HTTP is
+// the client it refreshes through (the minters' own when nil), which follows no redirect, since
+// the refresh carries the refresh token and any client secret; Now is its clock, Retry the policy
+// its refresh is retried under, and Log the logger of its refresh lines (slog's default when nil).
+// It is used by pointer: it keeps the gate of each chain it has served.
 type SlackLogin struct {
 	Chains   SlackLoginChains
+	Teams    []string
 	TokenURL string
 	HTTP     *http.Client
 	Now      func() time.Time
@@ -222,6 +234,9 @@ func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 		return Minted{}, err
 	}
 	signIn := parsed.SlackLogin
+	if !slices.Contains(m.Teams, signIn.TeamID) {
+		return Minted{}, fmt.Errorf("%w: this Slack login was made in the Slack workspace %s, which BROKER_SLACK_TEAMS does not name", ErrMintNotBound, signIn.TeamID)
+	}
 	keys := slackKeysOf(signIn.RefreshToken)
 	seed, err := keys.seal(slackChain{Access: signIn.AccessToken, Refresh: signIn.RefreshToken, Expires: signIn.Expires})
 	if err != nil {
@@ -255,7 +270,7 @@ func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 	var failure, short, unserved error
 	err = m.Chains.WithSlackLoginChain(work, req.Source, keys.chain, seed, func(sealed []byte, refreshElsewhere bool) (func(context.Context) ([]byte, error), error) {
 		if sealed == nil {
-			return nil, fmt.Errorf("%w: the broker retired this Slack login's chain, which no secret had used for a day, so the login needs a new sign-in", ErrMintRefused)
+			return nil, fmt.Errorf("%w: the broker holds no chain of this Slack login that this secret may use: the chain was retired, as one no secret holds is, or was refreshed before this secret first used it, so the refresh token this secret holds is one Slack has replaced; the login needs a new sign-in", ErrMintRefused)
 		}
 		current, err := keys.open(sealed)
 		if err != nil {

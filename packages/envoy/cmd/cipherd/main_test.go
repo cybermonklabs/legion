@@ -491,10 +491,12 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 }
 
 // TestTheSlackLoginMinterRefreshesAtTheLocalStacksStandInAndKeepsItsChainInTheStore: the
-// slack-login minter newRequestMachine builds keeps its chains in the broker's own store and
-// refreshes at the endpoint BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL names, in place of the Slack method
-// the stored value names. A minter given no store would keep no chain, and one that kept Slack's
-// own endpoint would send the local stack's refresh to the internet.
+// slack-login minter newRequestMachine builds keeps its chains in the broker's own store, serves
+// a sign-in made in a workspace BROKER_SLACK_TEAMS names alone, and refreshes at the endpoint
+// BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL names, in place of the Slack method the stored value names.
+// A minter given no store would keep no chain, one given no workspaces would serve every sign-in
+// or none, and one that kept Slack's own endpoint would send the local stack's refresh to the
+// internet.
 func TestTheSlackLoginMinterRefreshesAtTheLocalStacksStandInAndKeepsItsChainInTheStore(t *testing.T) {
 	t.Parallel()
 	var refreshes atomic.Int32
@@ -519,6 +521,7 @@ func TestTheSlackLoginMinterRefreshesAtTheLocalStacksStandInAndKeepsItsChainInTh
 			"BROKER_SIGNIN_CLIENT_SECRET_FILE":    signInClientSecretFile(t),
 			"BROKER_SIGNIN_DOMAIN":                ciphertest.SignInDomain,
 			"BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL": slack.URL + "/api/oauth.v2.user.access",
+			"BROKER_SLACK_TEAMS":                  "T012345 T067890",
 		}[name]
 	})
 	if err != nil {
@@ -526,12 +529,16 @@ func TestTheSlackLoginMinterRefreshesAtTheLocalStacksStandInAndKeepsItsChainInTh
 	}
 	st := storetest.Open(t)
 	m := newRequestMachine(cfg, st, nil, nil, nil, nil, nil, nil, nil, nil)
-	const value = `{"client_id":"1111.2222","token_url":"https://slack.com/api/oauth.v2.user.access","ref` + `resh_token":"seed-refresh"}`
+	const value = `{"client_id":"1111.2222","token_url":"https://slack.com/api/oauth.v2.user.access","ref` + `resh_token":"seed-refresh","team_id":"T012345","user_id":"U12345"}`
 	for range 2 {
 		minted, err := m.Minters[policy.TypeSlackLogin](t.Context(), secrets.MintRequest{Name: "SLACK_LOGIN", Source: "SLACK_LOGIN", Type: policy.TypeSlackLogin, HumanTier: true, Value: value})
 		if err != nil || minted.Value != "stand-in-access" {
 			t.Fatalf("the slack-login minter answered a value of %d bytes, %v; want the stand-in's access token", len(minted.Value), err)
 		}
+	}
+	other := strings.Replace(value, "T012345", "T999999", 1)
+	if minted, err := m.Minters[policy.TypeSlackLogin](t.Context(), secrets.MintRequest{Name: "SLACK_OTHER", Source: "SLACK_OTHER", Type: policy.TypeSlackLogin, Value: other}); minted.Value != "" || secrets.MintErrorClass(err) != "binding" {
+		t.Fatalf("a sign-in of a workspace BROKER_SLACK_TEAMS does not name = a value of %d bytes, %v; want refused as binding", len(minted.Value), err)
 	}
 	var chains int
 	if err := st.Pool.QueryRow(t.Context(), `select count(*) from slack_login_chains c join slack_login_chain_sources s on s.chain = c.chain

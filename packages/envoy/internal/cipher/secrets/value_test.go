@@ -78,6 +78,9 @@ func refusedValues(t *testing.T) []refusedValue {
 		{"slack-login", "an expiry that is no time", slackValue(t, map[string]any{"expires_at": leak}), "Slack login secret names an access_token and its expires_at, an RFC 3339 time, together or not at all"},
 		{"slack-login", "an expiry with no access_token", slackValue(t, map[string]any{"acc" + "ess_token": nil}), "Slack login secret names an access_token and its expires_at, an RFC 3339 time, together or not at all"},
 		{"slack-login", "a resource that is no https URL", slackValue(t, map[string]any{"resource": leak}), "Slack login secret's resource, when it names one, is an absolute https URL"},
+		{"slack-login", "no team_id", slackValue(t, map[string]any{"team_id": nil}), "Slack login secret needs the team_id and user_id of the Slack workspace and user it was made in"},
+		{"slack-login", "no user_id", slackValue(t, map[string]any{"user_id": nil}), "Slack login secret needs the team_id and user_id of the Slack workspace and user it was made in"},
+		{"slack-login", "a team_id not of Slack's shape", slackValue(t, map[string]any{"team_id": leak}), "Slack login secret needs the team_id and user_id of the Slack workspace and user it was made in"},
 	}
 }
 

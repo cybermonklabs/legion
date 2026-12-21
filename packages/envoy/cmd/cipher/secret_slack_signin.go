@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
@@ -113,6 +115,19 @@ func (s *slackSignInFlags) checkType(secretType, whose string) error {
 	return usageErr{fmt.Errorf("--slack-client-id stores a Slack sign-in, which a %s secret alone holds, and %s names %s", policy.TypeSlackLogin, whose, secretType)}
 }
 
+// checkTeams refuses a sign-in through a broker that names no Slack workspace it serves a sign-in
+// made in (Settings.SlackTeams, BROKER_SLACK_TEAMS): it would serve nothing the form stored. The
+// forms call it before they write anything, and slackSignIn again before it prints a link.
+func (s *slackSignInFlags) checkTeams(teams []string) error {
+	if !s.signsIn() || len(teams) > 0 {
+		return nil
+	}
+	return errNoSlackTeams
+}
+
+// errNoSlackTeams is checkTeams' refusal.
+var errNoSlackTeams = errors.New("the broker names no Slack workspace it serves a sign-in made in (its BROKER_SLACK_TEAMS), so it would serve none: nothing was signed in or written. Ask the broker's operator to name the workspace")
+
 // args are the two flags as the command line named them, for the command line a failure names to
 // run again; none where the form reads a value.
 func (s *slackSignInFlags) args() []string {
@@ -128,11 +143,12 @@ func (s *slackSignInFlags) args() []string {
 
 // value is the value the form stores for the secret name: the Slack sign-in (slackSignIn) where the
 // command line named --slack-client-id, and otherwise the value readSecretValue reads. rerun is the
-// form's command line, which a failure names to run again, and deadline when the form stops
-// waiting, the zero time for never.
-func (s *slackSignInFlags) value(form, name, rerun string, deadline time.Time, stderr io.Writer) (string, error) {
+// form's command line, which a failure names to run again, teams the Slack workspaces the broker
+// serves a sign-in made in (Settings.SlackTeams), and deadline when the form stops waiting, the
+// zero time for never.
+func (s *slackSignInFlags) value(form, name, rerun string, teams []string, deadline time.Time, stderr io.Writer) (string, error) {
 	if s.signsIn() {
-		return slackSignIn(form, s.clientID, s.redirectURI, rerun, deadline, stderr)
+		return slackSignIn(form, s.clientID, s.redirectURI, rerun, teams, deadline, stderr)
 	}
 	return readSecretValue(name, rerun, deadline, stderr)
 }
@@ -140,12 +156,23 @@ func (s *slackSignInFlags) value(form, name, rerun string, deadline time.Time, s
 // slackSignIn signs in to Slack with the app clientID and answers the sign-in as a slack-login
 // secret's value. It prints, on stderr, a link to Slack's authorization that carries an S256
 // challenge of a verifier it draws and a state of its own, and waits for the address Slack sends
-// the browser back to, whichever comes first: a GET the listener at redirectURI takes, or that
-// address pasted into standard input (awaitSlackRedirect). It then trades the code the address
-// carries for the sign-in (exchangeSlackCode). A redirect it cannot listen at leaves the paste, and
-// says so. A sign-in Slack answers once deadline has passed is not stored, and the access token
-// Slack issued for it is revoked (revokeSlackToken), which stderr says.
-func slackSignIn(form, clientID, redirectURI, rerun string, deadline time.Time, stderr io.Writer) (string, error) {
+// the browser back to, whichever comes first: a GET the listener at redirectURI takes with this
+// sign-in's state, or that address pasted into standard input (awaitSlackRedirect). A GET with
+// another state is answered and ignored, so a page or process that sends the listener a forged
+// redirect ends nothing. It then trades the code the address carries for the sign-in
+// (exchangeSlackCode). A redirect it cannot listen at leaves the paste, and says so.
+//
+// teams is the Slack workspaces the broker serves a sign-in made in: with none, the form refuses
+// before it prints a link, since the broker would serve nothing it stored. Whoever reads the link
+// can approve it with their own Slack account, so a sign-in made in another workspace is not
+// stored, and the access token Slack issued for it is revoked (revokeSlackToken); the one stored
+// is named by its user and workspace on stderr, as `secret show` names it after. A sign-in Slack
+// answers once deadline has passed is not stored either, and its access token is revoked; stderr
+// says so.
+func slackSignIn(form, clientID, redirectURI, rerun string, teams []string, deadline time.Time, stderr io.Writer) (string, error) {
+	if len(teams) == 0 {
+		return "", errNoSlackTeams
+	}
 	if err := disableCoreDumps(); err != nil {
 		return "", err
 	}
@@ -168,7 +195,7 @@ func slackSignIn(form, clientID, redirectURI, rerun string, deadline time.Time, 
 	listening := err == nil
 	way := "let the browser come back to " + redirectURI + ", or paste here the address the browser was sent to"
 	if listening {
-		server := slackRedirectServer(path, redirected)
+		server := slackRedirectServer(path, state, redirected)
 		go func() { _ = server.Serve(listener) }()
 		defer server.Close()
 	} else {
@@ -191,17 +218,25 @@ func slackSignIn(form, clientID, redirectURI, rerun string, deadline time.Time, 
 	if err != nil {
 		return "", err
 	}
-	// A create stores no value once the broker has stopped holding its secret as waiting for one,
-	// as readSecretValue refuses a value read whole after the deadline. Nothing then holds the
-	// sign-in, so its access token is revoked rather than left live until it expires.
-	if !deadline.IsZero() && !promptClock.Now().Before(deadline) {
+	// revoked says what became of the access token Slack issued for a sign-in the form does not
+	// store: nothing then holds it, so it is revoked rather than left live until it expires.
+	revoked := func() string {
 		if err := revokeSlackToken(signIn.AccessToken); err != nil {
-			fmt.Fprintf(stderr, "agent-secrets %s: Slack answered the trade of the code after the create's window, and the revoke of the access token it issued failed (%v), so that token stays live until it expires\n", form, err)
-		} else {
-			fmt.Fprintf(stderr, "agent-secrets %s: Slack answered the trade of the code after the create's window, so the access token it issued is revoked\n", form)
+			return fmt.Sprintf("and the revoke of the access token it issued failed (%v), so that token stays live until it expires", err)
 		}
+		return "so the access token it issued is revoked"
+	}
+	if !slices.Contains(teams, signIn.TeamID) {
+		return "", fmt.Errorf("the sign-in was made in the Slack workspace %s, which the broker does not serve (it serves %s), so nothing was stored, %s; sign in to one of those workspaces, then run %s again",
+			signIn.TeamID, strings.Join(teams, ", "), revoked(), rerun)
+	}
+	// A create stores no value once the broker has stopped holding its secret as waiting for one,
+	// as readSecretValue refuses a value read whole after the deadline.
+	if !deadline.IsZero() && !promptClock.Now().Before(deadline) {
+		fmt.Fprintf(stderr, "agent-secrets %s: Slack answered the trade of the code after the create's window, %s\n", form, revoked())
 		return "", valueTimedOut(rerun)
 	}
+	fmt.Fprintf(stderr, "Signed in to Slack as the user %s, in the workspace %s.\n", signIn.UserID, signIn.TeamID)
 	return secrets.EncodeSlackLogin(signIn)
 }
 
@@ -222,27 +257,44 @@ func slackRedirect(redirectURI string) (listenAt, path string, err error) {
 	return net.JoinHostPort("127.0.0.1", strconv.FormatUint(port, 10)), parsed.Path, nil
 }
 
-// slackRedirectServer answers a GET of path, the redirect's, with slackRedirectPage and sends its
-// query to redirected, the first one alone; any other request is answered 404 and ends nothing,
-// such as a browser's ask for a favicon. The page goes out whole, with its length, before the query
-// is sent, so the form may close the server once it has the query.
-func slackRedirectServer(path string, redirected chan<- url.Values) *http.Server {
+// slackForeignRedirectPage is what the listener answers a GET of the redirect that does not carry
+// this sign-in's state.
+const slackForeignRedirectPage = "agent-secrets did not take this address: it is not an answer to the sign-in the terminal waits on, which waits on.\n"
+
+// slackRedirectServer answers a GET of path, the redirect's, that carries state with
+// slackRedirectPage and sends its query to redirected, the first one alone. A GET of path with
+// another state, or none, is no answer to this sign-in: any web page or local process can send one
+// to a port on the loopback, so it is answered 400 with slackForeignRedirectPage and ends nothing,
+// and the form waits on. Any other request is answered 404 and ends nothing, such as a browser's
+// ask for a favicon. The page goes out whole, with its length, before the query is sent, so the
+// form may close the server once it has the query.
+func slackRedirectServer(path, state string, redirected chan<- url.Values) *http.Server {
 	return &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != path {
 			http.NotFound(w, r)
 			return
 		}
+		query := r.URL.Query()
+		page, status := slackRedirectPage, http.StatusOK
+		ours := subtle.ConstantTimeCompare([]byte(query.Get("state")), []byte(state)) == 1
+		if !ours {
+			page, status = slackForeignRedirectPage, http.StatusBadRequest
+		}
 		header := w.Header()
 		header.Set("Content-Type", "text/plain; charset=utf-8")
-		header.Set("Content-Length", strconv.Itoa(len(slackRedirectPage)))
+		header.Set("Content-Length", strconv.Itoa(len(page)))
 		header.Set("Cache-Control", "no-store")
 		header.Set("Connection", "close")
-		_, _ = io.WriteString(w, slackRedirectPage)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, page)
 		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
 		}
+		if !ours {
+			return
+		}
 		select {
-		case redirected <- r.URL.Query():
+		case redirected <- query:
 		default:
 		}
 	})}
@@ -342,13 +394,19 @@ type slackCodeAnswer struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	ExpiresIn    int64  `json:"expires_in"`
+	UserID       string `json:"user_id"`
+	Team         struct {
+		ID string `json:"id"`
+	} `json:"team"`
 }
 
 // exchangeSlackCode trades code at slackTokenURL, under the verifier the link's challenge was drawn
 // from and the redirect the link named, and answers the sign-in: the access token, which expires
-// expires_in seconds from before the call, and the refresh token. Slack answers a refusal 200 with
-// "ok": false and its code, which the error names. An answer with no refresh token is refused: the
-// broker serves a slack-login secret from the refresh chain it keeps, which needs one.
+// expires_in seconds from before the call, the refresh token, and the user and workspace Slack
+// names it was made by and in. Slack answers a refusal 200 with "ok": false and its code, which
+// the error names. An answer with no refresh token is refused: the broker serves a slack-login
+// secret from the refresh chain it keeps, which needs one. So is one whose user_id or team id is
+// no id of Slack's (secrets.SlackID), which is not printed.
 func exchangeSlackCode(clientID, redirectURI, code, verifier, rerun string) (secrets.SlackLoginValue, error) {
 	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirectURI}, "client_id": {clientID}, "code_verifier": {verifier}, "resource": {slackResource}}
 	request, err := http.NewRequest(http.MethodPost, slackTokenURL, strings.NewReader(form.Encode()))
@@ -383,8 +441,10 @@ func exchangeSlackCode(clientID, redirectURI, code, verifier, rerun string) (sec
 		return secrets.SlackLoginValue{}, fmt.Errorf("the answer to the trade of the code at Slack holds no access token, so nothing was stored; run %s again", rerun)
 	case answer.RefreshToken == "":
 		return secrets.SlackLoginValue{}, fmt.Errorf("the answer to the trade of the code at Slack holds no refresh token: the Slack app does not rotate its tokens, and the broker serves a slack-login secret only from a sign-in it can refresh, so nothing was stored; turn on token rotation in the app's OAuth settings, then run %s again", rerun)
+	case !secrets.SlackID(answer.UserID) || !secrets.SlackID(answer.Team.ID):
+		return secrets.SlackLoginValue{}, fmt.Errorf("the answer to the trade of the code at Slack names no Slack user and workspace of Slack's form (not printed), so nothing was stored; run %s again", rerun)
 	}
-	signIn := secrets.SlackLoginValue{ClientID: clientID, TokenURL: slackTokenMethod, Resource: slackResource, RefreshToken: answer.RefreshToken, AccessToken: answer.AccessToken}
+	signIn := secrets.SlackLoginValue{ClientID: clientID, TokenURL: slackTokenMethod, Resource: slackResource, RefreshToken: answer.RefreshToken, AccessToken: answer.AccessToken, TeamID: answer.Team.ID, UserID: answer.UserID}
 	if answer.ExpiresIn > 0 {
 		signIn.Expires = asked.Add(time.Duration(answer.ExpiresIn) * time.Second)
 	}
@@ -445,4 +505,32 @@ func slackErrorCode(code string) string {
 		return code
 	}
 	return "a code that is not of the shape of Slack's (not printed)"
+}
+
+// slackSignInOf is the Slack user and workspace, by id, the sign-in that the slack-login secret
+// name holds at source was made by and in, which show prints. Neither is secret, and nothing else
+// of the value leaves this function. The value holds the sign-in's refresh token, so core dumps
+// are turned off before it is read, as every form that holds a value turns them off. A value the
+// store will not read, or that does not decode, answers neither, and stderr says why in words that
+// quote nothing of the value; so does a process whose core dumps cannot be turned off.
+func slackSignInOf(s *secretSession, source, name, form string, stderr io.Writer) (user, team string) {
+	if err := disableCoreDumps(); err != nil {
+		fmt.Fprintf(stderr, "agent-secrets %s: %s's Slack user is not named: %v\n", form, name, err)
+		return "", ""
+	}
+	value, err := s.backend.Read(s.ctx, source, secretstore.ReadOptions{IncludeDeleted: true})
+	switch {
+	case err != nil && s.backend.AccessDenied(err):
+		fmt.Fprintf(stderr, "agent-secrets %s: %s's Slack user is not named: the store refused this sign-in the read of its value, which needs %s\n", form, name, s.backend.ValueReadPermission())
+		return "", ""
+	case err != nil:
+		fmt.Fprintf(stderr, "agent-secrets %s: %s's Slack user is not named: the read of its value failed: %v\n", form, name, err)
+		return "", ""
+	}
+	parsed, err := secrets.ParseValue(policy.TypeSlackLogin, value)
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-secrets %s: %s's Slack user is not named: %v\n", form, name, err)
+		return "", ""
+	}
+	return parsed.SlackLogin.UserID, parsed.SlackLogin.TeamID
 }

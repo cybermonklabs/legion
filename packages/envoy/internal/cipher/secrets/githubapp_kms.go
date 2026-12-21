@@ -143,7 +143,14 @@ func (m GitHubApp) signKMSJWT(ctx context.Context, mint *mintRetry, source strin
 	signedAt := m.now()
 	token, err := githubappjwt.SignWith(ctx, secret.AppID, k.Signers.Signer(secret.KeyVersion), signedAt)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w: github app %s: sign the App's JSON Web Token with Cloud KMS key version %s: %w", ErrMintUpstream, ErrKMSUnsigned, secret.AppID, secret.KeyVersion, err)
+		err = fmt.Errorf("%w: %w: github app %s: sign the App's JSON Web Token with Cloud KMS key version %s: %w", ErrMintUpstream, ErrKMSUnsigned, secret.AppID, secret.KeyVersion, err)
+		// Cloud KMS's client names the gRPC code of a call its caller cancelled in text alone, so
+		// the caller's leaving is wrapped here, as mintTransportError's cancelled is for an HTTP
+		// call: the release tells it from Cloud KMS's own failure and writes no failure line.
+		if errors.Is(ctx.Err(), context.Canceled) {
+			err = &callerLeftError{err: err}
+		}
+		return "", err
 	}
 	if !checked {
 		if err := m.checkApp(ctx, mint, token, secret); err != nil {
