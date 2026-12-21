@@ -364,7 +364,7 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 						t.Errorf("#1 rank = %+v, want known=%t without an issue", pr.Rank, tc.known)
 					}
 					ready := mergebot.Ready(pr, mergewindow.Admission{Kind: mergewindow.Free}, mergebot.IssueResults{Read: true},
-						snapshot.RequiredChecks, snapshot.DefaultBranch, snapshot.ApprovalCheck)
+						snapshot.RequiredChecks, snapshot.Rules.CheckApps, snapshot.DefaultBranch, snapshot.ApprovalCheck)
 					if got := string(ready.Reason); got != tc.reason || ready.Ready != (tc.reason == "") {
 						t.Errorf("#1 readiness = %+v, want reason %q", ready, tc.reason)
 					}
