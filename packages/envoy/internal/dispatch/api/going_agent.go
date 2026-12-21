@@ -296,7 +296,8 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	}
 	if len(run.History) != 0 {
 		checked := make(map[string]bool)
-		for _, step := range run.History {
+		for i := range run.History {
+			step := &run.History[i]
 			if step.Kind != agentwire.StepTool {
 				continue
 			}
@@ -307,14 +308,17 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 			}
 			var roster []byte
 			if tool == going.ReadRoster {
-				// Older tool steps return their note and no body. Only a body that goes to
-				// the worker can expose a saved roster.
+				const rosterNote = "Read the roster"
+				// A worker note can copy result text even when the projected body is absent.
 				if len(step.Body) == 0 {
+					step.Note = rosterNote
 					continue
 				}
 				saved, err := agentwire.ReadSavedResult(step.Body)
 				if err == nil && len(saved.Body) == 0 && !saved.Shortened && !saved.Counted {
-					continue // The agents route can be cut before any filtered roster is returned.
+					// An empty result has no roster to check, but its note may still carry data.
+					step.Note = rosterNote
+					continue
 				}
 				if err != nil || saved.Cut || saved.Shortened {
 					refusal := goingAgentRefusal(agentwire.CodeCallRefused, "saved roster evidence is incomplete or unreadable")
