@@ -125,7 +125,10 @@ func TestHistoryThroughFork(t *testing.T) {
 			t.Errorf("history chunks %s = %+v, %v; want %q", input, res, err, want)
 		}
 	}
-	chunks(t, &session{d: &Driver{cfg: Config{Log: r.log}}, id: source}, `{"call_id":"late-call","from_chunk":0,"to_chunk":1}`, "output beyond fork point")
+	root := &session{d: &Driver{cfg: Config{Log: r.log}}, id: source}
+	chunks(t, root, `{"call_id":"late-call","from_chunk":0,"to_chunk":1}`, "output beyond fork point")
+	chunks(t, root, `{"call_id":"no-such-call","from_chunk":0,"to_chunk":1}`, "")
+	chunks(t, root, `{"call_id":"late-call","from_chunk":1,"to_chunk":2}`, "")
 
 	read := func(t *testing.T, sid uuid.UUID, owners []uuid.UUID, abandoned []int64) *session {
 		t.Helper()
@@ -188,6 +191,22 @@ func TestHistoryThroughFork(t *testing.T) {
 		}
 		s := &session{d: &Driver{cfg: Config{Log: r.log}}, id: reused, head: head}
 		chunks(t, s, `{"call_id":"same-call","from_chunk":0,"to_chunk":1}`, "")
+	})
+	t.Run("forks below and at an inherited plan", func(t *testing.T) {
+		for _, tc := range []struct {
+			point int64
+			want  string
+		}{{1, ""}, {2, "inherited output"}} {
+			t.Run(fmt.Sprintf("seq_%d", tc.point), func(t *testing.T) {
+				id := forkAt(fork, tc.point)
+				head, err := r.log.Head(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := &session{d: &Driver{cfg: Config{Log: r.log}}, id: id, head: head}
+				chunks(t, s, `{"call_id":"same-call","from_chunk":0,"to_chunk":1}`, tc.want)
+			})
+		}
 	})
 	t.Run("rewound fork", func(t *testing.T) {
 		rewind(fork, 12, 2) // cut inherited events too; checkpoint 14 is not abandoned

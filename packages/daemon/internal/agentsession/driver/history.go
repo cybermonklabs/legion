@@ -79,9 +79,6 @@ func (s *session) Abandoned(ctx context.Context, from, to int64) ([]int64, error
 func (s *session) Chunks(ctx context.Context, callID string, from, to int) ([]byte, error) {
 	log := s.log()
 	sid, fork := s.id, s.head.Spec.Fork
-	if fork == nil {
-		return log.Chunks(ctx, sid, callID, from, to)
-	}
 	at := int64(math.MaxInt64)
 	for {
 		// Call IDs are local to a log. A nearer call still owns its ID when it has no chunks.
