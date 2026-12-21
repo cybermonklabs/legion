@@ -101,6 +101,20 @@ function rowIds(): string[] {
   );
 }
 
+test("a waiting thread offers Dismiss in the opened item, not in its compact row", async () => {
+  const user = userEvent.setup();
+  renderInbox(seeded([replyRow("c1")]));
+  await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
+
+  const row = document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]');
+  if (row === null) throw new Error("the seeded thread row is missing");
+  expect(within(row).queryByRole("button", { name: /^Dismiss/ })).toBeNull();
+
+  await user.click(row);
+  const item = await screen.findByTestId("inbox-reading-view");
+  expect(within(item).getByRole("button", { name: /^Dismiss/ })).toBeInTheDocument();
+});
+
 test("the body names either the rows with what the page drew in each or the list's narrowing with its read mark", () => {
   // A dismissal names every row it changes with what the page drew in it, per kind: a Reply
   // row's own version, and an Agent row's newest session reply with the ids it drew as unread,
