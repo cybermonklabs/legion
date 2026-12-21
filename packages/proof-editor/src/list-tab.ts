@@ -364,6 +364,7 @@ export const listTabPlugin = $prose((ctx) => {
         const tr = moveSelectedItems(state, selection, commands, event.shiftKey);
         if (!tr) return false;
         if (!tr.docChanged) return true;
+        if (!event.shiftKey) tr.setSelection(TextSelection.atStart(tr.doc));
         dispatchListKey(view, closeHistory(tr));
         return true;
       },
