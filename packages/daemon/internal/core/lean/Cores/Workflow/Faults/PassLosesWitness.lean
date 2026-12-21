@@ -89,7 +89,9 @@ theorem gate_keeps_written_verifier :
 #guard_msgs in #print axioms control
 /-- info: 'Workflow.Faults.PassLosesWitness.copy_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms copy_keeps
-/-- info: 'Workflow.Faults.PassLosesWitness.gate_keeps_written_verifier' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Faults.PassLosesWitness.gate_keeps_written_verifier' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
 #guard_msgs in #print axioms gate_keeps_written_verifier
 
 end Workflow.Faults.PassLosesWitness
