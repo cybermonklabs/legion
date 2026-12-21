@@ -1017,9 +1017,9 @@ func TestR4NativeRoleWakeDrawsBindByTheReportEachCarries(t *testing.T) {
 	}
 }
 
-// post posts kind on rr's issue to rr's role in aside mode, as a person, and returns the post's id
-// and the Dispatch lines its request logged.
-func (rr *r4NativeRoleRig) post(t *testing.T, h *identifierRefusalsHarness, kind r4NativePostKind, text string) (string, []string) {
+// post posts kind on rr's issue to rr's role in aside mode, as a person, and returns the post's id,
+// its answer whole (r4NativeObservedSend) and the Dispatch lines its request logged.
+func (rr *r4NativeRoleRig) post(t *testing.T, h *identifierRefusalsHarness, kind r4NativePostKind, text string) (string, identifierObservedAnswer, []string) {
 	t.Helper()
 	s := rr.eph.Stack
 	body := map[string]any{"body": text, "delivery": "aside"}
@@ -1029,7 +1029,7 @@ func (rr *r4NativeRoleRig) post(t *testing.T, h *identifierRefusalsHarness, kind
 		body["target"] = "role:" + rr.role
 	}
 	encoded, _ := json.Marshal(body)
-	ans, _, lines := s.sendBuilt(t, identifierBuiltRequest{
+	ans, observed, lines := r4NativeObservedSend(t, s, identifierBuiltRequest{
 		Method:     http.MethodPost,
 		Path:       "/api/v1/issues/" + rr.issue + "/" + kind.path,
 		Body:       string(encoded),
@@ -1045,7 +1045,7 @@ func (rr *r4NativeRoleRig) post(t *testing.T, h *identifierRefusalsHarness, kind
 	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
 		t.Fatalf("%s decode created %s id: err=%v", s.Role, kind.name, err)
 	}
-	return out.ID, lines
+	return out.ID, observed, lines
 }
 
 // settled waits for attempt 1 of kind's post id to leave pending, and returns its state, session
@@ -1260,12 +1260,13 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 		rr.setAnswering(true)
 		kept := true
 		var states []string
-		posts := map[string]*identifierRequestEffectDelta{}
+		posts := map[string]identifierObservedAnswer{}
 		for _, kind := range r4NativePostKinds {
 			window := beginR4Window(t, s.Pool, side+" role post")
-			id, _ := rr.post(t, h, kind, "kept for the role's next holder")
+			id, observed, _ := rr.post(t, h, kind, "kept for the role's next holder")
 			state, session, _ := rr.settled(t, kind, id)
-			posts[kind.name] = r4WindowRoute(window.end(t), http.MethodPost, "/api/v1/issues/"+rr.issue+"/"+kind.path)
+			observed.RequestEffects = r4WindowRoute(window.end(t), http.MethodPost, "/api/v1/issues/"+rr.issue+"/"+kind.path)
+			posts[kind.name] = observed
 			out.ids[kind.name] = id
 			states = append(states, fmt.Sprintf("%s=%s", kind.name, state))
 			kept = kept && state == "queued" && session == ""
@@ -1336,8 +1337,9 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 			out.probes["request_keys/"+name] = r4NativeRequestKeyRows(t, s, key)
 		}
 		out.attempts = r4NativeCaptureAttemptSet(t, s, out.ids["comment"], out.ids["message"], start, sendsBefore)
-		for kind, effects := range posts {
-			r4ObserveWindow(&out.attempts.obs, "post_"+kind, effects)
+		out.attempts.obs.Answers = map[string]identifierObservedAnswer{}
+		for kind, observed := range posts {
+			out.attempts.obs.Answers["post_"+kind] = observed
 		}
 		out.window = identifierTimeWindow{Start: start, End: time.Now().UTC()}
 		if !kept {
@@ -1633,7 +1635,7 @@ func r4NativeRolePublishAttemptForm(t *testing.T, h *identifierRefusalsHarness, 
 				start := time.Now().UTC()
 				sendsBefore := s.Probes.ListenerProxy.sendRequests.Load()
 				window := beginR4Window(t, s.Pool, side+" role publish post")
-				id, lines := rr.post(t, h, kind, "role publish attempt")
+				id, postObs, lines := rr.post(t, h, kind, "role publish attempt")
 				state, _, failed := rr.settled(t, kind, id)
 				_, publishes, cut := rr.counts()
 				stop := func() {
@@ -1667,6 +1669,7 @@ func r4NativeRolePublishAttemptForm(t *testing.T, h *identifierRefusalsHarness, 
 				out.receipts[kind.name] = rr.receiptError(t, kind, id)
 				out.lines[kind.name] = lines
 				attempts := r4NativeCaptureAttemptSet(t, s, commentID, messageID, start, sendsBefore)
+				attempts.obs.Answers = map[string]identifierObservedAnswer{"post": postObs}
 				r4ObserveWindow(&attempts.obs, "post", r4WindowRoute(window.end(t), http.MethodPost, "/api/v1/issues/"+rr.issue+"/"+kind.path))
 				out.attempts[kind.name] = attempts
 				out.logs[kind.name] = mark.collect(t, nil, r4NativeLogRoleLines(role)...)
