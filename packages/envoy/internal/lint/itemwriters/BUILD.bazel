@@ -29,6 +29,7 @@ go_analysis_test(
         "//packages/envoy/internal/dispatch/store:go_files",  # keep
         "//packages/envoy/internal/pgmigrate/pgmigratetest:go_files",  # keep
         "//packages/envoy/internal/pgmigrate:go_files",  # keep
+        "//packages/envoy/loadtest:go_files",  # keep
     ],
     deps = [
         ":itemwriters",

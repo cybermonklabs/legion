@@ -27,6 +27,7 @@ go_analysis_test(
         "//packages/envoy/internal/dispatch/outbox:go_files",  # keep
         "//packages/envoy/internal/dispatch/texttreefill:go_files",  # keep
         "//packages/envoy/internal/lint:go_files",  # keep
+        "//packages/envoy/loadtest:go_files",  # keep
     ],
     embed = [":approvalreaders"],
     deps = [
