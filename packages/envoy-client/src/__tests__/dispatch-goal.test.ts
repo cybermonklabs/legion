@@ -6,7 +6,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
-import { DispatchClient } from "../dispatch-http";
+import { DispatchClient, type IssueGoal } from "../dispatch-http";
 
 const ISSUE = "DSP-1";
 const ISSUE_ROOT = `/api/v2/issues/${ISSUE}`;
@@ -28,7 +28,7 @@ const GOAL = {
     spec: { link: "dispatch://DSP-1/spec", version: null },
     plan_link: "dispatch://DSP-1/artifact/plan-md",
   },
-};
+} satisfies NonNullable<IssueGoal["goal"]>;
 const ITEMS = {
   legion_managed: false,
   goal: GOAL,
@@ -96,7 +96,10 @@ beforeAll(() => {
             );
           }
           interrupted = true;
-          return Response.json({ code: "INTERNAL", error: "The answer was lost." }, { status: 500 });
+          return Response.json(
+            { code: "INTERNAL", error: "The answer was lost." },
+            { status: 500 }
+          );
         }
         if (method === "GET" && path === "/api/v2/sessions/session%2Fone/goals") {
           return Response.json({
@@ -178,7 +181,7 @@ test("goal start maps --session to a keyed PUT, but omission sends no JSON conte
 test("goal start refuses an empty session without contacting Dispatch", async () => {
   const result = await run("start", "--issue", ISSUE, "--session=");
   expect(result.code).toBe(2);
-  expect(result.stderr).toContain("--session");
+  expect(result.stdout).toContain("--session");
   expect(requests).toEqual([]);
 });
 
@@ -212,7 +215,7 @@ test("goal stop does not send DELETE when there is no current goal", async () =>
 test("goal stop refuses a manual retry that does not name the original goal", async () => {
   const result = await run("stop", "--issue", ISSUE, "--idempotency-key", "stop-one");
   expect(result.code).toBe(2);
-  expect(result.stderr).toContain("--goal-id");
+  expect(result.stdout).toContain("--goal-id");
   expect(requests).toEqual([]);
 });
 

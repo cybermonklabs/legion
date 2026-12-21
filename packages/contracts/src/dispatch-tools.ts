@@ -1511,8 +1511,7 @@ function reasoningVisibility<E extends SchemaNode<E>>(z: SchemaApi<E>, what: str
 const POINTER_FROM_RULE =
   "from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.";
 
-const REQUEST_KEY_RULE =
-  `An idempotency key takes 1 to ${IDEMPOTENCY_KEY_MAX} ASCII letters, digits, dots, underscores, colons or hyphens.`;
+const REQUEST_KEY_RULE = `An idempotency key takes 1 to ${IDEMPOTENCY_KEY_MAX} ASCII letters, digits, dots, underscores, colons or hyphens.`;
 
 export const dispatchToolSpecs = [
   {
@@ -2918,7 +2917,10 @@ export const dispatchToolSpecs = [
     }),
     validation: {
       check: (value) => {
-        const { goal_id, idempotency_key } = value as { goal_id?: string; idempotency_key?: string };
+        const { goal_id, idempotency_key } = value as {
+          goal_id?: string;
+          idempotency_key?: string;
+        };
         return (
           idempotency_key === undefined ||
           (goal_id !== undefined && IDEMPOTENCY_KEY_PATTERN.test(idempotency_key))

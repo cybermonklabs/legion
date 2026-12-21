@@ -5,10 +5,7 @@
       "items": {
         "$ref": "#/components/schemas/SessionGoal"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     }
   },
   "required": [

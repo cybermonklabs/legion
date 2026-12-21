@@ -18,6 +18,7 @@ import {
 } from "../../test/dispatch-stack";
 import { type EnvoyStack, startEnvoyStack, useEnvoyStackDirectory } from "../../test/envoy-stack";
 import { brokerCredential, forgetBrokerSession } from "../broker-credential";
+import { DELIVER_SUBJECT_PREFIX, deliverSubject } from "../consumer-delivery";
 import {
   DispatchClient,
   type GoalLocalEndInput,
@@ -135,6 +136,7 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
     if (!stack || !envoy || !nats || !broker) throw new Error("The live stack did not start.");
     const connection = nats;
     const database = stack;
+    const listenerURL = envoy.envoyUrl;
     const issue = (await createIssue(PROJECT, "Ship the draft")).key;
     const other = (await createIssue(PROJECT, "A second goal")).key;
     const delivered: { event: string; subject: string }[] = [];
@@ -145,25 +147,33 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
           captureErrors.push(error);
           return;
         }
+        if (message.data.length === 0) return;
         const envelope = message.json<{ source_event_id?: string }>();
         if (envelope.source_event_id) {
           delivered.push({ event: envelope.source_event_id, subject: message.subject });
         }
+        if (message.subject.startsWith(DELIVER_SUBJECT_PREFIX)) {
+          message.respond(new TextEncoder().encode("done"));
+        }
       },
     });
     const register = async (session_id: string, topics: string[]) => {
-      const response = await fetch(`${envoy.envoyUrl}/v1/interests/subscribe`, {
+      const response = await fetch(`${listenerURL}/v1/interests/subscribe`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          session_id, topics, self_subscribed: true, delivery: { consumer: true, epoch: "goal-live" },
+          session_id,
+          topics,
+          self_subscribed: true,
+          delivery: { consumer: true, epoch: "goal-live" },
         }),
       });
       expect(response.status, await response.text()).toBe(200);
     };
     const start = (target: string, holder: string, actor = ACTING, token?: string) =>
       runAs(actor, "goal", ["start", "--issue", target, "--session", holder], token);
-    const read = async () => printed<IssueItems>(await runAs(NEXT, "goal", ["read", "--issue", issue]));
+    const read = async () =>
+      printed<IssueItems>(await runAs(NEXT, "goal", ["read", "--issue", issue]));
     const brokerEnv = {
       AGENT_SECRETS_URL: broker.url.origin,
       AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
@@ -171,17 +181,35 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
     };
     const holderClient = new DispatchClient(database.url, brokerCredential(brokerEnv, HOLDER));
     const nextClient = new DispatchClient(database.url, brokerCredential(brokerEnv, NEXT));
-    const architectClient = new DispatchClient(database.url, brokerCredential(brokerEnv, ARCHITECT));
+    const architectClient = new DispatchClient(
+      database.url,
+      brokerCredential(brokerEnv, ARCHITECT)
+    );
     const daemonClient = new DispatchClient(database.url, brokerCredential(brokerEnv, DAEMON));
     const checkIn = (session: string, change: Record<string, unknown>) =>
-      runAs(session, "plan-update", ["--issue", issue, "--note", "Advance the plan.", "--change", JSON.stringify(change)]);
-    const eventRows = (target: string, type: string) => database.readDatabase(
-      (db) => db<{ id: string; settled: boolean; destinations: string[]; payload: Record<string, unknown> }[]>`
+      runAs(session, "plan-update", [
+        "--issue",
+        issue,
+        "--note",
+        "Advance the plan.",
+        "--change",
+        JSON.stringify(change),
+      ]);
+    const eventRows = (target: string, type: string) =>
+      database.readDatabase(
+        (db) => db<
+          {
+            id: string;
+            settled: boolean;
+            destinations: string[];
+            payload: Record<string, unknown>;
+          }[]
+        >`
         select id::text, published_at is not null as settled,
                coalesce(published_destinations, '{}'::text[]) as destinations, payload
         from events where issue_key = ${target} and type = ${type} order by id
       `
-    );
+      );
     const checkDelivery = async (
       target: string,
       type: string,
@@ -198,17 +226,35 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
       if (!row) throw new Error(`Missing ${type} on ${target}`);
       expect(row.payload).toMatchObject(payload);
       expect([...row.destinations].sort()).toEqual([...to].sort());
-      if (inboxes.length > 0) {
-        await until(`${type} reaches all intended sessions`, () =>
-          inboxes.every((subject) =>
-            delivered.some((message) => message.event === row.id && message.subject === subject)
-          )
-        );
+      // The outbox records the role as a destination but forwards straight to its holder.
+      const expectedTopics = new Set([
+        ...inboxes,
+        ...inboxes.map((subject) => deliverSubject(subject.slice(legacyAgentSubject("").length))),
+      ]);
+      if (expectedTopics.size > 0) {
+        try {
+          await until(`${type} reaches all intended sessions`, () =>
+            [...expectedTopics].every((subject) =>
+              delivered.some((message) => message.event === row.id && message.subject === subject)
+            )
+          );
+        } catch (error) {
+          const observed = delivered
+            .filter(({ event }) => event === row.id)
+            .map(({ subject }) => subject);
+          throw new Error(`${type}: expected ${[...expectedTopics]}, observed ${observed}`, {
+            cause: error,
+          });
+        }
       }
       await connection.flush();
       expect(
-        delivered.filter(({ event }) => event === row.id).map(({ subject }) => subject).sort()
-      ).toEqual([...inboxes].sort());
+        [
+          ...new Set(
+            delivered.filter(({ event }) => event === row.id).map(({ subject }) => subject)
+          ),
+        ].sort()
+      ).toEqual([...expectedTopics].sort());
       expect(captureErrors).toEqual([]);
     };
     try {
@@ -236,15 +282,21 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
         await asPerson("GET", `/api/v1/me/replies?issue=${issue}&kind=reply,agent&state=inbox`)
       ).toMatchObject({ total: 0 });
       refused(await runAs(HOLDER, "goal", ["stop", "--issue", issue]), /person scope/);
-      refused(await start(other, HOLDER), /409/);
+      refused(await start(other, HOLDER), "GOAL_SESSION_BUSY");
 
       const moved = printed<IssueGoal>(await start(issue, NEXT)).goal;
+      if (!moved) throw new Error("The move did not return the goal.");
       expect(moved).toMatchObject({ goal_id: initial.goal_id, holder: { session_id: NEXT } });
-      await checkDelivery(issue, "goal.moved", [legacyAgentSubject(HOLDER), legacyAgentSubject(NEXT)], {
-        goal_id: initial.goal_id,
-        from: { session_id: HOLDER },
-        to: { session_id: NEXT },
-      });
+      await checkDelivery(
+        issue,
+        "goal.moved",
+        [legacyAgentSubject(HOLDER), legacyAgentSubject(NEXT)],
+        {
+          goal_id: initial.goal_id,
+          from: { session_id: HOLDER },
+          to: { session_id: NEXT },
+        }
+      );
       expect((await nextClient.getSessionGoals(NEXT)).goals).toEqual([
         { goal: moved, relation: "holder", item_ids: [] },
       ]);
@@ -255,7 +307,11 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
         act: { session: ACTING, session_proven: true },
       });
 
-      const body: GoalLocalEndInput = { session_id: NEXT, kind: "drop", host_goal_id: "host-goal-live" };
+      const body: GoalLocalEndInput = {
+        session_id: NEXT,
+        kind: "drop",
+        host_goal_id: "host-goal-live",
+      };
       await expect(
         holderClient.recordGoalLocalEnd(initial.goal_id, { ...body, session_id: HOLDER })
       ).rejects.toMatchObject({ status: 403 });
@@ -276,8 +332,11 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
       };
       await until("the human comment reaches a holder that follows nothing", async () => {
         const row = await commentFor();
-        return row !== undefined && delivered.some(
-          ({ event, subject }) => event === row.id && subject === legacyAgentSubject(NEXT)
+        return (
+          row !== undefined &&
+          delivered.some(
+            ({ event, subject }) => event === row.id && subject === deliverSubject(NEXT)
+          )
         );
       });
 
@@ -289,10 +348,13 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
         state: "done",
         evidence_url: `dispatch://${issue}/comment/${note.id}`,
       };
-      refused(await checkIn(HOLDER, review), /403/);
+      refused(await checkIn(HOLDER, review), "PLAN_ITEM_WRITER");
       printed(await checkIn(NEXT, review));
       const partial = await read();
-      expect(partial).toMatchObject({ goal: { goal_id: initial.goal_id }, closed: { done: 1, dropped: 0 } });
+      expect(partial).toMatchObject({
+        goal: { goal_id: initial.goal_id },
+        closed: { done: 1, dropped: 0 },
+      });
       expect(partial.goal?.ended_at ?? null).toBeNull();
       printed(
         await checkIn(NEXT, {
@@ -321,14 +383,19 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
       const roleSet = await daemonClient.sendRoute(
         "PUT",
         `/api/v2/issues/${target}/role-holder-set`,
-        JSON.stringify({ actor: DAEMON_ACTOR, holders: [{ role: "architect", session: ARCHITECT }] })
+        JSON.stringify({
+          actor: DAEMON_ACTOR,
+          holders: [{ role: "architect", session: ARCHITECT }],
+        })
       );
       expect(roleSet).toMatchObject({ payload: { holders: expect.any(Array) } });
       const legionGoal = (await architectClient.getIssueGoal(target)).goal;
       if (!legionGoal) throw new Error("The role publication did not start a goal.");
-      expect(legionGoal).toMatchObject({ holder: { kind: "architect_role", session_id: ARCHITECT } });
+      expect(legionGoal).toMatchObject({
+        holder: { kind: "architect_role", session_id: ARCHITECT },
+      });
       await checkDelivery(target, "goal.started", [], { goal_id: legionGoal.goal_id });
-      refused(await start(target, NEXT), /4\d\d/);
+      refused(await start(target, NEXT), "GOAL_HOLDER_FORBIDDEN");
       expect(printed<IssueGoal>(await start(target, ARCHITECT)).goal).toMatchObject({
         goal_id: legionGoal.goal_id,
       });
@@ -346,9 +413,13 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
         goal_id: legionGoal.goal_id,
         ended_at: expect.any(String),
       });
-      await checkDelivery(target, "goal.stopped", [roleTopic(role)], { goal_id: legionGoal.goal_id }, [
-        legacyAgentSubject(ARCHITECT),
-      ]);
+      await checkDelivery(
+        target,
+        "goal.stopped",
+        [roleTopic(role)],
+        { goal_id: legionGoal.goal_id },
+        [legacyAgentSubject(ARCHITECT)]
+      );
       const reopened = printed<IssueGoal>(
         await runAs(ACTING, "goal", ["start", "--issue", target])
       ).goal;
@@ -409,11 +480,14 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
       );
       await asPerson("PATCH", `/api/v1/issues/${target}`, { status: "in_progress" });
       const grantedAgain = (await holderClient.getIssueGoal(target)).goal;
-      expect(grantedAgain).toMatchObject({ holder: { kind: "architect_role", session_id: HOLDER } });
+      expect(grantedAgain).toMatchObject({
+        holder: { kind: "architect_role", session_id: HOLDER },
+      });
       expect(grantedAgain?.goal_id).not.toBe(reopened.goal_id);
       await upload(other, "plan.md", PLAN);
       const otherItems = (await holderClient.getIssueItems(other)).items;
-      if (!Array.isArray(otherItems)) throw new Error("The second issue did not return an items array.");
+      if (!Array.isArray(otherItems))
+        throw new Error("The second issue did not return an items array.");
       expect(otherItems).toHaveLength(2);
       await asPerson("PATCH", `/api/v1/issues/${other}`, { status: "done" });
       await checkDelivery(other, "goal.stopped", [legacyAgentSubject(HOLDER)], {

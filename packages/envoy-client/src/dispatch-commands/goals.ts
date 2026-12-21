@@ -24,7 +24,8 @@ export async function goalStopCommand(context: SessionContext): Promise<Dispatch
   const issue = stringArg(args, "issue");
   const client = context.newClient();
   // A re-read after an interrupted DELETE could select a newer goal.
-  const goalId = optionalString(args, "goal_id") ?? (await client.getIssueGoal(issue)).goal?.goal_id;
+  const goalId =
+    optionalString(args, "goal_id") ?? (await client.getIssueGoal(issue)).goal?.goal_id;
   const answer =
     goalId === undefined
       ? { goal: null }

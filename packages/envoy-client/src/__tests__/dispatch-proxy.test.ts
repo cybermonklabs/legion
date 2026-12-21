@@ -2652,6 +2652,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
     const answer = await viaSocket(run.socket, target, { method, headers });
     const { code, error } = refusalOf(answer);
     const command = COMMAND_OF[call];
+    if (command === undefined) throw new Error(`The proxy write census omits ${call}.`);
     // `dispatch api` is named with the method that sends the write, not as the GET it sends alone.
     const methodNamed = command !== "api" || error.includes(`dispatch api --method ${method} `);
     const seen = { status: answer.status, code, commands: namedCommands(error), methodNamed };

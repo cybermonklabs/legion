@@ -125,6 +125,67 @@ func TestGoalMovesAndOnlyEndsAfterTheLastOwnerItem(t *testing.T) {
 	}
 }
 
+func TestGoalReadsNewestApprovalRatherThanLiveSpec(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	createPlainIssue(t, rig.handler, brokerTestProject)
+	issue := createInteractionIssue(t, rig.handler, brokerTestProject, "Approve the objective", "First draft.")
+	path := "/api/v2/issues/" + issue.Key + "/goal"
+	started := rig.asPerson(t, http.MethodPut, path, map[string]string{"session_id": "goal-objective-holder"})
+	if started.Code != http.StatusOK {
+		t.Fatalf("start goal: %d %s", started.Code, started.Body)
+	}
+	read := func(version *int, specLink string) {
+		t.Helper()
+		response := rig.asPerson(t, http.MethodGet, path, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("read goal: %d %s", response.Code, response.Body)
+		}
+		got := decodeBody[goalAnswer](t, response).Goal
+		if got == nil || got.Objective.Spec.Link != specLink ||
+			(version == nil) != (got.Objective.Spec.Version == nil) ||
+			(version != nil && *got.Objective.Spec.Version != *version) {
+			t.Fatalf("goal objective: %+v, want spec link %q and version %v", got, specLink, version)
+		}
+	}
+	specLink := "dispatch://" + issue.Key + "/spec"
+	read(nil, specLink)
+	approveVersion(t, rig.handler, issue.PrimaryArtifactID, "alice", 1)
+	reviseDocument(t, rig.handler, issue.PrimaryArtifactID, "First draft.", "Second draft.", 2)
+	approveVersion(t, rig.handler, issue.PrimaryArtifactID, "alice", 2)
+	reviseDocument(t, rig.handler, issue.PrimaryArtifactID, "Second draft.", "Unapproved third draft.", 3)
+	read(new(2), specLink+"@v2")
+}
+
+func TestGoalStartedAfterTheLastItemClosesEndsImmediately(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	issue := createPlainIssue(t, rig.handler, brokerTestProject)
+	createIssueDocument(t, rig.handler, issue, "plan.md", ":::plan_task{#check}\nCheck the draft.\n:::\n")
+	base := "/api/v2/issues/" + issue
+	checkIn := rig.asPerson(t, http.MethodPost, base+"/plan-updates", map[string]any{
+		"note": "The draft passed review.",
+		"changes": []map[string]any{{
+			"block_id": "check", "revision": 1, "state": "done", "evidence_url": "https://example.com/review",
+		}},
+	})
+	if checkIn.Code != http.StatusOK {
+		t.Fatalf("close the only item: %d %s", checkIn.Code, checkIn.Body)
+	}
+	start := rig.asPerson(t, http.MethodPut, base+"/goal", map[string]string{"session_id": "already-done-holder"})
+	if start.Code != http.StatusOK {
+		t.Fatalf("start the goal: %d %s", start.Code, start.Body)
+	}
+	record := decodeBody[goalAnswer](t, start).Goal
+	if record == nil || record.EndedAt == nil || record.EndReason == nil || *record.EndReason != "items_closed" {
+		t.Fatalf("start left a goal open with no work: %+v", record)
+	}
+	var ends int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = $1 and type = 'goal.ended'`, issue).Scan(&ends); err != nil || ends != 1 {
+		t.Fatalf("start produced %d end events: %v", ends, err)
+	}
+}
+
 func TestGoalStopRefusesAnOlderGoalID(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})

@@ -13,11 +13,11 @@ import (
 type sessionGoal struct {
 	Goal     model.Goal `json:"goal"`
 	Relation string     `json:"relation" enum:"holder,item_holder"`
-	ItemIDs  []string   `json:"item_ids"`
+	ItemIDs  []string   `json:"item_ids" nullable:"false"`
 }
 
 type sessionGoalsAnswer struct {
-	Goals []sessionGoal `json:"goals"`
+	Goals []sessionGoal `json:"goals" nullable:"false"`
 }
 
 func (s *server) getSessionGoals(w http.ResponseWriter, r *http.Request) {

@@ -2056,8 +2056,9 @@ type GoalLocalEndRoute = PathsV2["/api/v2/goals/{goal_id}/local-ends"]["post"];
 export type IssueGoal = IssueGoalRoute["get"]["responses"][200]["content"]["application/json"];
 export type Goal = NonNullable<IssueGoal["goal"]>;
 export type SessionGoals = SessionGoalRoute["responses"][200]["content"]["application/json"];
-export type GoalStartInput =
-  NonNullable<IssueGoalRoute["put"]["requestBody"]>["content"]["application/json"];
+export type GoalStartInput = NonNullable<
+  IssueGoalRoute["put"]["requestBody"]
+>["content"]["application/json"];
 export type GoalLocalEndInput = GoalLocalEndRoute["requestBody"]["content"]["application/json"];
 export type GoalLocalEnd = GoalLocalEndRoute["responses"][200]["content"]["application/json"];
 
@@ -3681,14 +3682,22 @@ export class DispatchClient {
   }
 
   async startGoal(issue: string, body?: GoalStartInput, key?: string): Promise<IssueGoal> {
-    return this.#write("PUT", ["api", "v2", "issues", issue, "goal"], WRITE_ROWS.goal, body, { key });
+    return this.#write("PUT", ["api", "v2", "issues", issue, "goal"], WRITE_ROWS.goal, body, {
+      key,
+    });
   }
 
   async stopGoal(issue: string, goalId: string, key?: string): Promise<IssueGoal> {
-    return this.#write("DELETE", ["api", "v2", "issues", issue, "goal"], WRITE_ROWS.goal, undefined, {
-      key,
-      query: { goal_id: goalId },
-    });
+    return this.#write(
+      "DELETE",
+      ["api", "v2", "issues", issue, "goal"],
+      WRITE_ROWS.goal,
+      undefined,
+      {
+        key,
+        query: { goal_id: goalId },
+      }
+    );
   }
 
   async recordGoalLocalEnd(goalId: string, body: GoalLocalEndInput): Promise<GoalLocalEnd> {

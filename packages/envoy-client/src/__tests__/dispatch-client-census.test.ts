@@ -58,7 +58,9 @@ test("every DispatchClient method uses its one request function and every keyed 
         () => undefined,
         (thrown: unknown) => (thrown instanceof Error ? thrown.message : String(thrown))
       );
-      const wrote = requests.some(({ method }) => goalWrite || method === "POST" || method === "PATCH");
+      const wrote = requests.some(
+        ({ method }) => goalWrite || method === "POST" || method === "PATCH"
+      );
       if (wrote && error !== undefined) unanswered.push({ name, error });
 
       expect({ name, requested: requests.length > 0 }).toEqual({ name, requested: true });

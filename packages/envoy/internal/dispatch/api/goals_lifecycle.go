@@ -19,11 +19,20 @@ func (s *server) maybeEndItemGoal(ctx context.Context, tx pgx.Tx, issue string, 
 		return nil, err
 	}
 	items, err := docs.ReadOwnerItems(ctx, tx, issue)
-	if err != nil || len(items) == 0 {
+	if err != nil {
 		return nil, err
 	}
-	if len(openGoalItemIDs(items)) != 0 {
+	return s.endGoalIfItemsClosed(ctx, tx, goal, items)
+}
+
+func (s *server) endGoalIfItemsClosed(ctx context.Context, tx pgx.Tx, goal *model.Goal, items []docs.OwnerItem) (*model.Event, error) {
+	if len(items) == 0 {
 		return nil, nil
+	}
+	for _, item := range items {
+		if item.State != docs.OwnerItemDone && item.State != docs.OwnerItemDropped {
+			return nil, nil
+		}
 	}
 	at, open := goalTime(s), []string{}
 	if err := endGoalRow(ctx, tx, goal, goalItemsClosed, at, open); err != nil {

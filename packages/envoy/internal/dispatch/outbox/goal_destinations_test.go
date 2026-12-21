@@ -160,7 +160,8 @@ func TestGoalTerminalEventCannotRouteToAGoalOfAnotherIssue(t *testing.T) {
 	rig := newRoleRig(t)
 	seedIssue(t, rig.database, "TT-1", new("session:ordinary-route"))
 	if _, err := rig.database.Pool.Exec(t.Context(), `
-		insert into projects (key, name, owner, visibility) values ('YY', 'Private', 'alice', 'private');
+		insert into projects (key, name, owner, default_assignee, visibility)
+		values ('YY', 'Private', 'alice', 'alice', 'private');
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('YY-1', 'YY', 1, 'Private issue', '{"kind":"user","id":"alice"}', 'U')
 	`); err != nil {

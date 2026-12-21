@@ -323,6 +323,8 @@ describe("Codex dispatch tool subcommand classification", () => {
       // Names the recipient session; the call still acts as the calling thread (end-to-end row
       // "result --project is refused and session-naming flags ...").
       "send-to-agent": ["--session", "--session-file"],
+      // Selects the goal's recipient, not the caller. Dispatch still requires the caller's person scope.
+      "goal start": ["--session", "--session-file"],
       // A project's proven-sessions setting, which Dispatch authorizes for the calling session.
       "project-update": ["--proven-sessions", "--proven-sessions-file"],
     }

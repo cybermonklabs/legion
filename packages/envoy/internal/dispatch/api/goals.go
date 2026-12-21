@@ -144,7 +144,21 @@ func (s *server) startOrMoveGoal(ctx context.Context, tx pgx.Tx, issue string, s
 		if err != nil {
 			return nil, nil, err
 		}
-		return active, []model.Event{ev}, nil
+		written := []model.Event{ev}
+		if !managed {
+			items, err := goalItems(ctx, tx, issue)
+			if err != nil {
+				return nil, nil, err
+			}
+			ended, err := s.endGoalIfItemsClosed(ctx, tx, active, items)
+			if err != nil {
+				return nil, nil, err
+			}
+			if ended != nil {
+				written = append(written, *ended)
+			}
+		}
+		return active, written, nil
 	}
 	from := active.Holder
 	if kind == goalArchitectHolder {
@@ -224,6 +238,9 @@ func endedGoalEvent(g *model.Goal, at time.Time, reason string, open []string) m
 }
 
 func (s *server) recordGoalLocalEnd(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireActor(w, r, nil); !ok {
+		return
+	}
 	input := v2Body[goalLocalEndInput](r)
 	id, err := uuid.Parse(r.PathValue("goal_id"))
 	if err != nil || !validGoalSession(input.SessionID) || strings.TrimSpace(input.HostGoalID) == "" || len(input.HostGoalID) > maxRoleHolderSessionBytes || (input.Kind != "drop" && input.Kind != "complete") {

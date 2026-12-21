@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Codex Dispatch tool recognizes the `goal start`, `goal read`, and `goal stop` commands. Dispatch still requires a person's credential for a start or stop.
+time: 2026-12-21T20:29:01Z
+custom:
+  Issue: INFRA-9410

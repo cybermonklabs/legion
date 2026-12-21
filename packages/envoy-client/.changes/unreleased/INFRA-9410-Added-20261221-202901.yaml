@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `dispatch goal start`, `dispatch goal read`, and `dispatch goal stop` manage an issue's Dispatch goal. A stop names the goal it read, so a retry cannot stop a newer goal.
+time: 2026-12-21T20:29:01Z
+custom:
+  Issue: INFRA-9410
