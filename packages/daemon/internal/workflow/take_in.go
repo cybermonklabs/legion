@@ -379,8 +379,8 @@ func (e *Engine) AdoptTakenIn(ctx context.Context, tx pgx.Tx, root record.Issue,
 					return nil, nil, err
 				}
 				notified = notified || key == take.Issue
-				continue
 			}
+			// Dispatch already moved the issue. A later entry after repository repair still needs a plan.
 			moved[key] = root.TreeRun()
 			continue
 		}

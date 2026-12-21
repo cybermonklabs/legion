@@ -158,14 +158,53 @@ func TestTakeInSettlesWhenTheRepositoryCannotBeRecorded(t *testing.T) {
 			return proxy
 		})
 	})
-	child := newTakeInChild(r)
-	awaitTakeInOutcome(r, takeInOperation(r, child, false), "taken")
-	if _, recorded := r.d.state().Issues[child]; recorded {
-		t.Fatalf("%s was recorded despite the repository refusal", child)
-	}
-	notices := r.waitArchitectNotices(r.key, "child-not-recorded", 1)
-	if text := notices[0].Payload; !strings.Contains(text, child) || !strings.Contains(text, "resolves to none") {
-		t.Fatalf("repository refusal did not name the child and its repository: %q", text)
+	r.openGate(phase.Planning)
+	for i, tc := range []struct{ title, status string }{
+		{title: "Check binary expression associativity", status: "todo"},
+		{title: "Refresh stale deployment receipts", status: "backlog"},
+	} {
+		status := tc.status
+		var created createdIssue
+		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project,
+			"title": tc.title}, http.StatusCreated, &created)
+		child := created.Key
+		awaitTakeInOutcome(r, takeInOperation(r, child, false), "taken")
+		if _, recorded := r.d.state().Issues[child]; recorded {
+			t.Fatalf("%s was recorded despite the repository refusal", child)
+		}
+		notices := r.waitArchitectNotices(r.key, "child-not-recorded", i+1)
+		if text := notices[len(notices)-1].Payload; !strings.Contains(text, child) || !strings.Contains(text, "resolves to none") {
+			t.Fatalf("repository refusal did not name the child and its repository: %q", text)
+		}
+
+		var shown createdIssue
+		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"repo": liveRepo, "status": status}, http.StatusOK, &shown)
+		awaitTakeInObservation(r, child, shown.LastSeq)
+		if status == "backlog" {
+			code, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
+				api.WaveReleaseRequest{GrantID: r.worker(claim.RoleArchitect).grant(), Issues: []string{child}}, false)
+			if code != http.StatusOK {
+				t.Fatalf("release_children of %s = %d %s, want 200", child, code, body)
+			}
+		}
+		awaitTakenIn(r, child, r.key)
+		var waiting bool
+		var state api.State
+		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, child+" to wait for its plan or start", func() bool {
+			state = r.d.state()
+			waiting = slices.ContainsFunc(state.Admission.Held, func(row api.HeldIssue) bool {
+				return row.Issue == child && row.Reason == "awaiting_plan"
+			})
+			return waiting || state.Issues[child].Phase != phase.Admitted
+		})
+		var usedDefault bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists(select 1 from plan_tasks where issue = $1 and task = 'default')`, child).Scan(&usedDefault); err != nil {
+			t.Fatal(err)
+		}
+		if !waiting || state.Issues[child].Phase != phase.Admitted || usedDefault || len(r.issueLaunches(child)) != 0 {
+			t.Errorf("%s after repository repair from %s: phase=%s awaiting_plan=%t default_task=%t launches=%v",
+				child, status, state.Issues[child].Phase, waiting, usedDefault, r.issueLaunches(child))
+		}
 	}
 }
 
