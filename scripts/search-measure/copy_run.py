@@ -260,8 +260,6 @@ def _validate_build(build, source):
         _strings(script["args"], f"{name}.script.args")
         if type(script["starts_server"]) is not bool:
             raise Refused(f"{name}.script.starts_server: expected a boolean")
-        if type(script["snippet_safe"]) is not bool:
-            raise Refused(f"{name}.script.snippet_safe: expected a boolean")
         if script["starts_server"] and build["rows"].get("DISPATCH_DEV_SIGNIN", "").strip() == "1":
             raise Refused(f"{name}: {path} starts a server beside a DISPATCH_DEV_SIGNIN=1 build")
         if "files" in script:
