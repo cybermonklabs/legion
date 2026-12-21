@@ -374,8 +374,8 @@ func TestTheStartOfADeploymentStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
 // Every role the deployment defines runs as the phase step, so the phase alone does not say whose
 // step the issue stands at: at step 2 of `implementer checker`, a report of the linter, a role of
 // the deployment that runs no step of the task, is of no step the task stands at
-// (the workflow core's scopeTask). It is refused HANDOFF_NOT_CURRENT_PHASE and moves nothing. The control
-// is the checker's own pass, which moves the task to its retro.
+// (the workflow core's scopeTask). Rule 9a refuses it HANDOFF_NOT_CURRENT_STEP, unspent, and it moves
+// nothing. The control is the checker's own pass, which moves the task to its retro.
 func TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -386,8 +386,10 @@ func TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
 	// The real claim of the linter: the step-worker fence takes only the claim that runs a step.
 	fact := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "linter", Claim: wakeTokenOf(t, root.Key, "linter"), Summary: "Linted.", Commit: stepHead,
 		Verdict: "pass", HandoffVersion: 1}
-	if result := complete(t, pool, engine, "linter-pass", fact); result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-		t.Fatalf("the linter's pass at the checker's step = %+v, want HANDOFF_NOT_CURRENT_PHASE", result.Refusal)
+	if result := complete(t, pool, engine, "linter-pass", fact); result.Refusal == nil ||
+		result.Refusal.Code != "HANDOFF_NOT_CURRENT_STEP" || !result.Unspent {
+		t.Fatalf("the linter's pass at the checker's step = %+v (unspent %t), want HANDOFF_NOT_CURRENT_STEP, unspent",
+			result.Refusal, result.Unspent)
 	}
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 

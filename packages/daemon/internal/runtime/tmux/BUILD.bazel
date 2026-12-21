@@ -116,9 +116,9 @@ go_test(
         "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
     },  # keep
     env_inherit = ["LEGION_TEST_OMP"],  # keep
-    # Its two session-database rows (sessionstore_test.go) open a database on a Postgres server of
-    # the target's own (services), which gives them LEGION_TEST_PG_DSN, and fail without it
-    # (testdb.RequireUnderBazel).
+    # Its two session-database rows (sessionstore_test.go) open a database (testdb.DSNFile) on a
+    # Postgres server of the target's own (services), which gives them LEGION_TEST_PG_DSN, and fail
+    # without it: under Bazel (testdb.RequireUnderBazel) and on GitHub Actions (testdb.ServerDSN).
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     deps = [
@@ -152,6 +152,7 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/hosttool",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
     ],
