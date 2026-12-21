@@ -81,7 +81,7 @@ theorem oweCarriedReruns_starts : CarriedStarts oweCarriedReruns := by
       dsimp only
       rw [hh]
       dsimp only
-      rw [if_neg (by simp [hs, hns])]
+      rw [ite_eq_right (by rw [hs, hns]; simp)]
       exact (oweRerun_starts _ _ _ place hh hok hs hm).1
     refine ⟨⟨(oweCarriedRerun_tasks x j).trans hxt, ?_⟩, fun hj => ?_⟩
     · rcases hx with e | hx
@@ -93,7 +93,7 @@ theorem oweCarriedReruns_starts : CarriedStarts oweCarriedReruns := by
           dsimp only
           split
           · rfl
-          · rw [if_pos (by simp [hothers j hj])]
+          · rw [ite_eq_left (by rw [Bool.or_eq_true]; exact Or.inl (bne_iff_ne.mpr (hothers j hj)))]
       · exact Or.inr (hdone x j hx)
     · rcases hx with e | hx
       · exact hat e hj
@@ -137,8 +137,8 @@ theorem fires :
 theorem refutes : ¬ CarriedStarts passOld := fun h => by
   have hlen : carried.tasks.length = 1 := by decide +kernel
   have hothers : ∀ j, j ≠ 0 → standing (carried.tasks.getD j default) ≠ Merging := fun j hj => by
-    rw [List.getD_eq_default _ _ (by omega)]
-    decide
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)]
+    decide +kernel
   obtain ⟨f, hf, -⟩ := h { s := carried, effects := [], «at» := 500 } 0 3 (by rw [hlen]; decide) hothers
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
   exact absurd hf List.not_mem_nil
@@ -154,8 +154,8 @@ theorem control_here :
 
 /-- The start of 3 already owed, of entry 2. -/
 def owedAlready : State :=
-  { carried with owed := [{ effect := 9, claim := "LEG-7/" ++ Reviewer, task := "a", place := 3, role := Reviewer,
-    entry := 2 }] }
+  { carried with
+    owed := [{ effect := 9, claim := "LEG-7/" ++ Reviewer, task := "a", place := 3, role := Reviewer, entry := 2 }] }
 
 /-- The second control: where the start of 3 is already owed, the copy's settle owes it no second time. -/
 theorem control_owed :

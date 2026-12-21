@@ -3691,37 +3691,56 @@ def SettleRoundOK (s : State) (out : State × List Effect) : Prop :=
           ((s.tasks.getD k default).round ≠ 0 → Moots out.2 (roundMoot s.issue (s.tasks.getD k default)))))) ∧
     ∀ f ∈ out.2, f.kind ≠ EffectRound
 
+/-- Effects that begin with effects none of which is a round effect, then add none a round effect, hold none. -/
+theorem NR.comp {I : String} {x y : Stepping} (hx : NR [] I x) (hy : NR (x.effects.map km) I y) : NR [] I y := by
+  obtain ⟨-, ks, he, hk⟩ := hx
+  obtain ⟨hi, ks', he', hk'⟩ := hy
+  refine ⟨hi, ks ++ ks', ?_, fun k hk'' => (List.mem_append.mp hk'').elim (hk k) (hk' k)⟩
+  rw [he', he]
+  simp only [List.nil_append]
+
+/-- A stage of the settle after the settle of the attestations that keeps each task's key (`KK`) and adds no round
+effect keeps `RM`, and the step's effects still hold no round effect. -/
+theorem RM.stage {A : List Task} {I : String} {n : Nat} {x y : Stepping} (h : RM A I n x ∧ NR [] I x)
+    (hK : KK x.s.tasks y) (hR : NR (x.effects.map km) x.s.issue y) : RM A I n y ∧ NR [] I y := by
+  obtain ⟨hx, hn⟩ := h
+  have hR' : NR (x.effects.map km) I y := by
+    obtain ⟨hi, hks⟩ := hR
+    exact ⟨hi.trans hn.1, hks⟩
+  exact ⟨RM.step hx hK hR', NR.comp hn hR'⟩
+
 theorem settle_round (s : State) (at_ : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     SettleRoundOK s (settle s at_) := by
-  let x0 : Stepping := { s, effects := [], «at» := at_ }
-  have nodup : ∀ y, RM s.tasks s.issue 0 y → (y.s.tasks.map (·.id)).Nodup := fun y hy => by
-    rw [RM.ids hy]; exact hN
-  obtain ⟨h1, n1⟩ := RM.settleAttestations (RM.refl x0 s.issue (Nat.zero_le _)) rfl hN
-  have h2 := RM.step h1 (KK.endOverRuns (starting := none) (KeysKept.refl _))
-    (NR.endOverRuns ⟨rfl, [], by simp, by simp⟩)
-  have n2 : NR [] s.issue (endOverRuns (settleAttestations x0) none) := NR.endOverRuns n1
-  have h3 := RM.step h2 (KK.releaseHeldRetro (KeysKept.refl _) (nodup _ h2))
-    (NR.releaseHeldRetro ⟨rfl, [], by simp, by simp⟩)
-  have n3 := NR.releaseHeldRetro n2
-  have h4 := RM.step h3 (KK.joinCarried (KeysKept.refl _)) (NR.joinCarried ⟨rfl, [], by simp, by simp⟩)
-  have n4 := NR.joinCarried n3
-  -- ee7c1f79: the start of the carried reruns keeps every task and adds no round effect (`oweRerun`).
-  have h4' := RM.step h4
-    (show KeysKept _ _ by rw [Rows.oweCarriedReruns_tasks]; exact KeysKept.refl _)
-    (Rows.oweCarriedReruns_induct _ ⟨rfl, [], by simp, by simp⟩ (fun _ _ _ hx => NR.oweRerun hx))
-  have n4' := Rows.oweCarriedReruns_induct _ n4 (fun _ _ _ hx => NR.oweRerun hx)
-  obtain ⟨h5, n5⟩ := RM.returnLacking h4' n4'.1
-  have n5' : NR [] s.issue (returnLacking (oweCarriedReruns
-      (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations x0) none))))) := by
-    obtain ⟨hi, ks, he, hk⟩ := n5
-    obtain ⟨-, ks', he', hk'⟩ := n4'
-    refine ⟨hi, ks' ++ ks, ?_, fun k hk'' => (List.mem_append.mp hk'').elim (hk' k) (hk k)⟩
-    rw [he, he']
-    simp only [List.nil_append]
+  -- Each stage is generalized once its facts are read, so no unification looks inside a stage: the settle of the
+  -- attestations now repeats its pass (`settleRounds`, main's #11227).
+  have h1 : RM s.tasks s.issue 0 (settleAttestations { s, effects := [], «at» := at_ }) ∧
+      NR [] s.issue (settleAttestations { s, effects := [], «at» := at_ }) :=
+    RM.settleAttestations (RM.refl { s, effects := [], «at» := at_ } s.issue (Nat.zero_le _)) rfl hN
   unfold settle
   dsimp only
-  refine ⟨h5.2.1, fun k => ⟨(h5.2.2 k).1, ?_⟩, NR.none n5'⟩
-  rcases (h5.2.2 k).2 with h | ⟨h, hm⟩
+  generalize settleAttestations { s, effects := [], «at» := at_ } = xa at h1 ⊢
+  have nodup : ∀ y, RM s.tasks s.issue 0 y → (y.s.tasks.map (·.id)).Nodup := fun y hy => by
+    rw [RM.ids hy]; exact hN
+  have h2 := RM.stage h1 (KK.endOverRuns (starting := none) (KeysKept.refl _))
+    (NR.endOverRuns ⟨rfl, [], by simp, by simp⟩)
+  generalize endOverRuns xa none = xe at h2 ⊢
+  have h3 := RM.stage h2 (KK.releaseHeldRetro (KeysKept.refl _) (nodup _ h2.1))
+    (NR.releaseHeldRetro ⟨rfl, [], by simp, by simp⟩)
+  generalize releaseHeldRetro xe = xr at h3 ⊢
+  have h4 := RM.stage h3 (KK.joinCarried (KeysKept.refl _)) (NR.joinCarried ⟨rfl, [], by simp, by simp⟩)
+  generalize joinCarried xr = xj at h4 ⊢
+  -- ee7c1f79: the start of the carried reruns keeps every task and adds no round effect (`oweRerun`); the family is
+  -- named (`P :=`), not left to higher-order unification.
+  have h5 := RM.stage h4
+    (Rows.oweCarriedReruns_induct (P := KK xj.s.tasks) xj (KeysKept.refl _) (fun _ _ _ hx => KK.oweRerun hx))
+    (Rows.oweCarriedReruns_induct (P := NR (xj.effects.map km) xj.s.issue) xj ⟨rfl, [], by simp, by simp⟩
+      (fun _ _ _ hx => NR.oweRerun hx))
+  generalize oweCarriedReruns xj = xo at h5 ⊢
+  obtain ⟨h6, n6⟩ := RM.returnLacking h5.1 h5.2.1
+  have n6' := NR.comp h5.2 n6
+  generalize returnLacking xo = xl at h6 n6' ⊢
+  refine ⟨h6.2.1, fun k => ⟨(h6.2.2 k).1, ?_⟩, NR.none n6'⟩
+  rcases (h6.2.2 k).2 with h | ⟨h, hm⟩
   · exact Or.inl h
   · refine Or.inr ⟨h, fun hA => ?_⟩
     have := hm hA
