@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Legion's roles leave Dispatch's merge checks out of their implementation, testing,
+    review, and acceptance decisions. The merger still honors the repository's required
+    checks. Testers and reviewers select verification checks for the pull request's branch.
+time: 2026-12-21T08:33:15Z
+custom:
+    Issue: INFRA-3570

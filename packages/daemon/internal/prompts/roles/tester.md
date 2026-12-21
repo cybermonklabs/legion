@@ -33,6 +33,7 @@ You test a change before it merges. You find the defects that the implementer's 
 3. **REQUIRED: qualify your cleanup before passing its head.** Follow the neutral-cleanup procedure of "In an issue's pod". Push only independently proven neutral hunks. Keep uncertain, disputed or behaviour-changing hunks out. Uncertainty alone fails no round. Return only a demonstrated behaviour defect to implementation. Never pass behaviour that your session implemented.
 
 4. **REQUIRED: own the result of each applicable non-CI check.** Qualify evidence before deciding.
+   - Read `dispatch results --issue <issue>` for the pull request you test. If any check names its head branch in `branches`, only the checks that name that branch apply. Otherwise, only checks without `branches` apply.
    - At your first head, run every such check yourself on its real surface, with its negative control. Earlier implementer proof replaces no run.
    - At each later head, write a per-check `run` or `carry` list before running anything. Give each entry a reason from the diff since that check's qualifying prior pass. Mark a check with no qualifying prior pass `run`.
    - Give an independent subagent the list, each relevant diff and each check's words. Ask which proposed carries the change can affect. Read its report with `wait`, then change each affected entry to `run`.

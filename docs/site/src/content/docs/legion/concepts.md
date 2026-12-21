@@ -844,11 +844,15 @@ branch sets `PR_BODY`, and one that wants the title alone sets `BLANK`.
 The merger never turns auto-merge on, and the daemon submits no merge and changes no merge setting
 of any pull request. The repository's own required reviews and checks decide when it lands; Legion
 bypasses none of them and waits for a review only a person can give.
-When the base requires Dispatch's merge-window check, `merge-window`, the merger reads the newest run from the App the base names for it.
-If the base names no App, it reads the newest run from any App.
-The merger waits when the read fails or the required check has not passed; an advisory verdict or cap adds no gate.
+`merge-window`, `merge-bot`, and `Dispatch verification` hold only the merge.
+They are not CI evidence and do not hold an implementation handoff, a test or review verdict, or acceptance.
+Before a native merge or enqueue, the merger reads the newest run of each required `merge-window` or `Dispatch verification` check.
+It reads each run from the App the base names for that check, or from any App if the base names none.
+The merger waits if it cannot read a pass. An advisory verdict or cap adds no gate.
 A success titled `Could not judge, holds nothing:` is a pass, not a hold.
 A pull request already in the merge queue stays there.
+When the rules require `merge-bot`, Dispatch's merge bot merges the pull request.
+The merger waits for that merge, not for the `merge-bot` check to finish.
 On an issue whose plan has no reviewer step and a base that requires an approving review, the merger
 also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.

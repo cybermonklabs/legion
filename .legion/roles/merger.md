@@ -38,7 +38,8 @@
   The bot tests ready pull requests in groups and merges each pull request of a passed group itself.
   On each wake, once step 1 has read the pull request and it is not merged, read the head's required checks and reviews and the issue's comments (`dispatch read --ref dispatch://<issue>/comments`).
   The bot takes no head whose required check other than `merge-bot` failed or whose required review is missing, and no head that left one of its stagings for its own cause; it writes each departure on the issue in a comment that starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.
-  A failed required check other than `merge-bot` goes to step 6, and a missing required review goes to the reviewer, or to the architect where only a person can give it.
+  A failed required CI check goes to step 6. `merge-window` and `Dispatch verification` remain required when the rules name them, but are not CI failures. Do not use step 6 for either, or for `merge-bot`.
+  A missing required review goes to the reviewer, or to the architect where only a person can give it.
   A departure of this head with `Reason: the failed test reads a file that this pull request changes`, with a `Reason:` that starts `its staging held only it`, or with the line `This unit is held until a new head.` goes to step 6, with the run that the comment names.
   The run that a departure names is a staging run, the bot's: rerun none of its jobs.
   Where step 6 shows that the change is not the cause, tell the architect once, with the comment, then declare the wait below.
