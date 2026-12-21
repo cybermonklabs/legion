@@ -361,6 +361,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			CI:            caller.CI,
 			Principal:     caller.Principal(),
 			PersonPod:     caller.PersonPod,
+			SandboxUID:    caller.SandboxUID,
 		},
 		Proven: true,
 	}

@@ -131,6 +131,10 @@ function stubDispatch(redirectTo = "http://127.0.0.1:9"): { url: string; sent: S
           });
         case "/api/v1/foreign":
           return Response.json(FOREIGN_JSON, { status: 503 });
+        case "/api/v2/ask-handovers":
+          return Response.json({ nonce: "fixture-nonce" }, { status: 201 });
+        case "/api/v2/ask-handovers/redeem":
+          return new Response(null, { status: 204 });
         case "/api/v1/nothing":
           return new Response(null, { status: 204 });
         case "/api/v1/moved":
@@ -343,6 +347,31 @@ describe("a request", () => {
     expect(proof.jti).not.toBe(trade?.proof.jti);
     // One request, no key: a script that repeats it decides that itself.
     expect(sent?.headers.get(IDEMPOTENCY_KEY_HEADER)).toBeNull();
+  });
+
+  test("the exact ask handover POSTs carry stdin and the caller's Dispatch credential", async () => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const env = sessionEnvironment(broker.url, server.url, tempDir());
+    const cases = [
+      ["/api/v2/ask-handovers", '{"destination_session":"example","sandbox_uid":"example"}'],
+      ["/api/v2/ask-handovers/redeem", '{"nonce":"fixture-nonce"}'],
+    ] as const;
+    for (const [path, body] of cases) {
+      const ran = await dispatch(
+        ["api", "--method", "POST", "--path", path, "--body-file", "-"],
+        env,
+        body
+      );
+      expect(ran.code, ran.stdout).toBe(0);
+      expect(ran.stdinReads).toBe(1);
+    }
+    expect(server.sent.map((sent) => [sent.url.pathname, sent.body])).toEqual(cases);
+    for (const sent of server.sent) {
+      expect(sent.method).toBe("POST");
+      expect(sent.headers.get("Authorization")).toStartWith("DPoP ");
+      expect(claimsOf(sent.headers.get("DPoP")).htu).toBe(`${server.url}${sent.url.pathname}`);
+    }
   });
 
   test("a GET with a query sends the query and signs the URL without it", async () => {

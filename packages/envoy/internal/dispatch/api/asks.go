@@ -561,6 +561,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		asThePerson = &person
 	}
 
+	credentialActor, _ := s.brokerCredentialActor(r)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -608,18 +609,20 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		return model.Ask{}, false
 	}
 	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
-		// A session rewording its own ask is recorded as that session acting for its owner, as
-		// it always was, so nothing a session reads back of its own reword changes. Rewording
-		// somebody else's is the person's act, which needs the `person` scope: a credential of
-		// theirs that holds it is recorded as the person with the agent beside them, exactly as
-		// their browser's reword is recorded as them, and every other credential keeps the
-		// refusal.
-		if asThePerson == nil {
-			writeError(w, r, apicode.NotAuthor,
-				"only the asking session, or a credential holding the person scope, may edit an ask")
+		owns, err := askOwnedBy(documentCtx, tx, ask, actor, credentialActor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
 			return model.Ask{}, false
 		}
-		actor = *asThePerson
+		if !owns {
+			// Rewording somebody else's ask is the person's act, not the agent's.
+			if asThePerson == nil {
+				writeError(w, r, apicode.NotAuthor,
+					"only the asking session, its verified continuation, or a credential holding the person scope may edit an ask")
+				return model.Ask{}, false
+			}
+			actor = *asThePerson
+		}
 	}
 
 	wording := askWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
