@@ -542,7 +542,7 @@ cat <<EOF
       cp /etc/answer-kind/models.yml /etc/answer-kind/config.yml "\$agent/"
       omp plugin install /opt/legion/pi-envoy
       omp plugin install /opt/legion/pi-legion
-      exec $daemon_entry proof-daemon
+      PATH="$state_dir/bin:\$PATH" exec $daemon_entry proof-daemon
     env:
     - {name: ANSWER_KIND_CONFIG, value: $config}
     - {name: AGENT_SECRETS_URL, value: "http://$rig_ip:13380"}

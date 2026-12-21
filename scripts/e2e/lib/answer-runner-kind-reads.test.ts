@@ -74,6 +74,31 @@ const eventStream = (...events: object[]) =>
 const kindFunction = scriptFunctions(join(import.meta.dir, "..", "answer-runner-kind.sh"));
 const readsFunction = scriptFunctions(reads);
 
+host.test("the kind daemon launches with its state bin first on PATH", () => {
+  const script = readFileSync(join(import.meta.dir, "..", "answer-runner-kind.sh"), "utf8");
+  const command = script.match(/    - \|\n( +# The operator CLI[^\0]+?)\n    env:/)?.[1];
+  expect(command).toBeDefined();
+  if (!command) throw new Error("the daemon pod command is missing");
+  const dir = scratch();
+  const result = bash(
+    `
+install() { :; }
+cp() { :; }
+omp() { :; }
+proof-daemon() { printf '%s\\n' "$PATH"; }
+home=$1 state_dir=$1/state operator_file=$1/operator-token daemon_entry=proof-daemon
+HOME=$home
+command=$(cat <<EOF
+${command}
+EOF
+)
+eval "\${command/exec proof-daemon/proof-daemon}"`,
+    [dir]
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.trim().split(":")[0]).toBe(join(dir, "state", "bin"));
+});
+
 host.test("kind compiles only its Go test driver with the guarded tmux broker overlay", () => {
   const dir = scratch();
   const repo = join(import.meta.dir, "..", "..", "..");
