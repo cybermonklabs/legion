@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 # pi_envoy_build's check, over this package's tarball, and four more: the version
@@ -26,7 +27,7 @@ members=$(tar -tzf packages/claude-envoy/*.tgz)
 for member in package/dist/envoy-channel.js \
   package/legion/roles/{architect,planner,implementer,tester,reviewer,merger,controller}/{legion,superpowers,compound-engineering}/.claude-plugin/plugin.json; do
   if ! grep -qxF "$member" <<<"$members"; then
-    echo "::error::the packed tarball holds no $member, which the installed plugin runs from"
+    { printf '%s' "the packed tarball holds no $member, which the installed plugin runs from" | ci_log_command error || exit "$?"; }
     exit 1
   fi
 done

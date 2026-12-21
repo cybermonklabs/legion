@@ -2541,7 +2541,7 @@ pub="$work/legion-archives"
 mkdir -p "$pub/repo/.github/scripts"
 git init -q -b main "$pub/repo"
 identity "$pub/repo"
-cp "$release_push" "$pub/repo/.github/scripts/release-push.sh"
+cp "$release_push" "$pub/repo/.github/scripts/"
 # archive_step_exec <version>: the step under `bash -e` with VERSION=<version>, from the checkout
 # as it is, over the commit HEAD names, with both archives handed over afresh; sets out, rc and
 # outputs.
@@ -2630,7 +2630,7 @@ ho="$work/hand-over"
 mkdir -p "$ho/repo/.github/scripts"
 git init -q -b main "$ho/repo"
 identity "$ho/repo"
-cp "$release_push" "$ho/repo/.github/scripts/release-push.sh"
+cp "$release_push" "$ho/repo/.github/scripts/"
 for manifest in pi-envoy:@sjawhar/pi-envoy pi-legion:@sjawhar/pi-legion \
   claude-envoy:@sjawhar/claude-envoy claude-envoy/codex:@sjawhar/codex-envoy; do
   mkdir -p "$ho/repo/packages/${manifest%%:*}"
@@ -2780,14 +2780,18 @@ check "an argument: refused naming the usage, printing nothing else" \
 
 echo
 echo "Case: go-release-notices.sh reads its legion targets through legion-targets"
-# The script, and release-push.sh and release-build-legion.sh beside it, symlinked into a tree
-# whose legion list is empty: it stops with legion-targets' refusal before it writes a notice. (The
-# notices themselves need Go and the modules; //.github/scripts:go_release_notices writes them.)
+# The script, and release-push.sh, release-build-legion.sh and the log helper beside it, symlinked
+# into a tree whose legion list is empty: it stops with legion-targets' refusal before it writes a
+# notice. (The notices themselves need Go and the modules; //.github/scripts:go_release_notices
+# writes them.)
 nf="$work/notices-empty"
 mkdir -p "$nf/.github/scripts"
 ln -s "$script_dir/go-release-notices.sh" "$nf/.github/scripts/go-release-notices.sh"
 ln -s "$release_push" "$nf/.github/scripts/release-push.sh"
 ln -s "$script_dir/release-build-legion.sh" "$nf/.github/scripts/release-build-legion.sh"
+ln -s "$script_dir/ci-log-guard.sh" "$nf/.github/scripts/ci-log-guard.sh"
+ln -s "$script_dir/ci-log-command.sh" "$nf/.github/scripts/ci-log-command.sh"
+ln -s "$script_dir/ci-log-command" "$nf/.github/scripts/ci-log-command"
 printf '{\n  "legion": [],\n  "envoy": []\n}\n' > "$nf/.github/go-release-targets.json"
 set +e
 out=$("$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>&1)

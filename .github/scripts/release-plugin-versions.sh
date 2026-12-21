@@ -18,6 +18,7 @@
 #   .github/scripts/release-plugin-versions.sh
 # CI runs it in release.yaml's legion_build job, at the step "Resolve plugin versions for the smoke
 # test and worker image".
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 # pair_member <version output> <tag prefix>: the version npm carries for the plugin in
@@ -41,11 +42,11 @@ legion=$(GITHUB_STEP_SUMMARY='' .github/scripts/release-push.sh version pi-legio
 envoy_version=$(pair_member "$envoy" pi-envoy-v)
 legion_version=$(pair_member "$legion" pi-legion-v)
 if [ -z "$legion_version" ]; then
-  echo "::error::Could not resolve @sjawhar/pi-legion version"
+  { printf '%s' 'Could not resolve @sjawhar/pi-legion version' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 if [ -z "$envoy_version" ]; then
-  echo "::error::Could not resolve @sjawhar/pi-envoy version"
+  { printf '%s' 'Could not resolve @sjawhar/pi-envoy version' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 {

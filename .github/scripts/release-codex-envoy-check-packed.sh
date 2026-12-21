@@ -18,6 +18,7 @@
 # Run from the repository root: VERSION=<version> RUNNER_TEMP=<dir> .github/scripts/release-codex-envoy-check-packed.sh
 # CI runs it in release.yaml's claude_envoy_build job, at the step "Check the packed Codex tarball
 # names the publishing repository and the release, and holds the build and the skills".
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 # The Claude Code tarball's checks (release-claude-envoy-check-packed.sh), over the Codex package: its repository, the
@@ -34,7 +35,7 @@ members=$(tar -tzf "${tgz[0]}")
 # exits at its first match, and under pipefail the printf it leaves writing fails the step.
 for member in package/dist/envoy-channel.js package/dist/dispatch.js package/hooks/hooks.json; do
   if ! grep -qxF "$member" <<<"$members"; then
-    echo "::error::the packed Codex tarball holds no $member, which the installed plugin runs from"
+    { printf '%s' "the packed Codex tarball holds no $member, which the installed plugin runs from" | ci_log_command error || exit "$?"; }
     exit 1
   fi
 done
@@ -43,17 +44,17 @@ done
 # is the installed plugin's own and the package's npm bin, so every user must be able to run it and
 # the manifest must name it (packages/claude-envoy/tests/codex-packed.test.ts).
 if ! grep -qxF package/bin/dispatch <<<"$members"; then
-  echo "::error::the packed Codex tarball holds no package/bin/dispatch, the dispatch command a terminal runs"
+  { printf '%s' 'the packed Codex tarball holds no package/bin/dispatch, the dispatch command a terminal runs' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 listing=$(tar -tvzf "${tgz[0]}" package/bin/dispatch)
-[[ $listing != l* ]] || { echo "::error::the packed Codex tarball's package/bin/dispatch is a link, not the file a terminal runs"; exit 1; }
+[[ $listing != l* ]] || { { printf '%s' "the packed Codex tarball's package/bin/dispatch is a link, not the file a terminal runs" | ci_log_command error || exit "$?"; }; exit 1; }
 if [[ $listing != -??x??x??x* ]]; then
-  echo "::error::the packed Codex tarball's package/bin/dispatch is not executable by every user: ${listing%% *}"
+  { printf '%s' "the packed Codex tarball's package/bin/dispatch is not executable by every user: ${listing%% *}" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 if ! tar -xzOf "${tgz[0]}" package/package.json | jq -e '.bin.dispatch == "bin/dispatch"' >/dev/null; then
-  echo "::error::the packed Codex tarball's package.json does not name bin/dispatch as its dispatch bin"
+  { printf '%s' "the packed Codex tarball's package.json does not name bin/dispatch as its dispatch bin" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 packages/claude-envoy/scripts/check-packed-skills.sh "${tgz[0]}"

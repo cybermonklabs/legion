@@ -227,7 +227,8 @@ test("the check passes a listing longer than a pipe holds, whose skill comes fir
 // over the tarball it hands the publish job, and that script looks the generated members up in the
 // listing (the channel server, and each role's own Legion plugin manifest) before it runs the check
 // above. It reads packages/claude-envoy/*.tgz from the repository root, so it runs here from a root
-// of its own, which holds the three scripts it runs and the tarball.
+// of its own, which holds the three scripts it runs, the log helper and writer they run, and the
+// tarball.
 
 /** Runs the release's check over a long-listing tarball holding `members` beside the manifests and
  *  the skill every tarball holds, and answers its exit code and output. */
@@ -253,7 +254,12 @@ async function releaseCheck(
   const root = join(scratch, `${label}-root`)
   await mkdir(join(root, ".github", "scripts"), { recursive: true })
   await mkdir(join(root, "packages", "claude-envoy", "scripts"), { recursive: true })
-  for (const script of ["release-claude-envoy-check-packed.sh", "repo-paths.sh"]) {
+  for (const script of [
+    "release-claude-envoy-check-packed.sh",
+    "repo-paths.sh",
+    "ci-log-command.sh",
+    "ci-log-command",
+  ]) {
     await cp(join(repoRoot, ".github", "scripts", script), join(root, ".github", "scripts", script))
   }
   await cp(checkScript, join(root, "packages", "claude-envoy", "scripts", "check-packed-skills.sh"))
@@ -297,7 +303,7 @@ test("the release's check refuses a tarball missing one role's generated plugin,
     generated.filter((member) => member !== missing),
   )
   expect(result.exitCode).toBe(1)
-  expect(result.stdout).toContain(`::error::the packed tarball holds no ${missing}`)
+  expect(result.stderr).toContain(`::error::the packed tarball holds no ${missing}`)
 }, 60_000)
 
 // The two ways a pack can stop with the links already swapped. The links are tracked files, so

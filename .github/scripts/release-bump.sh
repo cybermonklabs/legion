@@ -37,8 +37,28 @@
 # <prev-version> must be a plain X.Y.Z, each field a number without leading
 # zeros, which the arithmetic below would read as octal. It comes from a release
 # tag's name, which anyone who can push a tag chooses, so anything else is
-# refused: exit 2, with an ::error:: on stderr naming the value and the range.
+# refused: exit 2, with an ::error:: naming the value and the range.
 set -euo pipefail
+
+# Credentialed jobs run this script through release-push.sh, which admits no new repository file,
+# so it calls the absolute writer at CI_LOG_STEP_WRITER when CI_LOG_STEP_TOKEN_FILE is set.
+# Without a token file, it writes the error on stderr without escaping the message.
+bump_error() {
+  local message=$1
+  if [ -n "${CI_LOG_STEP_TOKEN_FILE:-}" ]; then
+    case ${CI_LOG_STEP_WRITER:-} in
+      /*) ;;
+      *) printf '%s\n' 'release-bump.sh: CI_LOG_STEP_WRITER must name an absolute executable' >&2; return 1 ;;
+    esac
+    if [ ! -f "$CI_LOG_STEP_WRITER" ] || [ ! -x "$CI_LOG_STEP_WRITER" ]; then
+      printf 'release-bump.sh: CI_LOG_STEP_WRITER=%s is not executable\n' "$CI_LOG_STEP_WRITER" >&2
+      return 1
+    fi
+    printf '%s' "$message" | "$CI_LOG_STEP_WRITER" error
+    return
+  fi
+  printf '::error::%s\n' "$message" >&2
+}
 
 usage='usage: release-bump.sh <prev-version> <range> [--patch-path <path>]... [-- <paths...>]'
 prev_version=${1:?$usage}
@@ -46,7 +66,7 @@ range=${2:?commit range (e.g. tag..HEAD, or HEAD for full history)}
 if ! [[ $prev_version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
   printf -v shown_version '%q' "$prev_version"
   printf -v shown_range '%q' "$range"
-  echo "::error::release-bump.sh: previous version $shown_version (range $shown_range) is not a plain X.Y.Z version; refusing it" >&2
+  bump_error "release-bump.sh: previous version $shown_version (range $shown_range) is not a plain X.Y.Z version; refusing it" || exit "$?"
   exit 2
 fi
 shift 2
@@ -99,7 +119,7 @@ done <<< "$messages"
 # and skip the release.
 if [ "$bump" = none ] && [ ${#patch_paths[@]} -gt 0 ]; then
   patch_commit=$(git log -1 "$range" --format=%H -- "${patch_paths[@]}") || {
-    echo "::error::release-bump.sh: reading the commits in $range that touch a --patch-path failed, so whether one bumps the patch version is unknown; refusing to answer none" >&2
+    bump_error "release-bump.sh: reading the commits in $range that touch a --patch-path failed, so whether one bumps the patch version is unknown; refusing to answer none" || exit "$?"
     exit 1
   }
   [ -z "$patch_commit" ] || bump="patch"

@@ -31,11 +31,12 @@
 #
 # Run from anywhere:
 #   LEGION_RELEASE_LDFLAGS=<-X list> .github/scripts/go-release-notices.sh <notices directory> <record>...
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 
 fail() {
-  echo "::error::go-release-notices.sh: $1" >&2
+  { printf '%s' "go-release-notices.sh: $1" | ci_log_command error || exit "$?"; }
   exit 1
 }
 
@@ -52,6 +53,8 @@ for record in "$@"; do
   built[${record##*/}]=$(<"$record")
 done
 cd "$(dirname "$0")/../.."
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. .github/scripts/ci-log-guard.sh
 
 legion=$(.github/scripts/release-push.sh legion-targets)
 mapfile -t legion <<<"$legion"
@@ -63,7 +66,7 @@ infra_targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json) ||
   fail "could not read targets from .github/envoy-infra-targets.json"
 infra_commands=
 if [ -n "$infra_targets" ]; then
-  infra_commands=$(go -C packages/envoy/infra list ./cmd/...)
+  infra_commands=$(ci_log_guard_stderr go -C packages/envoy/infra list ./cmd/...)
 fi
 
 # The binaries the lists name, against the ones Bazel built.
@@ -79,9 +82,9 @@ missing=$(LC_ALL=C comm -23 <(printf '%s\n' "$listed") <(printf '%s\n' "$have") 
 unlisted=$(LC_ALL=C comm -13 <(printf '%s\n' "$listed") <(printf '%s\n' "$have") | sed '/^$/d')
 if [ -n "$missing$unlisted" ]; then
   {
-    echo "::error::go-release-notices.sh: the release binaries the target lists name and the ones built differ;" \
-      "each needs its entry in .github/scripts/families/release.bzl (_LEGION_RELEASE_TARGETS," \
-      "_AGENT_SECRETS_CLIENT_TARGETS, _ENVOY_INFRA_TARGETS and _RELEASE_BINARIES)"
+    { printf '%s' 'go-release-notices.sh: the release binaries the target lists name and the ones built differ;' \
+      ' each needs its entry in .github/scripts/families/release.bzl (_LEGION_RELEASE_TARGETS,' \
+      ' _AGENT_SECRETS_CLIENT_TARGETS, _ENVOY_INFRA_TARGETS and _RELEASE_BINARIES)' | ci_log_command error || exit "$?"; }
     if [ -n "$missing" ]; then
       echo "listed, not built:"
       sed 's/^/  /' <<<"$missing"
@@ -113,9 +116,9 @@ for target in "${legion[@]}"; do
     -buildvcs=false -ldflags "$LEGION_RELEASE_LDFLAGS" -o /dev/null ./cmd/legion)
   if [ "$runs" != "$built_as" ]; then
     {
-      echo "::error::go-release-notices.sh: release-build-legion.sh link $target runs a go command that" \
-        "legion_${target/\//_} is not built as; change legion_release, _LEGION_RELEASE_X_DEFS or the" \
-        "release targets in .github/scripts/families/release.bzl to build what the release builds"
+      { printf '%s' "go-release-notices.sh: release-build-legion.sh link $target runs a go command that" \
+        " legion_${target/\//_} is not built as; change legion_release, _LEGION_RELEASE_X_DEFS or the" \
+        ' release targets in .github/scripts/families/release.bzl to build what the release builds' | ci_log_command error || exit "$?"; }
       echo "release-build-legion.sh link $target runs, one word a line:"
       sed 's/^/  /' <<<"$runs"
       echo "legion_${target/\//_} is built as:"
@@ -133,7 +136,7 @@ for target in "${legion[@]}"; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
     cd packages/daemon
-    ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion
+    ci_log_guard ../../scripts/go-third-party-notices.sh "$notices/legion-${target%/*}-${target#*/}" ./cmd/legion
   )
 done
 for arch in $arches; do
@@ -149,24 +152,24 @@ for arch in $arches; do
     # CGO_ENABLED 0 and 1 for each of amd64 and arm64, while amd64's and arm64's differ. The
     # listener itself is compiled in the release's own mode by //packages/envoy:pack_envoy_binaries,
     # which runs on an x86_64 runner for that reason.
-    ../../scripts/go-third-party-notices.sh "$notices/legion-envoy-$arch" ./cmd/listener
+    ci_log_guard ../../scripts/go-third-party-notices.sh "$notices/legion-envoy-$arch" ./cmd/listener
     export CGO_ENABLED=0
-    ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-$arch" ./cmd/cipher ./cmd/cipher-helper
+    ci_log_guard ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-$arch" ./cmd/cipher ./cmd/cipher-helper
   )
 done
 for target in $client_targets; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
     cd packages/envoy
-    ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-${target%/*}-${target#*/}" ./cmd/cipher
+    ci_log_guard ../../scripts/go-third-party-notices.sh "$notices/agent-secrets-${target%/*}-${target#*/}" ./cmd/cipher
   )
 done
 for target in $infra_targets; do
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
     cd packages/envoy/infra
-    ../../../scripts/go-third-party-notices.sh "$notices/pulumi-resource-envoy-infra-${target%/*}-${target#*/}" ./cmd/pulumi-resource-envoy-infra
-    ../../../scripts/go-third-party-notices.sh "$notices/envoy-infra-${target%/*}-${target#*/}" ./cmd/envoy-infra
+    ci_log_guard ../../../scripts/go-third-party-notices.sh "$notices/pulumi-resource-envoy-infra-${target%/*}-${target#*/}" ./cmd/pulumi-resource-envoy-infra
+    ci_log_guard ../../../scripts/go-third-party-notices.sh "$notices/envoy-infra-${target%/*}-${target#*/}" ./cmd/envoy-infra
   )
 done
 for name in $have; do echo "$name sha256:${built[$name]}"; done
