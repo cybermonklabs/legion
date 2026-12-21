@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -1358,7 +1360,8 @@ func TestARestartedSharedClaimDoesNotSendAnUnboundLegacyDelivery(t *testing.T) {
 // An older daemon's delivery that names no plan task still reaches the task it is bound to: on a
 // claim that ran the steps of one task only, that task, with or without the entry it kept; on the
 // shared claim, the live task whose entry it kept, though cancelled A holds the role's higher
-// entry. The restart sends it rather than dropping the claim's own work.
+// entry. The restart sends it rather than dropping the claim's own work. The claim of one task is
+// the shape such a delivery comes from: an issue of the one default task its seed opened a run of.
 func TestARestartedClaimSendsAnUnnamedLegacyDeliveryOfItsBoundTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1389,12 +1392,21 @@ func TestARestartedClaimSendsAnUnnamedLegacyDeliveryOfItsBoundTask(t *testing.T)
 					Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					return seedRunningPlan(ctx, tx, records, version,
-						[]record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1, State: record.TaskRunning, Place: place, BlockText: legacy}},
-						[]record.PlanStep{{Issue: issue.Key, Generation: issue.Generation, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}},
-						map[string]record.RunEntry{"b": {Entry: 2, Task: legacy}}, map[string]claim.Token{"b": token})
+						[]record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: stepplan.DefaultTask, PlanVersion: 1, State: record.TaskRunning, Place: place, BlockText: legacy}},
+						[]record.PlanStep{{Issue: issue.Key, Generation: issue.Generation, Task: stepplan.DefaultTask, Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}},
+						map[string]record.RunEntry{stepplan.DefaultTask: {Entry: 2, Task: legacy}}, map[string]claim.Token{stepplan.DefaultTask: token})
 				}); err != nil {
-					t.Fatalf("record b's run on the implementer's claim: %v", err)
+					t.Fatalf("record the default task's run on the implementer's claim: %v", err)
 				}
+			}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				tasks, err := records.TasksOfClaim(ctx, tx, issue.Key, issue.Generation, token)
+				if err == nil && (tc.shared && len(tasks) < 2 || !tc.shared && !slices.Equal(tasks, []string{stepplan.DefaultTask})) {
+					t.Fatalf("premise: the implementer's claim ran the steps of %q; want one task alone, or several on the shared claim", tasks)
+				}
+				return err
+			}); err != nil {
+				t.Fatalf("read the tasks of the implementer's claim: %v", err)
 			}
 
 			old, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -1434,10 +1446,10 @@ func TestARestartedClaimSendsAnUnnamedLegacyDeliveryOfItsBoundTask(t *testing.T)
 				t.Fatal(err)
 			}
 			if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != held.ID || !strings.Contains(prompts[0].Message, legacy) {
-				t.Fatalf("after reboot the claim whose delivery binds to b received %+v, want the unnamed %s with b's text", prompts, held.ID)
+				t.Fatalf("after reboot the claim whose delivery binds to its task received %+v, want the unnamed %s with that task's text", prompts, held.ID)
 			}
 			if got, found, err := st.ReadClaim(ctx, token); err != nil || !found || got.Pending == nil || got.Pending.ID != held.ID {
-				t.Fatalf("after reboot the claim whose delivery binds to b holds %+v (found %t, error %v), want the unnamed %s", got.Pending, found, err, held.ID)
+				t.Fatalf("after reboot the claim whose delivery binds to its task holds %+v (found %t, error %v), want the unnamed %s", got.Pending, found, err, held.ID)
 			}
 		})
 	}
