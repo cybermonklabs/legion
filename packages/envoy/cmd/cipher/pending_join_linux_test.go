@@ -127,7 +127,7 @@ func (u *waitingUse) end(t *testing.T) int {
 	return u.cmd.ProcessState.ExitCode()
 }
 
-// joinedLine is what session B's use command says when it waits on session A's request.
+// joinedLine is what a use command says when it joins its session's pending request.
 const joinedLine = ", made earlier on this sign-in, already asks for these secrets, so this command waits on it and asks nothing again"
 
 func TestTwoSessionsOnOneSignInUseOnlyTheirOwnPendingNotes(t *testing.T) {
@@ -156,6 +156,15 @@ func TestTwoSessionsOnOneSignInUseOnlyTheirOwnPendingNotes(t *testing.T) {
 		self.PendingRequests[0].SessionID == nil || *self.PendingRequests[0].SessionID != "session-a" || self.PendingRequests[0].Reason != "read the invoices" ||
 		self.PendingRequests[1].SessionID == nil || *self.PendingRequests[1].SessionID != "session-b" || self.PendingRequests[1].Reason != "review the invoice" {
 		t.Fatalf("self --json: exit %d, stdout %q, stderr %q; want both requests with their sessions and reasons", code, stdout, stderr)
+	}
+	code, stdout, stderr = rig.as("session-b", "self")
+	for _, want := range []string{
+		"pending request: " + rows[0].ID + " (session session-a)\n  reason: read the invoices",
+		"pending request: " + rows[1].ID + " (session session-b)\n  reason: review the invoice",
+	} {
+		if code != 0 || !strings.Contains(stdout, want) {
+			t.Fatalf("self: exit %d, stdout %q, stderr %q; missing %q", code, stdout, stderr, want)
+		}
 	}
 	code, stdout, stderr = rig.as("session-b", "cancel", rig.first.RequestID)
 	if code == 0 || !strings.Contains(stderr, "NOT_YOURS") {
@@ -346,7 +355,7 @@ func TestTheEnrollmentSessionTakesPrecedenceOverTheCLISession(t *testing.T) {
 			t.Fatalf("request with session %q: exit %d, stdout %q, stderr %q; want the enrollment's pending request", session, code, stdout, stderr)
 		}
 	}
-	if code, stdout, stderr := rig.as("different-omp-session", "cancel", rig.first.RequestID); code != 0 {
+	if code, stdout, stderr := rig.as("malformed session", "cancel", rig.first.RequestID); code != 0 {
 		t.Fatalf("cancel using the enrolled session: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	code, stdout, stderr := rig.as("", "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", "10m", "--json")
@@ -359,10 +368,39 @@ func TestTheEnrollmentSessionTakesPrecedenceOverTheCLISession(t *testing.T) {
 	if !live {
 		t.Fatal("approval did not create a live grant")
 	}
-	if code, stdout, stderr := rig.as("different-omp-session", "revoke", grant); code != 0 {
+	code, stdout, stderr = rig.as("different-omp-session", "self")
+	if code != 0 || !strings.Contains(stdout, "grant: "+grant) ||
+		!strings.Contains(stdout, "  session: enrolled-session\n  reason: read the invoices") {
+		t.Fatalf("self: exit %d, stdout %q, stderr %q; want the live grant with its session and reason", code, stdout, stderr)
+	}
+	if code, stdout, stderr := rig.as("malformed session", "revoke", grant); code != 0 {
 		t.Fatalf("revoke using the enrolled session: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	if _, _, live = rig.grantOf(next.RequestID); live {
 		t.Fatal("the revoked grant is still live")
+	}
+}
+
+func TestAnEnrollmentCapDoesNotWaitOnOrRewriteAnotherSessionsNote(t *testing.T) {
+	t.Parallel()
+	rig := newPendingRig(t)
+	note := filepath.Join(rig.renewalDir(), renewalPendingDir, rig.first.RequestID)
+	before, err := os.ReadFile(note)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 2; i <= 16; i++ {
+		code, stdout, stderr := rig.as("session-"+strconv.Itoa(i), "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", "10m")
+		if code != exitPending {
+			t.Fatalf("session %d: exit %d, stdout %q, stderr %q; want a pending request", i, code, stdout, stderr)
+		}
+	}
+	code, stdout, stderr := rig.as("session-17", useB("0s")...)
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "PENDING_REQUEST_LIMIT") || strings.Contains(stderr, "waiting for approval") {
+		t.Fatalf("session 17: exit %d, stdout %q, stderr %q; want the cap refusal without joining or waiting", code, stdout, stderr)
+	}
+	after, err := os.ReadFile(note)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("session 17 changed session A's note: %v", err)
 	}
 }

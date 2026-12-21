@@ -1833,6 +1833,9 @@ func TestCancelNamesTheSessionThatMadeTheRequest(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	enrollment, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update enrollments set session_id='' where id=$1`, enrollment); err != nil {
+		t.Fatal(err)
+	}
 	ask := func() string {
 		t.Helper()
 		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
@@ -1849,8 +1852,12 @@ func TestCancelNamesTheSessionThatMadeTheRequest(t *testing.T) {
 	}
 	path := ask()
 	status, body := ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-b"})
-	if status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_YOURS" {
+	if status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_YOURS" || !strings.Contains(string(body), "another session") {
 		t.Fatalf("session B's cancel = %d %s, want 403 NOT_YOURS", status, body)
+	}
+	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "invalid session"})
+	if status != http.StatusBadRequest || decode[wireError](t, body).Code != "SESSION_ID_INPUT" {
+		t.Fatalf("invalid session on shared enrollment: cancel = %d %s, want 400 SESSION_ID_INPUT", status, body)
 	}
 	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-a"})
 	if status != http.StatusOK || decode[stateBody](t, body).State != "cancelled" {
@@ -1866,6 +1873,9 @@ func TestSelfAndPendingListNameTheRequestSessionsAndReasons(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	enrollment, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update enrollments set session_id='' where id=$1`, enrollment); err != nil {
+		t.Fatal(err)
+	}
 	ask := func(name, session, reason string) wireCreateRequestResponse {
 		t.Helper()
 		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
@@ -1948,6 +1958,9 @@ func TestGrantRevokeNamesTheSessionThatRequestedIt(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	enrollment, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update enrollments set session_id='' where id=$1`, enrollment); err != nil {
+		t.Fatal(err)
+	}
 	ask := func() string {
 		t.Helper()
 		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
@@ -1964,8 +1977,12 @@ func TestGrantRevokeNamesTheSessionThatRequestedIt(t *testing.T) {
 	}
 	path := ask()
 	status, body := ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-b"})
-	if status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_YOURS" {
+	if status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_YOURS" || !strings.Contains(string(body), "another session") {
 		t.Fatalf("session B's revoke = %d %s, want 403 NOT_YOURS", status, body)
+	}
+	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "invalid session"})
+	if status != http.StatusBadRequest || decode[wireError](t, body).Code != "SESSION_ID_INPUT" {
+		t.Fatalf("invalid session on shared enrollment: revoke = %d %s, want 400 SESSION_ID_INPUT", status, body)
 	}
 	status, body = ts.session(t, key, enrollment, http.MethodPost, path, map[string]string{"session_id": "session-a"})
 	if status != http.StatusOK {

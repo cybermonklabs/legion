@@ -276,3 +276,29 @@ func TestATTLTheBrokerDidNotGiveEndsWhatTheRequestMade(t *testing.T) {
 		})
 	}
 }
+
+func TestExplicitCancelAndRevokeSendASessionBody(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	for _, session := range []string{"", "session-a"} {
+		t.Run("session="+session, func(t *testing.T) {
+			broker := newTTLBroker(t, session)
+			keyDir := newKeyDir(t)
+			for _, row := range []struct {
+				args              []string
+				cancelled, revoked string
+			}{
+				{args: []string{"cancel", "req-own"}, cancelled: "req-own"},
+				{args: []string{"revoke", "grant-own"}, revoked: "grant-own"},
+				{args: []string{"grant", "revoke", "grant-own"}, revoked: "grant-own"},
+			} {
+				stdout, stderr, code := runAgentSecrets(t, binary, broker.srv.URL, keyDir, []string{"OMP_SESSION_ID=" + session}, row.args...)
+				_, _, _, revoked, cancelled := broker.take()
+				if code != 0 || strings.Join(revoked, ",") != row.revoked || strings.Join(cancelled, ",") != row.cancelled {
+					t.Fatalf("%v: exit %d, stdout %q, stderr %q, revoked %v, cancelled %v; want action with session_id %q",
+						row.args, code, stdout, stderr, revoked, cancelled, session)
+				}
+			}
+		})
+	}
+}
