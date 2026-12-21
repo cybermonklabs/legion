@@ -1,0 +1,5 @@
+kind: Fixed
+body: '`schemas/dispatch-openapi/` describes `GET /api/v1` as naming `skills/using-dispatch/SKILL.md`, the guide its `docs` member names, matching the Go route table, where it named the removed `skills/dispatch/SKILL.md`.'
+time: 2026-12-17T22:43:35.344596595Z
+custom:
+    Issue: pr10198

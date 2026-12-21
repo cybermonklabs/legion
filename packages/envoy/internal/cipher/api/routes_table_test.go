@@ -3,7 +3,12 @@
 // each accountAuth row declares, neither of which is worth exporting so a test can see it.
 package api
 
-import "testing"
+import (
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/appops"
+)
 
 // TestEveryAccountRouteDeclaresItsPower walks the broker's route table and fails on a route a
 // caller's ServiceAccount token authenticates that declares no power. A row that declared none
@@ -44,4 +49,29 @@ func callerHolding(p power) string {
 		}
 	}
 	return ""
+}
+
+// TestAppOperationsAreHeldByDispatchAndTheDaemonsAlone: of every caller name the broker knows, the
+// githubAppOperations power is Dispatch's and the daemons' alone; Dispatch may name every App
+// operation, the daemons the four reads alone, and a name without the power names none. Named
+// revert: give the listener the power, or the daemons a delivery operation, and this fails.
+func TestAppOperationsAreHeldByDispatchAndTheDaemonsAlone(t *testing.T) {
+	t.Parallel()
+	want := map[string][]string{
+		"dispatch":       appops.All,
+		"legion-daemond": appops.Reads,
+	}
+	for _, name := range KnownCallers() {
+		account, _ := AccountFor(name)
+		operations, holds := want[name]
+		if account.may(githubAppOperations) != holds {
+			t.Errorf("the caller %q holds githubAppOperations %t, want %t", name, account.may(githubAppOperations), holds)
+		}
+		if got := AppOperationsOf(name); !slices.Equal(got, operations) {
+			t.Errorf("AppOperationsOf(%q) = %v, want %v", name, got, operations)
+		}
+	}
+	if len(appops.Reads) != 4 || len(appops.All) != 7 {
+		t.Fatalf("the reads are %v and every operation %v; want the four reads and all seven", appops.Reads, appops.All)
+	}
 }

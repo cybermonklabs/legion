@@ -197,8 +197,12 @@
 #   text        c-text (plan.md R10): reads every command's --help from
 #               `dispatch --help`, `dispatch claim` (and release) on a Legion-labelled issue,
 #               decoded GET /api/v1 and GET /api/v2, both committed OpenAPI documents,
-#               packages/envoy/cmd/dispatch/README.md outside its "Database migrations" section
-#               (skipping removed-settings lists and printing each skipped line),
+#               the dispatch-readme source: packages/envoy/cmd/dispatch/README.md and the pages and
+#               code comments its sections moved to, except the homes of its "Database migrations"
+#               section, which stay unread: the migration headers, pgmigrate's doc.go, the store
+#               README, and server/project-ownership.md, store-census.md, backfills.md,
+#               adding-a-lens-kind.md and converting-a-pre-mortem.md
+#               (dispatch_readme_homes; skipping removed-settings lists and printing each skipped line),
 #               packages/envoy/infra/README.md and docs/site/src/content/docs/broker/concepts.md.
 #               Prints every hit with its source, entry and line:
 #                 base-token-<id>, token-<id>           six bare tokens, each asserted at 51af16d8
@@ -236,7 +240,7 @@
 #   PASS: <section>/<row>
 #   FAIL: <section>/<row>: <status> <code> <message>
 #   DIFF: kept/openapi-compare: <ok|FAIL> <difference>
-#   SKIPPED: text/<source>:<lineno>: <line>
+#   SKIPPED: text/<source>:<path>:<lineno>: <line>
 #   HIT: text/<row>: source=<source> entry=<entry> line=<loc>: <line>
 #   <section>: <n> rows, <f> failed
 #
@@ -989,24 +993,23 @@ run_close() {
   make_tree 1
   person_send POST "/api/v1/issues/${tree_root}/status-change" '{"status":"done","include_children":true}'
   fixture_want_status 200 "alice closes ${tree_root} and ${tree_child} before include_parent"
+  get "/api/v1/issues/${tree_root}"
+  fixture_want_status 200 "read ${tree_root} before the legacy reopen"
+  local root_seq
+  root_seq="$(jq -er '.last_seq | numbers' "$work/body")" ||
+    fixture_fail "read ${tree_root} sequence" "$(body)"
   send POST "/api/v1/issues/${tree_child}/status-change" "$(jq -cn --argjson a "$(actor_json)" \
     '{status: "in_progress", include_parent: true, actor: $a}')"
   if [[ "$status" != "200" ]]; then
     row_fail "$row" "$status" "$(api_code)" "want 200, the call taken without include_parent; got $(api_error)"
-  else
-    local wrong="" issue_key want
-    for issue_key in "$tree_child" "$tree_root"; do
-      want="done"
-      [[ "$issue_key" == "$tree_child" ]] && want="in_progress"
-      get "/api/v1/issues/${issue_key}"
-      if [[ "$status" != "200" || "$(jq -r '.status // ""' "$work/body")" != "$want" ]]; then
-        wrong+="${issue_key} (HTTP ${status}, status $(jq -r '.status // "none"' "$work/body" 2>/dev/null), want ${want}) "
-      fi
-    done
-    if [[ -n "$wrong" ]]; then
-      row_fail "$row" "200" "ASSERT_STATUS" "the call left: ${wrong}"
-    else
+  elif check_issue_status_and_actor "$row" "$tree_child" "in_progress"; then
+    get "/api/v1/issues/${tree_root}"
+    if [[ "$status" != "200" ]]; then
+      row_fail_http "$row"
+    elif jq -e --argjson seq "$root_seq" '.status == "done" and .last_seq == $seq' "$work/body" >/dev/null; then
       row_pass "$row"
+    else
+      row_fail "$row" "$status" "ASSERT_STATUS" "${tree_root} did not stay done at sequence ${root_seq}: $(body)"
     fi
   fi
 
@@ -3323,41 +3326,136 @@ run_text() {
     fi
   done
 
-  # 7-9. Markdown docs: dispatch README (outside "Database migrations"), infra README, broker concepts.
-  # Lists of removed settings are skipped by heading/paragraph and every skipped line is printed.
-  local -a doc_specs=(
-    "dispatch-readme|packages/envoy/cmd/dispatch/README.md|1"
-    "infra-readme|packages/envoy/infra/README.md|0"
-    "broker-concepts|docs/site/src/content/docs/broker/concepts.md|0"
+  # 7-9. Markdown docs: dispatch README, infra README, broker concepts.
+  # The server README's sections moved to the files of dispatch_readme_homes, which the
+  # dispatch-readme source reads beside the README itself, so a sentence that comes back where its
+  # section went is still found. The code files are those whose comments took a section's text:
+  # the error codes, the access log's and the agent stop line's fields, the fields left out at a
+  # cut, the element weights, and each background loop's own code with the loop tags of
+  # cmd/dispatch. Route declarations stay out: their text reaches this driver through the API
+  # index and OpenAPI sources. The homes of the README's "Database migrations" section stay
+  # unread: the migration headers, which hold history, pgmigrate's doc.go, the store README, and
+  # the pages project-ownership.md, store-census.md, backfills.md, adding-a-lens-kind.md and
+  # converting-a-pre-mortem.md. Lists of removed settings are skipped by heading/paragraph and
+  # every skipped line is printed.
+  local -a dispatch_readme_homes=(
+    docs/site/src/content/docs/dispatch/server/access-log.md
+    docs/site/src/content/docs/dispatch/server/answering-a-question.md
+    docs/site/src/content/docs/dispatch/server/api-errors.md
+    docs/site/src/content/docs/dispatch/server/background-loops.md
+    docs/site/src/content/docs/dispatch/server/checking-a-deploy.md
+    docs/site/src/content/docs/dispatch/server/ci-reconcile.md
+    docs/site/src/content/docs/dispatch/server/closing-stale-pull-requests.md
+    docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md
+    docs/site/src/content/docs/dispatch/server/document-edit-operations.md
+    docs/site/src/content/docs/dispatch/server/element-weights.md
+    docs/site/src/content/docs/dispatch/server/identifier-warnings.md
+    docs/site/src/content/docs/dispatch/server/identity.md
+    docs/site/src/content/docs/dispatch/server/keyed-writes.md
+    docs/site/src/content/docs/dispatch/server/large-test-database.md
+    docs/site/src/content/docs/dispatch/server/live-socket-behind-a-proxy.md
+    docs/site/src/content/docs/dispatch/server/local-postgres.md
+    docs/site/src/content/docs/dispatch/server/merge-group-cancel.md
+    docs/site/src/content/docs/dispatch/server/merge-window.md
+    docs/site/src/content/docs/dispatch/server/moving-uploaded-files.md
+    docs/site/src/content/docs/dispatch/server/processes.md
+    docs/site/src/content/docs/dispatch/server/reads-at-a-past-time.md
+    docs/site/src/content/docs/dispatch/server/reference-graph.md
+    docs/site/src/content/docs/dispatch/server/rewrite-and-define.md
+    docs/site/src/content/docs/dispatch/server/running-locally.md
+    docs/site/src/content/docs/dispatch/server/search.md
+    docs/site/src/content/docs/dispatch/server/stored-order-check.md
+    docs/site/src/content/docs/dispatch/server/topics.md
+    docs/site/src/content/docs/dispatch/server/webhook-redelivery.md
+    docs/site/src/content/docs/dispatch/for-agents.md
+    packages/envoy/cmd/dispatch/main.go
+    packages/envoy/cmd/dispatch/pprof.go
+    packages/envoy/cmd/dispatch/ratereading.go
+    packages/envoy/cmd/dispatch/registry.go
+    packages/envoy/cmd/dispatch/shutdown.go
+    packages/envoy/cmd/dispatch/startup_application.go
+    packages/envoy/cmd/dispatch/startup_database.go
+    packages/envoy/cmd/dispatch/startup_delivery.go
+    packages/envoy/cmd/dispatch/startup_github_loops.go
+    packages/envoy/cmd/dispatch/startup_http.go
+    packages/envoy/cmd/dispatch/startup_late_background.go
+    packages/envoy/cmd/dispatch/startup_message_bus.go
+    packages/envoy/cmd/dispatch/startup_outbox.go
+    packages/envoy/cmd/dispatch/startup_search_indexes.go
+    packages/envoy/cmd/dispatch/startup_service_tokens.go
+    packages/envoy/cmd/dispatch/startup_services.go
+    packages/envoy/cmd/dispatch/startup_store_loops.go
+    packages/envoy/internal/dispatch/accesslog/accesslog.go
+    packages/envoy/internal/dispatch/api/agent_interrupts.go
+    packages/envoy/internal/dispatch/api/apicode/codes.go
+    packages/envoy/internal/dispatch/api/issue_ask_repair.go
+    packages/envoy/internal/dispatch/api/maintenance.go
+    packages/envoy/internal/dispatch/api/references.go
+    packages/envoy/internal/dispatch/api/search_items.go
+    packages/envoy/internal/dispatch/api/suggestion_outcomes.go
+    packages/envoy/internal/dispatch/architecture/ticker.go
+    packages/envoy/internal/dispatch/asof/absent.go
+    packages/envoy/internal/dispatch/cireconcile/pass.go
+    packages/envoy/internal/dispatch/delivery/changes.go
+    packages/envoy/internal/dispatch/delivery/deploy_attribution.go
+    packages/envoy/internal/dispatch/delivery/deploy_fan_out.go
+    packages/envoy/internal/dispatch/delivery/held_durable.go
+    packages/envoy/internal/dispatch/delivery/intake.go
+    packages/envoy/internal/dispatch/delivery/intake_delivery.go
+    packages/envoy/internal/dispatch/delivery/reconcile.go
+    packages/envoy/internal/dispatch/delivery/settings_cache.go
+    packages/envoy/internal/dispatch/docs/compaction_sweep.go
+    packages/envoy/internal/dispatch/docs/decided_wording.go
+    packages/envoy/internal/dispatch/docs/edit_notices.go
+    packages/envoy/internal/dispatch/docs/reference_excerpts.go
+    packages/envoy/internal/dispatch/docs/resume.go
+    packages/envoy/internal/dispatch/docs/task_progress.go
+    packages/envoy/internal/dispatch/duty/ticker.go
+    packages/envoy/internal/dispatch/embedqueue/counts.go
+    packages/envoy/internal/dispatch/embedqueue/coverage.go
+    packages/envoy/internal/dispatch/embedqueue/queue.go
+    packages/envoy/internal/dispatch/githubreads/githubreads.go
+    packages/envoy/internal/dispatch/legion/crowded.go
+    packages/envoy/internal/dispatch/legion/cursor.go
+    packages/envoy/internal/dispatch/legion/intake.go
+    packages/envoy/internal/dispatch/legion/whole_read.go
+    packages/envoy/internal/dispatch/legionfacts/consumer.go
+    packages/envoy/internal/dispatch/pmdoc/elements.go
+    packages/envoy/internal/dispatch/pmdoc/schemanodes/install.go
+    packages/envoy/internal/dispatch/redeliver/sweep.go
+    packages/envoy/internal/dispatch/texttreefill/texttreefill.go
+    packages/envoy/internal/dispatch/textversions/fill.go
+    packages/envoy/internal/dispatch/textversions/run.go
+    packages/envoy/internal/pglisten/hub.go
+    packages/envoy/internal/pglisten/listener.go
   )
-  local doc_spec doc_src doc_rel doc_skip_mig doc_path awk_rc skipped_line
+  local -a doc_specs=("dispatch-readme|packages/envoy/cmd/dispatch/README.md")
+  local home
+  for home in "${dispatch_readme_homes[@]}"; do
+    doc_specs+=("dispatch-readme|${home}")
+  done
+  doc_specs+=(
+    "infra-readme|packages/envoy/infra/README.md"
+    "broker-concepts|docs/site/src/content/docs/broker/concepts.md"
+  )
+  local doc_spec doc_src doc_rel doc_path skipped_line
+  local -A doc_started=()
   for doc_spec in "${doc_specs[@]}"; do
-    IFS='|' read -r doc_src doc_rel doc_skip_mig <<<"$doc_spec"
+    IFS='|' read -r doc_src doc_rel <<<"$doc_spec"
     doc_path="$repo_root/$doc_rel"
     [[ -s "$doc_path" ]] || fixture_fail "read ${doc_path}" "no such file"
-    : >"$work/skipped-${doc_src}.txt"
-    awk_rc=0
-    awk -v rel="$doc_rel" -v skip_mig="$doc_skip_mig" -v skip_out="$work/skipped-${doc_src}.txt" '
+    if [[ -z "${doc_started[$doc_src]:-}" ]]; then
+      : >"$src_dir/${doc_src}.tsv"
+      doc_started[$doc_src]=1
+    fi
+    : >"$work/skipped.txt"
+    awk -v rel="$doc_rel" -v skip_out="$work/skipped.txt" '
       BEGIN {
-        found_mig = 0
-        in_mig = 0
         in_rem_h = 0
         rem_level = 0
         in_rem_p = 0
       }
       {
-        if (skip_mig == 1 && $0 ~ /^## Database migrations[[:space:]]*$/) {
-          found_mig = 1
-          in_mig = 1
-          next
-        }
-        if (in_mig == 1) {
-          if ($0 ~ /^##? [^#]/) {
-            in_mig = 0
-          } else {
-            next
-          }
-        }
         if (in_rem_h == 1) {
           if ($0 ~ /^#+ /) {
             match($0, /^#+/)
@@ -3394,20 +3492,10 @@ run_text() {
         gsub(/\t/, " ", line)
         printf "%s:%d\t%s\n", rel, NR, line
       }
-      END {
-        if (skip_mig == 1 && found_mig == 0) {
-          exit 4
-        }
-      }
-    ' "$doc_path" >"$src_dir/${doc_src}.tsv" || awk_rc=$?
-    if ((awk_rc == 4)); then
-      fixture_fail "locate Database migrations heading in ${doc_path}" "heading not found"
-    elif ((awk_rc != 0)); then
-      fixture_fail "filter ${doc_path}" "awk exited ${awk_rc}"
-    fi
+    ' "$doc_path" >>"$src_dir/${doc_src}.tsv" || fixture_fail "filter ${doc_path}" "awk exited $?"
     while IFS= read -r skipped_line; do
-      printf 'SKIPPED: text/%s:%s\n' "$doc_src" "$skipped_line"
-    done <"$work/skipped-${doc_src}.txt"
+      printf 'SKIPPED: text/%s:%s:%s\n' "$doc_src" "$doc_rel" "$skipped_line"
+    done <"$work/skipped.txt"
   done
 
   local -a non_doc_sources=(help claim api-v1 api-v2 openapi-v1 openapi-v2)

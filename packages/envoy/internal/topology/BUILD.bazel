@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
+# gazelle:build_tags odatrace
+
 # The test that lists cipher/config's sources and export data with the declared go and module
 # proxy, in the tree of the files topology_service_kinds_test declares (source_tree, testcheckout),
 # which runs it alone, in the sandbox.
@@ -12,6 +14,8 @@ go_library(
     srcs = [
         "apply.go",
         "check.go",
+        "create.go",
+        "filestore.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/topology",
@@ -26,6 +30,7 @@ go_library(
 go_test(
     name = "topology_test",
     srcs = [
+        "create_test.go",
         "export_test.go",
         "isolation_test.go",
         "remake_delete_forced_order_test.go",
@@ -55,6 +60,7 @@ go_test(
     # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_linked_go_srcs.
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/topology",
@@ -63,7 +69,6 @@ go_test(
         "@com_github_nats_io_nats_server_v2//server",
     ] + select({
         "@rules_go//go/platform:aix": [
-            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
@@ -73,7 +78,6 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:android": [
-            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
@@ -83,7 +87,6 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:darwin": [
-            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
@@ -93,7 +96,6 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:dragonfly": [
-            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
@@ -103,7 +105,6 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:freebsd": [
-            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
@@ -113,7 +114,6 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:illumos": [
-            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
@@ -123,7 +123,6 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:ios": [
-            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
@@ -133,7 +132,6 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:linux": [
-            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
@@ -143,7 +141,6 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:netbsd": [
-            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
@@ -153,7 +150,6 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:openbsd": [
-            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
@@ -163,7 +159,6 @@ go_test(
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:solaris": [
-            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",

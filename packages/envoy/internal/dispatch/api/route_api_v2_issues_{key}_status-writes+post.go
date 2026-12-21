@@ -1,11 +1,10 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -37,6 +36,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"409 ISSUE_CLOSED; a done of an issue of a project DISPATCH_PARENT_STATUS_RULE_PROJECTS lists while an issue " +
 			"below it is open is 409 PARENT_STATUS_CONFLICT, and a reopen moves each closed issue of such a project above " +
 			"it to in_progress in the same write; a parent that moved at every lock attempt is 409 PARENT_CONTENDED. " +
+			childReopenRuleText +
 			"Closing the issue (status done) withdraws its open asks and " +
 			"releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND. One row serves the " +
 			"route at /api/v1 and /api/v2. The Legion daemon calls the /api/v2 path, where a build without the " +
@@ -119,8 +119,8 @@ func queueWriteID(ledger *docs.Ledger, writeID, key string) error {
 // a UUID a row already holds (queueWriteID): the unique violation of the table's primary key, told
 // by the key's name. It is err itself for any other error.
 func writeIDTaken(err error, writeID string) error {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) && pgError.Code == "23505" && pgError.ConstraintName == writeIDsKey {
+	state := store.ReadSQLState(err)
+	if state.Is(pgerrcode.UniqueViolation) && state.PgError().ConstraintName == writeIDsKey {
 		return errorf(apicode.WriteIDTaken, "write_id %s is carried by an event already, on this issue or another: "+
 			"Dispatch stores a UUID on at most one event, so this write wrote nothing", writeID)
 	}

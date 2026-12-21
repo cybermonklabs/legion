@@ -568,7 +568,7 @@ func TestAJudgesApprovalIsRefusedWhileTheMemberKindCannotBeRead(t *testing.T) {
 	m, _, req := judgeHeldTeamRequest(t)
 	dispatch := answerFrom(t, m, dispatchRows(publicTeam))
 	dispatch.SetDown(true)
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(t.Context(), *req.RecordID))
 	var uncheckable *projectaccess.MemberKindUncheckable
 	if !errors.As(err, &uncheckable) || uncheckable.Person != fixtureOperator {
 		t.Fatalf("ApplyJudgeDecision(approve) while Dispatch is down = %+v, %v; want *projectaccess.MemberKindUncheckable naming %s", dec, err, fixtureOperator)
@@ -578,7 +578,7 @@ func TestAJudgesApprovalIsRefusedWhileTheMemberKindCannotBeRead(t *testing.T) {
 		t.Fatalf("the judge's refused approval left %d grants, %v; want none", grants, err)
 	}
 	dispatch.SetDown(false)
-	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}); err != nil || dec.State != "granted" {
+	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(t.Context(), *req.RecordID)); err != nil || dec.State != "granted" {
 		t.Fatalf("ApplyJudgeDecision(approve) once Dispatch answers = %+v, %v; want granted: the judge asks afresh", dec, err)
 	}
 }
@@ -628,7 +628,7 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 					policytest.Secret("SHARED_TOKEN", policy.OwnerShared, policy.TierAgent, "shared-token-v1"),
 					policytest.Secret("SHARED_OTHER", policy.OwnerShared, policy.TierAgent, "shared-other-v1"),
 					policytest.Secret("SHARED_FRESH", policy.OwnerShared, policy.TierAgent, "shared-fresh-v1"))
-				m.PodOperators = map[string]string{pod.of.account: pod.of.person}
+				m.Persons.PodOperators = map[string]string{pod.of.account: pod.of.person}
 				enr, key := pod.of.enroll(t, m.Store, "pod-"+t.Name())
 
 				// What the pod holds was given while the setting mapped its account to the person and
@@ -647,7 +647,7 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 					t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending with a record", pending, err)
 				}
 
-				change.apply(m.PodOperators, pod.of.account)
+				change.apply(m.Persons.PodOperators, pod.of.account)
 				// The case under test: the pod acts for no person now, and its row keeps the person
 				// it was enrolled for.
 				if row, err := m.enrollment(ctx, enr); err != nil || m.operatorOf(row) != nil || deref(row.Operator) != pod.of.person {

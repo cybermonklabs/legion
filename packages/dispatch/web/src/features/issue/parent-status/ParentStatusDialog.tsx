@@ -128,8 +128,6 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
               <li className={textPrimaryOnSurface} key={issue.key}>
                 <span className="font-semibold">{issue.key}</span> {issue.title}{" "}
                 <span className={textMutedOnSurface}>
-                  {/* An open issue below one of its closed children (`descendant`) is said to
-                      stand below the issue, not to be its child. */}
                   ({issue.relation === "descendant" ? `below ${question.key}` : issue.relation},{" "}
                   {statusText(issue.status)})
                 </span>

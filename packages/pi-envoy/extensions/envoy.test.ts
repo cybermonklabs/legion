@@ -31,6 +31,7 @@ import {
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_WATCH_INTERVAL_MS,
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamFrame,
   type AgentStreamInterruptAnswer,
@@ -109,11 +110,13 @@ import {
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { processEnded } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled, until } from "@legion/test-fixtures/wait";
+import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import { decode } from "@toon-format/toon";
@@ -143,6 +146,8 @@ import {
   NATS_DEFAULT_PORT,
   onTestClock,
   type PiFixture,
+  rowSessionShutdown,
+  rowShutdown,
   sessionContext,
   sessionRoleLines,
   settle,
@@ -14974,6 +14979,33 @@ describe("envoy OMP extension", () => {
     expect(unset.records()).toEqual([]);
   });
 
+  // A transcript that spells the launch's role another way (`_.fan-cloud` for `fan-cloud`, or the
+  // reverse) names the same claim. Each pass claims the role hard in the transcript's spelling,
+  // and only the first writes a record, as for the same spelling (the last row).
+  for (const [launchRole, recordedRole] of [
+    ["fan-cloud", "_.fan-cloud"],
+    ["_.fan-cloud", "fan-cloud"],
+    ["fan-cloud", "fan-cloud"],
+  ] as const) {
+    test(`claims launch role ${launchRole} hard, recording it once, when its transcript uses ${recordedRole}`, async () => {
+      const session = "ses_pod_alias";
+      const listener = sessionPodListener();
+      const pod = await bootSessionPod(
+        `session-role-alias-${launchRole}-${recordedRole}`,
+        session,
+        listener,
+        { role: launchRole, session },
+        [{ type: "custom", customType: "envoy-role-claim", data: { role: recordedRole } }]
+      );
+      await pod.heartbeat();
+      await pod.heartbeat();
+      await pod.shutdown();
+      const claim = roleClaimBody(session, recordedRole);
+      expect(listener.claims(session)).toEqual([claim, claim, claim]);
+      expect(pod.records().slice(1)).toEqual([roleClaimRecord(recordedRole, session)]);
+    });
+  }
+
   // The launch's role is the session's until the session records another: a move the model makes
   // with envoy_role_set is the session's newest record, and no heartbeat undoes it.
   test("a session that moves off its ENVOY_SESSION_ROLE keeps the role it moved to", async () => {
@@ -15203,6 +15235,7 @@ describe("envoy OMP extension", () => {
     // takes U+0085), so a padded name is the same role there, and the gate reads it the same way.
     const padded = await roleTool.execute("", { role: " fan-cloud" });
     const nextLine = await roleTool.execute("", { role: "\u0085fan-cloud" });
+    const qualified = await roleTool.execute("", { role: "_.fan-cloud" });
     const paddedBridge = await claimEnvoyRole("ses_pod_asked", "fan-cloud ", review.context).then(
       () => undefined,
       (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -15215,18 +15248,27 @@ describe("envoy OMP extension", () => {
       () => undefined,
       (error: unknown) => (error instanceof Error ? error.message : String(error))
     );
+    const qualifiedBridge = await claimEnvoyRole(
+      "ses_pod_asked",
+      "_.fan-cloud",
+      review.context
+    ).then(
+      () => undefined,
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
     expect(listener.claims()).toEqual([]);
     const refusal =
       "envoy: ENVOY_SESSION_ROLE fan-cloud belongs to session ses_pod_named; this session ses_pod_asked claims nothing";
     expect(refused.isError).toBe(true);
     expect(refused.content[0]?.text).toContain(refusal);
     expect(bridged).toBe(refusal);
-    for (const result of [padded, nextLine]) {
+    for (const result of [padded, nextLine, qualified]) {
       expect(result.isError).toBe(true);
       expect(result.content[0]?.text).toContain(refusal);
     }
     expect(paddedBridge).toBe(refusal);
     expect(nextLineBridge).toBe(refusal);
+    expect(qualifiedBridge).toBe(refusal);
 
     const moved = await roleTool.execute("", { role: "librarian" });
     expect(moved.isError).not.toBe(true);
@@ -16835,6 +16877,32 @@ describe("envoy OMP extension", () => {
       },
     });
   });
+  test("a session whose launch names a machine label registers with it beside its host", async () => {
+    process.env.ENVOY_MACHINE_LABEL = " example-devpods ";
+    const bodies: Record<string, unknown>[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      if (new URL(input.toString()).pathname === "/v1/interests/subscribe" && init?.body != null) {
+        bodies.push(JSON.parse(init.body.toString()));
+      }
+      return responseWithRegistration(input, init, {
+        session_id: "ses_labelled",
+        machine_id: "test",
+        dir: "/tmp",
+        topics: [],
+      });
+    });
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?register-labelled-session"
+    );
+    const fixture = createPi();
+
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, sessionContext("ses_labelled"));
+
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(bodies[0]?.machine_label).toBe("example-devpods");
+    expect(bodies[0]?.host).toBe(machineID());
+  });
   test("never registers a followed topic reaching a private stream subject", async () => {
     const registrations: { readonly topics: readonly string[] }[] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -17232,12 +17300,12 @@ describe("envoy OMP extension", () => {
   });
 
   // The wake for a card the host folds with no turn (`../src/card-wake.ts`, where its rules are
-  // tested) hears of runs, interrupts and the session's end only through this extension's own
-  // handlers. Each row starts a run, sends one card while the host is busy, folds it (its
-  // `message_end` with the host idle) and fires the row's host events, the send and the fold each
-  // before or after them; an event the row marks "idle" finds the host idle, and any other finds
-  // it busy until the fold. The check the fold arms waits on the host's timer until all of that is
-  // through, and the row says whether a wake follows.
+  // tested) hears of runs and the session's end only through this extension's own handlers. Each
+  // row starts a run, sends one card while the host is busy, folds it (its `message_end` with the
+  // host idle) and fires the row's host events, the send and the fold each before or after them;
+  // an event the row marks "idle" finds the host idle, and any other finds it busy until the fold.
+  // The check the fold arms waits on the host's timer until all of that is through, and the row
+  // says whether a wake follows.
   describe("the wake for a folded card, through the extension's handlers", () => {
     const busyCard = { deliverAs: "aside", triggerTurn: true };
     const wake = { deliverAs: "nextTurn", triggerTurn: true };
@@ -17251,19 +17319,31 @@ describe("envoy OMP extension", () => {
     ];
     const rows: readonly FoldRow[] = [
       ["no host event", [], "before", "before", true],
+      // An interrupt holds nothing back: the folded card wakes the session at once.
+      [
+        "the run's reply ended by a user interrupt",
+        [
+          [
+            "message_end",
+            {
+              message: {
+                role: "assistant",
+                stopReason: "aborted",
+                errorMessage: "Interrupted by user",
+              },
+            },
+          ],
+        ],
+        "before",
+        "after",
+        true,
+      ],
       [
         "an interrupted automatic compaction",
         [["auto_compaction_end", { aborted: true }]],
         "before",
         "after",
-        false,
-      ],
-      [
-        "a retry an interrupt cancelled",
-        [["auto_retry_end", { success: false, finalError: "Retry cancelled" }]],
-        "before",
-        "after",
-        false,
+        true,
       ],
       [
         "an announced session switch",
@@ -17491,10 +17571,10 @@ describe("envoy OMP extension", () => {
       ).toEqual(Array(3).fill({ deliverAs: "aside", triggerTurn: true }));
     });
 
-    // An idle session starts a turn for an aside with `triggerTurn`, after an interrupt (an Esc,
-    // or the RPC `abort` a Legion daemon sends) and in plan mode too, unless the person interrupts
-    // after the send; a steer would join the steering queue a person's message waits in whenever
-    // the host turned busy before it checked.
+    // An idle session starts a turn for an aside with `triggerTurn`, in plan mode too, whatever
+    // interrupt (an Esc, or the RPC `abort` a Legion daemon sends) came before or after the send;
+    // a steer would join the steering queue a person's message waits in whenever the host turned
+    // busy before it checked.
     test("sends a card that reaches an idle session as an aside that starts a turn", async () => {
       const { agent, delivered, sends } = await bootDirectSession("idle-card-starts-a-turn", {
         idle: () => true,
@@ -18826,8 +18906,31 @@ describe("envoy OMP extension", () => {
 
       /**
        * Boots ses_delivery on a host that runs typed input, in a working directory of its own and
-       * with a viewer watching its live stream. The limit a command is stopped after is read when
-       * the extension instance is made, so it is set before the boot; `afterEach` clears it.
+       * with a viewer watching its live stream. The viewer pings its watch every
+       * `AGENT_STREAM_WATCH_INTERVAL_MS` until the row ends, as the relay's does, well inside the
+       * `AGENT_STREAM_WATCH_TTL_MS` a watch keeps the session publishing on its real clock: a
+       * command that answers later than that after the boot still reaches the live view. The
+       * limit a command is stopped after is read when the extension instance is made, so it is
+       * set before the boot; the harness deletes it after every row (`rowSetVariables`). A row
+       * that names no `limitMs` gives its commands the time the row has left as the session
+       * boots: counted from a command's own later start, that limit runs past the row's deadline,
+       * so the session stops no command while the row waits on it, and a row that runs long fails
+       * at the wait it ran out on.
+       *
+       * The session shuts down when its row ends (`rowSessionShutdown`), and its shutdown kills the
+       * command it still runs, as a host's does; the row's end then waits for each loop the row
+       * recorded (`loopRunning`) to have ended. A row that fails before it lets its command go
+       * would otherwise leave that command running into the rows after it, until its limit or
+       * bun's exit ends it.
+       *
+       * `loopRunning` waits for a loop command that writes its own pid to `file` as its first act
+       * (`echo $$ > FILE`) to be running, and answers that pid. The shell creates the file when it
+       * opens it for `echo`, before `echo` writes to it, so the pid is read once the file holds it
+       * as one whole line: an empty read is pid 0, and `kill(0, 0)` asks about this process's own
+       * group, not the command, which Linux answers is there and gVisor, answering with the last
+       * answer of the group, can answer EPERM. Its end is taken while the loop still waits for its
+       * row, so it names the loop's own process: `processEnded` tells a zombie, and a pid the
+       * kernel has given another process since, from the loop itself.
        */
       const bootShellSession = async (
         query: string,
@@ -18857,9 +18960,7 @@ describe("envoy OMP extension", () => {
       ) => {
         const work = mkdtempSync(join(tmpdir(), "envoy-shell-case-"));
         workDirectories.push(work);
-        if (options.limitMs !== undefined) {
-          process.env.ENVOY_SHELL_COMMAND_LIMIT_MS = String(options.limitMs);
-        }
+        process.env.ENVOY_SHELL_COMMAND_LIMIT_MS = String(options.limitMs ?? Math.ceil(timeLeft()));
         const session = await bootDirectSession(query, {
           cwd: work,
           sendUserInput: async () => ({ handled: "prompt" }),
@@ -18872,10 +18973,33 @@ describe("envoy OMP extension", () => {
             dispatchCredential: options.dispatchCredential,
           }),
         });
-        natsState.controls
-          .get("agentstream.ses_delivery.control")
-          ?.push(JSON.stringify({ type: "watch", v: 1 }));
-        return { ...session, work };
+        const shutDown = rowSessionShutdown(session.fixture, session.context);
+        const loopEnds: Promise<void>[] = [];
+        rowShutdown(async () => {
+          await shutDown();
+          await settled("each loop this row ran to end with its session", Promise.all(loopEnds));
+        });
+        const loopRunning = async (file: string, what = "the command to be running") => {
+          const written = await until(what, () => {
+            const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+            return /^\d+\n$/u.test(text) ? text : undefined;
+          });
+          const pid = Number(written);
+          const ended = processEnded(pid);
+          // The row's end reads this promise. Handled from now, a row that hangs before it lets
+          // its loop go fails at its own wait, not at this one's deadline.
+          ended.catch(() => undefined);
+          loopEnds.push(ended);
+          return pid;
+        };
+        const watch = () =>
+          natsState.controls
+            .get("agentstream.ses_delivery.control")
+            ?.push(JSON.stringify({ type: "watch", v: 1 }));
+        watch();
+        const ping = setInterval(watch, AGENT_STREAM_WATCH_INTERVAL_MS);
+        rowShutdown(() => clearInterval(ping));
+        return { ...session, loopRunning, work };
       };
 
       test("runs the line itself: the host is never handed it, and all three answers carry it", async () => {
@@ -18951,7 +19075,7 @@ describe("envoy OMP extension", () => {
         );
 
         agent.push(directDispatchEnvelope("steer", "shell-command-copy-written"));
-        await replied(1);
+        await settled("the reply to the command", replied(1));
         const copy = fixture.deliveries.at(-1);
         if (copy === undefined) throw new Error("the agent was handed no copy of the report");
 
@@ -18967,7 +19091,7 @@ describe("envoy OMP extension", () => {
           ...LOCAL_ENVOY_NOTICE,
           dispatchMessageId: DIRECT_MESSAGE_ID,
         });
-      }, 20_000);
+      });
 
       test("runs it in the directory the session's context names", async () => {
         const { agent, delivered, replied, replies, work } = await bootShellSession(
@@ -19244,18 +19368,18 @@ describe("envoy OMP extension", () => {
       // session the host moved to must not be handed it as its own, while the person is answered
       // and the live view of the session that ran it still shows the report.
       test("hands the agent no copy when the session moved on while the command ran", async () => {
-        const { agent, fixture, replied, replies, work } = await bootShellSession(
+        const { agent, fixture, loopRunning, replied, replies, work } = await bootShellSession(
           "shell-command-switched",
           {
             accept: () => ({
               accepted: true,
-              body: "!touch running; until [ -f go ]; do sleep 0.05; done; printf hi",
+              body: "!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf hi",
             }),
           }
         );
 
         agent.push(directDispatchEnvelope("steer", "shell-command-switched"));
-        await until("the command to be running", () => existsSync(join(work, "running")));
+        await loopRunning(join(work, "running"));
 
         // A `/new` while the command runs. The viewer follows the session the host moved to, as
         // the relay's watch does, so the publisher is armed again and the frame this command
@@ -19299,19 +19423,19 @@ describe("envoy OMP extension", () => {
       // conversation the host is on is handed nothing here either.
       test("hands the agent no copy when the host moved on with no session event", async () => {
         let live = "ses_delivery";
-        const { agent, fixture, replied, replies, work } = await bootShellSession(
+        const { agent, fixture, loopRunning, replied, replies, work } = await bootShellSession(
           "shell-command-host-moved",
           {
             accept: () => ({
               accepted: true,
-              body: "!touch running; until [ -f go ]; do sleep 0.05; done; printf hi",
+              body: "!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf hi",
             }),
             hostSessionID: () => live,
           }
         );
 
         agent.push(directDispatchEnvelope("steer", "shell-command-host-moved"));
-        await until("the command to be running", () => existsSync(join(work, "running")));
+        await loopRunning(join(work, "running"));
 
         // The host is on another conversation now. No handler is fired for it, so the plugin's
         // own `sessionID` still reads ses_delivery.
@@ -19931,6 +20055,7 @@ describe("envoy OMP extension", () => {
       // as that session, must still go out on the token the accept traded for, rather than trade
       // again under a session this process no longer runs.
       test("trades once for the addressed session when the host leaves while its command runs", async () => {
+        useRowGuard(30_000);
         const broker = stubBroker("shell-left-while-running");
         const other = otherSessionDirectory();
         const gate = mkdtempSync(join(tmpdir(), "envoy-shell-gate-"));
@@ -19953,12 +20078,12 @@ describe("envoy OMP extension", () => {
           }
         });
         try {
-          const { agent, fixture, replied, replies } = await bootShellSession(
+          const { agent, fixture, loopRunning, replied, replies } = await bootShellSession(
             "shell-command-broker-left-while-running",
             {
               accept: () => ({
                 accepted: true,
-                body: `!touch ${shellQuote(started)}; while [ ! -e ${shellQuote(go)} ]; do sleep 0.02; done; printf hi`,
+                body: `!echo $$ > ${shellQuote(started)}; while [ ! -e ${shellQuote(go)} ]; do sleep 0.02; done; printf hi`,
               }),
               dispatch: broker.trade,
               dispatchCredential: "broker",
@@ -19969,10 +20094,10 @@ describe("envoy OMP extension", () => {
           agent.push(directDispatchEnvelope("steer", "shell-command-broker-left-while-running"));
           // The command is running: the host leaves, and the move's pass runs to its end, before
           // the command is let go.
-          await until("the command to be running", () => existsSync(started));
+          await loopRunning(started);
           await moveHost(fixture, other);
           writeFileSync(go, "");
-          await replied(1);
+          await settled("the reply to the command", replied(1));
 
           // The reply names the session the person wrote to and is signed as it.
           expect(replies.map((reply) => reply.body.actor)).toEqual([
@@ -19992,7 +20117,7 @@ describe("envoy OMP extension", () => {
           // afresh. The hold ends with the command's work, in the same run of microtasks as that
           // log line and with no I/O between, so one turn of the event loop after it runs that
           // end, and then one pass.
-          await ended.promise;
+          await settled("the log line of the delivery's end", ended.promise);
           await new Promise<void>((resolve) => setImmediate(resolve));
           await fixture.handlers.get("session_switch")?.(
             { reason: "new" },
@@ -20004,7 +20129,7 @@ describe("envoy OMP extension", () => {
           stopSink();
           broker.stop();
         }
-      }, 30_000);
+      });
 
       // The same credential, on an accept Dispatch answers twice. The row above moves the host
       // after its one accept attempt has gone out, so that attempt traded before the move
@@ -20102,23 +20227,21 @@ describe("envoy OMP extension", () => {
       // command nor a command this session was running.
       test("runs a command for the session the host moved to while another session's still runs", async () => {
         const other = otherSessionDirectory();
-        const { agent, fixture, replied, replies, work } = await bootShellSession(
+        const { agent, fixture, loopRunning, replied, replies, work } = await bootShellSession(
           "shell-command-busy-other-session",
           {
             accept: (count) => ({
               accepted: true,
               body:
                 count === 1
-                  ? "!touch running; until [ -f go ]; do sleep 0.05; done; printf first"
+                  ? "!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf first"
                   : "!touch ran; printf second",
             }),
           }
         );
 
         agent.push(directDispatchEnvelope("steer", "shell-command-busy-other-1"));
-        await until("the first session's command to be running", () =>
-          existsSync(join(work, "running"))
-        );
+        await loopRunning(join(work, "running"), "the first session's command to be running");
 
         // A `/new` to a conversation of its own, with ses_delivery's command still running.
         await moveHost(fixture, other);
@@ -20150,7 +20273,7 @@ describe("envoy OMP extension", () => {
         expect(replies.find((reply) => reply.path.includes(DIRECT_MESSAGE_ID))?.body).toEqual({
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
-          body: `!touch running; until [ -f go ]; do sleep 0.05; done; printf first\n\n\`\`\`\nfirst\n\`\`\`\n\n${withheldOutput}`,
+          body: `!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf first\n\n\`\`\`\nfirst\n\`\`\`\n\n${withheldOutput}`,
           command_outcome: "ran",
         });
       });
@@ -20161,24 +20284,22 @@ describe("envoy OMP extension", () => {
       // act on.
       test("says the agent was handed no output when the session moved on while the command ran", async () => {
         const other = otherSessionDirectory();
-        const { agent, fixture, replied, replies, sends, work } = await bootShellSession(
-          "shell-command-withheld-copy",
-          {
+        const { agent, fixture, loopRunning, replied, replies, sends, work } =
+          await bootShellSession("shell-command-withheld-copy", {
             accept: () => ({
               accepted: true,
-              body: "!touch running; until [ -f go ]; do sleep 0.05; done; printf hi",
+              body: "!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf hi",
             }),
-          }
-        );
+          });
 
         agent.push(directDispatchEnvelope("steer", "shell-command-withheld-copy"));
-        await until("the command to be running", () => existsSync(join(work, "running")));
+        await loopRunning(join(work, "running"));
 
         await moveHost(fixture, other);
         writeFileSync(join(work, "go"), "");
         await replied(1);
 
-        const report = `!touch running; until [ -f go ]; do sleep 0.05; done; printf hi\n\n\`\`\`\nhi\n\`\`\`\n\n${withheldOutput}`;
+        const report = `!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf hi\n\n\`\`\`\nhi\n\`\`\`\n\n${withheldOutput}`;
         expect(replies[0]?.body).toMatchObject({ body: report });
         const frames = streamFrames();
         expect(frames).toHaveLength(1);
@@ -20204,27 +20325,18 @@ describe("envoy OMP extension", () => {
       // the kill ends the group is `src/typed-shell.ts`'s own contract, proven in its own rows,
       // one of which starts a real shell in a process that exits and shows nothing survives it.
       test("ends a running command when the session shuts down", async () => {
-        const { agent, context, fixture, replied, replies, work } = await bootShellSession(
-          "shell-command-shutdown-kill",
-          // Written in the session's own working directory, which the command runs in: the pid
-          // is the group's leader, and `exec` leaves the shell's own pid to `sleep`.
-          { accept: () => ({ accepted: true, body: "!echo $$ > pid; exec sleep 600" }) }
-        );
-        const pidFile = join(work, "pid");
+        const { agent, context, fixture, loopRunning, replied, replies, work } =
+          await bootShellSession(
+            "shell-command-shutdown-kill",
+            // Written in the session's own working directory, which the command runs in: the pid
+            // is the group's leader, and `exec` leaves the shell's own pid to `sleep`.
+            { accept: () => ({ accepted: true, body: "!echo $$ > pid; exec sleep 600" }) }
+          );
 
         agent.push(directDispatchEnvelope("steer", "shell-command-shutdown-kill"));
         // The command itself, not the agent's copy of its report: nothing is sent until the
-        // command ends, and this one would run for ten minutes. The shell creates `pid` when it
-        // opens it for `echo`, before `echo` writes to it, so the file can be there and empty; the
-        // pid is read once the file holds it as one whole line, as `echo` writes it. An empty read
-        // is pid 0, and `alive(0)` asks about this process's own group, not the command: Linux
-        // answers that it is there, and gVisor, which answers kill(0, 0) with the last answer of
-        // the group, can answer EPERM.
-        const written = await until("the command to write its pid", () => {
-          const text = existsSync(pidFile) ? readFileSync(pidFile, "utf8") : "";
-          return /^\d+\n$/u.test(text) ? text : undefined;
-        });
-        const pid = Number(written);
+        // command ends, and this one would run for ten minutes.
+        const pid = await loopRunning(join(work, "pid"), "the command to write its pid");
         expect(pid).toBeGreaterThan(0);
         // The command is still running: nothing but the shutdown below ends it.
         expect(alive(pid)).toBe(true);
@@ -23135,7 +23247,7 @@ describe("envoy OMP extension", () => {
     });
 
     // An ACP host serves several top-level sessions in one process, each with its own pi-envoy,
-    // and its fork opens the source session in a new one before forking it (acp-agent.ts:1951-1972
+    // and its fork opens the source session in a new one before forking it (acp-agent.ts:1956-1977
     // at the pin). The fork's instance leaving the source id must not forget the turns the source
     // session's own instance sent in: that instance still serves the id and still asks under it.
     test("a typed turn's note survives another instance in the process passing through its session", async () => {
@@ -27164,6 +27276,7 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
   }
 
   test("a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once", async () => {
+    useRowGuard(120_000);
     if (stack === undefined) throw new Error("the Envoy stack did not start");
     const { envoyUrl } = stack;
     const proxy = await startStallProxy(stack.natsHostPort);
@@ -27253,6 +27366,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
     afterAll(() => server.stop(natsHookDeadline(NATS_STOP_HOOK_MS)), NATS_STOP_HOOK_MS);
 
     test("answers a replay asked on its own reply prefix, and nothing on nats.go's request inbox", async () => {
+      useRowGuard(60_000);
       const decoder = new TextDecoder();
       const originalSeed = process.env.NATS_NKEY_SEED;
       process.env.ENVOY_NATS_URL = server.url;

@@ -36,12 +36,10 @@ interface IssueBefore {
 }
 
 /**
- * What a status change's options may move, as it stood before the call: the issue the call names
- * and its children, which the read of that issue holds. Where an option moves the open issues
- * deeper under it (include_children), every issue of its project, since a parent is always in its
- * child's project. The route's answer names the status and the parent each issue has after the
- * call, so this read is what each line's "before" comes from. It is made before anything is
- * written, so a read that fails sends nothing.
+ * The route returns the final status and parent, so read the prior state before sending any write.
+ * The issue read includes direct children. The project listing adds deeper descendants in the
+ * same project without requiring a deployment-wide read. A change not in these reads is printed
+ * with its final status only.
  */
 export async function issuesBeforeStatusChange(
   client: DispatchClient,

@@ -545,6 +545,9 @@ func (s *server) planStatusChangeUnderLocks(
 		if err != nil {
 			return statusChangePlan{}, nil, err
 		}
+		if err := s.deps.ParentStatusRule.refuseChildReopen(ctx, tx, writer, named, above); err != nil {
+			return statusChangePlan{}, nil, err
+		}
 		rows, err := readIssueWriteRows(ctx, tx, above)
 		if err != nil {
 			return statusChangePlan{}, nil, err

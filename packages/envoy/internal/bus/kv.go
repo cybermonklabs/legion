@@ -105,11 +105,15 @@ type KeyValue struct {
 	// noStreamWait is how long a write the server answers "no response from stream" is sent again
 	// (writtenOn): RequestTimeout when zero, as every constructor leaves it. A test sets its own.
 	noStreamWait time.Duration
+	// createConfirmed is whether the create-only open that built the handle had its own create
+	// confirmed by a cluster's answer, which carries did_create (CreateConfirmedByServer).
+	createConfirmed bool
 	// defaultWait is the wait OpenKeyValueWaiting gave the handle: the default timeout of its
 	// jetstream handle, which a request through it with no deadline of its own waits, and the bound
 	// of a watcher's create where no client's request wait bounds it (watchWithin). Zero for every
 	// other constructor, whose handle waits the owning client's default timeout
-	// (WithJetStreamDefaultTimeout), or nats.go's own five seconds where it sets none. A reopen of
+	// (WithJetStreamDefaultTimeout), or that client's request wait where it sets none
+	// (jetStreamOptions). A reopen of
 	// the bucket reads it (DefaultWait).
 	defaultWait time.Duration
 }
@@ -159,28 +163,40 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 // EnsureKeyValue's, OpenKeyValue's and WrapKeyValue's), take d as nats.go's default timeout
 // (jetstream.WithDefaultTimeout): the bound nats.go gives each request on that handle whose context
 // names no deadline, a write's acknowledgement (CreateWithin, UpdateWithin, PutWithin, DeleteWithin)
-// and a read of a key or of the stream, in place of its own 5 s on the wall clock, which no clock of
-// the client's (WithClock) reaches. A handle opened with a wait of its own (OpenKeyValueWaiting, the
-// known-session store's serve wait) waits that wait instead: its option comes after the client's
-// and wins. A d of zero or less keeps nats.go's 5 s, as a client without the option does. It is for
-// a test's client whose own clock the test holds (bustest.Held), so a call the test needs answered
-// ends at the test's give-up and not at a bound of nats.go's that a loaded machine can pass. It is
-// not WithRequestWait, which bounds the client's legacy JetStream contexts and which test builds of
-// cmd/listener set (listenerRequestWaitOptions, natsStart.options). No build of a program sets this
-// one, so it changes no deployed client's waits.
+// and a read of a key or of the stream, in place of the client's request wait (jetStreamWait), which
+// no clock of the client's (WithClock) reaches. A handle opened with a wait of its own
+// (OpenKeyValueWaiting, the known-session store's serve wait) waits that wait instead: its option
+// comes after the client's and wins. A d of zero or less keeps the client's request wait, as a
+// client without the option does. It gives a caller a handle wait apart from the client's request
+// wait, which bounds the client's legacy JetStream contexts as well and which test builds of
+// cmd/listener set (listenerRequestWaitOptions, natsStart.options); a caller that wants the two
+// alike, as a test's held client does (bustest.Held), needs no option here. No build of a program
+// sets it, so it changes no deployed client's waits.
 func WithJetStreamDefaultTimeout(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.jetStreamDefaultTimeout = d })
 }
 
 // jetStreamOptions are the options of each jetstream handle the bus opens on the client's
-// connection (wrapKeyValue): the default timeout WithJetStreamDefaultTimeout set, and none, so
-// nats.go's own 5 s, for a client that set none or one of zero or less, a zero-value Client, and a
-// nil one (clientOwning's for a connection no client owns).
+// connection (wrapKeyValue): the default timeout WithJetStreamDefaultTimeout set, and the client's
+// request wait (jetStreamWait: RequestTimeout unless WithRequestWait set another, and
+// RequestTimeout for a zero-value Client and for a connection no client owns) where it set none or
+// one of zero or less. So a call through the handle under a context with no deadline waits the
+// 10 s every store's legacy handle waits in production, where the jetstream package would bound it
+// by 5 s of its own. A request wait of zero or less, which only a test's option makes, sets no
+// option at all: the jetstream package refuses a default timeout of zero or less, and every bucket
+// open on the client would fail with it.
 func (c *Client) jetStreamOptions() []jetstream.JetStreamOpt {
-	if c == nil || c.jetStreamDefaultTimeout <= 0 {
+	var wait time.Duration
+	if c != nil {
+		wait = c.jetStreamDefaultTimeout
+	}
+	if wait <= 0 {
+		wait = c.jetStreamWait()
+	}
+	if wait <= 0 {
 		return nil
 	}
-	return []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(c.jetStreamDefaultTimeout)}
+	return []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(wait)}
 }
 
 // OpenKeyValue opens the existing KV bucket named bucket on conn, through js, and creates nothing,
@@ -208,7 +224,7 @@ func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 // its caller's context goes through (CreateWithin, UpdateWithin, PutWithin, DeleteWithin, and
 // GetWithin's read) is made with wait as its default timeout (jetstream.WithDefaultTimeout), where
 // a request through it would otherwise wait the owning client's default timeout
-// (WithJetStreamDefaultTimeout), or nats.go's own five seconds where it sets none; wait wins over
+// (WithJetStreamDefaultTimeout), or that client's request wait where it sets none; wait wins over
 // the client's default. A watcher's create, which goes through a push context of nats.go's own that
 // the default does not reach, is held to wait where no request wait of the owning client holds it
 // (watchWithin); the legacy handle waits js's MaxWait, which its caller sets. A write or a read
@@ -254,8 +270,9 @@ const (
 // handle's open as well as RequestTimeout does, and the options its jetstream handle is made with
 // (OpenKeyValueWaiting's wait). Its lines, the WARNs of a wait on the member and of an open sent
 // again, go where the client owning conn writes (loggerOwning). The jetstream handle it opens takes
-// the owning client's default timeout (WithJetStreamDefaultTimeout), and nats.go's own on a
-// connection no client owns; a wait among opts, set after it, wins.
+// the owning client's default timeout (WithJetStreamDefaultTimeout), and that client's request
+// wait where it sets none, which a connection no client owns waits too (jetStreamOptions); a wait
+// among opts, set after it, wins.
 //
 // created says this start has just created the bucket, so the STREAM.INFO that opens the
 // jetstream handle is taken again until the member answering has applied that create
@@ -299,7 +316,8 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	// request of a start is (refusedBy): the jetstream API has no context to wrap, so the send is.
 	// The send is waited for beside the watch of conn (watchedOn), so an open whose reply the
 	// connection's loss cut off answers ErrRequestLostWithConnection at the loss rather than at
-	// its bound, and a start that sends again (readAgain) sends once the connection is back.
+	// its bound, an open nats.go refuses while it reconnects answers ErrReconnecting, and a start
+	// that sends again (readAgain) sends once the connection is back.
 	open := func() (jetstream.KeyValue, error) {
 		ctx, cancel := clock.WithShownTimeout(owner.ownClock(), ctx, owner.ownBucketReadTimeout())
 		defer cancel()
@@ -318,7 +336,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		watch, err = open()
 	}
 	if err != nil {
-		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), Reconnecting(err))
+		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
 	}
 	return KeyValue{legacy: kv, watch: watch, streams: js, owner: owner}, nil
 }
@@ -346,6 +364,13 @@ func (kv KeyValue) Legacy() nats.KeyValue {
 // opens its bucket once and keeps it (the webhook redelivery sweep's openState).
 func (kv KeyValue) Opened() bool {
 	return kv.legacy != nil
+}
+
+// CreateConfirmedByServer reports whether a successful CreateMissingCopiedBucket got a
+// clustered STREAM.CREATE answer with did_create. A standalone server or a context that
+// hides the field cannot confirm which client created the bucket.
+func (kv KeyValue) CreateConfirmedByServer() bool {
+	return kv.createConfirmed
 }
 
 // WatchHandle is the jetstream handle kv's watches and its calls under a context (GetWithin,
@@ -426,7 +451,7 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 // under the context it is given and ends the subscription with it (WatchKeys), and no option
 // reaches the push context the create goes through (jetstream/kv.go:891-903). So the wait is a
 // timer that ends that context only while the create is in flight, and the context is shown a
-// deadline (clock.WithShownDeadline), so nats.go adds no five seconds of its own.
+// deadline (clock.WithShownDeadline), so nats.go adds no wait of its own.
 //
 // A watcher the create returns before the wait passes lives until ctx ends. One it returns after
 // ctx ended goes to the caller to retire, as it does with no wait, and a context error is then
@@ -1157,13 +1182,17 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 // client that owned conn when the handle was built (watchedRequest), until ctx ends: an answer the
 // loss of conn cut off is ErrRequestLostWithConnection at the loss, on a running client, its close
 // included (closedUnder), and nats.ErrConnectionClosed on a stopped one. Nothing waits for the
-// connection before the send: a call made while nats.go reconnects conn is refused at once, which
-// the call's own naming reads as ErrReconnecting (kvAnswer, Reconnecting). A loss that call answers
-// already, a call of another place made inside it (an edge listener's stream message reads,
-// namedRequests), is returned as it is (boundedBeside). So the watch is taken wherever the call
-// runs, inside BoundedOn and BoundedOnConnection too, whose closures carry no context a marker
-// could ride on: those read the inner loss as their own, and their answered result does not
-// change. A handle on a connection no client owns (owner nil) makes call as it is.
+// connection before the send: a call made while nats.go reconnects conn is refused at once, and
+// both returns name that refusal ErrReconnecting (Reconnecting), so every call of a bucket's
+// handle answers it by that name, a watcher's stop among them, and the named error still unwraps
+// to nats.go's refusal. The name is not read from conn's state (namedOn): that read waits for
+// nats.go's connection lock through a reconnect's handshake, and a watcher's stop, made under a
+// context that never ends, must answer at the loss. A loss that call answers already, a call of
+// another place made inside it (an edge listener's stream message reads, namedRequests), is
+// returned as it is (boundedBeside). So the watch is taken wherever the call runs, inside
+// BoundedOn and BoundedOnConnection too, whose closures carry no context a marker could ride on:
+// those read the inner loss as their own, and their answered result does not change. A handle on
+// a connection no client owns (owner nil) makes call with no watch.
 //
 // A handle whose client has replaced conn makes call with no watch, as one whose client serves with
 // another connection by the time the watch reads it does (watchOwnedConnection): a client replaces
@@ -1178,14 +1207,15 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 // ends.
 func watchedOn[T any](ctx context.Context, owner *Client, conn *nats.Conn, call func() (T, error)) (T, error) {
 	if owner == nil || alreadyWatched(ctx) || ctx.Err() != nil {
-		return call()
+		value, err := call()
+		return value, Reconnecting(err)
 	}
 	current := clientOwning(conn)
 	value, err := watchedBy(namedRequests{conn: conn}, ctx, current, call)
 	if closeAnswer(err) && (current != owner || clientOwning(conn) != owner) {
 		err = owner.lostIfClosed(err, conn, current != owner)
 	}
-	return value, onHandle(err, conn)
+	return value, Reconnecting(onHandle(err, conn))
 }
 
 // watched is call, a request kv makes of its bucket or its stream, as a request waited for beside
@@ -1345,10 +1375,11 @@ func existsOnMismatch(err error) error {
 // jetstream handle, whose calls take a context, where Get's goes through the legacy handle, whose
 // calls take none and wait out its JetStream MaxWait on the wall clock. So the read ends with ctx,
 // and a caller that bounds each of its calls on a clock of its own hands that bound in, shown to
-// nats.go as a deadline it can read (clock.WithShownTimeout): the jetstream package bounds a call
-// whose context reports none by a wait of its own, on the wall clock. A ctx that has ended sends
-// nothing, and one that ends first is the read's error, context.DeadlineExceeded or
-// context.Canceled, which a refusal the server reported for the read replaces (refusedAfterOn).
+// nats.go as a deadline it can read (clock.WithShownTimeout): the jetstream handle bounds a call
+// whose context reports none by the owning client's request wait (wrapKeyValue), on the wall
+// clock. A ctx that has ended sends nothing, and one that ends first is the read's error,
+// context.DeadlineExceeded or context.Canceled, which a refusal the server reported for the read
+// replaces (refusedAfterOn).
 //
 // Everything else is Get's: the key's check before anything is sent, and the answer in Get's
 // vocabulary (legacyAnswer), a key the bucket does not hold, or whose newest entry is a delete or
@@ -1705,10 +1736,9 @@ func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
 // Status reads the bucket's status through the legacy handle, which waits out that handle's
 // JetStream MaxWait: the open-time read of a bucket's TTL and a store's health probe, whose
 // openers chose that wait. A read held to RequestTimeout instead is ReadStreamState. A read while
-// the bus reconnects fails as ErrReconnecting (Reconnecting).
+// the bus reconnects fails as ErrReconnecting (watchedOn).
 func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
-	status, err := refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, watched(kv, kv.legacy.Status))
-	return status, Reconnecting(err)
+	return refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, watched(kv, kv.legacy.Status))
 }
 
 // Bounded is call, a bucket call on conn that takes no context, as a caller holding ctx waits for
@@ -1886,14 +1916,17 @@ func (got boundedAnswer[T]) raise(log func() *slog.Logger) {
 // sequence space it holds, how many messages are in it, when it was created and how long it keeps
 // a message (its MaxAge, the bucket's TTL; 0 keeps them for good). A KV revision is a stream
 // sequence, so a caller comparing revisions against the bucket's sequence space reads them from
-// here.
+// here. FromLeader says the stream's leader gave the answer (answeredByLeader names the copies that
+// answer otherwise); any other copy answers from its own store, whose sequence space can lack a
+// write the stream acknowledged.
 type StreamState struct {
-	Name     string
-	FirstSeq uint64
-	LastSeq  uint64
-	Msgs     uint64
-	Created  time.Time
-	MaxAge   time.Duration
+	Name       string
+	FirstSeq   uint64
+	LastSeq    uint64
+	Msgs       uint64
+	Created    time.Time
+	MaxAge     time.Duration
+	FromLeader bool
 }
 
 // ReadStreamState reads the stream behind kv (one STREAM.INFO) through its jetstream context,
@@ -1915,17 +1948,43 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		return StreamState{}, fmt.Errorf("read the stream of KV bucket %s: %w: %w", kv.Bucket(), nats.ErrStreamNotFound, err)
 	}
 	if err != nil {
-		return StreamState{}, Reconnecting(err)
+		return StreamState{}, err
 	}
 	info := stream.CachedInfo()
 	return StreamState{
-		Name:     info.Config.Name,
-		FirstSeq: info.State.FirstSeq,
-		LastSeq:  info.State.LastSeq,
-		Msgs:     info.State.Msgs,
-		Created:  info.Created,
-		MaxAge:   info.Config.MaxAge,
+		Name:       info.Config.Name,
+		FirstSeq:   info.State.FirstSeq,
+		LastSeq:    info.State.LastSeq,
+		Msgs:       info.State.Msgs,
+		Created:    info.Created,
+		MaxAge:     info.Config.MaxAge,
+		FromLeader: answeredByLeader(info.Cluster) == nil,
 	}, nil
+}
+
+// answeredByLeader is nil when the copy of a stream that gave an answer naming cluster - a
+// STREAM.INFO, or a page of its subjects - is the stream's leader, and otherwise says why it may
+// not be. Which copy answers is nats-server's: the leader, but also a member while the stream has
+// no leader, or the preferred member of a stream of one replica scaling up, which answers while
+// another server already leads (v2.15.4, jetstream_api.go:2105-2139). Each answer names the server
+// its copy holds the stream's leader and every other peer of the stream but the server answering
+// (clusterInfo, jetstream_cluster.go:14654-14705), so the answering server is the leader exactly
+// when it names a leader and no peer of that name. A copy that names none, a member with no leader,
+// which lists itself (:14666-14669), is not the leader. A member that names the real leader among
+// its peers is not either: the preferred member of a scale-up, or a member that took the group as
+// leaderless (jetstream_api.go:2106), read its state (:2197) and saw a leader elected before it
+// read the cluster (:2200). A server that runs no cluster names itself and no peer
+// (jetstream_cluster.go:14599-14604).
+func answeredByLeader(cluster *jetstream.ClusterInfo) error {
+	if cluster == nil || cluster.Leader == "" {
+		return errors.New("the copy that answered names no leader of the stream")
+	}
+	for _, peer := range cluster.Replicas {
+		if peer != nil && peer.Name == cluster.Leader {
+			return fmt.Errorf("the copy that answered names %s, another peer, the stream's leader", peer.Name)
+		}
+	}
+	return nil
 }
 
 // ReadHistory reads every revision of key the bucket holds, oldest first, through a watch of the key
@@ -1968,9 +2027,10 @@ func (kv KeyValue) ReadHistory(ctx context.Context, key string) ([]jetstream.Key
 // then returns its completed result. Its drain reads while Stop runs, joins the stop and
 // keeps the bounded tail (drainAfterStop).
 //
-// nats.go's delivery blocks on a full 256-entry buffer holding the watcher's lock, so a stopped
-// watcher left unread parks its subscription's goroutine for good. A watcher whose context
-// ended during creation can also leave updates that never close (AbandonedWatcherDrain).
+// nats.go's delivery waits holding the watcher's lock while the 256-entry buffer is full, until
+// the watcher is stopped or the watch's context ends (jetstream/kv.go WatchFiltered's send, since
+// v1.56.0), and then drops what is left. The drain keeps the tail it reads bounded
+// (AbandonedWatcherDrain).
 //
 // WatchKeys' error is returned unchanged. Before the nil entry, ctx ending or updates closing
 // returns complete false with no error. The caller reads its own ctx to distinguish those cases
@@ -2009,9 +2069,9 @@ func (kv KeyValue) firstDelivery(ctx context.Context, keys string, take func(jet
 }
 
 // DrainWatcher reads watcher's updates until nats.go closes them, which it does once the
-// subscription a stop ended has delivered what it held: nats.go's delivery blocks holding the
-// watcher's lock on a full 256-entry buffer, so a watcher stopped and left unread parks its
-// subscription's goroutine for good.
+// subscription a stop ended has delivered what it held. Since v1.56.0 a stopped watcher's delivery
+// gives up on a full 256-entry buffer instead of parking its subscription's goroutine
+// (jetstream/kv.go WatchFiltered's send), so the read ends soon after the stop.
 func DrainWatcher(watcher jetstream.KeyWatcher) {
 	for range watcher.Updates() {
 	}
@@ -2022,11 +2082,12 @@ func DrainWatcher(watcher jetstream.KeyWatcher) {
 // firstDelivery) and kvwatch's (retireWithin and scanFirstDelivery). nats.go closes a watcher's
 // updates once its subscription has delivered what it holds, which a stopped subscription does
 // well inside this.
-// But a watch whose context ended after the server answered its consumer's create and before
-// nats.go's WatchFiltered set the handler that closes the updates (jetstream/kv.go 1356-1368) gets
-// a watcher whose updates nothing ever closes, and a read that waited for their close would park
-// for the life of the process. No caller keeps such a watcher, so what it delivers is dropped
-// either way: the bound only ends the read (kvwatch's TestAnAbandonedWatchersDiscardEnds).
+// nats.go v1.55.0 also left a watcher whose updates nothing closed: a watch whose context ended
+// after the server answered its consumer's create and before WatchFiltered set the handler that
+// closes the updates. Since v1.56.0 SetClosedHandler runs a handler set after its subscription
+// closed (nats-io/nats.go b1914724), so nats.go no longer leaves that window. The bound still ends
+// a read of a watcher whose updates nothing closes; no caller keeps such a watcher, so what it
+// delivers is dropped either way (kvwatch's TestAnAbandonedWatchersDiscardEnds).
 const AbandonedWatcherDrain = time.Second
 
 // retireWatcher retires watcher, which no caller holds: a watch a refusal answered first

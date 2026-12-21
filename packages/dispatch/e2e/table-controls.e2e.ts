@@ -1568,14 +1568,14 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
     boardTrigger,
     "the Board's filter panel, left shut, is not shut after a reload"
   ).toHaveAttribute("aria-expanded", "false");
-  // The Board's other disclosure, Icebox & Done in the project header.
-  const edges = page.getByRole("button", { name: /Icebox & Done$/ });
+  // The Board's other disclosure, Icebox and Done in the project header.
+  const edges = page.getByRole("button", { name: /Icebox and Done$/ });
   const edgesLabel = await edges.textContent();
   await edges.click();
   await page.reload();
   await expect(
-    page.getByRole("button", { name: /Icebox & Done$/ }),
-    "the Board's Icebox & Done is not as it was left"
+    page.getByRole("button", { name: /Icebox and Done$/ }),
+    "the Board's Icebox and Done is not as it was left"
   ).not.toHaveText(edgesLabel ?? "");
   // The Board's own `o` opens the issue of the card in hand.
   await page.goto("/projects/CORE/issues");
@@ -6728,10 +6728,10 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
 /** Opens the Board's Icebox and Done in full, which Dispatch remembers for the login: a card a row
  *  closes is drawn in Done then, where a folded column draws only its count. */
 async function showDoneInFull(page: Page): Promise<void> {
-  const show = page.getByRole("button", { name: "Show Icebox & Done" });
-  const hide = page.getByRole("button", { name: "Hide Icebox & Done" });
+  const show = page.getByRole("button", { name: "Show Icebox and Done" });
+  const hide = page.getByRole("button", { name: "Hide Icebox and Done" });
   if (
-    (await settledState("the Board's Icebox & Done", [
+    (await settledState("the Board's Icebox and Done", [
       ["shown", hide],
       ["folded", show],
     ])) === "folded"
@@ -6741,24 +6741,9 @@ async function showDoneInFull(page: Page): Promise<void> {
   await expect(hide).toBeVisible();
 }
 
-// INFRA-3135, round 26 (the tester's), by the architect's ruling of 2026-11-25 04:59Z: a click of
-// the reader's that puts the focus on the body while a Board move's dry run is out is the reader
-// going elsewhere, so nothing moves the focus once the move lands; the body is the place the press
-// left only when the press's own card went away. Measured at 8e7e463a in builds Jobs
-// infra-3135-f-h-ch-wlcgj (Chromium) and infra-3135-f-h-fw-7ssrl (WebKit) at 390x664, with a
-// click that landed below the window's bottom, and in infra-3135-f-red2-qhtr5 with a click on a
-// blank spot of the shell's header: a child's card moved by Shift+L, with the rule's dry run held
-// and the focus put on the body by that click meanwhile, took the focus from the body to the
-// moved card once the move landed. A click inside the main content puts the focus on the main
-// content itself (`tabIndex={-1}`), which the effect leaves where it is. 34dc6a07
-// (infra-3135-f-b-ch-cb98p, infra-3135-f-b-fw-t8fw8) sends no dry run, so the case cannot be made
-// there. The move's focus effect counts any focus on the body, once the card it moved has left
-// the page, as where the press left it (features/project/IssueBoard.tsx:521), so it cannot tell
-// the reader's own click from the card's going. Firefox kept the focus on the card at the click
-// the first Jobs sent, so the row runs in Chromium and WebKit, as the ruling asks. Now that the
-// rule's dry run checks a close alone, the move the row holds is a parent's close.
-// Its engines: the clause of the `webkit` project that names the rows INFRA-3135's round-26
-// tester pinned (e2e/README.md, "The Playwright configuration").
+// A click on blank shell space can put focus on the body while the close is checking. That is
+// not the same as the focused card disappearing when the move lands. Chromium and WebKit put
+// focus on the body for this click; Firefox keeps it on the card.
 // SLOW(>=2s): two projects of three issues on the Board, and two keyboard moves with held dry runs.
 test("a click that puts the focus on the body while a Board move's dry run is out keeps it there once the move lands, where the same move with no click takes it to the moved card, at 390 @webkit", async ({
   page,

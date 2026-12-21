@@ -141,7 +141,9 @@ type envoyEnvelope struct {
 // requests the issues link (linkIndex), nil for none. On a branch no issue's name gives, a pull
 // request event is a fact only of a pull request an issue links (decodePullRequest), and a push is
 // a Push only where it moves the head branch of such a pull request to a commit, else a BasePush
-// (decodePush).
+// (decodePush). A message of cipher's GitHub Event Streams subscriber, on a GitHub subject whose
+// fifth token is `stream`, is decoded from its subject before any webhook's source check, since
+// cipher publishes its own reads with the source envoy (decodeStream).
 func decodeMessage(subject, project string, repositories []ghrepo.Repository, links *linkIndex, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
 	key, legacy, issueSubject := subjectforms.IssueEventKey(subject)
 	if issueSubject && !projectIssueKey(key, project) {
@@ -190,7 +192,9 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 		dispatched, err = decodeProjectUpdate(subject, []byte(envelope.Payload))
 		fact, claimedSeq = dispatched.fact, dispatched.seq
 		projectKey = projectOfSubject(subject)
-	case strings.HasPrefix(subject, "notifications.github."):
+	case isStreamSubject(subject):
+		fact, unread, err = decodeStream(subject, envelope, repositories)
+	case strings.HasPrefix(subject, githubSubjectPrefix):
 		if envelope.Source != "github" {
 			return decodedMessage{}, fmt.Errorf("GitHub subject has envelope source %q", envelope.Source)
 		}
@@ -905,11 +909,21 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Ask       string `json:"ask_id"`
 			State     string `json:"ask_state"`
 			WaitingOn string `json:"ask_waiting_on"`
+			Body      string `json:"body"`
 		}
 		if err := json.Unmarshal(event.Payload, &comment); err != nil {
 			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
 		}
 		if comment.Ask == "" {
+			return nil, nil
+		}
+		// The answer loop's own reply, posted in a stopped agent's name, is nobody's act on the
+		// ask: it is no fact at all (AnswerMarker). The agent did not write it, so it hands no
+		// question of its tree back to the person and moves no root's wait; the person it answers
+		// already had their reply read, as the reply that woke the loop. The loop posts in a
+		// session's name alone, so the marker is its own only in a session's comment: a person's
+		// reply that holds it, such as one quoting the loop's reply, is that person's reply.
+		if event.Actor.Kind == "session" && strings.Contains(comment.Body, AnswerMarker) {
 			return nil, nil
 		}
 		// A turn the daemon cannot read could be either, so the reply moves nothing.
@@ -992,10 +1006,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 }
 
-// commitHead is the shape of a head a check.state_changed names: a full Git commit id, 40
-// lowercase hex digits, as Dispatch stores a pull request's head.
-var commitHead = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 // checkStateReasons is the closed list the event's schema accepts for why a check's state is not
 // yes (packages/contracts' CheckStateChangedEventPayloadSchema): "" for yes, and four of the
 // reasons Dispatch gives a pass.
@@ -1005,9 +1015,11 @@ var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.Pas
 // decodeCheckState decodes a check.state_changed of the issue it is appended on (Dispatch's
 // model.CheckStateChangedEventPayload) into the fact that carries each field of its payload, which
 // the workflow keeps as the newest state of a check at a head, and moves nothing by. A null check
-// artifact and check version are "" and 0, and an absent serial is 0. A payload of another issue,
-// with no repository, a head that is no full commit id, a state outside `yes`, `no` and `unknown`,
-// a reason outside the closed list (checkStateReasons), a CI case outside the closed list
+// artifact and check version are "" and 0, and an absent serial is 0. A head is a full commit id
+// (record.IsCommitID): 40 lowercase hex digits of a SHA-1 repository, or 64 of a SHA-256 one, as
+// Dispatch stores a pull request's head from GitHub's. A payload of another issue, with no
+// repository, a head that is no full commit id, a state outside `yes`, `no` and `unknown`, a
+// reason outside the closed list (checkStateReasons), a CI case outside the closed list
 // (cicase.Known), a field of another JSON type, a check with no state or a state of no check
 // cannot be kept as a state, so each is an error and the consumer terminates the event as poison:
 // a fact the workflow cannot read must not pass in silence, as a nil fact would.
@@ -1036,8 +1048,8 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		return nil, fmt.Errorf("Dispatch check.state_changed payload issue %q disagrees with event issue_key %s", payload.Issue, event.IssueKey)
 	case payload.Repo == "":
 		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
-	case !commitHead.MatchString(payload.Head):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not 40 lowercase hex digits", payload.Head)
+	case !record.IsCommitID(payload.Head):
+		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is no full commit id: 40 lowercase hex digits of a SHA-1 repository, or 64 of a SHA-256 one", payload.Head)
 	case !slices.Contains(checkStateReasons, payload.Reason):
 		return nil, fmt.Errorf("Dispatch check.state_changed payload reason %q is no reason the event's schema accepts", payload.Reason)
 	case !cicase.Known(payload.CICase):
@@ -1297,6 +1309,187 @@ func deref(value *string) string {
 func isJSONObject(raw json.RawMessage) bool {
 	var item map[string]json.RawMessage
 	return json.Unmarshal(raw, &item) == nil && item != nil
+}
+
+// githubSubjectPrefix is what every GitHub subject Envoy and cipher publish begins with.
+const githubSubjectPrefix = "notifications.github."
+
+// streamKind is the fifth token of every subject cipher's GitHub Event Streams subscriber publishes
+// on, notifications.github.<owner>.<name>.stream.<number>.<type>. No webhook kind is spelled so
+// (Envoy's contracts normalize.go names each kind the listener publishes), so the token alone tells
+// a stream message from a webhook event, and a webhook event's payload on a stream subject is never
+// read as a webhook's.
+const streamKind = "stream"
+
+// streamTypeSources is the envelope source of each type cipher publishes on a stream subject: GitHub's
+// five event types, which cipher relays with source github and GitHub's CloudEvent as the payload,
+// and cipher's own read of the pull request and its notice that it stopped watching it, with source
+// envoy.
+var streamTypeSources = map[string]string{
+	"merge_conflict": "github", "head_changed": "github", "state_changed": "github", "review_submitted": "github",
+	"check_suite_status_changed": "github", "read": "envoy", "unwatched": "envoy",
+}
+
+// streamNumber is the form of a stream subject's number: a pull request's number, to nine digits
+// with no leading zero, so it reads as an int on every platform (pullRequestURL's rule).
+var streamNumber = regexp.MustCompile(`^[1-9][0-9]{0,8}$`)
+
+// isStreamSubject says whether subject is a GitHub subject whose fifth token is streamKind, read with
+// no allocation, since every GitHub message the daemon hears passes here.
+func isStreamSubject(subject string) bool {
+	rest, ok := strings.CutPrefix(subject, githubSubjectPrefix)
+	if !ok {
+		return false
+	}
+	for range 2 {
+		if _, rest, ok = strings.Cut(rest, "."); !ok {
+			return false
+		}
+	}
+	kind, _, _ := strings.Cut(rest, ".")
+	return kind == streamKind
+}
+
+// decodeStream decodes one message on a stream subject (isStreamSubject) into its fact, with each
+// optional field it could not read (unread). The subject names the pull request, since no payload
+// does: its repository is the heard repository whose subject prefix (GitHubRepositoryPrefix) is
+// the subject's, matched without case as GitHub matches owner and repository names and named as the
+// daemon hears it, its number the sixth token and its type the seventh. It refuses a subject whose
+// tokens after `stream` are not a number and a type, a type cipher does not publish, a source other
+// than the one cipher publishes the type with (streamTypeSources), and a prefix two heard
+// repositories share, which leaves the repository ambiguous; the consumer gives each such message
+// up (consumeMessage), so a contract cipher broke is told rather than passed over. A subject under
+// no heard repository is no fact, as a webhook event of a repository the daemon does not hear is.
+//
+// A merge_conflict is a PullRequestConflictSeen, a read a PullRequestStreamRead and an unwatched a
+// PullRequestUnwatched; GitHub's four other types are acknowledged with no fact. Nothing applies the
+// three facts yet: they are decoded so that the daemon gives up none of cipher's messages, which it
+// would otherwise do with every read and unwatched notice, published with the source envoy.
+func decodeStream(subject string, envelope envoyEnvelope, repositories []ghrepo.Repository) (Fact, []string, error) {
+	tokens := strings.Split(subject, ".")
+	if len(tokens) != 7 || !streamNumber.MatchString(tokens[5]) {
+		return nil, nil, fmt.Errorf("stream subject %q is not notifications.github.<owner>.<name>.stream.<number>.<type>", subject)
+	}
+	streamType := tokens[6]
+	source, known := streamTypeSources[streamType]
+	switch {
+	case !known:
+		return nil, nil, fmt.Errorf("stream subject %q names type %q, which cipher does not publish", subject, streamType)
+	case envelope.Source != source:
+		return nil, nil, fmt.Errorf("stream type %s has envelope source %q, want %q", streamType, envelope.Source, source)
+	}
+	prefix := strings.Join(tokens[:4], ".")
+	var heard []ghrepo.Repository
+	for _, repository := range repositories {
+		if strings.EqualFold(GitHubRepositoryPrefix(repository), prefix) {
+			heard = append(heard, repository)
+		}
+	}
+	if len(heard) == 0 {
+		return nil, nil, nil
+	}
+	if len(heard) > 1 {
+		names := make([]string, len(heard))
+		for at, repository := range heard {
+			names[at] = repository.String()
+		}
+		return nil, nil, fmt.Errorf("stream subject %q is ambiguous: heard repositories %s share its prefix", subject, strings.Join(names, ", "))
+	}
+	repo := heard[0].String()
+	number, _ := strconv.Atoi(tokens[5])
+	switch streamType {
+	case "merge_conflict":
+		return decodeStreamConflict(repo, number, envelope)
+	case "read":
+		fact, err := decodeStreamRead(repo, number, envelope.Payload)
+		return fact, nil, err
+	case "unwatched":
+		fact, err := decodeStreamUnwatched(repo, number, envelope.Payload)
+		return fact, nil, err
+	}
+	return nil, nil, nil
+}
+
+// decodeStreamConflict is the PullRequestConflictSeen of a merge_conflict of pull request number of
+// repo: the event's id in GitHub's stream, the envelope's source_event_id, and the time of the
+// CloudEvent its payload carries, zero where it carries none. The payload is GitHub's, which its
+// preview may change, and the time decides nothing, so a payload that is no object, or a time that
+// does not read as RFC 3339, leaves At zero and names `time` in unread rather than losing the
+// conflict.
+func decodeStreamConflict(repo string, number int, envelope envoyEnvelope) (Fact, []string, error) {
+	fact := PullRequestConflictSeen{Repo: repo, Number: number, EventID: envelope.SourceEventID}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal([]byte(envelope.Payload), &raw) != nil || raw == nil {
+		return fact, []string{"time"}, nil
+	}
+	at, ok := rawTimestamp(raw, "time")
+	if !ok {
+		return fact, []string{"time"}, nil
+	}
+	fact.At = at
+	return fact, nil, nil
+}
+
+// streamRead is the payload of cipher's `.read`: every field is one cipher writes on each read,
+// read_at as an RFC 3339 time.
+type streamRead struct {
+	Why              string    `json:"why"`
+	ReadAt           time.Time `json:"read_at"`
+	HeadSHA          string    `json:"head_sha"`
+	BaseRef          string    `json:"base_ref"`
+	BaseSHA          string    `json:"base_sha"`
+	State            string    `json:"state"`
+	Merged           bool      `json:"merged"`
+	Draft            bool      `json:"draft"`
+	Mergeable        *bool     `json:"mergeable"`
+	MergeableState   string    `json:"mergeable_state"`
+	ReviewsRequested *int      `json:"reviews_requested"`
+}
+
+// decodeStreamRead is the PullRequestStreamRead of cipher's read of pull request number of repo.
+// cipher is the payload's one writer, so a payload that is no object, or whose field of streamRead
+// is of another type, is a broken contract, refused, and so is a read that names no head or no
+// read_at, which no read of GitHub lacks: a read of no head cannot be bound to one, and one of no
+// time cannot be ordered against the record's. A field streamRead lacks is not read. A null or
+// absent `mergeable` is GitHub's null, and an absent or null `reviews_requested` names no count.
+func decodeStreamRead(repo string, number int, payload string) (Fact, error) {
+	var read streamRead
+	if err := json.Unmarshal([]byte(payload), &read); err != nil {
+		return nil, fmt.Errorf("decode the stream read of %s#%d: %w", repo, number, err)
+	}
+	switch {
+	case read.HeadSHA == "":
+		return nil, fmt.Errorf("the stream read of %s#%d names no head_sha", repo, number)
+	case read.ReadAt.IsZero():
+		return nil, fmt.Errorf("the stream read of %s#%d names no read_at", repo, number)
+	case read.ReviewsRequested != nil && *read.ReviewsRequested < 0:
+		return nil, fmt.Errorf("the stream read of %s#%d names %d review requests", repo, number, *read.ReviewsRequested)
+	}
+	return PullRequestStreamRead{Repo: repo, Number: number, Why: read.Why, ReadAt: read.ReadAt.UTC(), HeadSHA: read.HeadSHA,
+		BaseRef: read.BaseRef, BaseSHA: read.BaseSHA, State: read.State, Merged: read.Merged, Draft: read.Draft,
+		Mergeable: read.Mergeable, MergeableState: read.MergeableState, ReviewsRequested: read.ReviewsRequested}, nil
+}
+
+// streamUnwatched is the payload of cipher's `.unwatched`: why it stopped watching the pull request,
+// and when, an RFC 3339 time.
+type streamUnwatched struct {
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+}
+
+// decodeStreamUnwatched is the PullRequestUnwatched of cipher's notice that it stopped watching pull
+// request number of repo. As with a read, a payload that is no object or whose field is of another
+// type is refused, and so is one that names no reason, which is what a reader of the notice decides
+// on; the reason is kept as cipher gives it.
+func decodeStreamUnwatched(repo string, number int, payload string) (Fact, error) {
+	var unwatched streamUnwatched
+	if err := json.Unmarshal([]byte(payload), &unwatched); err != nil {
+		return nil, fmt.Errorf("decode the stream unwatched notice of %s#%d: %w", repo, number, err)
+	}
+	if unwatched.Reason == "" {
+		return nil, fmt.Errorf("the stream unwatched notice of %s#%d names no reason", repo, number)
+	}
+	return PullRequestUnwatched{Repo: repo, Number: number, Reason: unwatched.Reason, At: unwatched.At.UTC()}, nil
 }
 
 // githubDecoded is what decodeGitHubFact reads of one GitHub event, each part as decodedMessage

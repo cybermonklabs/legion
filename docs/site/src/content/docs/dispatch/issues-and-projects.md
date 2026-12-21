@@ -70,20 +70,19 @@ In a project where Dispatch keeps the parent-status rule, a closed issue has no 
 it, at any depth and in any project. The deployment lists those projects
 (`DISPATCH_PARENT_STATUS_RULE_PROJECTS`). Under the rule:
 
-- Dispatch refuses to close an issue while an issue below it is open.
-- Dispatch refuses to create an issue, or to move an open issue, under a closed issue when that
-  issue, or a closed issue above it, is in a listed project. Reopen it first, or put the issue
-  under an open parent or under none.
-- Reopening an issue also moves each closed issue above it in a listed project to In progress.
-  Nothing asks first.
+- Dispatch refuses to close an issue while an issue below it is open, including in Backlog.
+- Dispatch refuses to put an open issue under a closed parent if the parent or a closed ancestor
+  belongs to a listed project. Reopen the parent first, choose an open parent, or leave the issue
+  without a parent.
+- A person or the child's project controller can reopen a closed child in or below a listed project.
+  Reopening it also moves each closed ancestor in a listed project to In progress.
 
-No other status change is refused: a parent can stay in Triage, Icebox or Backlog while its
-children move through Todo, In progress and the statuses after it.
+A parent can stay in Triage, Icebox or Backlog while its children are in work.
 
-Before the page closes an issue that has an open child, in any project, it asks Dispatch what the
-close would do. When the close needs no question, the page saves it, even if you leave the page
-before Dispatch answers. When an open issue below would stop the close, a dialog names each such
-issue, as a child or as an issue below a closed child, and offers a choice:
+Before the page closes an issue with an open child, it asks Dispatch what the close would do,
+even in a project that does not enforce the rule. If the close needs no confirmation, the page
+saves it even if you leave before Dispatch answers. When an open issue blocks the close, the
+dialog distinguishes direct children from open issues below a closed child. It offers:
 
 - **Move them with it**: each open issue below it closes too.
 - **Unlink them**: each open child stops being a child of this issue and keeps its status. The
@@ -137,7 +136,7 @@ Move, Take out and New epic skip selected closed issues and report how many were
 Move and Merge put no open issue under a closed epic.
 When the epic is done, the table asks first. **Reopen it too** moves the epic to In progress, and Dispatch moves each closed issue above it in a listed project to In progress too; then the table makes the move.
 The question lists each change it makes, and says of each issue above the epic that it stands above it, since the table may not show that issue. **Cancel** changes nothing.
-An open epic takes open issues at any status, so the table asks nothing then, and New epic never asks.
+The table does not ask to reopen an open epic or an epic it has just created.
 **Finish** of an interrupted New epic or Merge refuses to move issues under an epic that has closed since.
 Naming and renaming an epic happen in a dialog in the page, like creating an issue.
 If a new epic may duplicate another issue, **Create anyway** is an explicit choice.
@@ -147,7 +146,13 @@ Reload restores requests already registered. New epic registers its parent chang
 
 Changes made in another tab or by another person appear live without reloading.
 Selection and the row being read stay in place when a live update inserts rows above it.
-The Board keeps its own rank order within each status; sorting the table does not reorder the Board.
+The Board keeps the board order within each status; sorting the table does not reorder the Board.
+
+The board order is one order across every project: rank, then creation time, then key.
+Each project's Board shows its own issues in that order.
+A move can place an issue between issues of any project you may see, with
+`dispatch issue-update --issue <KEY> --after <KEY> --before <KEY>` or the API's `rank: {after, before}`.
+`GET /api/v1/issues?order=rank` and `GET /api/v2/issues?sort=rank` list every project's issues in that order.
 
 ![The Board, with a column per status and cards showing priority, labels, and open asks](/legion/media/dispatch/board.png)
 
@@ -163,21 +168,21 @@ The Board has a column per status. Drag a card to reorder it or to change its st
 
 Dropping a card in Done closes the issue. Moving it out of Done reopens it.
 
-Icebox and Done start as narrow folded columns. They still take drops. **Show Icebox & Done**
+Icebox and Done start as narrow folded columns. They still take drops. **Show Icebox and Done**
 opens them in full, and Dispatch remembers that choice.
 
-A card with an open child that you drop in Done stays where it is while Dispatch checks the close.
-When an open issue below it would stop the close, the Board asks the same question as the issue
-page (see [Statuses](#statuses)). The card moves only after you confirm a choice. Any other card
-that you drop while Dispatch checks a close, before that close's question opens, moves at once, but
-Dispatch saves its move only after the close ends.
+A card with an open child stays in place while Dispatch checks a drop into Done. When an open
+issue blocks the close, the Board asks the same question as the issue page (see
+[Statuses](#statuses)). If Dispatch refuses a drop because of an open issue the Board could not
+see below a closed child, the Board puts the card back before it asks. Other drops made while the
+check is pending appear at once, but Dispatch saves them only after the checked move ends.
 
 If someone else moved cards while you were dragging, the move fails with "The board changed while
 you were moving this card - refreshed, try again." The Board shows the fresh order.
 
 ### Lanes
 
-**Show lanes**, beside **Show Icebox & Done**, splits the Board into horizontal bands, one per
+**Show lanes**, beside **Show Icebox and Done**, splits the Board into horizontal bands, one per
 priority: P0 down to P3, then a band for issues with no priority. Cards keep their rank order
 within each band. The choice persists per signed-in user, not in the page address, so it survives
 a reload.
@@ -255,9 +260,10 @@ Each option count applies the search and every other column's filter, not its ow
 The **Search issues** box matches every word across keys, titles, epics, assignees, creators, claim holders and labels.
 A word of five or more characters can be one edit away.
 
-The Board keeps the **Filters** strip: Labels requires every selected label, and Search matches keys and titles.
+The Board keeps the **Filter** strip: Labels requires every selected label, and Search matches keys and titles.
 The List and Board share **Needs you** (open asks) and **Unread** (unseen activity).
 The List folds unclaimed work into its **Claimed by** column: its **Nobody or lapsed** value lists the issues nobody holds plus those whose claim the server would hand over. The Board keeps its **Unclaimed** chip, and both read the same `unclaimed=1` address parameter.
+The Board's **Roots only** chip, held in the address as `roots=1`, shows only issues with no parent; a card you move while it is on lands between the cards shown, and the issues it hides keep their order.
 The Board's active-filter chips remove individual picks.
 Filters, table sort, grouping, search and page live in the address, so a reload or shared link restores them.
 
@@ -479,6 +485,8 @@ role. Start the comment with `/btw ` or `/aside ` to choose how a mentioned agen
 Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.
 The words go into the box that answers them as a quote, with the cursor on the line under it.
 For a message, the box at the foot of the tab then replies to that message.
+
+Paste or drop a picture into the box to show it inline, or any other file to attach it.
 
 Press `Ctrl+Enter` (`⌘Enter` on a Mac) to send. `Enter` alone starts a new line.
 

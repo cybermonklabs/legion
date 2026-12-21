@@ -47,20 +47,30 @@ func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string,
 	if key == "" {
 		return ancestors, nil
 	}
-	if err := q.QueryRow(ctx, `
-		with recursive ancestors as (
-			select p.key, p.parent_key, 1 as depth
-			from issues i join issues p on p.key = i.parent_key where i.key = $1
-			union
-			select i.key, i.parent_key, a.depth + 1
-			from issues i join ancestors a on i.key = a.parent_key
-			where a.depth < $2
-		)
-		select coalesce(array_agg(key order by depth), '{}') from ancestors
-	`, key, IssueDepthCap).Scan(&ancestors); err != nil {
+	if err := q.QueryRow(ctx, issueAncestorsStatement, key).Scan(&ancestors); err != nil {
 		return nil, fmt.Errorf("read the ancestors of %s: %w", key, err)
 	}
 	return ancestors, nil
+}
+
+// issueAncestorsStatement is IssueAncestors' read: the walk above the issue $1.
+var issueAncestorsStatement = `select ` + IssueAncestorsTerm(`(select parent_key from issues where key = $1)`)
+
+// IssueAncestorsTerm is IssueAncestors' walk as one SQL expression: the chain above the issue
+// whose parent's key is parent, an expression over the enclosing statement (a correlated column
+// such as i.parent_key, or a subquery), as an array, parent first up to the root, '{}' for a null
+// parent, bounded by IssueDepthCap. A statement that reads many issues splices it once per row, so
+// one statement walks every issue's chain (api's issueEventRowsStatement).
+func IssueAncestorsTerm(parent string) string {
+	return `(with recursive ancestors as (
+			select p.key, p.parent_key, 1 as depth
+			from issues p where p.key = ` + parent + `
+			union
+			select n.key, n.parent_key, a.depth + 1
+			from issues n join ancestors a on n.key = a.parent_key
+			where a.depth < ` + issueDepthCapSQL + `
+		)
+		select coalesce(array_agg(key order by depth), '{}') from ancestors)`
 }
 
 // IssueDescendants is every issue below the issue key on `child_of`, at any status, read through
@@ -284,7 +294,7 @@ const (
 // default (api's repoScan.resolve, IssueRepository below). Such a chain is a loop, or one a
 // direct database write made, or one an earlier release's API built: migration 0113 refuses to
 // apply while one exists, but an earlier release left serving after it, against the rollout
-// rule (cmd/dispatch/README.md), can build one again. A paged listing resolves only the issues
+// rule (internal/dispatch/store/README.md), can build one again. A paged listing resolves only the issues
 // of its page, so such a chain fails the page it is on and no other (api/issue_queries.go,
 // issueSummaryQuery).
 //

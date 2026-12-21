@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+    The listener's list of the session consumers no longer hands on a consumer twice, or misses one
+    the stream held all through the list, when the stream's consumers change while it reads the
+    pages of nats-server's consumer list. nats-server counts in a page's `total` a consumer that is
+    closing and names it in no field, and a create or delete between two pages moves every position
+    after it, so the read that moved on by the names of each page re-read or skipped a position.
+    The read now asks each page after the first at the last consumer of the page before it, and
+    hands on a list only when every page reports the first page's total, each page shares exactly
+    one name with the page before it, and the pages name as many consumers as the total counts.
+    Otherwise it reads the list again from its start, up to three reads, and then fails the list,
+    which the sweep lists again at its next pass and the relays at the start answer with a read of
+    each consumer.
+time: 2026-12-17T05:40:39Z
+custom:
+    Issue: INFRA-7852

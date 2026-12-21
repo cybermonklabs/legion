@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,9 +28,9 @@ import (
 //   - the create of an issue, and the move of an issue that is open or has an open issue below it,
 //     under a closed issue that is, or has above it, a closed issue of such a project, are refused
 //     (createParentConflict, parentStatusConflictOf);
-//   - the reopen of a closed issue moves each closed issue of such a project above it to
-//     in_progress in the reopen's own transaction (reopenAbove), whatever the project of the issue
-//     reopened, and refuses nothing.
+//   - a person or the child's project controller can reopen a closed child in a listed tree.
+//     The reopen moves each closed issue of a listed project above it to in_progress in the
+//     same transaction (reopenAbove).
 //
 // The close and the writes that can put an open issue below it run one after the other on the
 // deployment dependency lock, the first lock each of them takes (lockIssueDependencyWrite): the
@@ -166,6 +167,30 @@ func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWri
 // request and no credential.
 func parentStatusRuleWriter() issueWriter {
 	return issueWriter{actor: parentStatusRuleActor}
+}
+
+const childReopenRuleText = "A closed child in a listed project or below an issue of a listed project can be reopened " +
+	"only by a person or the child's project controller; another writer receives 409 ISSUE_CLOSED. "
+
+func (rule ParentStatusRule) refuseChildReopen(ctx context.Context, q queryer, writer issueWriter, issue model.Issue, ancestors []string) error {
+	if !rule.On() || issue.Parent == nil || writer.actor == parentStatusRuleActor || writer.credential.Holds(model.ScopePerson) {
+		return nil
+	}
+	if !rule.holds(issue.Project) && !slices.ContainsFunc(ancestors, func(key string) bool {
+		return rule.holds(legionProjectOf(key))
+	}) {
+		return nil
+	}
+	if canUseControllerRole(writer, issue.Project) {
+		controller, err := readProjectController(ctx, q, issue.Project)
+		if err != nil {
+			return err
+		}
+		if controller.Session != nil && *controller.Session == writer.actor.ID {
+			return nil
+		}
+	}
+	return errorf(apicode.IssueClosed, "only a person or the project's controller can reopen a closed child issue")
 }
 
 // statusChangeOptions is the two options of a status change (POST

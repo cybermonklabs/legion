@@ -524,7 +524,7 @@ rollback() {
 # roll_back_or_stop answers a deploy of $sha that failed. It restores $previous only while the
 # schema is still the one $previous runs against. A failed image may have migrated before it failed,
 # and an image older than its database's schema can write what the newer release fails to read
-# (packages/envoy/cmd/dispatch/README.md, "Database migrations"). So it stops $sha first and
+# (packages/envoy/internal/dispatch/store/README.md). So it stops $sha first and
 # confirms the stop, then reads the schema, so nothing $sha runs can move it after the read. Once the
 # set of applied migrations has changed, or the stop or the read fails, it starts nothing and fails,
 # for an operator to recover forward. It compares the whole set, not max(version): a migration

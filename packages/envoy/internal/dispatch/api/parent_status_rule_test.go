@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -63,16 +64,7 @@ func TestEveryStatusFallsInOneGroup(t *testing.T) {
 	}
 }
 
-// TestEveryWriteOfAStatusOrAParentKeepsTheRule: with the rule in every project, each writer
-// of an issue's status or parent refuses a write that breaks R24 with 409
-// PARENT_STATUS_CONFLICT, and the refusal names the issue at the other end of the pair. This is
-// true whoever sends the write: a person signed in, a personal token or a broker token. The
-// writers are the PATCH with a status, the PATCH with a parent, the create with a parent and
-// the status-change route. A grep of each non-test `update issues`, `insert into issues`,
-// `set("parent_key"` and `"status = "` in packages/envoy found no other writer.
-//
-// Each case seeds issues of its own, a parent before its child, so each seed keeps the rule
-// and only the case's own write breaks it.
+// Each case sends a real request that would break the rule if it wrote without checking the tree.
 func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRule: true, documentClock: clocktest.Held()})
@@ -121,33 +113,65 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 		body         map[string]any
 		holds        string
 	}
-	writers := []struct {
-		name string
-		// write seeds the case's issues, titled after label, and gives the write that breaks
-		// the rule over them.
+	type writerCase struct {
+		name  string
 		write func(t *testing.T, label string) breakingWrite
-	}{
-		{"PATCH with a status: a parent to done over a child in todo", func(t *testing.T, label string) breakingWrite {
-			parent := seed(t, label+" parent", "in_progress", "")
-			child := seed(t, label+" child", "todo", parent)
-			return breakingWrite{http.MethodPatch, "/api/v1/issues/" + parent, map[string]any{"status": "done"}, child}
-		}},
-		{"PATCH with a parent: a child in todo under a done parent", func(t *testing.T, label string) breakingWrite {
-			parent := seed(t, label+" done parent", "done", "")
-			child := seed(t, label+" child", "todo", "")
-			return breakingWrite{http.MethodPatch, "/api/v1/issues/" + child, map[string]any{"parent": parent}, parent}
-		}},
-		{"create with a parent: an issue filed under a done parent", func(t *testing.T, label string) breakingWrite {
-			parent := seed(t, label+" done parent", "done", "")
-			return breakingWrite{http.MethodPost, "/api/v1/issues", map[string]any{
-				"project": brokerTestProject, "title": label + " new child", "parent": parent, "force": true,
-			}, parent}
-		}},
-		{"the status-change route: a parent to done over a child in todo with no option", func(t *testing.T, label string) breakingWrite {
-			parent := seed(t, label+" parent", "in_progress", "")
-			child := seed(t, label+" child", "todo", parent)
+	}
+	closePair := func(t *testing.T, label string) (string, string) {
+		t.Helper()
+		parent := seed(t, label+" parent", "in_progress", "")
+		return parent, seed(t, label+" child", "backlog", parent)
+	}
+	writers := []writerCase{
+		{"v1-status-change", func(t *testing.T, label string) breakingWrite {
+			parent, child := closePair(t, label)
 			return breakingWrite{http.MethodPost, "/api/v1/issues/" + parent + "/status-change", map[string]any{"status": "done"}, child}
 		}},
+	}
+	for _, version := range []string{"v1", "v2"} {
+		issues := "/api/" + version + "/issues"
+		writers = append(writers,
+			writerCase{version + "-patch-status", func(t *testing.T, label string) breakingWrite {
+				parent, child := closePair(t, label)
+				return breakingWrite{http.MethodPatch, issues + "/" + parent, map[string]any{"status": "done"}, child}
+			}},
+			writerCase{version + "-patch-parent", func(t *testing.T, label string) breakingWrite {
+				parent := seed(t, label+" done parent", "done", "")
+				child := seed(t, label+" child", "todo", "")
+				return breakingWrite{http.MethodPatch, issues + "/" + child, map[string]any{"parent": parent}, parent}
+			}},
+			writerCase{version + "-patch-status-and-parent", func(t *testing.T, label string) breakingWrite {
+				parent := seed(t, label+" done parent", "done", "")
+				child := seed(t, label+" child", "todo", "")
+				return breakingWrite{http.MethodPatch, issues + "/" + child, map[string]any{"parent": parent, "status": "backlog"}, parent}
+			}},
+			writerCase{version + "-marked-status-write", func(t *testing.T, label string) breakingWrite {
+				parent, child := closePair(t, label)
+				return breakingWrite{http.MethodPost, issues + "/" + parent + "/status-writes", map[string]any{
+					"status": "done", "write_id": uuid.NewString(), "expected_sequence": issueLastSeq(t, rig.database, parent),
+				}, child}
+			}},
+		)
+		for _, importing := range []bool{false, true} {
+			name := version + "-create"
+			if importing {
+				name = version + "-import"
+			}
+			writers = append(writers, writerCase{name, func(t *testing.T, label string) breakingWrite {
+				parent := seed(t, label+" done parent", "done", "")
+				body := map[string]any{
+					"project": brokerTestProject, "title": label + " new child", "parent": parent, "force": true,
+				}
+				if importing {
+					number, err := strconv.Atoi(strings.TrimPrefix(parent, brokerTestProject+"-"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					body["external"] = fmt.Sprintf("example/repo#%d", number)
+				}
+				return breakingWrite{http.MethodPost, issues, body, parent}
+			}})
+		}
 	}
 	callers := []struct {
 		name string
@@ -176,6 +200,113 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			}
 		})
 	}
+	t.Run("keyed-status-change", func(t *testing.T) {
+		parent, child := closePair(t, "Keyed close")
+		path := "/api/v1/issues/" + parent + "/status-change"
+		body := map[string]any{"status": "done", "expected_sequence": issueLastSeq(t, rig.database, parent)}
+		for range 2 {
+			response := keyedRequest(t, rig.handler, http.MethodPost, path, body, brokerTestPerson, "blocked-close")
+			requireParentStatusConflict(t, path, response, child)
+		}
+	})
+	t.Run("agent-cannot-reopen-a-closed-child", func(t *testing.T) {
+		for _, parentStatus := range []string{"in_progress", "done"} {
+			parent := seed(t, "Agent reopen parent "+parentStatus, "in_progress", "")
+			child := seed(t, "Agent reopen child "+parentStatus, "done", parent)
+			if parentStatus == "done" {
+				closed := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"status": "done"})
+				requireTaken(t, "close parent", closed, http.StatusOK)
+			}
+			body := map[string]any{"status": "todo"}
+			for _, request := range []struct{ method, path string }{
+				{http.MethodPatch, "/api/v1/issues/" + child},
+				{http.MethodPatch, "/api/v2/issues/" + child},
+				{http.MethodPost, "/api/v1/issues/" + child + "/status-change"},
+			} {
+				refused := rig.serve(agent.presenting(t, request.method, request.path, brokerToken, body))
+				if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
+					t.Errorf("%s %s under a %s parent: %d %s, want ISSUE_CLOSED", request.method, request.path, parentStatus, refused.Code, refused.Body.String())
+				}
+			}
+			refused := rig.serve(agent.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{
+				"status": "todo", "include_children": true,
+			}))
+			if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
+				t.Errorf("v2 cascade under a %s parent: %d %s, want ISSUE_CLOSED", parentStatus, refused.Code, refused.Body.String())
+			}
+			read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil)
+			if read.Code != http.StatusOK || decodeBody[model.Issue](t, read).Status != "done" {
+				t.Fatalf("child after refused reopen: %d %s, want done", read.Code, read.Body.String())
+			}
+		}
+	})
+	t.Run("reopen", func(t *testing.T) {
+		parent := seed(t, "Reopen parent", "in_progress", "")
+		child := seed(t, "Reopen child", "done", parent)
+		closed := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"status": "done"})
+		if closed.Code != http.StatusOK {
+			t.Fatalf("close parent: %d %s", closed.Code, closed.Body.String())
+		}
+		reopened := rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "todo"})
+		if reopened.Code != http.StatusOK {
+			t.Fatalf("reopen child: %d %s", reopened.Code, reopened.Body.String())
+		}
+		read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+parent, nil)
+		if read.Code != http.StatusOK || decodeBody[model.Issue](t, read).Status != "in_progress" {
+			t.Fatalf("reopened ancestor: %d %s, want in_progress", read.Code, read.Body.String())
+		}
+		child = seed(t, "Controller reopen child", "done", parent)
+		closed = rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"status": "done"})
+		requireTaken(t, "close controller's parent", closed, http.StatusOK)
+		controller := liveNamedToken(agent.jkt)
+		rig.broker.Says("publish-controller", liveDaemonToken(agent.jkt))
+		published := rig.serve(agent.presenting(t, http.MethodPut, controllerAPIPath(brokerTestProject), "publish-controller", map[string]any{
+			"session": controller.Session, "revision": 1,
+		}))
+		requireTaken(t, "publish controller", published, http.StatusOK)
+		reopened = rig.serve(agent.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, brokerToken, map[string]any{"status": "todo"}))
+		requireTaken(t, "reopen child as controller", reopened, http.StatusOK)
+		read = rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+parent, nil)
+		if read.Code != http.StatusOK || decodeBody[model.Issue](t, read).Status != "in_progress" {
+			t.Fatalf("ancestor after controller reopen: %d %s, want in_progress", read.Code, read.Body.String())
+		}
+	})
+	t.Run("cascade", func(t *testing.T) {
+		scoped := newPrivateProjectRig(t, testServerOptions{parentStatusRule: true})
+		scoped.makePrivate(t)
+		for _, request := range []struct{ name, method, prefix, suffix string }{
+			{"v1-include-children", http.MethodPost, "/api/v1/issues/", "/status-change"},
+			{"v2-include-children", http.MethodPatch, "/api/v2/issues/", ""},
+		} {
+			t.Run(request.name, func(t *testing.T) {
+				parent := scoped.issue(t, brokerTestProject, request.name+" parent", nil)
+				child := scoped.issue(t, privateTestProject, request.name+" child", map[string]any{"parent": parent})
+				awaitBackgroundWrites(t, scoped.served)
+				before := scoped.written(t, parent, child)
+				path := request.prefix + parent + request.suffix
+				reply := scoped.send(t, scopedToken, request.method, path, map[string]any{"status": "done", "include_children": true})
+				requireParentStatusConflict(t, path, reply, "")
+				if after := scoped.written(t, parent, child); after != before {
+					t.Errorf("refused cascade changed %s to %s", before, after)
+				}
+			})
+		}
+	})
+	t.Run("outage-end", func(t *testing.T) {
+		rig.broker.Says("outage-daemon", liveDaemonToken(agent.jkt))
+		path := "/api/v2/projects/" + brokerTestProject + "/legion-outages"
+		opened := rig.serve(agent.presenting(t, http.MethodPost, path, "outage-daemon", outageJoin(1, 1, "dispatch", "start failed")))
+		if opened.Code != http.StatusOK {
+			t.Fatalf("open outage: %d %s", opened.Code, opened.Body.String())
+		}
+		parent := decodeBody[legionOutageRecord](t, opened).Issue
+		child := seed(t, "Outage child", "backlog", parent)
+		ended := rig.serve(agent.presenting(t, http.MethodPost, path, "outage-daemon", map[string]any{"action": "end", "item": 1, "effect": 2}))
+		requireParentStatusConflict(t, path, ended, child)
+		if _, ended, found, err := readOutageItem(t.Context(), rig.database.Pool, brokerTestProject, 1); err != nil || !found || ended {
+			t.Fatalf("read refused outage end: ended=%t found=%t err=%v", ended, found, err)
+		}
+	})
 }
 
 // requireParentStatusConflict fails t unless response is 409 PARENT_STATUS_CONFLICT and its
@@ -199,8 +330,12 @@ func requireParentStatusConflict(t *testing.T, request string, response *httptes
 		named = append(named, issue.Key)
 	}
 	slices.Sort(named)
-	if named = slices.Compact(named); !slices.Equal(named, []string{holds}) {
-		t.Errorf("%s: the refusal names %q, want %s alone", request, named, holds)
+	var want []string
+	if holds != "" {
+		want = []string{holds}
+	}
+	if named = slices.Compact(named); !slices.Equal(named, want) {
+		t.Errorf("%s: the refusal names %q, want %q", request, named, want)
 	}
 }
 
@@ -544,18 +679,9 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		handler, pid := oneConnectionHandler(t, rig.deps)
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() { answered <- dispatchRequest(t, handler, write.method, write.path, write.body, "alice") }()
-		testwait.Eventually(t, write.String()+" to queue behind the test's transaction", func() bool {
-			select {
-			case response := <-answered:
-				t.Fatalf("%s answered %d while the test's transaction held the dependency lock: %s", write, response.Code, response.Body.String())
-			default:
-			}
-			queued, err := storetest.QueuedBehind(ctx, hold, pid)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return queued
-		})
+		if response, early := storetest.WaitForQueuedBehind(t, hold, pid, answered); early {
+			t.Fatalf("%s answered %d before it waited on the test's transaction: %s", write, response.Code, response.Body.String())
+		}
 		if err := hold.Commit(ctx); err != nil {
 			t.Fatalf("commit the test's transaction: %v", err)
 		}
@@ -612,12 +738,12 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 // then holds an issue's row holds it against the write it sends, not against a settlement.
 func awaitNoSettlementOwed(t *testing.T, database *store.Store) {
 	t.Helper()
-	testwait.Eventually(t, "every document to settle", func() bool {
-		var owed bool
-		if err := database.Pool.QueryRow(context.Background(), `select exists (select 1 from doc_settlements_pending)`).Scan(&owed); err != nil {
+	testwait.Until(t, "every document to settle (the settlements owed)", func() (int, bool) {
+		var owed int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from doc_settlements_pending`).Scan(&owed); err != nil {
 			t.Fatalf("read the settlements owed: %v", err)
 		}
-		return !owed
+		return owed, owed == 0
 	})
 }
 

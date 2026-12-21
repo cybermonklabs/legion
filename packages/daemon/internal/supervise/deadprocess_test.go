@@ -232,8 +232,8 @@ func workingOverADeadProcessTheTakeBackMissed(t *testing.T) (*harness, runtime.L
 // suspendForFreshSession): refused here, the claim it is asked over would have no door left.
 //
 // What runs is the take-back of the dead turn and the stop, in that order (suspendOverADeadProcess,
-// letProcessGoFor): the task goes back unconfirmed under a new id, the process is let go, the
-// claim is suspended by whoever asked, and nothing is charged.
+// letProcessGoFor): the task goes back unconfirmed under its id, the process is let go, the claim
+// is suspended by whoever asked, and nothing is charged.
 func TestASuspendOverADeadProcessLandsWhereItArrives(t *testing.T) {
 	t.Parallel()
 	h, dead := workingOverADeadProcessTheTakeBackMissed(t)
@@ -253,8 +253,8 @@ func TestASuspendOverADeadProcessLandsWhereItArrives(t *testing.T) {
 	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != dead {
 		t.Errorf("the runtime was asked to stop %+v, want the dead process the claim recorded, %+v", suspend.Locator, dead)
 	}
-	if p := h.pending(); p.ID == held || !p.ConfirmedAt.IsZero() || !p.Interrupted {
-		t.Errorf("the claim holds %+v, want the task of the dead turn back under a new id, unconfirmed and marked interrupted", p)
+	if p := h.pending(); p.ID != held || !p.ConfirmedAt.IsZero() || !p.Interrupted {
+		t.Errorf("the claim holds %+v, want the task %s of the dead turn back under its id, unconfirmed and marked interrupted", p, held)
 	}
 	h.wantBudgets(Budgets{})
 	h.wantCalls("Spawn", 1)
@@ -360,8 +360,8 @@ func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsN
 					t.Errorf("stopped sessions %v, want the dead process's own session once", *stopped)
 				}
 				p := h.pending()
-				if p.ID == held.ID || !p.ConfirmedAt.IsZero() || !p.Interrupted || p.OutOfMemory != verdict.outOfMemory {
-					t.Errorf("the claim holds %+v, want the dead turn's task back under a new id, unconfirmed, interrupted and marked out of memory %v",
+				if p.ID != held.ID || !p.ConfirmedAt.IsZero() || !p.Interrupted || p.OutOfMemory != verdict.outOfMemory {
+					t.Errorf("the claim holds %+v, want the dead turn's task back under its id, unconfirmed, interrupted and marked out of memory %v",
 						p, verdict.outOfMemory)
 				}
 				read := runtime.Observation{Kind: runtime.Gone}
@@ -388,6 +388,36 @@ func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsN
 			})
 		}
 	}
+}
+
+// The row of TestBootBudgetASuspensionSentWithSessionNotHeldAsksNoHoldAndSendsNoStop
+// (sessiongone_test.go) over a process a read found gone: the boot's suspension
+// of a claim stored working whose process the last report found gone takes the dead turn's task
+// back and lets the process go (suspendOverADeadProcess), and sends that process's session no
+// clean stop of its own, asking the store no hold for one, since its sender read that the claim
+// holds no name it records (SuspendSessionNotHeld). A restart forgets the gone report, so the row
+// restarts first and reads the process after the restart.
+//
+// The control: the field set but read nowhere asks the store once and sends one clean stop.
+func TestBootBudgetASuspensionSentWithSessionNotHeldOverAProcessTheReadFoundGoneAsksNoHoldAndSendsNoStop(t *testing.T) {
+	t.Parallel()
+	h, stopped := sessionStops(t)
+	h.reach(StateWorking)
+	asks := restartCountingHolds(h, stopped)
+	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if got := h.m.ReadProcess(h.ctx); got != ProcessGone {
+		t.Fatalf("the read of the restored claim's process answered %q, want %q", got, ProcessGone)
+	}
+
+	if err := h.handle(SuspendSessionNotHeld(h.token, notHeldReason)); err != nil {
+		t.Fatalf("the boot's suspension over the process the read found gone returned %v, want it landed", err)
+	}
+
+	h.wantState(StateSuspended)
+	if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.Interrupted {
+		t.Errorf("the claim holds %+v, want the dead turn's task back unconfirmed and interrupted, as a suspension over a dead process leaves it", p)
+	}
+	wantNoHoldAskedNorStop(t, h, asks(), *stopped)
 }
 
 // The take-back is written before the stop is sent (suspendOverADeadProcess), and the stop waits

@@ -580,9 +580,8 @@ function flagTable(
 /** Why `dispatch issue-update` takes no blocked-by flag, and the commands that replaced it. */
 const BLOCKED_BY_RETIRED = `is no flag of dispatch issue-update any more: it replaced the issue's whole list of blocked-by links, and a link left out of the list was dropped. dispatch ${commandName("dispatch_issue_blocker_add")} --issue <KEY> --blocked-by <KEY> adds a link and dispatch ${commandName("dispatch_issue_blocker_remove")} --issue <KEY> --blocked-by <KEY> removes one, and each keeps every other link`;
 
-/** Why `dispatch issue-update` takes no `--include-parent`, and what to send in its place. */
 const INCLUDE_PARENT_RETIRED =
-  "is no flag of dispatch issue-update any more: Dispatch takes no include_parent option. A status change that reopens an issue moves each closed issue above it to in_progress where Dispatch keeps its parent status rule, and moves no other issue above it, so send the status change without it";
+  "is no flag of dispatch issue-update any more: Dispatch ignores include_parent in status-change requests. Reopening an issue moves its closed ancestors in listed projects to in_progress, so send the status change without it";
 
 /**
  * Flags a command took in an earlier release and takes no more, each with why and what replaced
@@ -1041,8 +1040,12 @@ export function commandHelp(tool: string): string {
 }
 
 /** Every command, each spec's and then each of `COMMANDS_OUTSIDE_THE_SPECS`, with the first
- *  sentence of what it does. */
-export function commandsHelp(): string {
+ *  sentence of what it does, and the commands of `hostless`, the tools that also run where no host
+ *  is found (`hostlessTools` of the command table, which this module cannot import). */
+export function commandsHelp(hostless: readonly string[]): string {
+  const names = hostless.map(commandName).sort();
+  const listed =
+    names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
   const rows = [
     ...dispatchToolSpecs.map((spec) => ({
       name: commandName(spec.name),
@@ -1058,6 +1061,8 @@ export function commandsHelp(): string {
     "Run dispatch <command> --help for its flags and an example. Every command but dispatch login and dispatch envoy-credential takes --dry-run, which checks its arguments as the call would and prints them as given. It stores nothing. A command whose dry run asks Dispatch something past that check (dispatch artifact: how Dispatch would store its text; dispatch result: the pull-request body line the record would print) says so in its --help. dispatch proxy's dry run also checks its environment and prints the Dispatch server, the session and the socket it would use, and starts nothing.",
     "",
     "dispatch login --device is no Dispatch call: it needs no host or session.",
+    "",
+    `dispatch ${listed} also run with no host, as in a CI job or a program that a timer starts: each reads DISPATCH_URL and a credential from the environment only (DISPATCH_TOKEN, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY, a device login among them), acts as the session DISPATCH_SESSION_ID names, and keeps no session's state. Every other command needs a host.`,
     "",
   ].join("\n");
 }

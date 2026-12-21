@@ -45,6 +45,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // sweepKinds are the kinds of object a route's path can name first, each as the path's first
@@ -282,7 +283,8 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 // TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne: for every route of class
 // scopeProject, a token that names BRK is answered at an object of the private project PRIV as it
 // is at an object that does not exist, with no 2xx and nothing written; a token that names PRIV is
-// not refused PROJECT_SCOPE.
+// not refused PROJECT_SCOPE. With no test database it skips, as each kind's server would, once
+// every route is known to name a kind of object the walk knows.
 func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	byKind := map[string][]string{}
@@ -295,6 +297,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 		}
 		byKind[kind] = append(byKind[kind], route)
 	}
+	storetest.SkipWithoutDatabase(t)
 	// written counts whole tables, so no two routes of one server may write at once: each kind of
 	// object has a server of its own, whose routes run one after another, and the kinds run beside
 	// each other. The counts are read once the group has returned, when every kind has.
@@ -356,6 +359,9 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 			})
 		}
 	})
+	if t.Failed() {
+		return
+	}
 	t.Logf("the walk reached the project check of %d routes: %d objects were refused %s", routes.Load(), refused.Load(), apicode.ProjectScope.V1Name())
 	if refused.Load() == 0 {
 		t.Fatal("the walk reached no route's project check")

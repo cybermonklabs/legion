@@ -115,10 +115,12 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 	g.w.require(t, "the recovered pass at the bound", create(g.held, "success", gaveWayPrefix+"GitHub not read since "+g.read.Format(time.RFC3339)))
 }
 
-// A pass counts both the success withheld for a held sibling without a check token and the
-// failure stopped by the installation's hourly cap. Negative control: assigning the remaining
-// posts to deferred at the cap overwrites the withheld success and logs one instead of two.
-func TestEvaluatorPostOrderCountsWithheldSuccessesAndCappedFailuresAsDeferred(t *testing.T) {
+// A pass counts as deferred every post the installation's hourly cap leaves, beside a repository it
+// cannot plan: o/r's check-token mint fails, so o/r is held, and o/q's success and failure both
+// meet the spent hour, so o/q's pass line logs deferred=2.
+// Negative control: counting only the post the cap refused, and not the one left behind it, logs
+// deferred=1, and the test fails.
+func TestEvaluatorPostOrderCountsCappedPostsAsDeferred(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -139,7 +141,7 @@ func TestEvaluatorPostOrderCountsWithheldSuccessesAndCappedFailuresAsDeferred(t 
 	h.Pass()
 	requireHeads(t, "the pass that could not mint o/r's check token", w)
 	prs["o/q"] = []mergewindow.PullRequest{
-		pull(1, issueRank(1, "ACME", "A"), atHead(free), failedChecks),
+		pull(1, issueAt("ACME", 10), atHead(free), failedChecks),
 		pull(2, mergewindow.DeliveryRank{}, atHead(failure), failedChecks),
 	}
 	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at)
@@ -150,7 +152,7 @@ func TestEvaluatorPostOrderCountsWithheldSuccessesAndCappedFailuresAsDeferred(t 
 	h.Evaluator.Log = slog.New(slog.NewJSONHandler(&logged, nil))
 	h.Clock.Advance(time.Second)
 	h.Pass()
-	requireHeads(t, "the pass withholding o/q's success and capping its failure", w)
+	requireHeads(t, "the pass whose hour is spent", w)
 	if got := h.GitHub.CheckMints("o/r"); got != 1 {
 		t.Fatalf("the held repository made %d check-token mints, want only its first refused mint", got)
 	}
@@ -161,7 +163,7 @@ func TestEvaluatorPostOrderCountsWithheldSuccessesAndCappedFailuresAsDeferred(t 
 		}
 		passes++
 		if record["deferred"] != float64(2) {
-			t.Fatalf("o/q's pass logged deferred=%v, want 2: one withheld success and one capped failure:\n%s", record["deferred"], logged.String())
+			t.Fatalf("o/q's pass logged deferred=%v, want 2: the success the cap refused and the failure behind it:\n%s", record["deferred"], logged.String())
 		}
 	}
 	if passes != 1 {

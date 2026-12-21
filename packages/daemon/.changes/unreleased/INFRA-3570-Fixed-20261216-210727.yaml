@@ -1,0 +1,37 @@
+kind: Fixed
+body: |-
+  With task attestations, a task is done only at a head whose own ancestry read found every
+  input, save the task that merges once its own pull request merged. A task's pass carries its
+  join's inputs to the head it passed at, and the finishing check
+  counted them there: a read that found an input missing at that head kept it, and a pull request
+  merged at that head let the task finish with no read of that head. Each read's answer now
+  replaces the carried inputs, a merged head is read too, and a head is read once for the inputs
+  the read compared; when the inputs a task needs change, its head is read again.
+
+  When that read finds an input missing, a passed implementing task, and the task that merges when
+  it waits at the merge's gate, go back to their last implementation step through the ordinary
+  start, which names the input to merge. A passed task, or the task that merges at its gate, whose
+  step has no run in the issue's current generation cannot be read: one that implements goes back
+  the same way, where before it failed the settle of every fact of its issue, and one that
+  implements nothing is joined again. A task whose own pull request merged into the issue's
+  base is not sent back for a failure of its own work: it stands as merged and holds neither a
+  task that needs it, the merge's gate, nor a stopped merge's move into verifying. The task that
+  merges, merged so, goes on from its gate to its merge. A test or review failure of such a task
+  returns nothing of it, and a failure that names only such tasks is refused
+  `409 FAILED_INPUTS_ON_MAIN` (contract entry 20261217042417, failed-inputs-on-main), a task's own
+  tester or reviewer failing it included; a pull request review that requests changes of only such
+  tasks is not applied, and its reviewer is told the failure is main's. A task that implements is
+  failed by a review of its own pull request alone: a request for changes on a pull request the
+  issue links is of other work, and sends it back to work that pull request, unless its own pull
+  request merged into the issue's base, which no step changes except to close it. A task with no
+  implementation step fails its inputs, never itself, whichever pull request the review rejected.
+  A task with no implementation step joins its inputs again if the missing input is one its join
+  takes.
+
+  A migration drops the read marker `head:<task>` from the joined inputs of every task that is not
+  done, so each such head is read once more after the upgrade, under a fact key no release before
+  this one wrote, and forgets the read facts of this release, so a roll forward after its way back
+  reads each such head again too.
+time: 2026-12-16T21:07:27Z
+custom:
+  Issue: INFRA-3570

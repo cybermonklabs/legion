@@ -1455,45 +1455,125 @@ func TestChangesRequestedLatestNamesOnlyTheLatestVersion(t *testing.T) {
 	}
 }
 
-// A handoff record reads back with its issue, phase, version and the actor that wrote it; the body
-// Dispatch answers with is not the daemon's to read. A record Dispatch does not have is Missing.
-func TestHandoffReadsTheRecordAndItsAuthor(t *testing.T) {
-	const id = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
+// A handoff record is written as the daemon itself, naming the step's session in step_session,
+// under the write's key, and answers with its issue, phase, version, author and step session. The
+// same key with another body is Dispatch's 422 KEY_REUSED, which the error carries.
+//
+// An answer is the write's own only where its author is the session the client writes as (the
+// daemon's own) and its step_session is the write's session. A 201 that names no step_session -
+// a Dispatch from before the field took the write and dropped it - or another one is a failed
+// write, refused naming it, so the completion is not answered with a record that names no step.
+// A write whose answer was lost (409 KEY_COMMITTED) answers the phase's newest record only where it
+// is the write's own by the same rule and its body is the write's; any other author, step session
+// or report is the refusal, so the completion never names a record that holds another report.
+func TestWriteHandoffWritesAsTheDaemonNamingTheStepsSessionUnderItsKey(t *testing.T) {
+	const key = "legion-handoff-0123"
+	const daemon = "legion-daemon:LEGION"
+	newestBy, newestStep, newestBody := daemon, "ses_implementer_6", `{"head":"lost"}`
+	answersStep := true
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
-		if r.Method != http.MethodGet {
-			t.Fatalf("request = %s %s, want GET", r.Method, r.URL.Path)
-		}
-		if r.URL.Path != "/api/v1/handoffs/"+id {
-			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "HANDOFF_NOT_FOUND", "error": "handoff not found"})
+		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/handoffs/implement/latest":
+			writeJSON(t, w, map[string]any{"id": "h-7", "issue_key": "LEGION-6", "phase": "implement", "version": 7,
+				"author": map[string]any{"kind": "session", "id": newestBy}, "step_session": newestStep, "body": newestBody})
 			return
+		case r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-6/handoffs/implement":
+			t.Fatalf("request = %s %s, want the implement handoff write", r.Method, r.URL.Path)
 		}
-		writeJSON(t, w, map[string]any{
-			"id": id, "issue_key": "LEGION-6", "phase": "implement", "version": 2,
-			"author":     map[string]any{"kind": "session", "id": "ses_implementer_6", "origin": map[string]any{"title": "implementer"}},
-			"created_at": "2026-10-26T08:00:00Z", "body": `{"schemaVersion":1}`,
-		})
+		var body map[string]any
+		decodeJSON(t, r, &body)
+		switch body["body"] {
+		case `{"head":"lost"}`:
+			writeJSONStatus(t, w, http.StatusConflict, map[string]string{"code": IdempotencyKeyCommitted, "error": "committed"})
+		case `{"head":"changed"}`:
+			writeJSONStatus(t, w, http.StatusUnprocessableEntity, map[string]string{"code": IdempotencyKeyReused, "error": "the key was used for another request"})
+		default:
+			if _, named := body["actor"]; named || r.Header.Get(IdempotencyKeyHeader) != key || body["step_session"] != "ses_implementer_6" {
+				t.Fatalf("the write's key %q and body %v, want %q, no actor and the step's session in step_session", r.Header.Get(IdempotencyKeyHeader), body, key)
+			}
+			answer := map[string]any{"id": "h-2", "issue_key": "LEGION-6", "phase": "implement", "version": 2,
+				"author": map[string]any{"kind": "session", "id": daemon}, "created_at": "2026-10-26T08:00:00Z"}
+			if answersStep {
+				answer["step_session"] = body["step_session"]
+			}
+			writeJSONStatus(t, w, http.StatusCreated, answer)
+		}
 	}))
 	defer server.Close()
 
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
-	handoff, err := client.Handoff(context.Background(), id)
-	if err != nil {
-		t.Fatalf("read handoff: %v", err)
+	client := New(server.URL, BearerTransport(dispatchToken, nil), WritesAs(daemon))
+	write := func(body string) (Handoff, error) {
+		return client.WriteHandoff(context.Background(), HandoffWrite{Issue: "LEGION-6", Phase: "implement", Session: "ses_implementer_6", Body: body, Key: key})
 	}
-	want := Handoff{ID: id, IssueKey: "LEGION-6", Phase: "implement", Version: 2, Author: HandoffAuthor{Kind: "session", ID: "ses_implementer_6"}}
-	if handoff != want {
-		t.Fatalf("handoff = %#v, want %#v", handoff, want)
+	handoff, err := write(`{"head":"c0de"}`)
+	if want := (Handoff{ID: "h-2", IssueKey: "LEGION-6", Phase: "implement", Version: 2, Author: HandoffAuthor{Kind: "session", ID: daemon}, StepSession: "ses_implementer_6"}); err != nil || handoff != want {
+		t.Fatalf("write handoff = %#v, %v; want %#v", handoff, err, want)
 	}
-	if _, err := client.Handoff(context.Background(), "00000000-0000-0000-0000-000000000001"); !Missing(err) {
-		t.Fatalf("an unknown handoff = %v, want Dispatch's 404", err)
+	answersStep = false
+	if _, err := write(`{"head":"c0de"}`); err == nil || !strings.Contains(err.Error(), "names no step_session") {
+		t.Fatalf("a 201 that names no step_session = %v, want a failed write naming the missing step_session", err)
+	}
+	answersStep = true
+	var refusal *Error
+	if _, err := write(`{"head":"changed"}`); !errors.As(err, &refusal) || refusal.Status != http.StatusUnprocessableEntity || refusal.Code != IdempotencyKeyReused {
+		t.Fatalf("a changed body under the key = %v, want Dispatch's 422 KEY_REUSED", err)
+	}
+	if recovered, err := write(`{"head":"lost"}`); err != nil || recovered.ID != "h-7" || recovered.Version != 7 || recovered.StepSession != "ses_implementer_6" {
+		t.Fatalf("a lost answer = %#v, %v; want the phase's newest record, the daemon's own for the step's session", recovered, err)
+	}
+	newestBody = `{"head":"c0de"}`
+	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "holds another report") {
+		t.Fatalf("a lost answer whose newest record is the daemon's with another report = %v, want the KEY_COMMITTED refusal naming the other report", err)
+	}
+	newestBy, newestBody = "ses_implementer_6", `{"head":"lost"}`
+	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "not the daemon's own") {
+		t.Fatalf("a lost answer whose newest record another session wrote for the same step = %v, want the KEY_COMMITTED refusal naming its author", err)
+	}
+	newestBy, newestStep = daemon, "ses_someone_else"
+	if _, err := write(`{"head":"lost"}`); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "ses_someone_else") {
+		t.Fatalf("a lost answer whose newest record the daemon wrote for another step's session = %v, want the KEY_COMMITTED refusal naming it", err)
+	}
+}
+
+// Dispatch stores a handoff body with each CR LF and each lone CR as a line feed, so the recovery
+// of a write whose answer was lost (409 KEY_COMMITTED) compares the newest record's body with the
+// write's as Dispatch stores it: a report that holds a CR is the record the write landed, not
+// another report refused at every retry. A newest record that holds another report is still the
+// refusal.
+func TestWriteHandoffRecoversALostWriteWhoseReportHoldsACR(t *testing.T) {
+	const daemon = "legion-daemon:LEGION"
+	sent := "{\"head\":\"lost\",\r\n\"note\":\"x\"\r}"
+	newestBody := "{\"head\":\"lost\",\n\"note\":\"x\"\n}"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/handoffs/implement/latest" {
+			writeJSON(t, w, map[string]any{"id": "h-7", "issue_key": "LEGION-6", "phase": "implement", "version": 7,
+				"author": map[string]any{"kind": "session", "id": daemon}, "step_session": "ses_implementer_6", "body": newestBody})
+			return
+		}
+		writeJSONStatus(t, w, http.StatusConflict, map[string]string{"code": IdempotencyKeyCommitted, "error": "committed"})
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil), WritesAs(daemon))
+	write := func() (Handoff, error) {
+		return client.WriteHandoff(context.Background(), HandoffWrite{Issue: "LEGION-6", Phase: "implement", Session: "ses_implementer_6", Body: sent, Key: "legion-handoff-0123"})
+	}
+	if recovered, err := write(); err != nil || recovered.ID != "h-7" || recovered.Version != 7 {
+		t.Fatalf("a lost answer of a report holding a CR = %#v, %v; want the newest record, which holds that report as Dispatch stores it", recovered, err)
+	}
+	newestBody = "{\"head\":\"other\",\n\"note\":\"x\"\n}"
+	if _, err := write(); VerdictOf(err) != Committed || !strings.Contains(err.Error(), "holds another report") {
+		t.Fatalf("a lost answer whose newest record holds another report = %v, want the KEY_COMMITTED refusal naming the other report", err)
 	}
 }
 
 // An ask reads back with its state and who closed it, as GET /api/v1/asks/{id} answers it beside
-// the ask's thread, which is not the daemon's to read: a resolved ask names its resolver, an
-// answered one the person whose answer closed it, and an open one nobody. An answer that names no
-// state is an error, and an ask Dispatch does not have is Missing.
+// the ask's thread, which this read leaves to AskThread (replies.go): a resolved ask names its
+// resolver, an answered one the person whose answer closed it, and an open one nobody. An answer
+// that names no state is an error, and an ask Dispatch does not have is Missing.
 func TestAskReadsTheStateAndWhoClosedIt(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
@@ -1541,7 +1621,7 @@ func TestAskReadsTheStateAndWhoClosedIt(t *testing.T) {
 	}
 }
 
-// request makes Dispatch's coded refusal an *Error. Handoff reads it, since it returns every
+// request makes Dispatch's coded refusal an *Error. Whoami reads it, since it returns every
 // refusal as request made it, where IssueRow reads on past most 4xx answers
 // (TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt).
 func TestClientReturnsDispatchErrorForCoded4xx(t *testing.T) {
@@ -1550,7 +1630,7 @@ func TestClientReturnsDispatchErrorForCoded4xx(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := New(server.URL, BearerTransport(dispatchToken, nil)).Handoff(context.Background(), "handoff-9")
+	_, err := New(server.URL, BearerTransport(dispatchToken, nil)).Whoami(context.Background())
 	var dispatchErr *Error
 	if !errors.As(err, &dispatchErr) {
 		t.Fatalf("read handoff error = %T %v, want *dispatch.Error", err, err)
@@ -1978,9 +2058,9 @@ func clientWrites() []clientWrite {
 		{
 			method: "PutDesignGates", route: "PUT /api/v1/issues/OTHER-7/design-gates",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PutDesignGates(ctx, "OTHER-7", []DesignGateDocument{{Step: "spec", ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"}})
+				return client.PutDesignGates(ctx, "OTHER-7", []DesignGateDocument{{Step: "spec", ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"}}, new(true))
 			},
-			body: `{"gates":[{"step":"spec","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","holds":null}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			body: `{"gates":[{"step":"spec","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","holds":null}],"open":true,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
 			method: "PutRoleHolders", route: "PUT /api/v2/issues/OTHER-7/role-holder-session-set",
@@ -2129,16 +2209,34 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable: TestEveryWriteNamesTheSessionItsClientWritesAs
 // holds each write of its table to the session its client writes as, so a write the client gains
 // and the table does not hold could name another session unseen. Every exported method of
-// *HTTPClient is a row of that table or one of the reads below, which send no actor, and each name
-// the two lists hold is a method the client has.
+// *HTTPClient is a row of that table, one of the reads below, which send no actor, or one of the
+// answer loop's writes below, which name the stopped agent's own session they are given whatever
+// session the client writes as (client.go's sessionActor), and which
+// TestAnAnswerIsPostedAsTheAgentsSession holds to that session; and each name the lists hold is a
+// method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
-		"WebhookAppInstalled", "ProjectDefaultRepo", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "EventsPage", "IssueEvent",
-		"ProjectEvent", "MessageBodiesSince", "Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami",
-		"DeliveryRank"}
+		"WebhookAppInstalled", "ProjectDefaultRepo", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "AskThread", "Thread",
+		"Reviews", "DocumentVersion", "EventsAfter", "EventsPage", "IssueEvent", "ProjectEvent", "MessageBodiesSince", "Approval",
+		"ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Whoami", "DeliveryRank"}
+	agentWrites := []string{"ReplyToMessage", "ReplyToComment", "ReplyOnAsk", "ReplyInThread"}
 	listed := map[string]string{}
 	for _, read := range reads {
 		listed[read] = "the list of reads"
+	}
+	// A handoff record is written as the daemon itself, its broker token proving the author, and
+	// names the step's session in step_session; its body sends no actor, and the client holds the
+	// answer's author to the session it writes as
+	// (TestWriteHandoffWritesAsTheDaemonNamingTheStepsSessionUnderItsKey).
+	listed["WriteHandoff"] = "the writes whose route proves the daemon from its own token"
+	// The outage route takes only the project's own proven daemon, whose session its broker token
+	// proves (envoy's route_api_v2_projects_{key}_legion-outages+post.go), so these writes send no
+	// actor and there is no session in their bodies to hold to the one the client writes as.
+	for _, outage := range []string{"OutageJoin", "OutageEnd"} {
+		listed[outage] = "the writes whose route proves the daemon from its own token"
+	}
+	for _, write := range agentWrites {
+		listed[write] = "the list of the answer loop's writes"
 	}
 	for _, write := range clientWrites() {
 		listed[write.method] = "the table of writes"
@@ -2149,7 +2247,7 @@ func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 		name := methods.Method(i).Name
 		exported[name] = true
 		if _, ok := listed[name]; !ok {
-			t.Errorf("(*HTTPClient).%s is neither a row of clientWrites nor in this test's list of reads: a write is a row of that table, which holds it to the session its client writes as, and a read sends no actor", name)
+			t.Errorf("(*HTTPClient).%s is neither a row of clientWrites nor in this test's list of reads or of the answer loop's writes: a write is a row of that table, which holds it to the session its client writes as, a read sends no actor, and an answer loop's write names the agent's own session", name)
 		}
 	}
 	for name, list := range listed {

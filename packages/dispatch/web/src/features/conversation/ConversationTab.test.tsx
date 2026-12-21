@@ -71,6 +71,7 @@ import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import * as postBody from "../refs/PostBody";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
@@ -946,7 +947,7 @@ test("renders an anchored comment with the owner controls in Conversation", asyn
         name: "Copy reference dispatch://CORE-1/comment/comment-1",
       })
     ).toHaveLength(1);
-    expect(screen.getByRole("link", { name: "View in document" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Open in document" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/artifacts/supporting-document?comment=comment-1"
     );
@@ -1032,7 +1033,7 @@ test("a comment on the primary document links to the Spec route, not its artifac
 
   try {
     await screen.findByText("Please revise this.");
-    expect(screen.getByRole("link", { name: "View in document" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Open in document" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/spec?comment=comment-1"
     );
@@ -2603,7 +2604,11 @@ test("on a return to the tab, each part that judges a delivery's capabilities is
     ],
     messages: [
       thread(message("message-1", { deliveries: [attempt()], target: "session:s1" }), [
-        message("reply-1", { created_at: "2026-09-09T00:01:00Z", in_reply_to: "message-1" }),
+        message("reply-1", {
+          created_at: "2026-09-09T00:01:00Z",
+          deliveries: [attempt({ message_id: "reply-1" })],
+          in_reply_to: "message-1",
+        }),
       ]),
     ],
   });
@@ -2618,16 +2623,62 @@ test("on a return to the tab, each part that judges a delivery's capabilities is
 
     view = render(tab({ "CORE-1": issueState() }, true, queryClient));
     expect(screen.getByText(wholeText("Worker no longer supports Send."))).toBeTruthy();
+    expect(screen.getAllByText(wholeText("Planner does not support Send — use BTW."))).toHaveLength(
+      2
+    );
     expect(
       within(screen.getByRole("list", { name: "Replies" })).getAllByRole("listitem")
     ).toHaveLength(1);
     expect(
       drawn,
-      "the draws of the targeted message's card, its reply and the comment's mention list"
+      "the draws of the targeted message's retry row, its reply's and the comment's mention list"
     ).toHaveBeenCalledTimes(3);
   } finally {
     view.unmount();
     drawn.mockRestore();
+    stub.restore();
+  }
+});
+
+// A targeted message's card holds its text and every reply's, hundreds of components on the
+// largest issue, and the tab's roster changes each time a newly drawn card brings a delivery
+// target whose row is not read yet: it goes unknown, then comes back. Each part that judges a
+// delivery's capabilities reads the roster itself, so a change of it draws those parts and no
+// text of the card or of its replies.
+test("a change of the delivery targets' rows draws no text of a targeted message or its replies", async () => {
+  const stub = stubLists({
+    agents: [agent("s1", "Planner", ["btw"])],
+    messages: [
+      thread(message("message-1", { deliveries: [attempt()], target: "session:s1" }), [
+        message("reply-1", {
+          created_at: "2026-09-09T00:01:00Z",
+          deliveries: [attempt({ message_id: "reply-1" })],
+          in_reply_to: "message-1",
+        }),
+      ]),
+    ],
+  });
+  const bodies = spyOn(postBody, "PostBody");
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    const unsupported = wholeText("Planner does not support Send — use BTW.");
+    await waitFor(() => expect(screen.getAllByText(unsupported)).toHaveLength(2));
+    bodies.mockClear();
+
+    stub.lists.agents = [agent("s1", "Planner", ["btw", "steer"])];
+    await act(() => queryClient.invalidateQueries({ queryKey: ["agent-states"] }));
+    await waitFor(() => expect(screen.queryAllByText(unsupported)).toHaveLength(0));
+    expect(
+      screen
+        .getAllByRole("button", { name: "Use Send instead" })
+        .map((b) => b.hasAttribute("disabled"))
+    ).toEqual([false, false]);
+    expect(bodies, "the message's text and its reply's are not drawn again").not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    bodies.mockRestore();
     stub.restore();
   }
 });

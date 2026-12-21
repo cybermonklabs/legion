@@ -110,13 +110,51 @@ func (r *recordWatchRig) openBucket() {
 	r.listener = listener
 }
 
+// writeRecordWindow is how long writeRecord goes on writing a write the store keeps giving up on,
+// from the first give-up: a stall of a few seconds is outlasted in a few attempts, and a store that
+// answers no write at all fails the row within a minute rather than at the binary's deadline.
+const writeRecordWindow = time.Minute
+
+// writeRecord makes write, one write of the listener's store (cistore.Store.Record), again while
+// the store gives it up at its own bound, until it is answered otherwise or writeRecordWindow has
+// passed since the first give-up. A write the store gave up on answers context.DeadlineExceeded:
+// its KV calls went unanswered for production's RecordWait (4 s), which a CI runner whose cores are
+// all busy and whose disk is waited on can pass for one write (#10399's run 50368164618: the machine
+// 4 of 4 cores busy, then 2.2 waiting on I/O, as two rows' writes went unanswered). The rows set
+// records up through it and assert what the watch and the intake make of them, not that a write
+// meets production's bound. Writing again is what a redelivery does: the write is a compare-and-swap
+// of the record read afresh, so one that landed after it was given up is read back and adds nothing,
+// as long as write sends the same observation each time
+// (TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce).
+func writeRecord(t *testing.T, write func() error) error {
+	t.Helper()
+	var giveUpAt time.Time
+	for {
+		err := write()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		if giveUpAt.IsZero() {
+			giveUpAt = time.Now().Add(writeRecordWindow)
+		} else if time.Now().After(giveUpAt) {
+			return err
+		}
+		t.Logf("the CI store gave up on a write at its own bound (%v); writing it again", err)
+	}
+}
+
 // record writes a run of acme/tools' pull request number at sha as the listener's webhook route
 // does (cistore.Store.Record).
 func (r *recordWatchRig) record(number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
-	if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number),
-		SHA: sha, CheckName: name, CheckRunID: id, URL: fmt.Sprintf("https://github.com/acme/tools/runs/%d", id),
-		Status: status, Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+	// Read once, so a write made again after one that landed is the same observation, which the
+	// record already holds, not a later one that would replace it.
+	observed := time.Now().UTC().Format(time.RFC3339)
+	if err := writeRecord(r.t, func() error {
+		return r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number),
+			SHA: sha, CheckName: name, CheckRunID: id, URL: fmt.Sprintf("https://github.com/acme/tools/runs/%d", id),
+			Status: status, Conclusion: conclusion, ObservedAt: observed})
+	}); err != nil {
 		r.t.Fatalf("record run %d of acme/tools#%d at %.7s: %v", id, number, sha, err)
 	}
 }
@@ -126,9 +164,11 @@ func (r *recordWatchRig) record(number int, sha, name string, id uint64, status,
 func (r *recordWatchRig) overflow(number int, sha string) {
 	r.t.Helper()
 	for i := range 200 {
-		err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: sha,
-			CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
-			Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
+		err := writeRecord(r.t, func() error {
+			return r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: sha,
+				CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
+				Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
+		})
 		if errors.Is(err, bus.ErrTooLarge) {
 			if !r.state(number, sha).Overflowed {
 				r.t.Fatalf("the record of acme/tools#%d at %.7s refused a run past its bound and is not marked overflowed", number, sha)
@@ -296,7 +336,7 @@ func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *bus.Clien
 		var err error
 		client, err = bus.Connect([]string{url}, bus.WithName(name))
 		return client, err
-	}, pool, deliveryTestIntakeLeases(r.t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
+	}, pool, deliveryTestIntakeLeases(r.t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
 		r.t.Fatalf("start the intakes with no GitHub App: %v", err)
@@ -405,8 +445,10 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			r.put(watchedPull, watchH3, stopped)
 		})
 		r.row("a write of a pull request no issue holds", false, func() {
-			if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
-				SHA: watchH1, CheckName: "job-a", CheckRunID: 801, Status: "in_progress", ObservedAt: "2026-12-01T09:00:00Z"}); err != nil {
+			if err := writeRecord(t, func() error {
+				return r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
+					SHA: watchH1, CheckName: "job-a", CheckRunID: 801, Status: "in_progress", ObservedAt: "2026-12-01T09:00:00Z"})
+			}); err != nil {
 				t.Fatalf("record a run of other/repo#80: %v", err)
 			}
 		})
@@ -489,7 +531,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 				runs = append(runs, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1,
 					CheckName: fmt.Sprintf("%s%04d", longName, i), CheckRunID: uint64(1000 + i), Status: "completed", Conclusion: "success"})
 			}
-			if _, err := writer.RecordRuns(r.ctx, runs); !errors.Is(err, bus.ErrTooLarge) {
+			if err := writeRecord(t, func() error { _, err := writer.RecordRuns(r.ctx, runs); return err }); !errors.Is(err, bus.ErrTooLarge) {
 				t.Fatalf("write an oversized batch: %v, want ErrTooLarge", err)
 			}
 			if st := r.state(watchedPull, watchH1); !st.Overflowed || !st.SettledEmitted {
@@ -546,28 +588,23 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 	})
 }
 
-// bucketConsumers is the filter subject of each consumer of the CI bucket's stream.
+// bucketConsumers is the filter subject of each consumer of the CI bucket's stream, each consumer
+// once: bus.ListConsumers lists it so, where nats.go's lister answers a consumer twice when another
+// closes while the server reads the page, as a watch's consumer does when a replaced connection
+// attaches the watch again.
 func (r *recordWatchRig) bucketConsumers() []string {
 	r.t.Helper()
-	js, err := jetstream.New(r.conn)
+	infos, err := bus.ListConsumers(testnats.Context(r.t), r.conn, "KV_"+bus.CIStateBucket)
 	if err != nil {
-		r.t.Fatalf("jetstream: %v", err)
-	}
-	stream, err := js.Stream(testnats.Context(r.t), "KV_"+bus.CIStateBucket)
-	if err != nil {
-		r.t.Fatalf("read the CI bucket's stream: %v", err)
+		r.t.Fatalf("list the CI bucket's consumers: %v", err)
 	}
 	var filters []string
-	list := stream.ListConsumers(testnats.Context(r.t))
-	for info := range list.Info() {
+	for _, info := range infos {
 		filter := info.Config.FilterSubject
 		if filter == "" && len(info.Config.FilterSubjects) > 0 {
 			filter = strings.Join(info.Config.FilterSubjects, ",")
 		}
 		filters = append(filters, filter)
-	}
-	if err := list.Err(); err != nil {
-		r.t.Fatalf("list the CI bucket's consumers: %v", err)
 	}
 	return filters
 }
@@ -608,7 +645,7 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{r.url}, bus.WithName(name))
 	}, keyed.Pool, deliveryTestIntakeLeases(t, keyed.Pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil,
-		NewAttributor(), nil, nil)
+		NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes with the App key: %v", err)
@@ -639,5 +676,61 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 		if head != watchH2 || state != event["state"] {
 			t.Fatalf("after the %s envelope acme/tools#91 is %s at %.7s, want %s at %.7s", event["action"], state, head, event["state"], watchH2)
 		}
+	}
+}
+
+// A record write whose answer is lost after it landed is written again by writeRecord and adds
+// nothing: the write made again reads back the record the first one wrote, which holds the same
+// observation, so the record is written once. The rig reaches the server through a hold
+// (testnats.ReplyHold) that keeps the answer to the first put on the record's key from the store,
+// as a stalled server answers a compare-and-swap that landed past the store's RecordWait (CI's two
+// give-ups in #10399's run 50368164618 each name 9 checks, so each had read the record and was at
+// its compare-and-swap). The store gives the write up at its own bound and writeRecord writes it
+// again. A write made again with a later observation, as record made one when it read the time
+// inside the write it retries, replaces the stored one and writes the record a second time.
+func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
+	t.Parallel()
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	r := newRecordWatchRig(t, hold.URL())
+	r.openBucket()
+	key := watchKey(watchedPull, watchH1)
+	ctx := testnats.Context(t)
+	watcher, err := r.bucket().Watch(ctx, key, jetstream.UpdatesOnly())
+	if err != nil {
+		t.Fatalf("watch the record's key: %v", err)
+	}
+	t.Cleanup(func() { _ = watcher.Stop() })
+	held := hold.Hold("$KV." + bus.CIStateBucket + "." + key)
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		select {
+		case <-held.Withheld():
+			hold.Release()
+		case <-ctx.Done():
+		}
+	}()
+	r.record(watchedPull, watchH1, "job-a", 901, "in_progress", "")
+	select {
+	case <-released:
+	default:
+		t.Fatal("the hold kept no answer to a put on the record's key: the write was never given up, so nothing was written again")
+	}
+	final, err := r.bucket().Get(ctx, key)
+	if err != nil {
+		t.Fatalf("read the record: %v", err)
+	}
+	writes := 0
+	for entry := range watcher.Updates() {
+		if entry == nil {
+			continue
+		}
+		writes++
+		if entry.Revision() >= final.Revision() {
+			break
+		}
+	}
+	if writes != 1 {
+		t.Fatalf("the record of acme/tools#%d was written %d times, want once: the write made again after the one whose answer was lost replaced it", watchedPull, writes)
 	}
 }

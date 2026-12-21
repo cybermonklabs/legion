@@ -1,0 +1,5 @@
+kind: Fixed
+body: The production-check task and the tester prompt record missing deploy evidence as a failed live result only for a production or graph check, which Dispatch reads as not known. Any other check runs at the commit its line names, and the look records only what it observed.
+time: 2026-12-18T00:29:43.646184535Z
+custom:
+    Issue: pr10243
