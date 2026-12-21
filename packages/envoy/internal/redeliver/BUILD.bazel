@@ -44,6 +44,7 @@ go_test(
         "sweep_backoff_test.go",
         "sweep_test.go",
         "sweep_wait_test.go",
+        "sweeps_metric_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":redeliver"],
