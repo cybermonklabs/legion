@@ -14,7 +14,7 @@ var roundGuarantees = leanlink.NewTheorems("../../lean", "Cores.Workflow.Round",
 	"Workflow.Round.roundEvent_earlier",
 	"Workflow.Round.step_earlier_run_decides_nothing",
 	"Workflow.Round.hold_ne_merge",
-	"Workflow.Round.tellMerger_told",
+	"Workflow.Round.tellMergerApproval_told",
 	"Workflow.Round.tellMerger_merges_only_on_yes",
 	"Workflow.Round.mootOwed_pr",
 	"Workflow.Round.mootAgentTask_pr",
@@ -30,7 +30,7 @@ var roundGuarantees = leanlink.NewTheorems("../../lean", "Cores.Workflow.Round",
 	"Workflow.Round.holdRerun_pr",
 	"Workflow.Round.rerunStart_pr",
 	"Workflow.Round.oweRerun_pr",
-	"Workflow.Round.tellMerger_approval",
+	"Workflow.Round.tellMergerApproval_approval",
 	"Workflow.Round.resetApproval_reads_no",
 	"Workflow.Round.resetOn_reads_no",
 	"Workflow.Round.resetOn_none",
@@ -167,10 +167,10 @@ var roundGuarantees = leanlink.NewTheorems("../../lean", "Cores.Workflow.Round",
 	"Workflow.Round.NoRound.tellRejection",
 	"Workflow.Round.NoRound.rejectedAttestation",
 	"Workflow.Round.NoRound.approveAttestation",
-	"Workflow.Round.roundOpens_no_limit",
+	"Workflow.Round.roundOpens_start_bound",
 	"Workflow.Round.Adds.rerunPassed",
 	"Workflow.Round.rerunPassed_pass",
-	"Workflow.Round.settleRound_round_names_no_limit",
+	"Workflow.Round.settleRound_round_opens_with_start_bound",
 	"Workflow.Round.Only.refl",
 	"Workflow.Round.Only.of_eq",
 	"Workflow.Round.Only.trans",
@@ -205,8 +205,8 @@ func TestLean_Round_hold_ne_merge(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.hold_ne_merge")
 }
 
-func TestLean_Round_tellMerger_told(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.tellMerger_told")
+func TestLean_Round_tellMergerApproval_told(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.tellMergerApproval_told")
 }
 
 func TestLean_Round_tellMerger_merges_only_on_yes(t *testing.T) {
@@ -269,8 +269,8 @@ func TestLean_Round_oweRerun_pr(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.oweRerun_pr")
 }
 
-func TestLean_Round_tellMerger_approval(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.tellMerger_approval")
+func TestLean_Round_tellMergerApproval_approval(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.tellMergerApproval_approval")
 }
 
 func TestLean_Round_resetApproval_reads_no(t *testing.T) {
@@ -817,8 +817,8 @@ func TestLean_Round_NoRound_approveAttestation(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.NoRound.approveAttestation")
 }
 
-func TestLean_Round_roundOpens_no_limit(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.roundOpens_no_limit")
+func TestLean_Round_roundOpens_start_bound(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.roundOpens_start_bound")
 }
 
 func TestLean_Round_Adds_rerunPassed(t *testing.T) {
@@ -829,8 +829,8 @@ func TestLean_Round_rerunPassed_pass(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.rerunPassed_pass")
 }
 
-func TestLean_Round_settleRound_round_names_no_limit(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.settleRound_round_names_no_limit")
+func TestLean_Round_settleRound_round_opens_with_start_bound(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.settleRound_round_opens_with_start_bound")
 }
 
 func TestLean_Round_Only_refl(t *testing.T) {

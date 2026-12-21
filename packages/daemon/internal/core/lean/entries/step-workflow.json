@@ -6136,9 +6136,9 @@
       "test": "TestLean_Round_hold_ne_merge"
     },
     {
-      "name": "Workflow.Round.tellMerger_told",
+      "name": "Workflow.Round.tellMergerApproval_told",
       "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_tellMerger_told"
+      "test": "TestLean_Round_tellMergerApproval_told"
     },
     {
       "name": "Workflow.Round.tellMerger_merges_only_on_yes",
@@ -6216,9 +6216,9 @@
       "test": "TestLean_Round_oweRerun_pr"
     },
     {
-      "name": "Workflow.Round.tellMerger_approval",
+      "name": "Workflow.Round.tellMergerApproval_approval",
       "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_tellMerger_approval"
+      "test": "TestLean_Round_tellMergerApproval_approval"
     },
     {
       "name": "Workflow.Round.resetApproval_reads_no",
@@ -6346,9 +6346,9 @@
       "test": "TestLean_Round_settleRound_open"
     },
     {
-      "name": "Workflow.Round.settleRound_round_names_no_limit",
+      "name": "Workflow.Round.settleRound_round_opens_with_start_bound",
       "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_settleRound_round_names_no_limit"
+      "test": "TestLean_Round_settleRound_round_opens_with_start_bound"
     },
     {
       "name": "Workflow.Round.settleRound_onMain",
@@ -7271,9 +7271,9 @@
       "test": "TestLean_Round_NoRound_approveAttestation"
     },
     {
-      "name": "Workflow.Round.roundOpens_no_limit",
+      "name": "Workflow.Round.roundOpens_start_bound",
       "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_roundOpens_no_limit"
+      "test": "TestLean_Round_roundOpens_start_bound"
     },
     {
       "name": "Workflow.Round.Adds.rerunPassed",
@@ -13337,7 +13337,7 @@
       "id": "round-wait-on-github-names-limit",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.RoundEndedWaits",
-      "refutes": "Workflow.Round.RoundNamesNoLimit",
+      "refutes": "Workflow.Round.RoundOpensWithStartBound",
       "witness": "Workflow.Faults.RoundEndedWaits.refutes_limit",
       "test": "TestLean_Faults_RoundEndedWaits_refutes_limit",
       "valid": "Workflow.Faults.RoundEndedWaits.control_limit",

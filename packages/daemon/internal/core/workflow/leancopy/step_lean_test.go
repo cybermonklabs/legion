@@ -5413,6 +5413,31 @@ func TestOnMainReviewFailureNoticeAgreesWithLean(t *testing.T) {
 	}
 }
 
+func TestDeferredReviewExpiryOnlyNoticesAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	pr := workflow.PullRequest{State: workflow.PullRequestOpen, Repo: genRepo, Number: 42, Head: "h2",
+		MergeState: "behind", Checks: "build", Approval: workflow.Approval{Yes: true, Head: "h2"}}
+	start := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2", Entry: 1}, pr, false)
+	row := &start.Rows[3]
+	row.Commit, row.Completed, row.Verdict = "h2", 150, workflow.VerdictPass
+	otherHead := pr
+	otherHead.Head = "h3"
+	p := workflow.PullRequestEvent{Task: "a", Cause: workflow.CauseDeferredReviewExpired, PullRequest: otherHead}
+	events := []workflow.Event{workflow.NewPullRequest(200, p), workflow.NewPullRequest(300, p)}
+	states, effects := goAnswers(start, events)
+	notice := effects[0]
+	if len(notice) != 1 || notice[0].Kind != workflow.EffectNotice || notice[0].Notice.Kind != workflow.NoticeReviewStuck ||
+		notice[0].Notice.Topic == "" || len(effects[1]) != 0 ||
+		!reflect.DeepEqual(states[0].Tasks, start.Tasks) || !reflect.DeepEqual(states[0].PullRequest, start.PullRequest) {
+		t.Fatalf("expiry must send one owner notice and not apply the observation: states=%+v effects=%+v", states, effects)
+	}
+	d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+	if err != nil || d != nil {
+		t.Fatalf("compare deferred expiry: %v %v", d, err)
+	}
+}
+
 func TestLinkedReviewReadsAndRerunAttestationAgreeWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
