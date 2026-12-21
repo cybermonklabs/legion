@@ -292,8 +292,8 @@ function holdsStreamTurns(slot: SendSlot): slot is InFlightSlot | AcknowledgedSl
  *  (`packages/pi-envoy/README.md`, "A person's message from Dispatch"). A refused Send reaches no
  *  session at all. A Send that takes a turn waits for it until the turn arrives. Before the Send
  *  is bound, its stored message can end the wait by showing that none will come (the session's
- *  moved reply, or a Stop's withdrawal); a bound Send waits for an observed take
- *  (`TranscriptSend.awaitsTurn`). */
+ *  moved reply, or a Stop's withdrawal); a bound Send waits for an observed take, unless no frame
+ *  can bring one (`TranscriptSend.awaitsTurn`). */
 export function takesTurn(slot: SendSlot): boolean {
   if (slot.kind === "held" && slot.send.status === "refused") return false;
   return slot.delivery === "steer" || slot.delivery === "aside";
@@ -318,8 +318,10 @@ export interface TranscriptSend {
   /** The session takes this Send as its own turn (`takesTurn`), and no take of it was observed.
    *  Before binding, the stored read can end the wait: the session's reply
    *  `MOVED_ACCEPTED_SEND_REPLY` on its accepted attempt, or a Stop's withdrawal. After binding,
-   *  only a take ends it, since a card can still take a message whose direct relay closed; the
-   *  acceptance (`accepted_as`, `accepted_at`) is never taken as a take. */
+   *  a card can still take a message whose direct relay closed, so the wait ends only with a take,
+   *  or where the session does not say it streams such a card and no direct turn can take the
+   *  message (`sendRow`'s `neverTaken`); the acceptance (`accepted_as`, `accepted_at`) is never
+   *  taken as a take. */
   readonly awaitsTurn?: true;
   readonly message: TranscriptMessage;
   readonly restored?: true;
@@ -460,9 +462,10 @@ function withWaiting(
  * every other row by the comparator a reload sorts the same stored message by once its take frame
  * takes it over; a bound Send that takes no turn (a BTW) stands at its stored time, as a reload
  * draws it. A bound Send with no observed take follows every streamed row and every take
- * (`withWaiting`), so a later Aside taken first goes above it with its reply. Its take, live or
- * from a page, puts it in place. A Send that moved from its press boundary to its take keeps its
- * side of each Send still in its pre-binding window, as a drawn row does.
+ * (`withWaiting`), so a later Aside taken first goes above it with its reply; one whose wait no
+ * frame can end (`sendRow`'s `neverTaken`) stands at its stored time, as a reload draws it. Its
+ * take, live or from a page, puts it in place. A Send that moved from its press boundary to its
+ * take keeps its side of each Send still in its pre-binding window, as a drawn row does.
  */
 export function placeSendRows(
   previous: PlacedTranscript | null,

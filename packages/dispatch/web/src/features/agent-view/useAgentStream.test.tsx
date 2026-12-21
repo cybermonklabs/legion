@@ -200,6 +200,25 @@ test("rotation counts each replay and keeps turns and metadata that the new repl
   expect(result.current.replays).toBe(4);
 });
 
+// Whether the session streams the card of a Dispatch message is its last replay's word: a
+// reconnect can reach a session that restarted onto another plugin, whose replay says otherwise.
+test("the last replay says whether the session streams the card of a Dispatch message", () => {
+  const { result } = renderStream(PLANNER);
+  const first = sockets.latest();
+  act(() => first.open());
+  expect(result.current.dispatchCards).toBe(false);
+  replay(first, PLANNER, { dispatchCards: true, earlier: null, frames: [turn("kept", 1, 20)] });
+  expect(result.current.dispatchCards).toBe(true);
+  liveFrame(first, PLANNER, turn("live", 2, 21));
+  expect(result.current.dispatchCards).toBe(true);
+
+  act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+  const second = sockets.latest();
+  act(() => second.open());
+  replay(second, PLANNER, { earlier: null, frames: [turn("older plugin", 3, 22)] });
+  expect(result.current.dispatchCards).toBe(false);
+});
+
 test("a queued notice from a discarded branch does not restart the replacement's replay", () => {
   const { result } = renderStream(PLANNER);
   const socket = sockets.latest();

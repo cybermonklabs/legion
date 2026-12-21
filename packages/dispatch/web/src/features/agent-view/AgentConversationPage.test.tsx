@@ -25,6 +25,7 @@ import {
 } from "@legion/contracts/agent-stream";
 import { AGENT_STREAM_STATE_FRAMES } from "@legion/contracts/agent-stream-tools";
 import {
+  DELIVERY_ACCEPT_WINDOW_MS,
   IDEMPOTENCY_KEY_TTL_MS,
   LIVE_SOCKET_MAX_AGE_CLOSE,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
@@ -73,6 +74,7 @@ import {
   NetworkError,
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
+import { noteDispatchTime } from "../../api/dispatch-clock";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import type { Agent, Message, UserAgentStates } from "../../api/types";
@@ -313,12 +315,15 @@ function agentSubscription(socket: FakeLiveSocket, session = SESSION): string {
 }
 
 /** Dispatch answering a live view's subscription on `socket`, as it does each time the page sends
- *  it: whether the session answers the relay, then the session's replay when it holds any. */
+ *  it: whether the session answers the relay, then the session's replay when it holds any. The
+ *  replay says the session streams the card of a Dispatch message, as this change's plugins do,
+ *  unless `dispatchCards` is false, as a released 25.2.0 Oh My Pi plugin's does not. */
 function answer(
   socket: FakeLiveSocket,
   frames: readonly AgentStreamFrame[],
   session = SESSION,
-  responding = true
+  responding = true,
+  dispatchCards = true
 ): void {
   const sub = agentSubscription(socket, session);
   act(() => {
@@ -328,10 +333,26 @@ function answer(
         type: "agent",
         sub,
         event: "replay",
-        data: { earlier: null, frames, session_id: session, v: 1 },
+        data: replayOf(frames, session, dispatchCards, null),
       });
     }
   });
+}
+
+/** A session's answer to a replay request (`AgentStreamReplay`). */
+function replayOf(
+  frames: readonly AgentStreamFrame[],
+  session: string,
+  dispatchCards: boolean,
+  earlier: string | null | undefined
+) {
+  return {
+    ...(dispatchCards && { dispatchCards: true }),
+    ...(earlier === undefined ? {} : { earlier }),
+    frames,
+    session_id: session,
+    v: 1,
+  };
 }
 
 /**
@@ -346,6 +367,7 @@ function renderLiveView({
   agentState,
   agents,
   capabilities = agent.capabilities ?? [],
+  dispatchCards = true,
   events,
   messages,
   other,
@@ -357,6 +379,8 @@ function renderLiveView({
   /** What the agent list answers in place of SESSION alone: another list, or a failure. */
   agents?: Agent[] | Error;
   capabilities?: string[];
+  /** Whether the session's replay says it streams the card of a Dispatch message (`answer`). */
+  dispatchCards?: boolean;
   events?: boolean;
   messages: AgentConversationRead[] | Promise<AgentConversationRead[]>;
   other?: { replay?: AgentStreamFrame[] };
@@ -380,7 +404,7 @@ function renderLiveView({
   if (replay !== undefined || responding !== undefined) {
     socket = sockets.latest();
     act(() => socket?.open());
-    answer(socket, replay ?? [], SESSION, responding ?? true);
+    answer(socket, replay ?? [], SESSION, responding ?? true, dispatchCards);
   }
   return Object.assign(queryClient, {
     frame: (frame: AgentStreamFrame) => {
@@ -394,10 +418,12 @@ function renderLiveView({
         open.receive({ type: "agent", sub: subscribed.sub, event: "frame", data: frame });
       });
     },
-    respond: (responding: boolean) => answer(socket ?? sockets.latest(), [], SESSION, responding),
-    storeThread: async (next: AgentConversationRead[]) => {
+    respond: (responding: boolean) =>
+      answer(socket ?? sockets.latest(), [], SESSION, responding, dispatchCards),
+    storeThread: async (next: AgentConversationRead[], dispatchAt?: number) => {
       thread = next;
       await act(async () => {
+        if (dispatchAt !== undefined) noteDispatchTime(dispatchAt, Date.now());
         await queryClient.invalidateQueries({ queryKey: ["agents", SESSION, "messages"] });
       });
     },
@@ -409,7 +435,9 @@ interface LiveView {
   frame: (frame: AgentStreamFrame) => void;
   /** The relay's next answer to whether the session answers on its control subject. */
   respond: (responding: boolean) => void;
-  storeThread: (messages: AgentConversationRead[]) => Promise<void>;
+  /** Dispatch's read of the conversation answers `messages`, and with `dispatchAt` its `Date`
+   *  says Dispatch's clock read that time (`api/dispatch-clock.ts`). */
+  storeThread: (messages: AgentConversationRead[], dispatchAt?: number) => Promise<void>;
 }
 
 const RUNNING_TURN = {
@@ -2931,12 +2959,13 @@ function answeredRead(id: string, body: string, answer: string): AgentConversati
   };
 }
 
-async function waitingSteerSend(id: string, body: string) {
+async function waitingSteerSend(id: string, body: string, dispatchCards = true) {
   const { held } = holdSends();
   const at = Date.parse("2026-09-27T21:16:16Z");
   const context = "Context the session wrote before the person's turn";
   const view = renderLiveView({
     agentState: {},
+    dispatchCards,
     messages: [],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
     replay: [userFrame(1, at, "Last turn before sending")],
@@ -2960,8 +2989,9 @@ async function waitingSteerSend(id: string, body: string) {
 }
 
 // A moved reply or a withdrawal ends the direct-turn wait of a Send, but neither is a take. Once
-// its stored message is drawn, a Send with no take stays after every streamed row, live; a later
-// card can still take it, and a reload draws it at its stored time.
+// its stored message is drawn, a Send with no take stays after every streamed row, live, where
+// the session's replay says it streams the card of a Dispatch message: a later card can still take
+// it, and a reload draws it at its stored time.
 test.each([
   [
     "the session's moved reply",
@@ -2982,6 +3012,50 @@ test.each([
   expect(row.isConnected).toBe(true);
   expect(screen.getAllByText(body)).toEqual([text]);
 });
+
+// A session whose replay does not say it streams the card of a Dispatch message, as Oh My Pi's
+// released 25.2.0 plugin does not, can take the message as a card that no frame shows. Once the
+// read shows that no direct turn can take the Send either, no frame will place it, so it stands
+// where its stored copy does, live as after a reload, above the rows the session wrote later.
+test.each([
+  [
+    "the session's moved reply",
+    (id: string, body: string) => answeredRead(id, body, MOVED_ACCEPTED_SEND_REPLY),
+    MOVED_ACCEPTED_SEND_REPLY,
+  ],
+  ["a Stop's withdrawal", (id: string, body: string) => withdrawnRead(id, body), "Not run"],
+] as const)(
+  "a bound Send whose read shows %s, to a session that does not say it streams cards, stands at its stored place",
+  async (_, read, shown) => {
+    const body = "try the other branch";
+    const id = "ended-send";
+    const { at, before, row, text, view } = await waitingSteerSend(id, body, false);
+    const ended = read(id, body);
+    const storedAt = new Date(at + 100).toISOString();
+    await view.storeThread([{ ...ended, message: { ...ended.message, created_at: storedAt } }]);
+    await screen.findByText(shown);
+    const later = userFrame(3, at + 560, "A row the session wrote later");
+    view.frame(later);
+    const drawnLater = await screen.findByText("A row the session wrote later");
+    await waitFor(() =>
+      expect(row.compareDocumentPosition(before) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    );
+    expect(row.compareDocumentPosition(drawnLater) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByText(body)).toEqual([text]);
+    const live = drawnTurns();
+
+    reloadWith(
+      view,
+      [
+        userFrame(1, at, "Last turn before sending"),
+        userFrame(2, at + 300, "Context the session wrote before the person's turn"),
+        later,
+      ],
+      false
+    );
+    await waitFor(() => expect(drawnTurns()).toEqual(live));
+  }
+);
 
 // A session also replies on an attempt before the turn it takes (a `/force` command's output,
 // say), so only the moved reply's own text can end the wait, and only before the Send is bound: a
@@ -3165,15 +3239,21 @@ test("a card takes a stored Send after the moved reply, once at the card positio
 
 /** Dispatch's read of a person's Send `id` to SESSION whose one attempt went out and was never
  *  taken as a turn: the session's accept came more than a minute after Dispatch wrote the
- *  attempt, so Dispatch refused it as stale (`ACCEPT_STALE`) and left the attempt sent. */
-function staleAcceptRead(id: string, body: string): AgentConversationRead {
+ *  attempt, so Dispatch refused it as stale (`ACCEPT_STALE`) and left the attempt sent. Dispatch
+ *  stored the message and opened the attempt `createdAt`. */
+function staleAcceptRead(
+  id: string,
+  body: string,
+  createdAt = "2026-09-27T21:16:15Z"
+): AgentConversationRead {
   return {
     message: message(id, body, {
+      created_at: createdAt,
       deliveries: [
         {
           ...messageDeliveryFields(),
           attempt: 1,
-          created_at: "2026-09-27T21:16:15Z",
+          created_at: createdAt,
           delivery: "steer",
           envelope_id: `envelope-${id}`,
           error: null,
@@ -3188,16 +3268,18 @@ function staleAcceptRead(id: string, body: string): AgentConversationRead {
   };
 }
 
-/** A person's steer `body`, pressed after the replay's one turn, `history`, with its POST out. */
-async function steerOut(body: string) {
+/** A person's steer `body`, pressed after the replay's one turn, `history`, with its POST out. With
+ *  `busy`, the session is running a turn when the person sends. */
+async function steerOut(body: string, { busy = false, dispatchCards = true } = {}) {
   const { held } = holdSends();
   const at = Date.parse("2026-09-27T21:16:16Z");
   const history = userFrame(1, at, "Last turn before sending");
   const view = renderLiveView({
     agentState: {},
+    dispatchCards,
     messages: [],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
-    replay: [history],
+    replay: busy ? [history, RUNNING_TURN] : [history],
   });
   const input = await modeSettled("steer");
   await screen.findByText("Last turn before sending");
@@ -3210,13 +3292,17 @@ async function steerOut(body: string) {
 }
 
 /** Draws the session's live view again on a new page, its replay `frames`, as a reload does. */
-function reloadWith(view: QueryClient, frames: readonly AgentStreamFrame[]): void {
+function reloadWith(
+  view: QueryClient,
+  frames: readonly AgentStreamFrame[],
+  dispatchCards = true
+): void {
   cleanup();
   liveSocketFor(view).close();
   renderPage(newClient(), SESSION);
   const socket = sockets.latest();
   act(() => socket.open());
-  answer(socket, frames);
+  answer(socket, frames, SESSION, true, dispatchCards);
 }
 
 test("a Send whose accept Dispatch refused as stale stands at its message's card, live, after a reconnect replay and after a reload", async () => {
@@ -3300,6 +3386,95 @@ test("a card of another message in a Send's words is drawn as its own row, and t
   reloadWith(view, [history, other, later, card, after]);
   await waitFor(() => expect(drawnTurns()).toEqual(live));
   expect(screen.getAllByTestId("agent-message-event")).toHaveLength(1);
+});
+
+/** A person's steer `body`, stored as `id` at `stored` with its one attempt to SESSION, bound once
+ *  Dispatch's read answers with its clock at `stored` plus a second, inside the attempt's accept
+ *  window. Then the session resumes, as the tester's stopped session did 66 s after Dispatch stored
+ *  the Send: its accept is refused as stale, it takes the message as a card, and it writes
+ *  `resumed` and `answered`. With `dispatchCards` false its replays do not say it streams the card
+ *  of a Dispatch message, as Oh My Pi's released 25.2.0 plugin's do not, and no frame shows the
+ *  card. */
+async function staleSteer(options: { busy: boolean; dispatchCards: boolean }) {
+  const id = "stale-accept";
+  const body = "Start an agent on the cache costs";
+  const { at, held, history, row, view } = await steerOut(body, options);
+  const stored = at + 100;
+  const read = staleAcceptRead(id, body, new Date(stored).toISOString());
+  await act(async () => held[0]?.resolve(read.message));
+  await view.storeThread([read], stored + 1_000);
+  await waitFor(() => expect(row).toHaveAttribute("data-dispatch-turn", `dispatch:${id}`));
+  const resumed = assistantFrame(2, stored + 66_000, "Resumed, the message taken as a card");
+  const answered = assistantFrame(3, stored + 67_000, "The answer to the message");
+  view.frame(resumed);
+  view.frame(answered);
+  await screen.findByText("The answer to the message");
+  const send = `dispatch:${id}`;
+  const rows = [history, resumed, answered] as const;
+  return { body, read, row, rows, send, stored, view };
+}
+
+// A session whose replay does not say it streams the card of a Dispatch message, as Oh My Pi's
+// released 25.2.0 plugin does not, never shows the card that takes a Send whose accept Dispatch
+// refused as stale. Once Dispatch's clock is past the attempt's accept window no direct turn can
+// take it either, so the Send stands where its stored copy does, live as after a reload.
+test.each([
+  ["idle", false],
+  ["busy", true],
+] as const)(
+  "a Send whose accept Dispatch refused as stale, to a session that does not say it streams cards, stands at its stored place, live and after a reload (%s)",
+  async (_, busy) => {
+    const { body, read, row, rows, send, stored, view } = await staleSteer({
+      busy,
+      dispatchCards: false,
+    });
+    const [history, resumed, answered] = rows;
+    // Inside the window the session can still take the Send as its own turn.
+    expect(drawnTurns()).toEqual([
+      history.message.id,
+      resumed.message.id,
+      answered.message.id,
+      send,
+    ]);
+
+    await view.storeThread([read], stored + 66_500);
+    const live = [history.message.id, send, resumed.message.id, answered.message.id];
+    await waitFor(() => expect(drawnTurns()).toEqual(live));
+    expect(screen.getAllByText(body)).toEqual([within(row).getByText(body)]);
+
+    reloadWith(view, busy ? [history, RUNNING_TURN, resumed, answered] : rows, false);
+    await waitFor(() => expect(drawnTurns()).toEqual(live));
+    expect(screen.getAllByText(body)).toHaveLength(1);
+  }
+);
+
+// A session whose replay says it streams the card of a Dispatch message shows the card that takes
+// the Send, so the Send waits below every row the session writes before that card comes.
+test("a Send whose accept Dispatch refused as stale, to a session that says it streams cards, waits below later rows for its card", async () => {
+  const { read, rows, send, stored, view } = await staleSteer({ busy: false, dispatchCards: true });
+  const [history, resumed, answered] = rows;
+  await view.storeThread([read], stored + 66_500);
+  expect(drawnTurns()).toEqual([history.message.id, resumed.message.id, answered.message.id, send]);
+});
+
+// A page that receives nothing more once the window closes still moves the Send: it reads
+// Dispatch's clock again as the window ends.
+test("a Send whose accept window closes with no read after it, to a session that does not say it streams cards, moves to its stored place as the window ends", async () => {
+  const { read, rows, send, stored, view } = await staleSteer({
+    busy: false,
+    dispatchCards: false,
+  });
+  const [history, resumed, answered] = rows;
+  await view.storeThread([read], stored + DELIVERY_ACCEPT_WINDOW_MS - 200);
+  expect(drawnTurns()).toEqual([history.message.id, resumed.message.id, answered.message.id, send]);
+  await waitFor(() =>
+    expect(drawnTurns()).toEqual([
+      history.message.id,
+      send,
+      resumed.message.id,
+      answered.message.id,
+    ])
+  );
 });
 
 const ARCHITECT = {
@@ -5564,7 +5739,11 @@ test("a gap shows before a streamed turn that borrowed its identically spelled s
 /** The tab's socket dropping and the next one replaying `frames`, which start after a gap unless
  *  they reach the turns the view held. `earlier` is the host's cursor before them; left out, the
  *  replay is from a plugin with no history to page. */
-async function replayAfterDrop(frames: AgentStreamFrame[], earlier?: string): Promise<void> {
+async function replayAfterDrop(
+  frames: AgentStreamFrame[],
+  earlier?: string,
+  dispatchCards = true
+): Promise<void> {
   act(() => sockets.latest().drop(LIVE_SOCKET_MAX_AGE_CLOSE));
   const socket = sockets.latest();
   // Awaited: with a cursor, the gap's own read starts from a microtask of the replay's effect.
@@ -5576,7 +5755,7 @@ async function replayAfterDrop(frames: AgentStreamFrame[], earlier?: string): Pr
       type: "agent",
       sub,
       event: "replay",
-      data: { ...(earlier === undefined ? {} : { earlier }), frames, session_id: SESSION, v: 1 },
+      data: replayOf(frames, SESSION, dispatchCards, earlier),
     });
   });
 }

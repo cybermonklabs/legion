@@ -52,6 +52,7 @@ import {
 } from "../lib/browser-timings";
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
+import { noteDispatchTime } from "./dispatch-clock";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -1616,20 +1617,25 @@ export class DispatchApiClient {
     );
   }
 
-  /** The reading pane opts in only for a cold read it started in response to a row press. */
+  /** The reading pane opts in only for a cold read it started in response to a row press.
+   *  `answered` is handed the response before its body is read. */
   #inboxRead<P extends InboxPressRoute>(
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query: QueryParams<Op<P, "get">> | undefined,
-    press: NamedPress | undefined
+    press: NamedPress | undefined,
+    answered?: (response: Response) => void
   ): Promise<Json200<Op<P, "get">>> {
     const timing = timeInboxRead(pattern, press);
-    if (timing === undefined) return this.read(pattern, params, query);
+    if (timing === undefined && answered === undefined) return this.read(pattern, params, query);
     return this.exchange(
       routeUrl(pattern, params, query),
       {},
       undefined,
-      (response) => response.json() as Promise<Json200<Op<P, "get">>>,
+      (response) => {
+        answered?.(response);
+        return response.json() as Promise<Json200<Op<P, "get">>>;
+      },
       timing
     );
   }
@@ -2365,12 +2371,18 @@ export class DispatchApiClient {
     return this.send(interruptRequest(sessionID, input), bounds);
   }
 
+  /** A session's stored conversation. Its `Date` is the page's reading of Dispatch's clock
+   *  (`dispatch-clock.ts`), by which a live view knows when Dispatch refuses a Send's accept. */
   listAgentMessages(sessionID: string, press?: NamedPress) {
     return this.#inboxRead(
       DISPATCH_TIMING_GET_ROUTES.live,
       { session_id: sessionID },
       undefined,
-      press
+      press,
+      (response) => {
+        const date = Date.parse(response.headers.get("Date") ?? "");
+        if (Number.isFinite(date)) noteDispatchTime(date, Date.now());
+      }
     );
   }
 

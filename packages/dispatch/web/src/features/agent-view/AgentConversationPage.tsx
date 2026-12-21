@@ -286,8 +286,16 @@ export function AgentConversationPage({
   const pinned = usePinnedAgents().includes(sessionId);
   const writePin = useAgentPinWrite();
 
-  const { conversation, hasReplayOrCommands, history, replayedIds, replays, responding, status } =
-    useAgentStream(sessionId);
+  const {
+    conversation,
+    dispatchCards,
+    hasReplayOrCommands,
+    history,
+    replayedIds,
+    replays,
+    responding,
+    status,
+  } = useAgentStream(sessionId);
   const { turn } = conversation;
   let stopUnavailable: string | undefined;
   if (status === "live") {
@@ -672,6 +680,7 @@ export function AgentConversationPage({
               announceAs={besideAnother ? label : undefined}
               commands={commands}
               conversation={conversation}
+              dispatchCards={dispatchCards}
               empty={texts?.empty ?? NOTHING_YET_TEXT}
               firstScreenReady={
                 replays > 0 || status === "not-answering" || status === "unavailable"

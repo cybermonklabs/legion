@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  On the agent live view, a person's Send to a session whose replay does not say it streams the
+  card delivering a Dispatch message, as Oh My Pi's released 25.2.0 plugin's does not, no longer
+  stays the last row below the rows the session wrote after it. Once Dispatch's record shows that
+  no direct turn can take the Send (its accept refused as stale once Dispatch's clock, read from
+  the stored read's `Date`, passes the attempt's one-minute accept window, the session's moved
+  reply, a withdrawal, or a failed attempt), the sender's page draws it where its stored copy
+  stands, as a watching page and a reload do. A session that says it streams that card keeps its
+  Send waiting below later rows until the card places it.
+time: 2026-12-21T11:30:00Z
+custom:
+    Issue: LINUX-2501

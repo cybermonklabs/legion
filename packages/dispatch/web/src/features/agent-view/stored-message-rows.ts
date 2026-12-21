@@ -1,5 +1,6 @@
 import type { AgentConversationMessage, ShellCommandReport } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
+import { DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 import { PICTURE_PLACEHOLDER, pictureSyntax } from "@legion/contracts/dispatch-text-rules";
 import {
   readShellCommandReport,
@@ -8,6 +9,7 @@ import {
 import type { Message } from "../../api/types";
 import { sendRowId } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
+import { withdrawnFromSession } from "../agents/attempts";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
 import {
@@ -161,22 +163,55 @@ export function closedBeforeTurn(
   );
 }
 
+/** When no direct turn of session `sessionId` can take `source` any more, by Dispatch's record of
+ *  it. `true` at once: the session's latest attempt was withdrawn or answered with the moved reply
+ *  (`closedBeforeTurn`), another session accepted an attempt, or none was accepted and the
+ *  message's latest attempt failed or went to another session, since Dispatch lets only the
+ *  latest attempt's own session accept it. While none was accepted, otherwise, Dispatch's time
+ *  past which it refuses that attempt's accept (`DELIVERY_ACCEPT_WINDOW_MS`). `false` while a
+ *  direct turn can still take it: this session accepted an attempt, or none was opened. */
+export function directTurnEnd(
+  source: Message,
+  storedById: ReconciledRows["storedById"],
+  sessionId: string
+): boolean | number {
+  const attempts = source.deliveries ?? [];
+  const latest = attempts.at(-1);
+  if (latest === undefined) return false;
+  if (
+    withdrawnFromSession(attempts, sessionId) ||
+    closedBeforeTurn(source, storedById, sessionId)
+  ) {
+    return true;
+  }
+  const accepted = attempts.find((attempt) => attempt.accepted_as === "user_turn");
+  if (accepted !== undefined) return accepted.session_id !== sessionId;
+  if (latest.session_id !== sessionId || latest.state === "failed") return true;
+  const opened = Date.parse(latest.created_at);
+  return Number.isFinite(opened) ? opened + DELIVERY_ACCEPT_WINDOW_MS : false;
+}
+
 /** `noTurn`: the stored message shows that no direct turn of the session will take this Send (the
  *  session's moved reply, or a Stop's withdrawal). That ends the wait of a Send still in its
- *  pre-binding window. A bound Send waits on for a take, which only an observed take gives it. */
+ *  pre-binding window. A bound Send waits on for a take, which only an observed take gives it,
+ *  unless `neverTaken`: no frame will take it, since no direct turn can (`directTurnEnd`) and the
+ *  session does not say it streams the card of a Dispatch message
+ *  (`AgentStreamReplay.dispatchCards`). It then stands at its stored time, as a reload draws it. */
 export function sendRow(
   slot: SendSlot,
   message: Omit<TranscriptMessage, "id">,
   marks: DispatchMarks,
   storedAt?: string,
   stream?: StreamPosition,
-  noTurn = false
+  noTurn = false,
+  neverTaken = false
 ): TranscriptSend {
   const held = slot.kind === "held" || (slot.kind === "bound" && slot.held);
   // The stored message is drawn, and no write of it is out to keep its controls on screen.
   const bound = slot.kind === "bound" && !slot.held;
+  const waits = bound ? !neverTaken : !noTurn;
   return {
-    awaitsTurn: stream === undefined && (bound || !noTurn) && takesTurn(slot) ? true : undefined,
+    awaitsTurn: stream === undefined && waits && takesTurn(slot) ? true : undefined,
     bound: bound ? true : undefined,
     message: {
       ...message,

@@ -26,6 +26,7 @@ import {
   UnreadableAnswerError,
   type UploadImplementation,
 } from "../api/client";
+import { dispatchClockRead } from "../api/dispatch-clock";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { observedBetween } from "../lib/read-observation";
@@ -78,6 +79,20 @@ test("write recipients survive browser writes and stay absent from older answers
     expect(answer).toEqual(expect.objectContaining(payload));
     expect("write_recipients" in answer).toBe(recipients !== undefined);
   }
+});
+
+// A live view knows when Dispatch refuses a Send's accept by Dispatch's own clock, which the
+// `Date` of the session's stored read gives it; a read with no `Date` gives none.
+test("a session's stored read gives the page Dispatch's clock from its Date", async () => {
+  const dispatchAt = Date.parse("2030-01-01T00:00:00Z");
+  const undated = stubFetch(() => Response.json([]));
+  await createApiClient(undated.fetch).listAgentMessages("planner-session");
+  expect(dispatchClockRead()).toBeUndefined();
+  const dated = stubFetch(() =>
+    Response.json([], { headers: { Date: new Date(dispatchAt).toUTCString() } })
+  );
+  await createApiClient(dated.fetch).listAgentMessages("planner-session");
+  expect(dispatchClockRead()).toBe(dispatchAt);
 });
 
 /** Enforces Fetch's null-body-status constructor rule, which Bun does not. */

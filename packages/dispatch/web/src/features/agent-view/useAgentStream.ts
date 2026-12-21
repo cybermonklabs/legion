@@ -88,6 +88,9 @@ export interface AgentHistoryView {
 
 export interface AgentStreamState {
   readonly conversation: AgentConversation;
+  /** The session's last replay said it streams the card that delivers a person's Dispatch
+   *  message as a frame naming it (`AgentStreamReplay.dispatchCards`), until the next replay. */
+  readonly dispatchCards: boolean;
   /** Message IDs supplied by the last replay, not incremental frames received with it, and the
    *  turns a history page has added (`AgentConversation.historyMessages`): each is older than the
    *  replay that started its walk, so `placeSendRows` keeps it on the replayed side of a Send. */
@@ -109,6 +112,7 @@ export interface AgentStreamState {
 /** What the view has heard on its subscription to one session. */
 interface Heard {
   readonly conversation: AgentConversation;
+  readonly dispatchCards: boolean;
   readonly replayedIds: ReadonlySet<string>;
   readonly replays: number;
   readonly responding: boolean | undefined;
@@ -124,6 +128,7 @@ interface Heard {
 const NOTHING_HEARD: Heard = {
   answered: false,
   conversation: EMPTY_CONVERSATION,
+  dispatchCards: false,
   history: EMPTY_HISTORY,
   replayedIds: new Set<string>(),
   refused: false,
@@ -298,6 +303,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             handledUnwatchedThrough = Math.max(handledUnwatchedThrough, replay.unwatchedThrough);
           }
           const earlier = readHistoryCursor("earlier" in replay ? replay.earlier : undefined);
+          const dispatchCards = "dispatchCards" in replay && replay.dispatchCards === true;
           stopRead();
           update((previous) => {
             const replays = previous.replays + 1;
@@ -318,6 +324,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               ...previous,
               answered: true,
               ...rebuilt,
+              dispatchCards,
               replayedIds,
               replays,
             };
@@ -580,6 +587,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   );
   return {
     conversation: heard.conversation,
+    dispatchCards: heard.dispatchCards,
     hasReplayOrCommands: replays > 0 || heard.conversation.commands !== undefined,
     history: {
       control,

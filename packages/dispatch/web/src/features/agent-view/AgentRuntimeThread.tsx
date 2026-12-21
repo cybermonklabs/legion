@@ -18,9 +18,15 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import { REQUEST_DEADLINE_MS } from "../../api/client";
+import {
+  dispatchClockRead,
+  dispatchNow as readDispatchNow,
+  subscribeDispatchClock,
+} from "../../api/dispatch-clock";
 import type { Message } from "../../api/types";
 import {
   DISPATCH_TURN_PREFIX,
@@ -48,6 +54,7 @@ import {
   closedBeforeTurn,
   collectStoredShellReports,
   correctionMarks,
+  directTurnEnd,
   localSendContent,
   otherAuthor,
   type ShellEcho,
@@ -175,6 +182,12 @@ interface TranscriptInputs {
   /** The cards drawn under their sender while the view waited for its first stored read
    *  (`waitingCards`), by raw frame id, which keep that form. */
   readonly keptCards: ReadonlySet<string>;
+  /** The session's last replay said it streams the card of a Dispatch message
+   *  (`AgentStreamReplay.dispatchCards`). */
+  readonly dispatchCards: boolean;
+  /** Dispatch's time as the page last read its clock (`api/dispatch-clock.ts`), or undefined
+   *  before any read gave it. */
+  readonly dispatchNow: number | undefined;
   readonly sessionId: string;
   readonly viewer: string | undefined;
 }
@@ -185,8 +198,12 @@ interface TranscriptInputs {
  *  `holders` names the row each frame is drawn in, by the frame's raw id: the frame's own row,
  *  or the row that shows it in its stead - the Send row that holds it back or took its message,
  *  or the stored command whose report it repeats. History names turns by raw id, so a gap's line
- *  and a fetched turn's mark find their row here, whichever row that is. */
+ *  and a fetched turn's mark find their row here, whichever row that is. `staleAt` is the earliest
+ *  Dispatch time at which a Send still waiting for its take will find that no frame can take it
+ *  (`directTurnEnd`), so the page reads Dispatch's clock again then. */
 function mergeTranscript({
+  dispatchCards,
+  dispatchNow,
   keptCards,
   knownTakes,
   previous,
@@ -206,6 +223,7 @@ function mergeTranscript({
   const priorRows = indexDrawnRows(previous);
   const holders = new Map<string, string>();
   const observedTakes = new Map<string, StreamPosition>();
+  let staleAt: number | undefined;
   let streamIds: Set<string> | undefined;
   function hasStreamRow(id: string): boolean {
     if (streamIds === undefined) {
@@ -236,6 +254,15 @@ function mergeTranscript({
       });
       return;
     }
+    // A session that does not say it streams the card of a Dispatch message, as an older plugin
+    // does not, may take the message as a card that no frame shows.
+    const end =
+      dispatchCards || message.stream !== undefined
+        ? false
+        : directTurnEnd(source, storedById, sessionId);
+    const neverTaken =
+      end === true || (typeof end === "number" && dispatchNow !== undefined && dispatchNow > end);
+    if (typeof end === "number" && !neverTaken) staleAt = Math.min(staleAt ?? end, end);
     local.set(
       slot.rowKey,
       sendRow(
@@ -244,7 +271,8 @@ function mergeTranscript({
         { ...sourceMarks, dispatchTurn: dispatchId(source.id), turn: undefined },
         source.created_at,
         message.stream,
-        withdrawn || closedBeforeTurn(source, storedById, sessionId)
+        withdrawn || closedBeforeTurn(source, storedById, sessionId),
+        neverTaken
       )
     );
   }
@@ -458,7 +486,7 @@ function mergeTranscript({
     }
     if (row !== undefined) sends.set(row.message.id, row);
   }
-  return { holders, observedTakes, sends, timeline };
+  return { holders, observedTakes, sends, staleAt, timeline };
 }
 
 /** The store's converter, one function for the life of the page: assistant-ui drops every
@@ -487,6 +515,7 @@ export function AgentRuntimeThread({
   announceAs,
   commands,
   conversation,
+  dispatchCards,
   empty,
   firstScreenReady,
   front,
@@ -526,6 +555,9 @@ export function AgentRuntimeThread({
   /** The slash commands the composer completes, or undefined to offer none. */
   commands: readonly AgentStreamCommand[] | undefined;
   conversation: AgentConversation;
+  /** The session's last replay said it streams the card of a Dispatch message
+   *  (`AgentStreamReplay.dispatchCards`). */
+  dispatchCards: boolean;
   empty: string;
   firstScreenReady: boolean;
   /** Whether this is the view the person is looking at; the transcript's own scrolling reads
@@ -594,9 +626,16 @@ export function AgentRuntimeThread({
         : undefined,
     [cardBoundPassed, rows, stored, storedPending, stream, turns]
   );
+  const clockRead = useSyncExternalStore(subscribeDispatchClock, dispatchClockRead);
+  // Dispatch's time as the page read it when a Send's accept window ended with no read after it.
+  const [windowEnded, setWindowEnded] = useState<number>();
+  const dispatchNow =
+    clockRead === undefined ? undefined : Math.max(clockRead, windowEnded ?? clockRead);
   const merged = useMemo(
     () =>
       mergeTranscript({
+        dispatchCards,
+        dispatchNow,
         keptCards,
         knownTakes: takes.positions,
         previous: previous.current?.transcript.messages,
@@ -608,8 +647,32 @@ export function AgentRuntimeThread({
         turns,
         viewer,
       }),
-    [cards, keptCards, rows, sessionId, shellReports, storedRows, stream, takes, turns, viewer]
+    [
+      cards,
+      dispatchCards,
+      dispatchNow,
+      keptCards,
+      rows,
+      sessionId,
+      shellReports,
+      storedRows,
+      stream,
+      takes,
+      turns,
+      viewer,
+    ]
   );
+  // A page that receives nothing more once a Send's accept window ends still moves the Send.
+  const { staleAt } = merged;
+  useEffect(() => {
+    const now = readDispatchNow();
+    if (staleAt === undefined || clockRead === undefined || now === undefined) return;
+    const ended = window.setTimeout(
+      () => setWindowEnded(readDispatchNow()),
+      Math.max(0, staleAt - now) + 1
+    );
+    return () => window.clearTimeout(ended);
+  }, [clockRead, staleAt]);
   const initialReady = stored !== undefined && (replayCount > 0 || streamStatus === "unavailable");
   const transcript = useMemo(
     () =>

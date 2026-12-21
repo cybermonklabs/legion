@@ -11,6 +11,7 @@ import { configure, getConfig } from "@testing-library/react";
 import "fake-indexeddb/auto";
 import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
+import { resetDispatchClock } from "../api/dispatch-clock";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
 import { resetSendTakes } from "../features/agent-view/send-takes";
@@ -277,6 +278,9 @@ afterEach(resetReachability);
 // So is whether the page went: a row that tells the page it goes (`pagehide`) ends no page, and
 // the next row's writes would else all be sent as the page goes (`api/client.ts`'s `pageGoing`).
 afterEach(resetPageGoing);
+// So is Dispatch's clock (`api/dispatch-clock.ts`): a time one row's read gave would end another
+// row's Send's wait for its turn.
+afterEach(resetDispatchClock);
 // So is an opened hit's retry (`features/search/opened-hits.ts`), which outlives the bar on purpose
 // and so outlives the row that opened the hit: a retry still waiting would be sent in the next row,
 // where nothing answers it.
