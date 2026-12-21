@@ -2238,9 +2238,8 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 	}
 	back := s.writeBack(ctx, a, shown, written)
 	if back == "" {
-		// The status the write back settled is what Dispatch shows now, so the request's set-back
-		// has nothing left to undo. A write back that was not made, or that Dispatch did not
-		// settle, leaves it to the outbox.
+		// The write back settled, or a later move superseded it. Nothing remains to undo.
+		// An attempted write back that did not settle leaves the set-back to the outbox.
 		s.retireSetBack(ctx, a, pending)
 	}
 	if err != nil {
@@ -2633,8 +2632,8 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 			"issue", a.issue, "act", a.act, "wrote", a.status, "dispatch", read.Status)
 		return ""
 	}
-	// The close undo restores the daemon's own rejected acceptance, like the outbox's set-back.
-	// It does not record an architect's request to reopen the issue.
+	// The daemon undoes its own rejected close; the architect did not request a reopen.
+	// Sign-off writes retro, not done, so its write back does not need reopen authority.
 	requester := claim.RoleArchitect
 	if a.act == "close_root" {
 		requester = ""
@@ -2645,6 +2644,9 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 	})
 	var unsettled *ownWriteUnsettled
 	switch {
+	case dispatch.AcceptanceUndoSuperseded(err):
+		s.log.Info("api: acceptance undo wrote nothing: a person later closed an ancestor", "issue", a.issue, "act", a.act)
+		return ""
 	case errors.Is(err, errStatusMoved):
 		s.log.Info("api: an acceptance's fact did not take, and Dispatch was moved off its status since its write; nothing is written back",
 			"issue", a.issue, "act", a.act, "wrote", a.status, "dispatch", now.Status)

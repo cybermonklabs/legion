@@ -521,23 +521,28 @@ func (c *HTTPClient) PutGatedSteps(ctx context.Context, project string, steps []
 	}, nil)
 }
 
-// ProjectControllerRecord is the binding and revision Dispatch retained.
-type ProjectControllerRecord struct {
-	Session   *string    `json:"session"`
-	WrittenAt *time.Time `json:"written_at"`
-	Revision  *int64     `json:"revision"`
+// ProjectControllerPublication sends the status and P0 grants at one durable revision.
+type ProjectControllerPublication struct {
+	Session       *string `json:"session"`
+	StatusSession *string `json:"status_session"`
+	Revision      int64   `json:"revision"`
 }
 
-// PutProjectController sends the daemon's current binding and its durable revision.
-// A nil session revokes the binding. Only a workflow with a broker credential calls this method.
-// Dispatch can retain a different binding or revision when it ignores a stale publication.
-func (c *HTTPClient) PutProjectController(ctx context.Context, project string, session *string, revision int64) (ProjectControllerRecord, error) {
+// ProjectControllerRecord is the binding and revision Dispatch retained.
+type ProjectControllerRecord struct {
+	Session       *string    `json:"session"`
+	StatusSession *string    `json:"status_session"`
+	WrittenAt     *time.Time `json:"written_at"`
+	Revision      *int64     `json:"revision"`
+}
+
+// PutProjectController reports the binding Dispatch retained, which can differ after a stale write.
+func (c *HTTPClient) PutProjectController(ctx context.Context, project string, publication ProjectControllerPublication) (ProjectControllerRecord, error) {
 	var stored ProjectControllerRecord
 	if err := c.request(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/controller", struct {
-		Session  *string `json:"session"`
-		Revision int64   `json:"revision"`
-		Actor    actor   `json:"actor"`
-	}{Session: session, Revision: revision, Actor: c.actor(project)}, &stored); err != nil {
+		ProjectControllerPublication
+		Actor actor `json:"actor"`
+	}{publication, c.actor(project)}, &stored); err != nil {
 		return ProjectControllerRecord{}, err
 	}
 	return stored, nil

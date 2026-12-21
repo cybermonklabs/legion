@@ -75,6 +75,7 @@ it, at any depth and in any project. The deployment lists those projects
   belongs to a listed project. Reopen the parent first, choose an open parent, or leave the issue
   without a parent.
 - A person or the child's project controller can request new work by reopening a closed child in or below a listed project.
+  The controller's broker credential must prove its registered session; it does not need `controller_p0` for this write.
   Reopening it also moves each closed ancestor in a listed project to In progress.
   If Legion rolls back its own acceptance close, Dispatch lets that project's daemon restore only the status it closed from.
 
@@ -227,7 +228,7 @@ These writes can make work P0:
 - Create a child with no priority of its own under a P0 parent.
 
 The controller can make all four writes in its own project with a broker credential that proves its registered session.
-Its Legion daemon registers that session in Dispatch only where the deployment's `legion.yaml` sets `controller_p0: true`.
+The daemon grants that exception only when `legion.yaml` sets `controller_p0: true`.
 A shared token does not prove the session.
 The parent's architect can also create a child with no priority of its own under a P0 parent under the existing architect rule.
 If no exception applies and the credential lacks `p0`, Dispatch returns `403 OAUTH_SCOPE_REQUIRED` and makes no change.

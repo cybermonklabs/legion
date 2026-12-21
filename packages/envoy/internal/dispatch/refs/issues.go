@@ -27,20 +27,12 @@ var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 
 // IssueAncestors is the parent chain of the issue key, parent first up to the root, read through
 // q: the issues above it on `child_of`, which is issues.parent_key (the graph_edges view's
-// child_of arm). A root issue, an issue no row has, and the empty key answer []. Callers include a
-// reparent's cycle refusal (api's validateIssueParent, which reads it from the proposed parent),
-// a block pointer's ancestor rule (docs' refuseBlockPointers) and the issues above a reopened issue
-// that the parent status rule may move (api's lockPatchOwnersAndChain, and the plan of a status
-// change, which names those issues in its answer) are all this query.
+// child_of arm). A root issue, an issue no row has, and the empty key answer [].
+// Reparenting uses this chain to refuse cycles. A reopen uses it to lock the ancestors it can move.
 //
-// It binds no visibility predicate and takes no acting person, because every caller is a rule of
-// a write - those four, the near-copy gate's exclusion of the new issue's chain and the scope a
-// result's check resolves in - and a rule that skipped an issue it may not see would let a cycle
-// through that issue, route an event short of its root, or leave a closed issue above a reopened
-// one. A status change names the issues its reopen moves, in its answer and in its dry run, to
-// the caller who reopens; it leaves out an issue of a private project that the caller's
-// credential does not name, after this walk has judged it, as every other answer of such an
-// issue does (api's seenAnswered). Each moved issue gets a comment of Dispatch's system actor.
+// It binds no visibility predicate. Skipping a hidden issue could let a cycle through it,
+// route an event short of its root, or leave it closed above an issue that reopened.
+// The caller filters the answer after it has judged the whole chain.
 func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string, error) {
 	ancestors := []string{}
 	if key == "" {

@@ -663,7 +663,7 @@ func (d *lateCloseRefusal) SetStatusAtKeyed(ctx context.Context, read dispatch.I
 }
 
 func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
-	for _, name := range []string{"direct undo", "queued set-back"} {
+	for _, name := range []string{"direct undo", "queued set-back", "person closes parent before set-back"} {
 		t.Run(name, func(t *testing.T) {
 			board := startScratchDispatchOn(t, scratchDispatchOptions{})
 			dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": mnwProject, "name": "Refused close"}, nil)
@@ -692,7 +692,7 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 			client := daemonDispatchClient(cfg, transport, "", quietLogger())
 			r := newAdmittedCloseRootRig(t, &mnwDispatch{t: t, server: board, root: createdIssue{Key: child.Key, LastSeq: opened.LastSeq}}, client, opened.LastSeq)
 			running := r.issue(child.Key)
-			remote := &lateCloseRefusal{Client: client, deferUndo: name == "queued set-back"}
+			remote := &lateCloseRefusal{Client: client, deferUndo: name != "direct undo"}
 			remote.after = func(ctx context.Context) error {
 				return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := recordtest.SeedAt(ctx, tx, r.records, running, phase.Planning)
@@ -716,10 +716,22 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 				if rows := statusWritesOf(t, r.mnwRig, child.Key); len(rows) != 1 || rows[0].Kind != record.ReassertStatusRow {
 					t.Fatalf("pending status writes are %+v, want one set-back", rows)
 				}
+				if name == "person closes parent before set-back" {
+					movedByPerson(t, board.base, parent.Key, "done")
+				}
 				r.at(time.Now().UTC().Add(time.Minute))
 				r.runAll()
 			}
 			shown := scratchIssueOf(t, board.base, child.Key)
+			if name == "person closes parent before set-back" {
+				if ancestor := scratchIssueOf(t, board.base, parent.Key); shown.Status != "done" || ancestor.Status != "done" {
+					t.Errorf("queued undo left child %s and parent %s, want the person's close kept", shown.Status, ancestor.Status)
+				}
+				if rows := statusWritesOf(t, r.mnwRig, child.Key); len(rows) != 0 {
+					t.Errorf("superseded undo left %d status writes queued, want none", len(rows))
+				}
+				return
+			}
 			held := r.issue(child.Key)
 			if shown.Status != "in_progress" || shown.Parent == nil || *shown.Parent != parent.Key || held.Phase != phase.Planning || held.Status != shown.Status {
 				t.Errorf("after refused close: Dispatch %+v, daemon phase %s status %s; want both in_progress and Dispatch parent %s",
