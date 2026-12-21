@@ -270,6 +270,12 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
+filegroup(
+    name = "wss_test_support",
+    srcs = _PACKAGE + ["//packages/pi-shared:srcs", "//packages/pi-shared:test_support"],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
 # this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
