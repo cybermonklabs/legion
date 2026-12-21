@@ -2,8 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { settled } from "@legion/test-fixtures/wait";
 import {
   audienceEnvironment,
-  CANDIDATE_START_BOUND_MS,
-  candidateDeadline,
   claimChecks,
   forgeActionsToken,
   PROBE_OUTCOMES,
@@ -14,6 +12,7 @@ import {
   requireProbeOutcome,
   requireStoredProbe,
 } from "./actions-result-proof";
+import { CANDIDATE_START_BOUND_MS, candidateDeadline } from "./candidate-deadline";
 import { untilStopped } from "./envoy-stack";
 import { GITHUB_ACTIONS_ISSUER } from "./fake-github-actions";
 
@@ -269,7 +268,7 @@ describe("Actions result proof contract", () => {
     expect(deadline).toBeGreaterThanOrEqual(before + CANDIDATE_START_BOUND_MS);
     expect(deadline).toBeLessThanOrEqual(after + CANDIDATE_START_BOUND_MS);
     expect(lines).toEqual([
-      `actions-result-proof: LEGION_PROOF_DEADLINE_MS is not set, so the candidate's start waits 120000 ms from its spawn, until ${new Date(deadline).toISOString()}; set it to the step's deadline in epoch milliseconds`,
+      `actions-result-proof: LEGION_PROOF_DEADLINE_MS is not set, so the candidate's start waits 120000 ms from its spawn, until ${new Date(deadline).toISOString()}; set it to the step's start plus its timeout-minutes, less 30 s, in epoch milliseconds`,
     ]);
   });
 

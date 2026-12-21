@@ -2,7 +2,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs"
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { until } from "@legion/test-fixtures/wait";
+import { timeLeft, until } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
 import { z } from "zod";
 
@@ -396,6 +396,16 @@ export async function releaseAll(releases: (() => Promise<void>)[], what: string
 export interface ReadyBudget {
   readonly timeoutMs: number;
   readonly tailLines: number;
+}
+
+/**
+ * A stack part's budget to come up: what is left of the guard in force, the row's under
+ * `bun test` and LEGION_PROOF_DEADLINE_MS outside it, and not a duration of the stack's own, since
+ * a part that migrates a database as it boots serves at its host's and its database's speed; and
+ * 20 lines of the part's log, which say why a boot that never answered stopped.
+ */
+export function readyBudget(): ReadyBudget {
+  return { timeoutMs: Math.floor(timeLeft()), tailLines: 20 };
 }
 
 /**

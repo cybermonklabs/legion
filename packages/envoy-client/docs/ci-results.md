@@ -270,8 +270,8 @@ The candidate may remain unmerged.
   It does not start PostgreSQL.
   Never give it a production database or a session-store URL.
 
-- Set `LEGION_PROOF_DEADLINE_MS` to the step's own deadline in epoch milliseconds: its start plus its `timeout-minutes`.
-  The wait for the candidate to answer ends there.
+- Set `LEGION_PROOF_DEADLINE_MS` to the step's start plus its `timeout-minutes`, less 30 s, in epoch milliseconds, as `proof_guard_from_env` of `scripts/e2e/lib/proof-wait.sh` takes it.
+  The wait for the candidate to answer ends there; GitHub cancels the step at its start plus its `timeout-minutes`, and the 30 s let the driver's failure, its database drop and its scratch removal finish before that.
   Without it the candidate's start has 120 s from its server's spawn, and the driver prints one line on stderr that names that bound and the variable.
 
 - Set `TMPDIR` to an absolute scratch directory outside both source checkouts.

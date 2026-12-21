@@ -6,11 +6,16 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { startDispatchStack, testDatabaseServer } from "../../../envoy-client/test/dispatch-stack";
 
 // Outside `bun test` the stack's waits end at LEGION_PROOF_DEADLINE_MS, and refuse to start
-// without it. This run's deadline is Bazel's (bazel/sh/deadline.sh exports its end as
-// LEGION_DEADLINE_END, in epoch seconds), so the waits take that one.
+// without it. This run's deadline is Bazel's: bazel/sh/deadline.sh exports its end as
+// LEGION_DEADLINE_END, in epoch seconds rounded down, so its TERM comes up to 1 s after that end.
+// The waits end a margin before it, which a start that gives up has to stop what it started and
+// write the failure that names the part before the TERM can cut it off.
+const DEADLINE_MARGIN_MS = 5_000;
 const { LEGION_DEADLINE_END, LEGION_PROOF_DEADLINE_MS } = process.env;
 if (!LEGION_PROOF_DEADLINE_MS && LEGION_DEADLINE_END) {
-  process.env.LEGION_PROOF_DEADLINE_MS = String(Number(LEGION_DEADLINE_END) * 1000);
+  process.env.LEGION_PROOF_DEADLINE_MS = String(
+    Number(LEGION_DEADLINE_END) * 1000 - DEADLINE_MARGIN_MS
+  );
 }
 const work = mkdtempSync(join(tmpdir(), "count-filters-"));
 try {

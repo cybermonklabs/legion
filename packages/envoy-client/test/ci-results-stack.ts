@@ -21,7 +21,7 @@ import {
   checkoutBinaries,
   ENVOY_MODULE,
   prebuiltStackBin,
-  type ReadyBudget,
+  readyBudget,
   stopProcess,
 } from "./envoy-stack";
 import {
@@ -323,13 +323,6 @@ export interface CIResultsStackOptions {
  */
 export function useCIResultsStackDirectory(): string {
   return temporaryDirectory("ci-results-stack");
-}
-
-// Each part's wait to come up ends at the guard in force, the row's under `bun test` and
-// LEGION_PROOF_DEADLINE_MS outside it, not at a duration of the stack's own: the brokers migrate a
-// database of their own as they boot, and each part's time to serve is its host's speed.
-function readyBudget(): ReadyBudget {
-  return { timeoutMs: Math.floor(timeLeft()), tailLines: 20 };
 }
 
 /** Every JSON record of a log's text, in order; a line that is no JSON object is left out. */
@@ -806,6 +799,11 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       stop,
     };
   } catch (error) {
+    // The stop below takes Dispatch, both brokers, both fronts and the issuer down in that order,
+    // each with STOP_GRACE_MS to end on its signal, which can outlast the margin that a wait given
+    // up at the guard leaves. So the start's own failure is written first, where the outer stop
+    // cannot take its place.
+    console.error("the CI results stack did not start:", error);
     await stop();
     throw error;
   }

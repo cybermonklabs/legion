@@ -11,6 +11,7 @@ import {
   buildGoBinaries,
   checkoutBinaries,
   type PortChosen,
+  readyBudget,
   startOnHeldPort,
   stopProcess,
   untilStopped,
@@ -295,10 +296,10 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     );
     child = started.child;
     const url = `http://127.0.0.1:${started.port}`;
-    // The wait ends at the guard in force, not at a duration of the stack's own: the server
-    // migrates its database as it boots, so its time to serve is its host's and its database's
-    // speed. 20 lines of its log say why a boot that never answered stopped.
-    const budget = { timeoutMs: Math.floor(timeLeft()), tailLines: 20 };
+    // Read only once startOnHeldPort has returned, after `portChosen` and the spawn: a caller's
+    // portChosen may set the deadline this wait ends at, as actions-result-proof's fallback counts
+    // its bound from the spawn.
+    const budget = readyBudget();
     await untilStopped(options.signal, () =>
       awaitReady("Dispatch", started.child, log, budget, async (spent) => {
         const response = await fetch(`${url}/api/v1`, {
