@@ -391,8 +391,8 @@ func TestProvisionStartsAtADefaultBranchWithASlash(t *testing.T) {
 	if parent, head := commitOf(t, working.Dir, "@-"), commitOf(t, working.Clone, "release/v7.1@origin"); parent != head {
 		t.Errorf("the workspace's @- is %s, want release/v7.1's %s", parent, head)
 	}
-	if bookmark, at := commitOf(t, working.Clone, working.Bookmark), commitOf(t, working.Dir, "@"); bookmark != at {
-		t.Errorf("the issue's bookmark is on %s, want the fresh working copy %s", bookmark, at)
+	if bookmark := commitOf(t, working.Clone, "present("+jjString(working.Bookmark)+")"); bookmark != "" {
+		t.Errorf("the issue's bookmark is on %s, want no bookmark while origin has no issue branch", bookmark)
 	}
 	for _, call := range run.Calls() {
 		for _, arg := range call.Argv {
@@ -438,7 +438,6 @@ func TestProvisionStartsAtADefaultBranchWhoseNameJJWouldParse(t *testing.T) {
 			}
 
 			first := provision("first provisioning")
-			runSetup(t, first.Clone, "jj", "bookmark", "delete", "exact:"+jjString(first.Bookmark), "--ignore-working-copy", "-R", first.Clone)
 			runSetup(t, first.Clone, "jj", "workspace", "forget", filepath.Base(first.Dir), "--ignore-working-copy", "-R", first.Clone)
 			if err := os.RemoveAll(first.Dir); err != nil {
 				t.Fatal(err)
@@ -756,8 +755,8 @@ func TestProvisionClonesThroughTemporarySiblingWithCredentialReset(t *testing.T)
 			t.Errorf("provisioning token file remains after clone: %v", err)
 		}
 	}
-	if resolved := strings.TrimSpace(runSetup(t, workspace.Dir, "jj", "log", "-r", workspace.Bookmark, "--no-graph", "-T", "commit_id")); resolved == "" {
-		t.Error("missing bookmark was not created on the fresh workspace")
+	if bookmark := commitOf(t, workspace.Dir, "present("+jjString(workspace.Bookmark)+")"); bookmark != "" {
+		t.Errorf("the new workspace has an issue bookmark at %s before origin has that branch", bookmark)
 	}
 }
 
@@ -827,6 +826,7 @@ func TestProvisionKeepsWorkspaceWhenFetchDeletesMergedBookmark(t *testing.T) {
 		t.Fatalf("write worker change: %v", err)
 	}
 	runSetup(t, workspace.Dir, "jj", "status")
+	runSetup(t, workspace.Dir, "jj", "bookmark", "create", workspace.Bookmark, "-r", "@")
 	commit := strings.TrimSpace(runSetup(t, workspace.Dir, "jj", "log", "-r", workspace.Bookmark, "--no-graph", "-T", "commit_id"))
 	runSetup(t, clone, "jj", "git", "push", "--remote", "origin", "--bookmark", workspace.Bookmark, "--allow-empty-description")
 	runSetup(t, req.StateDir, "git", "--git-dir="+run.remote, "branch", "-D", workspace.Bookmark)
