@@ -289,39 +289,48 @@ test("a paired run in which c04d7c22's median of a case over the passes is over 
       `c04d7c22's median is over its e2-standard gate for ${CASE_NAMES.map(
         (name) => `${name} (${E2_GATES[name] * 2} ms, gate ${E2_GATES[name]} ms)`
       ).join(", ")}`,
-      `c04d7c22's slowest run is over 1.5 times its e2-standard gate for ${CASE_NAMES.map(
-        (name) => `${name} (${E2_GATES[name] * 2} ms, bound ${E2_GATES[name] * 1.5} ms)`
+      `c04d7c22's slowest run is over its pass's slowest gate for ${CASE_NAMES.flatMap((name) =>
+        Array.from(
+          { length: PASSES },
+          (_, at) =>
+            `${name} (pass ${at + 1}: ${E2_GATES[name] * 2} ms, gate ${E2_GATES[name] * 1.5} ms)`
+        )
       ).join(", ")}`
     )
   );
 });
 
-test("a paired run in which c04d7c22's slowest run of a case is over 1.5 times that case's e2-standard gate is no result, though each of its medians is its e2-standard median: the node is too slow to judge, so the run prints no line, says it did not run, naming the case, and exits 2, though the head is at its gates, where c04d7c22's slowest run at 1.5 times the gate is judged", async () => {
+test("a paired run in which c04d7c22's slowest run of a case in a pass is over that pass's slowest gate is no result, though each of its medians is within its gate: the node is too slow to judge, so the run prints no line, says it did not run, naming the case and the pass, and exits 2, where c04d7c22's slowest run at that gate is judged; on a node faster than e2-standard the pass's gate is 1.5 times the e2-standard gate scaled down by the pass's ratio, so a slowest run under the unscaled bound and over the scaled one is refused too", async () => {
   const baseline = checkout();
-  // One run of `slow`, in the third pass, takes `ms`; the median of every pass stays put.
-  const oneSlowRun = (slow: string, ms: number) =>
+  // c04d7c22 runs at `speed` times its e2-standard medians, and one run of `slow`, in the third
+  // pass, takes `ms`; the median of every pass stays put.
+  const oneSlowRun = (speed: number, slow: string, ms: number) =>
     pairedAtGates(baseline, (call) =>
       pass((name, gate) => {
         const times = runs(
           gate === "alignment" ? ALIGNMENT_RUNS : PLAN_RUNS,
-          C04D_E2_MEDIANS[name]
+          C04D_E2_MEDIANS[name] * speed
         );
         return name === slow && call === 2 ? [ms, ...times.slice(1)] : times;
       })
     );
-  for (const slow of [CASE_NAMES[0], CASE_NAMES[CASE_NAMES.length - 1]]) {
-    const bound = E2_GATES[slow] * 1.5;
-    const atBound = await oneSlowRun(slow, bound);
-    expect({ calls: atBound.calls, code: atBound.code, stderr: atBound.stderr }).toEqual({
-      calls: [PASSES, PASSES],
-      code: 0,
-      stderr: [],
-    });
-    expect(await oneSlowRun(slow, bound + 0.01)).toEqual(
-      tooSlowToJudge(
-        `c04d7c22's slowest run is over 1.5 times its e2-standard gate for ${slow} (${bound + 0.01} ms, bound ${bound} ms)`
-      )
-    );
+  const notRun = (stderr: readonly string[]) =>
+    stderr.filter((line) => line.startsWith("CARRY-TIMING not run"));
+  for (const speed of [1, 0.5]) {
+    for (const slow of [CASE_NAMES[0], CASE_NAMES[CASE_NAMES.length - 1]]) {
+      const gate = E2_GATES[slow] * 1.5 * speed;
+      const atGate = await oneSlowRun(speed, slow, gate);
+      expect({ calls: atGate.calls, notRun: notRun(atGate.stderr) }).toEqual({
+        calls: [PASSES, PASSES],
+        notRun: [],
+      });
+      if (speed === 1) expect(atGate.code).toBe(0);
+      expect(await oneSlowRun(speed, slow, gate + 0.01)).toEqual(
+        tooSlowToJudge(
+          `c04d7c22's slowest run is over its pass's slowest gate for ${slow} (pass 3: ${gate + 0.01} ms, gate ${gate} ms)`
+        )
+      );
+    }
   }
 });
 
@@ -760,14 +769,15 @@ test(
 );
 
 test("c04d7c22's figures on c2d-highcpu are medians: with its runs in each pass and its passes in the run skewed so that their median, mean and slowest differ, each case's gate is the e2 gate times the median of c04d7c22's per-pass medians over its e2 median, and each pass's slowest gate is from that pass's median; the line records its runs as each pass measured them", async () => {
-  // Over half of each pass's runs at its median and the rest at twice it, and loads across the
-  // passes whose median is 1, mean 1.3 and slowest 2, the middle pass the slowest.
+  // Over half of each pass's runs at its median and the rest a quarter above it, within the pass's
+  // slowest gate, and loads across the passes whose median is 1, mean 1.3 and slowest 2, the
+  // middle pass the slowest.
   const loads = [1, 1.5, 2, 1, 1];
   const c04d = (name: string) => C04D_E2_MEDIANS[name] * 0.2;
   const skewed = (name: string, gate: "alignment" | "plan", load: number) => {
     const count = gate === "alignment" ? ALIGNMENT_RUNS : PLAN_RUNS;
     return [
-      ...runs((count - 1) / 2, c04d(name) * load * 2),
+      ...runs((count - 1) / 2, c04d(name) * load * 1.25),
       ...runs((count + 1) / 2, c04d(name) * load),
     ];
   };

@@ -414,13 +414,13 @@ It runs `PASSES` passes, each timing every case of c04d7c22's page and of the he
 Each case's ratio is c04d7c22's median there over its median on e2-standard (`C04D_E2_MEDIANS`, from the Job its comment names), at most 1 (`RATIO_CAP`), since the budget is e2-standard's.
 The head's median of its per-pass medians is held to the e2 gate times the ratio from c04d7c22's median of its per-pass medians, and each pass's slowest run to the e2 slowest gate times that pass's own ratio, so a pass that load slowed, which slows c04d7c22 too, gets its own gate.
 So the head passes where its time, against c04d7c22's on the same node, fits the margin c04d7c22 had on e2-standard, a rule that asks nothing of the node's type.
-Where c04d7c22's median of a case over the passes is over that case's e2-standard gate, or its slowest run of a case in any pass is over 1.5 times that gate, the node is too slow to judge: the run judges nothing, prints `CARRY-TIMING not run: <node type> is too slow to judge: …`, naming each such case with c04d7c22's median and the gate or its slowest run and the bound, and exits 2, so the Job's run is no c-limits result.
+Where c04d7c22's median of a case over the passes is over that case's e2-standard gate, or its slowest run of a case in a pass is over that pass's slowest gate (1.5 times the e2-standard gate, scaled by the pass's ratio), the node is too slow to judge: the run judges nothing, prints `CARRY-TIMING not run: <node type> is too slow to judge: …`, naming each such case with c04d7c22's median and the gate, or the pass, its slowest run and that pass's gate, and exits 2, so the Job's run is no c-limits result.
 Otherwise it prints one line, `CARRY-TIMING <json>`, with each case's sizes, gates and ratio, c04d7c22's medians on the node and on e2-standard, each of the head's passes with its runs, its median and its slowest run, c04d7c22's page by its real path and commit (`baseline`), c04d7c22's runs, the order of the passes, the node's name, type (the metadata server's machine type, else the name's, `type_verified` saying which), cores, CPU request and limit and architecture (`node`), the browser and its version, `navigator.hardwareConcurrency` and the user agent.
 It exits 1 naming each gate a case is over, with the node's type and whether it is unverified, and 0 otherwise; it writes nothing.
 
 To run it on a node other than e2-standard, the Job checks out c04d7c22 beside the head, installs both, and sets `CARRY_TIMING_BASELINE` to that checkout's `packages/proof-editor/tests/carry-timing-page.ts`.
 
-`packages/proof-editor/tests/second-case-at-main.test.ts` holds main's result in the five examples of the carry's second case, which the c-limits check runs at the merge base.
+`packages/proof-editor/tests/second-case-at-main.test.ts` holds main's result in six examples, the five of the carry's second case and the one of its sixth case, which the c-limits check runs at the merge base.
 Its rows run only where `PROOF_EDITOR_MERGE_BASE` is set and the package has no `src/structural-carry.ts`, the carry's module, which the merge base lacks; at the head they skip, with the variable set or not.
 To run them, lay the head's copy of that file and of `tests/ygo-answer.ts` over a checkout of the merge base and install it:
 
@@ -1471,7 +1471,7 @@ Each mutates production code or the real SDK consent path; the validator unit te
 Build the mutated web bundle before the browser command.
 Keep the failed run's output and attachments, then discard that checkout rather than reusing its mutated bundle.
 
-Remove both production report calls in the carry's plugin (`packages/proof-editor/src/structural-carry-plugin.ts`): the fallback's report of its two lengths after its warning, with the `enabled()` check around it, and the loop that reports each compensating delete the page made (`reporter.report(each.kind)`).
+Remove both production report calls in the carry's plugin (`packages/proof-editor/src/structural-carry-plugin.ts`): the fallback's report of its two lengths after its warning (`this.report("alignment-fallback", [element, target])`, which asks `enabled()` itself before it calls the reporter), and the loop that reports each compensating delete the page made (`reporter.report(each.kind)`).
 Each of the four positive rows must fail its receiver action-count assertion.
 
 ```bash
@@ -1552,7 +1552,7 @@ The reporter's off-path unit rows must fail, one for each case: `fresh-character
 (cd packages/dispatch && bun run test:web web/src/lib/deliberate-delete-report.test.ts -t 'with tracking off, the reporter of')
 ```
 
-Report a fallback without asking `enabled()` first: in the carry's plugin, the fallback's report runs without the `enabled()` check around it.
+Report a fallback without asking `enabled()` first: in the carry's plugin, the fallback's report calls the host's reporter itself (`this.reporter?.report("alignment-fallback", [element, target])`) in place of `this.report("alignment-fallback", [element, target])`, which asks `enabled()` first.
 The page-code unit rows that run a real fallback through the page's editor must fail: with tracking off `report` is called, and with tracking on `enabled()` is not asked.
 
 ```bash
