@@ -109,13 +109,12 @@ tries=${BROWSER_JOB_STATE_TRIES:-20}
 root=$(git -C "$here" rev-parse --show-toplevel) || refuse "$here is in no git checkout"
 git -C "$root" cat-file -e "$commit^{commit}" 2> /dev/null \
   || refuse "$commit is not a commit of this clone ($root): fetch it, and push it, since the pod fetches it from GitHub"
-runtime_inputs_source=tools/bazelci/cmd/runtime-inputs/main.go
-if ! git -C "$root" merge-base --is-ancestor 688f1614fb4afcc40de5b52bab863c11e68f37a6 "$commit" 2>/dev/null &&
-   { ! runtime_api=$(git -C "$root" show "$commit:$runtime_inputs_source" 2>/dev/null) ||
-     [[ $runtime_api != *'func browser()'* ]]; }; then
-  refuse "$commit does not support runtime-inputs browser without a lane. Choose 688f1614 or a later commit with that command."
+runtime_inputs_path=.github/scripts/dispatch-browser-runtime-inputs.sh
+if ! git -C "$root" cat-file -e "$commit:$runtime_inputs_path" 2>/dev/null &&
+   [[ $(git -C "$root" show "$commit:tools/bazelci/cmd/runtime-inputs/main.go" 2>/dev/null) != *'func browser()'* ]]; then
+  refuse "$commit does not support runtime-inputs browser without a lane. Choose 688f1614 or a later main commit."
 fi
-runtime_inputs_script=$root/.github/scripts/dispatch-browser-runtime-inputs.sh
+runtime_inputs_script=$root/$runtime_inputs_path
 [ -r "$runtime_inputs_script" ] || refuse "cannot read $runtime_inputs_script"
 work=$(mktemp -d "${TMPDIR:-/tmp}/browser-job.XXXXXX")
 exec 3>&2

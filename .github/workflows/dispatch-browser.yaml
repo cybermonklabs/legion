@@ -65,7 +65,7 @@ jobs:
           BROWSER_IMAGE: *browser_image
           BROWSER_CONTAINER_OPTIONS: *browser_options
         run: |
-          lines=$(bash .github/scripts/dispatch-browser-runtime-inputs.sh) && printf '%s\n' "$lines" >> "$GITHUB_ENV"
+          bash .github/scripts/dispatch-browser-runtime-inputs.sh >> "$GITHUB_ENV"
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         timeout-minutes: 34
         run: .github/scripts/dispatch-browser-shard-by-name.sh "${{ inputs.job }}" "${{ matrix.shard }}"

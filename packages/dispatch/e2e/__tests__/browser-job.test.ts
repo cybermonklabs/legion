@@ -72,8 +72,8 @@ function trapped(): { bin: string; called: string } {
   return { bin, called };
 }
 
-/** A repository of the test's own holding each of `copiedTools` where the real one sits, and one
- *  commit for each ci.yaml text, in order; answers the repository and the commits. */
+/** A repository of the test's own holding `copiedTools`, with one commit per CI workflow.
+ * A string names a commit that ships the helper; an object describes a pre-helper commit. */
 function repository(
   ...ciTexts: readonly (string | { workflow: string; runtimeSource: string })[]
 ): {
@@ -88,8 +88,8 @@ function repository(
   const runtimeInputs = join(repo, "tools", "bazelci", "cmd", "runtime-inputs");
   mkdirSync(runtimeInputs, { recursive: true });
   const helper = ".github/scripts/dispatch-browser-runtime-inputs.sh";
+  const helperSource = fileURLToPath(new URL(`../../../../${helper}`, import.meta.url));
   mkdirSync(join(repo, ".github", "scripts"), { recursive: true });
-  cpSync(fileURLToPath(new URL(`../../../../${helper}`, import.meta.url)), join(repo, helper));
   for (const tool of copiedTools) {
     cpSync(fileURLToPath(new URL(tool, import.meta.url)), join(e2eCopy, tool.slice("../".length)));
   }
@@ -107,10 +107,14 @@ function repository(
       join(repo, ".github", "workflows", "ci.yaml"),
       typeof fixture === "string" ? fixture : fixture.workflow
     );
-    writeFileSync(
-      join(runtimeInputs, "main.go"),
-      typeof fixture === "string" ? "func browser() {}\n" : fixture.runtimeSource
-    );
+    const main = join(runtimeInputs, "main.go");
+    if (typeof fixture === "string") {
+      cpSync(helperSource, join(repo, helper));
+      rmSync(main, { force: true });
+    } else {
+      rmSync(join(repo, helper), { force: true });
+      writeFileSync(main, fixture.runtimeSource);
+    }
     git("add", "-A");
     git(
       "-c",
@@ -123,6 +127,8 @@ function repository(
     );
     shas.push(git("rev-parse", "HEAD"));
   }
+  // Run the current launcher, even when the selected commit predates its shared script.
+  cpSync(helperSource, join(repo, helper));
   return { env, repo, shas };
 }
 
@@ -396,6 +402,37 @@ describe("browser-job.sh runs the image ci.yaml names at the commit it runs", ()
       expect(existsSync(called)).toBe(false);
     },
     rowLimit("short", "short", "short", "short", "short")
+  );
+
+  test(
+    "a pre-helper commit with a browser command renders a Job with the launcher's script",
+    async () => {
+      const { env, repo, shas } = repository({
+        workflow: fixture("ci.yaml"),
+        runtimeSource: "func browser() {}\n",
+      });
+      const { bin, called } = trapped();
+      const ran = await browserJob(
+        join(repo, "packages/dispatch/e2e/tools/browser-job.sh"),
+        ["--commit", shas[0], "--targets", "//a:b", "--out", join(scratch(), "out"), "--dry-run"],
+        {
+          ...env,
+          PATH: `${bin}:${env.PATH}`,
+          BROWSER_JOB_CATALOG_VALUES: join(fixtures, "catalog-values.txt"),
+        }
+      );
+      expect(ran.code).toBe(0);
+      const manifest = Bun.YAML.parse(ran.stdout) as {
+        spec: { template: { spec: { containers: { args: string[] }[] } } };
+      };
+      const args = manifest.spec.template.spec.containers[0].args;
+      expect(args).toHaveLength(4);
+      expect(args[3]).toBe(
+        readFileSync(join(repo, ".github/scripts/dispatch-browser-runtime-inputs.sh"), "utf8")
+      );
+      expect(existsSync(called)).toBe(false);
+    },
+    rowLimit("short")
   );
 
   for (const [form, runtimeSource] of [

@@ -632,7 +632,7 @@ def runtime_key_options_changed(base, paths):
         raise Refusal(f"git diff {base} HEAD for CI runtime options failed, so whether test cache keys change is "
                       f"unknown: {one_line(result.stderr)}")
     marker = re.compile(r"test:ci\s+--|--(?:test_env|action_env)(?:=|\s)|runtime\.bazelrc|"
-                        r"runtime-inputs|browser_identities|BROWSER_IMAGE|BROWSER_CONTAINER_OPTIONS|"
+                        r"runtime-inputs|BROWSER_IMAGE|BROWSER_CONTAINER_OPTIONS|"
                         r"\$\{?rc(?:_lines)?\b|\blines\+=")
     in_hunk = False
     for line in result.stdout.splitlines():

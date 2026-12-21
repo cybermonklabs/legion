@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# render.sh: print the Job of one browser-job.sh run, job.template.yaml with every @...@ value
-# filled from the environment and pod.sh in its args. browser-job.sh sets every variable below;
-# each value is held to the shape the manifest takes, so no value can end a YAML scalar early.
+# render.sh: print the Job manifest with pod.sh and the shared browser runtime script in its
+# arguments. browser-job.sh supplies each variable below. Check each value before substituting it
+# into a YAML scalar in job.template.yaml.
 #   BJ_IMAGE, BJ_OPTIONS        ci.yaml's &browser-image and &browser-options at the commit
 #   BJ_NAMESPACE, BJ_LABEL_DOMAIN, BJ_CLASS, BJ_RUNTIME_CLASS, BJ_BUCKET   the catalog's values;
 #                               an empty BJ_RUNTIME_CLASS leaves runtimeClassName out (no sandbox)

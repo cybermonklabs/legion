@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# pod.sh <repository URL> <browser runtime script>: one browser-job.sh run in the image CI uses
-# in, as its uid 1001: `bazel test --config=ci` of BJ_TARGETS at BJ_COMMIT, with the tools, the
+# pod.sh <repository URL> <browser runtime script>: run `bazel test --config=ci` as the CI
+# container's user (uid 1001), for BJ_TARGETS at BJ_COMMIT, with the tools, the
 # preparation and the runtime identities a test-browser leg gives its targets (setup-bazel,
 # ci-leg.sh prepare and dispatch-e2e-prepare.sh, ci-leg.sh service), then the targets' records.
 # render.sh puts this file into a Job's args; browser-job.sh --via local runs it in a container of
@@ -37,12 +37,13 @@ selected_labels() {
 # Sourced, as pod-selection.test.ts sources it, the file defines selected_labels and runs nothing.
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 repo_url=$1
-browser_inputs_from_launcher=$2
+browser_inputs_from_launcher=${2:-}
 W=/work
 OUT=$W/out
 tree=$W/repo
 say() { printf 'browser-job %s: %s\n' "$(date -u +%H:%M:%SZ)" "$*"; }
 fail_setup() { say "setup failed: $*"; echo "BJ-SETUP-FAILED $*"; echo BJ-DONE; exit 0; }
+[ -n "$browser_inputs_from_launcher" ] || fail_setup "the launcher supplied no browser runtime script"
 mkdir -p "$W/bin" "$W/home" "$W/tmp" "$W/rt" "$W/cache/disk" "$W/cache/repo" "$OUT" || fail_setup "cannot make the directories under $W"
 space() { say "disk $1: $(df -h "$W" | awk 'NR == 2 {print $3 " used, " $4 " free"}')"; }
 
@@ -241,8 +242,8 @@ if [ -s "$labels" ]; then
   if [ -f "$browser_inputs" ]; then
     bash "$browser_inputs" --bazelrc "$W/runtime.bazelrc"
   else
-    # A compatible commit can predate the shared script. Use the launcher's copy.
-    bash -s -- --bazelrc "$W/runtime.bazelrc" <<< "$browser_inputs_from_launcher"
+    # A compatible commit can predate the shared script.
+    bash -c "$browser_inputs_from_launcher" dispatch-browser-runtime-inputs.sh --bazelrc "$W/runtime.bazelrc"
   fi > "$W/runtime.log" 2>&1 || { tail -n 40 "$W/runtime.log"; fail_setup "the browser runtime inputs are unknown"; }
   say "prepared in $(( $(date +%s) - t )) s; $(wc -l < "$labels") targets to test"
   space "before the test run"

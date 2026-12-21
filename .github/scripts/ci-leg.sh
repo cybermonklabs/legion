@@ -745,7 +745,7 @@ cmd_service() {
   fi
   if [ "$job" = test-browser ] && [ "$playwright" = true ]; then
     bash "$script_dir/dispatch-browser-runtime-inputs.sh" --bazelrc "$rc" ||
-      fail "the browser shards' runtime inputs are unknown"
+      fail "the browser shards' runtime inputs are unknown (the error above names the cause)"
     echo "ci-leg: $job leg $leg: the browser runtime inputs are this leg's service identities"
   else
     bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
