@@ -15,6 +15,7 @@ go_binary(
     name = "connections",
     embed = [":connections_lib"],
     visibility = [
+        "//.github/scripts:__pkg__",
         "//packages/envoy:__subpackages__",
         "//packages/pi-legion:__pkg__",
     ],

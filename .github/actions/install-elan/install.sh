@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # .github/actions/install-elan/install.sh <elan home>
+# .github/actions/install-elan/install.sh --digest
 #
 # The action beside this script runs it in CI with $RUNNER_TEMP/elan.
 # To install elan yourself, pass a directory of your choice.
@@ -8,15 +9,23 @@
 # This script installs nothing if <elan home>/bin/elan already exists.
 # Otherwise it fetches the elan row of .github/ci-tools.yaml (elan-aarch64 on aarch64) through ci_tools_fetch.
 # It runs elan-init without a default toolchain, so lake installs the project's toolchain on its first build.
+# --digest prints `digest=<the sha256 of that row>` and installs nothing: the elan home's cache key
+# carries it (ci.yaml's and ci-caches.yaml's step "Read the elan row's digest"), so a restored home
+# holds the elan an install from the row would put on PATH.
 set -euo pipefail
 
 if [[ $# != 1 || -z $1 ]]; then
-  echo 'usage: install.sh <elan home>' >&2
+  echo 'usage: install.sh <elan home> | install.sh --digest' >&2
   exit 2
 fi
-elan_home=$1
-if [ -x "$elan_home/bin/elan" ]; then
-  exit 0
+digest_only=false
+if [ "$1" = --digest ]; then
+  digest_only=true
+else
+  elan_home=$1
+  if [ -x "$elan_home/bin/elan" ]; then
+    exit 0
+  fi
 fi
 
 if [[ $(uname -s) != Linux ]]; then
@@ -57,6 +66,15 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/../../scripts/ci-tools.sh"
 # Only the checkout's manifest pins this install. The helper's override is for tests.
 export CI_TOOLS_MANIFEST="$script_dir/../../ci-tools.yaml"
+if [ "$digest_only" = true ]; then
+  digest=$(ci_tools_digest "$row")
+  [[ $digest =~ ^[0-9a-f]{64}$ ]] || {
+    echo "::error::install-elan: the $row row of .github/ci-tools.yaml gives the digest '$digest', not 64 hex digits" >&2
+    exit 1
+  }
+  echo "digest=$digest"
+  exit 0
+fi
 stage=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/elan-init.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 tarball="$stage/$(basename "$(ci_tools_field "$row" primary)")"
