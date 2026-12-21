@@ -1415,7 +1415,8 @@ def readPullRequestMergeState (s : State) («at» : Core.Time) (p : PullRequestE
   let row := if stands then rowAt s.rows t.id (rolePlace t Reviewer) Reviewer else default
   if settled && settlementRefreshesConflict s t row pr then return true
   if !own && (!worksLinks t || !mergesInRound pr false) then return false
-  return technicalReadOwedFor s t row pr || stands && reviewedPullOwesRead «at» row pr own
+  return t.state == TaskRunning &&
+    (technicalReadOwedFor s t row pr || stands && reviewedPullOwesRead «at» row pr own)
 
 def askReadMergeState (st : Stepping) (pr : PullRequest) : Stepping :=
   (emit st { (default : Effect) with kind := EffectReadMergeState, read := ⟨pr.repo, pr.number⟩ }).2
@@ -1423,9 +1424,32 @@ def askReadMergeState (st : Stepping) (pr : PullRequest) : Stepping :=
 def readAfterReviewReport (st : Stepping) (task : String) : Stepping :=
   let (t, found) := taskOf st.s.tasks task
   let pr := st.s.pullRequest
-  if !found || !roundStands t || st.s.outOfWorkflow || pr.state != PullRequestOpen then st else
+  if !found || t.state != TaskRunning || !roundStands t || st.s.outOfWorkflow || pr.state != PullRequestOpen then st else
   let row := rowAt st.s.rows t.id (rolePlace t Reviewer) Reviewer
   if reviewedPullOwesRead st.«at» row pr true then askReadMergeState st pr else st
+def reconcileTechnicalReads (st : Stepping) (before : State) (e : Event) : Stepping := Id.run do
+  let mut st := st
+  let p := e.pullRequest.pullRequest
+  let pr := if e.pullRequest.cause == CauseChecks then
+    { p with head := before.pullRequestBefore.head, state := before.pullRequestBefore.state } else p
+  for old in before.rows do
+    let deferred := old.decision.deferred
+    if deferred.episode == 0 then continue
+    let ref := technicalReadRef before.issue old
+    let row := rowAt st.s.rows old.task old.place Reviewer
+    if row.decision.deferred.episode == ref.episode then
+      let wanted := (technicalReadTask st.s row).2
+      let moved := e.kind == EventPullRequest && pr.state != "" && pr.repo == deferred.repo &&
+        pr.number == deferred.number && !deferredFor row pr
+      if wanted && !moved && deferred.record == row.record && deferred.version == row.version then continue
+      st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
+    if !st.effects.any (fun f => f.kind == EffectClose && f.close.kind == ref.kind &&
+      f.close.subject == ref.subject && f.close.episode == ref.episode) then
+      st := mootTechnicalRead st ref
+  for ref in before.technicalReads do
+    if (technicalReadRow before ref).isNone then st := mootTechnicalRead st ref
+  return st
+
 
 def pullRequestStep (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect :=
   let (s, effects) :=
@@ -1616,6 +1640,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let phase := if rerun then (stepAt t place).1.phase else stands
   let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
   let pr := s.pullRequest
+  let mut answeredRound := 0
   -- A step that runs again in place at the merge records its pass and moves nothing, at every phase (LEGION
   -- 2026-12-17 23:31Z, point 2: "a pass records and moves nothing, a fail returns the task as R24 says"): its pass is
   -- `rerunPassed`, never `moveOn`, so the task does not leave its merge while a rerun is owed (16:27Z).
@@ -1645,6 +1670,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
+    answeredRound := (st.s.tasks.getD ti default).round
     st := clearRound st ti
     st := settleRound st ti row byCompletion «at» carried ended worked
     st := endRound st ti
@@ -1665,10 +1691,15 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     st := askReadMergeState st pr
   else if r.role == Reviewer then
     st := readAfterReviewReport st t.id
+  st := reconcileTechnicalReads st s default
+  if answeredRound != 0 then
+    st := (emit st { (default : Effect) with kind := EffectClose, close :=
+      { kind := "round", subject := roundSubject s.issue t.id, episode := answeredRound,
+        outcome := Core.Answered } }).2
   return (st.s, st.effects)
 where
   settleStep (st : Stepping) : State × List Effect :=
-    let st := settleAttestations st
+    let st := reconcileTechnicalReads (settleAttestations st) s default
     (st.s, st.effects)
 
 /-- One pass of the held starts from the stepping `st` (Go's start loop of `agentAvailable`, `agent_wait.go:245-285` on
@@ -2013,7 +2044,8 @@ def technicalReadPoint (s : State) («at» : Core.Time) (ref : WorkPoint) : Stat
   if tells then
     let r := reviewRound st.s t row «at»
     let (marked, tell) :=
-      if r.outcome != .roundStuck || r.cause != .stuckUndecided then (st, true)
+      if r.outcome != .roundStuck then (st, false)
+      else if r.cause == .stuckMergeState then markStuckMergeState st row r
       else markStuckRound st row r false
     st := marked
     if tell then
@@ -2023,28 +2055,6 @@ def technicalReadPoint (s : State) («at» : Core.Time) (ref : WorkPoint) : Stat
           why := r.reason, topic := stuckReviewerTopic s t row.place } }).2
   return (st.s, st.effects)
 
-def reconcileTechnicalReads (st : Stepping) (before : State) (e : Event) : Stepping := Id.run do
-  let mut st := st
-  let p := e.pullRequest.pullRequest
-  let pr := if e.pullRequest.cause == CauseChecks then
-    { p with head := before.pullRequestBefore.head, state := before.pullRequestBefore.state } else p
-  for old in before.rows do
-    let deferred := old.decision.deferred
-    if deferred.episode == 0 then continue
-    let ref := technicalReadRef before.issue old
-    let row := rowAt st.s.rows old.task old.place Reviewer
-    if row.decision.deferred.episode == ref.episode then
-      let wanted := (technicalReadTask st.s row).2
-      let moved := e.kind == EventPullRequest && pr.state != "" && pr.repo == deferred.repo &&
-        pr.number == deferred.number && !deferredFor row pr
-      if wanted && !moved && deferred.record == row.record && deferred.version == row.version then continue
-      st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
-    if !st.effects.any (fun f => f.kind == EffectClose && f.close.kind == ref.kind &&
-      f.close.subject == ref.subject && f.close.episode == ref.episode) then
-      st := mootTechnicalRead st ref
-  for ref in before.technicalReads do
-    if (technicalReadRow before ref).isNone then st := mootTechnicalRead st ref
-  return st
 
 def stepEvent (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
@@ -2065,7 +2075,7 @@ def step (s : State) (e : Event) : State × List Effect :=
     technicalReadPoint s e.«at» e.point
   else
     let (next, effects) := stepEvent s e
-    let reconcile := [EventReport, EventPullRequest, EventSettle, EventSettleStart, EventAwaitAgent].contains e.kind ||
+    let reconcile := [EventPullRequest, EventSettle, EventSettleStart, EventAwaitAgent].contains e.kind ||
       e.kind == EventAgentAvailable && e.agentGeneration == s.generation ||
       e.kind == EventWorkPoint && e.point.kind == "start"
     if !reconcile || effects.getLast?.any (fun f => f.kind == EffectRefuse) then (next, effects)

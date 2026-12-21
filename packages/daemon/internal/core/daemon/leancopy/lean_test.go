@@ -77,6 +77,7 @@ var technicalReads = leanlink.NewTheorems("../../lean", "Cores.Daemon.TableTechn
 	"Daemon.TechnicalReadWitness.standalone_unknown_kind_is_normal",
 	"Daemon.TechnicalReadWitness.held_review_retries_same_episode",
 	"Daemon.TechnicalReadWitness.resumed_review_expires_same_episode",
+	"Daemon.TechnicalReadWitness.clean_expiry_notice_plant",
 	"Daemon.TechnicalReadWitness.retry_request_dropped_plant")
 
 func TestLean_TechnicalReadTable(t *testing.T) {

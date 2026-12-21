@@ -272,6 +272,27 @@ theorem resumed_review_expires_same_episode :
     deliverWork after.1 1920200 = (after.1, []) := by
   decide +kernel
 
+private def expiryNoticeEvenOnClean (r : WorkflowState × List WorkflowEffect) :
+    WorkflowState × List WorkflowEffect :=
+  if r.2.isEmpty then
+    (r.1, [{ part := partWorkflow, issue := "LEG-7", table := default,
+      workflow := { (default : Effect) with kind := EffectNotice,
+        notice := { (default : Notice) with kind := NoticeReviewStuck } } }])
+  else r
+
+/-- A clean approval withdraws the wait silently. The same expiry on an undecided review tells. -/
+theorem clean_expiry_notice_plant :
+    let held := (deliverWork initial 1800200).1
+    let running := { heldReview with tasks := heldReview.tasks.map fun t => { t with state := TaskRunning } }
+    let clean := { pr with mergeState := MergeStateClean }
+    let approved := { running with pullRequest := clean, technicalReadPull := clean,
+      rows := running.rows.map fun r => { r with decision.state := DecisionApproved, decision.head := "h2" } }
+    let quiet := deliverWork { held with issues := [approved] } 1860200
+    let stuck := deliverWork { held with issues := [running] } 1860200
+    find? ref quiet.1.table.entries = none ∧ quiet.2 = [] ∧
+    expiryNoticeEvenOnClean quiet ≠ quiet ∧ expiryNoticeEvenOnClean stuck = stuck := by
+  decide +kernel
+
 private def forgetRetry (s : WorkflowState) (when_ : Time) : WorkflowState × List WorkflowEffect :=
   let r := deliverWork s when_
   (r.1, r.2.filter fun f => !(f.part == partTable && f.table.kind == "ask_point" && f.table.ref == ref))

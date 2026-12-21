@@ -129,4 +129,36 @@ theorem read_before_open_plant :
     quiet = readBeforeOpen quiet := by
   decide +kernel
 
+private def moveLastCloseFirst (effects : List Effect) : List Effect :=
+  match effects.reverse with
+  | last :: rest =>
+    if last.kind == EffectClose && last.close.kind == "round" then last :: rest.reverse else effects
+  | [] => []
+
+theorem ordinary_round_close_is_last_plant :
+    let active := { reporting with lastEffect := 7, tasks := reporting.tasks.map fun t => {t with round := 7} }
+    let effects := (step active reportAtConflict).2
+    let control := (step reporting reportAtConflict).2
+    effects.map (·.kind) = [EffectOpen, EffectReadMergeState, EffectClose] ∧
+    (effects.getLast?.map (·.close.episode)) = some 7 ∧
+    moveLastCloseFirst effects ≠ effects ∧ moveLastCloseFirst control = control := by
+  decide +kernel
+
+private def reachingReview (state : TaskState) : Stepping :=
+  { s := { reporting with pullRequest := pr,
+      tasks := reporting.tasks.map fun t => { t with state },
+      rows := [{ (default : Row) with task := "a", place := 2, role := Reviewer, commit := "h2",
+        decision.state := DecisionApproved, decision.head := "h2" }] },
+    effects := [], «at» := 200 }
+
+/-- A task can keep the review place after passing. The old place-only guard would ask again. -/
+theorem passed_review_read_plant :
+    let running := reachingReview TaskRunning
+    let passed := reachingReview TaskPassed
+    let planted := { passed with s.tasks := passed.s.tasks.map fun t => { t with state := TaskRunning } }
+    (readAfterReviewReport running "a").effects.map (·.kind) = [EffectReadMergeState] ∧
+    (readAfterReviewReport passed "a").effects = [] ∧
+    (readAfterReviewReport planted "a").effects = (readAfterReviewReport running "a").effects := by
+  decide +kernel
+
 end Workflow.Witnesses.TechnicalRead

@@ -455,35 +455,33 @@ def toldFindings (d : ReviewDecision) (head : String) : List StuckTold :=
   else if d.told.length == 0 && d.toldState != "" then [{ state := d.toldState, hold := "" }]
   else d.told
 
-def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String) : Stepping := Id.run do
-  let mut st := st
-  let mut row := row
-  let mut d := row.decision
-  if r.other > 0 then
-    d := (st.s.linked.getD (r.other - 1) default).decision
-  let mut finding : StuckTold := { state := r.state, hold := "" }
-  if r.hold != "" then
-    finding := { state := "", hold := r.hold }
+/-- Remember a new merge-state finding without choosing how to tell it. -/
+def markStuckMergeState (st : Stepping) (row : Row) (r : Round) : Stepping × Bool :=
+  let d := if r.other > 0 then (st.s.linked.getD (r.other - 1) default).decision else row.decision
+  let finding : StuckTold := if r.hold == "" then ⟨r.state, ""⟩ else ⟨"", r.hold⟩
   let findings := toldFindings d r.head
-  if findings.contains finding then
-    return st
+  if findings.contains finding then (st, false)
+  else
+    let d := { d with toldHead := r.head, toldState := r.state, told := findings ++ [finding] }
+    if r.other > 0 then
+      let linked := st.s.linked
+      ({ st with s.linked := linked.set (r.other - 1)
+        { linked.getD (r.other - 1) default with decision := d } }, true)
+    else
+      ({ st with s.rows := putRow st.s.rows { row with decision := d } }, true)
+
+def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String) : Stepping := Id.run do
+  let (marked, fresh) := markStuckMergeState st row r
+  if !fresh then return marked
+  let mut st := marked
   let reviewer := reviewerClaim st.s t
   if reviewer != "" && isIssueKey st.s.issue then
     st := (emit st { (default : Effect) with
       kind := EffectRoleMessage
       message := { «to» := reviewer, role := Reviewer, body := stuckRoleMessageWords r.reason } }).2
-  d := { d with toldHead := r.head, toldState := r.state, told := findings ++ [finding] }
-  if r.other > 0 then
-    let linked := st.s.linked
-    st := { st with s.linked := linked.set (r.other - 1) { linked.getD (r.other - 1) default with decision := d } }
-  else
-    row := { row with decision := d }
-    st := { st with s.rows := putRow st.s.rows row }
-  st := (emit st { (default : Effect) with
-    kind := EffectNotice
-    notice := { (default : Notice) with
-      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := by_, why := r.reason } }).2
-  return st
+  return (emit st { (default : Effect) with kind := EffectNotice, notice :=
+    { (default : Notice) with to := st.s.owner, kind := NoticeReviewStuck, task := t.id,
+      place := t.«at», summary := by_, why := r.reason } }).2
 
 /-! ## What a round attests -/
 
@@ -693,21 +691,14 @@ def roundDue (st : Stepping) (ti : Nat) : Bool :=
   let t := st.s.tasks.getD ti default
   t.state == TaskRunning && t.wait == "" && st.s.owed.all (fun o => o.task != t.id)
 
-/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570), with INFRA-6532 spec R7 revised 2026-12-19: a
-reviewer's completion whose review round answers nothing, its task running at its review, waiting for nothing, owed to
-no one, its round standing (`roundStands`) and not waiting on GitHub (`roundWaits`), emits the round effect
-(`roundEffect`) and records its id as the task's `round`. The composed route opens the round obligation on it (LEGION
-2026-12-19 07:21:25Z, `Daemon.coreEffect`: kind round, subject `roundSubject`, the effect's id its episode, the start
-limit, the issue's owner, its architect, told at its points), closes it `answered` at the reviewer's next report, which
-clears the task's `round` (`clearRound`; `Daemon.answerRound`), and ends it at the core's round moot (`endRound`,
-`rejoinAttester`). A round that waits on GitHub asks none: it holds no obligation, and its next move is GitHub's answer,
-which the engine asks (`askMergeState`; CoreDeletions-2's 4acf7572 deleted the core's ask); nor does a completion with
-no round standing (a rerun at the merge of a review-phase step of another role). `settleRound` calls it at each exit
-that moves no task, through `roundOpens`. -/
-def openRound (st : Stepping) (ti : Nat) (worked : StepRecord) : Stepping :=
+/-- Time an unanswered review that stands, runs free and does not wait on GitHub. -/
+def openRound (st : Stepping) (ti : Nat) (_worked : StepRecord) : Stepping :=
   let t := st.s.tasks.getD ti default
   if roundDue st ti && roundStands t && !roundWaits st.s t then
-    let (id, st) := emit st (roundEffect t worked)
+    let id := st.s.lastEffect + 1
+    let (_, st) := emit st { (default : Effect) with kind := EffectOpen,
+      «open» := { kind := "round", subject := roundSubject st.s.issue t.id, episode := id,
+        owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 } }
     { st with s.tasks := putTask st.s.tasks ti { t with round := id } }
   else st
 
