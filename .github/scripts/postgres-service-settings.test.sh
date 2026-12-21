@@ -310,7 +310,7 @@ source_repo=$work/source
 copy_in_source=$source_repo/.github/scripts/postgres-service-settings.sh
 mkdir -p "$source_repo/.github/scripts"
 fixture_git init -q "$source_repo"
-cp "$script" "$copy_in_source"
+cp "$script" "$copy_in_source" && chmod u+w "$copy_in_source" || exit 1
 fixture_git -C "$source_repo" add .github/scripts/postgres-service-settings.sh
 fixture_git -C "$source_repo" commit -q -m A
 rev_a=$(fixture_git -C "$source_repo" rev-parse HEAD)

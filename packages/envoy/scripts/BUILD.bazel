@@ -1,3 +1,4 @@
+load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
@@ -5,6 +6,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load(":defs.bzl", "dispatch_release_build", "dispatch_release_source")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of
@@ -738,6 +740,8 @@ harness_test(
     ],
 )
 
+# resources:memory: its processes held 1,688 MB at once (run 50601219288's test-arm64 (10), its
+# leg's `ci-leg: machine` line at 08:31:35Z), with a tenth more (INFRA-6469).
 # keep
 harness_test(
     name = "forced_order_linked_test",
@@ -774,6 +778,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:1900",
     ],
 )
 
@@ -850,6 +855,8 @@ go_srcs(
 # stack. dev-stack.sh builds the stack's nine commands with the host go and runs them on the job's
 # Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout: no-sandbox. Its data is those
 # commands' sources (go_srcs) and the scripts it sources.
+# resources:memory: its processes held 1,797 MB at once (run 50601219288's test-arm64 (3), its
+# leg's `ci-leg: machine` line at 08:28:34Z), with a tenth more (INFRA-6469).
 # keep
 harness_test(
     name = "callout_check_stack_test",
@@ -866,6 +873,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:2000",
     ],
 )
 
@@ -966,9 +974,9 @@ exports_files(
 )
 
 # What a two-build target runs to prepare an earlier Dispatch build in a directory of its own
-# (dispatch-build-prepare.sh): the script, the build script it runs, and the pins of the
-# first-rollout and base builds, which .github/workflows/ci-caches.yaml's dispatch-builds fill reads
-# too (.github/scripts/dispatch-build-pin.sh). The two-build scenarios of
+# (dispatch-build-prepare.sh, the previous or the first-rollout build): the script, the build script
+# it runs, and the pins file, which .github/workflows/ci-caches.yaml's dispatch-builds fill reads too
+# (dispatch-build-prepare.sh resolve). The newest-release scenario of
 # //packages/envoy/cmd/dispatch (dispatch_build_test, defs.bzl), the cross-build pair and the
 # multiprocess target of //packages/dispatch, and the two builders below run it from the checkout.
 filegroup(
@@ -1012,9 +1020,10 @@ sh_binary(
 # previous build of TWO_BUILDS_PREVIOUS where a release dispatch names one). Their file inputs are
 # the scripts and the pins: the commits they build are older than the checkout, and the build reads
 # their trees out of git history, not the checkout's files. release-comparison: the release route's
-# population (a two-builds-previous dispatch). merge-group-placement: the two ran only in the
-# dispatch-two-builds jobs, in the merge group and never on a pull request, before the graph chose
-# CI's work, and keep that placement, which is no hold.
+# population (a two-builds-previous dispatch). merge-group-excluded: nothing reads what they
+# prepare, and the browser cross-build pair of //packages/dispatch runs the same preparation in the
+# merge group, so the scheduled run and the release route run them.
+# resources:memory: each build's own, beside it in the list below.
 [
     step_test(
         name = "dispatch_%s_build" % build.replace("-", "_"),
@@ -1028,21 +1037,25 @@ sh_binary(
         deadline = 1800,
         env_inherit = inherit,
         tags = [
-            "merge-group-placement",
+            "merge-group-excluded",
             "no-cache",
             "no-sandbox",
             "release-comparison",
             "requires-network",
+            "resources:memory:%d" % memory,
             "x86_64",
         ],
     )
-    for build, inherit in [
+    for build, inherit, memory in [
         (
             "first-rollout",
             [
                 "DISPATCH_BUILD_CACHE",
                 "LEGION_BASE_SHA",
             ],
+            # Its processes held 2,433 MB at once (run 50592398535's test-x86_64 (3), its leg's
+            # `ci-leg: machine` line at 06:50:00Z), with a tenth more (INFRA-6469).
+            2700,
         ),
         (
             "previous",
@@ -1051,7 +1064,46 @@ sh_binary(
                 "LEGION_BASE_SHA",
                 "TWO_BUILDS_PREVIOUS",
             ],
+            # Its processes held 3,531 MB at once (run 50592398535's test-x86_64 (3), its leg's
+            # `ci-leg: machine` line at 06:51:17Z), with a tenth more (INFRA-6469).
+            3900,
         ),
+    ]
+]
+
+# The releases the cacheable two-build targets of //packages/envoy/cmd/dispatch hold, each the
+# directory build-dispatch-build.sh writes for the commit dispatch-build-pins.txt pins: the previous
+# release, which release-envoy-listener.yaml's release_publish moves on the branch release-pin, the
+# first-rollout release, the keyed-write rollback build, the rank-first build and the base release.
+# Each commit is fetched first, with its install and its Go modules (dispatch_release_source, the
+# one action that reads the network), and refused there unless it is a commit of main at or after
+# the floor release (FLOOR_COMMIT), then built from that alone with no network
+# (dispatch_release_build). The remote cache keeps both, so a run fetches and builds one only when
+# its pin moves or the script or the pinned Go and Bun change.
+# Both are manual, so `bazel build //...` on a machine with no warm cache runs no fetch; the tests
+# that hold them build them all the same.
+[
+    [
+        dispatch_release_source(
+            name = "dispatch_%s_release_source" % build,
+            commit = PINS[pin],
+            floor = PINS["FLOOR_COMMIT"],
+            remote = "https://github.com/cybermonklabs/legion.git",
+            tags = ["manual"],
+        ),
+        dispatch_release_build(
+            name = "dispatch_%s_release" % build,
+            source = ":dispatch_%s_release_source" % build,
+            tags = ["manual"],
+            visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+        ),
+    ]
+    for build, pin in [
+        ("base", "BASE_COMMIT"),
+        ("first_rollout", "FIRST_ROLLOUT_COMMIT"),
+        ("previous", "PREVIOUS_RELEASE_COMMIT"),
+        ("rank_first", "RANK_FIRST_COMMIT"),
+        ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),
     ]
 ]
 
