@@ -923,6 +923,18 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      # Restore only on the leg that declares this cache, never on the cold comparison.
+      # why: .github/ci-notes/ci-job-worker-image.md#how-ci-reuses-the-tar-compile
+      - id: worker-tar-cache
+        if: steps.restores.outputs.worker-tar-cache == 'true' && !inputs.fresh && env.CI_DAILY_PAIR != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-tar-cache
+          key: worker-tar-v1-${{ runner.arch }}-${{ hashFiles('packages/daemon/docker/worker.Dockerfile', 'packages/daemon/docker/tar/apply-patches.sh', 'packages/daemon/docker/tar/patches/**', '.dockerignore') }}
+          restore-keys: worker-tar-v1-${{ runner.arch }}-
+      - name: Give the worker image build its restored tar cache
+        if: steps.worker-tar-cache.outputs.cache-matched-key != ''
+        run: echo "LEGION_WORKER_TAR_CACHE=$RUNNER_TEMP/worker-tar-cache" >> "$GITHUB_ENV"
       - name: Pull the test container images
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/pull-test-images

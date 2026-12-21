@@ -13,7 +13,7 @@ CI builds packages/daemon/docker/worker.Dockerfile through its Bazel target,
 four build arguments and no push, tagged `x86_64`.
 It is also tagged `requires-network` (and `no-sandbox`), which makes it `external`, so Bazel never serves its result from the cache.
 A `test-x86_64` leg builds it in every merge group, train and daily run, and on a dispatch of `main` or of `test-x86_64`, whatever the change, and never on a pull request, which leaves out every `external` test ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
-The Dockerfile's last step runs `legion probe-image` on the image it built, so a build that ends is a probed image.
+The Dockerfile probes the image it built and then scans the completed filesystem for browser payloads.
 ci.yaml no longer calls worker-image.yaml: that workflow is the publishing build, which
 `release.yaml` calls on a push to main and a dispatch of worker-image.yaml runs on any branch, and
 neither ci.yaml route pushes or attests an image.
@@ -358,6 +358,20 @@ On 2026-10-28 main alone held 10.44 GB, 5.97 GB of it buildkit blobs, mostly thi
 That exceeded the repository's limit, so main evicted its own entries.
 The Envoy listener measured 136.8 MB a run with `mode=min` against 1.6 GB with `mode=max`.
 `ignore-error=true` keeps a failed cache export from failing the build that pushed the image a release pins, since the cache only saves time.
+
+## How CI reuses the tar compile
+
+After a push to `main`, the CI caches workflow builds the `tar` stage and saves the BuildKit export. It
+does not build or publish an image. The export stops after patching and compiling GNU tar
+and passing its upstream suite, before the checks that use the running kernel.
+
+The x86-64 leg that selects the worker image restores the export, except on cold
+runs. The archive key finds a candidate; BuildKit decides which layers match the
+current build. A changed builder, source pin, compile command or bound patch file
+forces the affected steps to run again. With no archive, the same build runs from
+source. The restored cache cannot supply the tar kernel and rename checks, the
+Debian tar negative control, the installed-tar gate, or any final-image layer.
+The publishing workflow does not read this archive.
 
 ## The image target beside the build
 

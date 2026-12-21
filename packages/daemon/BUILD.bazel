@@ -125,6 +125,7 @@ step_test(
     deadline = 3600,
     env_inherit = [
         "HOME",
+        "LEGION_WORKER_TAR_CACHE",
         "PI_ENVOY_VERSION",
         "PI_LEGION_VERSION",
     ],
