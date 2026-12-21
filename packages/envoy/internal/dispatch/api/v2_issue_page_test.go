@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -112,12 +113,18 @@ func v2PageRelationNamed(name string) (v2PageRelation, bool) {
 
 // The terms a request's statements may read for the issues it tests rather than for its page:
 // v2PageTestedChains walk the parent links of the issues a priority= or advances= request tests,
-// down from the issues a priority comes from or up from the issues tested (issues), and
-// v2PageTestedAdvances read the advances relations of the issues an advances= request
-// tests (priority_tuples). v2PageItemChains walk up those of a page's items, whose components,
-// repository, priority and advances relations they resolve.
+// down from the issues a priority comes from or up from the issues tested (issues), and, for a
+// reader who may not read every project, find its cut roots, the issues it may read whose parent it
+// may not, and walk down from them to the issues whose stored value the cut takes away
+// (v2_cut_roots, advances_tainted, priority_tainted); v2PageTestedAdvances read the advances
+// relations of the issues an advances= request tests (priority_tuples). v2PageItemChains walk up
+// those of a page's items, whose components, repository, priority and advances relations they
+// resolve.
 var (
-	v2PageTestedChains   = []string{"priority_descent", "advances_spread", "advances_above", "filter_chain"}
+	v2PageTestedChains = []string{
+		"priority_descent", "advances_spread", "advances_above", "filter_chain",
+		"v2_cut_roots", "advances_tainted", "priority_tainted",
+	}
 	v2PageTestedAdvances = []string{"advances_relations", "filter_advances_current"}
 	v2PageItemChains     = []string{"subjects_chain", "comp_chain", "repo_chain", "advances_chain", "priority_resolved_chain"}
 )
@@ -482,8 +489,9 @@ type v2StatementPlan struct {
 }
 
 // readV2StatementPlans runs statement on database under the plan made for its arguments and under
-// the generic plan, as the scan helper does (analyzeStatementsIssuesScans), and answers both.
-func readV2StatementPlans(t *testing.T, database *store.Store, statement speedStatement) []v2StatementPlan {
+// the generic plan, each after the `set local` statements of settings (none: the planner's default
+// settings), as the scan helper does (analyzeStatementsIssuesScans), and answers both.
+func readV2StatementPlans(t *testing.T, database *store.Store, statement speedStatement, settings ...string) []v2StatementPlan {
 	t.Helper()
 	ctx := t.Context()
 	read := func(kind string, plan json.RawMessage) v2StatementPlan {
@@ -503,7 +511,7 @@ func readV2StatementPlans(t *testing.T, database *store.Store, statement speedSt
 		}
 		return v2StatementPlan{kind: kind, nodes: nodes, terms: terms, outline: explaintest.Outline(t, plan)}
 	}
-	plans := []v2StatementPlan{read("custom", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.sql, nil, statement.arguments...))}
+	plans := []v2StatementPlan{read("custom", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.sql, settings, statement.arguments...))}
 	if len(statement.arguments) == 0 {
 		return plans
 	}
@@ -513,7 +521,7 @@ func readV2StatementPlans(t *testing.T, database *store.Store, statement speedSt
 	}
 	defer connection.Release()
 	parameters, literals := sqlParamsAndLiterals(t, statement.arguments)
-	return append(plans, read("generic", explaintest.AnalyzedGenericPlan(t, ctx, connection, "v2_page_generic", statement.sql, parameters, literals)))
+	return append(plans, read("generic", explaintest.AnalyzedGenericPlan(t, ctx, connection, "v2_page_generic", statement.sql, parameters, literals, settings...)))
 }
 
 // v2TextNames names each text the /api/v2 builder writes by its inventory name
@@ -745,13 +753,30 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 
 // One page of each form of c-v2-tenfold's mix, the filtered ones (ancestor=, key=, ref=,
 // changed_after=) among them, on both routes (ref= across every project alone, as only that route
-// takes it), on Production's corpus as person-0, each statement it sent run again under the plan
-// made for its arguments and under the generic plan: no statement reads a row of a relation of an
-// item's summary (v2PageRelations), its components and its advances relations among them, but the
-// page's items' own and, for the chained ones, those of the issues above them, nor more children
-// than the page's items have, nor more of its items' own rows than the page holds where it reads
-// for them, nor more blockers' rows than its items have, nor more issues up their parent chains
-// than those chains hold; and the walks up the parent chains of the issues a request tests, and the
+// takes it), on Production's corpus as person-0, who may read every project; and one page of the
+// changed_after=, priority=, advances= and advances= own= forms on both routes on AccessTree's
+// corpus, with the fills of priority_members and issue_resolved recorded not done and recorded
+// done, as each of three readers who may read PA and not PB, the private project, whose chains the
+// walks cut at PB and whose cut roots the stored texts read (v2ReaderCuts): a personal token of
+// person-1, which names no project and so reads no private one, though person-1 is on PB's access
+// list; person-2, a full member whom PB's access list does not name; and person-11
+// (issuelistseed.LargestProjectReader), a restricted member on PA's access list alone. With the
+// fills done, the first page of priority= and advances= reads the cut roots (v2_cut_roots), and
+// every statement that reads them binds a reader who takes the arm that reads them from the
+// children of PB's issues, which number fewer than PA's (v2ReaderCutsFromHidden); AccessTree is
+// read with the fills done once more after PB's next_number is raised past every project's
+// together, where each such statement binds a reader who takes the arm that reads them from the
+// parents of the issues it may read (v2ReaderCutsFromSeen), as Tenfold's walk reader does. The run
+// with the fills not done holds no arm, as only the stored texts, which a server sends once the
+// fills read done, read the cut roots. Each statement a page sent is run again under the plan made
+// for its arguments and under the generic plan, on AccessTree's corpus with sequential scans off,
+// as its relations are small enough that the planner reads them whole however a statement is
+// written: no statement reads a row of a relation of an item's summary (v2PageRelations), its
+// components and its advances relations among them, but the page's items' own and, for the chained
+// ones, those of the issues above them, nor more children than the page's items have, nor more of
+// its items' own rows than the page holds where it reads for them, nor more blockers' rows than its
+// items have, nor more issues up their parent chains than those chains hold; and the walks up the
+// parent chains of the issues a request tests, and down from a cut reader's cut roots, and the
 // advances relations of those issues, read a row only under priority= and advances=, whose answer
 // an issue above decides. Each bound is what the corpus holds for the page (v2PageScope). Each form
 // is read once more at its first page past the end, which holds no issue (for changed_after=, after
@@ -764,52 +789,225 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 // components of a filtered issue it then drops, which carried the total of the page.
 func TestNoV2PageStatementReadsAnIssueOutsideItsPage(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	database, corpus := openSeededCorpus(t, issuelistseed.Production)
+	t.Run("production as its pinner, who may read every project", func(t *testing.T) {
+		t.Parallel()
+		run := newV2PageStatementRun(t, issuelistseed.Production, false, nil)
+		run.hold(t, slices.Concat(v2PageForms(run.corpus), v2PageFilteredForms(run.corpus)), v2PageBrowser(run.corpus.PinnedBy))
+	})
+	for _, tree := range []struct {
+		name   string
+		filled bool
+		// numbered raises PB's next_number past the sum of every project's, so a reader who may
+		// not read PB may read fewer numbered issues than it may not.
+		numbered bool
+		cutRoots string
+	}{
+		{"access-tree with the fills done false", false, false, ""},
+		{"access-tree with the fills done true", true, false, v2ReaderCutsFromHidden},
+		{"access-tree with the fills done true and PB numbered past every project", true, true, v2ReaderCutsFromSeen},
+	} {
+		t.Run(tree.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			run := newV2PageStatementRun(t, issuelistseed.AccessTree, true, func(database *store.Store, corpus issuelistseed.Corpus) {
+				recordV2ChainFills(t, database, tree.filled)
+				if err := issuelistseed.WriteLargestProjectReader(ctx, database.Pool, corpus); err != nil {
+					t.Fatalf("write %s on %s: %v", issuelistseed.LargestProjectReader, corpus.LargestProject, err)
+				}
+				if tree.numbered {
+					if _, err := database.Pool.Exec(ctx, `update projects set next_number = next_number + (select sum(next_number) from projects) where key = $1`, corpus.PrivateProject); err != nil {
+						t.Fatalf("number more issues in %s: %v", corpus.PrivateProject, err)
+					}
+				}
+			})
+			run.cutRoots = tree.cutRoots
+			c := run.corpus
+			for _, reader := range []struct {
+				login string
+				sees  []string
+			}{{c.Outsider, []string{c.PublicProject}}, {issuelistseed.LargestProjectReader, []string{c.LargestProject}}} {
+				if sees := v2PageReadableProjects(t, run.database, reader.login); !slices.Equal(sees, reader.sees) {
+					t.Fatalf("%s may read %v, want %v alone", reader.login, sees, reader.sees)
+				}
+			}
+			token := v2PageToken(t, run.rig.handler, c.Member)
+			counted := httptest.NewRecorder()
+			run.rig.handler.ServeHTTP(counted, token(t, "/api/v2/issues?limit=1"))
+			if counted.Code != http.StatusOK {
+				t.Fatalf("GET /api/v2/issues with a personal token of %s: status=%d body=%.300s", c.Member, counted.Code, counted.Body.String())
+			}
+			var public int
+			if err := run.database.Pool.QueryRow(ctx, `select count(*) from issues where project_key = $1`, c.PublicProject).Scan(&public); err != nil {
+				t.Fatalf("count the issues of %s: %v", c.PublicProject, err)
+			}
+			if total := decodeV2IssueListPage(t, counted).Total; total == nil || *total != public {
+				t.Fatalf("a personal token of %s counts %v issues across every project, want the %d of %s alone", c.Member, total, public, c.PublicProject)
+			}
+			var forms []v2PageForm
+			for _, form := range slices.Concat(v2PageForms(c), v2PageFilteredForms(c)) {
+				if form.chains || form.filtered.ChangedAfter {
+					forms = append(forms, form)
+				}
+			}
+			for _, reader := range []struct {
+				name    string
+				request v2PageRequest
+			}{
+				{"a personal token of " + c.Member, token},
+				{c.Outsider + ", whom " + c.PrivateProject + "'s access list does not name", v2PageBrowser(c.Outsider)},
+				{issuelistseed.LargestProjectReader + ", on " + c.LargestProject + "'s access list alone", v2PageBrowser(issuelistseed.LargestProjectReader)},
+			} {
+				t.Run(reader.name, func(t *testing.T) { run.hold(t, forms, reader.request) })
+			}
+		})
+	}
+}
+
+// v2PageStatementRun is a server of TestNoV2PageStatementReadsAnIssueOutsideItsPage over a corpus,
+// whose rig records each statement a request sends, with the corpus's issues and its newest event,
+// the settings each statement's plans are made under (readV2StatementPlans), and cutRoots, the
+// server's gate of the arm of v2_cut_roots that each statement reading it takes for the run's
+// readers (v2ReaderCutsFromHidden or v2ReaderCutsFromSeen), "" for a run that holds no arm.
+type v2PageStatementRun struct {
+	rig         *v2IssueScanRig
+	database    *store.Store
+	corpus      issuelistseed.Corpus
+	issues      map[string]storedIssueMeta
+	newestEvent int64
+	settings    []string
+	cutRoots    string
+}
+
+// newV2PageStatementRun is a run over a database holding profile (openSeededCorpus), whose
+// listener stand-in lists one live session holding v2PageLiveRole. write, where not nil, writes
+// what the run reads on that database before the server's first read and the vacuum
+// (vacuumV2PageCorpus). disableSeqScan plans each statement with sequential scans off, for a corpus
+// whose relations are small enough that the planner reads them whole however a statement is
+// written (explaintest.AnalyzedPlan).
+func newV2PageStatementRun(t *testing.T, profile issuelistseed.Profile, disableSeqScan bool, write func(*store.Store, issuelistseed.Corpus)) v2PageStatementRun {
+	t.Helper()
+	database, corpus := openSeededCorpus(t, profile)
 	roster := &fakeRoster{}
 	roster.set(v2PageLiveSession, v2PageLiveRole)
-	rig := newV2IssueScanRig(t, database, testServerOptions{envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held()}, false)
+	rig := newV2IssueScanRig(t, database, testServerOptions{envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held()}, disableSeqScan)
+	if write != nil {
+		write(database, corpus)
+	}
 	vacuumV2PageCorpus(t, database)
-	issues := loadStoredIssues(t, database)
-	var newestEvent int64
-	if err := database.Pool.QueryRow(ctx, `select coalesce(max(last_event_id), 0) from issue_last_event`).Scan(&newestEvent); err != nil {
+	run := v2PageStatementRun{rig: rig, database: database, corpus: corpus, issues: loadStoredIssues(t, database)}
+	if disableSeqScan {
+		run.settings = []string{"set local enable_seqscan = off"}
+	}
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(last_event_id), 0) from issue_last_event`).Scan(&run.newestEvent); err != nil {
 		t.Fatalf("read the corpus's newest event: %v", err)
 	}
-	for _, route := range v2PageRoutes(corpus) {
-		for _, form := range slices.Concat(v2PageForms(corpus), v2PageFilteredForms(corpus)) {
+	return run
+}
+
+// v2PageRequest is the request of target as one reader sends it.
+type v2PageRequest func(t *testing.T, target string) *http.Request
+
+// v2PageBrowser is login's request, in its identity header.
+func v2PageBrowser(login string) v2PageRequest {
+	return func(t *testing.T, target string) *http.Request {
+		return newDispatchRequest(t, http.MethodGet, target, nil, login)
+	}
+}
+
+// v2PageToken is the request of a personal token minted on handler for login, which names no
+// project, sent with the token as agentRequest sends it.
+func v2PageToken(t *testing.T, handler http.Handler, login string) v2PageRequest {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "v2-page-" + login}, login)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("mint a personal token for %s: status=%d body=%s", login, response.Code, response.Body.String())
+	}
+	token := decodeBody[struct {
+		Token string `json:"token"`
+	}](t, response).Token
+	return func(t *testing.T, target string) *http.Request {
+		request := newDispatchRequest(t, http.MethodGet, target, nil, "")
+		request.Header.Set("Authorization", "Bearer "+token)
+		return request
+	}
+}
+
+// hold reads, as request builds each, the first page of each of forms on each route of the run's
+// corpus (ref= across every project alone) and holds every plan of every statement it sent to the
+// page's scope (v2PageScope.hold); then its first page past the end, after the corpus's newest
+// event for changed_after= and past the first page's total for any other form, which must hold no
+// issue, and every plan of every statement that page sent to the scope of no issue. Where the run
+// holds an arm of v2_cut_roots, the first page of priority= and advances= reads the cut roots, and
+// each statement of either page that reads them takes that arm (holdCutRoots).
+func (run v2PageStatementRun) hold(t *testing.T, forms []v2PageForm, request v2PageRequest) {
+	t.Helper()
+	for _, route := range v2PageRoutes(run.corpus) {
+		for _, form := range forms {
 			if form.across && route.project != "" {
 				continue
 			}
-			target := route.target(form, v2PageLimit, 0, corpus.ChangedAfter)
-			response, report := rig.measureRequest(t, newDispatchRequest(t, http.MethodGet, target, nil, corpus.PinnedBy))
+			target := route.target(form, v2PageLimit, 0, run.corpus.ChangedAfter)
+			response, report := run.rig.measureRequest(t, request(t, target))
 			first := decodeV2IssueListPage(t, response)
 			var page []string
 			for _, item := range first.Items {
 				page = append(page, item.Key)
 			}
-			scope := newV2PageScope(t, database, issues, page)
+			t.Logf("%s: %d issues, %d statements", target, len(page), len(report.Statements))
+			scope := newV2PageScope(t, run.database, run.issues, page)
+			cut := false
 			for _, statement := range report.Statements {
-				for _, plan := range readV2StatementPlans(t, database, statement) {
+				cut = run.holdCutRoots(t, target, statement) || cut
+				for _, plan := range readV2StatementPlans(t, run.database, statement, run.settings...) {
 					scope.hold(t, target, form, plan)
 				}
 			}
-			past := route.target(form, v2PageLimit, 0, newestEvent)
+			if run.cutRoots != "" && form.chains && !cut {
+				t.Errorf("%s sent no statement that reads its reader's cut roots (v2_cut_roots)", target)
+			}
+			past := route.target(form, v2PageLimit, 0, run.newestEvent)
 			if !form.filtered.ChangedAfter {
 				past = route.target(form, v2PageLimit, (*first.Total/v2PageLimit+1)*v2PageLimit, 0)
 			}
-			response, report = rig.measureRequestThatMayReadNothing(t, newDispatchRequest(t, http.MethodGet, past, nil, corpus.PinnedBy))
+			response, report = run.rig.measureRequestThatMayReadNothing(t, request(t, past))
 			if items := decodeV2IssueListPage(t, response).Items; len(items) != 0 {
 				t.Errorf("%s, a page past the end, answered %d issues", past, len(items))
 				continue
 			}
-			none := newV2PageScope(t, database, issues, nil)
+			none := newV2PageScope(t, run.database, run.issues, nil)
 			for _, statement := range report.Statements {
-				for _, plan := range readV2StatementPlans(t, database, statement) {
+				run.holdCutRoots(t, past, statement)
+				for _, plan := range readV2StatementPlans(t, run.database, statement, run.settings...) {
 					none.hold(t, past, form, plan)
 				}
 			}
 		}
 	}
+}
+
+// holdCutRoots answers whether statement reads its reader's cut roots (v2_cut_roots), as each
+// stored text does, and where it does fails t unless the visibility argument it binds ($19) passes
+// the run's cutRoots: the server's own gate of that arm, which reads no column of the statement's
+// rows, so the arm it passes is the one the statement runs.
+func (run v2PageStatementRun) holdCutRoots(t *testing.T, target string, statement speedStatement) bool {
+	t.Helper()
+	if !strings.Contains(statement.sql, "v2_cut_roots as (") {
+		return false
+	}
+	if run.cutRoots == "" {
+		return true
+	}
+	if len(statement.arguments) < 19 {
+		t.Fatalf("%s: a statement that reads v2_cut_roots binds %d arguments, want the reader's visibility at $19", target, len(statement.arguments))
+	}
+	var takes bool
+	if err := run.database.Pool.QueryRow(t.Context(), `select `+strings.ReplaceAll(run.cutRoots, "$19", "$1"), statement.arguments[18]).Scan(&takes); err != nil {
+		t.Fatalf("%s: read the arm of v2_cut_roots its statement takes: %v", target, err)
+	}
+	if !takes {
+		t.Errorf("%s: a statement that reads v2_cut_roots binds a reader (%s) who does not take the run's arm of it", target, statement.arguments[18])
+	}
+	return true
 }
 
 // v2PageScope is what a page's statements may read: of each relation of v2PageRelations the rows
