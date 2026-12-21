@@ -56,6 +56,9 @@ type overrides struct {
 	environ []string
 	// orphanSweep is how often orphans are reconciled; zero is orphanSweepInterval.
 	orphanSweep time.Duration
+	// contractDeclaration is how often the daemon declares its contract to Dispatch again after the
+	// boot's whoami (declareContract); zero is contractDeclarationEvery.
+	contractDeclaration time.Duration
 	// outboxSweep is how often the outbox sweeps its lanes (outbox.sweepEvery, which attach hands
 	// it); zero is outboxLease.
 	outboxSweep time.Duration

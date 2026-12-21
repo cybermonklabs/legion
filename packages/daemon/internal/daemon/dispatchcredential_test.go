@@ -70,10 +70,11 @@ func mintsTheDaemonsToken(int64) (int, map[string]any) {
 	}
 }
 
-// credentialRequest is one request as credentialDispatch received it.
+// credentialRequest is one request as credentialDispatch received it, at the time it arrived.
 type credentialRequest struct {
 	method, target, body string
 	header               http.Header
+	at                   time.Time
 }
 
 // credentialDispatch is a stand-in for Dispatch: GET /api/v1/whoami answers whoami, the issue list
@@ -91,7 +92,7 @@ func newCredentialDispatch(t *testing.T, whoami map[string]any) *credentialDispa
 	d.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		d.mu.Lock()
-		d.requests = append(d.requests, credentialRequest{method: r.Method, target: r.URL.String(), body: string(body), header: r.Header.Clone()})
+		d.requests = append(d.requests, credentialRequest{method: r.Method, target: r.URL.String(), body: string(body), header: r.Header.Clone(), at: time.Now()})
 		d.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -147,7 +148,7 @@ func brokerConfig(url string) config.Config {
 // settledDispatch is the Dispatch transport boot settles for cfg (settleCredentials), with no Envoy
 // bearer and no release: what openWorkflow's client sends through.
 func settledDispatch(ctx context.Context, cfg config.Config, getenv func(string) string, log *slog.Logger) (http.RoundTripper, error) {
-	settled, err := settleCredentials(ctx, cfg, "", "", getenv, log)
+	settled, err := settleCredentials(ctx, cfg, "", "", 0, getenv, log)
 	return settled.dispatch, err
 }
 
@@ -373,6 +374,49 @@ func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
 		if !sent[request] {
 			t.Errorf("Dispatch received no %s; it received %v", request, slices.Sorted(maps.Keys(sent)))
 		}
+	}
+}
+
+// The daemon declares its contract to Dispatch again each period after the boot's whoami
+// (declareContract): a GET /api/v1/whoami with the boot's credential and client, so with the
+// daemon's own contract and its broker token under DPoP beside a proof, and no other request
+// beside it. A paused or idle daemon sends nothing else, and Dispatch's list gate reads the
+// contract it last recorded of each daemon, from the daemon's own requests alone. The credential
+// settles as the boot settles it, with a period of 100 ms, against a stand-in that records each
+// request; the test sends none of its own. The next whoami comes no sooner than one period after
+// the boot's, and the wait for it is many periods, so a loaded runner's late tick still counts.
+// The faults are a boot that declares once, where no second whoami ever comes, and a repeat
+// through a client without the boot's credential, which Dispatch takes from no daemon.
+func TestTheDaemonDeclaresItsContractAgainEachPeriod(t *testing.T) {
+	t.Parallel()
+	const period = 100 * time.Millisecond
+	broker := newCredentialBroker(t, mintsTheDaemonsToken)
+	dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
+	if _, err := settleCredentials(t.Context(), brokerConfig(dispatchServer.URL), "", "", period, getenvOf(podIdentity(t, broker.url)), quietLogger()); err != nil {
+		t.Fatalf("settle the daemon's credentials: %v", err)
+	}
+	for wait := time.Now().Add(50 * period); len(dispatchServer.received()) < 2 && time.Now().Before(wait); {
+		time.Sleep(period / 10)
+	}
+	requests := dispatchServer.received()
+	if len(requests) < 2 {
+		t.Fatalf("Dispatch received %d requests in %s, want the boot's whoami and a second one each %s", len(requests), 50*period, period)
+	}
+	want := strconv.Itoa(api.DaemonAPIVersion())
+	for _, request := range requests {
+		if request.method+" "+request.target != "GET /api/v1/whoami" {
+			t.Errorf("Dispatch received %s %s, want only the whoami", request.method, request.target)
+		}
+		if got := request.header.Get(dispatch.DaemonContractHeader); got != want {
+			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
+		}
+		if request.header.Get("Authorization") != "DPoP "+daemonBrokerToken || request.header.Get("DPoP") == "" {
+			t.Errorf("%s %s carried Authorization %q and DPoP %q, want the boot's broker token under DPoP beside a proof",
+				request.method, request.target, request.header.Get("Authorization"), request.header.Get("DPoP"))
+		}
+	}
+	if gap := requests[1].at.Sub(requests[0].at); gap < period {
+		t.Errorf("the second whoami came %s after the boot's, want one period, %s, or more", gap, period)
 	}
 }
 

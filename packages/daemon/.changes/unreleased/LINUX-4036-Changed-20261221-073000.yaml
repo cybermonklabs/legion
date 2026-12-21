@@ -7,8 +7,9 @@ body: |-
   register_gate refuses a version that Dispatch gives without its blocks (no blocks key, or a 409
   DOC_SCHEMA or DOC_NEWER_CONTENT) with `502 BLOCKS_UNREADABLE`, and a version Dispatch serves as a
   stored file's bytes with `409 VERSION_STORED_FILE`. Every Dispatch request of the daemon and of
-  the `legion` CLI's reports states the daemon's API contract in `Legion-Daemon-Contract`. Contract
-  entry 20261221072851 (gate-blocks-from-dispatch).
+  the `legion` CLI's reports states the daemon's API contract in `Legion-Daemon-Contract`, and the
+  daemon repeats its boot whoami every 5 minutes, paused or idle, so Dispatch's record of that
+  contract stays current. Contract entry 20261221072851 (gate-blocks-from-dispatch).
 time: 2026-12-21T07:30:00Z
 custom:
   Issue: LINUX-4036

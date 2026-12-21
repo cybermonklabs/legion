@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,16 +38,18 @@ type credentials struct {
 // own calls present: the transport every Dispatch call goes through (dispatchCredential), and what
 // every call to the Envoy listener presents (listenerCredentialOf). envoyToken is the bearer
 // envoy_token_file names, "" where the configuration names none (readBoot); release is the build
-// the daemon runs, which its Dispatch client names (dispatchCredential).
+// the daemon runs, which its Dispatch client names (dispatchCredential); declareEvery is how often
+// the daemon declares its contract to Dispatch again after the boot's whoami (declareContract),
+// zero for contractDeclarationEvery.
 //
 // Where either presents the daemon's own broker token — under dispatch_token_broker, or under
 // runtime: kubernetes with no envoy_token_file (config.Config.ListenerPresentsBrokerToken) — the
 // daemon's own pod identity is traded at the secrets broker once (tradeBrokerCredential), and that
 // one client serves both: one key, one token of the session legion-daemon:<PROJECT> and one renewal
-// loop, whichever of the two needs it. The renewal starts only once every check here has passed,
-// so a boot that refuses leaves none running. These reads and the first trade are boot's alone,
-// never `legion config check`'s (readBoot).
-func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, release string, getenv func(string) string, log *slog.Logger) (credentials, error) {
+// loop, whichever of the two needs it. The renewal and the repeated declaration start only once
+// every check here has passed, so a boot that refuses leaves none running. These reads and the
+// first trade are boot's alone, never `legion config check`'s (readBoot).
+func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, release string, declareEvery time.Duration, getenv func(string) string, log *slog.Logger) (credentials, error) {
 	brokerClient, held, err := tradeBrokerCredential(ctx, cfg, getenv, log)
 	if err != nil {
 		return credentials{}, err
@@ -63,7 +66,38 @@ func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, relea
 	if brokerClient != nil {
 		go renewBrokerCredential(ctx, brokerClient, held, dispatch.DaemonSession(cfg.Project), log)
 	}
+	if dispatchTransport != nil {
+		go declareContract(ctx, daemonDispatchClient(cfg, dispatchTransport, release, log), cmp.Or(declareEvery, contractDeclarationEvery), log)
+	}
 	return settled, nil
+}
+
+// contractDeclarationEvery is how often the daemon declares its contract to Dispatch again after
+// the boot's whoami (declareContract). It is fixed in the build, and only a test's overrides
+// replace it: Dispatch holds each daemon's record as a lease that ends after two of these periods
+// with no renewal, so a longer period would let the record of a running daemon lapse.
+const contractDeclarationEvery = 5 * time.Minute
+
+// declareContract repeats the boot's GET /api/v1/whoami through client, the daemon's own client of
+// the boot's credential, every period until ctx ends. Each request of client states the daemon's
+// contract (dispatch.New), and Dispatch's list gate reads the contract it last recorded of each
+// daemon, so a paused or idle daemon, which sends nothing else, still renews that record: a
+// declaration that reached a Dispatch that recorded none, and a record a rollback of Dispatch left
+// behind, are set right within one period. It reads no pause and no admission. A failed repeat is
+// logged and stops nothing; the next one comes at its time.
+func declareContract(ctx context.Context, client *dispatch.HTTPClient, period time.Duration, log *slog.Logger) {
+	ticker := time.NewTicker(period)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if _, err := client.Whoami(ctx); err != nil && ctx.Err() == nil {
+				log.Warn("legion daemon's declaration of its contract to Dispatch failed; the next comes at its time", "every", period, "error", err)
+			}
+		}
+	}
 }
 
 // brokerReason names what makes the daemon trade its own pod identity at the secrets broker, the
