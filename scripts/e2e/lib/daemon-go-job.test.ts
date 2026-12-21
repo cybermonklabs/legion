@@ -960,7 +960,10 @@ function natsClientArgs(out: string): string[] {
  *  caller's GOWORK is auto. Returns the key in the copy's object name, the configuration the run
  *  wrote, and the directory natsBuild keeps its record in. */
 function natsCopyRun(dir: string, repo: string, release: string) {
-  const run = join(dir, `copy-run-${readdirSync(dir).filter((name) => name.startsWith("copy-run-")).length}`);
+  const run = join(
+    dir,
+    `copy-run-${readdirSync(dir).filter((name) => name.startsWith("copy-run-")).length}`
+  );
   const bin = join(run, "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(
@@ -989,7 +992,9 @@ ${straceAnswers}
     PATH: `${bin}:${process.env.PATH}`,
   });
   if (result.exitCode !== 3) {
-    throw new Error(`the client ended ${result.exitCode}, not at the run pack's upload:\n${result.stderr}`);
+    throw new Error(
+      `the client ended ${result.exitCode}, not at the run pack's upload:\n${result.stderr}`
+    );
   }
   const read = readFileSync(calls, "utf8")
     .split("\n")
@@ -1167,13 +1172,17 @@ test("the client builds the nats-server the tested tree's packages/envoy/go.mod 
   expect(readFileSync(join(record, "go.mod"), "utf8")).toBe(fixtureEnvoyMod);
   const digest = new Bun.CryptoHasher("sha256").update(readFileSync(uploaded)).digest("hex");
   const made = readFileSync(calls, "utf8").split("\n");
-  const uploads = made.filter((line) => line.includes("storage cp") && line.includes("/nats-server/"));
+  const uploads = made.filter(
+    (line) => line.includes("storage cp") && line.includes("/nats-server/")
+  );
   expect(uploads).toHaveLength(1);
   expect(uploads[0]).toContain(`--if-generation-match=0 --custom-metadata=sha256=${digest} `);
   const object = uploads[0].split(" ").at(-1) ?? "";
   expect(object).toMatch(/\/nats-server\/[0-9a-f]{64}\/nats-server$/);
   // The two reads of the copy, before the build and after the upload, name the object it uploaded.
-  const read = made.filter((line) => line.includes("objects describe") && line.includes("/nats-server/"));
+  const read = made.filter(
+    (line) => line.includes("objects describe") && line.includes("/nats-server/")
+  );
   expect(read).toHaveLength(2);
   expect(read.every((line) => line.includes(`${object} `))).toBe(true);
   const config = JSON.parse(readFileSync(join(dir, "out/config.json"), "utf8"));
