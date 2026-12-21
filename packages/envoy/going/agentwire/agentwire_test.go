@@ -173,3 +173,60 @@ func TestAFramesCallIsBoundedAsAStepsFramesAre(t *testing.T) {
 		t.Errorf("a frames answer is bounded at %d bytes, want a step's %d", answer, step)
 	}
 }
+
+func TestEveryCallBoundsRequestAndAnswerFrames(t *testing.T) {
+	for _, tc := range []struct {
+		call            string
+		request, answer int
+	}{
+		{CallHello, 4 << 10, 4 << 10},
+		{CallClaim, 4 << 10, 3 << 20},
+		{CallRenew, 64 << 10, 64 << 10},
+		{CallStep, 2 << 20, 4 << 10},
+		{CallFrames, 2 << 20, 4 << 10},
+		{CallCall, 1 << 20, 2 << 20},
+		{CallEnd, 64 << 10, 4 << 10},
+	} {
+		t.Run(tc.call+"/request", func(t *testing.T) {
+			checkFrameLimit(t, RequestLimit(tc.call), tc.request)
+		})
+		t.Run(tc.call+"/answer", func(t *testing.T) {
+			checkFrameLimit(t, AnswerLimit(tc.call), tc.answer)
+		})
+	}
+}
+
+func checkFrameLimit(t *testing.T, limit, want int) {
+	t.Helper()
+	payload := bytes.Repeat([]byte{'x'}, want+1)
+	var wire bytes.Buffer
+	if err := WriteFrame(&wire, payload[:want], limit); err != nil {
+		t.Fatalf("write at the %d-byte limit: %v", want, err)
+	}
+	got, err := ReadFrame(&wire, limit)
+	if err != nil || !bytes.Equal(got, payload[:want]) {
+		t.Fatalf("read at the %d-byte limit: got %d bytes, %v", want, len(got), err)
+	}
+	var tooLarge FrameTooLargeError
+	if err := WriteFrame(&wire, payload, limit); !errors.As(err, &tooLarge) || wire.Len() != 0 {
+		t.Fatalf("write one byte over the limit: got %v and %d bytes written", err, wire.Len())
+	}
+	if err := WriteFrame(&wire, payload, want+1); err != nil {
+		t.Fatalf("prepare oversized frame: %v", err)
+	}
+	if _, err := ReadFrame(&wire, limit); !errors.As(err, &tooLarge) || wire.Len() != want+1 {
+		t.Fatalf("read one byte over the limit: got %v and %d unread bytes", err, wire.Len())
+	}
+}
+
+type shortFrameWriter struct{}
+
+func (shortFrameWriter) Write(p []byte) (int, error) {
+	return len(p) / 2, nil
+}
+
+func TestWriteFrameDoesNotReportAShortWriteAsSuccess(t *testing.T) {
+	if err := WriteFrame(shortFrameWriter{}, []byte(`{}`), 2); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("a truncated write returned %v, want io.ErrShortWrite", err)
+	}
+}
