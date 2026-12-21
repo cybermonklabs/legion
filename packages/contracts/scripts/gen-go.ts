@@ -2200,7 +2200,7 @@ const fmt = Bun.which("gofmt");
 
 // `--check` pipes each Go render through gofmt and compares every render with the committed
 // file, writing nothing, so CI fails on a generated file that no longer matches the TypeScript or
-// the schema it comes from.
+// the schema it comes from. It names every stale file before it fails, so one run reports them all.
 if (process.argv.includes("--check")) {
   if (fmt === null) {
     throw new Error("gen-go --check needs gofmt: the committed Go files are gofmt-formatted");
@@ -2210,6 +2210,7 @@ if (process.argv.includes("--check")) {
   // Unset, `--check` compares the committed files.
   const checkRoot = process.env.GEN_GO_CHECK_ROOT;
   const repoRoot = resolve(import.meta.dir, "../../..");
+  let stale = 0;
   for (const { path: output, rendered, language } of outputs) {
     const path = checkRoot ? resolve(checkRoot, relative(repoRoot, output)) : output;
     let expected = rendered;
@@ -2234,10 +2235,10 @@ if (process.argv.includes("--check")) {
       console.error(
         `${path} is stale: run \`bun run gen:go\` in packages/contracts and commit the result.`
       );
-      process.exit(1);
+      stale++;
     }
   }
-  process.exit(0);
+  process.exit(stale === 0 ? 0 : 1);
 }
 
 for (const { path, rendered } of outputs) {
