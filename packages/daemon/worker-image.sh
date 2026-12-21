@@ -1,62 +1,38 @@
 #!/usr/bin/env bash
-# packages/daemon/worker-image.sh: what //packages/daemon:worker_image runs before its build. The
-# Dockerfile's go stage refuses to build without two build arguments, and two more name the plugin
-# pair a release links. This script sets all four, as worker-image.yaml's build job gives them to
-# its build step. Then it runs the command it is given: the target's `docker buildx build`, whose
-# `--build-arg NAME` takes each value from this environment. The four variables:
-#   LEGION_REVISION        the commit the build builds: the checkout's HEAD.
-#   LEGION_CONTRACT_ORDER  that commit's daemon API contract entries in main's merge order: the
-#                          stamp that `scripts/daemon-contract-order.sh --stamp <HEAD>` prints. That
-#                          script reads main's first-parent line from refs/remotes/origin/main and
-#                          the whole history of HEAD, and refuses a shallow clone, naming the fetch
-#                          it needs. In a CI leg, the step "Fetch HEAD's and main's history,
-#                          without their files" fetches HEAD's whole history right after the
-#                          checkout, and `.github/scripts/ci-leg.sh validate` points origin/main at
-#                          the change base, before any test runs. This script fetches nothing, so
-#                          the checkout does not change while other tests run in it.
-#   PI_LEGION_VERSION      the @sjawhar/pi-legion and @sjawhar/pi-envoy versions a release resolved
-#   PI_ENVOY_VERSION       for this commit: each the value this environment holds, which a person
-#                          sets only to reproduce a release's build, else the empty string. Empty is
-#                          what worker-image.yaml's build gets outside a release (its two version
-#                          inputs default to it), and with it the build keeps each plugin manifest's
-#                          own version and links no plugin pair into `legion`.
-# When this script cannot set a variable, it stops before the command, naming the variable and the
-# reason.
-#
-# Usage: packages/daemon/worker-image.sh <command> [<argument>...]
-# It runs from the root of its checkout, wherever it is started.
-# Exit: the command's status; 1 when a variable cannot be set; 2 a usage error.
-# packages/daemon/worker-image.test.sh tests it.
-# LEGION_WORKER_TAR_CACHE, when set, names main's restored BuildKit cache for the tar compile.
+# Build the worker as a requires-docker test. Bazel supplies the contract order and the
+# paths of its module, Bun and release-archive inputs. The image is not published.
 set -euo pipefail
 
-name=worker-image.sh
-fail() {
-  echo "$name: $*" >&2
-  exit 1
-}
-if [ $# -eq 0 ]; then
-  echo "usage: $name <command> [<argument>...]" >&2
-  exit 2
-fi
-cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+fail() { printf 'worker-image.sh: %s\n' "$*" >&2; exit 1; }
+[ "$#" -gt 0 ] || { echo 'usage: worker-image.sh <docker buildx build arguments> <context>' >&2; exit 2; }
 
-revision=$(git rev-parse --verify --quiet 'HEAD^{commit}') ||
-  fail "LEGION_REVISION cannot be set: $PWD has no HEAD commit (git rev-parse HEAD)"
-
-order=$(bash scripts/daemon-contract-order.sh --stamp "$revision") ||
-  fail "LEGION_CONTRACT_ORDER cannot be set: scripts/daemon-contract-order.sh --stamp $revision failed (its reason above)"
-[ -n "$order" ] ||
-  fail "LEGION_CONTRACT_ORDER cannot be set: scripts/daemon-contract-order.sh --stamp $revision printed no stamp"
-
-export LEGION_REVISION=$revision LEGION_CONTRACT_ORDER=$order
+stamp=${TEST_SRCDIR:?}/${WORKER_CONTRACT_ORDER_FILE:?}
+order=$(cat "$stamp") || fail "cannot read the contract order at $stamp"
+[[ $order =~ ^v1:([A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*)?$ ]] ||
+  fail 'expected LEGION_CONTRACT_ORDER from --workspace_status_command=bazel/go/contract-order-status.sh'
+export LEGION_CONTRACT_ORDER=$order
 export PI_LEGION_VERSION=${PI_LEGION_VERSION-} PI_ENVOY_VERSION=${PI_ENVOY_VERSION-}
-echo "$name: LEGION_REVISION=$LEGION_REVISION"
-echo "$name: LEGION_CONTRACT_ORDER=$LEGION_CONTRACT_ORDER"
-echo "$name: PI_LEGION_VERSION=$PI_LEGION_VERSION"
-echo "$name: PI_ENVOY_VERSION=$PI_ENVOY_VERSION"
-if [[ $1 == docker && ${2-} == buildx && ${3-} == build &&
-  -n ${LEGION_WORKER_TAR_CACHE:-} && -f $LEGION_WORKER_TAR_CACHE/index.json ]]; then
-  set -- "$1" "$2" "$3" --cache-from "type=local,src=$LEGION_WORKER_TAR_CACHE" "${@:4}"
-fi
-exec "$@"
+export WORKER_BUN_INSTALL_DIR=${WORKER_BUN_INSTALL%/*}
+export WORKER_CODEGRAPH_PLUGIN_INSTALL_DIR=${WORKER_CODEGRAPH_PLUGIN_INSTALL%/*}
+export WORKER_CODEGRAPH_CLI_INSTALL_DIR=${WORKER_CODEGRAPH_CLI_INSTALL%/*}
+export WORKER_VENDOR_DIR=${WORKER_VENDOR_MARKER%/*/*}
+
+scratch=$(mktemp -d "${TEST_TMPDIR:?}/worker-image.XXXXXXXX")
+tag="legion-worker:test-${scratch##*.}"
+cleanup() {
+  local status=$?
+  if docker image inspect "$tag" >/dev/null 2>&1 && ! docker image rm "$tag" >/dev/null; then
+    printf 'worker-image.sh: could not remove %s\n' "$tag" >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
+  rm -rf "$scratch"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+export DOCKER_CONFIG="$scratch/docker"
+mkdir "$DOCKER_CONFIG"
+unset BUILDX_BUILDER DOCKER_CONTEXT
+printf 'worker-image.sh: %s; LEGION_CONTRACT_ORDER=%s\n' "$tag" "$LEGION_CONTRACT_ORDER"
+bash bazel/images/build-offline.sh --tag "$tag" "$@"

@@ -518,13 +518,14 @@ cmd_prepare() {
   # The targets whose stamp's status command runs scripts/daemon-contract-order.sh, which refuses
   # a shallow clone and reads main's first-parent line from origin/main: those that link the
   # daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test of the part
-  # or the inner test a wrapper holds in its data. The worker image's target reads that history
-  # too, for the build's LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh), and needs no
-  # stamp. The leg's step "Fetch HEAD's and main's history, without their files" put the history
-  # both read in the checkout before any of this, so nothing is fetched here.
+  # or the inner test a wrapper holds in its data. The worker image takes the same order as a
+  # declared file. The history step fetched the checkout's history before either uses it.
   local stamped
   stamped=$(query_part "the part's targets that link the contract order" \
     "attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps($(part_set), 1))")
+  case " ${labels[*]} " in
+    *" //packages/daemon:worker_image "*) stamped="${stamped:+$stamped$'\n'}//packages/daemon:worker_image" ;;
+  esac
   if [ -n "$stamped" ]; then
     stamp_leg "$stamped"
   fi

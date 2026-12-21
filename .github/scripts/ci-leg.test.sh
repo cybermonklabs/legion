@@ -2305,7 +2305,7 @@ leg ordinary test-arm64 1
 check "the ordinary run reads that file" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $fast_flags $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 
-new_case "a part that holds the worker image's target asks git nothing in prepare, and writes no stamp"
+new_case "prepare selects the stable workspace status for the worker image"
 select_leg test-arm64 1 '["//:pass_test", "//packages/daemon:worker_image"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
@@ -2313,16 +2313,20 @@ check "exits 0" "$(is "$status" 0)"
 check "asks git nothing, so fetches nothing: the leg's history step fetched HEAD's history" \
   "$(is "$git_calls" "")"
 check "runs no test in prepare" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 0)"
-check "writes no stamp option or record, since the target links no contract order" \
-  "$(is "$(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo option) $(test -e "$temp/leg/stamp" && echo record)" " ")"
+check "writes the worker image's stamp option and record" \
+  "$(is "$(cat "$temp/leg/stamp")" "//packages/daemon:worker_image")"
+check "the worker image takes the same workspace status as the Go link" \
+  "$(has "$(cat "$temp/runtime.bazelrc.d/stamp.bazelrc")" "test:ci --workspace_status_command=bazel/go/contract-order-status.sh")"
 
-new_case "a part that holds the worker image's target and a target that links the contract order stamps for the latter alone"
+new_case "a part that holds the worker image and a Go contract test stamps for both"
 select_leg test-arm64 1 "[\"//packages/daemon:worker_image\", \"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "asks git nothing" "$(is "$git_calls" "")"
-check "stamps for the target that links the order alone" "$(is "$(cat "$temp/leg/stamp")" "${merge_order_test}_inner")"
+check "records both stamp readers" \
+  "$(is "$(cat "$temp/leg/stamp")" "${merge_order_test}_inner
+//packages/daemon:worker_image")"
 
 new_case "prepare needs no host PostgreSQL client for api_test, which declares the postgresql tool"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$api_pg_tools_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
