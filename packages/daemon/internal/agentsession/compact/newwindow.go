@@ -66,7 +66,7 @@ func (m newWindow) Run(ctx context.Context, in Input) (Result, error) {
 	if end := min(floor, in.CoversTo); read < end {
 		events, err := in.Log.Range(ctx, in.Session, read+1, end)
 		if err != nil {
-			return Result{}, fmt.Errorf("read uncovered inputs through seq %d: %w", end, err)
+			return Result{}, fmt.Errorf("read unread inputs through seq %d: %w", end, err)
 		}
 		items, err = appendUnreadInputs(items, events, read, end)
 		if err != nil {

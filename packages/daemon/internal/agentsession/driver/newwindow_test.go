@@ -19,6 +19,7 @@ import (
 )
 
 func TestNewWindowKeepsUnreadInputs(t *testing.T) {
+	t.Parallel()
 	const marker = "use the staging database"
 	for _, afterShake := range []bool{false, true} {
 		name := "quiet_input"
@@ -26,6 +27,7 @@ func TestNewWindowKeepsUnreadInputs(t *testing.T) {
 			name = "quiet_input_behind_checkpoint"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, rigOptions{})
 			r.agent("planner", "You plan.")
 			r.model.script = func(context.Context, request) (agentloop.CallResult, error) { return say("ack"), nil }
@@ -55,6 +57,7 @@ func TestNewWindowKeepsUnreadInputs(t *testing.T) {
 	}
 
 	t.Run("steering_during_model_call", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t, rigOptions{})
 		r.agent("coder", "You code.")
 		release := filepath.Join(t.TempDir(), "release")
