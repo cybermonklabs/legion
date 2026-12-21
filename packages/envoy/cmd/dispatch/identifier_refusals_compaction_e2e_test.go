@@ -1369,14 +1369,15 @@ func (s *identifierRoleStack) compactionRunFirstRow(t *testing.T, artifact strin
 	return version
 }
 
-// compactionRunTables is every ordinary table of the stack's database outside the system schemas,
-// named as a snapshot names a table of schema public, schema-qualified elsewhere.
+// compactionRunTables is every table of the stack's database outside the system schemas as the
+// guards name one (identifierGuardedTable), a partitioned table by its root's name and none of its
+// partitions, named as a snapshot names a table of schema public, schema-qualified elsewhere.
 func (s *identifierRoleStack) compactionRunTables(t *testing.T, ctx context.Context) []string {
 	t.Helper()
 	rows, err := s.Pool.Query(ctx, `
 		SELECT CASE WHEN n.nspname = 'public' THEN c.relname ELSE n.nspname || '.' || c.relname END
 		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'
+		WHERE `+identifierGuardedTable+` AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'
 		ORDER BY 1`)
 	if err != nil {
 		t.Fatalf("%s list the database's tables: %v", s.Role, err)
