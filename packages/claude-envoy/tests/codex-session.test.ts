@@ -486,6 +486,29 @@ describe("the Codex live view", () => {
     }
   })
 
+  // A Codex session streams the card that delivers a person's Dispatch message as a frame naming
+  // that message, and its replay says so, so a viewer waits for that card
+  // (`AgentStreamReplay.dispatchCards`).
+  test("a replay says the session streams the card of a Dispatch message", async () => {
+    const nats = new FakeNats()
+    const stream = startCodexAgentStream({ connection: nats, sessionId: "s2" })
+    const subject = agentStreamControlSubject("s2")
+    try {
+      nats.emit(subject, JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
+      nats.emit(
+        subject,
+        JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }),
+        "_INBOX.cards",
+      )
+      await waitFor(async () => nats.repliesOn("_INBOX.cards").length > 0, "the replay")
+      expect(JSON.parse(nats.repliesOn("_INBOX.cards")[0] ?? "null")).toMatchObject({
+        dispatchCards: true,
+      })
+    } finally {
+      stream.stop()
+    }
+  })
+
   // Under a broker token the connection is admitted as one session at a time, and the server
   // refuses and closes a subscribe to a subject the session it is admitted as may not take. These
   // run the channel server's own `sessionAdmission`, which `admit`s each id when its move lands.

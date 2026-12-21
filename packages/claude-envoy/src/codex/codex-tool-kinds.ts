@@ -198,7 +198,7 @@ export function codexStoppedOutput(output: string): boolean {
 
 /** What the session's work says of a call's result (`CodexSubagents`): the status and end the
  *  work the call started gives it, else its own (`AgentWork.result`); the subagents the record
- *  `item` of a call ties the call to that the session's work holds; and each of them as the row of
+ *  `item` of a call says it started that the session's work holds; and each of them as the row of
  *  that call's result shows it now. */
 export interface CodexCallWork {
   result(toolCallId: string, own: AgentWorkResult): AgentWorkResult
@@ -604,16 +604,20 @@ function fromArguments(
             view: { kind: "search", query: capAgentStreamLine(query) },
           }
     }
-    // A task a subagent is handed: a new one's (`spawn_agent`, either version) or a later one's
-    // (`followup_task`), each in its `message` (core/src/tools/handlers/multi_agents_spec.rs at
-    // rust-v0.171.0). A V2 call whose message is ciphertext is named by what it holds in the
-    // clear: a new subagent's `task_name`, else the `target` it writes to.
-    case "spawn_agent":
-    case "followup_task": {
+    // A task a new subagent is handed (`spawn_agent`, either version), in its `message`
+    // (core/src/tools/handlers/multi_agents_spec.rs at rust-v0.171.0). A V2 call whose message is
+    // ciphertext is named by what it holds in the clear: a new subagent's `task_name`, else the
+    // `target` it writes to.
+    case "spawn_agent": {
       const task = messageWords(name, namespace, args, plaintext) ?? words(args["task_name"])
       if (task !== undefined) return subagentTask(task)
       const target = words(args["target"])
       return target === undefined ? {} : { title: agentStreamFirstLine(target) }
+    }
+    // A later task a subagent is handed starts no subagent, so it asks for none.
+    case "followup_task": {
+      const task = messageWords(name, namespace, args, plaintext) ?? words(args["target"])
+      return task === undefined ? {} : { title: codexTaskTitle(task) }
     }
     case "send_message":
     case "send_input": {
@@ -767,11 +771,12 @@ export function codexCreatedTask(item: CodexToolItem): string | undefined {
 
 /**
  * The tasks the record of a task tool's call that starts none names as the ones it acted on, any
- * task of the terminal's (`CodexSubagents.children` keeps those the session's work holds): the
- * task a `send_message_to_thread` gave a later prompt, where its answer names the task its
- * arguments name (tui/src/dynamic_tools.rs:124-130, :743-794 at rust-v0.171.0); and each task a
- * `wait_threads` waited for, from its arguments' `targets`, where its answer reads that task, as
- * the one that woke it or one it polled (:146-159, :872-876, :993-1022, :1096-1102).
+ * task of the terminal's, which `codex-history.ts` follows again where the session's work holds
+ * it: the task a `send_message_to_thread` gave a later prompt, where its answer names the task its
+ * arguments name (tui/src/dynamic_tools.rs:124-130, :743-794 at rust-v0.171.0), which that prompt
+ * runs again (`CodexSubagents`); and each task a `wait_threads` waited for, from its arguments'
+ * `targets`, where its answer reads that task, as the one that woke it or one it polled (:146-159,
+ * :872-876, :993-1022, :1096-1102).
  */
 export function codexLinkedTasks(item: CodexToolItem): string[] {
   if (item.type !== "mcp" && item.type !== "dynamic") return []
@@ -797,8 +802,8 @@ export function codexLinkedTasks(item: CodexToolItem): string[] {
 }
 
 /** What only a call's result says, from the record Codex completed for the call, and the
- *  subagents the session's work ties the call to (`CodexCallWork.children`), each as its row
- *  shows it now (`CodexCallWork.startedChild`). */
+ *  subagents the call started that the session's work holds (`CodexCallWork.children`), each as
+ *  its row shows it now (`CodexCallWork.startedChild`). */
 function resultView(
   item: CodexToolItem,
   work: CodexCallWork,

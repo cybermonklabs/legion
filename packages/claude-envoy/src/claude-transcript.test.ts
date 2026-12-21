@@ -423,7 +423,6 @@ test("a call read from the transcript starts at the time of its own tool_use row
   const publisher = new AgentStreamPublisher({
     describeTools: claudeToolDescriber({
       callStartedAt: () => undefined,
-      listedChildren: (_toolCallId, children) => [...children],
       planView: () => undefined,
       result: (_toolCallId, own) => own,
       resultEndedAt: () => undefined,

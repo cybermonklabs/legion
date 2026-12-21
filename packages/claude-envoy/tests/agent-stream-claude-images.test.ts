@@ -447,6 +447,7 @@ test("a picture locator with a wrong prefix, an extra part or an index claudeIma
       mintCursor: () => undefined,
       redrawCall: () => {},
       redrawResult: () => {},
+      reviseEvent: () => {},
       setPlan: () => {},
       setSubagents: () => [],
     },

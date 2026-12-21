@@ -22,7 +22,7 @@ import {
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
-import type { TranscriptFollower } from "../src/codex/codex-transcript"
+import type { TranscriptFollower } from "../src/transcript-follower"
 import { historyRequest, watchRequest } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
 

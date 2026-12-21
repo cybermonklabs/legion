@@ -7,7 +7,6 @@ import {
   type AgentStreamPlan,
   type AgentStreamStartedChild,
   type AgentStreamToolResultView,
-  agentStreamChildrenView,
   agentStreamPlanDone,
   agentStreamPlanUpdate,
   agentStreamSubagentPinned,
@@ -16,7 +15,13 @@ import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { AgentWork, type AgentWorkEnd, type AgentWorkResult } from "@legion/pi-shared/agent-work"
 import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
-import { type CallRecord, type ClaudeChild, ClaudeSubagents, RECORDS_MAX } from "./claude-subagents"
+import {
+  type CallRecord,
+  type ClaudeChild,
+  type ClaudeNoticeRow,
+  ClaudeSubagents,
+  RECORDS_MAX,
+} from "./claude-subagents"
 import {
   type ClaudeTaskChange,
   ClaudeTaskList,
@@ -25,6 +30,7 @@ import {
   taskId,
 } from "./claude-task-list"
 import {
+  taskNotificationEvent,
   taskNotificationField,
   taskNotificationWaits,
   taskNotificationWatchEnd,
@@ -41,7 +47,7 @@ import {
   stringOf,
   todoWriteEntries,
 } from "./claude-tool-kinds"
-import { claudeTurnStarts } from "./claude-transcript-events"
+import { claudeTurnEnds, claudeTurnStarts } from "./claude-transcript-events"
 import { type FileLine, fileLineAt, type LineAt, readFileLine } from "./file-lines"
 import { timeOf, when } from "./record-times"
 
@@ -65,7 +71,13 @@ export interface ClaudeSessionRecordsOptions {
   readonly framesSubject: () => string
   readonly publisher: Pick<
     AgentStreamPublisher,
-    "adapterPage" | "mintCursor" | "redrawCall" | "redrawResult" | "setPlan" | "setSubagents"
+    | "adapterPage"
+    | "mintCursor"
+    | "redrawCall"
+    | "redrawResult"
+    | "reviseEvent"
+    | "setPlan"
+    | "setSubagents"
   >
   readonly warn: (text: string) => void
   /** Reads the session's transcript through to its end, so every row of the session's written
@@ -85,6 +97,41 @@ export interface ClaudeSessionRecordsOptions {
 function notifiedEnd(status: string): AgentWorkEnd {
   if (status === "completed") return "completed"
   return status === "killed" || status === "stopped" ? "incomplete" : "failed"
+}
+
+/** What a call of the task tool `name` with `input` does to the list, a create taking the id
+ *  `created`; undefined for any other call, and for arguments that name no change. */
+function taskChange(name: string, input: unknown, created: string): ClaudeTaskChange | undefined {
+  const fields = fieldsOf(input)
+  switch (name) {
+    case "TaskCreate": {
+      const subject = fields?.["subject"]
+      if (typeof subject !== "string") return undefined
+      return {
+        activeForm: stringOf(fields?.["activeForm"]),
+        content: subject,
+        id: created,
+        kind: "create",
+      }
+    }
+    case "TaskUpdate": {
+      const id = taskId(fields?.["taskId"])
+      if (id === undefined) return undefined
+      return {
+        activeForm: stringOf(fields?.["activeForm"]),
+        content: stringOf(fields?.["subject"]),
+        id,
+        kind: "update",
+        status: stringOf(fields?.["status"]),
+      }
+    }
+    case "TodoWrite": {
+      const entries = todoWriteEntries(input)
+      return entries === undefined ? undefined : { entries, kind: "replace" }
+    }
+    default:
+      return undefined
+  }
 }
 
 /** The row the line `bytes` holds, or undefined where they hold none. */
@@ -157,23 +204,40 @@ export class ClaudeSessionRecords {
   #stopped = false
   #scheduled = false
   #planChanged = false
+  /** A turn started since the list was last pinned, so the list the frame pins is pinned again,
+   *  as a done one leaves at the turn's start (`#setPlan`). */
+  #planTurned = false
+  /** The list the `plan` frame was last handed to pin and the call of its newest update, a
+   *  taken-up session's store list or the fold's, which a turn's start pins again. */
+  #pinnedPlan:
+    | { readonly plan: AgentStreamPlan; readonly toolCallId: string | undefined }
+    | undefined
   #childrenChanged = false
   /** How many times a live change has published the list, which a restore's store read that
    *  started before one of them must not undo. */
   #planPublished = 0
-  /** When the session's newest turn started, the time of its prompt's row: the frames hold no
-   *  done list it found and no child an earlier turn ended (`#setPlan`,
+  /** When the session's newest turn started, the time of its first prompt's row: the frames hold
+   *  no done list it found and no child an earlier turn ended (`#setPlan`,
    *  `agentStreamSubagentPinned`). */
   #turnStartedAt: number | undefined
+  /** Whether a prompt started a turn that no response and no row that ends a turn has followed
+   *  yet: a later prompt joins that turn, as each task notification of a batch Claude Code hands
+   *  an idle session does before the one reply that answers them all. */
+  #turnOpen = false
   /** The child entries each result that lists children showed when it was last drawn
    *  (`#startedOf`), its newest `RECORDS_MAX`, so a change of one draws that result again. */
   readonly #startedDrawn = new Map<string, string>()
+  /** The session's rows of task notifications read before the child each is about was linked,
+   *  which name it now (`ClaudeSubagents`' `named`), by the row's uuid: each one's event goes out
+   *  again naming it once the follower has handed the events it read over (`caughtUp`). */
+  readonly #namedNotices = new Map<string, ClaudeNoticeRow>()
 
   constructor(options: ClaudeSessionRecordsOptions) {
     this.#options = options
     this.#work = new AgentWork<ClaudeChild>({
       callsMoved: (toolCallIds) => this.#callsMoved(toolCallIds),
-      forget: (_id, child) => this.#subagents.forget(child),
+      forget: (id, child, pastLimit) => this.#subagents.forget(id, child, pastLimit),
+      turnStartedAt: () => this.#turnStartedAt,
     })
     this.#subagents = new ClaudeSubagents({
       callResult: (call, toolCallId, failed, at, live) => {
@@ -186,6 +250,10 @@ export class ClaudeSessionRecords {
       },
       jobStarted: (agent, toolCallId, { task, watch }, at) =>
         this.#jobStarted(toolCallId, { at, owner: agent, task, watch }),
+      named: (row) => {
+        rememberBoundedEntry(this.#namedNotices, row.uuid, row, RECORDS_MAX)
+        this.#schedule()
+      },
       notice: (text, at) => this.#notification(text, at),
       ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
       publisher: options.publisher,
@@ -214,7 +282,12 @@ export class ClaudeSessionRecords {
       return
     }
     const time = timeOf(row["timestamp"])
-    if (claudeTurnStarts(row)) this.#turnStarted(time)
+    if (claudeTurnStarts(row)) {
+      if (!this.#turnOpen) this.#turnStarted(time)
+      this.#turnOpen = true
+    } else if (row["type"] === "assistant" || claudeTurnEnds(row)) {
+      this.#turnOpen = false
+    }
     const message = fieldsOf(row["message"])
     const content = message?.["content"]
     if (row["type"] === "assistant") {
@@ -234,13 +307,13 @@ export class ClaudeSessionRecords {
       }
       return
     }
+    const uuid = stringOf(row["uuid"])
     const notification = transcriptTaskNotification(row)
     if (notification !== undefined) {
-      this.#notification(notification, time)
+      this.#notification(notification, time, uuid)
       return
     }
     if (row["type"] !== "user" || !Array.isArray(content)) return
-    const uuid = stringOf(row["uuid"])
     if (uuid !== undefined && holdsImage(content)) {
       rememberBoundedEntry(this.#imageRows, uuid, fileLineAt(at.body, at.start), RECORDS_MAX)
     }
@@ -270,11 +343,12 @@ export class ClaudeSessionRecords {
     this.#subagents.caughtUp()
   }
 
-  /** The session's process ended: its work with no end reads `incomplete`. Claude Code records no
-   *  time for that end, and the records read nothing after it. */
-  ended(): void {
+  /** The session's process ended at `at`, when its events ended: its work with no end reads
+   *  `incomplete`, ended then. Claude Code records no time for that end, and the records read
+   *  nothing after it. */
+  ended(at: number): void {
     if (this.#stopped) return
-    if (this.#work.processGone()) this.#childrenChanged = true
+    if (this.#work.processGone(at)) this.#childrenChanged = true
     this.#flush()
   }
 
@@ -308,12 +382,6 @@ export class ClaudeSessionRecords {
     return this.#work.result(toolCallId, own)
   }
 
-  /** The ids of `children` the result of the call `toolCallId` lists (`AgentWork`'s
-   *  `listedChildren`): none whose run that call ran and a later call resumed. */
-  listedChildren(toolCallId: string, children: readonly string[]): string[] {
-    return this.#work.listedChildren(toolCallId, children)
-  }
-
   /** The child `id` as the row of a result that lists it shows it, where the records keep it
    *  (`ClaudeSubagents.startedChild`). */
   startedChild(id: string): AgentStreamStartedChild | undefined {
@@ -332,9 +400,17 @@ export class ClaudeSessionRecords {
   }
 
   /** The session's whole list right after the update the call `toolCallId` made, and what that
-   *  update changed in the list before it (`agentStreamPlanUpdate`). */
-  planView(toolCallId: string): AgentStreamToolResultView | undefined {
-    const update = this.#tasks.update(toolCallId)
+   *  update changed in the list before it (`agentStreamPlanUpdate`). A result drawn before its row
+   *  is read, as the mod reports one, takes the update from its call (`call`), the task tool's
+   *  name and arguments, until the row's own update is read (`ClaudeTaskList.preview`). */
+  planView(
+    toolCallId: string,
+    call?: { readonly name: string; readonly input: unknown },
+  ): AgentStreamToolResultView | undefined {
+    const drawn = call === undefined ? undefined : taskChange(call.name, call.input, toolCallId)
+    const update =
+      this.#tasks.update(toolCallId) ??
+      (drawn === undefined ? undefined : this.#tasks.preview(toolCallId, drawn))
     return update === undefined ? undefined : agentStreamPlanUpdate(update.previous, update.plan)
   }
 
@@ -406,7 +482,7 @@ export class ClaudeSessionRecords {
     if (task !== undefined) this.#jobStarted(toolCallId, { at, owner: undefined, task, watch })
     this.#taskStopped(call, failed, at, record)
     if (call.name === "SendMessage" && !failed) {
-      this.#resumed(toolCallId, record?.["resumedAgentId"], at)
+      this.#subagents.resumed(record?.["resumedAgentId"], toolCallId, at)
     }
     const created = taskId(fieldsOf(record?.["task"])?.["id"])
     this.#taskResult(
@@ -422,28 +498,12 @@ export class ClaudeSessionRecords {
     }
   }
 
-  /** The result of the `SendMessage` call `toolCallId`, at `at`, resumed the agent its record names
-   *  (`resumedAgentId`): where that is a child the session started, the call runs it and lists it
-   *  (`ClaudeSubagents`' `resumed`). */
-  #resumed(toolCallId: string, agentId: unknown, at: number | undefined): void {
-    const child = this.#subagents.resumed(agentId, toolCallId, at)
-    if (child === undefined) return
-    rememberBoundedEntry(
-      this.#resultViews,
-      toolCallId,
-      agentStreamChildrenView([child]),
-      RECORDS_MAX,
-    )
-    this.#drawnStarted(toolCallId)
-  }
-
   /** The child entries the result of the call `toolCallId` lists now, as its view shows them
    *  (`claudeToolDescriber`), or undefined for a result that lists no children. */
   #startedOf(toolCallId: string): string | undefined {
     const view = this.#resultViews.get(toolCallId)
     if (view?.kind !== "subagent") return undefined
-    const listed = this.#work.listedChildren(toolCallId, view.children)
-    return JSON.stringify(listed.map((id) => this.#subagents.startedChild(id)))
+    return JSON.stringify(view.children.map((id) => this.#subagents.startedChild(id)))
   }
 
   /** The result of the call `toolCallId` is drawn with the child entries it lists now. */
@@ -501,20 +561,23 @@ export class ClaudeSessionRecords {
   }
 
   /**
-   * A task notification Claude Code delivered to the session, or to a subagent, as a row of its
-   * own or as the attachment of one it took mid-turn (`subagentTaskNotification`). It tells how a
-   * child stopped (`ClaudeSubagents`' `notified`), a subagent of a child's own included. It names a
-   * job by its call (`<tool-use-id>`) or its task (`<task-id>`), and ends it as its `<status>` says
-   * (`notifiedEnd`). A notice with no status is an event of work that runs on, but where it says
-   * Claude Code ended a watch itself (`taskNotificationWatchEnd`).
+   * A task notification Claude Code delivered to the session, as its row `uuid`, or to a subagent,
+   * as a row of its own or as the attachment of one it took mid-turn (`subagentTaskNotification`).
+   * It tells how a child stopped (`ClaudeSubagents`' `notified`), a subagent of a child's own
+   * included. It names a job by its call (`<tool-use-id>`) or its task (`<task-id>`), and ends it
+   * as its `<status>` says (`notifiedEnd`). A notice with no status is an event of work that runs
+   * on, but where it says Claude Code ended a watch itself (`taskNotificationWatchEnd`).
    */
-  #notification(text: string, at: number | undefined): void {
+  #notification(text: string, at: number | undefined, uuid?: string): void {
     const toolCallId = taskNotificationField(text, "tool-use-id")
     const task = taskNotificationField(text, "task-id")
     const status = taskNotificationField(text, "status")
     const ended = status === undefined ? undefined : notifiedEnd(status)
     const waits = ended === "completed" && taskNotificationWaits(text)
-    if (ended !== undefined) this.#subagents.notified(toolCallId, task, ended, at, waits)
+    if (ended !== undefined) {
+      const row = uuid === undefined ? undefined : { at, text, uuid }
+      this.#subagents.notified(toolCallId, task, ended, at, waits, row)
+    }
     const job =
       toolCallId !== undefined && this.#jobs.has(toolCallId)
         ? toolCallId
@@ -557,77 +620,38 @@ export class ClaudeSessionRecords {
   ): void {
     if (failed) return
     const input = fieldsOf(call.input)
-    switch (call.name) {
-      case "TaskCreate": {
-        const subject = input?.["subject"]
-        if (typeof subject !== "string") return
-        const activeForm = stringOf(input?.["activeForm"])
-        if (created !== undefined) {
-          this.#change(
-            at,
-            toolCallId,
-            { activeForm, content: subject, id: created, kind: "create" },
-            live,
-          )
-          return
-        }
-        const description = input?.["description"]
-        const claim = async (): Promise<void> => {
-          await this.#followed.promise
-          await this.#options.readThrough?.()
-          if (this.#stopped) return
-          // A create of the session's own whose result is still to be read holds one of the
-          // store's tasks of its subject, and only that result says which.
-          if (this.#sessionCreating(subject)) {
-            this.#waitingCreates.push(claim)
-            if (this.#waitingCreates.length > RECORDS_MAX) this.#waitingCreates.shift()
-            return
-          }
-          const stored = await readClaudeTaskStore(this.#options.configDir, this.#options.sessionId)
-          if (this.#stopped || stored === undefined) return
-          const claimed = this.#tasks.createdIds()
-          const task = stored.find(
-            (candidate) =>
-              !claimed.has(candidate.id) &&
-              candidate.subject === subject &&
-              (typeof description !== "string" || candidate.description === description),
-          )
-          if (task === undefined) return
-          this.#change(
-            at,
-            toolCallId,
-            { activeForm, content: subject, id: task.id, kind: "create" },
-            live,
-          )
-        }
-        this.#readStore(claim)
-        return
-      }
-      case "TaskUpdate": {
-        const id = taskId(input?.["taskId"])
-        if (id === undefined) return
-        this.#change(
-          at,
-          toolCallId,
-          {
-            activeForm: stringOf(input?.["activeForm"]),
-            content: stringOf(input?.["subject"]),
-            id,
-            kind: "update",
-            status: stringOf(input?.["status"]),
-          },
-          live,
-        )
-        return
-      }
-      case "TodoWrite": {
-        const entries = todoWriteEntries(call.input)
-        if (entries !== undefined) this.#change(at, toolCallId, { entries, kind: "replace" }, live)
-        return
-      }
-      default:
-        return
+    if (call.name !== "TaskCreate" || created !== undefined) {
+      const change = taskChange(call.name, call.input, created ?? "")
+      if (change !== undefined) this.#change(at, toolCallId, change, live)
+      return
     }
+    const subject = input?.["subject"]
+    if (typeof subject !== "string") return
+    const description = input?.["description"]
+    const claim = async (): Promise<void> => {
+      await this.#followed.promise
+      await this.#options.readThrough?.()
+      if (this.#stopped) return
+      // A create of the session's own whose result is still to be read holds one of the store's
+      // tasks of its subject, and only that result says which.
+      if (this.#sessionCreating(subject)) {
+        this.#waitingCreates.push(claim)
+        if (this.#waitingCreates.length > RECORDS_MAX) this.#waitingCreates.shift()
+        return
+      }
+      const stored = await readClaudeTaskStore(this.#options.configDir, this.#options.sessionId)
+      if (this.#stopped || stored === undefined) return
+      const claimed = this.#tasks.createdIds()
+      const task = stored.find(
+        (candidate) =>
+          !claimed.has(candidate.id) &&
+          candidate.subject === subject &&
+          (typeof description !== "string" || candidate.description === description),
+      )
+      const change = task === undefined ? undefined : taskChange(call.name, call.input, task.id)
+      if (change !== undefined) this.#change(at, toolCallId, change, live)
+    }
+    this.#readStore(claim)
   }
 
   #change(
@@ -680,6 +704,7 @@ export class ClaudeSessionRecords {
   /** Pins `plan`, the session's list, with the call of its newest update; a done list whose newest
    *  update a turn started after leaves the frame (`agentStreamPlanDone`). */
   #setPlan(plan: AgentStreamPlan, toolCallId: string | undefined): void {
+    this.#pinnedPlan = { plan, toolCallId }
     const updatedAt = this.#tasks.updatedAt
     const left =
       this.#turnStartedAt !== undefined &&
@@ -693,12 +718,15 @@ export class ClaudeSessionRecords {
     )
   }
 
-  /** The session's next turn started at `at`, the time of its prompt's row: a done list leaves the
-   *  `plan` frame, and each child an earlier turn ended the `subagents` frame. */
+  /** The session's next turn started at `at`, the time of its first prompt's row: a done list the
+   *  frame pins leaves it, and each child an earlier turn ended the `subagents` frame. */
   #turnStarted(at: number | undefined): void {
     if (at === undefined) return
     this.#turnStartedAt = at
-    if (this.#caughtUp && agentStreamPlanDone(this.#tasks.latest().plan)) this.#planChanged = true
+    const pinned = this.#pinnedPlan
+    if (this.#caughtUp && pinned !== undefined && agentStreamPlanDone(pinned.plan)) {
+      this.#planTurned = true
+    }
     this.#childrenChanged = true
     this.#schedule()
   }
@@ -720,7 +748,10 @@ export class ClaudeSessionRecords {
       this.#planPublished += 1
       const { plan, toolCallId } = this.#tasks.latest()
       this.#setPlan(plan, toolCallId)
+    } else if (this.#planTurned && this.#pinnedPlan !== undefined) {
+      this.#setPlan(this.#pinnedPlan.plan, this.#pinnedPlan.toolCallId)
     }
+    this.#planTurned = false
     if (this.#childrenChanged) {
       this.#childrenChanged = false
       for (const toolCallId of this.#resultViews.keys()) {
@@ -738,5 +769,10 @@ export class ClaudeSessionRecords {
         this.#work.runningOmitted,
       )
     }
+    for (const { at, text, uuid } of this.#namedNotices.values()) {
+      const event = taskNotificationEvent(uuid, at, text, (notice) => this.noticeChildren(notice))
+      this.#options.publisher.reviseEvent(subject, uuid, event)
+    }
+    this.#namedNotices.clear()
   }
 }

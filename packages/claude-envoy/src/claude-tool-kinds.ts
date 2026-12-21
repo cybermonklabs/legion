@@ -28,6 +28,11 @@ import type {
   AgentStreamToolDescriber,
 } from "@legion/pi-shared/agent-stream"
 import type { AgentWorkResult } from "@legion/pi-shared/agent-work"
+import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set"
+
+/** The most to-do update calls the table keeps for their results (`claudeToolDescriber`): a result
+ *  comes within its turn, so a few hundred cover any burst of updates. */
+const PLAN_CALLS_MAX = 512
 
 /** Claude Code's built-in tools by kind; every other tool, `ToolSearch` and an MCP server's among
  *  them, is `other`. `TodoWrite` keeps the list where `CLAUDE_CODE_ENABLE_TASKS=0`, the task tools
@@ -323,10 +328,10 @@ function patchHunk(value: unknown): AgentStreamDiffHunk | undefined {
 /**
  * What only a result's record says (Claude Code's `toolUseResult` on the result's row), by the kind
  * of the call it answers: an edit's applied hunks (`structuredPatch` of `filePath`), and the child a
- * subagent call started (`agentId`). A `SendMessage` lists the child it resumed only where the
- * session started that child, which the session's records know (`ClaudeSessionRecords`). Claude
- * Code 2.1.310 records no exit code for a `Bash` result, so an execute result has no view. A to-do
- * update's whole list is the session's (`ClaudeSessionRecords`), never the row's.
+ * subagent call started (`agentId`). A `SendMessage` starts none, so it lists none, though it can
+ * resume one. Claude Code 2.1.310 records no exit code for a `Bash` result, so an execute result
+ * has no view. A to-do update's whole list is the session's (`ClaudeSessionRecords`), never the
+ * row's.
  */
 export function claudeResultView(
   toolName: string | undefined,
@@ -445,15 +450,16 @@ export function holdsImage(content: readonly unknown[]): boolean {
  *  live result's message does not carry, the session's whole list after a to-do update and what
  *  the update changed, the status and end a result goes out with (`AgentWork`'s `result`): its
  *  own, or those of the work the call started, a subagent or a background job, which its result's
- *  row does not say, the children a result lists (`AgentWork`'s `listedChildren`) and each one as
- *  its row shows it, and when a call of the session's own started and its result came, each its
- *  row's own time, where the step's or the mod's message does not carry it
- *  (`ClaudeStreamPart.startedAt`). */
+ *  row does not say, each child a result lists as its row shows it, and when a call of the
+ *  session's own started and its result came, each its row's own time, where the step's or the
+ *  mod's message does not carry it (`ClaudeStreamPart.startedAt`). */
 export interface ClaudeToolRecords {
   readonly resultView: (toolCallId: string) => AgentStreamToolResultView | undefined
-  readonly planView: (toolCallId: string) => AgentStreamToolResultView | undefined
+  readonly planView: (
+    toolCallId: string,
+    call?: { readonly name: string; readonly input: unknown },
+  ) => AgentStreamToolResultView | undefined
   readonly result: (toolCallId: string, own: AgentWorkResult) => AgentWorkResult
-  readonly listedChildren: (toolCallId: string, children: readonly string[]) => string[]
   readonly startedChild: (id: string) => AgentStreamStartedChild | undefined
   readonly callStartedAt: (toolCallId: string) => number | undefined
   readonly resultEndedAt: (toolCallId: string) => number | undefined
@@ -477,20 +483,31 @@ interface DescribedMessage {
  * step's snapshot was drawn live. A result is `completed` or `failed` by its `is_error`, at its
  * row's own time, which the session's records read where the mod reported the row live, but for
  * a call that started work that can outlive it, which reads as the session's work says (`result`);
- * its children view lists the children the session's work says it lists (`listedChildren`), each
- * as its row shows it now (`startedChild`), and a view left with none goes out as no view. Each
- * image is listed where the session's transcript holds it, and the session's records read its
- * bytes from there.
+ * its children view lists the children it started, each as its row shows it now (`startedChild`).
+ * A to-do update's result reads the list from the session's records, given the update's call as
+ * the table drew it, so a result the mod reports before its row is read says what it changed in
+ * its first frame (`planView`). Each image is listed where the session's transcript holds it, and
+ * the session's records read its bytes from there.
  */
 export function claudeToolDescriber(records: ClaudeToolRecords): AgentStreamToolDescriber {
   const at = (message: DescribedMessage): number | undefined =>
     typeof message.timestamp === "number" && Number.isFinite(message.timestamp)
       ? message.timestamp
       : undefined
+  /** Each to-do update's call the table drew, its newest `PLAN_CALLS_MAX`. */
+  const planCalls = new Map<string, { readonly name: string; readonly input: unknown }>()
   return {
     call: (call, _message, streaming) => {
       const read = fieldsOf(call.part)?.["startedAt"]
       const started = typeof read === "number" ? read : records.callStartedAt(call.id)
+      if (claudeToolKind(call.name) === "plan") {
+        rememberBoundedEntry(
+          planCalls,
+          call.id,
+          { input: call.arguments, name: call.name },
+          PLAN_CALLS_MAX,
+        )
+      }
       return {
         ...claudeCallFields(call.name, call.arguments),
         status: streaming ? "pending" : "in_progress",
@@ -505,18 +522,15 @@ export function claudeToolDescriber(records: ClaudeToolRecords): AgentStreamTool
         toolCallId === undefined
           ? undefined
           : claudeToolKind(toolName) === "plan"
-            ? records.planView(toolCallId)
+            ? records.planView(
+                toolCallId,
+                message.isError === true ? undefined : planCalls.get(toolCallId),
+              )
             : (message.resultView ?? records.resultView(toolCallId))
-      const children =
-        toolCallId === undefined || recorded?.kind !== "subagent"
-          ? undefined
-          : records.listedChildren(toolCallId, recorded.children)
       const view =
-        recorded?.kind !== "subagent" || children === undefined
-          ? recorded
-          : children.length === 0 && recorded.omitted === undefined
-            ? undefined
-            : { ...recorded, ...agentStreamChildrenView(children, records.startedChild) }
+        recorded?.kind === "subagent"
+          ? { ...recorded, ...agentStreamChildrenView(recorded.children, records.startedChild) }
+          : recorded
       const ended =
         (toolCallId === undefined ? undefined : records.resultEndedAt(toolCallId)) ?? at(message)
       const own: AgentWorkResult = {

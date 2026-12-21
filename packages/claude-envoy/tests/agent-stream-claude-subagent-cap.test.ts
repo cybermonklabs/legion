@@ -16,9 +16,13 @@ import { waitFor } from "./channel-session-harness"
 
 const temp = temporaryDirectories("claude-subagent-cap-")
 
-// A meta file is read at each poll while its child's call runs, and the call's result joins the
-// call to its child: neither finds again a child the records forgot past the cap.
-test("a subagent forgotten past the cap is linked again by neither its meta file nor its call's result, and is counted once", async () => {
+/**
+ * The records of a session, caught up on an empty transcript, whose calls start one subagent more
+ * than a `subagents` frame lists, each found by its meta file, and whose calls' results then end
+ * each of them: so the records let go of the oldest, and count it. Each list the publisher is
+ * handed, with its counts.
+ */
+async function endedPastTheCap() {
   const configDir = temp()
   const project = join(configDir, "projects", "-work")
   const subagents = join(project, SESSION, "subagents")
@@ -32,7 +36,11 @@ test("a subagent forgotten past the cap is linked again by neither its meta file
       JSON.stringify({ agentType: "general-purpose", toolUseId: callOf(index) }),
     )
   }
-  const lists: { readonly ids: readonly string[]; readonly omitted: number | undefined }[] = []
+  const lists: {
+    readonly ids: readonly string[]
+    readonly omitted: number | undefined
+    readonly runningOmitted: number | undefined
+  }[] = []
   const records = new ClaudeSessionRecords({
     configDir,
     framesSubject: () => "frames",
@@ -45,9 +53,10 @@ test("a subagent forgotten past the cap is linked again by neither its meta file
       mintCursor: () => undefined,
       redrawCall: () => {},
       redrawResult: () => {},
+      reviseEvent: () => {},
       setPlan: () => {},
-      setSubagents: (_subject, list, omitted) => {
-        lists.push({ ids: list.map(({ id }) => id), omitted })
+      setSubagents: (_subject, list, omitted, runningOmitted) => {
+        lists.push({ ids: list.map(({ id }) => id), omitted, runningOmitted })
         return []
       },
     },
@@ -95,10 +104,42 @@ test("a subagent forgotten past the cap is linked again by neither its meta file
     }
     // The records publish a change they schedule on the next microtask.
     await Promise.resolve()
+  } catch (error) {
+    records.stop()
+    throw error
+  }
+  return { fed, lists, records }
+}
+
+// A meta file is read at each poll while its child's call runs, and the call's result joins the
+// call to its child: neither finds again a child the records forgot past the cap.
+test("a subagent forgotten past the cap is linked again by neither its meta file nor its call's result, and is counted once", async () => {
+  const { lists, records } = await endedPastTheCap()
+  try {
     const last = lists.at(-1)
     expect(last?.ids).toHaveLength(AGENT_STREAM_TOOL_LIMITS.subagents)
     expect(last?.omitted).toBe(1)
     expect(lists.map(({ omitted }) => omitted ?? 0).every((omitted) => omitted <= 1)).toBe(true)
+  } finally {
+    records.stop()
+  }
+})
+
+// A child left out past the cap that has ended leaves the frame's count at the session's next
+// turn, as each child the frame lists leaves its list, so no count of ended children stays.
+test("once every subagent past the cap has ended, the session's next turn takes each from the frame and the one left out from its count", async () => {
+  const { fed, lists, records } = await endedPastTheCap()
+  try {
+    expect(lists.at(-1)).toMatchObject({ omitted: 1, runningOmitted: 0 })
+    fed(
+      chainRow("next", null, 10_000, {
+        message: { content: "Count the files.", role: "user" },
+        promptSource: "sdk",
+        type: "user",
+      }),
+    )
+    await waitFor(async () => lists.at(-1)?.ids.length === 0, "the next turn's list")
+    expect(lists.at(-1)).toEqual({ ids: [], omitted: 0, runningOmitted: 0 })
   } finally {
     records.stop()
   }
@@ -140,6 +181,7 @@ async function pastTheCap(background: boolean) {
       mintCursor: () => undefined,
       redrawCall: () => {},
       redrawResult: (_subject, toolCallId) => void redrawn.push(toolCallId),
+      reviseEvent: () => {},
       setPlan: () => {},
       setSubagents: (_subject, list, omitted, runningOmitted) => {
         lists.push({ ids: list.map(({ id }) => id), omitted, runningOmitted })
@@ -152,7 +194,9 @@ async function pastTheCap(background: boolean) {
   const fed = (row: Row) => records.row(row, { body: new Uint8Array(), start: 0 })
   records.transcript(join(project, `${SESSION}.jsonl`))
   records.caughtUp()
+  let atCap = 0
   for (let index = 0; index <= AGENT_STREAM_TOOL_LIMITS.subagents; index += 1) {
+    if (index === AGENT_STREAM_TOOL_LIMITS.subagents) atCap = redrawn.length
     fed(
       chainRow(`call-${index}`, null, index, {
         message: {
@@ -199,8 +243,9 @@ async function pastTheCap(background: boolean) {
     }
   }
   await waitFor(async () => lists.at(-1)?.omitted === 1, "the oldest child left out")
+  const redrawnAtCap = redrawn.slice(atCap)
   redrawn.length = 0
-  return { fed, lists, records, redrawn, subagents }
+  return { fed, lists, records, redrawn, redrawnAtCap, subagents }
 }
 
 /** The task notification Claude Code hands the session as the background child `index` stops,
@@ -260,13 +305,34 @@ test("a background subagent left out while it runs counts as running, and its ca
   }
 })
 
-test("a background subagent left out while it runs, and its call, read incomplete once the session's process ends with no record of its end", async () => {
+// Claude Code records no time for its process's end, so the work it ran ends when the session's
+// events end, its calls with it.
+test("a background subagent left out while it runs, a kept one, and their calls read incomplete, ended when the session's process ended, with no record of their end", async () => {
   const { lists, records } = await pastTheCap(true)
   try {
     expect(lists.at(-1)).toMatchObject({ omitted: 1, runningOmitted: 1 })
-    records.ended()
+    const endedAt = Date.parse("2026-12-18T09:00:05.000Z")
+    records.ended(endedAt)
     expect(lists.at(-1)).toMatchObject({ omitted: 1, runningOmitted: 0 })
-    expect(records.result(launchOf(0), OWN)).toEqual({ status: "incomplete" })
+    expect(records.result(launchOf(0), OWN)).toEqual({ endedAt, status: "incomplete" })
+    expect(records.result(launchOf(1), OWN)).toEqual({ endedAt, status: "incomplete" })
+  } finally {
+    records.stop()
+  }
+})
+
+// The row of the call that started a child keeps it once the records let go of it past the cap,
+// as that row showed it then, in the state the work still gives it: so a replay or a page still
+// draws it, and the cap leaves that row as it was drawn.
+test("a background subagent left out past the cap keeps its row on the call that started it, which the cap does not draw again", async () => {
+  const { records, redrawnAtCap } = await pastTheCap(true)
+  try {
+    expect(records.startedChild(childOf(0))).toEqual({
+      id: childOf(0),
+      state: "running",
+      title: "Task 0",
+    })
+    expect(redrawnAtCap).not.toContain(launchOf(0))
   } finally {
     records.stop()
   }

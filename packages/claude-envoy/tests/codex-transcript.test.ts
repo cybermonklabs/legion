@@ -35,10 +35,10 @@ import { fitArgument, spilledEnding } from "../src/codex/codex-spill"
 import {
   type CodexTranscriptEvent,
   findTranscript,
-  followTranscript,
   latestTurnCwd,
   transcriptReader,
 } from "../src/codex/codex-transcript"
+import { followTranscript } from "../src/transcript-follower"
 
 /** A transcript Codex CLI 0.154.0 wrote for a session of two turns, the second running one shell
  *  command, with long instruction text cut and the scratch paths replaced. */
@@ -215,7 +215,7 @@ describe("transcriptReader", () => {
     })
     expect(transcriptEvents(line)).toEqual([
       { at: endedAt, content: MODEL_ERROR, id: "codex-line-7", kind: "event", origin: "Codex" },
-      { at: endedAt, failure: MODEL_ERROR, kind: "turn-ended", turnId: "t1" },
+      { at: endedAt, failed: true, kind: "turn-ended", turnId: "t1" },
     ])
   })
 
@@ -225,22 +225,22 @@ describe("transcriptReader", () => {
   // (tui/src/chatwidget/input_restore.rs:469-472). Only a stop Codex reads as its agent erring
   // fails the turn (core/src/agent/status.rs:13-19): a budget stop does not.
   const stops = [
-    ["replaced", undefined, "replaced", "replaced"],
-    ["review_ended", { message: MODEL_ERROR }, MODEL_ERROR, MODEL_ERROR],
-    ["budget_limited", undefined, "Goal budget reached - the turn was stopped.", undefined],
-    ["budget_limited", { message: MODEL_ERROR }, MODEL_ERROR, undefined],
-    ["interrupted", { message: MODEL_ERROR }, undefined, undefined],
+    ["replaced", undefined, "replaced", true],
+    ["review_ended", { message: MODEL_ERROR }, MODEL_ERROR, true],
+    ["budget_limited", undefined, "Goal budget reached - the turn was stopped.", false],
+    ["budget_limited", { message: MODEL_ERROR }, MODEL_ERROR, false],
+    ["interrupted", { message: MODEL_ERROR }, undefined, false],
   ] as const
   test.each(stops)(
-    "a turn Codex stopped as %s with error %p shows Codex's event with %p before its end, which reads as failed with %p",
-    (reason, error, words, failure) => {
+    "a turn Codex stopped as %s with error %p shows Codex's event with %p before its end, which reads as failed: %p",
+    (reason, error, words, failed) => {
       const line = turnEnd({ reason, type: "turn_aborted", ...(error && { error }) })
       const end: Extract<CodexTranscriptEvent, { kind: "turn-ended" }> = {
         aborted: true,
         at: endedAt,
         kind: "turn-ended",
         turnId: "t1",
-        ...(failure !== undefined && { failure }),
+        ...(failed && { failed: true }),
       }
       expect(transcriptEvents(line)).toEqual(
         words === undefined

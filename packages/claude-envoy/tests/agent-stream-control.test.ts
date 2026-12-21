@@ -2345,6 +2345,20 @@ test("a watch arms the session, and the replay after it holds the conversation",
   live.runner.stop()
 })
 
+// A Claude Code session streams the card that delivers a person's Dispatch message as a frame
+// naming that message, and its replay says so, so a viewer waits for that card
+// (`AgentStreamReplay.dispatchCards`).
+test("a Claude Code session's replay says it streams the card of a Dispatch message", async () => {
+  const live = running()
+  try {
+    await live.control(SESSION, watchRequest)
+    await live.control(SESSION, replayRequest, "_INBOX.cards")
+    expect(live.answered("_INBOX.cards")).toMatchObject({ dispatchCards: true })
+  } finally {
+    live.runner.stop()
+  }
+})
+
 test("an armed session publishes the model it runs and the commands it takes", async () => {
   const live = running()
   live.mod.push({ claudeVersion: "2.1.310", interactive: true, kind: "hello", sessionId: SESSION })

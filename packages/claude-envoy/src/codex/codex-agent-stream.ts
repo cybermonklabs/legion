@@ -14,6 +14,7 @@ import type { ChannelConnection } from "../channel-topics"
 import { controlSubscription } from "../control-subscription"
 import { lineBytes } from "../file-lines"
 import { dated } from "../record-times"
+import { fileBody, withOpenedFile } from "../transcript-follower"
 import type {
   CodexRollout,
   CodexRowSource,
@@ -50,12 +51,7 @@ import {
   readCodexCursor,
   readCodexImageLocator,
 } from "./codex-tool-kinds"
-import {
-  attachmentNote,
-  type CodexTranscriptEvent,
-  fileBody,
-  withOpenedFile,
-} from "./codex-transcript"
+import { attachmentNote, type CodexTranscriptEvent } from "./codex-transcript"
 
 /**
  * The Agents page's live view of a Codex session.
@@ -90,7 +86,7 @@ import {
  * its own rows, read from its rollout by the same reader and projection. When the session's next
  * turn starts, a done list leaves the `plan` frame, and each subagent whose end came before that
  * turn leaves the `subagents` frame (`agentStreamSubagentPinned`): Codex writes a subagent's
- * notice to its parent without starting a turn (core/src/agent/control.rs:583-585 at
+ * notice to its parent without starting a turn (core/src/agent/control.rs:582-587 at
  * rust-v0.171.0), so an ended subagent stays until a later turn starts. A result that lists
  * subagents shows each as its row does, and goes out again each time one of them changes; a
  * subagent's notice names the subagent it is about. A picture a row holds is listed by its row
@@ -209,9 +205,12 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       for (const toolCallId of toolCallIds) moved.add(toolCallId)
     },
     mint,
+    turnStartedAt: () => turnStartedAt,
   })
   const publisher: AgentStreamPublisher = new AgentStreamPublisher({
     answerCursor: (sessionID, body) => answerCursor(sessionID, body),
+    // A card that delivers a person's Dispatch message names it on its row (`deliveredRow`).
+    dispatchCards: true,
     describeTools: codexToolDescriber(subagents),
     imageData: (_sessionID, locator) => imageData(locator),
     now,

@@ -67,6 +67,7 @@ import { channelConnectionName, installedPluginVersion } from "../installed-buil
 import { processStarted, SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
+import type { TranscriptFollower } from "../transcript-follower"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
 import { askSideQuestion, type CodexCommand, codexProcessEnv } from "./codex-cli"
 import { createCodexDelivery } from "./codex-delivery"
@@ -119,7 +120,7 @@ import { ThreadStartBackoff } from "./codex-start-backoff"
 import { codexTakes } from "./codex-takes"
 import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
-import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
+import { findTranscript, latestTurnCwd } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
 
 /**

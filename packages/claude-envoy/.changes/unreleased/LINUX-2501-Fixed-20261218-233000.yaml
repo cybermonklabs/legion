@@ -30,11 +30,12 @@ body: |-
   `Bash` command Claude Code moved to the background, at its timeout, by the person or to hand the
   subagent a message, reads running, and its call in progress, through each notification that says
   it waits, where that notification, its final response and its meta file's `finished` drew it
-  "completed" and dropped it from the pinned bar; the work it does after a final response is drawn.
-  A background subagent a `SendMessage` call resumes after it finished now runs again as that
-  call's work, which its card lists, from the resume, and its later rows are drawn; the call that
-  started it keeps its first end and no longer lists the child, where its card read the later
-  run's time as its own. A call now starts at the time of the row that holds its own call, live,
+  "completed" and dropped it from the pinned subagents; the work it does after a final response
+  is drawn. A background subagent a `SendMessage` call resumes after it finished now runs again as
+  that call's work, from the resume, and its later rows are drawn; the call that started it keeps
+  its first end and still lists the child, as it is now, and the `SendMessage` call lists none,
+  where the starting call read the later run's time as its own. A call now starts at the time of
+  the row that holds its own call, live,
   after a reload, on a page, in a session taken up later and on a subagent's page, where it read
   the time its response began, seconds early after a long thought or the calls written before it
   in one response; a subagent's pinned row starts with its call. A result now ends at the time of
@@ -48,7 +49,10 @@ body: |-
   later line reads completed at its result. A stop, by a `TaskStop` call or a notification whose
   status is `killed` or `stopped`, ends its work as incomplete, not completed or failed. A subagent
   the list leaves out while it runs is now counted as running beside the ones it lists, until a
-  record of its end or the end of the session's process; the pinned bar counted it as ended. A call
+  record of its end or the end of the session's process, where it was counted as ended; an ended
+  one left out leaves the count at the session's next turn, a child Claude Code's restart cut
+  ends at the earlier process's end, and the row of its call keeps a child left out as it showed
+  it then. A call
   with no result reads incomplete once Claude Code's own records show its turn ended - a response
   that ends the turn, the row a stop that interrupts the turn writes, or the end of the Claude Code
   process that ran it - in the live view, in a session taken up later and on a page of earlier

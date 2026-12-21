@@ -918,6 +918,32 @@ const LATER_TURN = rollout.findIndex(
     line.payload.type === "task_started",
 )
 
+// The committed frames' `started` entries are held here to the rollout itself, not to what a host
+// published: the child the spawn record names, its prompt and the nickname Codex gave it, running
+// when the call's output came, as the child's own rollout (`CHILD`) had started its turn at the
+// spawn record's time, and completed once that turn ended.
+test("the committed frames name the spawn_agent call's child as the rollout records it", () => {
+  const spawn = rollout.find(
+    (line) => line.payload.type === "item_completed" && line.payload.item?.id === SPAWN_CALL,
+  )?.payload.item
+  const entry = (state: "running" | "completed") => ({
+    agent: spawn?.receiver_agents?.[0]?.agent_nickname,
+    id: spawn?.receiver_thread_ids?.[0],
+    state,
+    title: spawn?.prompt,
+    transcript: "minted",
+  })
+  const committed = (JSON.parse(readFileSync(FRAMES, "utf8")) as AgentStreamFrame[]).flatMap(
+    (frame) =>
+      frame.kind === "tool-result" &&
+      frame.result.toolCallId === SPAWN_CALL &&
+      frame.result.view?.kind === "subagent"
+        ? [frame.result.view.started]
+        : [],
+  )
+  expect(committed).toEqual([[entry("running")], [entry("completed")]])
+})
+
 let live: AgentStreamFrame[]
 /** What the live view published before the session's turn after the subagent's started. */
 let beforeLaterTurn: AgentStreamFrame[]
@@ -3584,6 +3610,29 @@ test.each(messageForms)(
   },
 )
 
+// `followup_task` hands an existing subagent a later task (core/src/tools/handlers/
+// multi_agents_spec.rs at rust-v0.171.0): it starts no subagent, so its call asks for none, and is
+// titled by the task where its record says the message is plain.
+test("draws a V2 followup_task call whose message is plain as a call titled by its task that asks for no task", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        arguments: JSON.stringify({ message: "Count the words too.", target: "/root/worker" }),
+        call_id: "call_followup",
+        encrypted_function_args: [],
+        id: "fc_followup",
+        name: "followup_task",
+        namespace: "collaboration",
+        type: "function_call",
+      },
+    },
+  ])
+  const call = lastCalls(frames).get("followup_task")
+  expect(call).toMatchObject({ kind: "subagent", title: "Count the words too." })
+  expect(call?.view).toBeUndefined()
+})
+
 // Line 4 of the recorded V2 session: the model's base prompt, which Codex 0.171.0 records as the
 // first developer item of a window with incremental tools.
 test("shows a recorded 0.171.0 model.base_instructions item as the instructions changing, with none of its words", async () => {
@@ -3630,7 +3679,7 @@ const TASK_TURN = fixtureLines("rollout-0.171.0-tasks.jsonl")
 const TASK_ROLLOUT = fixtureLines("rollout-0.171.0-tasks-child.jsonl")
 const TASK_THREAD = "01a28a83-b04b-7210-9c04-b4432377099b"
 
-test("draws a task a recorded session started with create_thread as a subagent, linked to the call by the thread its record names and run by its own rollout, and wait_threads as a subagent call linked to the task it waited for", async () => {
+test("draws a task a recorded session started with create_thread as a subagent, linked to the call by the thread its record names and run by its own rollout, and wait_threads as a subagent call that lists no task, since it started none", async () => {
   const host = await hostFor(
     TASK_TURN,
     3,
@@ -3662,11 +3711,13 @@ test("draws a task a recorded session started with create_thread as a subagent, 
     )
     expect(created.map((result) => result.status)).toEqual(["in_progress", "completed"])
     expect(created.at(-1)).toMatchObject({ view: { kind: "subagent", children: [TASK_THREAD] } })
-    // `wait_threads` names the tasks it waits for in its `targets`, and its answer reads them
-    // (tui/src/dynamic_tools.rs:146-159, :872-876, :993-1022 at rust-v0.171.0).
-    expect(
-      resultsOf(frames).find((result) => result.toolCallId === "call_E1tl5qTnxWRjX339o3372eI9"),
-    ).toMatchObject({ status: "completed", view: { kind: "subagent", children: [TASK_THREAD] } })
+    // `wait_threads` names the tasks it waits for in its `targets` (tui/src/dynamic_tools.rs:
+    // 146-159 at rust-v0.171.0), but starts none, so its result lists none.
+    const waited = resultsOf(frames).find(
+      (result) => result.toolCallId === "call_E1tl5qTnxWRjX339o3372eI9",
+    )
+    expect(waited).toMatchObject({ status: "completed" })
+    expect(waited?.view).toBeUndefined()
     const lists = subagentLists(host.frames())
     expect(stateRuns(lists)).toEqual(["pending", "running", "completed"])
     expect(minted(lists.at(-1))).toEqual([
@@ -3994,9 +4045,9 @@ test("draws a create_thread call that failed, or whose turn ended with no result
 
 // `send_message_to_thread` hands a task the session made a later prompt (tui/src/dynamic_tools.rs:
 // 124-130, :208-213 at rust-v0.171.0) and answers that task's own `threadId` (:743-794). It starts
-// no task, so it is titled by its tool's name and asks for none, and where its answer names the
-// task its arguments name, the record ties the call to that task.
-test("draws a task tool's send_message_to_thread call as a call titled by its tool's name that asks for no task, linked to the task its arguments and answer name", async () => {
+// no task, so it is titled by its tool's name, asks for none and lists none, though it acts on a
+// task this session started.
+test("draws a task tool's send_message_to_thread call on a task this session started as a call titled by its tool's name that asks for no task and lists none", async () => {
   const prompt = "Now count the words of notes.txt too.\nReport only the number."
   const host = await viewer()
   try {
@@ -4015,10 +4066,9 @@ test("draws a task tool's send_message_to_thread call as a call titled by its to
     const call = lastCalls(frames).get("send_message_to_thread")
     expect(call).toMatchObject({ kind: "subagent", title: "codex_tui.send_message_to_thread" })
     expect(call?.view).toBeUndefined()
-    expect(resultsOf(frames).find((result) => result.toolCallId === "call_send")).toMatchObject({
-      status: "completed",
-      view: { kind: "subagent", children: [TASK_THREAD] },
-    })
+    const result = resultsOf(frames).find((each) => each.toolCallId === "call_send")
+    expect(result).toMatchObject({ status: "completed" })
+    expect(result?.view).toBeUndefined()
     expect(subagentLists(host.frames()).at(-1)).toEqual([
       expect.objectContaining({
         id: TASK_THREAD,
@@ -4033,8 +4083,8 @@ test("draws a task tool's send_message_to_thread call as a call titled by its to
 })
 
 // Codex's task tools act on any task of the terminal, not only those this session started
-// (tui/src/dynamic_tools.rs:191-205 at rust-v0.171.0), so a call on a task the session did not
-// start ties the call to no task, and the view counts no task of it left out.
+// (tui/src/dynamic_tools.rs:191-205 at rust-v0.171.0); a message or a wait starts none, so on a
+// task the session did not start the call lists none either, and the view counts none left out.
 test("draws a send_message_to_thread and a wait_threads call on a task this session did not start with no task of its own, live, after a reload and after a restart", async () => {
   const other = "01a28a83-0000-7000-8000-0000000000b3"
   const lines = [
@@ -4192,7 +4242,7 @@ test("draws a task tool's create_thread call that Codex completed as a client's 
 
 // `update_plan` with its arguments as Codex 0.171.0 declares them (protocol/src/plan_tool.rs:6-29),
 // built from its source: no recorded session turned the tool on.
-test("draws an update_plan call, where a session turns the tool on, as the session's to-do list and its call as a plan update", async () => {
+test("draws an update_plan call, where a session turns the tool on, as the session's to-do list and its call as a plan update, and keeps a list with an open entry through the next turn", async () => {
   const host = await viewer()
   try {
     await host.watch()
@@ -4214,6 +4264,23 @@ test("draws an update_plan call, where a session turns the tool on, as the sessi
       kind: "plan",
       title: "Start with the notes.",
       view: { kind: "plan", plan: { entries } },
+    })
+    for (const event of read(
+      JSON.stringify({
+        payload: { turn_id: "turn-next", type: "task_started" },
+        timestamp: "2026-11-14T00:00:10Z",
+        type: "event_msg",
+      }),
+    )) {
+      host.stream.event(event)
+    }
+    expect(
+      host
+        .frames()
+        .filter((frame) => frame.kind === "plan")
+        .at(-1),
+    ).toMatchObject({
+      plan: { entries },
     })
   } finally {
     host.stream.stop()

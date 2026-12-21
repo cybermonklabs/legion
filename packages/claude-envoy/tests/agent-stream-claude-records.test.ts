@@ -11,18 +11,21 @@
 import { expect, test } from "bun:test"
 import { appendFile, cp, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import type {
-  AgentStreamFrame,
-  AgentStreamHistoryPage,
-  AgentStreamPart,
-  AgentStreamPlanEntry,
-  AgentStreamReplay,
-  AgentStreamSubagent,
+import {
+  AGENT_STREAM_PROTOCOL,
+  type AgentStreamFrame,
+  type AgentStreamHistoryPage,
+  type AgentStreamPart,
+  type AgentStreamPlanEntry,
+  type AgentStreamReplay,
+  type AgentStreamSubagent,
 } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { firstLine } from "../src/claude-tool-kinds"
+import { ClaudeSessionRecords } from "../src/claude-session-records"
+import { claudeToolDescriber, firstLine } from "../src/claude-tool-kinds"
 import {
   blocks,
+  chainRow,
   finalResponse,
   jsonl,
   PROJECT,
@@ -31,7 +34,13 @@ import {
   replayNaming,
   toolResults,
 } from "./agent-stream-claude-records-harness"
-import { historyRequest, type Running, running, watchRequest } from "./agent-stream-harness"
+import {
+  historyRequest,
+  type Running,
+  running,
+  SESSION,
+  watchRequest,
+} from "./agent-stream-harness"
 import { waitFor } from "./channel-session-harness"
 
 const temp = temporaryDirectories("claude-records-")
@@ -453,26 +462,21 @@ test("a subagent runs from its meta file and its rows, reads running past its fi
 // A session taken up by a Claude Code process that started after the one that ran it: its
 // subagent's call has no result, and its rows, its final response among them, and its meta file
 // say nothing of an end Claude Code recorded, so the subagent ended with the earlier process, as
-// incomplete.
-test("a subagent of an earlier process that no record of Claude Code's ended reads incomplete, whatever its own rows say", async () => {
+// incomplete, at that process's end, and leaves the frame at the session's next turn.
+test("a subagent of an earlier process that no record of Claude Code's ended reads incomplete, whatever its own rows say, ended where that process ended, and leaves at the next turn", async () => {
   const configDir = temp()
   await cp(RECORDED, configDir, { recursive: true })
-  const rows = await recordedRows(transcriptFile(configDir))
-  await writeFile(
-    transcriptFile(configDir),
-    jsonl(rows.slice(0, rows.findIndex(resultRow(AGENT_CALL)))),
-  )
+  const recorded = await recordedRows(transcriptFile(configDir))
+  const rows = recorded.slice(0, recorded.findIndex(resultRow(AGENT_CALL)))
+  await writeFile(transcriptFile(configDir), jsonl(rows))
   const meta = JSON.parse(await readFile(subagentFile(configDir, ".meta.json"), "utf8")) as Row
   await writeFile(
     subagentFile(configDir, ".meta.json"),
     JSON.stringify({ ...meta, finished: false }),
   )
+  const processStarted = rowTime(recorded, (row) => row === recorded.at(-1)) + 1
   const live = running(undefined, SESSION_ID, {
-    transcript: {
-      configDir,
-      processStarted: rowTime(rows, (row) => row === rows.at(-1)) + 1,
-      sessionId: SESSION_ID,
-    },
+    transcript: { configDir, processStarted, sessionId: SESSION_ID },
   })
   try {
     await live.control(SESSION_ID, watchRequest)
@@ -482,7 +486,23 @@ test("a subagent of an earlier process that no record of Claude Code's ended rea
     )
     expect(lastSubagents(live)).toMatchObject([{ id: AGENT, state: "incomplete" }])
     expect(lastSubagents(live)[0]).not.toHaveProperty("outcome")
-    expect(lastSubagents(live)[0]?.endedAt).toBeUndefined()
+    expect(lastSubagents(live)[0]?.endedAt).toBe(processStarted - 1)
+    await appendFile(
+      transcriptFile(configDir),
+      jsonl([
+        {
+          isSidechain: false,
+          message: { content: "Count the files too.", role: "user" },
+          parentUuid: rows.at(-1)?.["uuid"],
+          promptSource: "sdk",
+          sessionId: SESSION_ID,
+          timestamp: new Date(processStarted + 1_000).toISOString(),
+          type: "user",
+          uuid: "later-prompt",
+        },
+      ]),
+    )
+    await waitFor(async () => lastSubagents(live).length === 0, "the session's next turn")
   } finally {
     live.runner.stop()
     live.mod.close()
@@ -605,5 +625,198 @@ test("the session's next turn takes its done list and its ended subagent off the
   } finally {
     reloaded.runner.stop()
     reloaded.mod.close()
+  }
+})
+
+/** The rows of the session's call `id` of the task tool `name` with `input`, and of its result,
+ *  whose record is `record`, at `offset` and after it. */
+function taskRows(id: string, name: string, input: Row, record: Row, offset: number): Row[] {
+  return [
+    chainRow(`call-${id}`, null, offset, {
+      message: {
+        content: [{ id, input, name, type: "tool_use" }],
+        id: `msg_${id}`,
+        role: "assistant",
+      },
+      type: "assistant",
+    }),
+    chainRow(`result-${id}`, `call-${id}`, offset + 10, {
+      message: {
+        content: [{ content: "Done.", tool_use_id: id, type: "tool_result" }],
+        role: "user",
+      },
+      toolUseResult: record,
+      type: "user",
+    }),
+  ]
+}
+
+// The mod reports a result as Claude Code handles it, and the follower can read its row only
+// later: a to-do update's result drawn in between already says what the update changed, from the
+// call the table drew, as its row says once it is read.
+test("a to-do update's result drawn before the records read its row says what it changed in its first frame, from its call", () => {
+  const records = new ClaudeSessionRecords({
+    configDir: temp(),
+    framesSubject: () => "frames",
+    publisher: {
+      adapterPage: (sessionID, messages) => ({
+        page: { frames: [], kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+        start: messages.length,
+      }),
+      mintCursor: () => undefined,
+      redrawCall: () => {},
+      redrawResult: () => {},
+      reviseEvent: () => {},
+      setPlan: () => {},
+      setSubagents: () => [],
+    },
+    sessionId: SESSION,
+    warn: () => {},
+  })
+  const describer = claudeToolDescriber({
+    callStartedAt: () => undefined,
+    planView: (toolCallId, call) => records.planView(toolCallId, call),
+    result: (_toolCallId, own) => own,
+    resultEndedAt: () => undefined,
+    resultView: () => undefined,
+    startedChild: () => undefined,
+  })
+  const fed = (row: Row) => records.row(row, { body: new Uint8Array(), start: 0 })
+  records.caughtUp()
+  try {
+    const create = { activeForm: "Reading the notes", subject: "Read the notes" }
+    for (const row of taskRows("toolu_create", "TaskCreate", create, { task: { id: "1" } }, 0)) {
+      fed(row)
+    }
+    const update = { status: "in_progress", taskId: "1" }
+    describer.call(
+      { arguments: update, id: "toolu_update", name: "TaskUpdate", part: undefined },
+      undefined,
+      false,
+      false,
+    )
+    const drawn = () =>
+      describer.result(
+        { isError: false, timestamp: 1_000, toolCallId: "toolu_update", toolName: "TaskUpdate" },
+        undefined,
+      )?.view
+    const changes = [{ content: "Read the notes", from: "pending", to: "in_progress" }]
+    expect(drawn()).toMatchObject({ changes, kind: "plan" })
+    for (const row of taskRows("toolu_update", "TaskUpdate", update, { success: true }, 500)) {
+      fed(row)
+    }
+    expect(drawn()).toMatchObject({ changes, kind: "plan" })
+  } finally {
+    records.stop()
+  }
+})
+
+// A taken-up session pins Claude Code's task store, which can differ from the fold of the
+// transcript's updates; a turn's start pins that same list again, never the fold's, so an open
+// stored list stays where the fold reads done.
+test("a taken-up session's next turn keeps the open list its task store pinned, though the transcript's updates fold to a done one", async () => {
+  const configDir = temp()
+  const store = join(configDir, "tasks", SESSION)
+  await mkdir(store, { recursive: true })
+  for (const [id, status] of [
+    ["1", "completed"],
+    ["2", "pending"],
+  ] as const) {
+    await writeFile(
+      join(store, `${id}.json`),
+      JSON.stringify({ id, status, subject: `Task ${id}` }),
+    )
+  }
+  const plans: unknown[] = []
+  const records = new ClaudeSessionRecords({
+    configDir,
+    framesSubject: () => "frames",
+    publisher: {
+      adapterPage: (sessionID, messages) => ({
+        page: { frames: [], kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+        start: messages.length,
+      }),
+      mintCursor: () => undefined,
+      redrawCall: () => {},
+      redrawResult: () => {},
+      reviseEvent: () => {},
+      setPlan: (_subject, plan) => void plans.push(plan),
+      setSubagents: () => [],
+    },
+    sessionId: SESSION,
+    warn: () => {},
+  })
+  const fed = (row: Row) => records.row(row, { body: new Uint8Array(), start: 0 })
+  try {
+    const create = { subject: "Task 1" }
+    for (const row of [
+      ...taskRows("toolu_create", "TaskCreate", create, { task: { id: "1" } }, 0),
+      ...taskRows("toolu_done", "TaskUpdate", { status: "completed", taskId: "1" }, {}, 100),
+    ]) {
+      fed(row)
+    }
+    records.caughtUp()
+    const open = {
+      entries: [
+        { content: "Task 1", id: "1", status: "completed" },
+        { content: "Task 2", id: "2", status: "pending" },
+      ],
+    }
+    const pinned = () => plans.at(-1) as { readonly entries?: readonly unknown[] } | undefined
+    await waitFor(async () => pinned()?.entries?.length === 2, "the store's list pinned")
+    expect(plans.at(-1)).toEqual(open)
+    fed(
+      chainRow("next", null, 10_000, {
+        message: { content: "Go on.", role: "user" },
+        promptSource: "sdk",
+        type: "user",
+      }),
+    )
+    await Promise.resolve()
+    expect(plans.at(-1)).toEqual(open)
+  } finally {
+    records.stop()
+  }
+})
+
+// A list leaves the frame at a turn's start only once every entry is done: one with an open entry
+// that an earlier turn updated stays, as a session taken up after that turn began pins it.
+test("a taken-up session pins a list with an open entry that a turn before the newest one updated", async () => {
+  const plans: unknown[] = []
+  const records = new ClaudeSessionRecords({
+    configDir: temp(),
+    framesSubject: () => "frames",
+    publisher: {
+      adapterPage: (sessionID, messages) => ({
+        page: { frames: [], kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL },
+        start: messages.length,
+      }),
+      mintCursor: () => undefined,
+      redrawCall: () => {},
+      redrawResult: () => {},
+      reviseEvent: () => {},
+      setPlan: (_subject, plan) => void plans.push(plan),
+      setSubagents: () => [],
+    },
+    sessionId: SESSION,
+    warn: () => {},
+  })
+  const fed = (row: Row) => records.row(row, { body: new Uint8Array(), start: 0 })
+  try {
+    for (const row of [
+      ...taskRows("toolu_open", "TaskCreate", { subject: "Task 1" }, { task: { id: "1" } }, 0),
+      chainRow("next", null, 10_000, {
+        message: { content: "Go on.", role: "user" },
+        promptSource: "sdk",
+        type: "user",
+      }),
+    ]) {
+      fed(row)
+    }
+    records.caughtUp()
+    await waitFor(async () => plans.length > 0, "the pinned list")
+    expect(plans.at(-1)).toEqual({ entries: [{ content: "Task 1", id: "1", status: "pending" }] })
+  } finally {
+    records.stop()
   }
 })

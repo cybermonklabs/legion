@@ -107,14 +107,60 @@ export function storedPlan(tasks: readonly ClaudeStoredTask[]): AgentStreamPlan 
   )
 }
 
+/** How many updates drawn from their calls' arguments before their rows were read the list keeps
+ *  (`preview`); the oldest goes first. */
+const PREVIEWS_MAX = 64
+
+/** Applies one update to the list `entries`, by each entry's id. */
+function applyChange(entries: Map<string, AgentStreamPlanEntry>, change: ClaudeTaskChange): void {
+  if (change.kind === "replace") {
+    entries.clear()
+    change.entries.forEach((entry, index) => {
+      entries.set(entry.id ?? `#${index}`, entry)
+    })
+    return
+  }
+  if (change.kind === "create") {
+    entries.set(
+      change.id,
+      planEntry({
+        activeForm: change.activeForm,
+        content: change.content,
+        id: change.id,
+        status: "pending",
+      }),
+    )
+    return
+  }
+  const entry = entries.get(change.id)
+  if (entry === undefined) return
+  if (change.status === "deleted") {
+    entries.delete(change.id)
+    return
+  }
+  entries.set(
+    change.id,
+    planEntry({
+      activeForm: change.activeForm ?? entry.activeForm,
+      content: change.content ?? entry.content,
+      id: change.id,
+      status: claudePlanStatus(change.status) ?? entry.status,
+    }),
+  )
+}
+
 /** The session's list as its task tools' updates make it, each update at the time of its result's
  *  row, in the order Claude Code applied them. */
 export class ClaudeTaskList {
   #events: TaskEvent[] = []
   #added = 0
+  /** The updates whose results were drawn from their calls' arguments before their rows were read
+   *  (`preview`), in the order they were drawn, each until its row's own update is added. */
+  #previewed: { readonly toolCallId: string; readonly change: ClaudeTaskChange }[] = []
 
   /** Takes one update, at `at` (undefined: after every update so far). */
   add(at: number | undefined, toolCallId: string, change: ClaudeTaskChange): void {
+    this.#previewed = this.#previewed.filter((drawn) => drawn.toolCallId !== toolCallId)
     const event: TaskEvent = {
       at: at ?? this.#events.at(-1)?.at ?? 0,
       change,
@@ -126,6 +172,29 @@ export class ClaudeTaskList {
     while (index > 0 && (this.#events[index - 1]?.at ?? 0) > event.at) index -= 1
     this.#events.splice(index, 0, event)
     if (this.#events.length > TASK_EVENTS_MAX) this.#compact()
+  }
+
+  /**
+   * The list right before and right after the update `change` the call `toolCallId` makes, where
+   * its result is drawn before its row is read, as a result the mod reports can be: on the list
+   * every update read so far makes, and each update drawn so before it, in the order they were
+   * drawn. Kept until the row's own update is added, which then says it.
+   */
+  preview(
+    toolCallId: string,
+    change: ClaudeTaskChange,
+  ): { readonly previous: AgentStreamPlan; readonly plan: AgentStreamPlan } {
+    let index = this.#previewed.findIndex((drawn) => drawn.toolCallId === toolCallId)
+    if (index === -1) {
+      this.#previewed.push({ change, toolCallId })
+      if (this.#previewed.length > PREVIEWS_MAX) this.#previewed.shift()
+      index = this.#previewed.length - 1
+    }
+    const entries = this.#entries(this.#events.length)
+    for (const drawn of this.#previewed.slice(0, index)) applyChange(entries, drawn.change)
+    const previous = capAgentStreamPlan([...entries.values()])
+    applyChange(entries, change)
+    return { plan: capAgentStreamPlan([...entries.values()]), previous }
   }
 
   get empty(): boolean {
@@ -170,43 +239,15 @@ export class ClaudeTaskList {
     }
   }
 
-  #fold(count: number): AgentStreamPlanEntry[] {
+  /** The list the first `count` updates make, by each entry's id. */
+  #entries(count: number): Map<string, AgentStreamPlanEntry> {
     const entries = new Map<string, AgentStreamPlanEntry>()
-    for (const { change } of this.#events.slice(0, count)) {
-      if (change.kind === "replace") {
-        entries.clear()
-        change.entries.forEach((entry, index) => {
-          entries.set(entry.id ?? `#${index}`, entry)
-        })
-      } else if (change.kind === "create") {
-        entries.set(
-          change.id,
-          planEntry({
-            activeForm: change.activeForm,
-            content: change.content,
-            id: change.id,
-            status: "pending",
-          }),
-        )
-      } else {
-        const entry = entries.get(change.id)
-        if (entry === undefined) continue
-        if (change.status === "deleted") {
-          entries.delete(change.id)
-          continue
-        }
-        entries.set(
-          change.id,
-          planEntry({
-            activeForm: change.activeForm ?? entry.activeForm,
-            content: change.content ?? entry.content,
-            id: change.id,
-            status: claudePlanStatus(change.status) ?? entry.status,
-          }),
-        )
-      }
-    }
-    return [...entries.values()]
+    for (const { change } of this.#events.slice(0, count)) applyChange(entries, change)
+    return entries
+  }
+
+  #fold(count: number): AgentStreamPlanEntry[] {
+    return [...this.#entries(count).values()]
   }
 
   /** Folds the oldest half of the updates into one whole list, at the time of the newest of them. */

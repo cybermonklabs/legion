@@ -9,6 +9,14 @@ import {
 } from "@legion/pi-shared/agent-stream"
 import { type FileLine, fileLineAt, lineBytes } from "../file-lines"
 import { processStarted } from "../session-identity"
+import {
+  followTranscript,
+  type TranscriptFileFollower,
+  type TranscriptFollower,
+  type TranscriptLineAt,
+  type TranscriptPlace,
+  withOpenedFile,
+} from "../transcript-follower"
 import type { CodexAgentStream } from "./codex-agent-stream"
 import { type CodexDeliveries, inboxDeliveries } from "./codex-inbox"
 import {
@@ -28,13 +36,7 @@ import {
   attachmentNote,
   type CodexNoteCandidate,
   type CodexTranscriptEvent,
-  followTranscript,
-  type TranscriptFileFollower,
-  type TranscriptFollower,
-  type TranscriptLineAt,
-  type TranscriptPlace,
   transcriptReader,
-  withOpenedFile,
 } from "./codex-transcript"
 
 /**

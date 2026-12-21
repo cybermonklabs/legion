@@ -19,6 +19,9 @@ import { FakeNats } from "./channel-session-harness"
 /** A reader of one rollout's lines, as `transcriptReader` makes one. */
 type RolloutReader = (raw: string) => CodexTranscriptEvent[]
 
+/** A session none of whose turns has started: every child the list leaves out stays counted. */
+const NO_TURN = { turnStartedAt: () => undefined }
+
 /** The record that a multi-agent V2 `spawn_agent` call started the subagent `thread`
  *  (`SubAgentActivity` `started`), written at `at`. */
 function started(thread: string, at: number) {
@@ -40,7 +43,7 @@ function workStatus(subagents: CodexSubagents, id: string): AgentStreamToolStatu
 
 test("a subagent forgotten past the cap is made again by no later record of its start, and is counted once", () => {
   const since = 1_000
-  const subagents = new CodexSubagents(since)
+  const subagents = new CodexSubagents(since, NO_TURN)
   const count = AGENT_STREAM_TOOL_LIMITS.subagents + 1
   for (let index = 0; index < count; index += 1) {
     subagents.item(started(`thread-${index}`, since + index))
@@ -70,7 +73,7 @@ const abortReasons = [
 test.each(abortReasons)(
   "reads a subagent whose turn Codex stopped as %s as %s",
   (reason, state) => {
-    const subagents = new CodexSubagents(1_000)
+    const subagents = new CodexSubagents(1_000, NO_TURN)
     subagents.item(started("thread-0", 2_000))
     const read = transcriptReader()
     for (const payload of [
@@ -116,6 +119,7 @@ function childLines(
  *  the list left out while it ran; each call whose status a lifecycle event moved goes to `moved`. */
 function pastTheCap(since: number, moved: string[] = []): CodexSubagents {
   const subagents = new CodexSubagents(since, {
+    ...NO_TURN,
     callsMoved: (toolCallIds) => void moved.push(...toolCallIds),
   })
   for (let index = 0; index <= SUBAGENTS; index += 1) {
@@ -251,7 +255,7 @@ test.each(endRecords)(
 // read after a newer one of the child's, as for a subagent the list holds.
 test("a record older than the one that gave a subagent its state when the list left it out does not end it", () => {
   const since = 1_000
-  const subagents = new CodexSubagents(since)
+  const subagents = new CodexSubagents(since, NO_TURN)
   subagents.item(started("thread-0", since))
   childLines(subagents, "thread-0", [[since + 500, { turn_id: "turn-1", type: "task_started" }]])
   for (let index = 1; index <= SUBAGENTS; index += 1) {
@@ -287,12 +291,102 @@ function sentTo(thread: string): CodexToolItem {
   }
 }
 
-test("ties a send_message_to_thread result only to a task this session started, kept or forgotten past the cap", () => {
+/** The record of a `wait_threads` call whose answer says the task `thread` woke it
+ *  (tui/src/dynamic_tools.rs:146-159, :872-876 at rust-v0.171.0). */
+function waitedFor(thread: string): CodexToolItem {
+  return {
+    arguments: { targets: [{ threadId: thread }], timeoutMs: 30_000 },
+    output: JSON.stringify({
+      timedOut: false,
+      wake: { reason: "turnCompleted", threadId: thread },
+    }),
+    server: "codex_tui",
+    status: "completed",
+    tool: "wait_threads",
+    type: "mcp",
+  }
+}
+
+// A call's children are the children it started: a message to a task, or a wait for one, starts
+// none, whoever started that task.
+test("lists, as a result's children, only the subagent its record started, kept or forgotten past the cap, and none for a send_message_to_thread or a wait_threads on a task this session started", () => {
   const subagents = pastTheCap(1_000)
   expect(subagents.list().list.map(({ id }) => id)).not.toContain("thread-0")
-  expect(subagents.children(sentTo("thread-0"))).toEqual(["thread-0"])
-  expect(subagents.children(sentTo("thread-1"))).toEqual(["thread-1"])
-  expect(subagents.children(sentTo("01a28a83-0000-7000-8000-0000000000b3"))).toEqual([])
+  expect(subagents.children(started("thread-0", 1_000).item)).toEqual(["thread-0"])
+  expect(subagents.children(started("thread-1", 1_001).item)).toEqual(["thread-1"])
+  for (const thread of ["thread-0", "thread-1"]) {
+    expect(subagents.children(sentTo(thread))).toEqual([])
+    expect(subagents.children(waitedFor(thread))).toEqual([])
+  }
+})
+
+// The row of the call that started a subagent keeps it once the list forgot it past its cap, as
+// that row showed it then, so a replay or a page still draws it.
+test("keeps the row of a subagent the list forgot past the cap as its call's result showed it, in the state the work still gives it", () => {
+  const subagents = pastTheCap(1_000)
+  expect(subagents.list().list.map(({ id }) => id)).not.toContain("thread-0")
+  expect(subagents.startedChild("thread-0")).toEqual({
+    id: "thread-0",
+    state: "pending",
+    title: "thread-0",
+  })
+  expect(subagents.startedChild("thread-unknown")).toBeUndefined()
+})
+
+/** The record of a task tool's call `id` of `tool`, with `args`, that the terminal answered for
+ *  the task `thread`, started at `at` (tui/src/dynamic_tools.rs:515-656, :743-794 at
+ *  rust-v0.171.0). */
+function taskToolRecord(id: string, tool: string, args: object, thread: string, at: number) {
+  return {
+    completed_at_ms: at + 10,
+    item: {
+      arguments: args,
+      id,
+      result: {
+        content: [{ text: JSON.stringify({ threadId: thread }), type: "text" }],
+        isError: false,
+      },
+      server: "codex_tui",
+      status: "completed",
+      tool,
+      type: "McpToolCall",
+    },
+    started_at_ms: at,
+    type: "item_completed",
+  }
+}
+
+// A subagent's own task that had ended and takes a later prompt from that subagent's own call
+// runs again as that call's work, as one of the session's does.
+test("runs a subagent's own task that had ended again as the work of the subagent's send_message_to_thread, while its create keeps the end of the run it started", () => {
+  const subagents = new CodexSubagents(1_000, NO_TURN)
+  subagents.item(started("thread-0", 1_000))
+  childLines(subagents, "thread-0", [
+    [1_100, { turn_id: "turn-0", type: "task_started" }],
+    [
+      1_200,
+      taskToolRecord("call_own_create", "create_thread", { prompt: "Count." }, "grand", 1_200),
+    ],
+  ])
+  childLines(subagents, "grand", [
+    [1_300, { turn_id: "turn-g", type: "task_started" }],
+    [1_400, { turn_id: "turn-g", type: "task_complete" }],
+  ])
+  expect(workStatus(subagents, "call_own_create")).toBe("completed")
+  childLines(subagents, "thread-0", [
+    [
+      2_000,
+      taskToolRecord(
+        "call_own_send",
+        "send_message_to_thread",
+        { prompt: "Again.", threadId: "grand" },
+        "grand",
+        2_000,
+      ),
+    ],
+  ])
+  expect(workStatus(subagents, "call_own_create")).toBe("completed")
+  expect(workStatus(subagents, "call_own_send")).toBe("in_progress")
 })
 
 const SESSION = "codex-subagents"
@@ -574,6 +668,148 @@ test.each(startingCalls)(
   },
 )
 
+/** The subagents the last `subagents` frame of `frames` lists, by id, with its counts of those
+ *  left out. */
+function pinnedCounts(frames: readonly AgentStreamFrame[]) {
+  const frame = lastSubagents(frames)
+  return frame?.kind === "subagents"
+    ? {
+        ids: frame.subagents.map(({ id }) => id),
+        omitted: frame.omitted ?? 0,
+        runningOmitted: frame.runningOmitted ?? 0,
+      }
+    : undefined
+}
+
+/** Hands `stream` the start of the session's next turn, at `at`, from its own rollout. */
+function sessionTurn(stream: CodexAgentStream, at: number): void {
+  const read = transcriptReader(NO_DELIVERIES)
+  for (const event of read(
+    line(at, "event_msg", { turn_id: `turn-${at}`, type: "task_started" }),
+  )) {
+    stream.event(event)
+  }
+}
+
+// A subagent the list left out that has ended leaves the frame's count at the session's next
+// turn, as each one the frame lists leaves it, so no count of ended subagents stays.
+test("drops every subagent past the cap that ended, and the one the list left out from its count, when the session's next turn starts", async () => {
+  const host = await watched(T)
+  const childReaders = new Map<string, RolloutReader>()
+  try {
+    const [, start] = startingCalls[0] ?? []
+    if (start === undefined) throw new Error("no starting call")
+    startPastTheCap(host.stream, start, childReaders)
+    for (let index = 0; index <= SUBAGENTS; index += 1) {
+      childTurn(host.stream, childReaders, threadOf(index), T + 5_000 + index, "task_complete")
+    }
+    expect(pinnedCounts(host.frames())).toMatchObject({ omitted: 1, runningOmitted: 0 })
+    sessionTurn(host.stream, T + 10_000)
+    expect(pinnedCounts(host.frames())).toEqual({ ids: [], omitted: 0, runningOmitted: 0 })
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+// An earlier process's end dates the end of the work it ran that no record ended, so that work
+// leaves the frame, and its count, at the session's next turn.
+test("dates each subagent an earlier process ran with no record of its end at that process's end, and drops them and the one left out at the session's next turn", async () => {
+  const since = T + 60_000
+  const host = await watched(since)
+  try {
+    const [, start] = startingCalls[0] ?? []
+    if (start === undefined) throw new Error("no starting call")
+    startPastTheCap(host.stream, start, new Map())
+    const frame = lastSubagents(host.frames())
+    expect(
+      frame?.kind === "subagents"
+        ? frame.subagents.map(({ endedAt, state }) => [state, endedAt])
+        : [],
+    ).toEqual(Array.from({ length: SUBAGENTS }, () => ["incomplete", since - 1]))
+    sessionTurn(host.stream, since + 10_000)
+    expect(pinnedCounts(host.frames())).toEqual({ ids: [], omitted: 0, runningOmitted: 0 })
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+/** A V2 `followup_task` call that hands the subagent at `/root/counter_<index>`, its thread
+ *  `thread`, a later task at `at`, with its `SubAgentActivity` `interacted` record and its
+ *  output (core/src/tools/handlers/multi_agents_v2/message_tool.rs:86-98 at rust-v0.171.0). */
+function followupCall(index: number, thread: string, at: number): StartedCall {
+  const call = `call_followup_${index}`
+  return {
+    call,
+    lines: [
+      line(at, "response_item", {
+        arguments: JSON.stringify({ message: "Count again.", target: `/root/counter_${index}` }),
+        call_id: call,
+        id: `fc_followup_${index}`,
+        name: "followup_task",
+        namespace: "collaboration",
+        type: "function_call",
+      }),
+      line(at, "event_msg", {
+        completed_at_ms: at,
+        item: {
+          agent_path: `/root/counter_${index}`,
+          agent_thread_id: thread,
+          id: call,
+          kind: "interacted",
+          type: "SubAgentActivity",
+        },
+        started_at_ms: at,
+        type: "item_completed",
+      }),
+      line(at, "response_item", {
+        call_id: call,
+        id: `fco_followup_${index}`,
+        output: "",
+        type: "function_call_output",
+      }),
+    ],
+  }
+}
+
+// A later task a call hands a subagent that had ended runs it again as that call's work, as Claude
+// Code's SendMessage resumes one: the call that started it keeps the end of the run it started.
+test("runs a subagent a followup_task hands a later task after it ended as that call's work, while the spawn call keeps the end of the run it started", async () => {
+  const host = await watched(T)
+  const childReaders = new Map<string, RolloutReader>()
+  try {
+    const read = transcriptReader(NO_DELIVERIES)
+    const feed = ({ lines }: StartedCall): void => {
+      for (const raw of lines) for (const event of read(raw)) host.stream.event(event)
+    }
+    const [, start] = startingCalls[1] ?? []
+    if (start === undefined) throw new Error("no V2 spawn form")
+    const spawn = start(0, threadOf(0), T)
+    feed(spawn)
+    childTurn(host.stream, childReaders, threadOf(0), T + 1, "task_started")
+    childTurn(host.stream, childReaders, threadOf(0), T + 1_000, "task_complete")
+    const followup = followupCall(0, threadOf(0), T + 2_000)
+    feed(followup)
+    childTurn(host.stream, childReaders, threadOf(0), T + 2_001, "task_started")
+    const last = (call: string) => resultsOf(host.frames(), call).at(-1)
+    const endOf = (call: string) =>
+      host
+        .frames()
+        .findLast((frame) => frame.kind === "tool-result" && frame.result.toolCallId === call)
+    expect(last(spawn.call)?.status).toBe("completed")
+    const spawnEnd = endOf(spawn.call)
+    expect(spawnEnd?.kind === "tool-result" ? spawnEnd.result.endedAt : undefined).toBe(T + 1_000)
+    expect(last(followup.call)?.status).toBe("in_progress")
+    childTurn(host.stream, childReaders, threadOf(0), T + 3_000, "task_complete")
+    expect(last(followup.call)?.status).toBe("completed")
+    expect(last(spawn.call)?.status).toBe("completed")
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
 // A subagent's process is the session's: one whose records were all written before this process
 // began to follow the session, with no end of it, ended with that earlier process.
 test.each(startingCalls)(
@@ -770,9 +1006,8 @@ function waitThreadsCall(index: number, threads: readonly string[], at: number):
   }
 }
 
-// A result that lists several subagents goes out again as one of them ends, though its own status
-// does not move: a `wait_threads` that read two tasks reads as its own record says.
-test("draws a wait_threads result that lists two tasks again as each ends, its own status unmoved", async () => {
+// A wait for tasks starts none, so its result lists none, and a task's end draws it no more.
+test("draws a wait_threads result on two tasks this session started with no task of its own, once, as its own record says", async () => {
   const host = await watched(T)
   const childReaders = new Map<string, RolloutReader>()
   try {
@@ -788,38 +1023,21 @@ test("draws a wait_threads result that lists two tasks again as each ends, its o
     }
     const wait = waitThreadsCall(0, [threadOf(0), threadOf(1)], T + 10)
     feed(wait)
-    const states = () =>
-      startedDraws(host.frames(), wait.call).map(({ started, status }) => ({
-        states: started?.map(({ id, state }) => [id, state]),
-        status,
-      }))
-    expect(states()).toEqual([
-      {
-        states: [
-          [threadOf(0), "running"],
-          [threadOf(1), "running"],
-        ],
-        status: "completed",
-      },
-    ])
     childTurn(host.stream, childReaders, threadOf(0), T + 5_000, "task_complete")
     childTurn(host.stream, childReaders, threadOf(1), T + 6_000, "task_complete")
-    expect(states().slice(1)).toEqual([
-      {
-        states: [
-          [threadOf(0), "completed"],
-          [threadOf(1), "running"],
-        ],
-        status: "completed",
-      },
-      {
-        states: [
-          [threadOf(0), "completed"],
-          [threadOf(1), "completed"],
-        ],
-        status: "completed",
-      },
+    expect(pinnedRows(host.frames()).map(({ state }) => state)).toEqual(["completed", "completed"])
+    expect(startedDraws(host.frames(), wait.call)).toEqual([
+      { started: undefined, status: "completed" },
     ])
+    expect(
+      host
+        .frames()
+        .flatMap((frame) =>
+          frame.kind === "tool-result" && frame.result.toolCallId === wait.call
+            ? [frame.result.view]
+            : [],
+        ),
+    ).toEqual([undefined])
   } finally {
     host.stream.stop()
     await host.nats.close()
@@ -839,7 +1057,7 @@ const V2_THREAD = "01a28bb0-c55a-7052-ba14-ee169ee51f1f"
 // agents where it has one, else by its thread (core/src/agent/control/spawn.rs:1038-1048,
 // core/src/context/subagent_notification.rs:37-47 at rust-v0.171.0).
 test("names the subagent a notice names by its thread, or by the place in the tree of agents its V2 activity gave it, and none other", () => {
-  const subagents = new CodexSubagents(1_000)
+  const subagents = new CodexSubagents(1_000, NO_TURN)
   for (const event of transcriptReader(NO_DELIVERIES)(V2_STARTED)) {
     if (event.kind === "tool-item") subagents.item(event)
   }

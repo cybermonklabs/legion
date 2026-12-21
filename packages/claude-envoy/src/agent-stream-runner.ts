@@ -234,11 +234,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   })
   const publisher: AgentStreamPublisher = new AgentStreamPublisher({
     answerCursor: async (sessionID, body) => records?.answerCursor(sessionID, body),
+    // A card that delivers a person's Dispatch message names it on its row (`appendMessages`).
+    dispatchCards: true,
     describeTools: claudeToolDescriber({
       callStartedAt: (toolCallId) => records?.callStartedAt(toolCallId),
-      listedChildren: (toolCallId, children) =>
-        records?.listedChildren(toolCallId, children) ?? [...children],
-      planView: (toolCallId) => records?.planView(toolCallId),
+      planView: (toolCallId, call) => records?.planView(toolCallId, call),
       result: (toolCallId, own) => records?.result(toolCallId, own) ?? own,
       resultEndedAt: (toolCallId) => records?.resultEndedAt(toolCallId),
       resultView: (toolCallId) => records?.resultView(toolCallId),
@@ -801,8 +801,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   void reading
     .finally(() => {
       try {
-        // The session's events end with its process: a subagent still running ends with it.
-        records?.ended()
+        // The session's events end with its process: a subagent still running ends with it, then.
+        records?.ended(now())
         stopTranscript()
       } finally {
         if (!isPane) {

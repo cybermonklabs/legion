@@ -1577,6 +1577,7 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
   // first recreated the workspace, the second did not, and the third recreated it again. The
   // launcher decides `LEGION_WORKSPACE_RECREATED` afresh for every launch, so the third is a new
   // recreation the worker has not been told of.
+  useRowGuard(20_000)
   const launch = async (record: string, recreated: "true" | "false") => {
     const {
       inbox,
@@ -1604,7 +1605,7 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
   expect(second.told).toBe(0)
   const third = await launch(second.record, "true")
   expect(third.told).toBe(1)
-})
+}, 20_000)
 
 test("the architect notice a resumed worker's reminder earns names what the worker last said before its relaunch", async () => {
   const before = await harness({

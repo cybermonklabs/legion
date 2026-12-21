@@ -14,10 +14,10 @@ import {
   taskNotificationEvent,
   transcriptTaskNotification,
 } from "./claude-task-notifications"
-import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
 import type { LineAt } from "./file-lines"
 import { waitForTranscript } from "./legion-claim"
 import { timeOf } from "./record-times"
+import { followTranscript, type TranscriptFollower } from "./transcript-follower"
 
 // Only Claude's own runtime UUID can name a file, not a fixed Envoy identity or a path.
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

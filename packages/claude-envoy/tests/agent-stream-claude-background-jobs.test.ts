@@ -106,6 +106,7 @@ async function watched(session: string) {
       mintCursor: () => undefined,
       redrawCall: () => {},
       redrawResult: (_subject, toolCallId) => void redrawn.push(toolCallId),
+      reviseEvent: () => {},
       setPlan: () => {},
       setSubagents: (_subject, list) => {
         lists.push(list)

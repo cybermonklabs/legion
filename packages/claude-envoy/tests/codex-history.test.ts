@@ -1244,3 +1244,24 @@ test("names the subagent a recorded notice is about, live, on a page and after a
     await restarted.stop()
   }
 })
+
+// A multi-agent V2 subagent's final answer to its parent is an `agent_message` that holds no
+// notice's tags: its author, the subagent's place in the tree of agents, names the subagent it is
+// from, as the V2 activity that started the subagent gave that place.
+test("names the V2 subagent a recorded final answer to its parent is from, by its author", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, await readFile(join(FIXTURES, "rollout-0.171.0-v2.jsonl")))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    expect(
+      turnRows(host.frames()).get("e:amsg_01a28bb0-e895-7261-84e5-f40625fd36cb"),
+    ).toMatchObject({
+      subagentIds: ["01a28bb0-c55a-7052-ba14-ee169ee51f1f"],
+    })
+  } finally {
+    await host.stop()
+  }
+})

@@ -89,6 +89,7 @@ async function recordsWithChild(
       mintCursor: () => undefined,
       redrawCall: () => {},
       redrawResult: () => {},
+      reviseEvent: () => {},
       setPlan: (_subject, plan) => void plans.push(plan),
       setSubagents: (_subject, subagents) => {
         lists.push(subagents)

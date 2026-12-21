@@ -2,12 +2,14 @@ import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamStartedChild,
   type AgentStreamSubagent,
+  type AgentStreamSubagentState,
   agentStreamFirstLine,
   agentStreamSubagentEnded,
   capAgentStreamLine,
   capAgentStreamText,
 } from "@legion/contracts"
 import { AgentWork, type AgentWorkEnd, type AgentWorkResult } from "@legion/pi-shared/agent-work"
+import { ForgottenChildren } from "@legion/pi-shared/forgotten-children"
 import { type FileLine, PictureRows } from "../file-lines"
 import { dated, when } from "../record-times"
 import type { CodexToolItem } from "./codex-tool-items"
@@ -75,7 +77,7 @@ function reported(status: string | undefined): "running" | AgentWorkEnd | undefi
 /** How a child's own turn ended: failed where Codex reads its end as its agent erring, else
  *  incomplete where it was stopped, else completed. */
 function turnEnd(event: Extract<CodexTranscriptEvent, { kind: "turn-ended" }>): AgentWorkEnd {
-  if (event.failure !== undefined) return "failed"
+  if (event.failed) return "failed"
   return event.aborted ? "incomplete" : "completed"
 }
 
@@ -130,31 +132,46 @@ function callTask(call: ToolCallEvent | undefined): string | undefined {
  * since that says it runs, changes that: a turn's start, a running report, or a call or words of
  * the child's own.
  *
- * A call's result lists, as its children, the threads its record started and those a
- * `send_message_to_thread` or `wait_threads` record names, only where the session or one of its
- * children started them (`children`), each as its row shows it now (`startedChild`). A
- * subagent's notice to its parent names the child by its thread or its place in the tree of
- * agents (`threadOf`).
+ * A call's result lists, as its children, the threads its record started, only where the session
+ * or one of its children started them (`children`), each as its row shows it now (`startedChild`):
+ * a `send_message_to_thread`, `wait_threads` or `followup_task` acts on a child it did not start,
+ * so it lists none. A subagent's notice to its parent names the child by its thread or its place
+ * in the tree of agents (`threadOf`).
  */
 export class CodexSubagents implements CodexCallWork {
   readonly #since: number
   readonly #work: AgentWork<Child>
   readonly #mint: (body: string) => string | undefined
+  /** Each child the work forgot past its limit, as the row of its call showed it then, and its
+   *  rollout, so that row and its page outlive the work's facts of it. */
+  readonly #forgotten = new ForgottenChildren()
 
-  /** `callsMoved` names the calls whose `callStatus` a lifecycle event moved, as it moves, and
-   *  `mint` is the publisher's `mintCursor`, which signs the cursor of each child's own rows. */
+  /** `callsMoved` names the calls whose `callStatus` a lifecycle event moved, as it moves, `mint`
+   *  is the publisher's `mintCursor`, which signs the cursor of each child's own rows, and
+   *  `turnStartedAt` is when the session's newest turn started, read at each use, which decides
+   *  the children left out that the `subagents` frame still counts (`AgentWork`'s `omitted`). */
   constructor(
     since: number,
     options: {
       readonly callsMoved?: (toolCallIds: readonly string[]) => void
       readonly mint?: (body: string) => string | undefined
-    } = {},
+      readonly turnStartedAt: () => number | undefined
+    },
   ) {
     this.#since = since
     this.#mint = options.mint ?? (() => undefined)
-    this.#work = new AgentWork<Child>(
-      options.callsMoved === undefined ? {} : { callsMoved: options.callsMoved },
-    )
+    this.#work = new AgentWork<Child>({
+      ...(options.callsMoved !== undefined && { callsMoved: options.callsMoved }),
+      forget: (id, facts, pastLimit) => {
+        const state = this.#work.state(id)?.state
+        if (!pastLimit || state === undefined) return
+        this.#forgotten.keep(id, {
+          started: this.#entry(id, facts, state),
+          ...(facts.path !== undefined && { path: facts.path }),
+        })
+      },
+      turnStartedAt: options.turnStartedAt,
+    })
     this.#work.processGone(since - 1)
   }
 
@@ -162,13 +179,15 @@ export class CodexSubagents implements CodexCallWork {
   clear(): boolean {
     const had = this.#work.children().length > 0 || this.#work.omitted > 0
     this.#work.clear()
+    this.#forgotten.clear()
     this.#work.processGone(this.#since - 1)
     return had
   }
 
-  /** The rollout of the child `thread` that is followed, once one is. */
+  /** The rollout of the child `thread` that is followed, once one is, also once the work forgot
+   *  the child past its limit. */
   path(thread: string): string | undefined {
-    return this.#work.facts(thread)?.path
+    return this.#work.facts(thread)?.path ?? this.#forgotten.path(thread)
   }
 
   /** Keeps where the row `key` of the child `thread`'s rollout that holds a picture is, as its
@@ -204,13 +223,10 @@ export class CodexSubagents implements CodexCallWork {
     return created === undefined ? [] : [created]
   }
 
-  /** The subagents the result of a call whose record is `item` lists: those it started and those
-   *  a task tool's record ties it to (`codexLinkedTasks`), each only where the session's work holds
-   *  it, kept or forgotten, since Codex's task tools act on any task in the terminal. */
+  /** The subagents the result of a call whose record is `item` lists: those it started, each only
+   *  where the session's work holds it, kept or forgotten. */
   children(item: CodexToolItem): readonly string[] {
-    return [...CodexSubagents.started(item), ...codexLinkedTasks(item)].filter((thread) =>
-      this.#work.linked(thread),
-    )
+    return CodexSubagents.started(item).filter((thread) => this.#work.linked(thread))
   }
 
   /** The status and end of the result of the call `toolCallId`: the work it started gives them,
@@ -220,12 +236,18 @@ export class CodexSubagents implements CodexCallWork {
   }
 
   /** The child `id` as the row of a result that lists it shows it: its title, kind, state and the
-   *  cursor of its own rows where its rollout is followed; undefined for a child the session's
-   *  work does not keep. */
+   *  cursor of its own rows where its rollout is followed, for a child the work forgot past its
+   *  limit as that row showed it then, in the state the work still gives it; undefined for a child
+   *  the session's work never held. */
   startedChild(id: string): AgentStreamStartedChild | undefined {
     const facts = this.#work.facts(id)
     const state = this.#work.state(id)?.state
-    if (facts === undefined || state === undefined) return undefined
+    if (facts === undefined) return this.#forgotten.started(id, state)
+    return state === undefined ? undefined : this.#entry(id, facts, state)
+  }
+
+  /** The child `id` of `facts` in `state`, as the row of a result that lists it shows it. */
+  #entry(id: string, facts: Child, state: AgentStreamSubagentState): AgentStreamStartedChild {
     const transcript =
       facts.path === undefined ? undefined : this.#mint(codexCursorBody({ thread: id }))
     return {
@@ -269,11 +291,18 @@ export class CodexSubagents implements CodexCallWork {
   }
 
   /** The children the record `event` of a call, the session's or a child's own (`childEvent`),
-   *  starts under that call, runs or ends, with the call it is the record of where it is known;
-   *  whether a child changed. */
-  #linked(event: ToolItemEvent, call?: ToolCallEvent): boolean {
+   *  starts under that call, runs or ends, with the call it is the record of, or its tool's name
+   *  (`name`), where it is known; whether a child changed. A later task a call hands a child that
+   *  had ended runs it again as that call's work (`AgentWork`'s `resumed`), so the call that
+   *  started the child keeps the end of the run it started: a V2 `followup_task`, which starts the
+   *  child's turn where V2's `send_message` only queues its message
+   *  (core/src/tools/handlers/multi_agents_v2/followup_task.rs:43, send_message.rs:43 at
+   *  rust-v0.171.0), a V1 `send_input`, which starts or steers its turn
+   *  (core/src/agent/control.rs:138-168), and a task tool's `send_message_to_thread`. */
+  #linked(event: ToolItemEvent, call?: ToolCallEvent, name = call?.name): boolean {
     const { item } = event
     const at = dated(item.endedAt ?? event.at)
+    const began = dated(item.startedAt ?? item.endedAt ?? event.at)
     if (item.type === "subagent") {
       let changed = false
       if (item.activity === "started") {
@@ -282,6 +311,9 @@ export class CodexSubagents implements CodexCallWork {
       }
       const child = this.#work.facts(item.thread)
       if (child !== undefined && item.path !== undefined) child.agentPath = item.path
+      if (item.activity === "interacted" && name === "followup_task") {
+        changed = this.#work.resumed(item.thread, event.id, began) || changed
+      }
       if (item.activity === "completed") {
         changed = this.#ended(item.thread, "completed", at) || changed
       }
@@ -300,6 +332,13 @@ export class CodexSubagents implements CodexCallWork {
           : undefined,
       )
     }
+    if (
+      (item.type === "mcp" || item.type === "dynamic") &&
+      codexTaskTool(item.tool, item.server) === "message"
+    ) {
+      const [target] = codexLinkedTasks(item)
+      return target !== undefined && this.#work.resumed(target, event.id, began)
+    }
     if (item.type !== "collab") return false
     const reports = item.tool === "wait" || item.tool === "close_agent"
     let changed = false
@@ -312,6 +351,9 @@ export class CodexSubagents implements CodexCallWork {
             at,
             () => codexCallFields(codexItemTool(item), undefined, { at: event.at, item }).title,
           ) || changed
+      }
+      if (item.tool === "send_input") {
+        changed = this.#work.resumed(agent.thread, event.id, began) || changed
       }
       const child = this.#work.facts(agent.thread)
       if (child !== undefined && agent.nickname !== undefined && child.agent === undefined) {
@@ -405,7 +447,7 @@ export class CodexSubagents implements CodexCallWork {
       }
       case "tool-item": {
         const { item } = event
-        const linked = this.#linked(event)
+        const linked = this.#linked(event, undefined, child.calls.get(event.id))
         // A subagent's activity under one of its calls' ids is that grandchild's record, never the
         // record that ends the call.
         if (child.calls.has(event.id) && isCodexCallItem(item)) {
