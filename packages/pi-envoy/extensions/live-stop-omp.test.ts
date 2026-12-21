@@ -709,8 +709,9 @@ function runningTurn(frames: readonly AgentStreamTurnFrame[]): string | undefine
 // background job runs, and pi-envoy can read every stored card again before each model request:
 // while either runs, the host reads no Send and no Stop. The case resumes a stored session of that
 // shape (`writeLongSession`). A card opens a turn that starts a background job, Sends go through
-// that turn, its end and the 90 s after it, and a second turn is stopped as the host sets up its
-// streaming model request.
+// that turn, its end and the 90 s after it, and a second turn, which another card opens while the
+// job still runs, is stopped as the host sets up its streaming model request: its aborted end runs
+// the same redraw, and pi-envoy answers a Stop at the turn's end.
 test.skipIf(skip)(
   "in the terminal UI on a long session with compacted history shown inline, Sends are accepted within 1 s at the 90th percentile through a turn's end, and a Stop is answered within 2 s",
   async () => {
@@ -796,13 +797,18 @@ test.skipIf(skip)(
       return newest.includes(opener) ? "case" : read;
     });
     const windowIds = await settled("the Sends' frames", Promise.all(sends.map(({ id }) => id)));
-    await session.observe(
-      "the host to settle after the Sends",
-      () =>
-        windowIds.every((id) => session.accepted.has(id)) &&
-        session.frames.at(-1)?.running === false
-    );
-    sendNow(opener);
+    // The card must find the host idle, so that it opens a turn of its own rather than joining a
+    // Send's. The host takes queued Sends in order, so once the newest is a message of the
+    // conversation and no turn runs, no Send waits to start one.
+    const newestSend = windowIds.at(-1);
+    await session.observe("the host to settle after the Sends", async () => {
+      if (session.frames.at(-1)?.running !== false) return false;
+      const taken = (await newestEntries(session.sessions)).some(
+        (entry) => UserEntry.safeParse(entry).data?.message.tag === newestSend
+      );
+      return taken && session.frames.at(-1)?.running === false;
+    });
+    await session.card(opener);
     const check = await session.nextModel("the request of the turn the Stop ends");
     const stoppedTurn = await session.observe("the turn's running frame", () =>
       runningTurn(session.frames)
