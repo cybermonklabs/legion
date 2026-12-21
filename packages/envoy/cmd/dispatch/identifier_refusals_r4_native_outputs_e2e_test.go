@@ -5224,9 +5224,17 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 }
 
 // r4OutputsHeldRecipients is the write_recipients the held case's comment answer carries on B
-// (identifierWToBFixture.AnswerRecipients), built from the case's setup, never from B's answer.
+// (identifierWToBFixture.AnswerRecipients), built from the case's setup, never from B's answer: a
+// person's comment on an issue with no route and no claim reaches each session the issue's primary
+// document credits, here its creator alone, as a routed session (outbox/recipients.go:45-55 and
+// :100-112, outbox/write_recipients.go:100-103 at B); and its one mention, which the comment's write
+// opens as attempt 1, pending (api/comment_create.go:1159-1161), and whose send waits behind the
+// case's staged event, is that session's attempt (api/write_recipients.go:342-357). The fixture
+// sessions follow no topic, so nobody is subscribed, and nobody else wrote in the comment's thread,
+// so no Inbox is named.
 func r4OutputsHeldRecipients(creator, mentioned, delivery, comment string, event int64) expectedWriteRecipients {
 	return expectedWriteRecipients{Known: true, EventIDs: []int64{event}, Items: []expectedRecipientItem{
+		{Kind: "session", ID: creator, State: "routed"},
 		{Kind: "session", ID: mentioned, State: "attempted", Attempts: []expectedRecipientAttempt{{
 			ItemID: comment, Target: "session:" + mentioned, SessionID: &mentioned, State: "pending", Delivery: delivery, Attempt: 1,
 		}}},
@@ -5850,12 +5858,12 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		r4OutputsBackedOff(cfg, left, right, "events")
 	})
 	// The W comparison's right side is B, or the head in production mode, which runs no B.
-	wRight := hOut.recipients
+	wRight := hOut
 	if bSide != nil {
-		wRight = left.recipients
+		wRight = left
 	}
 	wb = r4WithWToB(wb, func(c *identifierWToBObservationCase) {
-		c.Fixture.AnswerRecipients = map[string]expectedWriteRecipients{"setup:comment": wRight}
+		c.Fixture.AnswerRecipients = map[string]expectedWriteRecipients{"setup:comment": wRight.recipients}
 	})
 	bh.Permitted = perms
 	r4NativeAssertHead(t, raw, "r4/outputs/outbox-holder/"+form.name, wObs, bObs, hOut.obs, wb, bh)
