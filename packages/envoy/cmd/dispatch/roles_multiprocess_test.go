@@ -54,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1899,6 +1900,19 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprint(w, `{"total_count":1,"jobs":[{"id":9001,"name":"production","status":"completed","conclusion":"success",
 				"started_at":"2026-11-29T12:00:00Z","completed_at":"2026-11-29T12:02:00Z"}]}`)
+		case req.Method == http.MethodPost && path == "/graphql":
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if answer, ok := workerAloneMergeStateAnswer(body); ok {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, answer)
+				return
+			}
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			pullProxy.ServeHTTP(w, req)
 		default:
 			pullProxy.ServeHTTP(w, req)
 		}
@@ -1993,8 +2007,7 @@ var workerAloneWork = []workerAloneRow{
 		"TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest",
 		"TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits",
 	}},
-	// This rig seeds no merge-state record, so the row names the reader's unit test.
-	{job: jobMergeStateReads, unitTests: []string{"TestTheReaderReadsDueRecordsFiveToAQuery"}},
+	{job: jobMergeStateReads, seed: (*workerAloneRig).seedMergeState, check: (*workerAloneRig).checkMergeState},
 	{job: jobMergeWindowReconcile, unitTests: []string{
 		"TestWindowReconcileReadsGitHubsCapturedAnswers",
 		"TestAPullRequestNoEventReachedGetsItsHeadRow",
@@ -2854,6 +2867,85 @@ func (r *workerAloneRig) checkCI() {
 	}
 	if state.Checks["build"].Conclusion != "success" || state.Checks["tester"].Conclusion != "success" || !suite {
 		r.t.Errorf("CI state lacks the two checks and the successful suite: %s", entry.Value())
+	}
+}
+
+// workerAloneMergeState is the pull request whose merge-state record the worker-alone rig seeds,
+// and workerAloneMergeStateHead the head GitHub's answer gives it.
+var workerAloneMergeState = mergestate.PullRequest{Owner: "acme", Repo: "merge-state", Number: "7"}
+
+const workerAloneMergeStateHead = "7777777777777777777777777777777777777777"
+
+// workerAloneMergeStateAnswer is GitHub's answer to the merge-state reader's query when body is
+// that query for workerAloneMergeState: the pull request open and conflicting with its base.
+func workerAloneMergeStateAnswer(body []byte) (string, bool) {
+	var request struct {
+		Query     string            `json:"query"`
+		Variables map[string]string `json:"variables"`
+	}
+	p := workerAloneMergeState
+	if json.Unmarshal(body, &request) != nil || request.Variables["owner"] != p.Owner || request.Variables["name"] != p.Repo ||
+		request.Query != mergestate.Query([]string{p.Number}) {
+		return "", false
+	}
+	return fmt.Sprintf(`{"data":{"repository":{"p%s":{"number":%s,"state":"OPEN","headRefOid":%q,"baseRefName":"main","mergeable":%q}}}}`,
+		p.Number, p.Number, workerAloneMergeStateHead, mergestate.Conflicting), true
+}
+
+// natsConnection is a test's NATS connection and its JetStream context, as mergestate.Open takes
+// them.
+type natsConnection struct {
+	conn *natsgo.Conn
+	js   natsgo.JetStreamContext
+}
+
+func (c natsConnection) Connection() *natsgo.Conn    { return c.conn }
+func (c natsConnection) JS() natsgo.JetStreamContext { return c.js }
+
+// seedMergeState makes the merge-state bucket, which the listener makes in production, and one
+// record of it that owes a read.
+func (r *workerAloneRig) seedMergeState() {
+	if err := mergestate.Open(r.ctx, natsConnection{r.conn, r.js}, 1); err != nil {
+		r.t.Fatalf("make the merge-state bucket: %v", err)
+	}
+	bucket, err := r.js.KeyValue(bus.MergeStateBucket)
+	if err != nil {
+		r.t.Fatalf("open the merge-state bucket: %v", err)
+	}
+	record, err := json.Marshal(mergestate.Record{PullRequest: workerAloneMergeState, Base: "main", Owed: true, OwedSeq: 1})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := bucket.Create(mergestate.Key(workerAloneMergeState), record); err != nil {
+		r.t.Fatalf("seed the merge-state record: %v", err)
+	}
+}
+
+// checkMergeState waits for the worker's read of the seeded record: GitHub's conflicting answer
+// ends the owed read and starts the first of the two reads that confirm a conflict, and a check
+// that runs past mergestate.ConfirmWait after it finds the second read's confirmed conflict.
+func (r *workerAloneRig) checkMergeState() {
+	bucket, err := r.js.KeyValue(bus.MergeStateBucket)
+	if err != nil {
+		r.t.Fatalf("open the merge-state bucket: %v", err)
+	}
+	var record mergestate.Record
+	r.waitFor("the worker's read of the seeded merge-state record", func() bool {
+		entry, err := bucket.Get(mergestate.Key(workerAloneMergeState))
+		if err != nil {
+			r.t.Fatalf("read the merge-state record: %v", err)
+		}
+		record = mergestate.Record{}
+		if err := json.Unmarshal(entry.Value(), &record); err != nil {
+			r.t.Fatalf("decode the merge-state record %s: %v", entry.Value(), err)
+		}
+		return !record.Owed && record.Claim == nil
+	})
+	first := record.First != nil && record.First.Head == workerAloneMergeStateHead && record.First.Base == "main"
+	confirmed := record.Standing != nil && record.Standing.Head == workerAloneMergeStateHead && record.Standing.Base == "main"
+	if !first && !confirmed {
+		r.t.Errorf("merge-state record after the read = %+v, want a conflicting read of %s against main",
+			record, workerAloneMergeStateHead)
 	}
 }
 
