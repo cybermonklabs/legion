@@ -9,6 +9,6 @@
 --
 -- begin;
 -- alter table pull_requests drop column if exists ended_while_left;
--- delete from schema_version where version = 20261220053250;
+-- delete from schema_version where version = 20261221033209;
 -- commit;
 alter table pull_requests add column ended_while_left boolean not null default false;
