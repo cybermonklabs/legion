@@ -1447,8 +1447,8 @@ var wtobWB43Migrations = []wtobWB43Migration{
 		[]string{"merge_bot_merges.refused_kind", "merge_bot_merges.refused_at", "merge_bot_merges.failure_posted_at"}},
 }
 
-// wtobMigrationSet is one build's migrations of the merge bot's and the merge window's tables, by
-// file name: the tables each creates and drops and the columns it adds, as table.column.
+// wtobMigrationSet is one build's migrations of the tables of WB-43's and WB-49's families, by file
+// name: the tables each creates and drops and the columns it adds, as table.column.
 type wtobMigrationSet struct {
 	Commit     string
 	Migrations map[string]wtobMigrationStatements
@@ -1496,29 +1496,46 @@ func wtobSchemaAbsences(w, b wtobMigrationSet) []string {
 	return out
 }
 
-// wtobWB43Judge answers each absence of W's schema (wtobSchemaAbsences) that WB-43 does not
-// explain, and an error naming where the two sets contradict the entry: a comparison that is not
-// W-to-B; one of its migrations in W's set, or missing from B's; a table or column it names that
-// its migration does not make; or a migration of W's that creates one of its tables.
-func wtobWB43Judge(mode identifierComparisonMode, w, b wtobMigrationSet) ([]string, error) {
+// wtobSchemaEntry is an entry that names tables and columns W's schema lacks: its id, the prefixes
+// of the table names it judges, and its commits' migrations. Each entry judges its own family
+// alone, so an absence of another family is another entry's.
+type wtobSchemaEntry struct {
+	id         string
+	family     []string
+	migrations []wtobWB43Migration
+}
+
+// holds is whether absence, a table or a table.column, is of e's family.
+func (e wtobSchemaEntry) holds(absence string) bool {
+	table, _, _ := strings.Cut(absence, ".")
+	return slices.ContainsFunc(e.family, func(prefix string) bool { return strings.HasPrefix(table, prefix) })
+}
+
+var wtobWB43Schema = wtobSchemaEntry{id: "WB-43", family: []string{"merge_bot_", "merge_window_", "pull_request_window_", "design_gate"}, migrations: wtobWB43Migrations}
+
+// wtobSchemaJudge answers each absence of W's schema (wtobSchemaAbsences) of e's family that e does
+// not explain, and an error naming where the two sets contradict the entry: a comparison that is
+// not W-to-B; one of its migrations in W's set, or missing from B's; a table or column it names
+// that its migration does not make; or a migration of W's that creates one of its tables.
+func wtobSchemaJudge(e wtobSchemaEntry, mode identifierComparisonMode, w, b wtobMigrationSet) ([]string, error) {
 	if mode != compareWToB {
-		return nil, fmt.Errorf("WB-43 judges W's schema against B's, not a %s comparison", mode)
+		return nil, fmt.Errorf("%s judges W's schema against B's, not a %s comparison", e.id, mode)
 	}
 	named := map[string]bool{}
-	for _, m := range wtobWB43Migrations {
+	for _, m := range e.migrations {
 		statements, inB := b.Migrations[m.file]
 		if _, inW := w.Migrations[m.file]; inW || !inB {
-			return nil, fmt.Errorf("WB-43: %s's migration %s is not in B's set less W's", m.commit, m.file)
+			return nil, fmt.Errorf("%s: %s's migration %s is not in B's set less W's", e.id, m.commit, m.file)
 		}
 		for _, t := range m.tables {
 			if !slices.Contains(statements.Creates, t) {
-				return nil, fmt.Errorf("WB-43: %s's migration %s creates no table %s", m.commit, m.file, t)
+				return nil, fmt.Errorf("%s: %s's migration %s creates no table %s", e.id, m.commit, m.file, t)
 			}
 			named[t] = true
 		}
 		for _, c := range m.columns {
 			if !slices.Contains(statements.Adds, c) {
-				return nil, fmt.Errorf("WB-43: %s's migration %s adds no column %s", m.commit, m.file, c)
+				return nil, fmt.Errorf("%s: %s's migration %s adds no column %s", e.id, m.commit, m.file, c)
 			}
 			named[c] = true
 		}
@@ -1526,17 +1543,22 @@ func wtobWB43Judge(mode identifierComparisonMode, w, b wtobMigrationSet) ([]stri
 	for _, name := range slices.Sorted(maps.Keys(w.Migrations)) {
 		for _, t := range w.Migrations[name].Creates {
 			if named[t] {
-				return nil, fmt.Errorf("WB-43: W's migration %s creates %s, a table the entry says W's schema lacks", name, t)
+				return nil, fmt.Errorf("%s: W's migration %s creates %s, a table the entry says W's schema lacks", e.id, name, t)
 			}
 		}
 	}
 	var unexplained []string
 	for _, absence := range wtobSchemaAbsences(w, b) {
-		if !named[absence] {
+		if e.holds(absence) && !named[absence] {
 			unexplained = append(unexplained, absence)
 		}
 	}
 	return unexplained, nil
+}
+
+// wtobWB43Judge is WB-43's judge of W's schema against B's (wtobSchemaJudge).
+func wtobWB43Judge(mode identifierComparisonMode, w, b wtobMigrationSet) ([]string, error) {
+	return wtobSchemaJudge(wtobWB43Schema, mode, w, b)
 }
 
 // wtobWB43JournalRoute is the merge bot's journal (api/route_api_v2_merge-bot_journal+get.go at B,
@@ -1745,3 +1767,40 @@ func wtobWB45Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 }
 
 func wtobWB45Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// ---- WB-49: W lacks the kept backlink counts' tables ----
+
+// wtobWB49Schema is WB-49's family, the kept backlink counts' tables, which 848e8ab9fd (#10660)
+// adds in one migration and which W's schema lacks.
+var wtobWB49Schema = wtobSchemaEntry{id: "WB-49", family: []string{"backlink_"}, migrations: []wtobWB43Migration{
+	{"848e8ab9fd", "20261221015400_backlink_counts.up.sql", []string{"backlink_counts", "backlink_marks", "backlink_pending", "backlink_count_epochs"}, nil},
+}}
+
+// wtobWB49Judge is WB-49's judge of W's schema against B's (wtobSchemaJudge).
+func wtobWB49Judge(mode identifierComparisonMode, w, b wtobMigrationSet) ([]string, error) {
+	return wtobSchemaJudge(wtobWB49Schema, mode, w, b)
+}
+
+// wtobWB49Answer takes out of B's side each of WB-49's tables that every effect snapshot compares
+// (defaultSnapshotTables) and W's window lacks, where B's holds it: W's snapshot reads no table
+// its schema lacks (captureEffectTables), and W's migration set lacks the table (wtobWB49Judge).
+func wtobWB49Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	w, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil
+	}
+	for _, m := range wtobWB49Schema.migrations {
+		for _, table := range m.tables {
+			_, wHas := w.Tables[table]
+			_, bHas := b.Tables[table]
+			if wHas || !bHas {
+				continue
+			}
+			out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-49", Side: 1, Table: table, WholeTable: true,
+				Source: "WB-49: W's schema lacks the table (" + m.commit + ", " + m.file + ")"})
+		}
+	}
+	return nil
+}
+
+func wtobWB49Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }

@@ -46,6 +46,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-42", wtobV3TestWB42)
 	t.Run("WB-43", wtobV3TestWB43)
 	t.Run("WB-45", wtobV3TestWB45)
+	t.Run("WB-49", wtobV3TestWB49)
 }
 
 func wtobV3TestWB1(t *testing.T) {
@@ -1531,6 +1532,71 @@ func (s wtobMigrationSet) with(name string, statements wtobMigrationStatements) 
 	out := wtobMigrationSet{Commit: s.Commit, Migrations: maps.Clone(s.Migrations)}
 	out.Migrations[name] = statements
 	return out
+}
+
+// wtobV3TestWB49 holds W's lack of the kept backlink counts' tables to WB-49: W's and B's migration
+// sets leave no absence of its family unexplained, and WB-43 judges none of it; the judge fails by
+// name in B-to-H, where B's set lacks 848e8ab9fd's migration and where a W migration creates one of
+// its tables, and names a fifth backlink_* table. B's tables that W's window lacks are taken out of
+// B's side, each recorded with WB-49, and the same take-out fails in B-to-H, with no rule and where
+// W's window holds the table.
+func wtobV3TestWB49(t *testing.T) {
+	const file = "20261221015400_backlink_counts.up.sql"
+	w, b := wtobV3MigrationSets(t)
+	if unexplained, err := wtobWB49Judge(compareWToB, w, b); err != nil || len(unexplained) != 0 {
+		t.Fatalf("W's and B's migration sets: unexplained %v, error %v; want WB-49 to explain every absence of its family", unexplained, err)
+	}
+	if !slices.Contains(wtobSchemaAbsences(w, b), "backlink_counts") {
+		t.Fatal("with no rule, W's lack of backlink_counts must be named")
+	}
+	extra := b.with("20261222000000_backlink_extra.up.sql", wtobMigrationStatements{Creates: []string{"backlink_extra"}})
+	if unexplained, err := wtobWB43Judge(compareWToB, w, extra); err != nil || len(unexplained) != 0 {
+		t.Fatalf("WB-43 must judge none of WB-49's family, got %v %v", unexplained, err)
+	}
+	if unexplained, err := wtobWB49Judge(compareWToB, w, extra); err != nil || !slices.Equal(unexplained, []string{"backlink_extra"}) {
+		t.Fatalf("a fifth backlink_* table must be named, got %v %v", unexplained, err)
+	}
+	if _, err := wtobWB49Judge(compareBToH, w, b); err == nil || !strings.Contains(err.Error(), "WB-49 judges W's schema against B's, not a b-to-h comparison") {
+		t.Fatalf("the same rule in B-to-H must fail by name, got %v", err)
+	}
+	missing := wtobMigrationSet{Commit: b.Commit, Migrations: maps.Clone(b.Migrations)}
+	delete(missing.Migrations, file)
+	if _, err := wtobWB49Judge(compareWToB, w, missing); err == nil || !strings.Contains(err.Error(), "WB-49: 848e8ab9fd's migration "+file+" is not in B's set less W's") {
+		t.Fatalf("B's set without 848e8ab9fd's migration must fail naming WB-49, got %v", err)
+	}
+	created := w.with("20261201000000_backlink_counts_early.up.sql", wtobMigrationStatements{Creates: []string{"backlink_counts"}})
+	if _, err := wtobWB49Judge(compareWToB, created, b); err == nil || !strings.Contains(err.Error(), "WB-49: W's migration 20261201000000_backlink_counts_early.up.sql creates backlink_counts") {
+		t.Fatalf("a W migration that creates one of the tables must fail naming WB-49, got %v", err)
+	}
+
+	count := wtobFxRow("target_kind=ask,target_id=0b6f1e52-7c3a-4d8e-9f10-2a3b4c5d6e7f", "added", nil, map[string]any{
+		"target_kind": "ask", "target_id": "0b6f1e52-7c3a-4d8e-9f10-2a3b4c5d6e7f", "definition": "d", "storage": "s",
+		"count": json.Number("0"), "keys": []any{}, "deltas": []any{}, "counted_at": wtobFxRWin.Start.Add(time.Second).Format(time.RFC3339Nano)})
+	build := func(mode identifierComparisonMode, wHolds bool) identifierWToBCase {
+		wTables := map[string][]r4TableRow{"issues": {}}
+		bTables := map[string][]r4TableRow{"issues": {}, "backlink_counts": {count}, "backlink_marks": {}, "backlink_pending": {}, "backlink_count_epochs": {}}
+		if wHolds {
+			wTables["backlink_counts"] = []r4TableRow{}
+		}
+		return identifierWToBCase{Mode: mode, CaseID: "refusal-build/r01-post-api-v1-issues-key-asks-actor-id/ordinary", Answer: "answer",
+			Request: identifierWToBRequest{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/asks", Path: "/api/v1/issues/K7-1/asks", Credential: credSharedAgent},
+			W:       wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, wtobFxDelta(wtobFxLWin, wTables, nil, nil), nil),
+			B:       wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, wtobFxDelta(wtobFxRWin, bTables, nil, nil), nil)}
+	}
+	res := wtobFxEffects(compareWToB, build(compareWToB, false), wtobWB49Answer)
+	wtobFxExpect(t, "B's four tables beside W's window that lacks them", true, res)
+	recorded := 0
+	for _, binding := range res.Bindings {
+		if strings.Contains(binding.Source, "WB-49: W's schema lacks the table (848e8ab9fd") {
+			recorded++
+		}
+	}
+	if recorded != 4 {
+		t.Errorf("each of the four tables must be recorded with WB-49, got %d records: %+v", recorded, res.Bindings)
+	}
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, build(compareBToH, false), wtobWB49Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, build(compareWToB, false)))
+	wtobFxExpect(t, "W's window holding backlink_counts", false, wtobFxEffects(compareWToB, build(compareWToB, true), wtobWB49Answer))
 }
 
 // wtobV3TestWB45 holds the commit-set refusals to WB-45: each step commit form W and B refuse,
