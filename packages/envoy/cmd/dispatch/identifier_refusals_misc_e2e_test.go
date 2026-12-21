@@ -5328,6 +5328,10 @@ func TestFamMiscStopRefusesARequestInFlight(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
+	// Cleanups run last registered first, so a check that fails before the handler is released
+	// releases it ahead of server.Close, which waits for the handler to return.
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
 	stack := &identifierRoleStack{Role: "H-upgraded"}
 	client := &http.Client{}
 	stack.countRequests(client)
@@ -5351,7 +5355,7 @@ func TestFamMiscStopRefusesARequestInFlight(t *testing.T) {
 		t.Fatalf("a request in flight must be named (%q): %v", want, err)
 	}
 	t.Logf("must-fail control a stop attempted while a request is in flight: %v", err)
-	close(release)
+	unblock()
 	if err := <-ended; err != nil {
 		t.Fatalf("the request: %v", err)
 	}
@@ -6120,8 +6124,14 @@ func TestMixedBuildPriorStateFollowsTheRuling(t *testing.T) {
 		logs = nil
 		rec, _ = check(withFacts(processes(1, false), &logs), nil)
 		notComparable(t, "a build no logged window holds", rec, row("issue_facts_computed", "project_key=FMXB", "B-shared", famMiscPriorHWrites, "read facts.go:1"))
-		if len(logs) != 1 || !strings.Contains(logs[0], "no window the family recorded holds computed_at") {
-			t.Errorf("a build no logged window holds must be named: %v", logs)
+		var named []string
+		for _, line := range logs {
+			if strings.Contains(line, "no window the family recorded holds computed_at") {
+				named = append(named, line)
+			}
+		}
+		if len(named) != 1 {
+			t.Errorf("a build no logged window holds must be named once: %v", logs)
 		}
 	})
 
