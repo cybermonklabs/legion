@@ -269,6 +269,7 @@ go_test(
         "session_consumer_past_end_test.go",
         "session_consumer_record_rule_test.go",
         "session_consumer_scan_live_test.go",
+        "session_consumer_trailing_read_test.go",
         "session_consumer_went_back_test.go",
         "session_consumer_whole_loss_test.go",
         "session_consumers_test.go",

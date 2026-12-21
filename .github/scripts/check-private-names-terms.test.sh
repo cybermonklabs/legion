@@ -5,18 +5,18 @@
 # a path, a named target and another command's message masked so the log never prints a term or a
 # fragment of one, overlapping terms and a traced run included; several files a mask prints alike
 # counted one by one; the allowed hosts of the committed rules never excusing a term; an unset
-# list warning on a pull request's event and a review's and failing on the merge queue's, a
-# push's and a dispatched run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the
-# committed rules on every event and refusing a list it was handed; a terms run
-# (PRIVATE_NAME_RULES=terms) applying the list alone, refusing an empty list on every event and a
-# public-only run; a scan of another tree (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; the
-# packed Pi plugins' audited upstream matches (six compound-engineering files in Pi Legion's tree,
-# copied from the installed package, and the NATS client's 62 compiled bytes in Pi Envoy's bundle)
-# passing only as audited, while a changed byte, a copy elsewhere, another match, a term, another
-# rule and a path are refused; a pull request's text through check-pr-text.sh, list-only
-# (PR_TEXT_LIST_ONLY=yes) too, a stranger's login never printed; and private-names-text-rules.sh,
-# which chooses whether private-names.yaml's text step is list-only, over local repositories and a
-# stand-in gh.
+# list warning on a pull request's event and a review's, and outside Actions, its stdout saying
+# that the list was not checked, and failing on the merge queue's, a push's and a dispatched
+# run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the committed rules on every
+# event and refusing a list it was handed; a terms run (PRIVATE_NAME_RULES=terms) applying the
+# list alone, refusing an empty list on every event and a public-only run; a scan of another tree
+# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; the packed Pi plugins' audited upstream
+# matches (six compound-engineering files in Pi Legion's tree, copied from the installed package,
+# and the NATS client's 62 compiled bytes in Pi Envoy's bundle) passing only as audited, while a
+# changed byte, a copy elsewhere, another match, a term, another rule and a path are refused; a
+# pull request's text through check-pr-text.sh, list-only (PR_TEXT_LIST_ONLY=yes) too, a
+# stranger's login never printed; and private-names-text-rules.sh, which chooses whether
+# private-names.yaml's text step is list-only, over local repositories and a stand-in gh.
 #
 # The terms are placeholders this file and check-private-names-test-lib.sh set, never a real
 # term, and every case is named by a neutral label, since this script's own output is the CI log;
@@ -755,6 +755,8 @@ check "a missing file exits 2, so an artifact without the entries never passes a
 echo "case: an unset or empty list on a pull request's event warns, and keeps the other rules' exit"
 root=$(fixture terms-unset-pr)
 unset_warning='^::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so only the'
+# The command that runs the check with the list from a secrets broker, public-only off.
+by_hand='run the check under it: agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no \.github/scripts/check-private-names\.sh \[path\.\.\.\]$'
 run_check_as pull_request - "$root"
 check "pull_request, unset: exits 0" "$(is "$status" 0)"
 check "pull_request, unset: warns that only the rules the script spells ran" "$(contains "$out" "$unset_warning")"
@@ -768,7 +770,7 @@ check "a list of blank lines is an empty one" "$(is "$status:$(contains "$out" "
 run_check_as - - "$root"
 check "outside Actions, an unset list warns too" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
 check "outside Actions, the warning names the command that reads the list from a secrets broker" \
-  "$(contains "$out" 'run the check under it: agent-secrets PRIVATE_NAME_TERMS -- \.github/scripts/check-private-names\.sh \[path\.\.\.\]$')"
+  "$(contains "$out" "$by_hand")"
 printf '%s\n' "$key-7" > "$root/docs/notes.md"
 run_check_as pull_request - "$root"
 check "a hit of the rules the script spells still fails" "$(is "$status" 1)"
@@ -790,6 +792,46 @@ check "names the hit's file and line" "$(contains "$out" 'docs/notes.md:2: names
 run_check_as pull_request_review "" "$root"
 check "pull_request_review, empty, the same hit: fails, at its line" \
   "$(is "$status:$(contains "$out" 'docs/notes.md:2: names the private deployment repository')" 1:true)"
+
+echo "case: an unset or empty list says on stdout that the deployment's own list was not checked"
+# The warning above is stderr's, so a reader of stdout alone would take a pass of the rules this
+# script spells for a pass of the list. stdout says, beside the verdict, that the list was not
+# checked; outside Actions it ends with the broker command, and on an event it names none.
+root=$(fixture terms-unset-stdout)
+printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
+unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked"
+for event in pull_request pull_request_review; do
+  stdout_only=yes run_check_as "$event" - "$root"
+  check "$event, unset, over a term of the list: exits 0" "$(is "$status" 0)"
+  check "$event, unset: its verdict line on stdout says the list was not checked" \
+    "$(contains "$out" "^check-private-names: no file or path names .*; $unchecked")"
+  check "$event, unset: names no broker command" "$(is "$(contains "$out" 'agent-secrets')" false)"
+  stdout_only=yes run_check_as "$event" "" "$root"
+  check "$event, empty: exits 0 and says so too" "$(is "$status:$(contains "$out" "$unchecked")" 0:true)"
+  check "$event, empty: names no broker command" "$(is "$(contains "$out" 'agent-secrets')" false)"
+done
+stdout_only=yes run_check_as - - "$root"
+check "outside Actions, unset, over a term of the list: exits 0" "$(is "$status" 0)"
+check "outside Actions: its verdict line on stdout says the list was not checked" \
+  "$(contains "$out" "^check-private-names: no file or path names .*; $unchecked")"
+check "and ends with the command that reads the list from a secrets broker" "$(contains "$out" "$by_hand")"
+check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+stdout_only=yes run_check_as pull_request "$planted_terms" "$root"
+check "the list that holds the term fails the same file" "$(is "$status" 1)"
+check "and says nothing of an unchecked list" "$(is "$(contains "$out" 'was not checked')" false)"
+stdout_only=yes run_check_as pull_request "$planted_dotted" "$root"
+check "a list without that term passes it" "$(is "$status" 0)"
+check "and says nothing of an unchecked list either" "$(is "$(contains "$out" 'was not checked')" false)"
+printf '%s\n' "$key-7" >> "$root/docs/notes.md"
+stdout_only=yes run_check_as pull_request - "$root"
+check "pull_request, unset, a hit of the rules the script spells: fails" "$(is "$status" 1)"
+check "and its stdout still says the list was not checked" \
+  "$(contains "$out" "^check-private-names: $unchecked")"
+check "and names no broker command" "$(is "$(contains "$out" 'agent-secrets')" false)"
+stdout_only=yes run_check_as - - "$root"
+check "outside Actions, the same hit: fails" "$(is "$status" 1)"
+check "and its stdout's line ends with the broker command" \
+  "$(contains "$out" "^check-private-names: $unchecked.*$by_hand")"
 
 echo "case: an unset list on the merge queue, a push or a dispatched run fails before it scans"
 root=$(fixture terms-unset-queue)
