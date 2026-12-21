@@ -92,10 +92,8 @@ type ViewStore interface {
 	// ExcludedHeads is, by number, each candidate head that left a staging for its own failure, a
 	// conflict or a stale stack.
 	ExcludedHeads(ctx context.Context, repo string, candidates []Member) (map[int][]string, error)
-	// IssueRevisions is, by issue key, the revision of what an issue's results, acceptance and
-	// design gate are computed from: its newest event, its newest design-gate change and the newest
-	// write of its plan or of a run of one of its acceptance steps. An issue Dispatch holds no row of
-	// is left out.
+	// IssueRevisions reads the revision of each issue's readiness inputs, including the workflow
+	// writes that change acceptance or name a pull request. It leaves out unknown issues.
 	IssueRevisions(ctx context.Context, issues []string) (map[string]string, error)
 }
 
