@@ -121,13 +121,14 @@ async function listDocumentBlocks(
         ? `anchored comments and asks ${leftOutWords(asOf)}`
         : `${references.comments} comment${references.comments === 1 ? "" : "s"}, ${references.asks} ask${references.asks === 1 ? "" : "s"}`;
     lines.push(`${indent}${shownId} ${block.type} (${token}; ${anchored}): ${opening}`);
-    // Keep schema order so a new reference attribute does not disappear from the listing.
-    // Text that looks like a reference is still text. An issue attribute names a source
-    // workflow, not a block or an execution assignment.
-    // Quote line breaks so one value cannot add a line to the listing.
+    // Keep every non-empty attribute in schema order. Quote line breaks so one value
+    // cannot add a line to the listing.
     for (const { name, value } of block.attributes ?? []) {
       if (value === "") continue;
-      const shown = /[\r\n\u0085\u2028\u2029]/u.test(value) ? oneLineJson(value) : value;
+      const shown =
+        typeof value === "string" && /[\r\n\u0085\u2028\u2029]/u.test(value)
+          ? oneLineJson(value)
+          : value;
       lines.push(`${indent}  ${name}: ${shown}`);
     }
     if (block.type === "table") {

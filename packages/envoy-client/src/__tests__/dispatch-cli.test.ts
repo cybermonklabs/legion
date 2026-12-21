@@ -294,6 +294,7 @@ const specBlocks: ArtifactBlock[] = [
     attributes: [
       { name: "attests", kind: "block[]", value: "dispatch://DSP-2/artifact/spec-md#b-build" },
       { name: "owner", kind: "string", value: "alice" },
+      { name: "size", kind: "minutes", value: 45 },
       { name: "issue", kind: "issue", value: "dispatch://DSP-3" },
       { name: "pull_request", kind: "string", value: "acme/widgets#41\nowner: forged" },
     ],
@@ -3455,6 +3456,7 @@ describe("the dispatch CLI", () => {
       "reuse plan_task (sha256:reuse; 0 comments, 0 asks): :::plan_task{#reuse} Track the existing work. :::",
       "  attests: dispatch://DSP-2/artifact/spec-md#b-build",
       "  owner: alice",
+      "  size: 45",
       "  issue: dispatch://DSP-3",
       '  pull_request: "acme/widgets#41\\nowner: forged"',
       "t-1 table (sha256:t; 0 comments, 1 ask): | # | Line | | | --- | --- | --- | | 1 | Backfill | extra |",
