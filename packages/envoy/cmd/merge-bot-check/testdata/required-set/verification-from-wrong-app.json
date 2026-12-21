@@ -8,15 +8,15 @@
         "type": "required_status_checks",
         "parameters": {
           "required_status_checks": [
-            {"context": "ci-ok", "integration_id": 15368},
-            {"context": "pr-title", "integration_id": 15368},
-            {"context": "merge-bot", "integration_id": 5341240},
-            {"context": "Dispatch verification", "integration_id": 5341240}
+            { "context": "ci-ok", "integration_id": 15368 },
+            { "context": "pr-title", "integration_id": 15368 },
+            { "context": "merge-bot", "integration_id": 5341240 },
+            { "context": "Dispatch verification", "integration_id": 5341240 }
           ],
           "strict_required_status_checks_policy": false
         }
       },
-      {"type": "required_linear_history"},
+      { "type": "required_linear_history" },
       {
         "type": "pull_request",
         "parameters": {
@@ -39,10 +39,10 @@
       "ruleset_id": 12331919,
       "parameters": {
         "required_status_checks": [
-          {"context": "ci-ok", "integration_id": 15368},
-          {"context": "pr-title", "integration_id": 15368},
-          {"context": "merge-bot", "integration_id": 5341240},
-          {"context": "Dispatch verification", "integration_id": 5341240}
+          { "context": "ci-ok", "integration_id": 15368 },
+          { "context": "pr-title", "integration_id": 15368 },
+          { "context": "merge-bot", "integration_id": 5341240 },
+          { "context": "Dispatch verification", "integration_id": 5341240 }
         ]
       }
     }
