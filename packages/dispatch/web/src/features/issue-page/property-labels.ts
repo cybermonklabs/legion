@@ -1,20 +1,5 @@
-/**
- * The words the issue page shares with the command bar: the name of each
- * property of an issue, which the page draws beside its value, and the word for a property with no
- * value. A plan's row names each field it writes, and says a value it finds empty, as the page
- * does (`features/going/plan-rows.ts`), and a block's table heads a column that is an issue's field
- * by that field's name (`features/search/blocks/block-cells.ts`). The bar loads on today's pages,
- * and no chunk of today's pages holds `page-structure.ts` or the page's word list
- * (`web/scripts/today-chunks.ts`, rule (1)), so these words live here.
- *
- * Each word is written once, here. `page-words.ts` declares them among the page's own words:
- * `UNASKED_SOURCES` holds `PROPERTY_LABELS`, and `CONTROL_LABELS.none` is `NO_VALUE_WORD`, so
- * `DECLARED_WORDS` holds both.
- *
- * This module is data. It holds no React, touches no DOM and imports nothing, so no module of the
- * page's model or of its word list comes with it onto today's pages. Its table is made with
- * `Object.freeze`, which freezes it whole, since every value it holds is a string.
- */
+/** The issue page and the command bar's tables share these labels.
+ *  Keep this file dependency-free so the bar does not load the issue page's word list. */
 
 /**
  * The name of every property the page draws beside its value, in the identity block and in the
@@ -74,7 +59,5 @@ export const PROPERTY_LABELS = Object.freeze({
   waiting_on_you: "Waiting on you",
 } as const);
 
-/** The word for a property with no value: what a row of Details says of a property the issue has
- *  no value for (`CONTROL_LABELS.none` of `page-words.ts`, dispatch://INFRA-1196 R13), and what a
- *  plan's row says of a value it finds empty or clears (`plan-rows.ts`' `valueWords`). */
+/** The issue page's label for an unset property. */
 export const NO_VALUE_WORD = "None";
