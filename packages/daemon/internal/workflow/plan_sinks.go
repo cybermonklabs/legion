@@ -243,10 +243,9 @@ func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, 
 // with no run of it open. Nothing else starts such a task: afterVersion starts the tasks that wait
 // at no act whose needs are done (startReady) and hands back the starts a lost role refused
 // (CoreEvents.HandBack), and the boot starts suspended claims and opens run rows, never a start
-// (booted, OpenUncountedRuns). So each task the version leaves standing at a step (standingStep)
-// with no open run of the issue's at that place is started here, as the step it stands at, once:
-// the workflow core decides each start at the fact's settle, owing it, holding it for its agent, or
-// answering nothing where it owes that start or holds it already (its guard: handedStartRefusedLine).
+// (booted, OpenUncountedRuns). The version restarts each active step with no open run at its own
+// place. The workflow core owes it, holds it for its agent, or answers nothing if its start is
+// already owed or held (handedStartRefusedLine).
 func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue, version int) error {
 	if !record.HeldFor(held, record.HoldPlanSinks) {
 		return nil
@@ -264,8 +263,8 @@ func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue,
 	return e.startDeferredSteps(ctx, tx, written)
 }
 
-// startDeferredSteps starts each task of issue's plan that stands running at a step, waiting for
-// nothing, with no open run at that place (endSinksHold), as the step it stands at.
+// startDeferredSteps starts the active steps that do not have open runs. An open run of one
+// joined member does not mean its siblings started before the hold.
 func (e *Engine) startDeferredSteps(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -279,19 +278,18 @@ func (e *Engine) startDeferredSteps(ctx context.Context, tx pgx.Tx, issue record
 		if s.walk.State != record.TaskRunning || s.walk.Wait != record.StepWaitNone {
 			continue
 		}
-		step, ok := standingStep(s)
-		if !ok {
-			continue
-		}
-		if slices.ContainsFunc(runs, func(run record.Run) bool {
-			return run.Ref.Generation() == issue.Generation && run.Ref.Place() == step.place
-		}) {
-			continue
-		}
-		role := s.walk.endingRole(s.placedAt())
-		e.logOnCommit(ctx, sinksEndStartsLine, "issue", issue.Key, "task", s.walk.Task, "place", placeWords(s.walk.Place), "role", role)
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: s.placedAt()}, taskPull{}); err != nil {
-			return err
+		for _, member := range s.stepsToStart() {
+			step, ok := standingStep(member)
+			if !ok || slices.ContainsFunc(runs, func(run record.Run) bool {
+				return run.Ref.Generation() == issue.Generation && run.Ref.Place() == step.place
+			}) {
+				continue
+			}
+			role := member.walk.endingRole(member.placedAt())
+			e.logOnCommit(ctx, sinksEndStartsLine, "issue", issue.Key, "task", member.walk.Task, "place", placeWords(member.walk.Place), "role", role)
+			if err := e.start(ctx, tx, member, role, record.WaitedStart{StepWaitFrom: member.placedAt()}, taskPull{}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
