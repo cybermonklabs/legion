@@ -183,7 +183,11 @@ images:
     tag: node-v1.37.0-a1ed56cf
     digest: sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 
-  # The judge container of pi-legion's skill scenarios: rig.sh's judge_image.
+  # The judge container of pi-legion's skill scenarios: rig.sh's judge_image. Ubuntu 24.04, an index
+  # whose linux/amd64 and linux/arm64 images are the base of .github/ci-tools/ci-tools.Dockerfile,
+  # the CI tools image, which .github/workflows/ci-tools-image.yaml publishes from main. That image
+  # has no row: no job of this repository runs in it, and agent-infra pins the digest each run
+  # prints.
   - upstream: docker.io/library/ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
     tag: ubuntu-534baea6
     digest: sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
