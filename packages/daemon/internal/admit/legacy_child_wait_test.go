@@ -2,11 +2,13 @@ package admit
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -70,11 +72,40 @@ func TestAdmissionActivatesASavedTerminalChildWaitOnce(t *testing.T) {
 			const parent, child = "LEGION-830", "LEGION-831"
 			spWaiting(t, pool, parent, phase.Retro, "", "", nil)
 			seedPullRequest(t, pool, parent, 43, record.PullRequestOpen)
+			var owner record.TaskID
+			inTx(t, pool, func(tx pgx.Tx) {
+				owner = storedTaskID(t, tx, record.NewStore(), parent, 1, "default")
+			})
+			standing := issue(t, pool, parent)
+			if wait := standing.ChildrenWait; wait == nil || wait.Owner != owner || wait.Start != phase.Retro {
+				t.Fatalf("saved wait = %+v, want task %s's retro", wait, owner)
+			}
 			if hasChild {
+				// A sibling's displayed phase must not hide the saved wait from the tick.
+				standing.Phase = phase.Merging
+				if parents := record.StartedParents([]record.Issue{standing}, nil); !slices.Equal(parents, []string{parent}) {
+					t.Errorf("started parents with a saved terminal wait and a merging display = %v, want [%s]", parents, parent)
+				}
+				standing.ChildrenWait = nil
+				if parents := record.StartedParents([]record.Issue{standing}, nil); len(parents) != 0 {
+					t.Errorf("started parents with only a merging display = %v, want none", parents)
+				}
+
 				spMirror(t, pool, child, "todo", parent, 1)
+				inTx(t, pool, func(tx pgx.Tx) {
+					keys, parents, err := blockers.WaitedOn(t.Context(), tx, record.NewStore(), testProject, nil, fixedNow)
+					if err != nil || !slices.Contains(keys, child) || !slices.Contains(parents, parent) {
+						t.Fatalf("tick rereads keys %v and children of %v (%v), want %s and children of %s", keys, parents, err, child, parent)
+					}
+				})
 				spPass(t, pool, a)
-				if got := issue(t, pool, parent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil {
+				if got := issue(t, pool, parent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || got.ChildrenWait.Owner != owner {
 					t.Fatalf("the open child did not keep its parent's terminal wait: phase %s, wait %+v", got.Phase, got.ChildrenWait)
+				}
+				for _, row := range pwPayloads[record.SuperviseRequest](t, pool, parent) {
+					if row.Op == "start" && row.Phase == phase.Retro {
+						t.Fatalf("retro start %+v was queued while %s was open", row, child)
+					}
 				}
 				spMirror(t, pool, child, "done", parent, 2)
 			}
@@ -88,6 +119,9 @@ func TestAdmissionActivatesASavedTerminalChildWaitOnce(t *testing.T) {
 			var retro int
 			for _, row := range pwPayloads[record.SuperviseRequest](t, pool, parent) {
 				if row.Op == "start" && row.Role == claim.RoleImplementer && row.Phase == phase.Retro {
+					if row.PlanTask != owner.String() {
+						t.Fatalf("retro start names task %q, want the wait's owner %s", row.PlanTask, owner)
+					}
 					retro++
 				}
 				if row.Op == "start" && row.Role == claim.RoleTester {

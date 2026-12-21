@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -20,14 +19,6 @@ import (
 // heldParentNeverReleased is a Dispatch child of LEGION-208 its architect filed and never
 // released: the daemon keeps no record of it, only its mirror of what Dispatch shows.
 const heldParentNeverReleased = "LEGION-211"
-
-// retroHeldStarts is the sentence every retro-held notice, every refusal of a release of the hold
-// and every reason beside a todo set back on a held root says what starts the merger and the retro,
-// or the retro alone on a run whose row holds retro_beside_merge false, with
-// (intake.HeldParentRetroStarts), written out so the words are held here.
-const retroHeldStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
-	"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
-	"and no Dispatch child of it is open."
 
 // reviewingWithoutAcceptance puts the custom line `implementer reviewer` at its review on the
 // line where the retro runs before the merge. Its caller chooses the plan source and child setup.

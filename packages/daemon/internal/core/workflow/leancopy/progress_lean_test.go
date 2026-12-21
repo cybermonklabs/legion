@@ -604,9 +604,7 @@ func TestLean_ProgressEntry_passAttested_task(t *testing.T) {
 }
 
 var progressModProgressEntryMoves = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressEntryMoves",
-	"Workflow.ProgressEntry.grows_holdRetro",
 	"Workflow.ProgressEntry.grows_awaitChildren",
-	"Workflow.ProgressEntry.grows_rememberHeldRetroAgent",
 	"Workflow.ProgressEntry.grows_holdsStart",
 	"Workflow.ProgressEntry.grows_enterRest",
 	"Workflow.ProgressEntry.grows_enter",
@@ -655,16 +653,8 @@ var progressModProgressEntryMoves = leanlink.NewTheorems("../../lean", "Cores.Wo
 	"Workflow.ProgressEntry.grows_returnWork",
 	"Workflow.ProgressEntry.returnWork_keeps")
 
-func TestLean_ProgressEntry_grows_holdRetro(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_holdRetro")
-}
-
 func TestLean_ProgressEntry_grows_awaitChildren(t *testing.T) {
 	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_awaitChildren")
-}
-
-func TestLean_ProgressEntry_grows_rememberHeldRetroAgent(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_rememberHeldRetroAgent")
 }
 
 func TestLean_ProgressEntry_grows_holdsStart(t *testing.T) {
@@ -1009,7 +999,6 @@ var progressModProgressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflo
 	"Workflow.Progress.Holds.lingers_cx",
 	"Workflow.Progress.Holds.planning_retro_control",
 	"Workflow.Progress.Holds.beneath_cx",
-	"Workflow.Progress.Holds.resting_cx",
 	"Workflow.Progress.Holds.child_retro_cx",
 	"Workflow.Progress.Holds.awaiting_cx",
 	"Workflow.Progress.Holds.ledger_unheld",
@@ -1041,10 +1030,6 @@ func TestLean_Progress_Holds_planning_retro_control(t *testing.T) {
 
 func TestLean_Progress_Holds_beneath_cx(t *testing.T) {
 	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.beneath_cx")
-}
-
-func TestLean_Progress_Holds_resting_cx(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.resting_cx")
 }
 
 func TestLean_Progress_Holds_child_retro_cx(t *testing.T) {
@@ -1452,7 +1437,6 @@ var progressModProgressSettle = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.ProgressSettle.eventKeeps_settleStart",
 	"Workflow.ProgressSettle.endOverRuns_keeps",
 	"Workflow.ProgressSettle.joinCarried_keeps",
-	"Workflow.ProgressSettle.releaseHeldRetro_inv",
 	"Workflow.ProgressSettle.eventKeeps_settle_of")
 
 func TestLean_ProgressSettle_eventKeeps_settleStart(t *testing.T) {
@@ -1465,10 +1449,6 @@ func TestLean_ProgressSettle_endOverRuns_keeps(t *testing.T) {
 
 func TestLean_ProgressSettle_joinCarried_keeps(t *testing.T) {
 	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.joinCarried_keeps")
-}
-
-func TestLean_ProgressSettle_releaseHeldRetro_inv(t *testing.T) {
-	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.releaseHeldRetro_inv")
 }
 
 func TestLean_ProgressSettle_eventKeeps_settle_of(t *testing.T) {

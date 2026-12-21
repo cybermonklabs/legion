@@ -322,7 +322,6 @@ var revokeRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.RevokeRules
 	"Workflow.RevokeRules.settle_keeps_pass",
 	"Workflow.RevokeRules.Started.not_revocable",
 	"Workflow.RevokeRules.Started.owed",
-	"Workflow.RevokeRules.retroHold_held",
 	"Workflow.RevokeRules.entry_owedAt_other",
 	"Workflow.RevokeRules.entry_started",
 	"Workflow.RevokeRules.waitAttestation_owed",
@@ -376,10 +375,6 @@ func TestLean_RevokeRules_Started_not_revocable(t *testing.T) {
 
 func TestLean_RevokeRules_Started_owed(t *testing.T) {
 	revokeRules.Check(t, "Workflow.RevokeRules.Started.owed")
-}
-
-func TestLean_RevokeRules_retroHold_held(t *testing.T) {
-	revokeRules.Check(t, "Workflow.RevokeRules.retroHold_held")
 }
 
 func TestLean_RevokeRules_entry_owedAt_other(t *testing.T) {
@@ -1484,7 +1479,6 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.SettleDetermined.free_planRoles",
 	"Workflow.SettleDetermined.free_pullRequest",
 	"Workflow.SettleDetermined.free_receipts",
-	"Workflow.SettleDetermined.free_resting",
 	"Workflow.SettleDetermined.free_rows",
 	"Workflow.SettleDetermined.free_runningAgents",
 	"Workflow.SettleDetermined.free_runningAgentsKnown",
@@ -1492,7 +1486,6 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.SettleDetermined.free_tasks",
 	"Workflow.SettleDetermined.free_told",
 	"Workflow.SettleDetermined.free_tree",
-	"Workflow.SettleDetermined.free_treeWaits",
 	"Workflow.SettleDetermined.holdOut_writes",
 	"Workflow.SettleDetermined.oldMovesBody_of",
 	"Workflow.SettleDetermined.oldSettled_of",
@@ -1617,10 +1610,6 @@ func TestLean_SettleDetermined_free_receipts(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_receipts")
 }
 
-func TestLean_SettleDetermined_free_resting(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_resting")
-}
-
 func TestLean_SettleDetermined_free_rows(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_rows")
 }
@@ -1647,10 +1636,6 @@ func TestLean_SettleDetermined_free_told(t *testing.T) {
 
 func TestLean_SettleDetermined_free_tree(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_tree")
-}
-
-func TestLean_SettleDetermined_free_treeWaits(t *testing.T) {
-	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.free_treeWaits")
 }
 
 func TestLean_SettleDetermined_holdOut_writes(t *testing.T) {
@@ -1908,7 +1893,7 @@ func TestLean_SignOffRules_signOffOne_held(t *testing.T) {
 }
 
 var s4SignOffCases = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffCases",
-	"Workflow.SignOffCases.moves_on", "Workflow.SignOffCases.beneath_refuses", "Workflow.SignOffCases.resting_refuses",
+	"Workflow.SignOffCases.moves_on", "Workflow.SignOffCases.beneath_refuses",
 	"Workflow.SignOffCases.open_child_refuses", "Workflow.SignOffCases.repeat_changes_nothing",
 	"Workflow.SignOffCases.unsigned_stays", "Workflow.SignOffCases.lingering_stays",
 	"Workflow.SignOffCases.last_step_done", "Workflow.SignOffCases.held_stays",
@@ -1922,10 +1907,6 @@ func TestLean_SignOffCases_moves_on(t *testing.T) {
 
 func TestLean_SignOffCases_beneath_refuses(t *testing.T) {
 	s4SignOffCases.Check(t, "Workflow.SignOffCases.beneath_refuses")
-}
-
-func TestLean_SignOffCases_resting_refuses(t *testing.T) {
-	s4SignOffCases.Check(t, "Workflow.SignOffCases.resting_refuses")
 }
 
 func TestLean_SignOffCases_open_child_refuses(t *testing.T) {
@@ -2119,7 +2100,7 @@ var s4SignOffEventCases = leanlink.NewTheorems("../../lean", "Cores.Workflow.Sig
 	"Workflow.SignOffEventCases.moves_to_retro", "Workflow.SignOffEventCases.named_moves_to_retro",
 	"Workflow.SignOffEventCases.repeat_refused", "Workflow.SignOffEventCases.outside_refused",
 	"Workflow.SignOffEventCases.back_reviewing",
-	"Workflow.SignOffEventCases.beneath_refused", "Workflow.SignOffEventCases.resting_refused",
+	"Workflow.SignOffEventCases.beneath_refused",
 	"Workflow.SignOffEventCases.open_child_refused", "Workflow.SignOffEventCases.open_child_back_none",
 	"Workflow.SignOffEventCases.waiting_refused", "Workflow.SignOffEventCases.two_at_acceptance",
 	"Workflow.SignOffEventCases.one_of_two", "Workflow.SignOffEventCases.before_reviewer",
@@ -2149,10 +2130,6 @@ func TestLean_SignOffEventCases_back_reviewing(t *testing.T) {
 
 func TestLean_SignOffEventCases_beneath_refused(t *testing.T) {
 	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.beneath_refused")
-}
-
-func TestLean_SignOffEventCases_resting_refused(t *testing.T) {
-	s4SignOffEventCases.Check(t, "Workflow.SignOffEventCases.resting_refused")
 }
 
 func TestLean_SignOffEventCases_open_child_refused(t *testing.T) {

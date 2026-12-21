@@ -185,6 +185,7 @@ go_test(
         "run_end_test.go",
         "running_handover_test.go",
         "running_steps_test.go",
+        "same_role_release_repair_test.go",
         "seed_at_test.go",
         "signal_rule_test.go",
         "silent_tick_test.go",

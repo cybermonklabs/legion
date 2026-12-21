@@ -136,28 +136,29 @@ func TestAReleasedRetroOwesOnlyItsBoundSlot(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := stepEngine(nil)
-			root := stepRoot(t, pool, phase.Held)
-			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-			root.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
-			seedAt(t, pool, root, phase.Held)
+			root := stepRoot(t, pool, phase.Admitted)
+			startDefaultTerminalReview(t, pool, engine, root.Key, true)
+			seedMirrorChild(t, pool, heldParentNeverReleased, "backlog", root.Key)
+			approveReview(t, pool, engine)
+			assertTerminalChildrenWait(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, heldParentNeverReleased)
 			if bound {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					return record.NewStore().BindSlot(t.Context(), tx, root.Key, record.SlotBinding{
-						Tree: root.Tree, Generation: root.Generation, Task: "a", PullRequest: 42,
+						Tree: root.Tree, Generation: root.Generation, Task: "default", PullRequest: 42,
 						ReviewEntry: 1, Head: "head", ApprovedAt: stepClock,
 					})
 				})
 			}
-			onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-				moved, err := engine.StartHeldRetro(ctx, tx, issue)
-				if err == nil && !moved {
-					t.Fatal("the released parent did not start its retro")
-				}
-				return err
-			})
+			if reconcileTerminalChildrenWait(t, pool, engine, root.Key) {
+				t.Fatalf("the retro started while %s was still open", heldParentNeverReleased)
+			}
+			mirrorChild(t, pool, heldParentNeverReleased, root.Key, "done", 2)
+			if !reconcileTerminalChildrenWait(t, pool, engine, root.Key) {
+				t.Fatal("the child's close did not release the saved retro")
+			}
 			released := issueOf(t, pool, engine, root.Key)
-			if released.Phase != phase.Retro || released.Hold != nil {
-				t.Fatalf("the released parent stands at %s with hold %+v, want retro without a hold", released.Phase, released.Hold)
+			if released.Phase != phase.Retro || released.ChildrenWait != nil {
+				t.Fatalf("the parent stands at %s with wait %+v, want retro without a wait", released.Phase, released.ChildrenWait)
 			}
 			if binding := released.LiveSlotBinding(); (binding != nil && binding.Owed) != bound {
 				t.Fatalf("the released parent's binding = %+v, want slot owed %t", binding, bound)
@@ -171,7 +172,8 @@ func TestAReleasedRetroOwesOnlyItsBoundSlot(t *testing.T) {
 }
 
 // A default task that passes its last step while a child still has work saves its retro start.
-// When the child leaves, admission starts the same work once on a new entry.
+// When the child leaves, admission starts the same work once on a new entry. The same review with
+// no child starts it immediately. A different plan with acceptance still requires sign-off.
 func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	// parent is LEGION-208 walking `implementer reviewer`, standing in reviewing at step 2, with
@@ -218,8 +220,9 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		approveReview(t, pool, engine)
 
 		wait := assertTerminalChildrenWait(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, heldParentChild)
-		if !wait.Since.Equal(stepClock) {
-			t.Fatalf("the retro wait began at %s, want %s", wait.Since, stepClock)
+		held := issueOf(t, pool, engine, "LEGION-208")
+		if !wait.Since.Equal(stepClock) || held.ChildrenWaitedAt != nil {
+			t.Fatalf("the retro wait began at %s with report fence %v, want %s and no fence", wait.Since, held.ChildrenWaitedAt, stepClock)
 		}
 		if record.KeepsSlot(issueOf(t, pool, engine, "LEGION-208")) {
 			t.Fatal("the waiting parent keeps a slot, want none so its child can use one")
@@ -289,11 +292,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		}
 	})
 
-	// A child released and not started yet stands at admitted. The held parent is no accepted
-	// ancestor of it (record.Accepted), so nothing holds it there and the hold waits for it: read
-	// as accepted, the parent would keep it at admitted until the parent closed, leave it out of the
-	// wait, and start its retro without it.
-	t.Run("a child at admitted beneath the held parent is not held under it, and the hold waits for it", func(t *testing.T) {
+	t.Run("an admitted child keeps its native terminal input", func(t *testing.T) {
 		pool, engine, _ := parent(t, false)
 		stepChild(t, pool, heldParentChild, phase.Admitted, nil)
 
@@ -304,39 +303,17 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 			t.Fatalf("the accepted ancestor of %s = %q, want none: nothing of the held parent is accepted", heldParentChild, ancestor)
 		}
 		assertTerminalWaitNotice(t, pool, "LEGION-208", phase.Reviewing, "holding the start of retro", heldParentChild)
+		if reconcileTerminalChildrenWait(t, pool, engine, "LEGION-208") {
+			t.Fatal("reconciliation released the retro while its admitted child was open")
+		}
+		if child := issueOf(t, pool, engine, heldParentChild); child.Phase != phase.Admitted || child.Parent == nil || *child.Parent != "LEGION-208" {
+			t.Fatalf("child after reconcile = %+v, want admitted beneath its parent", child)
+		}
 		childLeavesDone(t, pool, engine)
 		if !reconcileTerminalChildrenWait(t, pool, engine, "LEGION-208") {
 			t.Fatal("the admitted child's leave did not release the saved retro")
 		}
 		assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-	})
-
-	// The task of a parent held for its children at the upgrade to the release that holds a task
-	// where it stands stands held with it (store migration 20261204000100_task_held). The child's
-	// leave starts the retro and writes that task running again at its retro, so its step reads as
-	// no held one.
-	t.Run("a task held with its parent runs again when the child's leave starts the retro", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Held)
-		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-		useDefaultPlanSource(t, pool, root.Key, root.Generation)
-		root.Status = "needs_review"
-		root.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
-		seedAt(t, pool, root, phase.Held)
-		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskHeld || task.HoldReason != record.HoldForChildren ||
-			task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
-			t.Fatalf("the legacy task is %s (hold reason %q) at %+v, want held for children at retro", task.State, task.HoldReason, task.Place)
-		}
-
-		childLeavesDone(t, pool, engine)
-
-		assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-		assertNoHeldStep(t, pool, engine, "LEGION-208", 1)
-		if starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
-			t.Fatalf("the legacy release queued %+v, want one retro start", starts)
-		}
 	})
 
 	// The shipped default line still reaches acceptance after review when a child is recorded
@@ -421,6 +398,40 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	}
 }
 
+// The recurring retro of an explicit owner task can start after a merger's move back
+// while a child still works. The child stays in that tree; the move does not end it.
+func TestAMergerMovesItsExplicitTaskBackToRetroWhileAChildIsOpen(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _ := loggedEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	walksTodaysLine(t, pool, root.Key, root.Generation)
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	approveReview(t, pool, engine)
+	move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
+	assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
+	stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+	mark := lastOutboxID(t, pool)
+
+	if result := applyFacts(t, pool, engine)("merger-moves-back", intake.BackwardMove{Issue: root.Key, Requester: claim.RoleMerger, To: phase.Retro,
+		Reason: "the retro missed a finding"}); result.Refusal != nil {
+		t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
+	}
+
+	assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	if issue := issueOf(t, pool, engine, root.Key); issue.ChildrenWait != nil {
+		t.Fatalf("the explicit task acquired an unbound child: %+v", issue.ChildrenWait)
+	}
+	if starts := phaseStartsOf(supervisesSince(t, pool, root.Key, mark), phase.Retro); len(starts) != 1 || !strings.Contains(starts[0].Task, "the retro missed a finding") {
+		t.Fatalf("retro after the move back = %+v, want one start with the reason for the move", starts)
+	}
+	if child := issueOf(t, pool, engine, heldParentChild); child.Phase != phase.Implementing || child.Parent == nil || *child.Parent != root.Key {
+		t.Fatalf("child after the move back = %+v, want implementing beneath its parent", child)
+	}
+}
+
 // A default task still waits at its retro when a child opens after sign-off. An owner plan with
 // an unbound child does not wait, whether sign-off is before its last step or is the last step.
 func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
@@ -454,6 +465,9 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		if line := logged.String(); strings.Count(line, "workflow: a parent waits on its open children") != 1 || !strings.Contains(line, heldParentChild) {
 			t.Fatalf("the log of the approval = %q, want one wait naming %s", line, heldParentChild)
 		}
+		if reconcileTerminalChildrenWait(t, pool, engine, root.Key) {
+			t.Fatal("reconciliation released the retro while its child was open")
+		}
 
 		childLeavesDone(t, pool, engine)
 		if !reconcileTerminalChildrenWait(t, pool, engine, root.Key) {
@@ -474,6 +488,30 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		}
 		if line := logged.String(); !strings.Contains(line, "act=children_done") {
 			t.Fatalf("the log of the release = %q, want the act children_done", line)
+		}
+	})
+
+	t.Run("control: the same plan with no child beneath moves into its retro at the approval with no hold", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := engineRunningByDefault(t, "implementer", "acceptance:owner", "reviewer")
+		root := stepRoot(t, pool, phase.Admitted)
+		firstStep(t, pool, engine, root.Key)
+		walksTodaysLine(t, pool, root.Key, root.Generation)
+		reportsHandoff(t, pool, engine, root.Key, claim.RoleImplementer, 3)
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
+			t.Fatalf("the sign-off was refused: %+v", result.Refusal)
+		}
+		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
+
+		approveReview(t, pool, engine)
+
+		assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+		if got := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro); len(got) != 1 {
+			t.Fatalf("the approval wrote %d starts of the retro, want one", len(got))
+		}
+		if notices := noticesOf(t, pool, root.Key, AwaitingChildrenNoticeKind); len(notices) != 0 {
+			t.Fatalf("the approval told %+v, want no child-wait notice", notices)
 		}
 	})
 
@@ -561,17 +599,27 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 func TestAHeldRetroAfterADeploymentStepGetsItsReport(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Step)
+	engine := withDeployment(engineRunningByDefault(t, "implementer", "checker"))
+	root := stepRoot(t, pool, phase.Admitted)
+	firstStep(t, pool, engine, root.Key)
+	walksTodaysLine(t, pool, root.Key, root.Generation)
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 	stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-	seedStepsAt(t, pool, root.Key, root.Generation, 2, map[string]string{"checker": "testing"}, "implementer", "checker")
-	useDefaultPlanSource(t, pool, root.Key, root.Generation)
 	const sha = "0123456789abcdef0123456789abcdef01234567"
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "checker-claim", HandoffCommit: sha, Verdict: "pass",
-		StepTask: "a", StepPlace: 2})
+	run := roleEntryOf(t, pool, engine, root.Key, "checker")
+	if run.Entry.Entry == 0 || run.Claim == "" {
+		t.Fatalf("premise: no checker run: %+v", run)
+	}
 
-	move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
+	mustTake(t, "the final check", complete(t, pool, engine, "checker-passed", intake.HandoffComplete{
+		Issue: root.Key, Generation: root.Generation, Role: "checker", Claim: run.Claim,
+		Commit: sha, Verdict: "pass", Summary: "All clear.", HandoffRecord: "checker-report", HandoffVersion: 1,
+	}))
 	assertTerminalChildrenWait(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, heldParentChild)
+	if reconcileTerminalChildrenWait(t, pool, engine, root.Key) {
+		t.Fatal("reconciliation released the retro while its child was open")
+	}
 
 	childLeavesDone(t, pool, engine)
 	if !reconcileTerminalChildrenWait(t, pool, engine, root.Key) {
@@ -626,6 +674,9 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 	if !wait.Since.After(run.StartedAt) {
 		t.Fatalf("the wait began at %s, want it after the review started at %s", wait.Since, run.StartedAt)
 	}
+	if reconcileTerminalChildrenWait(t, pool, engine, root.Key) {
+		t.Fatal("reconciliation released the retro while its child was open")
+	}
 	report := intake.HandoffComplete{Generation: run.Ref.Generation(), Issue: root.Key, Task: task.Task, Role: claim.RoleReviewer, Claim: reviewClaim,
 		Entry: run.Entry.Entry, Summary: "approved",
 		Commit: "c0ffee", HandoffRecord: "review-late", HandoffVersion: 1}
@@ -651,6 +702,16 @@ func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *tes
 		Message: fmt.Sprintf("the reviewer does not run phase awaiting_children of %s; this completion changed nothing", root.Key)}
 	if result := complete(t, pool, engine, "the reviewer's second report", again); !reflect.DeepEqual(result.Refusal, want) {
 		t.Fatalf("the reviewer's second report = %+v, want %+v", result.Refusal, want)
+	}
+	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != report.HandoffRecord {
+		t.Fatalf("the refused report replaced the first handoff: %+v", row)
+	}
+	childLeavesDone(t, pool, engine)
+	if !reconcileTerminalChildrenWait(t, pool, engine, root.Key) {
+		t.Fatal("the child's leave did not release the saved retro")
+	}
+	if starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro); len(starts) != 1 || !strings.Contains(starts[0].Task, report.Commit) {
+		t.Fatalf("released retro starts = %+v, want the one carrying the late reviewer's commit %q", starts, report.Commit)
 	}
 }
 
@@ -698,6 +759,9 @@ func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 
 	pool, engine = checkerParent(t, true, true)
 	assertTerminalChildrenWait(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, heldParentChild)
+	if reconcileTerminalChildrenWait(t, pool, engine, "LEGION-208") {
+		t.Fatal("reconciliation released the retro while its child was open")
+	}
 	childLeavesDone(t, pool, engine)
 	if !reconcileTerminalChildrenWait(t, pool, engine, "LEGION-208") {
 		t.Fatal("the child's leave did not release the saved retro")
@@ -744,6 +808,9 @@ func TestAHeldMergeNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 
 	pool, engine = checkerParent(t, true, false)
 	assertTerminalChildrenWait(t, pool, engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, heldParentChild)
+	if reconcileTerminalChildrenWait(t, pool, engine, "LEGION-208") {
+		t.Fatal("reconciliation started the merge while the child was open")
+	}
 	if supervises := supervisesSince(t, pool, "LEGION-208", 0); len(phaseStartsOf(supervises, phase.Merging)) != 0 || len(retroStartsOf(supervises)) != 0 {
 		t.Fatalf("the hold wrote the supervise rows %+v, want no start of the merger and none of the retro", supervises)
 	}

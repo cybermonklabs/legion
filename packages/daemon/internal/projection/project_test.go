@@ -275,7 +275,7 @@ func (s projectionStore) AncestorsOf(_ context.Context, _ pgx.Tx, project string
 
 // GatesRestingOn is every gate this store holds that rests on one of ancestors
 // (record.DesignGate.RestsOnIssue), in issue and then step order, as the real store reads them:
-// the read of the roots that rest on a parent held before its retro (record.RestingRootsOn).
+// the read of the steps of other roots that wait on an ancestor's request (workflow's PendingOn).
 func (s projectionStore) GatesRestingOn(_ context.Context, _ pgx.Tx, ancestors ...string) ([]record.DesignGate, error) {
 	var resting []record.DesignGate
 	for _, issue := range slices.Sorted(maps.Keys(s.gates)) {

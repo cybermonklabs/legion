@@ -11,7 +11,7 @@ import (
 var c5Settle = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
 	"Workflow.endOverRuns_pass", "Workflow.settle_start_only_ends", "Workflow.settle_start_leaves_nothing_owed",
 	"Workflow.await_agent_opens_one_start", "Workflow.await_agent_held_changes_nothing", "Workflow.good_awaitAgent",
-	"Workflow.good_settle", "Workflow.good_settleStart", "Workflow.Ok.endOverRuns", "Workflow.Ok.releaseHeldRetro",
+	"Workflow.good_settle", "Workflow.good_settleStart", "Workflow.Ok.endOverRuns",
 	"Workflow.Ok.joinCarried", "Workflow.await_agent_coverage", "Workflow.await_agent_again_coverage",
 	"Workflow.run_end_coverage", "Workflow.await_agent_opens_distinct",
 	"Workflow.await_agent_opens_at_most_one_ungrouped", "Workflow.await_agent_opens_two_members_witness",
@@ -34,7 +34,6 @@ func TestLean_good_awaitAgent(t *testing.T)      { c5Settle.Check(t, "Workflow.g
 func TestLean_good_settle(t *testing.T)          { c5Settle.Check(t, "Workflow.good_settle") }
 func TestLean_good_settleStart(t *testing.T)     { c5Settle.Check(t, "Workflow.good_settleStart") }
 func TestLean_Ok_endOverRuns(t *testing.T)       { c5Settle.Check(t, "Workflow.Ok.endOverRuns") }
-func TestLean_Ok_releaseHeldRetro(t *testing.T)  { c5Settle.Check(t, "Workflow.Ok.releaseHeldRetro") }
 func TestLean_Ok_joinCarried(t *testing.T)       { c5Settle.Check(t, "Workflow.Ok.joinCarried") }
 func TestLean_await_agent_coverage(t *testing.T) { c5Settle.Check(t, "Workflow.await_agent_coverage") }
 func TestLean_await_agent_again_coverage(t *testing.T) {
@@ -343,7 +342,7 @@ func TestLean_Faults_SettleReleaseFirst_refutes(t *testing.T) {
 
 var c5SettleRunEnd = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Settle",
 	"Workflow.settle_run_end_owes", "Workflow.settle_run_end_coverage", "Workflow.AddsOwes.settleAttestations",
-	"Workflow.AddsOwes.releaseHeldRetro", "Workflow.AddsOwes.joinCarried")
+	"Workflow.AddsOwes.joinCarried")
 
 func TestLean_settle_run_end_owes(t *testing.T) {
 	c5SettleRunEnd.Check(t, "Workflow.settle_run_end_owes")
@@ -353,9 +352,6 @@ func TestLean_settle_run_end_coverage(t *testing.T) {
 }
 func TestLean_AddsOwes_settleAttestations(t *testing.T) {
 	c5SettleRunEnd.Check(t, "Workflow.AddsOwes.settleAttestations")
-}
-func TestLean_AddsOwes_releaseHeldRetro(t *testing.T) {
-	c5SettleRunEnd.Check(t, "Workflow.AddsOwes.releaseHeldRetro")
 }
 func TestLean_AddsOwes_joinCarried(t *testing.T) {
 	c5SettleRunEnd.Check(t, "Workflow.AddsOwes.joinCarried")

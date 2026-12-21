@@ -767,8 +767,9 @@ func sameReadLifecycle(t *testing.T) {
 				}
 				standAsRows(t, rig.pool, waitRoot)
 			case row.reason == record.HoldForChildren:
-				// As retroHeld holds a parent: a last step that is not acceptance, an open child holding
-				// it, and from merging only on the line of the retro beside the merge.
+				// As a release before this one held a parent for its children: a last step that is not
+				// acceptance, an open child holding it, and from merging only on the line of the retro
+				// beside the merge.
 				if row.from == phase.Merging {
 					seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 						return record.NewStore().MarkRunStarted(t.Context(), tx, waitRoot, changeGeneration, waitRoot, rig.now, true)

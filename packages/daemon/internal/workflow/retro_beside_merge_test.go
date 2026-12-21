@@ -361,8 +361,8 @@ func TestRetroBesideTheMerge(t *testing.T) {
 
 func TestTheAgentOfAnOpenRetroCanReportDefectsBesideTheMerge(t *testing.T) {
 	t.Parallel()
-	for _, at := range []phase.Phase{phase.Merging, phase.Held, phase.Verifying} {
-		t.Run(string(at), func(t *testing.T) {
+	for _, name := range []string{"merging", "merger launch exhausted", "verifying"} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			const key = "LEGION-209"
 			r := newRetroRig(t)
@@ -373,12 +373,13 @@ func TestTheAgentOfAnOpenRetroCanReportDefectsBesideTheMerge(t *testing.T) {
 			if len(retros) != 1 {
 				t.Fatalf("retro starts = %+v, want one", retros)
 			}
-			switch at {
-			case phase.Held:
-				// Seed a stored failed-claim hold so the retro runs while the issue is held.
-				heldByFailure(t, r.pool, r.engine, key, claim.RoleMerger, "")
-			case phase.Verifying:
+			at := phase.Merging
+			switch name {
+			case "merger launch exhausted":
+				exhaustMergerLaunch(t, r, key)
+			case "verifying":
 				r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+				at = phase.Verifying
 			}
 			issueStandsIn(t, r.pool, key, at)
 			report := intake.DefectReport{Issue: key, Role: claim.RoleImplementer, By: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)),
@@ -508,11 +509,50 @@ func TestOneRetroForEachRun(t *testing.T) {
 	issueStandsIn(t, r.pool, key, phase.Verifying)
 }
 
-// The fixture holds the issue from merging for a failed merger claim (heldByFailure), but the
-// retro stays open. The task start queued at sign-off remains deliverable (record.RetroTaskHolds).
-// The retro report rates the plan while the issue stays held. The architect's retry restarts
-// the merger but creates no second retro start, step row, or run record.
-func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
+// Finish the real merger start as the outbox does, then report its failed launch
+// with a limit of one. The merger stays at the same entry but owns no queued retry.
+func exhaustMergerLaunch(t *testing.T, r *retroRig, key string) record.Run {
+	t.Helper()
+	run := roleEntryOf(t, r.pool, r.engine, key, claim.RoleMerger)
+	if run.Claim == "" || run.Entry.Entry == 0 {
+		t.Fatalf("premise: no merger run for %s: %+v", key, run)
+	}
+	var found int64
+	for _, row := range issueOutboxOf(t, r.pool, key, "supervise") {
+		request := decodeSupervise(t, row)
+		if request.Op != "start" || request.Role != claim.RoleMerger {
+			continue
+		}
+		if found != 0 || request.Entry != run.Entry.Entry {
+			t.Fatalf("unexpected merger start: %+v; current merger run: %+v", request, run)
+		}
+		found = row.id
+		applyInTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "delete from outbox where id = $1", row.id); err != nil {
+				return err
+			}
+			return r.engine.OwedStartFinished(ctx, tx, record.OwedStart{Issue: key, ID: row.id, OwedEffect: request.OwedEffect})
+		})
+	}
+	if found == 0 {
+		t.Fatal("premise: no merger start to deliver")
+	}
+	r.engine.cfg.LaunchFailureLimit = 1
+	mustTake(t, "the merger launch failure", r.apply("merger-launch-failed", intake.ClaimFailed{
+		Issue: key, Role: claim.RoleMerger, Claim: run.Claim, Reason: budgetRanOut, StartRow: found,
+	}))
+	if notices := noticesOfKind(t, r.pool, key, "worker-restarts-stopped"); len(notices) != 1 {
+		t.Fatalf("merger launch cap notices = %+v, want one", notices)
+	}
+	if starts := roleStartsOf(t, r.pool, key, claim.RoleMerger); len(starts) != 0 {
+		t.Fatalf("merger starts at the limit = %+v, want none", starts)
+	}
+	return run
+}
+
+// An exhausted merger launch neither makes the retro undeliverable nor prevents its report.
+// The operator retries the same merger entry without opening another retro.
+func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerNeedsRetry(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	r := newRetroRig(t)
@@ -522,21 +562,18 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 		t.Fatalf("starts of the retro at the sign-off = %+v, want one", starts)
 	}
 
-	heldByFailure(t, r.pool, r.engine, key, claim.RoleMerger, "")
-	held := issueRecord(t, r.pool, key)
-	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Merging, Since: new(r.engine.now())}) {
-		t.Fatalf("%s after its merger's claim failed stands in %s with hold %+v, want held from merging since %s", key, held.Phase, held.Hold, r.engine.now())
-	}
-	if !record.RetroTaskHolds(*held, 1) {
-		t.Fatal("the retro's task is not deliverable while the merger is held, want it delivered: the retro beside the merge goes on")
+	run := exhaustMergerLaunch(t, r, key)
+	issueStandsIn(t, r.pool, key, phase.Merging)
+	if !record.RetroTaskHolds(*issueRecord(t, r.pool, key), 1) {
+		t.Fatal("the retro became undeliverable when the merger reached its launch limit")
 	}
 	if row, _ := runRetroOf(t, r.pool, key, 1); !row.open() {
-		t.Fatalf("the run_retros row while the merger is held = %+v, want the retro still open", row)
+		t.Fatalf("the run_retros row while the merger is at its launch limit = %+v, want the retro still open", row)
 	}
 
 	report := lastOutboxID(t, r.pool)
 	if result := r.report(t, key, 1); result.Refusal != nil {
-		t.Fatalf("the retro's report while the merger is held was refused: %+v", result.Refusal)
+		t.Fatalf("the retro's report while the merger is at its launch limit was refused: %+v", result.Refusal)
 	}
 	if row, _ := runRetroOf(t, r.pool, key, 1); row.ended == nil || row.outcome != record.RetroOutcomePassed || row.endedBy != record.RetroEndReport {
 		t.Fatalf("the run_retros row after the report = %+v, want it ended passed by the report", row)
@@ -545,16 +582,16 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 		rated[0].PlanRating.Rating != 4 {
 		t.Fatalf("the retro's step records after the report: ends %+v, ratings %+v; want one end, passed, and the plan rated 4", ends, rated)
 	}
-	issueStandsIn(t, r.pool, key, phase.Held)
+	issueStandsIn(t, r.pool, key, phase.Merging)
 
 	retry := lastOutboxID(t, r.pool)
-	if result := r.apply("retry", intake.RetryOrEscalate{Issue: key, Decision: intake.RetryDecision, Reason: "the merger's pod is back"}); result.Refusal != nil {
-		t.Fatalf("the retry of the held merging was refused: %+v", result.Refusal)
+	if result := r.apply("retry", intake.RestartPhase{Issue: key, Role: claim.RoleMerger, Claim: run.Claim}); result.Refusal != nil {
+		t.Fatalf("the operator's merger retry was refused: %+v", result.Refusal)
 	}
 	issueStandsIn(t, r.pool, key, phase.Merging)
 	supervises := supervisesSince(t, r.pool, key, retry)
-	if mergers := phaseStartsOf(supervises, phase.Merging); len(mergers) != 1 || mergers[0].Role != claim.RoleMerger {
-		t.Fatalf("starts of the merge at the retry = %+v, want the merger's one", mergers)
+	if mergers := phaseStartsOf(supervises, phase.Merging); len(mergers) != 1 || mergers[0].Role != claim.RoleMerger || mergers[0].Entry != run.Entry.Entry {
+		t.Fatalf("starts of the merge at the retry = %+v, want the merger's entry %d", mergers, run.Entry.Entry)
 	}
 	if retros := retroStartsOf(supervises); len(retros) != 0 {
 		t.Fatalf("starts of the retro at the retry = %+v, want none: the run's one retro reported", retros)
@@ -570,8 +607,9 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 // The default task waits before merging when its final review passes with an open child. The
 // wait saves the merge start and tells the architect once, without starting the merger or the
 // retro. After the child finishes, the merger gets the reviewer's handoff and the retro starts
-// beside it. If a merger's return already ended the run's retro, release starts only the merger.
-// The same run never opens a second retro.
+// beside it. If a later pass waits again after a merger's return, which ends no retro, it starts
+// only the merger; the retro already opened for that run remains open. The same run never opens
+// a second retro.
 func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 	t.Parallel()
 	t.Run("first pass held for a child starts the merger and the retro together", func(t *testing.T) {
@@ -846,10 +884,7 @@ func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		merges(t, pool, engine, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: heldParentNeverReleased, Project: "LEGION", Seq: 2,
-				Status: record.Carry("done")})
-		})
+		mirrorChild(t, pool, heldParentNeverReleased, key, "done", 2)
 		mark := lastOutboxID(t, pool)
 		if !reconcileTerminalChildrenWait(t, pool, engine, key) {
 			t.Fatalf("the release of %s once Dispatch shows %s done started nothing, want its merge and its retro", key, heldParentNeverReleased)
@@ -868,9 +903,8 @@ func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 	})
 }
 
-// A legacy child hold from merging stands at the parent's retro. A confirmed conflict on that
-// hold reaches the implementer, just as on the separate retro line, and asks nobody to merge
-// forward. The merger's return and the conflict reads are real; only the old hold is seeded.
+// Two confirmed conflict reads record the head while a default task waits on a child.
+// No merge-forward ask may escape to a merger that has not entered its next start.
 func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -889,9 +923,10 @@ func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testi
 	move(t, r.pool, r.engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	stepChild(t, r.pool, heldParentChild, phase.Implementing, nil)
 	r.at(2 * time.Hour)
-	want := seedLegacyChildHold(t, r, key, phase.Merging)
-	if held := issueRecord(t, r.pool, key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, want) {
-		t.Fatalf("%s stands in %s with hold %+v, want stored child hold %+v", key, held.Phase, held.Hold, want)
+	approvesReviewOf(t, r.pool, r.engine, key)
+	wait := assertTerminalChildrenWait(t, r.pool, r.engine, key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, heldParentChild)
+	if reconcileTerminalChildrenWait(t, r.pool, r.engine, key) {
+		t.Fatal("reconciliation started the merge while the child was open")
 	}
 
 	before, mark := len(mergeForwardMessages(t, r.pool)), lastOutboxID(t, r.pool)
@@ -910,22 +945,17 @@ func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testi
 	if asked := mergeForwardMessages(t, r.pool)[before:]; len(asked) != 0 {
 		t.Fatalf("merge-forward messages after the confirmed conflict = %+v, want none while the parent is held from merging for its children", asked)
 	}
-	if held := issueRecord(t, r.pool, key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, want) {
-		t.Fatalf("%s after the confirmed conflict stands in %s with hold %+v, want held %+v still", key, held.Phase, held.Hold, want)
+	if after := assertTerminalChildrenWait(t, r.pool, r.engine, key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, heldParentChild); !reflect.DeepEqual(after, wait) {
+		t.Fatalf("the conflict changed the saved terminal start: got %+v, want %+v", after, wait)
 	}
 	pr := recordedPR(t, r.pool, key)
-	if told, want := roleMessagesSince(t, r.pool, mark), []string{treeRoleToken(t, key, claim.RoleImplementer) + ": " + record.ConflictNotice(&pr)}; !reflect.DeepEqual(told, want) {
-		t.Fatalf("the role messages of the confirmed conflict = %q, want %q: the conflict notice to the implementer alone, and none to the merger", told, want)
+	if told, want := roleMessagesSince(t, r.pool, mark), []string{treeRoleToken(t, key, claim.RoleArchitect) + ": " + record.ConflictNotice(&pr)}; !reflect.DeepEqual(told, want) {
+		t.Fatalf("the conflict told %+v, want the architect's notice only: %+v", told, want)
 	}
 }
 
-// A parent on `implementer reviewer` passes its review with nothing beneath it and moves into
-// merging, where two reads confirm a conflict at its head and its merger is asked to merge the
-// base forward. The merger sends the work back to reviewing, which keeps the ask on the record
-// (only a move into implementing drops it, mergeForwardOnEntry), and the ask's row ends there
-// undelivered. The stored child hold from merging keeps the ask but stands at the retro, where
-// the merger owes no merge. The merger's next launch and the end of the ask's row cannot send
-// that ask again. This tests the legacy hold: a new child wait clears the ask at entry.
+// The merger's earlier ask was live when in merging. Entering the native wait withdraws
+// that ask; neither a new claim launch nor ending its old outbox row can ask it again.
 func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -959,12 +989,13 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 	askRowEnds(t, r.pool, r.engine, false, 0, 1)
 	stepChild(t, r.pool, heldParentChild, phase.Implementing, nil)
 	r.at(3 * time.Hour)
-	want := seedLegacyChildHold(t, r, key, phase.Merging)
-	if held := issueRecord(t, r.pool, key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, want) {
-		t.Fatalf("%s stands in %s with hold %+v, want stored child hold %+v", key, held.Phase, held.Hold, want)
+	approvesReviewOf(t, r.pool, r.engine, key)
+	assertTerminalChildrenWait(t, r.pool, r.engine, key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, heldParentChild)
+	if reconcileTerminalChildrenWait(t, r.pool, r.engine, key) {
+		t.Fatal("reconciliation started the merge while the child was open")
 	}
-	if open, ok := record.OpenMergeForward(recordedPR(t, r.pool, key)); !ok || open.Asked() != claim.RoleMerger {
-		t.Fatalf("the record's open ask while the parent is held = %+v, %t; want the merger's ask, kept since merging", open, ok)
+	if open, ok := record.OpenMergeForward(recordedPR(t, r.pool, key)); ok {
+		t.Fatalf("the earlier merger ask is still open in the native wait: %+v", open)
 	}
 
 	before := len(mergeForwardMessages(t, r.pool))
@@ -1032,10 +1063,7 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 			t.Fatalf("%s after #43 opened has wait %+v, want the same saved start %+v", key, after, want)
 		}
 
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: heldParentNeverReleased, Project: "LEGION", Seq: 2,
-				Status: record.Carry("done")})
-		})
+		mirrorChild(t, pool, heldParentNeverReleased, key, "done", 2)
 		mark := lastOutboxID(t, pool)
 		if !reconcileTerminalChildrenWait(t, pool, engine, key) {
 			t.Fatalf("the release of %s once Dispatch shows %s done started nothing", key, heldParentNeverReleased)

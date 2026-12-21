@@ -412,9 +412,10 @@ func seedRuns(seed uint64) []seedRun {
 // generateRequests draws, on a stream of its own, task a on the default line at a place, each step
 // before it and its own entered once, with by chance: its pull request merged to main, the tree
 // lingering, the issue out of the workflow, its step's entry raised since, that entry owed, its
-// start held for a busy agent (fresh or not), task a held before its retro, and the open run the
-// architect's move back is fenced on. The events are moves back, retries and lost workers, each
-// drawn whole: its role, its claim, the phase and the place it names, its entry, generation and run.
+// start held for a busy agent (fresh or not), its start held by the issue's wait on its open
+// children, and the open run the architect's move back is fenced on. The events are moves back,
+// retries and lost workers, each drawn whole: its role, its claim, the phase and the place it
+// names, its entry, generation and run.
 // A second stream of its own draws task a's own step never entered (a store from before runs) or
 // entered at entry 0, the points the core keeps of the ends of its worker's sessions at the run its
 // step stands on, some within the hour before the events and some older, with by chance a point of
@@ -453,7 +454,13 @@ func generateRequests(seed uint64) (workflow.State, []workflow.Event) {
 	case 2:
 		s.OutOfWorkflow = true
 	case 3:
-		s.Tasks[0].State = workflow.TaskHeldForChildren
+		// awaitChildren's wait: the issue's open children hold task a's start at its place, and a
+		// start before the task's final step marks the time the wait began.
+		s.Tasks[0].State = workflow.TaskAwaitingChildren
+		s.ChildrenWait = workflow.ChildrenWait{Owner: "a", Start: line[at-1].Phase, Since: 100, Children: []string{"LEG-11"}}
+		if phase := line[at-1].Phase; phase != workflow.Retro && phase != workflow.Merging {
+			s.ChildrenWaitedAt = 100
+		}
 	case 4:
 		s.Tasks[0].State = workflow.TaskPassed
 	}
@@ -613,11 +620,11 @@ func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 }
 
 // generateSettle draws, on a stream of its own, task a of a line whose retro runs before its merge,
-// standing at its testing step, held for its children before its retro, waiting for its join at its
-// implementing step, or at its merge; the record's open runs of the issue's own (of this generation
-// or an earlier one, of a task gone from the plan, of the retro with its retro of no phase open, of
-// a place the task left); a task still owed for a run; a tree that lingers or waits, a merge that
-// cannot land, an issue out of the workflow, and the children that hold the retro, each by chance;
+// standing at its testing step, its retro's start held by the issue's wait on its children,
+// waiting for its join at its implementing step, or at its merge; the record's open runs of the
+// issue's own (of this generation or an earlier one, of a task gone from the plan, of the retro with
+// its retro of no phase open, of a place the task left); a task still owed for a run; a tree that
+// lingers, a merge that cannot land, an issue out of the workflow, and an open child, each by chance;
 // and, by chance, task s standing at its owner's acceptance after its review with no wait, signed
 // off by chance, which a settle of a plan that does not attest moves on (settleSignOffs) unless the
 // tree lingers or a hold on the acceptance holds it. The events are the settle and the settle before
@@ -638,7 +645,7 @@ func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 	gated := false
 	switch r.IntN(5) {
 	case 1:
-		a.At, a.State = 4, workflow.TaskHeldForChildren
+		a.At, a.State = 4, workflow.TaskAwaitingChildren
 	case 2:
 		a.At, a.Wait, a.JoinAttempt, a.JoinUnqueued = 2, workflow.WaitJoin, 2, r.IntN(4) != 0
 		if r.IntN(4) == 0 {
@@ -658,9 +665,11 @@ func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 		Rows: []workflow.Row{casePlanned(), caseImplemented(), caseTested()},
 	}
 	if a.State == workflow.TaskAwaitingChildren {
-		s.ChildrenWait = workflow.ChildrenWait{Owner: a.ID, Start: workflow.Implementing, Since: 100,
+		s.ChildrenWait = workflow.ChildrenWait{Owner: a.ID, Start: line[a.At-1].Phase, Since: 100,
 			Children: []string{"LEG-8"}}
-		s.ChildrenWaitedAt = 100
+		if a.At == 2 {
+			s.ChildrenWaitedAt = 100
+		}
 	}
 	if gated {
 		// LEGION's gated (step_settle_test.go): task c, which implements nothing, waits for attestation at
@@ -722,7 +731,6 @@ func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 	s.Lingers = r.IntN(4) == 0
 	s.Attests = gated || r.IntN(4) == 0
 	s.MergeCannotLand = r.IntN(2) == 0
-	s.TreeWaits = r.IntN(4) == 0
 	s.OutOfWorkflow = r.IntN(8) == 0
 	if r.IntN(2) == 0 {
 		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-9", Status: "todo"}}
@@ -899,10 +907,10 @@ func generateAttestationWait(seed uint64) (workflow.State, []workflow.Event) {
 
 // generateBusyRetro draws, on a stream of its own, task a whose retro runs on the implementer's
 // agent, which task m holds while it runs. Task a stands at testing, its retro next, or already
-// waits at its retro for that agent, the start the runner keeps for it being episode 10. Its record
-// of retro holds told may be stale, a child of the issue may be open, and the runner may keep a
-// snapshot of the agents. The events are the tester's pass, m's own completion, and the runner's
-// word that the agent is free or that the start reached its work point.
+// waits at its retro for that agent, the start the runner keeps for it being episode 10. A child of
+// the issue may be open, and the runner may keep a snapshot of the agents. The events are the
+// tester's pass, m's own completion, and the runner's word that the agent is free or that the start
+// reached its work point.
 func generateBusyRetro(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6534))
 	claim := genClaim(workflow.Implementer)
@@ -929,9 +937,6 @@ func generateBusyRetro(seed uint64) (workflow.State, []workflow.Event) {
 			caseRun("m", 1, workflow.Implementer, 1),
 		},
 		Rows: []workflow.Row{casePlanned(), caseImplemented()},
-	}
-	if r.IntN(2) == 0 {
-		s.Tasks[0].RetroHeldTold = []string{"SIGNOFF_CHILD_OPEN"}
 	}
 	waiting := r.IntN(2) == 0
 	if waiting {
@@ -1773,8 +1778,8 @@ func (g *stepGen) putRow(row workflow.Row) {
 }
 
 // tree draws the issue's place in its tree: open Dispatch children, issues beneath it still in the
-// workflow, roots resting on its approval, a start the wait on its children holds, and a task held
-// before its retro.
+// workflow, and a start the wait on its children holds: a step's, or a retro's that the holds on
+// the acceptance hold.
 func (g *stepGen) tree() {
 	r := g.r
 	s := &g.s
@@ -1787,16 +1792,6 @@ func (g *stepGen) tree() {
 	if r.IntN(4) == 0 {
 		s.Beneath = []string{"LEG-10"}
 	}
-	if r.IntN(2) == 0 {
-		steps := []string{"spec"}
-		if r.IntN(2) == 0 {
-			steps = nil
-		}
-		s.Resting = []workflow.RestingRoot{{Key: "LEG-20", Steps: steps, Phase: workflow.Implementing}}
-		if r.IntN(2) == 0 {
-			s.Resting = append(s.Resting, workflow.RestingRoot{Key: "LEG-21", Steps: []string{"criteria", "spec"}, Phase: workflow.Planning})
-		}
-	}
 	for i := range s.Tasks {
 		t := &s.Tasks[i]
 		if t.State != workflow.TaskRunning || t.At < 1 {
@@ -1804,11 +1799,17 @@ func (g *stepGen) tree() {
 		}
 		step := t.Line[t.At-1]
 		switch {
-		case step.Phase == workflow.Retro && r.IntN(2) == 0:
-			t.State = workflow.TaskHeldForChildren
-			if r.IntN(2) == 0 {
-				t.RetroHeldTold = []string{"SIGNOFF_CHILD_OPEN"}
+		case step.Phase == workflow.Retro && s.ChildrenWait.Start == "" && r.IntN(2) == 0:
+			// holdsStart's terminal wait (completionChildren): the open children and the issues
+			// beneath hold the retro's start, and no time of a wait before a step is marked.
+			t.State = workflow.TaskAwaitingChildren
+			var keys []string
+			for _, child := range s.OpenChildren {
+				keys = append(keys, child.Key)
 			}
+			keys = append(keys, s.Beneath...)
+			s.ChildrenWait = workflow.ChildrenWait{Owner: t.ID, Start: step.Phase, Reason: "the reviewer completed reviewing",
+				Since: g.at, Children: keys}
 		case genIsStep(step) && len(s.Tasks) == 1 && int64(len(t.Line)) > t.At && t.Line[t.At].Phase != workflow.Retro && r.IntN(3) == 0:
 			t.State = workflow.TaskAwaitingChildren
 			var keys []string
@@ -1820,22 +1821,10 @@ func (g *stepGen) tree() {
 			s.ChildrenWaitedAt = g.at
 		}
 	}
-	hold := ""
-	switch {
-	case len(s.Beneath) > 0:
-		hold = "SIGNOFF_CHILD_IN_WORKFLOW"
-	case len(s.Resting) > 0:
-		hold = "SIGNOFF_RESTING_ROOT_IN_WORKFLOW"
-	case len(s.OpenChildren) > 0:
-		hold = "SIGNOFF_CHILD_OPEN"
-	}
 	for i := range s.Tasks {
 		t := &s.Tasks[i]
 		if t.State != workflow.TaskRunning || t.At < 1 {
 			continue
-		}
-		if hold != "" && r.IntN(2) == 0 {
-			t.RetroHeldTold = []string{hold}
 		}
 		if step := t.Line[t.At-1]; step.Phase == workflow.Reviewing && s.PullRequest.Head != "" && r.IntN(2) == 0 {
 			row := g.row(t.ID, t.At, step.Role)
@@ -2437,7 +2426,6 @@ var stepRules = []string{
 	"refuse ATTESTATION_OLD_HEAD", "refuse HANDOFF_REPORT_REQUIRED", "refuse HANDOFF_REPORT_UNEXPECTED",
 	"refuse PLAN_RATING_REQUIRED", "refuse PLAN_RATING_UNEXPECTED",
 	"refuse BACKWARD_REFUSED", "refuse BACKWARD_STALE_GENERATION", "refuse BACKWARD_STALE_ENTRY", "refuse PHASE_NOT_RESTARTED",
-	"refuse HELD_FOR_CHILDREN",
 	"retry enters a step no run entered", "fresh retry enters a step no run entered",
 	"lost worker owed again under its limit", "lost worker stopped at its limit by its run's earlier points",
 	"lost worker stopped at its limit, its points older than the hour counted",
@@ -2450,7 +2438,7 @@ var stepRules = []string{
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
 	"effect carry_defects", "effect post",
 	"notice phase-finished", "notice pull-request-missing",
-	"notice review-stuck", "notice retro-held", "notice awaiting-children", "notice worker-restarts-stopped",
+	"notice review-stuck", "notice awaiting-children", "notice worker-restarts-stopped",
 	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end",
 	"open start", "close started", "agent available of a ready waiter",
 	"start work point of a ready waiter", "start work point of a busy waiter", "start owed from its agent wait",
@@ -2470,8 +2458,7 @@ var stepRules = []string{
 	"pull request event moves a held completion on", "pull request event tells another head",
 	"pull request event of another pull request", "pull request event changes nothing more",
 	"pull request event at the held completion's commit moves nothing in a lingering tree",
-	"task held before its retro", "retro hold told already", "owner's retro owed to its own architect",
-	"retro held under a resting root with no steps",
+	"owner's retro owed to its own architect",
 	"report of a run whose start recorded another phase", "report of a role its task gives no place",
 	"review step completed at a commit of more than 40 hex characters",
 	"reviewer's completion at the conflicting head, out of the workflow",
@@ -2481,11 +2468,11 @@ var stepRules = []string{
 	"null-mergeable stuck words naming a day after 1970-01-01", "null-mergeable stuck words naming a day before 1970-01-01",
 	"null-mergeable stuck words naming a year before year 1", "null-mergeable stuck words naming a year after 9999",
 	"a merger's repeat refused already recorded by its receipt", "no receipt refusal of a merger's report that serves a run",
-	"busy entry into a retro with a nonempty told record", "agent available while a child of the waiting task is open",
+	"agent available while a child of the waiting task is open",
 	"taken failing report for a task waiting for attestation",
 	"settle moves a task waiting for attestation on", "settle ends a run that is over",
 	"settle keeps a task whose row has not completed waiting", "settle keeps a task with no row waiting",
-	"settle releases a retro held for children", "settle carries an unqueued join",
+	"settle carries an unqueued join",
 	"settle before a start ends an earlier generation's run at its place",
 	"settle before a start ends an open retro's run at its place",
 	"lingering settle keeps a merge run that can still land", "lingering settle ends a merge run that cannot land",
@@ -2537,7 +2524,7 @@ func genMergedInputStands(before workflow.State, e workflow.Event, after workflo
 // refusal code: a rule reached once is tested, and the count says how often the seeds reach it.
 func reached(seen map[string]bool, hits map[string]int) func(workflow.State, workflow.Event, workflow.State, []workflow.Effect) {
 	return func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect) {
-		refused, refusedWords, owedAgain, toldRetro := "", "", false, false
+		refused, refusedWords, owedAgain := "", "", false
 		for _, f := range effects {
 			seen["effect "+string(f.Kind)] = true
 			switch f.Kind {
@@ -2547,7 +2534,6 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 				hits[f.Refuse.Code]++
 			case workflow.EffectNotice:
 				seen["notice "+f.Notice.Kind] = true
-				toldRetro = toldRetro || f.Notice.Kind == workflow.NoticeRetroHeld
 			case workflow.EffectOpen:
 				seen["open "+f.Open.Kind] = true
 			case workflow.EffectClose:
@@ -2799,18 +2785,9 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 					seen["settle keeps a task whose row has not completed waiting"] = true
 				}
 			}
-			if t.State == workflow.TaskHeldForChildren && u.State == workflow.TaskRunning {
-				seen["settle releases a retro held for children"] = true
-			}
 		}
 		for i, t := range before.Tasks {
 			u := after.Tasks[i]
-			// enter's busy branch after holdsStart, which empties the told record as the retro's run
-			// begins: the wait keeps the emptied record.
-			if len(t.RetroHeldTold) > 0 && u.At != t.At && u.At >= 1 && u.At <= int64(len(u.Line)) &&
-				u.Line[u.At-1].Phase == workflow.Retro && u.Wait == workflow.WaitAgent {
-				seen["busy entry into a retro with a nonempty told record"] = true
-			}
 			if u.Wait == workflow.WaitAttestation && t.Wait != workflow.WaitAttestation {
 				seen["task waits for attestation"] = true
 			}
@@ -2819,16 +2796,6 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 			}
 			if u.PassedHead != t.PassedHead {
 				seen["pass records its head"] = true
-			}
-			if u.State == workflow.TaskHeldForChildren && t.State != workflow.TaskHeldForChildren {
-				seen["task held before its retro"] = true
-				if !toldRetro {
-					seen["retro hold told already"] = true
-				}
-				if len(before.Beneath) == 0 &&
-					slices.ContainsFunc(before.Resting, func(root workflow.RestingRoot) bool { return len(root.Steps) == 0 }) {
-					seen["retro held under a resting root with no steps"] = true
-				}
 			}
 		}
 		if !reflect.DeepEqual(before.Evidence, after.Evidence) {
@@ -6155,17 +6122,16 @@ func TestChildBoundariesAgreeWithLean(t *testing.T) {
 	for _, tc := range []struct {
 		name                          string
 		explicit, several, own, stack bool
-		beneath, resting              bool
+		beneath                       bool
 		wantStep, wantRetro           workflow.TaskState
 	}{
-		{"default", false, false, false, false, false, false, workflow.TaskAwaitingChildren, workflow.TaskAwaitingChildren},
-		{"owner_one", true, false, false, false, false, false, workflow.TaskRunning, workflow.TaskRunning},
-		{"owner_several", true, true, false, false, false, false, workflow.TaskRunning, workflow.TaskRunning},
-		{"own_merged", false, false, true, false, true, false, workflow.TaskRunning, workflow.TaskRunning},
-		{"stacked_merge", false, false, false, true, false, false, workflow.TaskAwaitingChildren, workflow.TaskAwaitingChildren},
-		{"live_child", false, false, false, false, true, false, workflow.TaskAwaitingChildren, workflow.TaskAwaitingChildren},
-		{"owner_live_child", true, false, false, false, true, false, workflow.TaskRunning, workflow.TaskRunning},
-		{"owner_live_child_resting", true, false, false, false, true, true, workflow.TaskRunning, workflow.TaskHeldForChildren},
+		{"default", false, false, false, false, false, workflow.TaskAwaitingChildren, workflow.TaskAwaitingChildren},
+		{"owner_one", true, false, false, false, false, workflow.TaskRunning, workflow.TaskRunning},
+		{"owner_several", true, true, false, false, false, workflow.TaskRunning, workflow.TaskRunning},
+		{"own_merged", false, false, true, false, true, workflow.TaskRunning, workflow.TaskRunning},
+		{"stacked_merge", false, false, false, true, false, workflow.TaskAwaitingChildren, workflow.TaskAwaitingChildren},
+		{"live_child", false, false, false, false, true, workflow.TaskAwaitingChildren, workflow.TaskAwaitingChildren},
+		{"owner_live_child", true, false, false, false, true, workflow.TaskRunning, workflow.TaskRunning},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tester := caseReport("tester-pass", workflow.Tester, 1, workflow.VerdictPass, "tests pass", caseTestBody)
@@ -6189,9 +6155,6 @@ func TestChildBoundariesAgreeWithLean(t *testing.T) {
 					s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "in_progress"}}
 					if tc.beneath {
 						s.Beneath = []string{"LEG-8", "LEG-9", "LEG-9"}
-					}
-					if tc.resting {
-						s.Resting = []workflow.RestingRoot{{Key: "LEG-9", Phase: workflow.Planning}}
 					}
 					if tc.several {
 						s.Tasks = append(s.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning,
@@ -6220,46 +6183,6 @@ func TestChildBoundariesAgreeWithLean(t *testing.T) {
 					}
 				})
 			}
-		})
-	}
-}
-
-func TestLegacyChildHoldAfterOwnMerge(t *testing.T) {
-	t.Parallel()
-	requireLean(t)
-	for _, phase := range []workflow.Phase{workflow.Retro, workflow.Merging} {
-		t.Run(string(phase), func(t *testing.T) {
-			s := caseAt(4, false)
-			s.PullRequest.State = workflow.PullRequestMerged
-			s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
-			s.Beneath = []string{"LEG-8"}
-			s.Tasks[0].At, s.Tasks[0].State = 5, workflow.TaskHeldForChildren
-			if phase == workflow.Merging {
-				s.Tasks[0].Line = append(s.Tasks[0].Line[:4:4], workflow.LineStep{
-					Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger),
-				})
-			}
-			events := []workflow.Event{workflow.NewSettle(300)}
-			next, effects := workflow.Step(s, events[0])
-			wantKinds(t, "legacy hold while a child is open", effects, workflow.EffectNotice)
-			if next.Tasks[0].State != workflow.TaskHeldForChildren || next.ChildrenWait.Start != "" ||
-				effects[0].Notice.Kind != workflow.NoticeRetroHeld {
-				t.Fatalf("the unconverted legacy hold was released or replaced: task=%+v wait=%+v effects=%+v",
-					next.Tasks[0], next.ChildrenWait, effects)
-			}
-			if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil); err != nil || d != nil {
-				t.Fatalf("copy comparison: difference=%v error=%v", d, err)
-			}
-			// Apply the actual-merge exception to the legacy reader as well. Restore the child inputs
-			// in the result so the comparator can disagree only on what the settle did.
-			fault := func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
-				open, beneath := s.OpenChildren, s.Beneath
-				s.OpenChildren, s.Beneath = nil, nil
-				next, effects := workflow.Step(s, e)
-				next.OpenChildren, next.Beneath = open, beneath
-				return next, effects
-			}
-			verifyChildPlant(t, fault, s, events, workflow.TaskRunning)
 		})
 	}
 }
@@ -6836,13 +6759,12 @@ func emptyForNil(s workflow.State, e workflow.Event) (workflow.State, []workflow
 	next, effects := workflow.Step(s, e)
 	next.Tasks, next.Runs, next.Applied, next.Owed = nonNil(next.Tasks), nonNil(next.Runs), nonNil(next.Applied), nonNil(next.Owed)
 	next.Receipts, next.Evidence, next.Told, next.Linked = nonNil(next.Receipts), nonNil(next.Evidence), nonNil(next.Told), nonNil(next.Linked)
-	next.PlanRoles, next.OpenChildren, next.Beneath, next.Resting = nonNil(next.PlanRoles), nonNil(next.OpenChildren), nonNil(next.Beneath),
-		nonNil(next.Resting)
+	next.PlanRoles, next.OpenChildren, next.Beneath = nonNil(next.PlanRoles), nonNil(next.OpenChildren), nonNil(next.Beneath)
 	next.Entries, next.AgentWaiters, next.RunningAgents = nonNil(next.Entries), nonNil(next.AgentWaiters), nonNil(next.RunningAgents)
 	next.Tasks = slices.Clone(next.Tasks)
 	for i := range next.Tasks {
 		t := &next.Tasks[i]
-		t.RetroHeldTold, t.Needs, t.JoinedInputs = nonNil(t.RetroHeldTold), nonNil(t.Needs), nonNil(t.JoinedInputs)
+		t.Needs, t.JoinedInputs = nonNil(t.Needs), nonNil(t.JoinedInputs)
 	}
 	next.Rows = nonNil(slices.Clone(next.Rows))
 	for i := range next.Rows {

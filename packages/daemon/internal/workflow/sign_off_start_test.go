@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -71,6 +73,20 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		applyRefusingNothing(t, pool, engine, retroDone)
 		assertPhase(t, pool, phase.Merging)
 		return pool, engine, clock
+	}
+	retryMerger := func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+		t.Helper()
+		const key = "LEGION-208"
+		run := roleEntryOf(t, pool, engine, key, claim.RoleMerger)
+		if run.Claim == "" || run.Entry.Entry == 0 {
+			t.Fatalf("premise: no entered merger: %+v", run)
+		}
+		mark := lastOutboxID(t, pool)
+		applyRefusingNothing(t, pool, engine, intake.RestartPhase{Issue: key, Role: claim.RoleMerger, Claim: run.Claim})
+		starts := phaseStartsOf(supervisesSince(t, pool, key, mark), phase.Merging)
+		if len(starts) != 1 || starts[0].Role != claim.RoleMerger || starts[0].Entry != run.Entry.Entry || starts[0].AfterSignOff || !starts[0].ResendEntry {
+			t.Fatalf("the operator retried with starts %+v, want the merger's entry %d resent without an afterSignOff mark", starts, run.Entry.Entry)
+		}
 	}
 	// owed is the generation of each sign-off LEGION-208's acceptance still owes a move into
 	// merging (record.Store.TakeSignOff).
@@ -136,18 +152,11 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		}
 	})
 
-	t.Run("the retry of a merge held for its failed merger marks nothing", func(t *testing.T) {
+	t.Run("the operator's retry of the merger marks nothing", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, _ := signedOffIntoMerging(t)
-		outboxRan(t, pool)
-		holdFrom(t, pool, "LEGION-208", phase.Merging)
-		applyRefusingNothing(t, pool, engine, intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision,
-			Reason: "the merger failed"})
+		retryMerger(t, pool, engine)
 		assertPhase(t, pool, phase.Merging)
-		start := mergerStart(t, pool, "LEGION-208", "after the held merge's retry")
-		if !start.ResendEntry || start.AfterSignOff {
-			t.Fatalf("the merger's start the held merge's retry wrote = %+v, want the entry sent again and no afterSignOff", start)
-		}
 	})
 
 	// The obligation is the sign-off's, not a comparison of two starts' times: a second sign-off
@@ -337,13 +346,22 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 	for _, line := range retroLines {
 		t.Run("plan rows/"+line.name, func(t *testing.T) {
 			t.Parallel()
-			readyPlan := func(t *testing.T, words ...string) (*pgxpool.Pool, *Engine, *checkClock) {
+			readyPlan := func(t *testing.T, source string, words ...string) (*pgxpool.Pool, *Engine, *checkClock) {
 				t.Helper()
 				pool := migratedPool(t)
 				engine, clock := controlledEngine()
 				root := stepRoot(t, pool, phase.Admitted)
-				seedStepsPlan(t, pool, root.Key, root.Generation, words...)
-				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+				if source == record.PlanSourceDefault {
+					steps, err := plan.ParseSteps(strings.Join(words, " "))
+					if err != nil {
+						t.Fatal(err)
+					}
+					engine.cfg.DefaultSteps = steps
+					firstStep(t, pool, engine, root.Key)
+				} else {
+					seedStepsPlan(t, pool, root.Key, root.Generation, words...)
+					move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+				}
 				if line.oldLine {
 					walksTodaysLine(t, pool, root.Key, root.Generation)
 				}
@@ -372,7 +390,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 			}
 			signedOffLast := func(t *testing.T) (*pgxpool.Pool, *Engine, *checkClock) {
 				t.Helper()
-				pool, engine, clock := readyPlan(t, "implementer", "reviewer", "acceptance:owner")
+				pool, engine, clock := readyPlan(t, record.PlanSourceOwner, "implementer", "reviewer", "acceptance:owner")
 				clock.now = clock.now.Add(time.Second)
 				move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 				assertWalksAt(t, pool, engine, "LEGION-208", phase.Accepting, stepPlace(3))
@@ -388,9 +406,9 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 				}
 				return pool, engine, clock
 			}
-			signedOffBefore := func(t *testing.T, role claim.Role) (*pgxpool.Pool, *Engine, *checkClock) {
+			signedOffBefore := func(t *testing.T, role claim.Role, source string) (*pgxpool.Pool, *Engine, *checkClock) {
 				t.Helper()
-				pool, engine, clock := readyPlan(t, "implementer", "acceptance:owner", string(role))
+				pool, engine, clock := readyPlan(t, source, "implementer", "acceptance:owner", string(role))
 				assertWalksAt(t, pool, engine, "LEGION-208", phase.Accepting, stepPlace(2))
 				clock.now = clock.now.Add(time.Second)
 				applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
@@ -414,14 +432,20 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 				{claim.RoleReviewer, TriggerReviewApproved},
 				{claim.RoleTester, TriggerTesterPassed},
 			} {
-				for _, held := range []struct {
-					name string
-					wait bool
-				}{{"last step passes", false}, {"held parent is released", true}} {
-					t.Run("acceptance before "+string(later.role)+"/"+held.name, func(t *testing.T) {
+				for _, boundary := range []struct {
+					name   string
+					source string
+					child  bool
+					waits  bool
+				}{
+					{"default task without a child", record.PlanSourceDefault, false, false},
+					{"default task saves the child input", record.PlanSourceDefault, true, true},
+					{"explicit task starts with its child still open", record.PlanSourceOwner, true, false},
+				} {
+					t.Run("acceptance before "+string(later.role)+"/"+boundary.name, func(t *testing.T) {
 						t.Parallel()
-						pool, engine, clock := signedOffBefore(t, later.role)
-						if held.wait {
+						pool, engine, clock := signedOffBefore(t, later.role, boundary.source)
+						if boundary.child {
 							stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 						}
 						clock.now = clock.now.Add(time.Second)
@@ -430,19 +454,30 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 						} else {
 							move(t, pool, engine, "LEGION-208", later.trigger, record.TaskPlace{}, record.PhaseRow{})
 						}
-						if held.wait {
+						if boundary.waits {
 							from := phase.Merging
 							if line.oldLine {
 								from = phase.Retro
 							}
-							if parent := issueOf(t, pool, engine, "LEGION-208"); !record.HeldForChildren(parent) || parent.Hold.From != from {
-								t.Fatalf("after the last step: %s with hold %+v, want held from %s for %s", parent.Phase, parent.Hold, from, heldParentChild)
+							expectTerminalChildWait(t, pool, engine, "LEGION-208", from, heldParentChild)
+							reconcileTerminalChildWait(t, pool, engine, "LEGION-208", false)
+							if got := owed(t, pool); !slices.Equal(got, []int64{1}) {
+								t.Fatalf("the wait left sign-offs %v owed, want generation 1 still owed", got)
 							}
 							if starts := roleStartsOf(t, pool, "LEGION-208", claim.RoleMerger); len(starts) != 0 {
 								t.Fatalf("while the parent is held: merger starts = %+v, want none", starts)
 							}
 							clock.now = clock.now.Add(time.Second)
 							childLeavesDone(t, pool, engine)
+							reconcileTerminalChildWait(t, pool, engine, "LEGION-208", true)
+						}
+						if boundary.child && !boundary.waits {
+							parent := issueOf(t, pool, engine, "LEGION-208")
+							child := issueOf(t, pool, engine, heldParentChild)
+							if parent.ChildrenWait != nil || child.Phase != phase.Implementing || child.Parent == nil || *child.Parent != parent.Key {
+								t.Fatalf("explicit task now holds %+v, child stands in %s under %v; want no wait and the child still implementing beneath the parent",
+									parent.ChildrenWait, child.Phase, child.Parent)
+							}
 						}
 						finishEntry(t, pool, engine, clock, "retro done")
 						if !line.oldLine {
@@ -457,7 +492,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 
 			t.Run("a plan with no owner's acceptance marks nothing", func(t *testing.T) {
 				t.Parallel()
-				pool, engine, clock := readyPlan(t, "implementer", "reviewer")
+				pool, engine, clock := readyPlan(t, record.PlanSourceOwner, "implementer", "reviewer")
 				outboxRan(t, pool)
 				clock.now = clock.now.Add(time.Second)
 				move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
@@ -472,7 +507,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 
 			t.Run("unsigned re-entry marks nothing", func(t *testing.T) {
 				t.Parallel()
-				pool, engine, clock := signedOffBefore(t, claim.RoleReviewer)
+				pool, engine, clock := signedOffBefore(t, claim.RoleReviewer, record.PlanSourceOwner)
 				clock.now = clock.now.Add(time.Second)
 				approveReview(t, pool, engine)
 				finishEntry(t, pool, engine, clock, "retro done")
@@ -510,20 +545,12 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 				}
 			})
 
-			t.Run("a held merge retry marks nothing", func(t *testing.T) {
+			t.Run("a retry of the signed-off merger marks nothing", func(t *testing.T) {
 				t.Parallel()
 				pool, engine, clock := signedOffLast(t)
-				outboxRan(t, pool)
 				clock.now = clock.now.Add(time.Second)
-				holdFrom(t, pool, "LEGION-208", phase.Merging)
-				holdTask(t, pool, engine, "LEGION-208", "")
-				applyRefusingNothing(t, pool, engine, intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision,
-					Reason: "the merger failed"})
+				retryMerger(t, pool, engine)
 				assertWalksAt(t, pool, engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
-				start := mergerStart(t, pool, "LEGION-208", "after the held merge's retry")
-				if !start.ResendEntry || start.AfterSignOff {
-					t.Fatalf("the merger's start the held merge's retry wrote = %+v, want the entry sent again and no afterSignOff", start)
-				}
 			})
 
 			t.Run("a CI settlement's wake marks nothing", func(t *testing.T) {

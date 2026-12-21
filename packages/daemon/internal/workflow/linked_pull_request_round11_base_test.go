@@ -4,8 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -13,9 +11,11 @@ import (
 )
 
 // The default task saves its merge start while a Dispatch child is open. Its #42 merges into
-// staging, a branch not owned by another issue, so it is the issue's merge. Opening #43 from the
-// same branch does not replace #42 as the task's pull request, whatever base #43 targets.
-// Reconciliation takes the saved merge and enters verifying without starting a merger.
+// staging, a branch not owned by another issue, so it is the issue's merge (OtherIssueBase,
+// stackedMergePath). Opening #43 from the same branch does not replace #42 as the task's pull
+// request, whatever base #43 targets. While the child is open, reconciliation keeps the wait;
+// once Dispatch shows the child done, it takes the saved merge and enters verifying without
+// starting a merger.
 func TestAPullRequestOpenedOntoAnotherBaseAfterAHeldParentsMergeLeavesItsMergeStanding(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -27,13 +27,11 @@ func TestAPullRequestOpenedOntoAnotherBaseAfterAHeldParentsMergeLeavesItsMergeSt
 			stepRoot(t, pool, phase.Admitted)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 42,
 				Branch: claim.IssueBranch(key), Base: "staging", HeadSHA: "head", Failing: []string{}})
-			seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")
-			useDefaultPlanSource(t, pool, key, 1)
-			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			startDefaultTerminalReview(t, pool, engine, key, false)
 			seedMirrorChild(t, pool, heldParentNeverReleased, "backlog", key)
 			approveReview(t, pool, engine)
 			assertTerminalChildrenWait(t, pool, engine, key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, heldParentNeverReleased)
+			reconcileTerminalChildWait(t, pool, engine, key, false)
 
 			apply := applyFacts(t, pool, engine)
 			mustSpend(t, "the merge of #42 onto staging", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42,
@@ -50,18 +48,14 @@ func TestAPullRequestOpenedOntoAnotherBaseAfterAHeldParentsMergeLeavesItsMergeSt
 				t.Fatalf("after #43 opens onto %s the task's pull request is #%d %s at %q, want #42 merged at merge-42", base, pr.Number, pr.State, pr.MergeSHA)
 			}
 
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: heldParentNeverReleased, Project: "LEGION", Seq: 2,
-					Status: record.Carry("done")})
-			})
+			expectTerminalChildWait(t, pool, engine, key, phase.Merging, heldParentNeverReleased)
+			mirrorChild(t, pool, heldParentNeverReleased, key, "done", 2)
 			mark := lastOutboxID(t, pool)
-			if !reconcileTerminalChildrenWait(t, pool, engine, key) {
-				t.Fatal("reconciliation did not take the saved merge")
-			}
+			reconcileTerminalChildWait(t, pool, engine, key, true)
 			mergers := phaseStartsOf(supervisesSince(t, pool, key, mark), phase.Merging)
-			if after := issueOf(t, pool, engine, key); after.Phase != phase.Verifying || after.Merge.Number != 42 || after.Merge.SHA != "merge-42" || len(mergers) != 0 {
-				t.Fatalf("after the release %s stands in %s with merge %+v and merger starts %+v; want it in verifying on the merge of #42 with no merger, "+
-					"since #43, opened after it onto %s, replaces no row of the branch", key, after.Phase, after.Merge, mergers, base)
+			if after := issueOf(t, pool, engine, key); after.ChildrenWait != nil || after.Phase != phase.Verifying || after.Merge.Number != 42 || after.Merge.SHA != "merge-42" || len(mergers) != 0 {
+				t.Fatalf("after the release %s stands in %s with wait %+v, merge %+v and merger starts %+v; want it in verifying on the merge of #42 with no wait and no merger, "+
+					"since #43, opened after it onto %s, replaces no row of the branch", key, after.Phase, after.ChildrenWait, after.Merge, mergers, base)
 			}
 		})
 	}

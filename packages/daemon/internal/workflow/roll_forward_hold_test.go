@@ -10,9 +10,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // rollForwardWithoutPlan runs the step-record ways back, then models the issue-plan way back's
@@ -124,107 +125,61 @@ func TestARunOnNoStepOfItsWalkEndsAtTheNextSettle(t *testing.T) {
 	}
 }
 
-// After the issue-plan way back clears task-stopped or children and drops the plan, a roll
-// forward gives the held issue the default plan with a plain hold. The retry releases a stopped
-// root into the phase it is held from, a person's todo on it starts that phase's role, and the
-// last child's leave of a parent with a legacy child hold applies and starts no retro. Each
-// control keeps its plan rows and the reason of the hold, which its plan holds.
-func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
+// A saved terminal start belongs to the stored task, not whichever plan the issue now
+// has. The valid-owner arm proves that the same reconcile call can start work.
+func TestASavedTerminalStartCannotBorrowTheReplacementPlan(t *testing.T) {
 	t.Parallel()
-	for _, dropped := range []bool{false, true} {
-		suffix := ": control, rows kept"
-		if dropped {
-			suffix = ": rows dropped by the way back"
+	for _, missing := range []bool{false, true} {
+		name := "saved owner still present"
+		if missing {
+			name = "saved owner absent"
 		}
-		t.Run("a retry of a stopped root"+suffix, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stoppedAtTesting(t, pool, engine)
-			if dropped {
-				rollForwardWithoutPlan(t, pool, root.Key)
-			}
-			result := applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on"})
-			got := issueOf(t, pool, engine, root.Key)
-			if !dropped {
-				if result.Refusal == nil || result.Refusal.Code != "TASK_STOPPED" || got.Phase != phase.Held {
-					t.Fatalf("the retry = %+v, %s in %s; want TASK_STOPPED and the hold kept", result.Refusal, root.Key, got.Phase)
-				}
-				return
-			}
-			if result.Refusal != nil || got.Phase != phase.Testing {
-				t.Fatalf("the retry = %+v, %s in %s; want the plain hold released into testing", result.Refusal, root.Key, got.Phase)
-			}
-		})
-
-		t.Run("a person's todo on a stopped root"+suffix, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stoppedAtTesting(t, pool, engine)
-			if dropped {
-				rollForwardWithoutPlan(t, pool, root.Key)
-			}
-			statuses := len(issueOutboxOf(t, pool, root.Key, string(record.OutboxKindDispatchStatus)))
-			if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-				t.Fatalf("the todo = %+v, want it taken", result.Refusal)
-			}
-			got := issueOf(t, pool, engine, root.Key)
-			if !dropped {
-				if got.Phase != phase.Implementing {
-					t.Fatalf("%s stands in %s after the todo, want the stopped task started again at its first step", root.Key, got.Phase)
-				}
-				return
-			}
-			// The release of a plain hold starts the phase's role again and queues that phase's
-			// status (releaseHeldRoot's retryPhase); the stop's own path, which takes a task back to
-			// its first step, writes none.
-			if now := len(issueOutboxOf(t, pool, root.Key, string(record.OutboxKindDispatchStatus))); got.Phase != phase.Testing || got.Hold != nil || now != statuses+1 {
-				t.Fatalf("%s stands in %s (hold %+v) with %d status writes after the todo (before %d), want testing released with its status written", root.Key, got.Phase, got.Hold, now, statuses)
-			}
-		})
-
-		t.Run("the last child's leave of a parent with a legacy child hold"+suffix, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
-			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-			useDefaultPlanSource(t, pool, root.Key, root.Generation)
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			walksTodaysLine(t, pool, root.Key, root.Generation)
-			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+			startDefaultTerminalReview(t, pool, engine, root.Key, true)
+			seedMirrorChild(t, pool, heldParentNeverReleased, "backlog", root.Key)
 			approveReview(t, pool, engine)
-			wait := assertTerminalChildrenWait(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, heldParentChild)
-			// Keep the real review evidence, but put the task and issue back in the hold
-			// representation the issue-plan way back was written to clear.
-			legacy := issueOf(t, pool, engine, root.Key)
-			legacy.SetChildrenWait(nil)
-			legacy.ChildrenWaitedAt = nil
-			legacy.Status = "needs_review"
-			legacy.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren, Since: &wait.Since}
-			seedAt(t, pool, legacy, phase.Held)
-			if held, task := issueOf(t, pool, engine, root.Key), taskOf(t, pool, engine, root.Key); !record.HeldForChildren(held) ||
-				task.State != record.TaskHeld || task.HoldReason != record.HoldForChildren || task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
-				t.Fatalf("premise: %s stands in %s with hold %+v and task %+v, want the stored child hold at retro", root.Key, held.Phase, held.Hold, task)
-			}
-			if dropped {
-				rollForwardWithoutPlan(t, pool, root.Key)
-			}
-			done := intake.DispatchIssue{Key: heldParentChild, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "done",
-				Title: heldParentChild, Parent: "LEGION-208", Rank: "V"}
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "child-done", done, engine, admissionStub{}); err != nil {
-				t.Fatalf("the last child's done fails its fact: %v", err)
-			}
-			issueStandsIn(t, pool, heldParentChild, phase.Done)
-			parent := issueOf(t, pool, engine, root.Key)
-			starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro)
-			if !dropped {
-				if parent.Phase != phase.Retro || len(starts) != 1 {
-					t.Fatalf("%s after its last child left stands in %s with starts %+v, want one retro start", root.Key, parent.Phase, starts)
+			wait := expectTerminalChildWait(t, pool, engine, root.Key, phase.Retro, heldParentNeverReleased)
+			reconcileTerminalChildWait(t, pool, engine, root.Key, false)
+			mirrorChild(t, pool, heldParentNeverReleased, root.Key, "done", 2)
+			mark := lastOutboxID(t, pool)
+			if !missing {
+				reconcileTerminalChildWait(t, pool, engine, root.Key, true)
+				if starts := phaseStartsOf(supervisesSince(t, pool, root.Key, mark), phase.Retro); len(starts) != 1 || starts[0].Entry == 0 {
+					t.Fatalf("the real owner started %+v, want one retro entry", starts)
 				}
 				return
 			}
-			if parent.Phase != phase.Held || parent.Hold == nil || parent.Hold.Reason != "" || len(starts) != 0 {
-				t.Fatalf("%s after its last child left stands in %s with hold %+v and starts %+v, want a plain hold and no retro start", root.Key, parent.Phase, parent.Hold, starts)
+
+			// Model the loss of the saved owner's plan rows without rewriting the wait.
+			for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
+				execSQL(t, pool, "delete from "+table+" where issue = $1", root.Key)
+			}
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+			err := store.Transact(engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := engine.store.Issue(ctx, tx, root.Key)
+				if err != nil {
+					return err
+				}
+				if issue == nil || !reflect.DeepEqual(issue.ChildrenWait, &wait) {
+					t.Fatalf("premise: replacement did not preserve the native carrier: %+v", issue)
+				}
+				moved, err := engine.ReconcileChildrenWait(ctx, tx, *issue, nil)
+				if moved {
+					t.Fatal("reconcile moved the replacement task")
+				}
+				return err
+			})
+			if err == nil || !strings.Contains(err.Error(), "holds no such task waiting there") || !strings.Contains(err.Error(), "task default") {
+				t.Fatalf("the orphaned wait returned %v, want the missing saved owner named", err)
+			}
+			if after := issueOf(t, pool, engine, root.Key); !reflect.DeepEqual(after.ChildrenWait, &wait) {
+				t.Fatalf("the refusal changed the wait: got %+v, want %+v", after.ChildrenWait, wait)
+			}
+			if got := supervisesSince(t, pool, root.Key, mark); len(got) != 0 {
+				t.Fatalf("the orphaned wait queued %+v, want no start", got)
 			}
 		})
 	}

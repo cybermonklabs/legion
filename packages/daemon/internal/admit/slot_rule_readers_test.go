@@ -69,9 +69,9 @@ type slotRuleReader struct {
 // its slot (KeepsSlotAt), provided it is in the workflow (record.InWorkflow). The three phases past
 // the review start with a live approval binding so the list decides whether the issue keeps its
 // slot; a done issue is out of the workflow either way. The entry held of the list, read where an
-// issue stands at held itself, a hold of no known origin that only the step-run upgrade leaves, is
-// read on the upgrade's own data by workflow's
-// TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade.
+// issue stands at held itself, a hold of no known origin that only the step-run upgrade left, is
+// read on no row here: the hold migration releases each such hold at no act, as workflow's
+// TestTheHoldMigrationReleasesALegacyHoldAtNoAct proves.
 func TestEveryReaderOfTheSlotRuleTakesTheRule(t *testing.T) {
 	t.Parallel()
 	for _, row := range slotRuleReaders() {

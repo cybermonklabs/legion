@@ -360,10 +360,11 @@ func heldReviewHandoffRecovery(t *testing.T, state string) {
 
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = treeStore
-	machine, _, err := sup.Create(ctx, before, "")
+	machine, release, _, err := sup.Create(ctx, before, "")
 	if err != nil {
 		t.Fatalf("restore the failed reviewer's claim for delivery: %v", err)
 	}
+	defer release()
 	out := w.newOutbox(nil, sup, nil, nil, false)
 	out.acts = outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 		return workspace.Workspace{Dir: t.TempDir(), Bookmark: claim.IssueBranch(key)}, nil

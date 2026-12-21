@@ -100,9 +100,8 @@ func startRowsOf(t *testing.T, pool *pgxpool.Pool, issue string, now time.Time) 
 // transaction commits, whatever the admission cap is. ApplyFact commits one transaction and
 // nothing else has run, so what is readable here was written in the fact's own.
 //
-// A start that hands the role work it was not already on raises that role's entry (enter); a held
-// phase's retry hands back the work its worker already has, so it raises none and the role keeps
-// the entry its worker is on.
+// A transition that hands the role new work raises its entry. An operator's retry hands back the
+// work its worker already has, so the role keeps the entry it is on.
 func assertTransitionApplied(t *testing.T, pool *pgxpool.Pool, want phase.Phase, role claim.Role, status string, keeps bool) int64 {
 	t.Helper()
 	if got := issuePhase(t, pool); got != want {
@@ -308,18 +307,22 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 			role:   claim.RoleReviewer, want: phase.Reviewing, status: "needs_review", task: "the packet names no migration",
 		},
 		{
-			name: "a held worker's retry",
+			name: "an operator's retry of the current entry",
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
 				seedAt(t, pool, record.Issue{Key: returnIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: returnIssue, Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing},
-					Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Held)
+					Tree: returnIssue, Project: "LEGION", Title: "root", Phase: phase.Testing,
+					Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 				seedTreeLifecycle(t, pool, returnIssue)
-				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleTester, Claim: "test-claim"})
-				seedEntry(t, pool, returnIssue, claim.RoleTester, record.RunEntry{Entry: servedEntry}, seededRaisedAt)
+				token := wakeTokenOf(t, returnIssue, claim.RoleTester)
+				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleTester, Claim: token})
+				run := seedEntry(t, pool, returnIssue, claim.RoleTester, record.RunEntry{Entry: servedEntry}, seededRaisedAt)
+				if run.Mark != record.RunOpen || run.Claim != token {
+					t.Fatalf("premise: tester's run = %+v, want it open on %s", run, token)
+				}
 			},
-			fact:   intake.RetryOrEscalate{Issue: returnIssue, Decision: intake.RetryDecision},
+			fact:   intake.RestartPhase{Issue: returnIssue, Role: claim.RoleTester, Claim: wakeTokenOf(t, returnIssue, claim.RoleTester)},
 			engine: func() *Engine { return testEngine(config.DesignGateRootIssues, nil) },
-			role:   claim.RoleTester, want: phase.Testing, keeps: true, task: "Reason: retry held phase.",
+			role:   claim.RoleTester, want: phase.Testing, keeps: true, task: "Reason: the operator retried this phase's worker.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -165,10 +165,11 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 // A promotion of a root held at no act with an unknown hold origin tells its architect what the
 // record knows: held, with no phase worker, actor or reason invented. The root and its task keep
 // that hold, so the held slot policy still applies, not the admitted policy of a task at no act.
-// The task datum is the step-run migration's output; workflow's
-// TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade proves that upgrade and
-// reconciliation produce it. Here the admission's own startMidPhaseMembers builds and queues the
-// notice and walks the root through its member-start path, without starting a worker or step.
+// The task datum is the step-run migration's output, which the hold migration (store migration
+// 20261221144118_obsolete_holds) then releases at no act, as workflow's
+// TestTheHoldMigrationReleasesALegacyHoldAtNoAct proves. Here the admission's own
+// startMidPhaseMembers builds and queues the notice and walks the root through its member-start
+// path, without starting a worker or step.
 func TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep(t *testing.T) {
 	t.Parallel()
 	heldKeeps, admittedKeeps := keepingNoSlotIn(phase.Admitted), keepingNoSlotIn(phase.Held)
