@@ -169,4 +169,7 @@ done
 if [ "$receivepack" -eq 1 ]; then
   export LEGION_PUSH_NAMES_RECEIVE_PACK=1
 fi
+if [ -n "${LEGION_POD_GIT_INCLUDES-}" ]; then
+  exec "$legion" git --real "$real" -- "$@"
+fi
 exec "$real" "$@"
