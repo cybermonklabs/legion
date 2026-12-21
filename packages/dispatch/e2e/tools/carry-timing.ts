@@ -50,8 +50,9 @@
  *  the file's real path is that checkout's packages/proof-editor/tests/carry-timing-page.ts, which
  *  is the path it then bundles. Where the variable names no file, or one that fails that check, it
  *  times nothing and exits 2. Where c04d7c22's median of a case over the passes is over that case's
- *  e2-standard gate, the node is too slow to judge: the run judges nothing, prints
- *  `CARRY-TIMING not run: …`, naming each such case, and exits 2.
+ *  e2-standard gate, or its slowest run of a case in any pass is over 1.5 times that gate, the node
+ *  is too slow to judge: the run judges nothing, prints `CARRY-TIMING not run: …`, naming each
+ *  such case, and exits 2.
  *
  *  It prints one line, `CARRY-TIMING <json>`: each case with its sizes, its gates and its ratio,
  *  c04d7c22's medians on the node and on e2-standard, and each of the head's passes with its runs,
@@ -505,13 +506,14 @@ async function podReadings(
  * pod reads itself does not hold (`podReadings`), and where a paired run has no c04d7c22 page or
  * the page fails `baselineProvenance`; it stops, refused, at the first pass in which Chromium
  * sees other than 8 cores; and it judges nothing, refused, where c04d7c22's median of a case is
- * over that case's e2-standard gate. Only an e2-standard name the metadata server confirms times
- * the head's page once; on a node of any other type, an unconfirmed e2-standard, a cut or
- * `unknown` name included, it times `PASSES` passes, each timing c04d7c22's page, from the real
- * path the check resolved, and the head's in turn, c04d7c22's first on odd passes. It judges the
- * head (`judge`) and answers the line, each gate a case is over, and the exit status. The main
- * block is this on the pod and measurers `podAndMeasurers` makes of the host, with Chromium as
- * the measurers, so a row reaches every choice the tool makes.
+ * over that case's e2-standard gate or its slowest run of a case is over 1.5 times that gate.
+ * Only an e2-standard name the metadata server confirms times the head's page once; on a node of
+ * any other type, an unconfirmed e2-standard, a cut or `unknown` name included, it times `PASSES`
+ * passes, each timing c04d7c22's page, from the real path the check resolved, and the head's in
+ * turn, c04d7c22's first on odd passes. It judges the head (`judge`) and answers the line, each
+ * gate a case is over, and the exit status. The main block is this on the pod and measurers
+ * `podAndMeasurers` makes of the host, with Chromium as the measurers, so a row reaches every
+ * choice the tool makes.
  */
 export async function run(
   pod: Pod,
@@ -576,26 +578,35 @@ export async function run(
     e2Gates: E2_GATES,
     head: head.map(({ pass }) => pass),
   });
+  const c04dRuns = baseline.map(({ pass }, at) => caseRuns(`c04d7c22's pass ${at + 1}`, pass));
   // The paired gates are capped at e2-standard's, so where c04d7c22 itself misses a gate the head
   // would be held to a bound that its own baseline fails on this node, which says nothing of it.
-  const tooSlow = cases.filter(
-    ({ c04d_median_ms, name }) => c04d_median_ms !== null && c04d_median_ms > E2_GATES[name]
+  const medianMisses = cases.flatMap(({ c04d_median_ms, name }) =>
+    c04d_median_ms !== null && c04d_median_ms > E2_GATES[name]
+      ? [`${name} (${c04d_median_ms} ms, gate ${E2_GATES[name]} ms)`]
+      : []
   );
-  if (tooSlow.length > 0) {
-    const misses = tooSlow.map(
-      ({ c04d_median_ms, name }) => `${name} (${c04d_median_ms} ms, gate ${E2_GATES[name]} ms)`
-    );
-    return refuse(
-      `${typeNamed} is too slow to judge: c04d7c22's median is over its e2-standard gate for ${misses.join(", ")}`
+  const slowestMisses = CASES.flatMap(({ name }, at) => {
+    const bound = E2_GATES[name] * SLOWEST_PER_GATE;
+    const slowest = Math.max(...c04dRuns.flatMap((runs) => runs[at].times));
+    return slowest > bound ? [`${name} (${slowest} ms, bound ${bound} ms)`] : [];
+  });
+  const misses: string[] = [];
+  if (medianMisses.length > 0) {
+    misses.push(`c04d7c22's median is over its e2-standard gate for ${medianMisses.join(", ")}`);
+  }
+  if (slowestMisses.length > 0) {
+    misses.push(
+      `c04d7c22's slowest run is over ${SLOWEST_PER_GATE} times its e2-standard gate for ${slowestMisses.join(", ")}`
     );
   }
+  if (misses.length > 0) return refuse(`${typeNamed} is too slow to judge: ${misses.join("; ")}`);
   const over = cases.flatMap((timing) =>
     timing.over.map(
       ({ bound_ms, ms, pass, run }) =>
         `CARRY-TIMING ${timing.name} is over its gate on ${typeNamed}: ${run} ${ms} ms, bound ${bound_ms} ms${pass === undefined ? "" : ` (pass ${pass})`}`
     )
   );
-  const c04dRuns = baseline.map(({ pass }, at) => caseRuns(`c04d7c22's pass ${at + 1}`, pass));
   const c04d =
     paired === undefined
       ? {}

@@ -412,11 +412,23 @@ It runs `PASSES` passes, each timing every case of c04d7c22's page and of the he
 Each case's ratio is c04d7c22's median there over its median on e2-standard (`C04D_E2_MEDIANS`, from the Job its comment names), at most 1 (`RATIO_CAP`), since the budget is e2-standard's.
 The head's median of its per-pass medians is held to the e2 gate times the ratio from c04d7c22's median of its per-pass medians, and each pass's slowest run to the e2 slowest gate times that pass's own ratio, so a pass that load slowed, which slows c04d7c22 too, gets its own gate.
 So the head passes where its time, against c04d7c22's on the same node, fits the margin c04d7c22 had on e2-standard, a rule that asks nothing of the node's type.
-Where c04d7c22's median of a case over the passes is over that case's e2-standard gate, the node is too slow to judge: the run judges nothing, prints `CARRY-TIMING not run: <node type> is too slow to judge: …`, naming each such case with c04d7c22's median and the gate, and exits 2, so the Job's run is no c-limits result.
+Where c04d7c22's median of a case over the passes is over that case's e2-standard gate, or its slowest run of a case in any pass is over 1.5 times that gate, the node is too slow to judge: the run judges nothing, prints `CARRY-TIMING not run: <node type> is too slow to judge: …`, naming each such case with c04d7c22's median and the gate or its slowest run and the bound, and exits 2, so the Job's run is no c-limits result.
 Otherwise it prints one line, `CARRY-TIMING <json>`, with each case's sizes, gates and ratio, c04d7c22's medians on the node and on e2-standard, each of the head's passes with its runs, its median and its slowest run, c04d7c22's page by its real path and commit (`baseline`), c04d7c22's runs, the order of the passes, the node's name, type (the metadata server's machine type, else the name's, `type_verified` saying which), cores, CPU request and limit and architecture (`node`), the browser and its version, `navigator.hardwareConcurrency` and the user agent.
 It exits 1 naming each gate a case is over, with the node's type and whether it is unverified, and 0 otherwise; it writes nothing.
 
 To run it on a node other than e2-standard, the Job checks out c04d7c22 beside the head, installs both, and sets `CARRY_TIMING_BASELINE` to that checkout's `packages/proof-editor/tests/carry-timing-page.ts`.
+
+`packages/proof-editor/tests/second-case-at-main.test.ts` holds main's result in the five examples of the carry's second case, which the c-limits check runs at the merge base.
+Its rows run only where `PROOF_EDITOR_MERGE_BASE` is set and the package has no `src/structural-carry.ts`, the carry's module, which the merge base lacks; at the head they skip, with the variable set or not.
+To run them, lay the head's copy of that file and of `tests/ygo-answer.ts` over a checkout of the merge base and install it:
+
+```bash
+# From the repository root of the head's checkout; BASE is the PR's merge-base commit and BASE_CHECKOUT a new directory.
+git worktree add --detach "$BASE_CHECKOUT" "$BASE"
+cp packages/proof-editor/tests/second-case-at-main.test.ts packages/proof-editor/tests/ygo-answer.ts "$BASE_CHECKOUT/packages/proof-editor/tests/"
+(cd "$BASE_CHECKOUT" && bun install --frozen-lockfile)
+(cd "$BASE_CHECKOUT/packages/proof-editor" && PROOF_EDITOR_MERGE_BASE="$BASE" bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline tests/second-case-at-main.test.ts)
+```
 
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
@@ -1466,7 +1478,7 @@ Each of the four positive rows must fail its receiver action-count assertion.
 ```
 
 Add to `reportRuns` (`witness/cases.ts`) a copy of the `fresh-character-at-end` run named `fresh-character-at-end-kept`, whose expectation adds `kept: true`.
-That row must fail its frame assertion (`B deleted A's fresh b, which it keeps`): a page that deletes a fresh character fails the assertions of `no-report-fresh-inside`.
+That row must fail its action-count assertion (`1 dispatch.editor.deliberate-delete action(s) where 0 was wanted`), which the report rows assert before the document and the frames: a page that deletes a fresh character fails the assertions of `no-report-fresh-inside`.
 
 ```bash
 (cd packages/dispatch && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-kept e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character-at-end-kept$')
@@ -1524,7 +1536,8 @@ Each of the four no-user rows must fail its no-action assertion, not its precond
 ```
 
 Point the SDK at a path Dispatch does not forward, so no batch of any page reaches the receiver: in `rum.ts`, the SDK's `datadogRum.init` takes as `proxy` the configured forward's path with `-unrouted` appended.
-Every row must fail its flush assertion (`each watched page's flush`), the tracking-off and no-user rows among them, whose receiver is empty in a passing run too.
+Each of the four positive rows must fail its action-count assertion (`0 dispatch.editor.deliberate-delete action(s) where 1 was wanted`), which the report rows assert before the flush.
+Every other row must fail its flush assertion (`each watched page's flush`), the tracking-off, no-user and no-report rows alike, whose receiver is empty in a passing run too.
 
 ```bash
 (cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-no-forward e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:')

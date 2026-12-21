@@ -6,6 +6,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import {
   ALIGNMENT_GATE_MS,
   ALIGNMENT_RUNS,
+  type Baseline,
   C04D_COMMIT,
   C04D_E2_MEDIANS,
   CASE_NAMES,
@@ -242,40 +243,86 @@ test("every ratio is capped at 1: where c04d7c22 ran slower on the node than on 
   );
 });
 
-test("a paired run in which c04d7c22's median of a case over the passes is over that case's e2-standard gate is no result, for one case as for every case: the node is too slow to judge, so the run prints no line, says it did not run and exits 2, though the head is at its gates, where c04d7c22 at each gate is judged", async () => {
-  const { commit, env, page } = checkout();
-  const paired = async (c04dOf: (name: string) => number) => {
-    const baseline = measurer(() => flat(c04dOf));
-    const head = measurer(() => flat((name) => E2_GATES[name]));
-    const result = await run(pod(C2D_NODE), {
-      baseline: { commit, env, measure: () => baseline.measure, page },
-      head: head.measure,
-    });
-    return { ...result, calls: [baseline.calls.count, head.calls.count] };
+/** The run on c2d-highcpu with `baseline` as c04d7c22's page, whose passes `c04d` gives, one each
+ *  call, and the head's page at every case's e2 gate: what it answered, and how many passes of
+ *  c04d7c22's page and of the head's it timed. */
+async function pairedAtGates(baseline: Omit<Baseline, "measure">, c04d: (call: number) => Pass) {
+  const c04dPage = measurer(c04d);
+  const head = measurer(() => flat((name) => E2_GATES[name]));
+  const result = await run(pod(C2D_NODE), {
+    baseline: { ...baseline, measure: () => c04dPage.measure },
+    head: head.measure,
+  });
+  return { ...result, calls: [c04dPage.calls.count, head.calls.count] };
+}
+
+/** What `pairedAtGates` answers where c04d7c22 misses its e2-standard gates for `reasons`. */
+function tooSlowToJudge(...reasons: string[]) {
+  return {
+    calls: [PASSES, PASSES],
+    code: 2 as const,
+    stderr: [
+      `CARRY-TIMING not run: node type c2d-highcpu (unverified) is too slow to judge: ${reasons.join("; ")}`,
+    ],
+    stdout: [],
   };
-  const atGates = await paired((name) => E2_GATES[name]);
+}
+
+test("a paired run in which c04d7c22's median of a case over the passes is over that case's e2-standard gate is no result, for one case as for every case: the node is too slow to judge, so the run prints no line, says it did not run and exits 2, though the head is at its gates, where c04d7c22 at each gate is judged", async () => {
+  const baseline = checkout();
+  const atGates = await pairedAtGates(baseline, () => flat((name) => E2_GATES[name]));
   expect({ calls: atGates.calls, code: atGates.code, stderr: atGates.stderr }).toEqual({
     calls: [PASSES, PASSES],
     code: 0,
     stderr: [],
   });
-  const tooSlow = (misses: string[]) => ({
-    calls: [PASSES, PASSES],
-    code: 2 as const,
-    stderr: [
-      `CARRY-TIMING not run: node type c2d-highcpu (unverified) is too slow to judge: c04d7c22's median is over its e2-standard gate for ${misses.join(", ")}`,
-    ],
-    stdout: [],
-  });
   const slow = CASE_NAMES[CASE_NAMES.length - 1];
-  expect(await paired((name) => E2_GATES[name] + (name === slow ? 0.01 : 0))).toEqual(
-    tooSlow([`${slow} (${E2_GATES[slow] + 0.01} ms, gate ${E2_GATES[slow]} ms)`])
-  );
-  expect(await paired((name) => E2_GATES[name] * 2)).toEqual(
-    tooSlow(
-      CASE_NAMES.map((name) => `${name} (${E2_GATES[name] * 2} ms, gate ${E2_GATES[name]} ms)`)
+  expect(
+    await pairedAtGates(baseline, () => flat((name) => E2_GATES[name] + (name === slow ? 0.01 : 0)))
+  ).toEqual(
+    tooSlowToJudge(
+      `c04d7c22's median is over its e2-standard gate for ${slow} (${E2_GATES[slow] + 0.01} ms, gate ${E2_GATES[slow]} ms)`
     )
   );
+  expect(await pairedAtGates(baseline, () => flat((name) => E2_GATES[name] * 2))).toEqual(
+    tooSlowToJudge(
+      `c04d7c22's median is over its e2-standard gate for ${CASE_NAMES.map(
+        (name) => `${name} (${E2_GATES[name] * 2} ms, gate ${E2_GATES[name]} ms)`
+      ).join(", ")}`,
+      `c04d7c22's slowest run is over 1.5 times its e2-standard gate for ${CASE_NAMES.map(
+        (name) => `${name} (${E2_GATES[name] * 2} ms, bound ${E2_GATES[name] * 1.5} ms)`
+      ).join(", ")}`
+    )
+  );
+});
+
+test("a paired run in which c04d7c22's slowest run of a case is over 1.5 times that case's e2-standard gate is no result, though each of its medians is its e2-standard median: the node is too slow to judge, so the run prints no line, says it did not run, naming the case, and exits 2, though the head is at its gates, where c04d7c22's slowest run at 1.5 times the gate is judged", async () => {
+  const baseline = checkout();
+  // One run of `slow`, in the third pass, takes `ms`; the median of every pass stays put.
+  const oneSlowRun = (slow: string, ms: number) =>
+    pairedAtGates(baseline, (call) =>
+      pass((name, gate) => {
+        const times = runs(
+          gate === "alignment" ? ALIGNMENT_RUNS : PLAN_RUNS,
+          C04D_E2_MEDIANS[name]
+        );
+        return name === slow && call === 2 ? [ms, ...times.slice(1)] : times;
+      })
+    );
+  for (const slow of [CASE_NAMES[0], CASE_NAMES[CASE_NAMES.length - 1]]) {
+    const bound = E2_GATES[slow] * 1.5;
+    const atBound = await oneSlowRun(slow, bound);
+    expect({ calls: atBound.calls, code: atBound.code, stderr: atBound.stderr }).toEqual({
+      calls: [PASSES, PASSES],
+      code: 0,
+      stderr: [],
+    });
+    expect(await oneSlowRun(slow, bound + 0.01)).toEqual(
+      tooSlowToJudge(
+        `c04d7c22's slowest run is over 1.5 times its e2-standard gate for ${slow} (${bound + 0.01} ms, bound ${bound} ms)`
+      )
+    );
+  }
 });
 
 test("a pass of either page that misses a case or names one the tool lacks is refused, as are c04d7c22's passes that are not the head's and an even count of passes, so no case goes unjudged", () => {
