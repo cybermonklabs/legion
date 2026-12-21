@@ -312,6 +312,13 @@ func ReplacedAtMerge(t Task) bool {
 		t.PullState == PullRequestOpen && t.PullNumber != t.MergePull
 }
 
+// MergeBound says whether t stands at its merge bound to a pull request (Task.MergePull): the loader
+// then loads that pull request as the state's (workflowcore's subjectRow), the replacement's where
+// one took the merge (ReplacedAtMerge), whatever an earlier run of the merge names.
+func MergeBound(t Task) bool {
+	return standing(t) == Merging && t.MergePull != 0
+}
+
 // resetForReplacement is the one rule for a replacement pull request at the task's merge
 // (ReplacedAtMerge), which the settle (oweCarriedReruns) and each pull request event of the task
 // (pullRequestStep) apply: the replacement is a reset of its own. It inherits neither the approval

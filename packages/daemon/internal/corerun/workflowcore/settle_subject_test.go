@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -112,6 +113,39 @@ func TestAReplacementAtTheMergeIsResetOnItsOwnRow(t *testing.T) {
 					return fmt.Errorf("after #44's event the merge stands on #%d with reruns %v owed for %q, #44's approval %+v; "+
 						"want the merge on #%d, #44 reset and its merger held %v, the reviewer %d owed %v, the tester %d owed %v",
 						task.MergePull, task.Reruns, task.RerunWhy, pr44.Approval, c.wantMerge, c.wantReset, reviewer, c.wantReset, tester, c.wantTester)
+				}
+				return nil
+			})
+			if !c.wantReset {
+				return
+			}
+			// The merge stays bound to #44 for every later read (the reviews of 98de9cb0): the next
+			// event of the task loads #44, not the closed #43 the ended merge run still names.
+			next := r.load(workflow.Event{Kind: workflow.EventReport, Report: workflow.Report{Key: "read", Role: "reviewer", Task: "default"}})
+			if next.PullRequest.Number != 44 || next.PullRequest.State != workflow.PullRequestOpen {
+				t.Fatalf("after the reset the next event of task default loads pull request #%d (%s), want the open replacement #44",
+					next.PullRequest.Number, next.PullRequest.State)
+			}
+			if c.wantTester {
+				return
+			}
+			// At the same head the reviewer's rerun stands first, and a person's approval of #44 decides
+			// its round: #44's approval reads yes at its head.
+			r.clock.Advance(time.Minute)
+			if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+				return events.Review(ctx, tx, issueKey, "pull_request_review:sjawhar/legion#44:501", "default",
+					record.PullRequest{Issue: issueKey, Repo: "sjawhar/legion", Number: 44, Task: "default", Branch: claim.IssueBranch(issueKey),
+						HeadSHA: c.head44, State: record.PullRequestOpen},
+					workflow.Review{Repo: "sjawhar/legion", Number: 44, ID: 501, State: workflow.DecisionApproved, Head: c.head44, Base: "main",
+						Author: "maintainer", CanWrite: true, Submitted: workflowcore.TimeOf(r.clock.Now())})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				pr44, err := records.PullRequestRowByNumber(ctx, tx, "sjawhar/legion", 44)
+				if err != nil || pr44 == nil || pr44.Approval == nil || !pr44.Approval.Yes || pr44.Approval.Head != c.head44 {
+					return fmt.Errorf("after a person approved #44 at %s in its round, #44 reads %+v (%v), want its approval yes at %s",
+						c.head44, pr44, err, c.head44)
 				}
 				return nil
 			})
