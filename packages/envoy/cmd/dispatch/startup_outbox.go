@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -81,6 +82,8 @@ func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	if startup.natsClient != nil {
 		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
 		deps.RoleClaims, deps.Sessions = holders, holders
+		deps.WakeRecipient = holders.WakeRecipient
+		deps.ResolveWakeViewer = access.Resolve
 	}
 	return deps
 }

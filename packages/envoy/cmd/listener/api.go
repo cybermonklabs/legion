@@ -3880,13 +3880,9 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // every exit, an exit added later included. A registration refused before any consumer call was
 // sent has set no filter and settles nothing (deliveryRefusal.filtered).
 //
-// ctx bounds the store work and the consumer calls alike (sendRequestBudget, from when the route
-// took the request). projects is what the session's entry records of the token that made the
-// registration (registeringProjects). hold is the edge's hold of the registration's topics, nil
-// on every other listener: each plan, the first and every one made again after a conflict, is
-// held to it before its filter or its row is written (edgeTopicHold.holdPlan), since each merges
-// in the stored row, which another writer may have given a topic the session may not follow
-// here.
+// ctx bounds store work and consumer calls. The principal and projects come from the same
+// request's credential. Each plan passes through hold before it changes the filter or the row,
+// because a merged row can contain topics the session may not follow.
 //
 // A store request whose connection was lost (bus.ErrRequestLostWithConnection) - the plan's read,
 // or the row's or the entry's write, whose answer the loss took or which the pass made under the
@@ -3900,7 +3896,7 @@ func (d *listenerDeps) registerSession(
 	ctx context.Context,
 	budgetEnds time.Time,
 	machineID string,
-	body listenerwire.SubscribeRequest, planned, projects []string,
+	body listenerwire.SubscribeRequest, planned, projects []string, principal string,
 	hold *edgeTopicHold,
 	logger *logging.Logger,
 ) (registeredSession, *deliveryRefusal, error) {
@@ -3983,7 +3979,7 @@ func (d *listenerDeps) registerSession(
 		// out of the row this pass filters on and writes, an earlier build's row's own included.
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
-		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects)
+		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, principal)
 		registered.dropped = dropped
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
@@ -4116,7 +4112,7 @@ func (d *listenerDeps) registerPass(
 	ctx context.Context,
 	budgetEnds time.Time,
 	machineID string,
-	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string,
+	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string, principal string,
 ) (registeredSession, bool, *deliveryRefusal, error) {
 	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.WasStopped)
 	defer func() { unlock() }()
@@ -4171,7 +4167,7 @@ func (d *listenerDeps) registerPass(
 	// (session.SessionRegistry.PutWithin), so a registration never clears a mark no frame has
 	// carried, also one another listener set after this listener's copy last read the entry. The
 	// registration time the write stamped is kept for the renewal (registeredSession.registeredAt).
-	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, session.SessionEntry{})
+	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, principal, session.SessionEntry{})
 	entry.AdmissionToken = id.New()
 	written, registeredAt, err := d.sessions.PutWithin(locked, body.SessionID, entry, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions"))
 	if err != nil {
@@ -4701,7 +4697,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			generation = d.consumers.registrations.begin(body.SessionID)
 			defer d.consumers.registrations.finish(body.SessionID, generation, nil)
 		}
-		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, hold, logger)
+		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, principal, hold, logger)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",

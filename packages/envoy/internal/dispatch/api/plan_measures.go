@@ -135,9 +135,16 @@ with seen_projects as (
     select distinct on (c.item_id) c.issue, c.item_id, c.item->>'block_id' as block_id, c.revision,
         c.item->>'holder_session' as holder_session, c.changed_at
     from item_changes c
+    join lateral (
+        select h.item->'requested_by'->>'person' as person
+        from plan_owner_item_history h
+        where h.item_id = c.item_id and h.revision <= c.revision
+          and h.item->'requested_by'->>'person' <> ''
+        order by h.revision limit 1
+    ) requested on true
     where c.item->>'state' = 'dropped' and c.previous->>'state' <> 'dropped'
-      and c.item->'requested_by'->>'person' <> ''
-      and c.item->'decided_by'->>'confirmed' is distinct from 'true'
+      and (c.item->'decided_by'->>'person' is distinct from requested.person
+        or c.item->'decided_by'->>'confirmed' is distinct from 'true')
     order by c.item_id, c.changed_at, c.revision
 ), hand_offs as (
     select c.issue, c.item_id, c.item->>'block_id' as block_id, c.revision, c.changed_at,

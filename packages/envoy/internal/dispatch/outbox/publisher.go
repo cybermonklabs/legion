@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 const (
@@ -98,6 +99,10 @@ type Deps struct {
 	// WakeSessionGone reads one item holder from Envoy's registry. A failed read is not a
 	// reason to route the wake to the goal holder.
 	WakeSessionGone func(context.Context, string) (bool, error)
+	// WakeRecipient verifies the session's registration and, for a role, its current claim.
+	WakeRecipient func(ctx context.Context, sessionID, role string) (session.SessionEntry, bool, error)
+	// ResolveWakeViewer checks the recipient's current Dispatch project access.
+	ResolveWakeViewer func(context.Context, store.Queryer, model.Actor) (model.Viewer, error)
 	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
 	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
 	// next (handOverKept), and where the expiry pass reads the listeners' expiry notices, the
@@ -777,6 +782,8 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 				holds = append(holds, hold)
 			}
 			failures = append(failures, fmt.Errorf("%s %q: %w", send.dest.label, send.dest.id, send.err))
+		case withheld:
+			failures = append(failures, fmt.Errorf("authorize goal wake %d: %w", event.event.ID, send.err))
 		case held:
 			blockers = append(blockers, blocker{event: send.heldBy})
 		default:

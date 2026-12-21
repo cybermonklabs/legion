@@ -10,7 +10,9 @@ CREATE TABLE plan_goal_wakes (
     event_id bigint UNIQUE,
     holder_session text NOT NULL DEFAULT '',
     architect_route boolean NOT NULL DEFAULT false,
-    delivery_session text
+    delivery_session text,
+    target_kind text,
+    target_ref text
 );
 
 CREATE UNIQUE INDEX plan_goal_terminal_wake ON plan_goal_wakes (goal_id, item_id, revision) WHERE terminal;

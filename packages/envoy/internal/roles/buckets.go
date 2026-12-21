@@ -210,6 +210,55 @@ func (b *Buckets) Holder(ctx context.Context, sessionID string) (session.Session
 	return holder, nil
 }
 
+// WakeRecipient confirms the session from its stream's leader. If the wake is for a role, its
+// claim must still name that registered holder and must not have been handed back.
+func (b *Buckets) WakeRecipient(ctx context.Context, sessionID, role string) (session.SessionEntry, bool, error) {
+	entry, err := within(ctx, b, "confirm goal wake recipient", func() (session.SessionEntry, error) {
+		sessions, err := b.bucket(ctx, bus.SessionBucket)
+		if err != nil {
+			return session.SessionEntry{}, err
+		}
+		stored, err := sessions.GetLatestFromLeader(ctx, sessionID)
+		if err != nil {
+			return session.SessionEntry{}, err
+		}
+		entry, err := session.DecodeEntry(sessionID, stored.Entry.Value())
+		if err != nil {
+			return session.SessionEntry{}, err
+		}
+		if entry.SessionID != sessionID || b.EntryState(entry) == session.Gone {
+			return session.SessionEntry{}, nil
+		}
+		if role == "" {
+			return entry, nil
+		}
+		if b.EntryState(entry) != session.Live {
+			return session.SessionEntry{}, nil
+		}
+		claims, err := b.bucket(ctx, bus.RoleClaimBucket)
+		if err != nil {
+			return session.SessionEntry{}, err
+		}
+		stored, err = claims.GetLatestFromLeader(ctx, role)
+		if err != nil {
+			return session.SessionEntry{}, err
+		}
+		claim, err := store.DecodeRoleClaim(stored.Entry.Value())
+		if err != nil {
+			return session.SessionEntry{}, err
+		}
+		if claim.HolderSessionID != sessionID || claim.HandedBack ||
+			(claim.ClientInstanceID != "" && claim.ClientInstanceID != entry.ClientInstanceID) {
+			return session.SessionEntry{}, nil
+		}
+		return entry, nil
+	})
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return session.SessionEntry{}, false, nil
+	}
+	return entry, err == nil && entry.SessionID != "", err
+}
+
 // LastSeen is 0 for every session: Dispatch reads the session bucket and keeps no memory of a
 // record that has gone, so a holder whose record the bucket no longer holds is one nothing here
 // can date (Resolution.LastSeen says what a caller makes of that).

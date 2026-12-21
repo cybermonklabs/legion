@@ -74,6 +74,7 @@ type destination struct {
 	forward       *roleForward
 
 	goalCommentRole bool
+	sessionOnly     bool
 }
 
 const ownerTopicKey = "owner"
@@ -190,6 +191,8 @@ const (
 	// held: an earlier send of the chain failed, or the earlier event's topic send this one waited
 	// for (chainSend.after) failed or was held back itself, so this one was not made.
 	held
+	// withheld: a terminal wake could not be authorized for this recipient. Nothing was sent.
+	withheld
 )
 
 // chainSend is one send of a chain: event's envelope to dest. Its answer is classified once, as it
@@ -220,7 +223,7 @@ type chainSend struct {
 
 func (s *chainSend) sent() bool {
 	skipped := s.dest.forward != nil && s.dest.forward.skip != ""
-	return s.state != unsent && s.state != held && !s.fenced && !skipped
+	return s.state != unsent && s.state != held && s.state != withheld && !s.fenced && !skipped
 }
 
 // heldByHolder is the hold behind a send that sent nothing and failed nothing: a role forward its
@@ -517,15 +520,28 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			parked = append(parked, c)
 			return
 		}
+		if send.event.routing.wake.terminal && send.standIn == nil {
+			if err := authorizeTerminalGoalWake(ctx, deps, send.event, &send.dest); err != nil {
+				send.state = withheld
+				send.answer = failedAnswer(err)
+				inflight = append(inflight, c)
+				return
+			}
+		}
 		routed := send.event.item
 		if send.standIn != nil {
 			routed = *send.standIn
 		}
-		routed.Topic = send.dest.subject
+		if !send.dest.sessionOnly {
+			routed.Topic = send.dest.subject
+		}
 		if send.dest.dedupeKey != "" {
 			routed.DedupeKey = send.dest.dedupeKey
 		}
 		switch forward := send.dest.forward; {
+		case forward == nil && send.dest.sessionOnly:
+			subject := send.dest.subject
+			send.answer = sender.PublishStoredAsync(subject, routed, bus.ForwardMsgID(routed.DedupeKey, subject))
 		case forward == nil:
 			send.answer = sender.PublishAsync(routed)
 		case forward.err != nil:
@@ -568,6 +584,10 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 		send.err = err
 		send.fenced = errors.Is(err, bus.ErrWindowDeadline)
 		switch {
+		case send.state == withheld:
+			if lostToContextEnd(ctx, err) {
+				send.state = lost
+			}
 		case err == nil:
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:
@@ -645,7 +665,7 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 		switch {
 		case send.state == failed:
 			holdRest(c, send.event)
-		case send.state != reached && send.state != refused:
+		case send.state != reached && send.state != refused && send.state != withheld:
 			c.next = len(c.sends)
 			finish(c)
 		case c.next < len(c.sends):
