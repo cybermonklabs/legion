@@ -143,7 +143,10 @@ func TestLoadKeepsTheStartedRetrosAgentBesideAnotherImplementer(t *testing.T) {
 	t.Run("replacement plan", func(t *testing.T) { checkLive(t, replacement, bPlanned) })
 
 	// End B by the exact stored reference. Leave both places and the displayed phase
-	// unchanged so reading standing, rather than the end of this run, cannot free it.
+	// unchanged: B still stands at its retro, running, with no wait and nothing owed, so it
+	// keeps its reservation (freeing it would let a second start take the same agent). With
+	// no open run left, its claim is the one its next start takes, the plan's, because a
+	// relaunch reads the plan in force (the daemon's planRoleReader).
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if ended, ok, err := records.EndRun(ctx, tx, bRun.Ref, ""); err != nil {
 			return err
@@ -156,7 +159,9 @@ func TestLoadKeepsTheStartedRetrosAgentBesideAnotherImplementer(t *testing.T) {
 	if len(s.OpenRuns) != 1 || s.OpenRuns[0].Task != "a" || s.OpenRuns[0].Claim != string(aRun.Claim) {
 		t.Fatalf("premise: want a's run alone after b's exact end; got %+v", s.OpenRuns)
 	}
-	if !s.RunningAgentsKnown || !slices.Equal(s.RunningAgents, []workflow.AgentOccupant{wantA}) {
-		t.Fatalf("running agents after b's retro ended = %+v (known %t), want only %+v", s.RunningAgents, s.RunningAgentsKnown, wantA)
+	wantBNext := workflow.AgentOccupant{Task: "b", Place: 2, Agent: bPlanned, ClaimAgent: bPlanned}
+	if !s.RunningAgentsKnown || !slices.Equal(s.RunningAgents, []workflow.AgentOccupant{wantA, wantBNext}) {
+		t.Fatalf("running agents after b's retro ended = %+v (known %t), want %+v and b still occupying the plan's next start %+v",
+			s.RunningAgents, s.RunningAgentsKnown, wantA, wantBNext)
 	}
 }
