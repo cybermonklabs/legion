@@ -1,4 +1,5 @@
 import Cores.Workflow.ProgressEntry
+set_option maxErrors 100000
 
 /-!
 # What the attestation functions keep of the invariant within a fact
@@ -265,7 +266,7 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
       rw [hrun] at hs
       exact absurd hs (by decide)
     · intro _ o ho hid
-      exact absurd hid (forgetRunningAgent_gone _ T.id hk hps o ho)
+      exact absurd hid (forgetRunningAgent_gone _ T.id hk o ho)
     · intro x hx hne
       rcases List.mem_cons.mp hx with rfl | hx
       · exact absurd rfl hne

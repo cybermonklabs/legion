@@ -5,6 +5,7 @@ import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Rows.InputsOf
 import Cores.Workflow.EntryZeroRuns
 import Cores.Workflow.SettleWaits
+set_option maxErrors 100000
 
 /-!
 # Contract C5 over the workflow core: an obligation opened once, closed at its outcome, mooted at its withdrawal
@@ -4021,7 +4022,12 @@ theorem getLastD_map_place (f : Int64 → MemberReport) (hf : ∀ p, (f p).place
 theorem readMember_place (st : Stepping) (t : Task) (p : Int64) : (readMember st t p).place = p := by
   unfold readMember
   dsimp only
-  split <;> rfl
+  by_cases hReview : ((stepAt t p).1.phase != Reviewing) = true
+  · rw [ite_eq_left hReview]
+  · rw [ite_eq_right hReview]
+    by_cases hMain : (onMain (memberView t p) && (rowAt st.s.rows t.id p (stepAt t p).1.role).completed != 0) = true
+    · rw [ite_eq_left hMain]
+    · rw [ite_eq_right hMain]
 
 /-- The group's pass ends at the last member of its active group. -/
 theorem passGroup_last (st : Stepping) (t : Task) :
@@ -7843,6 +7849,9 @@ def sameFail : Report := { by_ "tester2" "u" 1 "" VerdictFail with returnTo := 2
 /-- The control: the same failure, naming the planner's step (place 1). -/
 def sameFail1 : Report := { sameFail with returnTo := 1 }
 
+def sameAt3 : State :=
+  { sameAt2 with tasks := [memberView (sameAt2.tasks.getD 0 default) 3] }
+
 /-- Task `a` held for its attestation at its group's first member: no member stands (`memberStanding`), so a member's
 report is a late member's (`C5Frames.LateMember`). -/
 def lateHeld : State :=
@@ -7850,8 +7859,8 @@ def lateHeld : State :=
     tasks := [{ (default : Task) with
                 id := "a", line := sameLine, «at» := 2, state := TaskRunning, wait := WaitAttestation }] }
 
-/-- `tester2`'s pass, of the member at place 3. -/
-def lateReport : Report := by_ "tester2" "u" 1 "" VerdictPass
+/-- The first member's report is placed in the raw state even though the group's wait makes it late. -/
+def lateReport : Report := by_ Tester "t" 1 "{}" VerdictPass
 
 /-- Planning, then a group of a tester's step and a checker's step (places 2 and 3, joined), both run by agent `x`. -/
 def turnLine : List LineStep :=
@@ -8183,11 +8192,11 @@ theorem member_taken_at_view_witness :
       f.close.kind == ObligationStep && f.close.episode == 9 && f.close.outcome == Core.Advanced) = true := by
   decide
 
-/-- The control: naming the planner's step (place 1), the failure is taken at the input as at the view, and the step
-closes the same start as advanced. -/
+/-- Where the task already stands at `tester2`, rule 9a reads that run even before projecting the member's view.
+The failure names the planner's step, and the step closes episode 9 as advanced. -/
 theorem member_taken_at_view_control :
-    Taken sameAt2 sameFail1 ∧
-    (step sameAt2 (NewReport 200 sameFail1)).2.any (fun f => f.kind == EffectClose &&
+    Taken sameAt3 sameFail1 ∧
+    (step sameAt3 (NewReport 200 sameFail1)).2.any (fun f => f.kind == EffectClose &&
       f.close.kind == ObligationStep && f.close.episode == 9 && f.close.outcome == Core.Advanced) = true := by
   decide
 
@@ -8203,7 +8212,7 @@ theorem late_member_taken_witness :
 /-- The control: the same report of the same group, its task waiting for nothing, is no late member's: its member
 stands, and `report` reads it at the member's place. -/
 theorem late_member_taken_control :
-    memberStanding (sameAt2.tasks.getD 0 default) 3 = true ∧ ¬ C5Frames.LateMember sameAt2 lateReport := by
+    memberStanding (sameAt2.tasks.getD 0 default) 2 = true ∧ ¬ C5Frames.LateMember sameAt2 lateReport := by
   decide +kernel
 
 /-- `lateReport` naming no task and serving no run: `scopeTask` finds task `a` by its claim's run. -/
