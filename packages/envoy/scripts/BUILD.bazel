@@ -820,11 +820,12 @@ harness_test(
 # runs the package's TestLastSeqFault… tests against it, without the race detector (-norace), since
 # no outcome of theirs may rest on timing. Each trial is judged against its declared outcome (its
 # case's Expect for a control, internal/lastseqfault/asks for Envoy's code), so a target is red
-# where an outcome differs from the declared one. merge-group-placement keeps them off pull
-# requests; a merge group whose change reaches their closure runs them. The cases make a block
-# unreadable by its mode, which root ignores, and skip where they cannot run: LASTSEQFAULT_REQUIRE=1
-# makes each skip fail, so a run as root fails. Each writes its report to the test's outputs, with
-# the checkout's HEAD as its commit.
+# where an outcome differs from the declared one. Their long timeout and the external tag that
+# requires-network and no-sandbox add keep them off pull requests, and Bazel caches no external
+# test, so every merge group runs them; merge-group-placement is read by no route's selection. The
+# cases make a block unreadable by its mode, which root ignores, and skip where they cannot run:
+# LASTSEQFAULT_REQUIRE=1 makes each skip fail, so a run as root fails. Each writes its report to the
+# test's outputs, with the checkout's HEAD as its commit.
 # keep
 harness_test(
     name = "lastseqfault_test",
