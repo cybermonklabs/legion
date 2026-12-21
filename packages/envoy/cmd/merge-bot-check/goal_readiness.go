@@ -59,17 +59,20 @@ type goalSighting struct {
 
 // goalLeftOutState separates a stack's gate from the readiness of its layer.
 func goalLeftOutState(left goalLeftOut) goalState {
-	switch mergebot.LeftOutReason(left.Reason) {
+	reason := mergebot.LeftOutReason(left.Reason)
+	switch reason {
 	case mergebot.LeftOutBeyondSize:
 		return goalIsReady
 	case mergebot.LeftOutStackNotProven:
 		switch left.OwnReadiness {
 		case mergebot.OwnReadinessReady:
 			return goalIsReady
-		case "", string(mergebot.LeftOutFactNotRead), string(mergebot.LeftOutNotJudged):
+		case "":
 			return goalReadyUnknown
 		}
-	case mergebot.LeftOutFactNotRead, mergebot.LeftOutNotJudged:
+		reason = mergebot.LeftOutReason(left.OwnReadiness)
+	}
+	if reason == mergebot.LeftOutFactNotRead || reason == mergebot.LeftOutNotJudged {
 		return goalReadyUnknown
 	}
 	return goalNotReady
