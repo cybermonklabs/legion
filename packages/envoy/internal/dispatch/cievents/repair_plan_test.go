@@ -9,20 +9,25 @@ import (
 
 // The read of one head's give-ups (headGaveUp, which Read runs) reads only that head's rows of the
 // record and of the pull request tables: no scan of ci_check_runs, ci_check_suites,
-// ci_workflow_runs, pull_request_heads or pull_request_former_heads returns or filters out more
-// rows a loop than the head holds in that table, and none has an index condition that names no
-// value of its index's first key, with sequential and bitmap scans off. Such a condition walks
-// every entry of the index and tests each, and no row count shows the entries it passes over. Head
-// A, an open pull request's head, holds 2 runs, 1 suite and 1 workflow run; head B, also open, 40
-// runs, 4 suites and 4 workflow runs, and its pull request 3 former heads; head C, a merge-group
-// head, 4 merge_group workflow runs. Postgres moves the head filter into a DISTINCT ON subquery
-// only where its keys name the head, and never into a set operation that holds EXCEPT, so a key
-// without the head reads B's rows, and quiet_heads' former-head exclusion as an EXCEPT reads every
-// open head, every merge-group run and every former head.
+// ci_workflow_runs, ci_workflow_jobs, pull_request_heads or pull_request_former_heads returns or
+// filters out more rows a loop than the head holds in that table, and none has an index condition
+// that names no value of its index's first key, with sequential and bitmap scans and merge joins
+// off. Such a condition walks every entry of the index and tests each, and no row count shows the
+// entries it passes over. Head A, an open pull request's head, holds 2 runs, 1 suite, 1 workflow
+// run and no workflow job, each with the highest id of its table, so a walk of an index from its
+// first entry reads the other heads' rows before A's; head B, also open, 40 runs, a completed
+// workflow job for each, 4 suites, 4 completed workflow runs and a second attempt of each not
+// completed, and its pull request 3 former heads; head C, a merge-group head, 4 merge_group
+// workflow runs. Postgres moves the head filter into a DISTINCT ON subquery only where its keys
+// name the head, and never into a set operation that holds EXCEPT, so a key without the head reads
+// B's rows, and quiet_heads' former-head exclusion as an EXCEPT reads every open head, every
+// merge-group run and every former head.
 // Mutants: need 7's newest attempt keyed by run alone (a scan of ci_workflow_runs reads B's;
 // fails); quiet_heads' exclusion as an EXCEPT (a scan of pull_request_heads reads B's; fails); no
 // pull_request_former_heads_repo_head (a scan of pull_request_former_heads walks its primary key,
-// (repo, number, head_sha), by head_sha; fails).
+// (repo, number, head_sha), by head_sha; fails). Control: merge joins left on, need 2's join of
+// the suites a run names walks ci_check_suites' primary key from its first entry to A's suite,
+// 9 rows (fails).
 func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -32,7 +37,7 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 	for former := range 3 {
 		w.formerHead(testRepo, 102, headSHA(110+former))
 	}
-	held := map[string]map[string]int{a: {"pull_request_heads": 1, "pull_request_former_heads": 0}, b: {}, c: {}}
+	held := map[string]map[string]int{a: {"pull_request_heads": 1, "pull_request_former_heads": 0, "ci_workflow_jobs": 0}, b: {}, c: {}}
 	seed := func(sha string, suites, runsPerSuite int, base int64, event string) {
 		for s := range suites {
 			suite := base + int64(s)*100
@@ -48,18 +53,28 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 			held[sha]["ci_check_runs"] += runsPerSuite
 		}
 	}
-	seed(a, 1, 2, 10_000, "pull_request")
+	seed(a, 1, 2, 40_000, "pull_request")
 	seed(b, 4, 10, 20_000, "pull_request")
 	seed(c, 4, 1, 30_000, "merge_group")
+	for s := range 4 {
+		suite := int64(20_000 + s*100)
+		w.attempt(attemptSeed{run: suite + 50, attempt: 2, suite: suite, sha: b, status: "in_progress",
+			startedAt: new(mins(6)), updatedAt: mins(6), firstStored: mins(6), lastDeliv: new(mins(6))})
+		for r := range 10 {
+			w.job(suite+1+int64(r), suite+50, 1, b, "completed", mins(2))
+		}
+	}
 	w.exec(`analyze ci_check_runs, ci_check_suites, ci_workflow_runs, ci_workflow_jobs, pull_request_heads, pull_request_former_heads`)
-	// Sequential and bitmap scans off: the plan is the one the statement's own predicates admit,
-	// not one that tables of a few rows make cheaper.
+	// Sequential and bitmap scans and merge joins off: the plan is the one the statement's own
+	// predicates admit, not one that tables of a few rows make cheaper. A merge join walks its inner
+	// index from the first entry and stops past the outer's last key, a walk the size of the table
+	// at production's volume that costs a few rows here.
 	tx, err := w.pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(t.Context()) }()
-	for _, setting := range []string{"enable_seqscan", "enable_bitmapscan"} {
+	for _, setting := range []string{"enable_seqscan", "enable_bitmapscan", "enable_mergejoin"} {
 		if _, err := tx.Exec(t.Context(), `set local `+setting+` = off`); err != nil {
 			t.Fatalf("turn %s off: %v", setting, err)
 		}
