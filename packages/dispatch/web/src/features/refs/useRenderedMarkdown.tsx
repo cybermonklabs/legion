@@ -1123,7 +1123,6 @@ export function useRenderedMarkdown(
       } else {
         const source = document.createElement(element.localName);
         source.setAttribute("data-markdown-source", "");
-        source.setAttribute("elementtiming", inboxOpenTiming);
         source.textContent = markdown;
         draft.append(source);
       }
