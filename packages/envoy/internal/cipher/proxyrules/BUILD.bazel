@@ -105,7 +105,8 @@ go_srcs(
 # Go toolchains and a writable copy of the declared sources; the runner makes its own scratch trees.
 # The models command validates the whole manifest, so the copy also holds every other model's code
 # paths: the stall-notice-envoy model's packages (internal/mergestate, internal/webhook,
-# internal/dispatch/githubapp, cmd/listener and cmd/dispatch).
+# internal/dispatch/githubapp, cmd/listener and cmd/dispatch) and the delivery-promise models'
+# listenerwire/native with its replay package, modelreplay/deliverypromise.
 # keep
 with_tools_test(
     name = "formal_model_airlock",
@@ -129,6 +130,8 @@ with_tools_test(
         "//packages/envoy/internal/dispatch/githubapp:all_files",
         "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/webhook:all_files",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//packages/envoy/modelreplay/deliverypromise:all_files",
         "//packages/envoy/modelreplay/fixturelock:tree",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:tree",

@@ -44,7 +44,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Every start of a step an agent holds (any step but a merge or a step the owner does), a re-admitted tree's promoted worker included, waits until the step's logical agent and its actual claim are free, so a phase worker's agent does one step at a time.
 
-- `internal/claim` imports no Legion package but `fault`, and `internal/paneuser` only small helpers: many packages name claims and the pane user, and declaring either in one of them would make it the root of the rest.
+- `internal/claim` imports no Legion package but `fault` and Envoy's `listenerwire`, whose generated `LegionProjectToken` is the one rule that turns a project key into a claim's project token, and `internal/paneuser` only small helpers: many packages name claims and the pane user, and declaring either in one of them would make it the root of the rest.
 
 - `internal/stateevent` holds the state event shape, since `record`'s tests import `store`, so `store` cannot import `record`.
 
@@ -148,7 +148,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch: the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
   Each adoption provisions the task's working copy again, so a checkout an interruption cut short finishes before the step runs.
-  A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not wait for another's.
+  A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
+  jj holds one lock of the clone through each walk of a tree, so the daemon runs one adoption, or one start at the branch, per clone at a time: the issue's clone on a pod runtime, the repository's clone on the tmux runtime; a task that waits for it is charged nothing and is sent when that adoption ends.
   The issue's removal removes every task's working copy before its own, in the process that owns them: the daemon's without a pane user, else the pane user's bounded helper.
 
 - A role's start warms the workspace's codegraph index under one lease, and roles query the index rather than index it themselves.

@@ -10,7 +10,7 @@ state `A` the settle's last pass read as the close leaves it (`CloseRel`: each t
 running or passed task to a state that is neither passed nor waiting for its attestation, its view kept; an attesting
 task of `S` not returned by the last pass, and not rejoined where a rejoin moves it), and stands to the settle's
 stepping `Z` as `FixRel` says (each task as `Z` had it or moved, the evidence and the attesting tasks' rows kept, and
-one more pass of the settle changes no task of `Z`: the negation of the SHARED stall `SettleUnfixed`), every open
+one more pass of the settle changes nothing of `Z`), every open
 attesting task of `S` has its read due or waits for a task as `AttestSettled` asks.
 
 The proof reads each open attesting task `t`:
@@ -390,10 +390,10 @@ theorem line_pos_of_attesting {s : State} (hI : Inv s) {t : Task} (ht : t ∈ s.
 /-! ## The close's result read against the settle's stepping -/
 
 /-- The close's result `S` read against the stepping `Z` the settle of the attestations leaves, where one more pass of
-the settle changes no task of `Z` (`fix`, the negation of `SettleUnfixed`): each task as `Z` had it or moved
-(`CloseMoved`: the carried joins, the last pass's returns and rejoins, the engine's acts and the release), the
-evidence, the plan's attests, the tree's lingers and whether the issue is out of the workflow kept, and the rows of
-each attesting task of `S` kept. -/
+the settle changes nothing of `Z` (`fix`, `settleFix_fixpoint`): each task as `Z` had it or moved (`CloseMoved`: the
+carried joins, the last pass's returns and rejoins, the engine's acts and the release), the evidence, the plan's
+attests, the tree's lingers and whether the issue is out of the workflow kept, and the rows of each attesting task of
+`S` kept. -/
 structure FixRel (Z : Stepping) (S : State) : Prop where
   length : S.tasks.length = Z.s.tasks.length
   moved : ∀ j, CloseMoved (Z.s.tasks.getD j default) (S.tasks.getD j default)
@@ -403,7 +403,7 @@ structure FixRel (Z : Stepping) (S : State) : Prop where
   outOfWorkflow : S.outOfWorkflow = Z.s.outOfWorkflow
   rows : ∀ j, Attesting (S.tasks.getD j default) → ∀ p r,
     rowOf S.rows (S.tasks.getD j default).id p r = rowOf Z.s.rows (S.tasks.getD j default).id p r
-  fix : (settleAttestations Z).s.tasks = Z.s.tasks
+  fix : settlePass Z = Z
 
 theorem FixRel.views {Z : Stepping} {S : State} (h : FixRel Z S) : ViewsAgree Z.s.tasks S.tasks :=
   ⟨h.length, fun j => (h.moved j).view⟩

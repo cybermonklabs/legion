@@ -1,0 +1,9 @@
+on: pull_request
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    steps:
+      - working-directory: packages/web
+        run: |
+          ../../.github/scripts/inputs.sh --web w --legacy l -- --project=a
+          ../../.github/scripts/inputs.sh --web w -- --project=b
