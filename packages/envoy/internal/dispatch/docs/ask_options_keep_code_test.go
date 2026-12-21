@@ -128,14 +128,14 @@ func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 }
 
 // A doc-edit moving an option out of the options of its owner is refused, naming the owner, where
-// the owner is open: the nearest waiting block above the option, with a bullet list between them
-// and no waiting block nearer. A move within the owner's options stands, and so does a move of an
-// option whose owner is answered. Each row but one sets the blocks' states on the parsed tree, since
-// a parse of written markdown keeps no state, the server's attribute; a block with no state yet is
-// open, as no settlement has answered it.
-//   - Flat: under a manifest where poll waits and ask does not, an open poll block, an answered one
-//     and an ask block; under one where ask and poll both wait, ask first, an open block of each.
-//     The whole option list is the block's options too.
+// the owner is open: the nearest waiting block above the option, with a bullet list between them.
+// A move within the owner's options stands, and so does a move of an option whose owner is answered
+// or resolved. Each row but one sets the blocks' states on the parsed tree, since a parse of written
+// markdown keeps no state, the server's attribute; a block with no state yet is open, as no
+// settlement has answered it.
+//   - Flat: under a manifest where poll waits and ask does not, an open poll block, an answered one,
+//     a resolved one and an ask block; under one where ask and poll both wait, ask first, an open
+//     block of each. The whole option list is the block's options too.
 //   - Nested, a waiting block in an option of another: the inner block owns its options, whatever
 //     the outer block's state or either type; an answered inner block's option moves freely; the
 //     outer block owns its own options, the paragraph beside the inner block among them, and the
@@ -187,6 +187,7 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 			{name: "an open poll's option list moved out", markdown: flat("poll"), states: open, move: "Yes: Ship it", list: true, before: "Intro.", refused: "lists"},
 			{name: "a poll with no state yet, its option moved out", markdown: flat("poll"), move: "Hold: Wait", before: "Intro.", refused: "lists"},
 			{name: "an answered poll's option moved out", markdown: flat("poll"), states: answered, move: "Hold: Wait", before: "Intro."},
+			{name: "a resolved poll's option moved out", markdown: flat("poll"), states: map[string]string{"lists": "resolved"}, move: "Hold: Wait", before: "Intro."},
 			{name: "an open poll's option moved within", markdown: flat("poll"), states: open, move: "Hold: Wait", before: "Yes: Ship it"},
 			{name: "an ask's option moved out", markdown: flat("ask"), states: open, move: "Hold: Wait", before: "Intro."},
 			{name: "an ask in a poll's option, its option moved out", markdown: nested("poll", "ask"), states: bothOpen, move: "In: Target", before: "Intro.", refused: "outer"},
