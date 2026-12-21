@@ -607,7 +607,7 @@ func TestWindowRefreshFileReadWakesTheEvaluator(t *testing.T) {
 // woke the evaluator, so the pass's file reads wake it themselves, and they do so for the lists
 // they recorded when the end of their time cuts them short. Here a first pass records the
 // repository with every list refused; then #7's list is read at once and #8's 30 pages take ten
-// seconds each, and the reads' time ends at #8's third page, inside #8's own bound.
+// seconds each, and the reads' time ends 25 s in, at #8's third page, inside #8's own bound.
 func TestAPassFileReadWakesTheEvaluatorThoughItsEndCutsTheReads(t *testing.T) {
 	t.Parallel()
 	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 8, 10*time.Second, 8)
@@ -622,7 +622,7 @@ func TestAPassFileReadWakesTheEvaluatorThoughItsEndCutsTheReads(t *testing.T) {
 	g.filesRefused = nil
 	g.mu.Unlock()
 	conn := listenConn(t, t.Context(), r.pool, mergewindow.MergeWindowChannel)
-	ctx, cancel := r.clock.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := r.clock.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 	var cost windowPassCost
 	if errs := r.readPassFiles(ctx, r.clock.Now(), []string{"acme/widgets"}, &cost); len(errs) != 0 || cost.filesRead != 1 || cost.filesLeft != 1 {

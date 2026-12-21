@@ -35,12 +35,13 @@ const (
 	// clock: the pages of its list and the read that confirms its head and base. A read it cuts
 	// short records nothing, so that pull request alone keeps its code owners unread, and the reads
 	// go on to the next. On 2026-12-20 a list near 3,000 files, GitHub's most, was 30 pages of
-	// about 0.8 s each. It is below windowFileReadsLeast, the least time a pass's file reads have,
-	// so the first read of every pass meets its own bound before their end: a list that never fits,
-	// such as 300 pages of 10 files or pages GitHub answers slowly, then records its failed read
-	// (merge_window_file_failures) and goes behind the pull requests whose read never failed at their
-	// head, rather than taking the whole of the file reads' time in every pass.
-	windowFileReadTimeout = 40 * time.Second
+	// about 0.8 s each, 24 s with the read that confirms its head. It is below windowFileReadsLeast,
+	// the least time a pass's file reads have, so the first read of every pass meets its own bound
+	// before their end: a list that never fits, such as 300 pages of 10 files or pages GitHub answers
+	// slowly, then records its failed read (merge_window_file_failures) and goes behind the pull
+	// requests whose read never failed at their head, rather than taking the whole of the file
+	// reads' time in every pass.
+	windowFileReadTimeout = 30 * time.Second
 )
 
 // WindowCodeOwners is the reconcile's last read of a repository's code owners
@@ -131,14 +132,11 @@ func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time
 		}
 		batches = append(batches, chosen{repo, heads})
 	}
-	if len(unchosen) > 0 {
+	if len(unchosen) > 0 && outer.Err() == nil {
 		r.logger.Warn("dispatch: merge window: the choosing of the file reads ran out of its time; these repositories' files wait for the next pass",
 			"repositories", unchosen, "bound", windowFileChooseTimeout)
 	}
 	cancelChoose()
-	if r.filesChosen != nil {
-		r.filesChosen()
-	}
 	now := r.clock.Now()
 	cost.filesChoosing = now.Sub(start)
 	end := passEnd
@@ -261,11 +259,14 @@ func (r *WindowReconcile) codeOwnersRequired(ctx context.Context, full string) (
 // reads with that error; any other failure, a read its own bound cut short among them, leaves that
 // pull request's files unread and goes on to the next. cost counts the lists recorded whole, those
 // recorded unread (readPullFiles' capped), those whose read failed on its own, and those not read
-// once a rate limit or the end of ctx stopped the reads, the one they cut among them.
+// once a rate limit or the end of ctx stopped the reads, the one they cut among them, and keeps the
+// longest time a read that recorded its list took, so windowFileReadTimeout can be checked against
+// the lists it reads.
 func (r *WindowReconcile) readHeadsFiles(ctx context.Context, repo windowRepo, heads []PullRequestHead, cost *windowPassCost) error {
 	recorded := false
 	var stop error
 	for i, head := range heads {
+		begin := r.clock.Now()
 		capped, err := r.readPullFiles(ctx, repo, head)
 		if windowReadEnds(ctx, err) {
 			cost.filesLeft += len(heads) - i
@@ -282,6 +283,7 @@ func (r *WindowReconcile) readHeadsFiles(ctx context.Context, repo windowRepo, h
 		} else {
 			cost.filesRead++
 		}
+		cost.filesLongest = max(cost.filesLongest, r.clock.Now().Sub(begin))
 		recorded = true
 	}
 	if recorded {
