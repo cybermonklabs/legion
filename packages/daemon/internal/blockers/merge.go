@@ -13,7 +13,7 @@ func (row Row) confirmedMerge() bool {
 }
 
 func (row Row) currentMerge() *record.BlockerMerge {
-	if row.Merge != nil && row.Merge.Seq == row.Seq {
+	if row.Merge != nil && row.Merge.Seq >= row.Seq {
 		return row.Merge
 	}
 	return nil

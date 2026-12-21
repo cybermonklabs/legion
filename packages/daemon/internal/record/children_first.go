@@ -112,10 +112,12 @@ func OpenChildHolds(p phase.Phase) bool {
 // against and the starts the project owes (LineFacts.Owed), and pass the pass's own records
 // (passChain.issues) with the pass's one chain (passChain).
 //
-// The ordinary judgement is two queries whatever the number of parents, and none when no issue
-// can wait on its children. With merge-ended waits on, judgeChildren also reads what the children
-// with links wait on, in one query. A read per parent would cost a round trip per parent while the
-// fact lock is held (intake.ApplyFact).
+// Store.DispatchChildren reads nothing for no parents, and judgeChildren reads nothing for no
+// child. Otherwise the judgement takes two queries, plus one for linked blockers when merge-ended
+// waits are on, whatever the number of parents. The judgement runs in a transaction under the one
+// fact lock every fact takes (intake.ApplyFact): a read per parent would cost a round trip per
+// parent on every fact of every consumer, and separate reads for each judgement would repeat
+// the same work on every pass.
 //
 // Nothing here is stored, and nothing here moves an issue: the admission pass moves a started
 // parent with an open child into awaiting_children and takes one whose last open child has gone
@@ -461,6 +463,11 @@ func ChildWaitsOf(facts LineFacts) map[string]ChildWait {
 	return facts.childrenFirst
 }
 
+// judgeChildren reads the daemon's own records of the mirror's children (Store.IssuesOf) in one
+// query, and, with merge-ended waits on, their linked blockers in one more. It returns the
+// judgement (childWaits) and the records by key, which withoutHeldUnderAccepted uses for the one
+// child it leaves out. With no children there is no read or walk of the pass's chain, which
+// contains the parents and the ancestors the cycle walk crosses.
 func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, pass *passChain,
 	children map[string][]DispatchIssueRow,
 ) (map[string]ChildWait, map[string]Issue, error) {

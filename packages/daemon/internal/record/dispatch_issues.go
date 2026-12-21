@@ -228,7 +228,7 @@ const dispatchIssueWithMerges = dispatchIssueColumns + `, m.evidence, m.read_at,
 	coalesce(r.generation, 0)` + dispatchIssueFrom + `
 	left join issues r on r.key = i.key
 	left join blocker_merge_reads m on m.project = $2 and m.issue = i.key
-		and m.dispatch_seq = i.dispatch_seq and m.read_at >= $3`
+		and m.dispatch_seq >= i.dispatch_seq and m.read_at >= $3`
 
 func (s *Postgres) DispatchIssues(ctx context.Context, tx pgx.Tx, project string) ([]DispatchIssueRow, error) {
 	mirrored, err := queryDispatchIssues(ctx, tx, dispatchIssueWithoutMerges+` where i.project = $1 order by i.key`, project)

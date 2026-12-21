@@ -305,6 +305,9 @@ func (s *server) restartedIssue(ctx context.Context, issue string, working phase
 	return recorded, waits, err
 }
 
+// slotWait is a phase start the workflow queued behind its issue's admission slot
+// (restartWorkedPhase): the issue, the phase the start is for, and the links that still hold
+// the started issue, in the order Dispatch lists them.
 type slotWait struct {
 	issue   string
 	phase   phase.Phase

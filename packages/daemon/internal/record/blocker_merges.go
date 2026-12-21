@@ -275,13 +275,13 @@ func (s *Postgres) PutBlockerMergeReads(ctx context.Context, tx pgx.Tx, reads []
 		return nil
 	}
 	for _, read := range reads {
-		// A failed read can invalidate a positive observation at the same sequence, but cannot
-		// replace a more recent positive or negative observation with information from an older cut.
+		// If Dispatch did not answer, there is no sequence to fence the failed read with.
+		// Let it invalidate older evidence without moving the sequence fence backwards.
 		tag, err := tx.Exec(ctx, `insert into blocker_merge_reads as held (project, issue, dispatch_seq, read_at, evidence)
 			values ($1, $2, coalesce(nullif($3::bigint, 0), (select dispatch_seq from dispatch_issues where key = $2), 0), $4, $5)
-			on conflict (project, issue) do update set dispatch_seq = excluded.dispatch_seq,
+			on conflict (project, issue) do update set dispatch_seq = greatest(held.dispatch_seq, excluded.dispatch_seq),
 				read_at = excluded.read_at, evidence = excluded.evidence
-			where held.dispatch_seq <= excluded.dispatch_seq and held.read_at < excluded.read_at`,
+			where ($3 = 0 or held.dispatch_seq <= excluded.dispatch_seq) and held.read_at < excluded.read_at`,
 			s.blockerMergeProject, read.Issue, read.Seq, read.ReadAt, read)
 		if err != nil {
 			return fmt.Errorf("write merge observation for %s: %w", read.Issue, err)
@@ -300,7 +300,7 @@ func (s *Postgres) AcceptBlockerMerges(ctx context.Context, tx pgx.Tx, dependent
 	}
 	rows, err := tx.Query(ctx, `insert into blocker_merge_acceptances as held (dependent, blocker, generation, kind)
 		select $1::text, blocker, $2::bigint, $3::text from unnest($4::text[]) blocker
-		on conflict (dependent, blocker) do update set generation = excluded.generation, kind = excluded.kind
+		on conflict (dependent, blocker) do update set generation = excluded.generation, kind = excluded.kind, reopen_seen_at = null
 		where held.generation < excluded.generation
 			or (held.generation = excluded.generation and held.kind = 'done' and excluded.kind = 'merge')
 		returning blocker`, dependent, int64(generation), kind, keys)
@@ -317,21 +317,32 @@ func (s *Postgres) AcceptBlockerMerges(ctx context.Context, tx pgx.Tx, dependent
 	return written, nil
 }
 
-// DeleteProvisionalBlockerMerges deletes only done acceptances of the named generation and
-// returns the blocker keys it changed.
-func (s *Postgres) DeleteProvisionalBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, keys []string) ([]string, error) {
-	if !s.BlockerMergesEnabled() || len(keys) == 0 {
+// ReconcileProvisionalBlockerMerges remembers when this generation first saw an unread blocker
+// open, clears that time when it sees the blocker done, and returns the provisional acceptances
+// it deleted because a current read refuted them or the evidence age bound elapsed.
+func (s *Postgres) ReconcileProvisionalBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, now time.Time, refuted, unread, done []string) ([]string, error) {
+	if !s.BlockerMergesEnabled() || len(refuted)+len(unread)+len(done) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `delete from blocker_merge_acceptances
-		where dependent = $1 and generation = $2 and kind = 'done' and blocker = any($3)
-		returning blocker`, dependent, int64(generation), keys)
+	// The update and delete touch disjoint rows: an unread blocker either has no clock yet
+	// or has an expired clock, and the pass puts each blocker in only one list.
+	rows, err := tx.Query(ctx, `with remembered as (
+		update blocker_merge_acceptances
+		set reopen_seen_at = case when blocker = any($5::text[]) then $3::timestamptz end
+		where dependent = $1 and generation = $2 and kind = 'done'
+			and ((reopen_seen_at is null and blocker = any($5::text[]))
+				or (reopen_seen_at is not null and blocker = any($6::text[])))
+	)
+	delete from blocker_merge_acceptances
+	where dependent = $1 and generation = $2 and kind = 'done'
+		and (blocker = any($4::text[]) or (reopen_seen_at < $7 and blocker = any($5::text[])))
+	returning blocker`, dependent, int64(generation), now, refuted, unread, done, now.Add(-s.blockerMergeMaxAge))
 	if err != nil {
-		return nil, fmt.Errorf("delete provisional blockers of %s: %w", dependent, err)
+		return nil, fmt.Errorf("reconcile provisional blockers of %s: %w", dependent, err)
 	}
 	deleted, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("delete provisional blockers of %s: %w", dependent, err)
+		return nil, fmt.Errorf("reconcile provisional blockers of %s: %w", dependent, err)
 	}
 	if len(deleted) != 0 {
 		noteRecordWrite(ctx)

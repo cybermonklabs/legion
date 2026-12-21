@@ -429,8 +429,9 @@ The daemon counts only merges since the blocker last left `done`, or since the b
 With the setting on, a started issue keeps its slot after a reopen if the blocker met the merge conditions since the link was made.
 This applies even if the merges, the move to `done`, and the reopen all occurred between controller reads.
 The daemon checks the plan that was in force when the merge conditions held.
-If the blocker reopens without meeting the merge conditions, the next controller read that confirms this restores the wait.
-Unless another rule keeps the slot, the daemon takes it back at that read.
+If the blocker reopens without meeting the merge conditions, a read that confirms this restores the wait.
+If the reads keep failing, the wait returns after two controller wake intervals from the admission pass that first saw the blocker was no longer `done`.
+The dependent gives back its slot under the usual started-issue rule.
 After a reopen, an issue that has not started waits for the blocker to reach `done` again or for the controller to confirm new merges.
 
 Three started issues keep their slot although a wait

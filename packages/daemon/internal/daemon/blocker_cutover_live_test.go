@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -113,10 +115,96 @@ func TestBlockerMergeBoundPlanPullStartsDependentLive(t *testing.T) {
 	r.tick(t)
 	r.wantHeld(t, dependent, blocker)
 	r.bindMerge(t, blocker, 12)
+	r.tick(t)
+	r.wantHeld(t, dependent, blocker)
 	r.github.merge(12, r.dispatchTime(t))
 	r.tick(t)
 	r.wantStarted(t, dependent)
 	r.wantBlockerOpen(t, blocker)
+	if r.github.conditionalBranchReads.Load() == 0 {
+		t.Fatal("the next tick did not revalidate the branch listing with its ETag")
+	}
+}
+
+func TestBlockerMergePublishedMergeStepStartsDependentLive(t *testing.T) {
+	t.Parallel()
+	r := newBlockerCutoverLive(t, true)
+	blocker, dependent := r.pair(t, "daemon merge step", 0)
+	r.putPlan(t, blocker)
+	r.tick(t)
+	r.wantHeld(t, dependent, blocker)
+
+	// The boot sweep discovers the queued row without a wake from the live writer.
+	r.d.stop()
+	rebindHeldPorts(t, &r.cfg)
+
+	const number = 12
+	r.github.open(number, blocker, r.dispatchTime(t))
+	started := r.dispatchTime(t)
+	step := record.StepRecord{ID: uuid.NewString(), Task: "ship", Kind: record.PlaceMerge,
+		Role: "merger", Agent: "legion-test-merger", Generation: 1, StartedAt: &started}
+	row := mustOutboxRow(t, blocker, step, r.clock.Now())
+	ctx := cutoverContext(t)
+	err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at,
+				run, record, entry, branch, pr_repo, pr_number, role)
+			values ($1, 1, 'ship', 'merge', 0, 1, $2, $3,
+				'open', $4, 1, $5, 'acme/widgets', $6, 'merger')
+		`, blocker, step.Agent, started, row.Payload, "legion/"+blocker, number); err != nil {
+			return err
+		}
+		return record.NewStore().Enqueue(ctx, tx, row)
+	})
+	if err != nil {
+		t.Fatalf("queue %s's merge start: %v", blocker, err)
+	}
+	r.boot(true)
+	testwait.WithinPolling(t, blockerCutoverWait, testwait.Poll, "the daemon's merge step in Dispatch", func() bool {
+		status, body := dispatchAnswerAs(t, r.base, http.MethodGet, "/api/v1/issues/"+blocker+"/steps", nil, asPerson)
+		if status != http.StatusOK {
+			t.Fatalf("read %s's steps: %d %s", blocker, status, body)
+		}
+		var steps stepRecordsRead
+		if err := json.Unmarshal(body, &steps); err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(steps.records(), func(read stepRecordRead) bool { return read.ID == step.ID })
+	})
+
+	r.github.merge(number, r.dispatchTime(t))
+	r.tick(t)
+	r.wantStarted(t, dependent)
+	r.wantBlockerOpen(t, blocker)
+}
+
+func TestBlockerMergeReadsShareOneTickDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var attempted []string
+		w := workflowRuntime{
+			log: quietLogger(),
+			blockerEvidence: func(ctx context.Context, key string) (dispatch.BlockerEvidence, error) {
+				attempted = append(attempted, key)
+				if key == "CODE-1" {
+					time.Sleep(15 * time.Second)
+					return dispatch.BlockerEvidence{}, fmt.Errorf("first read failed")
+				}
+				<-ctx.Done()
+				return dispatch.BlockerEvidence{}, ctx.Err()
+			},
+		}
+		start := time.Now()
+		reads := w.readBlockerMerges(t.Context(), map[string][]string{"CODE-1": nil, "CODE-2": nil, "CODE-3": nil, "CODE-4": nil})
+		if elapsed := time.Since(start); elapsed != time.Minute {
+			t.Errorf("reads took %s, want one minute for the tick", elapsed)
+		}
+		if !slices.Equal(attempted, []string{"CODE-1", "CODE-2", "CODE-3"}) {
+			t.Errorf("attempted %v; want only the first three reads before the deadline", attempted)
+		}
+		if len(reads) != 4 || reads[3].Issue != "CODE-4" || reads[3].Known {
+			t.Fatalf("observations = %+v; want an unread observation for the skipped blocker", reads)
+		}
+	})
 }
 
 func TestBlockerMergeOpenLinkedPullWithoutHeadHoldsLive(t *testing.T) {
@@ -145,7 +233,7 @@ func TestBlockerMergeOpenLinkedPullWithoutHeadHoldsLive(t *testing.T) {
 		var known bool
 		err := r.st.Pool().QueryRow(ctx, `
 			select (evidence->>'known')::boolean from blocker_merge_reads
-			where project = $1 and issue = $2 and dispatch_seq = $3
+			where project = $1 and issue = $2 and dispatch_seq >= $3
 		`, r.cfg.Project, blocker, seq).Scan(&known)
 		if err != nil || known != want {
 			t.Fatalf("blocker evidence for %s is known=%v, %v; want %v", blocker, known, err, want)
@@ -211,8 +299,8 @@ func TestBlockerMergeRefutesProvisionalSlotAfterReopenLive(t *testing.T) {
 	r := newBlockerCutoverLive(t, true)
 	blocker, dependent := r.startAtDoneAndReopen(t, 0)
 	r.tick(t)
-	r.wantAcceptance(t, dependent, blocker, "")
 	r.wantWaiting(t, dependent, blocker)
+	r.wantAcceptance(t, dependent, blocker, "")
 }
 
 func (r *blockerCutoverLive) startAtDoneAndReopen(t *testing.T, number int) (blocker, dependent string) {
@@ -226,7 +314,6 @@ func (r *blockerCutoverLive) startAtDoneAndReopen(t *testing.T, number int) (blo
 	r.patchIssue(t, blocker, map[string]any{"status": "done"})
 	r.wantStarted(t, dependent)
 	r.openDesign(t, dependent)
-	r.wantAcceptance(t, dependent, blocker, "done")
 	reopened := r.patchIssue(t, blocker, map[string]any{"status": "in_progress"})
 	r.awaitMirrored(t, blocker, reopened)
 	r.wantSlot(t, dependent)
@@ -746,11 +833,12 @@ func (r *blockerCutoverLive) wantStarted(t *testing.T, dependent string) {
 }
 
 type cutoverGitHub struct {
-	t              *testing.T
-	mu             sync.Mutex
-	pulls          map[int]githubrest.PullRequest
-	pullReads      atomic.Int32
-	unreadablePull atomic.Int32
+	t                      *testing.T
+	mu                     sync.Mutex
+	pulls                  map[int]githubrest.PullRequest
+	pullReads              atomic.Int32
+	unreadablePull         atomic.Int32
+	conditionalBranchReads atomic.Int32
 }
 
 const cutoverHead = "c0ffee0123456789abcdef0123456789abcdef01"
@@ -816,12 +904,27 @@ func (g *cutoverGitHub) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		g.mu.Lock()
 		listed := []githubrest.PullRequest{}
+		var newest time.Time
 		for _, pull := range g.pulls {
 			if pull.Head.Ref == branch && (state == "all" || pull.State == "open") {
 				listed = append(listed, pull)
+				if pull.UpdatedAt.After(newest) {
+					newest = pull.UpdatedAt
+				}
 			}
 		}
 		g.mu.Unlock()
+		if state == "all" {
+			etag := fmt.Sprintf(`"%d-%d"`, newest.UnixNano(), len(listed))
+			w.Header().Set("ETag", etag)
+			if sent := req.Header.Get("If-None-Match"); sent != "" {
+				g.conditionalBranchReads.Add(1)
+				if sent == etag {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+			}
+		}
 		answer = listed
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/pulls/"):
 		g.pullReads.Add(1)

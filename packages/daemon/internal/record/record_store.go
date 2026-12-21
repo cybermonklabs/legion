@@ -236,9 +236,9 @@ type Store interface {
 	// AcceptBlockerMerges records done or merge for each key and returns the keys changed. It
 	// cannot downgrade a final acceptance or replace an acceptance of a newer generation.
 	AcceptBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, kind string, keys []string) ([]string, error)
-	// DeleteProvisionalBlockerMerges removes done acceptances of generation and returns the keys
-	// removed. It leaves final acceptances and other generations alone.
-	DeleteProvisionalBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, keys []string) ([]string, error)
+	// ReconcileProvisionalBlockerMerges tracks unread reopens and returns the generation's
+	// provisional acceptances that lapsed or were refuted. It leaves other acceptances alone.
+	ReconcileProvisionalBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, now time.Time, refuted, unread, done []string) ([]string, error)
 	// DispatchChildren is every mirrored issue, of any Dispatch project, whose parent is one of
 	// parents, grouped by parent and in key order within each group; a parent with no children has
 	// no entry, and no parents reads nothing. A later step reads it to decide whether a parent's

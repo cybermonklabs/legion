@@ -2,6 +2,7 @@ package blockers
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,14 +15,14 @@ func AcceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[s
 	if !store.BlockerMergesEnabled() {
 		return nil
 	}
-	_, err := acceptMerges(ctx, tx, store, rows, issue, false)
+	_, err := acceptMerges(ctx, tx, store, rows, issue, false, time.Time{})
 	return err
 }
 
 // AcceptStartedMerges records what ended each started issue's link waits. A provisional done
-// acceptance protects a slot until current evidence either confirms a merge window or disproves
-// it after reopen. The result says whether the pass must read its judgement again.
-func AcceptStartedMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[string]Row, issues []record.Issue, slots []record.Slot, facts record.LineFacts) (bool, error) {
+// acceptance protects the slot until a current read decides it or the evidence age bound
+// passes after the first observation of a reopen. The result says whether to judge again.
+func AcceptStartedMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[string]Row, issues []record.Issue, slots []record.Slot, facts record.LineFacts, now time.Time) (bool, error) {
 	if !store.BlockerMergesEnabled() {
 		return false, nil
 	}
@@ -31,7 +32,7 @@ func AcceptStartedMerges(ctx context.Context, tx pgx.Tx, store record.Store, row
 		if _, ok := started[issue.Key]; !ok {
 			continue
 		}
-		wrote, err := acceptMerges(ctx, tx, store, rows, issue, true)
+		wrote, err := acceptMerges(ctx, tx, store, rows, issue, true, now)
 		if err != nil {
 			return false, err
 		}
@@ -40,12 +41,12 @@ func AcceptStartedMerges(ctx context.Context, tx pgx.Tx, store record.Store, row
 	return changed, nil
 }
 
-func acceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[string]Row, issue record.Issue, started bool) (bool, error) {
+func acceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[string]Row, issue record.Issue, started bool, now time.Time) (bool, error) {
 	row := rows[issue.Key]
-	var merged, done, reopened []string
+	var merged, done, refuted, unread, closedAgain []string
 	for _, key := range row.Blockers {
 		kind := row.Accepted[key]
-		if kind == "merge" {
+		if kind == "merge" || kind == "done" && !started {
 			continue
 		}
 		blocker := rows[key]
@@ -62,8 +63,12 @@ func acceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[s
 			switch {
 			case window:
 				merged = append(merged, key)
-			case linked && merge.Known && !merge.Done && blocker.Status != record.DoneStatus:
-				reopened = append(reopened, key)
+			case blocker.Status == record.DoneStatus || merge != nil && merge.Done:
+				closedAgain = append(closedAgain, key)
+			case linked && merge.Known:
+				refuted = append(refuted, key)
+			case blocker.Status != "":
+				unread = append(unread, key)
 			}
 		case window || blocker.confirmedMerge():
 			merged = append(merged, key)
@@ -92,8 +97,8 @@ func acceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[s
 		}
 		changed = changed || len(written) != 0
 	}
-	if len(reopened) != 0 {
-		deleted, err := store.DeleteProvisionalBlockerMerges(ctx, tx, issue.Key, issue.Generation, reopened)
+	if len(refuted)+len(unread)+len(closedAgain) != 0 {
+		deleted, err := store.ReconcileProvisionalBlockerMerges(ctx, tx, issue.Key, issue.Generation, now, refuted, unread, closedAgain)
 		if err != nil {
 			return false, err
 		}

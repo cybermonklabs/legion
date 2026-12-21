@@ -52,7 +52,8 @@ func TestBlockedByRequiresCurrentPlannedMerges(t *testing.T) {
 		}},
 		{name: "unread history", hold: true, edit: func(row *Row) { row.Merge.Known = false }},
 		{name: "before reopen", hold: true, edit: func(row *Row) { row.Merge.Reopened = []time.Time{at.Add(time.Second)} }},
-		{name: "Dispatch advanced", hold: true, edit: func(row *Row) { row.Seq++ }},
+		{name: "evidence newer than the mirror", edit: func(row *Row) { row.Merge.Seq++ }},
+		{name: "evidence older than the mirror", hold: true, edit: func(row *Row) { row.Seq++ }},
 		{name: "open pull on planned branch", hold: true, edit: func(row *Row) {
 			row.Merge.Pulls = append(row.Merge.Pulls, record.BlockerPull{
 				Repo: repo, HeadRepo: repo, Branch: branch, State: record.PullRequestOpen, CreatedAt: at,
@@ -185,6 +186,99 @@ func TestProvisionalAcceptanceSurvivesUntilACurrentReadDecides(t *testing.T) {
 	}
 }
 
+func TestProvisionalAcceptanceLapsesWhenReadsStayUnread(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	const blocker, dependent = "LEGION-1", "LEGION-2"
+	const maxAge = time.Hour
+	start := time.Unix(100, 0).UTC()
+	now := start
+	records := record.NewStoreWithBlockerMerges(testProject, maxAge, func() time.Time { return now })
+	issue := record.Issue{Key: dependent, Tree: dependent, Project: testProject, Title: dependent,
+		Status: "in_progress", Phase: phase.Implementing, Generation: 1,
+		HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	mirror := func(tx pgx.Tx, seq int64, status string) {
+		t.Helper()
+		check(records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blocker, Project: testProject,
+			Seq: seq, Status: record.Carry(status)}))
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		check(recordtest.WriteIssue(ctx, tx, records, issue))
+		check(records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: dependent, Project: testProject,
+			Seq: 1, Status: record.Carry(issue.Status), Blockers: record.Carry([]string{blocker})}))
+		mirror(tx, 1, record.DoneStatus)
+		rows, err := Load(ctx, tx, records, testProject, []string{dependent})
+		check(err)
+		check(AcceptMerges(ctx, tx, records, rows, issue))
+	})
+
+	firstOpen := start.Add(3 * maxAge)
+	reclosed := firstOpen.Add(maxAge / 2)
+	lastOpen := firstOpen.Add(2 * maxAge)
+	for _, pass := range []struct {
+		name   string
+		at     time.Time
+		seq    int64
+		status string
+		wait   bool
+	}{
+		{"first observation, not the acceptance time", firstOpen, 2, "in_progress", false},
+		{"back to done resets the bound", reclosed, 3, record.DoneStatus, false},
+		{"another reopen starts a new bound", lastOpen, 4, "in_progress", false},
+		{"repeated failures do not restart the bound", lastOpen.Add(maxAge / 2), 4, "in_progress", false},
+		{"still held at the bound", lastOpen.Add(maxAge), 4, "in_progress", false},
+		{"past the bound gives back the slot", lastOpen.Add(maxAge + time.Second), 4, "in_progress", true},
+	} {
+		t.Run(pass.name, func(t *testing.T) {
+			now = pass.at
+			inTx(t, pool, func(tx pgx.Tx) {
+				mirror(tx, pass.seq, pass.status)
+				check(records.PutBlockerMergeReads(ctx, tx, []record.BlockerMerge{{
+					Issue: blocker, Seq: pass.seq, ReadAt: now, Done: pass.status == record.DoneStatus,
+				}}))
+				load := func() map[string]Row {
+					t.Helper()
+					rows, err := Load(ctx, tx, records, testProject, []string{dependent})
+					check(err)
+					return rows
+				}
+				issues, slots := []record.Issue{issue}, []record.Slot{{Issue: dependent}}
+				rows := load()
+				if pass.wait {
+					changed, err := AcceptStartedMerges(ctx, tx, record.NewStore(), rows, issues, slots, record.LineFacts{}, now)
+					check(err)
+					if changed || load()[dependent].Accepted[blocker] != "done" {
+						t.Fatal("the switch-off pass lapsed the acceptance")
+					}
+				}
+				changed, err := AcceptStartedMerges(ctx, tx, records, rows, issues, slots, record.LineFacts{}, now)
+				check(err)
+				if changed != pass.wait {
+					t.Errorf("pass changed the acceptance: %t, want %t", changed, pass.wait)
+				}
+				wantKind := "done"
+				var wantWait []string
+				if pass.wait {
+					wantKind, wantWait = "", []string{blocker}
+				}
+				if waits := UnfinishedStarted(rows, dependent); !slices.Equal(waits, wantWait) {
+					t.Errorf("started wait = %v, want %v", waits, wantWait)
+				}
+				if kind := load()[dependent].Accepted[blocker]; kind != wantKind {
+					t.Errorf("stored acceptance = %q, want %q", kind, wantKind)
+				}
+			})
+		})
+	}
+}
+
 func acceptanceScenario(t *testing.T, ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue,
 	blocker string, readAt, mergedAt, reopened time.Time, known, merged, lateLink bool, want string,
 ) {
@@ -232,7 +326,7 @@ func acceptanceScenario(t *testing.T, ctx context.Context, tx pgx.Tx, store reco
 		t.Fatalf("started issue lost the provisional before a read: %v", waits)
 	}
 	issues, slots := []record.Issue{issue}, []record.Slot{{Issue: issue.Key}}
-	changed, err := AcceptStartedMerges(ctx, tx, store, rows, issues, slots, record.LineFacts{})
+	changed, err := AcceptStartedMerges(ctx, tx, store, rows, issues, slots, record.LineFacts{}, readAt)
 	check(err)
 	if changed {
 		t.Fatal("a provisional acceptance changed before there was a current read")
@@ -251,12 +345,12 @@ func acceptanceScenario(t *testing.T, ctx context.Context, tx pgx.Tx, store reco
 	}
 	check(store.PutBlockerMergeReads(ctx, tx, []record.BlockerMerge{evidence}))
 	rows = load()
-	changed, err = AcceptStartedMerges(ctx, tx, off, rows, issues, slots, record.LineFacts{})
+	changed, err = AcceptStartedMerges(ctx, tx, off, rows, issues, slots, record.LineFacts{}, readAt)
 	check(err)
 	if changed || rows[issue.Key].Accepted[blocker] != "done" || load()[issue.Key].Accepted[blocker] != "done" {
 		t.Fatal("switch off decided a provisional acceptance")
 	}
-	changed, err = AcceptStartedMerges(ctx, tx, store, rows, issues, slots, record.LineFacts{})
+	changed, err = AcceptStartedMerges(ctx, tx, store, rows, issues, slots, record.LineFacts{}, readAt)
 	check(err)
 	if changed != (want != "done") {
 		t.Errorf("AcceptStartedMerges wrote = %t, want %t", changed, want != "done")

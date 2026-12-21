@@ -18,18 +18,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
+const blockerMergeReadBudget = 2 * issueRead
+
 func (w *workflowRuntime) readBlockerMerges(ctx context.Context, blockers map[string][]string) []record.BlockerMerge {
 	if w.blockerEvidence == nil || len(blockers) == 0 {
 		return nil
 	}
-	ctx = githubrate.WithCaller(ctx, callerPullRequestReads)
-	reads := make([]record.BlockerMerge, 0, len(blockers))
-	for _, key := range slices.Sorted(maps.Keys(blockers)) {
+	ctx, cancel := context.WithTimeout(githubrate.WithCaller(ctx, callerPullRequestReads), blockerMergeReadBudget)
+	defer cancel()
+	keys := slices.Sorted(maps.Keys(blockers))
+	reads := make([]record.BlockerMerge, 0, len(keys))
+	for i, key := range keys {
+		if err := ctx.Err(); err != nil {
+			w.log.Warn("stopped reading blocker merges", "unread_blockers", len(keys)-i, "error", err)
+			// A skipped read cannot leave an earlier confirmation in force.
+			at := w.clockNow()
+			for _, unread := range keys[i:] {
+				reads = append(reads, record.BlockerMerge{Issue: unread, ReadAt: at})
+			}
+			break
+		}
 		bounded, cancel := context.WithTimeout(ctx, issueRead)
 		read, err := w.readBlockerMerge(bounded, key, blockers[key])
 		cancel()
 		if err != nil {
-			w.log.Warn("cannot confirm a blocker's merge; provisional acceptances stay", "blocker", key, "error", err)
+			w.log.Warn("cannot confirm a blocker's merge", "blocker", key, "error", err)
 		}
 		reads = append(reads, read)
 	}
@@ -115,6 +128,7 @@ func (w *workflowRuntime) readBlockerPulls(ctx context.Context, read *record.Blo
 			if err != nil {
 				return fmt.Errorf("mint the implement App token for %s: %w", served.Owner(), err)
 			}
+			github = github.WithETags(w.etags)
 			clients[id.repo] = github
 		}
 		pull, err := w.readBlockerPull(ctx, github, served, number)
@@ -159,7 +173,7 @@ func (w *workflowRuntime) readBlockerPulls(ctx context.Context, read *record.Blo
 
 func (w *workflowRuntime) readBlockerPull(ctx context.Context, github githubrest.Client, served ghrepo.Repository, number int) (record.BlockerPull, error) {
 	var pull githubrest.PullRequest
-	if err := github.WithETags(w.etags).Get(ctx, fmt.Sprintf("/pulls/%d", number), &pull); err != nil {
+	if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", number), &pull); err != nil {
 		return record.BlockerPull{}, err
 	}
 	read := blockerPullOf(&pull)

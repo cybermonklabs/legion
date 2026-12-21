@@ -356,6 +356,7 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 	linkPullRequests(t, handler, key, linkedURL, "https://github.com/acme/widgets/pull/41",
 		"https://github.com/acme/widgets/pull/46", "https://github.com/ACME/Widgets/pull/46",
 		"https://github.com/acme/tools/pull/47", "https://github.com/acme/tools/issues/48")
+	linkPullRequests(t, handler, other, "https://github.com/acme/widgets/pull/49")
 
 	actor := daemonSessionOf(project)
 	firstPlan, secondPlan, artifact := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -397,15 +398,21 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 		"generation": 2, "started_at": secondStart.Add(-time.Second),
 	}))
 
+	// The database's collation chooses which spelling wins, not Go's byte order.
+	var winningRepo, losingRepo string
+	if err := database.Pool.QueryRow(t.Context(), `select least($1::text, $2::text), greatest($1::text, $2::text)`,
+		"Acme/widgets", "acme/Widgets").Scan(&winningRepo, &losingRepo); err != nil {
+		t.Fatalf("order repository spellings in the fixture database: %v", err)
+	}
 	writePullRequestHeads(t, database,
-		pullRequestHead{repo: repo, number: 41, state: "open", issue: key, eventAt: &firstStart},
-		pullRequestHead{repo: "Acme/Widgets", number: 41, state: "open", issue: key, eventAt: &firstStart},
+		pullRequestHead{repo: winningRepo, number: 41, state: "open", issue: key, eventAt: &firstStart},
+		pullRequestHead{repo: losingRepo, number: 41, state: "open", issue: key, eventAt: &firstStart},
 		pullRequestHead{repo: repo, number: 42, state: "merged", issue: key, eventAt: &secondStart, mergedAt: &secondStart},
 		pullRequestHead{repo: repo, number: 43, state: "merged", issue: other},
 		pullRequestHead{repo: repo, number: 44, state: "closed", issue: key},
 		pullRequestHead{repo: linkedRepo, number: 45, state: "open"},
-		pullRequestHead{repo: "Acme/Widgets", number: 49, state: "open", issue: other},
-		pullRequestHead{repo: repo, number: 49, state: "open", issue: key},
+		pullRequestHead{repo: winningRepo, number: 49, state: "open", issue: other},
+		pullRequestHead{repo: losingRepo, number: 49, state: "open", issue: key},
 	)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into issue_links (issue_key, kind, target_key, created_at) values
@@ -439,7 +446,7 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 		"pull_requests": []any{
 			map[string]any{"repo": linkedRepo, "number": float64(45)},
 			map[string]any{"repo": linkedRepo, "number": float64(47)},
-			map[string]any{"repo": "Acme/Widgets", "number": float64(41)},
+			map[string]any{"repo": winningRepo, "number": float64(41)},
 			map[string]any{"repo": repo, "number": float64(42)},
 			map[string]any{"repo": repo, "number": float64(44)},
 			map[string]any{"repo": repo, "number": float64(46)},

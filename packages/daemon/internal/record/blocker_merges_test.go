@@ -191,7 +191,7 @@ func TestBlockerMergeStoreFencesReadsAndAcceptances(t *testing.T) {
 		mirror(1)
 		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: dependent, Project: project,
 			Seq: 1, Status: Carry("in_progress"), Blockers: Carry([]string{blocker})}))
-		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{Issue: blocker, Seq: 1, ReadAt: at, Known: true}}))
+		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{Issue: blocker, Seq: 2, ReadAt: at, Known: true}}))
 		read := func(store Store, wantRead bool, wantKind string) {
 			t.Helper()
 			rows, err := store.DispatchIssuesOf(ctx, tx, []string{dependent})
@@ -218,14 +218,23 @@ func TestBlockerMergeStoreFencesReadsAndAcceptances(t *testing.T) {
 		accept(2, "merge")
 		accept(2, "done")
 		accept(1, "done")
-		_, err := records.DeleteProvisionalBlockerMerges(ctx, tx, dependent, 2, []string{blocker})
+		_, err := records.ReconcileProvisionalBlockerMerges(ctx, tx, dependent, 2, now, []string{blocker}, nil, nil)
 		must(t, err)
 		read(records, true, "merge")
 		read(NewStore(), false, "")
 		now = now.Add(time.Microsecond)
 		read(records, false, "merge")
 		now = at
-		mirror(2)
+		mirror(3)
 		read(records, false, "merge")
+
+		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{Issue: blocker, Seq: 4, ReadAt: now.Add(time.Second), Known: true}}))
+		now = now.Add(2 * time.Second)
+		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{Issue: blocker, ReadAt: now}}))
+		rows, err := records.DispatchIssuesOf(ctx, tx, []string{blocker})
+		must(t, err)
+		if len(rows) != 1 || rows[0].Merge == nil || rows[0].Merge.Known || !rows[0].Merge.ReadAt.Equal(now) {
+			t.Fatalf("the unread observation did not invalidate the evidence ahead of the mirror: %+v", rows)
+		}
 	})
 }

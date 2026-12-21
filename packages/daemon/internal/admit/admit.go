@@ -3433,7 +3433,8 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// (judged), over the read it was made from and that read's count of the rows written: where a
 	// release above wrote after the read, the count the pass's end takes differs, and the end
 	// judges again (finalJudgement).
-	rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), facts, nil, a.now())
+	now := a.now()
+	rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), facts, nil, now)
 	if err != nil {
 		return 0, released, err
 	}
@@ -3448,7 +3449,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	// A reopened blocker can take back a provisional acceptance. Judge the release and the line
 	// together over the written acceptances before either acts on the old answer.
-	acceptancesChanged, err := blockers.AcceptStartedMerges(ctx, tx, a.store, rows, issues, slots, facts)
+	acceptancesChanged, err := blockers.AcceptStartedMerges(ctx, tx, a.store, rows, issues, slots, facts, now)
 	if err != nil {
 		return 0, released, err
 	}

@@ -14,5 +14,6 @@ create table blocker_merge_acceptances (
     blocker text not null,
     generation bigint not null,
     kind text not null check (kind in ('merge', 'done')),
+    reopen_seen_at timestamptz check (kind = 'done' or reopen_seen_at is null),
     primary key (dependent, blocker)
 );

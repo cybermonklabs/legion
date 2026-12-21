@@ -347,6 +347,10 @@ func (r *subArchitectLive) todoStep() {
 	r.catchUpNames(d, r.waitCatchUp(d, r.todoArchitect.launch), d)
 }
 
+// blockerStep holds E, a person's todo under T, on its blocked_by link to B, which Legion does
+// not work and which stands in progress. E waits admitted with no architect and names B as the
+// reason. Once a person closes B, E starts planning with its own architect and T's architect
+// receives a notice that E started and no longer waits on B.
 func (r *subArchitectLive) blockerStep() {
 	t := r.t
 	b, e := r.blocker, r.heldChild
