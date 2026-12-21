@@ -125,7 +125,7 @@ func TestALingeringMembersRetroThatEndsInVerifyingStopsItsAgentAndSuspendsItsPod
 			r.root(t, phase.Implementing)
 			r.member(t, member, "LEGION-208", phase.Admitted, 43)
 			r.runTo(t, member, phase.Merging)
-			seedRunClaim(t, r.pool, member, claim.RoleImplementer, 3, "working", "", "ses-implementer-"+member)
+			seedRunClaim(t, r.pool, member, claim.RoleImplementer, 3, "working", "ses-implementer-"+member)
 			if row, found := runRetroOf(t, r.pool, member, 3); !found || !row.open() {
 				t.Fatalf("premise: the retro beside the merge of %s = %+v (found %t), want it open", member, row, found)
 			}

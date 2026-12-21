@@ -598,7 +598,7 @@ func TestAQuietReplacementHoldsBackNoOtherIssuesReplacement(t *testing.T) {
 	passed := make(chan struct{})
 	go func() {
 		defer close(passed)
-		rig.s.wakeDueQuiet(rig.worker())
+		rig.s.wakeDueQuiet(pg.Worker(rig.ctx, pg.ClassSupervise))
 	}()
 	letGo := sync.OnceFunc(func() { close(held.release) })
 	t.Cleanup(func() { letGo(); <-passed; rig.s.wg.Wait() })

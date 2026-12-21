@@ -20,14 +20,9 @@ import (
 //
 // The plan: f, `tester`, which needs nothing and implements nothing, runs its tester on the
 // issue's own branch, whose pull request is #42; d, `implementer`, the task that merges, needs f and
-// waits. f's tester claim is released, as an idle release leaves it. A settlement of head1 that
-// fails the check `build` wakes f's released tester once, with the wake kind of a CI settlement,
-// and the woken task names the head and the failing check. This is what the case observed on the
-// first run, and it asserts it: one start row of the tester, its wake kind pods.WakeChecks, its
-// task ending "The wake is a CI settlement on your pull request's head: head1 failed build. Read the
-// checks before you decide …". Its control: with no released claim of f's tester seeded, nothing is
-// woken and the case fails ("supervise start rows = [], want the one wake of LEGION-208's tester"),
-// so the case reads the wake and not a row some other path wrote.
+// waits. f's tester session ended, and its claim remains queued. A settlement of head1
+// that fails build wakes the tester once with the CI settlement wake and the failing check.
+// The control seeds no tester claim: nothing wakes and the test fails.
 func TestAFailedSettlementAtAnIntegrationTasksHeadWakesItsTester(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
@@ -37,7 +32,7 @@ func TestAFailedSettlementAtAnIntegrationTasksHeadWakesItsTester(t *testing.T) {
 	})
 	seedTaskBranch(t, rig.pool, "LEGION-208", "f", "legion/LEGION-208")
 	seedTaskBranch(t, rig.pool, "LEGION-208", "d", "legion/LEGION-208.d")
-	seedReleasedClaim(t, rig.pool, claim.RoleTester, "session-tester")
+	seedWakeClaimOf(t, rig.pool, "LEGION-208", claim.RoleTester, "session-tester", 0)
 
 	rig.apply("settled", settlement("head1", "build"))
 
