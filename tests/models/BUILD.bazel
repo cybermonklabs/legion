@@ -2,8 +2,8 @@ load("//bazel/sh:defs.bzl", "step_test")
 
 # The files the manifest names beside this package's own, which the models command reads to
 # validate and select the models: each model's code and model directory, its fault patches, the
-# airlock axioms script and the tool installer. The stall-notice-envoy model's code paths are held
-# by their packages' all_files.
+# airlock axioms script and the tool installer. The stall-notice-envoy and post-mirror models' code
+# paths are held by their packages' all_files.
 _MANIFEST_READS = [
     ":tree",
     "//.github/actions/install-model-tools:all_files",
@@ -12,6 +12,9 @@ _MANIFEST_READS = [
     "//packages/envoy/cmd/listener:all_files",
     "//packages/envoy/internal/cipher/proxyrules:tree",
     "//packages/envoy/internal/dispatch/githubapp:all_files",
+    "//packages/envoy/internal/dispatch/store:all_files",
+    "//packages/envoy/internal/dispatch/store/postmirror:tree",
+    "//packages/envoy/internal/dispatch/store/storetest:all_files",
     "//packages/envoy/internal/fold:all_files",
     "//packages/envoy/internal/mergestate:all_files",
     "//packages/envoy/internal/webhook:all_files",
@@ -47,6 +50,8 @@ step_test(
         "airlock",
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
+        # //packages/envoy/internal/dispatch/store/postmirror:formal_model_post_mirror
+        "post-mirror",
         # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
         "stall-notice-envoy/go-tests",
         # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint

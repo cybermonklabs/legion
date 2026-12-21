@@ -1,0 +1,74 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/tools:defs.bzl", "tool_step_test")  # keep
+
+# The replay runs the declared Quint (bazel/tools/defs.bzl's quint tool): with-tools.sh puts the
+# Quint the .github/ci-tools.yaml row pins first on PATH and sets QUINT_HOME to the directory
+# holding its pinned evaluator, both runfiles, so their bytes key the result. block-network: Quint
+# fetches an evaluator it cannot find, and that read must fail here rather than pass. Its tests use
+# the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+go_test(
+    name = "postmirror_test",
+    srcs = ["replay_test.go"],
+    data = [
+        "post_mirror.qnt",  # keep
+    ],
+    services = ["postgres"],
+    tags = ["block-network"],  # keep
+    tools = ["quint"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/modelreplay",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# Job test-arm64: the post mirror model's run as tests/models/matrix-leg.sh runs it: `models run
+# post-mirror --depth ci --enforce-limit` with the settings `models select` gives, from the root:
+# the typecheck, Quint's tests, the seeded simulation of each property and witness, and each fault
+# patch, which must break its property, in a copy of the tree. The entry names no Go test, so the
+# leg needs no database and runs no replay: postmirror_test does. Its data are this package, the
+# manifest and models under tests/models and the models command; exclusive, so it runs alone, with
+# a 25-minute deadline. The models command installs Quint with
+# .github/actions/install-model-tools/install.sh, which reads .github/ci-tools.yaml through
+# .github/scripts/ci-tools.sh (both in //.github/scripts:fetch_ci_tool) with the declared PyYAML.
+# keep
+tool_step_test(
+    name = "formal_model_post_mirror",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "post-mirror",
+    ],
+    data = [
+        ":tree",
+        "//.github/actions/install-model-tools:all_files",
+        "//.github/scripts:fetch_ci_tool",
+        "//:go_work",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["pyyaml"],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
+# under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,12 @@
+# copy-without-share: the copy of messages reads its batch without holding it and writes the rows its snapshot read, so a write that committed while it ran is overwritten and noLostWrite fails.
+--- a/packages/envoy/internal/dispatch/store/postmirror/post_mirror.qnt
++++ b/packages/envoy/internal/dispatch/store/postmirror/post_mirror.qnt
+@@ -183,7 +183,7 @@ module post_mirror {
+ 
+   /// The copy of messages writes each comment from its message row as its statement locks it
+   /// (`for share`), so a write that committed after the statement's snapshot is the one it reads.
+-  pure def copySource(current: Row, read: Row): Row = current
++  pure def copySource(current: Row, read: Row): Row = read
+ 
+   /// The windows' migration parks each pending message window, and gives it a comment twin with
+   /// no vector where the comment side has none (20261221070001).
