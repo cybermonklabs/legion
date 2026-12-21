@@ -128,10 +128,16 @@ theorem moves_not_rule {s : State} {t : Task} (hm : SettleAttest.MovesOn s t) : 
     · rw [hm.1.2.1] at hw; exact absurd hw (by decide)
   · exact hm.2.1 ⟨h.1, h.2.2⟩
 
-/-- A rejoin at `k` keeps the rows of every task but its own. -/
+/-- A rejoin at `k` keeps the rows of every task but its own; a hold while a task verifies keeps all rows. -/
 theorem rowsKept_rejoin {x c : Stepping} {k : Nat} (h : RowsKept x k c)
-    (hT : (c.s.tasks.getD k default).id = (x.s.tasks.getD k default).id) (hr : RuleRejoins x k)
-    (hv : aTaskVerifies c.s.tasks = false) : RowsKept x (k + 1) (rejoinedFrom c k) := by
+    (hT : (c.s.tasks.getD k default).id = (x.s.tasks.getD k default).id) (hr : RuleRejoins x k) :
+    RowsKept x (k + 1) (rejoinedFrom c k) := by
+  cases hv : aTaskVerifies c.s.tasks
+  case true =>
+    rw [rejoinedFrom_verifying c k hv]
+    intro id hid p r
+    rw [held_rec c k]
+    exact h.succ id hid p r
   intro id hid p r
   have hne : (c.s.tasks.getD k default).id ≠ id := by
     rw [hT]; exact hid k (Nat.lt_succ_self k) hr
@@ -265,8 +271,8 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
           · rcases hr.2.2.2.1 with hp | ⟨hp, -⟩ <;> (unfold isDone; rw [hp]; decide)
           · unfold isDone; rw [hr.2.1.1]; decide
         refine ⟨⟨by rw [rejoinedFrom_tasks hcv', List.length_set, hlen], fun j hj => ?_,
-          finished_rejoin hF hkc hi hd hcv', hK.trans (keeps_rejoinedFrom hcv'),
-          rowsKept_rejoin hRK (by rw [hck, hFT]) ⟨hr, hok, hv⟩ hcv'⟩, fun h => absurd h hnm⟩
+          finished_rejoin hF hkc hi hd, hK.trans (keeps_rejoinedFrom hcv'),
+          rowsKept_rejoin hRK (by rw [hck, hFT]) ⟨hr, hok, hv⟩⟩, fun h => absurd h hnm⟩
         by_cases hjk : j = k
         · subst hjk
           have h1 : (rejoinedFrom c j).s.tasks.getD j default = Rejoined (c.s.tasks.getD j default) := by

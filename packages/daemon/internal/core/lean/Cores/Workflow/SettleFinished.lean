@@ -806,47 +806,6 @@ theorem rejoinedFrom_tasks {X : Stepping} {k : Nat} (hv : aTaskVerifies X.s.task
     (rejoinedFrom X k).s.tasks = X.s.tasks.set k (Rejoined (X.s.tasks.getD k default)) := by
   rw [(rejoinedFrom_quiet X k hv).1]
 
-/-- A rejoin of a task that implements nothing and is not done, while no task verifies, keeps a state finished. -/
-theorem finished_rejoin {c : Stepping} {k : Nat} (h : Finished c) (hk : k < c.s.tasks.length)
-    (hi : implements (c.s.tasks.getD k default) = false) (hd : isDone (c.s.tasks.getD k default) = false)
-    (hv : aTaskVerifies c.s.tasks = false) : Finished (rejoinedFrom c k) := by
-  obtain ⟨hS, l, hl⟩ := rejoinedFrom_quiet c k hv
-  have hR : RejoinI c.s.tasks (rejoinedFrom c k).s.tasks := by
-    rw [rejoinedFrom_tasks hv]
-    refine ⟨by simp, fun i => ?_⟩
-    by_cases hik : i = k
-    · subst hik
-      right; left
-      exact ⟨hi, hd, by simp [List.getD_eq_getElem?_getD, hk]⟩
-    · left
-      simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
-  have hrej : Rej c.s (rejoinedFrom c k).s := ⟨hR.le, by rw [hS], by rw [hS]⟩
-  have himp : ∀ j, (rejoinedFrom c k).s.tasks.getD j default ≠ c.s.tasks.getD j default →
-      implements (c.s.tasks.getD j default) = false := fun j hne => by
-    by_cases hjk : j = k
-    · subst hjk; exact hi
-    · exact absurd (by rw [rejoinedFrom_tasks hv]; simp [List.getD_eq_getElem?_getD,
-        List.getElem?_set_ne (Ne.symm hjk)]) hne
-  have hev : (rejoinedFrom c k).s.evidence = c.s.evidence := by rw [hS]
-  refine ⟨stable_rej hrej h.1, fun t ht hit hp a ha h1 h2 h4 => ?_, fun t ht hp => ?_⟩
-  · obtain ⟨i, hi', hv'⟩ := hR.mem ht
-    rcases hv' with rfl | ⟨-, -, rfl⟩ | ⟨hni, -, rfl⟩
-    · rw [hev] at ha
-      exact TellsIn.rejoin (h.2.1 _ (getD_mem hi') hit hp a ha h1 h2 h4) hR (by rw [hS]) (by rw [hS])
-        (by rw [hS]) (fun _ h => by rw [hS]; exact h)
-    · rw [rejoined_stepsPassed] at hp
-      exact absurd hp (by decide)
-    · exact absurd (hit.symm.trans hni) (by decide)
-  · obtain ⟨i, hi', hv'⟩ := hR.mem ht
-    rcases hv' with rfl | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩
-    · exact (h.2.2 _ (getD_mem hi') hp).mono ⟨l, hl⟩ (by rw [hS])
-        (inputsDone_rej hR.le _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
-    · exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
-    · have hA : ReadAsked (rejoinedFrom c k).effects (rejoinedFrom c k).s (c.s.tasks.getD i default) :=
-        (h.2.2 _ (getD_mem hi') hp).mono ⟨l, hl⟩ (by rw [hS])
-        (inputsDone_rej hR.le _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
-      exact hA
-
 /-- The hold of a holdable task that implements nothing, waiting for a verifying (`waitVerifying`), keeps a state
 finished: it changes only that task's wait, which no reader reads. -/
 theorem finished_waitVerifying {c : Stepping} {k : Nat} (h : Finished c)
@@ -883,6 +842,52 @@ theorem finished_waitVerifying {c : Stepping} {k : Nat} (h : Finished c)
     · exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
     · have hA : ReadAsked (waitVerifying c k).effects (waitVerifying c k).s (c.s.tasks.getD i default) :=
         (h.2.2 _ (getD_mem hi') hp).mono ⟨[], by rw [he, List.append_nil]⟩ (by rw [hs])
+        (inputsDone_rej hR.le _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
+      exact hA
+
+/-- A rejoin of a task that implements nothing and is not done keeps a state finished, including when it only holds
+the task while another task verifies. -/
+theorem finished_rejoin {c : Stepping} {k : Nat} (h : Finished c) (hk : k < c.s.tasks.length)
+    (hi : implements (c.s.tasks.getD k default) = false) (hd : isDone (c.s.tasks.getD k default) = false) :
+    Finished (rejoinedFrom c k) := by
+  cases hv : aTaskVerifies c.s.tasks
+  case true =>
+    rw [rejoinedFrom_verifying c k hv]
+    exact finished_waitVerifying h hi
+  obtain ⟨hS, l, hl⟩ := rejoinedFrom_quiet c k hv
+  have hR : RejoinI c.s.tasks (rejoinedFrom c k).s.tasks := by
+    rw [rejoinedFrom_tasks hv]
+    refine ⟨by simp, fun i => ?_⟩
+    by_cases hik : i = k
+    · subst hik
+      right; left
+      exact ⟨hi, hd, by simp [List.getD_eq_getElem?_getD, hk]⟩
+    · left
+      simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
+  have hrej : Rej c.s (rejoinedFrom c k).s := ⟨hR.le, by rw [hS], by rw [hS]⟩
+  have himp : ∀ j, (rejoinedFrom c k).s.tasks.getD j default ≠ c.s.tasks.getD j default →
+      implements (c.s.tasks.getD j default) = false := fun j hne => by
+    by_cases hjk : j = k
+    · subst hjk; exact hi
+    · exact absurd (by rw [rejoinedFrom_tasks hv]; simp [List.getD_eq_getElem?_getD,
+        List.getElem?_set_ne (Ne.symm hjk)]) hne
+  have hev : (rejoinedFrom c k).s.evidence = c.s.evidence := by rw [hS]
+  refine ⟨stable_rej hrej h.1, fun t ht hit hp a ha h1 h2 h4 => ?_, fun t ht hp => ?_⟩
+  · obtain ⟨i, hi', hv'⟩ := hR.mem ht
+    rcases hv' with rfl | ⟨-, -, rfl⟩ | ⟨hni, -, rfl⟩
+    · rw [hev] at ha
+      exact TellsIn.rejoin (h.2.1 _ (getD_mem hi') hit hp a ha h1 h2 h4) hR (by rw [hS]) (by rw [hS])
+        (by rw [hS]) (fun _ h => by rw [hS]; exact h)
+    · rw [rejoined_stepsPassed] at hp
+      exact absurd hp (by decide)
+    · exact absurd (hit.symm.trans hni) (by decide)
+  · obtain ⟨i, hi', hv'⟩ := hR.mem ht
+    rcases hv' with rfl | ⟨-, -, rfl⟩ | ⟨-, -, rfl⟩
+    · exact (h.2.2 _ (getD_mem hi') hp).mono ⟨l, hl⟩ (by rw [hS])
+        (inputsDone_rej hR.le _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
+    · exact absurd (show TaskRunning = TaskPassed from hp) (by decide)
+    · have hA : ReadAsked (rejoinedFrom c k).effects (rejoinedFrom c k).s (c.s.tasks.getD i default) :=
+        (h.2.2 _ (getD_mem hi') hp).mono ⟨l, hl⟩ (by rw [hS])
         (inputsDone_rej hR.le _) (fun hd' h' => by rw [← readStands_rej_done hrej himp _ hd']; exact h')
       exact hA
 
