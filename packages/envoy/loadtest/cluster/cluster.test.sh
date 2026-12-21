@@ -662,6 +662,15 @@ case $verb in
       # sign_in_issuer_place's read of Service stub-identity's cluster IP: FAKE_STUB_IDENTITY_IP, or
       # 10.96.0.77.
       *"get service stub-identity -o jsonpath={.spec.clusterIP}") printf '%s' "${FAKE_STUB_IDENTITY_IP-10.96.0.77}" ;;
+      # copy_load_state's read of Service postgres's run label: FAKE_PG_SERVICE_RUN, or the lock's
+      # run, as up labels the Service it applies.
+      *"get service postgres -o jsonpath={.metadata.labels.dispatch-loadtest/run}")
+        if [ -n "${FAKE_PG_SERVICE_RUN+set}" ]; then
+          printf '%s' "$FAKE_PG_SERVICE_RUN"
+        elif [ -f "$FAKE_DIR/lock.json" ]; then
+          jq -j '.data.run // ""' "$FAKE_DIR/lock.json"
+        fi
+        ;;
       *jsonpath*)
         # Before "-o json", since "-o jsonpath" holds "-o json" as a substring.
         # get pod -l job-name=runner -o jsonpath: the runner Job's pod name(s), from the file
@@ -2959,24 +2968,30 @@ no_credential_in_args() {
     # A log no call wrote cannot show a credential in a call, so the check would prove nothing.
     [ -s "$log" ] || fail "no call wrote $log, so no_credential_in_args can see no argument in it"
   done
-  # All six of the copy's secrets, as up made them; the Postgres password stands for the URL
-  # that holds it, whose rest is no secret, the account token is Dispatch's identity token that
-  # loadgen oidc-mint signed, and the stub-chat token is the answerer's stand-in's bearer. A
-  # state.json without one fails here, so no check below compares against nothing.
+  # All ten of the copy's secrets, as up made them, each string of each: the Postgres password
+  # stands for the URL that holds it, whose rest is no secret, the account token is Dispatch's
+  # identity token that loadgen oidc-mint signed, the stand-ins' tokens are their bearers (one
+  # for each project of stub-legion), the sign-in client's secret is stub-identity's, and the file
+  # store's account stands by the first line of its private key, the rest of that account being
+  # no secret. A state.json without one fails here, so no check below compares against nothing.
   while read -r name value; do
     [ -n "$value" ] || fail "$run_dir/state.json has no $name"
     for log in "$fake/kubectl.log" "$fake/jq-argv.log"; do
       ! grep -qF -- "$value" "$log" ||
         fail "a ${log##*/} call carries the copy's $name on its command line: $(grep -m1 -F -- "$value" "$log" | cut -c1-300)"
     done
-  done < <(jq -r '.secrets | to_entries[] | "\(.key) \(.value)"' "$run_dir/state.json")
-  [ "$(jq '.secrets | length' "$run_dir/state.json")" = 6 ] || fail "$run_dir/state.json does not hold the copy's six secrets"
+  done < <(jq -r '.secrets | to_entries[]
+    | if .key == "file_store_account" then "\(.key).private_key \(.value.private_key | split("\n")[1])"
+      elif (.value | type) == "object" then .key as $k | .value | to_entries[] | "\($k).\(.key) \(.value)"
+      else "\(.key) \(.value)" end' "$run_dir/state.json")
+  [ "$(jq -c '.secrets | keys' "$run_dir/state.json")" = '["account_token","dispatch_token","file_store_account","listener_token","pg_password","sign_in_client_secret","signing_key","stub_broker_token","stub_chat_token","stub_legion_tokens"]' ] ||
+    fail "$run_dir/state.json does not hold the copy's ten secrets: $(jq -c '.secrets | keys' "$run_dir/state.json")"
 }
 
-# up made the copy's six secrets and wrote them into state.json: no call of up carried one as an
+# up made the copy's ten secrets and wrote them into state.json: no call of up carried one as an
 # argument (the logs hold only up's calls here, since reset_fake ran before it).
 no_credential_in_args
-pass "up writes the copy's six secrets into state.json with no kubectl or jq call carrying one as an argument"
+pass "up writes the copy's ten secrets into state.json with no kubectl or jq call carrying one, or a string of one, as an argument"
 
 # Dispatch's identity at the copy's listener. applied_env NAME: the value of the first env entry
 # NAME up applied; configmap_doc KEY: the oidc-issuer ConfigMap's KEY as up applied it.
@@ -7980,12 +7995,25 @@ run_cluster copy --namespace "$ns" --private-projects none --multiple 1 --recove
 { ((RC != 0)) && grep -qF 'restored from a dump, whose snapshot the copy reads; it takes no --recovery-point' "$tmp/out"; } ||
   fail "copy took --recovery-point after a restore: $(cat "$tmp/out")"
 [ ! -s "$fake/guard-runs" ] || fail "a refused copy ran a target guard"
+# The guard is handed Service postgres's own run label and the lock's run id, each as Kubernetes
+# answers it, and a Service that carries no run label stops the copy before any guard runs.
+FAKE_PG_SERVICE_RUN='' run_cluster copy --namespace "$ns" --private-projects none --baseline-documents 130089 \
+  --baseline-comments 268870 --baseline-asks 13293 --run-start "$restore_start"
+{ ((RC != 0)) && grep -qF "copy: Service postgres's run label ('') and the lock dispatch-loadtest-lock's run id ('$run') in $ns must each be a run id" "$tmp/out"; } ||
+  fail "copy went on with a Service that carries no run label (exit $RC): $(cat "$tmp/out")"
+[ ! -s "$fake/guard-runs" ] || fail "a copy refused for the Service's missing run label ran a target guard"
+FAKE_PG_SERVICE_RUN=lt-another-run FAKE_GUARD=broker run_cluster copy --namespace "$ns" --private-projects none \
+  --baseline-documents 130089 --baseline-comments 268870 --baseline-asks 13293 --run-start "$restore_start"
+((RC != 0)) || fail "copy went on past a guard that refused: $(cat "$tmp/out")"
+grep -qF -- '-service-run lt-another-run -lock-run '"$run" "$fake/guard-runs" ||
+  fail "copy's guard was not handed the Service's own run label where it differs from the lock's: $(cat "$fake/guard-runs" 2>/dev/null)"
+rm -f "$fake/guard-runs"
 run_cluster copy --namespace "$ns" --private-projects none --baseline-documents 130089 --baseline-comments 268870 \
   --baseline-asks 13293 --run-start "$restore_start"
 ((RC == 0)) || fail "copy on the pod exited $RC: $(cat "$tmp/out")"
 # shellcheck disable=SC2016 # the runner's sh variable, as the recorded script holds it
-grep -qF 'copy -check-target -target incluster -dsn-file "$f" -namespace loadtest-test' "$fake/guard-runs" ||
-  fail "copy's guard on the pod is not -target incluster in the run's namespace: $(cat "$fake/guard-runs")"
+grep -qF 'copy -check-target -target incluster -dsn-file "$f" -namespace loadtest-test -service-run '"$run"' -lock-run '"$run" "$fake/guard-runs" ||
+  fail "copy's guard on the pod is not -target incluster in the run's namespace with the Service's and the lock's run read from Kubernetes: $(cat "$fake/guard-runs")"
 grep -qE "/work/loadgen copy -target incluster .* -multiple 0 -baseline-documents 130089 -baseline-comments 268870 -baseline-asks 13293 -max-multiple 7 -private-projects none -out /work/copy -copy-id $run -run-start $restore_start" "$fake/runner-starts" ||
   fail "the multiply on the pod does not choose its multiple from the three counts within the claim's multiple: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
 ! grep -q -- '-recovery-point' "$fake/runner-starts" || fail "a call on a restored dump carries -recovery-point"
@@ -7993,7 +8021,7 @@ grep -qE "/work/loadgen copy -target incluster .* -multiple 0 -baseline-document
   fail "state.json does not record a chosen multiple on the restored dump: $(jq -c .copy "$run_dir/state.json")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the copy on the pod exited $RC: $(cat "$tmp/out")"
-pass "copy on the copy's Postgres pod reads the restored dump's snapshot (refusing --recovery-point), guards -target incluster, and chooses its multiple from the three counts of 2026-12-01 within the multiple up sized the claim for"
+pass "copy on the copy's Postgres pod reads the restored dump's snapshot (refusing --recovery-point), guards -target incluster with Service postgres's run label and the lock's run id as kubectl reads them (stopping before the guard where the Service carries none), and chooses its multiple from the three counts of 2026-12-01 within the multiple up sized the claim for"
 }
 
 # ---- replay-mix (the mix replay against the Cloud SQL copy, and its arms) --------------------------

@@ -481,6 +481,8 @@ type copyCLIConfig struct {
 	instancePrefix    string
 	namespace         string
 	pgService         string
+	serviceRun        string
+	lockRun           string
 	multiple          int
 	baselineDocuments int64
 	baselineComments  int64
@@ -525,8 +527,10 @@ The source is the dump loadgen restore loaded into the target, whose snapshot mu
 for -target cloudsql, whose snapshot -recovery-point gives (required there). The copy refuses a
 table no copy rule names, and a copy whose chosen multiple leaves a kind below its floor.
 
-Use -dsn-file for the database credential. The in-cluster guard uses the
-KUBERNETES_SERVICE_HOST and KUBERNETES_SERVICE_PORT environment variables.
+Use -dsn-file for the database credential. The in-cluster guard reads the Postgres Service's run
+label and the lock's run id through the pod's ServiceAccount (KUBERNETES_SERVICE_HOST and
+KUBERNETES_SERVICE_PORT), or takes them from -service-run and -lock-run in a pod that mounts no
+token, as the run's runner pod does.
 copy.json records the copy's identity, source, multiple and its rule, size and preparation results.
 `)
 	fs.StringVar(&cfg.dsnFile, "dsn-file", "", "file holding the target Postgres DSN (required)")
@@ -540,6 +544,8 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.instancePrefix, "instance-prefix", "", "required Cloud SQL instance name prefix (required for -target cloudsql)")
 	fs.StringVar(&cfg.namespace, "namespace", "", "Kubernetes namespace of the copy's Postgres Service (required for -target incluster)")
 	fs.StringVar(&cfg.pgService, "pg-service", copyDefaultPGService, "Postgres Service name in -namespace (for -target incluster)")
+	fs.StringVar(&cfg.serviceRun, "service-run", "", "the dispatch-loadtest/run label of -pg-service, as the caller read it from Kubernetes, with -lock-run (for -target incluster from a pod that mounts no ServiceAccount token; with neither, the guard reads both through the pod's own token)")
+	fs.StringVar(&cfg.lockRun, "lock-run", "", "the run id of ConfigMap dispatch-loadtest-lock in -namespace, as the caller read it from Kubernetes, with -service-run")
 	fs.IntVar(&cfg.multiple, "multiple", 0, "corpus multiple m (>= 1), or 0 for the smallest at which every kind reaches its floor, which needs the three -baseline- flags")
 	fs.Int64Var(&cfg.baselineDocuments, "baseline-documents", 0, "documents created on or before 2026-12-01, read from production (130089 in dispatch://INFRA-7159/comment/e1bbd56e-5abe-4fe7-809a-47fd737d8dab); the floor of documents is ten times it (required with -multiple 0)")
 	fs.Int64Var(&cfg.baselineComments, "baseline-comments", 0, "comments created on or before 2026-12-01, read from production (268870 in that read); the floor of comments is ten times it (required with -multiple 0)")
@@ -709,8 +715,12 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 // buildCopyTargetFromConfig builds ONLY cloudsql or incluster targets from CLI flags.
 // There is intentionally no flag value that constructs a test target.
 func buildCopyTargetFromConfig(cfg copyCLIConfig, dsn string) (copyTarget, error) {
+	serviceRun, lockRun := strings.TrimSpace(cfg.serviceRun), strings.TrimSpace(cfg.lockRun)
 	switch strings.ToLower(strings.TrimSpace(cfg.target)) {
 	case "cloudsql":
+		if serviceRun != "" || lockRun != "" {
+			return nil, errors.New("-service-run and -lock-run are for -target incluster")
+		}
 		if strings.TrimSpace(cfg.instance) == "" {
 			return nil, errors.New("-instance is required for -target cloudsql")
 		}
@@ -735,11 +745,21 @@ func buildCopyTargetFromConfig(cfg copyCLIConfig, dsn string) (copyTarget, error
 		if strings.TrimSpace(cfg.namespace) == "" {
 			return nil, errors.New("-namespace is required for -target incluster")
 		}
-		return inClusterCopyTarget{
+		target := inClusterCopyTarget{
 			DSN:         dsn,
 			Namespace:   strings.TrimSpace(cfg.namespace),
 			ServiceName: strings.TrimSpace(cfg.pgService),
-		}, nil
+		}
+		switch {
+		case serviceRun == "" && lockRun == "":
+		case serviceRun == "" || lockRun == "":
+			return nil, errors.New("-service-run and -lock-run come together: the guard compares the Service's run label with the lock's run id")
+		default:
+			target.LookupRunLabels = func(context.Context, string, string) (inClusterRunLabels, error) {
+				return inClusterRunLabels{ServiceRun: serviceRun, LockRun: lockRun}, nil
+			}
+		}
+		return target, nil
 	default:
 		return nil, fmt.Errorf("unsupported -target %q: must be \"cloudsql\" or \"incluster\"", cfg.target)
 	}

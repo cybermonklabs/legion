@@ -3891,6 +3891,9 @@ COPY_DSN_ENV_PREFIX=${COPY_DSN_ENV_PREFIX%$'\n'}
 # pod is -target incluster in the run's namespace, and a database outside the pod is -target
 # cloudsql with the instance up named (the runner's DSN_INSTANCE), the production address the guard
 # refuses and the instance prefix it requires. "$f" and $DSN_INSTANCE are the runner sh's own.
+# The in-cluster guard holds Service postgres to the run that holds the lock; the runner pod mounts
+# no ServiceAccount token, so this shell reads the Service's run label and the lock's run id from
+# Kubernetes and the guard takes them as -service-run and -lock-run.
 copy_load_state() {
   if [ "$(state '.database // "incluster"')" = cloudsql ]; then
     CS_PROD_ADDRESS=$(state .cloudsql.prod_address)
@@ -3899,9 +3902,18 @@ copy_load_state() {
     COPY_TARGET='-target cloudsql -dsn-file "$f" -instance "$DSN_INSTANCE" -prod-address '"$CS_PROD_ADDRESS"' -instance-prefix '"$CS_INSTANCE_PREFIX"
     COPY_TARGET_NOTE="-target cloudsql, instance $(state .cloudsql.instance), prod-address $CS_PROD_ADDRESS, instance-prefix $CS_INSTANCE_PREFIX"
   else
+    local service_run lock lock_run v
+    service_run=$(kube get service postgres -o 'jsonpath={.metadata.labels.dispatch-loadtest/run}') ||
+      die "copy: kubectl could not read the run label of Service postgres in $NS"
+    lock=$(kube_lock_get)
+    lock_run=$(jq -r '.data.run // ""' <<<"$lock")
+    for v in "$service_run" "$lock_run"; do
+      [[ $v =~ ^[a-z0-9][a-z0-9-]*$ ]] ||
+        die "copy: Service postgres's run label ('$service_run') and the lock $LOCK's run id ('$lock_run') in $NS must each be a run id"
+    done
     # shellcheck disable=SC2016 # $f is the runner's sh variable
-    COPY_TARGET='-target incluster -dsn-file "$f" -namespace '"$NS"
-    COPY_TARGET_NOTE="-target incluster, the copy's Postgres pod"
+    COPY_TARGET='-target incluster -dsn-file "$f" -namespace '"$NS"' -service-run '"$service_run"' -lock-run '"$lock_run"
+    COPY_TARGET_NOTE="-target incluster, the copy's Postgres pod, Service run label $service_run, lock run $lock_run"
   fi
 }
 

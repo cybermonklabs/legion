@@ -324,6 +324,7 @@ go_test(
         "lockprobe_test.go",
         "locksampler_test.go",
         "locksampler_waitstart_test.go",
+        "log_restore_test.go",
         "logger_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
@@ -445,7 +446,9 @@ go_test(
         "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/cmd/listener",  # keep
         # The tests that derive their lists from the server read its Go source: the envoy module's,
-        # and the infra module's that renders production's settings.
+        # with its go.mod for the module path, and the infra module's that renders production's
+        # settings.
+        "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
         "//packages/envoy/infra/core:go_files",  # keep
         "//packages/envoy/infra/gcp:go_files",  # keep

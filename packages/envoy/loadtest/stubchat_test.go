@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const stubChatTestToken = "stub-chat-test-token"
@@ -40,8 +41,7 @@ const stubChatTestToken = "stub-chat-test-token"
 func stubChatAsk(t *testing.T, url, token, words string) (*going.Outcome, agentloop.Usage, []string, string) {
 	t.Helper()
 	var logged bytes.Buffer
-	defer slog.SetDefault(slog.Default())
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	defer logtest.Swap(t, slog.NewTextHandler(&logged, nil))()
 	pacer := modelpace.New(modelpace.Config{}).Join(modelpace.Share{
 		Deployment:      modelpace.Deployment{Kind: "endpoint", Host: "stub-chat", Name: "grok-4.7"},
 		TokensPerMinute: 1_000_000, StatesQuota: true,

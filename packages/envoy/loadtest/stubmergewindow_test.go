@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"log/slog"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // stubMergeWindowSHA is a full commit SHA of n's last hex digit repeated, distinct for n < 16.
@@ -137,8 +137,7 @@ func writeStubSample(t *testing.T, day, source string, lines ...any) string {
 // it before it answers the server's client.
 func TestStubMergeWindowReadsTheWorkersOwnLines(t *testing.T) {
 	var logged bytes.Buffer
-	defer slog.SetDefault(slog.Default())
-	slog.SetDefault(slog.New(logging.NewCloudHandler(&logged)))
+	logtest.SetDefault(t, logging.NewCloudHandler(&logged))
 	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), "file://"+t.TempDir(), 1))
 	t.Cleanup(worker.Close)
 	_, _ = conflicts.NewClient(worker.URL, worker.Client()).Conflicts(context.Background(), conflicts.Request{
