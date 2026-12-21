@@ -358,7 +358,7 @@ const OMP_LEGION_TOOL_SCHEMA = {
     defect: { type: "string" },
     head: { type: "string" },
     check: { type: "string" },
-    status: { type: "string", enum: ["todo", "backlog", "icebox"] },
+    status: { type: "string", enum: ["todo", "icebox"] },
     sequence: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     phase: { type: "string", enum: [...LEGION_PHASES] },
     settings: { type: "boolean" },
