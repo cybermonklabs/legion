@@ -2,7 +2,6 @@ package mergewindow
 
 import (
 	"context"
-	"slices"
 	"sync"
 )
 
@@ -55,25 +54,6 @@ type BotFacts struct {
 type BotTake struct {
 	Take   bool
 	Unread string
-}
-
-// ApprovalSubject is whether p, of s, is a pull request the window judged before it judged every
-// one of a bot repository: not a draft, and queued or holding the approval evidence its
-// repository's mode reads (approvalEvidence). The merge bot records its groups of these alone, as
-// it did then, so an unapproved pull request, which the bot cannot take, adds no left-out entry to
-// each group it records.
-func ApprovalSubject(s Snapshot, p PullRequest) bool {
-	return !p.Draft && (p.Queued || approvalEvidence(s.ApprovalCheck.CheckMode(s.RequiredChecks), p))
-}
-
-// approvalEvidence is whether p holds the approval evidence its repository's mode reads, or that
-// evidence was not read: in check mode (checkMode) checkEvidence, in review mode a standing
-// approval at any commit or its reviews not read.
-func approvalEvidence(checkMode bool, p PullRequest) bool {
-	if checkMode {
-		return checkEvidence(p)
-	}
-	return len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews)
 }
 
 // botTakes asks the merge bot whether it would take each pull request of w that may hold others by

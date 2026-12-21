@@ -102,6 +102,7 @@ func Build(in Input) Group {
 	}
 	lowers := lowerLayers(in.Evaluation)
 	trunks := mergewindow.Trunks(in.Snapshot)
+	bases := mergewindow.BaseHeads(in.Snapshot)
 	uppers := upperLayers(trunks, admitted)
 	ready := make(map[int]bool, len(ordered))
 	decided := make(map[int]bool, len(ordered))
@@ -139,7 +140,7 @@ func Build(in Input) Group {
 				admission.Kind = mergewindow.Free
 			}
 		}
-		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.Rules.CheckApps, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
+		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.DefaultBranch, bases[pr.BaseRef])
 		if !readiness.Ready {
 			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact}
 			if out.Reason == LeftOutWaitsForLayer {

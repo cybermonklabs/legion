@@ -64,6 +64,7 @@ func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewi
 
 func placePersonOrders(in Input, ordered []mergewindow.Admission, prs map[int]mergewindow.PullRequest) []mergewindow.Admission {
 	eligible := make(map[int]PersonOrderPlacement, len(in.PersonOrders))
+	bases := mergewindow.BaseHeads(in.Snapshot)
 	for _, a := range ordered {
 		order, ok := in.PersonOrders[a.Number]
 		pr, found := prs[a.Number]
@@ -71,7 +72,7 @@ func placePersonOrders(in Input, ordered []mergewindow.Admission, prs map[int]me
 			continue
 		}
 		a.Kind = mergewindow.Free
-		if Ready(pr, a, in.Results[a.Number], in.Snapshot.RequiredChecks, in.Snapshot.Rules.CheckApps, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck).Ready {
+		if Ready(pr, a, in.Results[a.Number], in.Snapshot.DefaultBranch, bases[pr.BaseRef]).Ready {
 			eligible[a.Number] = order
 		}
 	}

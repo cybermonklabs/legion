@@ -138,7 +138,7 @@ func (startup *startupState) startGitHubLoops() {
 		botRepos := slices.DeleteFunc(slices.Clone(mergeWindow), func(repo string) bool { return boot.MergeBotModes.Of(repo) == mergebot.ModeOff })
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), windowRecords, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(botRepos).WithGitHubReadiness(botRepos)
+			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow)
 		// The repair pass stamps a repository's read time only while every message of the window's
 		// stream has been delivered to the delivery durable's holder (delivery.WindowEventFeed); with
 		// no NATS no event reaches the window, and only a cold start stamps it.

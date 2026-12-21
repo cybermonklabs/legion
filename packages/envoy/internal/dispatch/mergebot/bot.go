@@ -429,10 +429,6 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	if latest > seen.evaluation.Judgement {
 		return true
 	}
-	// The window judges every open pull request of a bot repository (spec R12); the group is
-	// built from the ones it judged before, so an unapproved pull request, which Ready refuses,
-	// adds no left-out entry to every group of the day (mergewindow.ApprovalSubject).
-	seen.evaluation.Admissions = approvalSubjects(seen.snapshot, seen.evaluation.Admissions)
 	id, err := uuid.NewV7()
 	if err != nil {
 		log.Error("dispatch: merge bot: make a group id", "error", err)
@@ -492,23 +488,6 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	return true
 }
 
-// approvalSubjects is each of admissions whose pull request is an approval subject of s
-// (mergewindow.ApprovalSubject), in their order; a new slice, so the evaluation the bot keeps is
-// unchanged.
-func approvalSubjects(s mergewindow.Snapshot, admissions []mergewindow.Admission) []mergewindow.Admission {
-	prs := make(map[int]mergewindow.PullRequest, len(s.PullRequests))
-	for _, p := range s.PullRequests {
-		prs[p.Number] = p
-	}
-	kept := make([]mergewindow.Admission, 0, len(admissions))
-	for _, a := range admissions {
-		if p, held := prs[a.Number]; !held || mergewindow.ApprovalSubject(s, p) {
-			kept = append(kept, a)
-		}
-	}
-	return kept
-}
-
 // issueResults is the issue results Build needs of seen's admission list: those of each pull
 // request that every other fact of Ready admits, since Ready asks the results last and no other
 // pull request's are read. In stage and land mode, while the ruleset does not require Legion
@@ -527,7 +506,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 		if order, ok := orders[admission.Number]; ok && liftsHold(seen.evaluation, admission, order) {
 			admission.Kind = mergewindow.Free
 		}
-		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
+		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.DefaultBranch, bases[pr.BaseRef]).Ready {
 			continue
 		}
 		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef], seen.snapshot.RequiredChecks)

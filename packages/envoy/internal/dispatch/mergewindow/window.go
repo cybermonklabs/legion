@@ -28,8 +28,9 @@ import (
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
-	Rules                        BranchRules `json:",omitzero"`
-	BotHeadChecks                bool        `json:",omitempty"`
+	Rules                        BranchRules       `json:",omitzero"`
+	BotHeadChecks                bool              `json:",omitempty"`
+	Producer                     AdmissionProducer `json:",omitzero"`
 	ApprovalCheck                ApprovalCheck
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
@@ -203,10 +204,7 @@ const maxChain = 30
 // window holds a snapshot's pull requests in number order, with the facts and effective ranks
 // the rule reads. The evaluator uses one window for both the questions and the verdicts.
 type window struct {
-	s Snapshot
-	// checkMode is whether the snapshot's repository takes its approval from the approval check
-	// (ApprovalCheck.CheckMode), read once from the snapshot.
-	checkMode  bool
+	s          Snapshot
 	prs        []PullRequest
 	readiness  []Readiness
 	trunk      []string
@@ -233,21 +231,13 @@ type window struct {
 func newWindow(s Snapshot) *window {
 	prs := slices.Clone(s.PullRequests)
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
-	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), trunk: make([]string, len(prs)),
+	w := &window{s: s, prs: prs, readiness: make([]Readiness, len(prs)), trunk: make([]string, len(prs)),
 		trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
 		sources: make([][]int, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
 	byHeadRef := layersByHeadRef(prs)
-	required := s.RequiredChecks
-	if s.BotHeadChecks {
-		required = RequiredHeadChecks(required)
-	}
+	bases := BaseHeads(s)
 	for i, p := range prs {
-		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
-		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {
-			if name, failed := FirstUnsuccessfulCheck(p, required, s.Rules.CheckApps); failed {
-				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))]}
-			}
-		}
+		w.readiness[i] = WindowReadiness(p, bases[p.BaseRef], s.Producer)
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.sources[i] = []int{i}
@@ -445,38 +435,14 @@ func (w *window) walk(i int, byHeadRef map[string]int) ([]int, map[int]bool) {
 	return layers, reach
 }
 
-// subject is whether pull request i gets a verdict: open, not a draft, landing on the default
-// branch or a trunk not read, and, for a repository with no bot facts (Snapshot.Bot), with the
-// approval evidence its repository's mode reads (approvalEvidence) or a place in the queue. A
-// repository whose bot mode is not off judges each such pull request, ready or not (spec R12),
-// since its verdict decides whether its CI tests. In review mode a pull request whose reviews were
-// not read may hold an approval no read has returned yet, so it gets a verdict, Not judged while
-// Ready answers its reviews unread, rather than leave a head it shares to the verdicts of the
-// others alone; and its state is not read (unread), so a lower-ranked pull request whose change
-// conflicts with it gets no new success. That holds unless GitHub answers it CONFLICTING at its
-// head and base: outside the queue, Ready refuses it on that conflict before it reads its reviews
-// (ApprovalReadiness), so it holds nothing, and a lower-ranked pull request whose change conflicts
-// with it can get a success.
+// subject names the pull requests whose window publishes a verdict. The bot's window
+// publishes even for unlinked or not-ready pull requests.
 func (w *window) subject(i int) bool {
 	p := w.prs[i]
-	if !p.Queued && (p.Draft || w.s.Bot == nil && !w.approvalEvidence(p)) {
-		return false
+	if w.s.Bot != nil {
+		return !p.Draft
 	}
-	return w.mayLandOnDefault(i)
-}
-
-// approvalEvidence is whether p holds the approval evidence its repository's mode reads, or that
-// evidence was not read (the package's approvalEvidence, in w's mode).
-func (w *window) approvalEvidence(p PullRequest) bool {
-	return approvalEvidence(w.checkMode, p)
-}
-
-// checkEvidence is the approval evidence of a pull request in check mode, as a standing approval
-// at any commit is in review mode: a run of the approval check read at Head
-// (PullRequest.ApprovalCheck), whatever its App or conclusion, which Ready judges, or that check
-// not read.
-func checkEvidence(p PullRequest) bool {
-	return p.ApprovalCheck != nil || slices.Contains(p.Unread, UnreadApprovalCheck)
+	return w.mayLandOnDefault(i) && (p.Queued || (!p.Draft && (w.readiness[i].Ready || w.readiness[i].Unread != "")))
 }
 
 // mayLandOnDefault is whether pull request i lands on the default branch or a trunk not read.
@@ -538,12 +504,10 @@ func (w *window) inFlight(i int) bool {
 // unread is whether pull request i may hold lower ones but a fact that says so was not read:
 // its readiness names one, it is ready on a trunk not read, it is a ready layer on the default
 // branch whose stack shows no run now (stackUnread), or the merge bot could not read whether it
-// would take it (botUnread). A pull request with no queue place and no approval evidence of its
-// repository's mode (approvalEvidence: in review mode a standing approval, in check mode a run of
-// the approval check), neither of them unread, cannot be ready, whatever else is unread.
+// would take it (botUnread). A draft outside the queue cannot become a holder.
 func (w *window) unread(i int) bool {
 	p := w.prs[i]
-	maybe := p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)
+	maybe := !p.Draft || p.Queued || QueuePlaceUnread(p)
 	return maybe && (w.readiness[i].Unread != "" ||
 		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != ""
 }

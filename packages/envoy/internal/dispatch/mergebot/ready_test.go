@@ -343,44 +343,45 @@ func TestMergeBotUsesTheWindowsApprovalCheckAndStillRequiresStrictSuccesses(t *t
 	}
 }
 
-func TestReadyMainRequiredPrivateNamesIsCheckedByWindow(t *testing.T) {
-	pull := readyPull(7, 1)
-	pull.SuccessfulChecks = []string{"ci-ok", "pr-title"}
-	pull.PassedChecks = []string{"ci-ok", "pr-title"}
-	pull.Mergeable = mergewindow.MergeableUnknown
-	required := []string{"ci-ok", "pr-title", "private-names"}
-	got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, nil, "main", mergewindow.ApprovalCheck{})
-	if got.Reason != mergebot.LeftOutCheckNotPassed || got.Check != "private-names" {
-		t.Fatalf("main-based missing private-names must be refused before mergeability: %+v", got)
-	}
-}
-
 func TestMergeBotReadyRequiresEveryRulesetCheckAtTheHead(t *testing.T) {
 	pull := readyPull(7, 1)
-	pull.SuccessfulChecks = []string{"ci-ok"}
-	required := []string{"ci-ok", "pr-title"}
-	got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, nil, "main", mergewindow.ApprovalCheck{})
-	if got.Reason != mergebot.LeftOutCheckNotPassed || got.Check != "pr-title" {
+	pull.GitHubReadiness = &mergewindow.GitHubReadiness{
+		Head: pull.Head, BaseRef: botBranch, Base: botBaseSHA, Review: "APPROVED", Conflict: mergewindow.MergeableYes,
+		Rules: &mergewindow.GitHubReadinessRules{
+			Ref: botBranch, Required: []string{"ci-ok", "pr-title"}, Checks: mergewindow.BranchRules{Read: true},
+		},
+		HeadChecks: &mergewindow.GitHubReadinessChecks{
+			Commit: pull.Head, Contexts: []mergewindow.GitHubCheckEvidence{{Name: "ci-ok", Run: 1, State: "COMPLETED", Conclusion: "SUCCESS"}},
+		},
+		MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "test-merge"},
+	}
+	read := func() mergebot.Readiness {
+		return mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, botBranch, botBaseSHA)
+	}
+	if got := read(); got.Reason != mergebot.LeftOutCheckNotPassed || got.Check != "pr-title" {
 		t.Fatalf("missing pr-title: got %+v", got)
 	}
-	pull.SuccessfulChecks = append(pull.SuccessfulChecks, "pr-title")
-	if got = mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, required, nil, "main", mergewindow.ApprovalCheck{}); !got.Ready {
+	h := pull.GitHubReadiness.HeadChecks
+	h.Contexts = append(h.Contexts, mergewindow.GitHubCheckEvidence{Name: "pr-title", Run: 2, State: "COMPLETED", Conclusion: "SUCCESS"})
+	if got := read(); !got.Ready {
 		t.Fatalf("every ruleset check passed: got %+v", got)
 	}
-	pull.SuccessfulChecks = nil
-	if got = mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, nil, nil, "main", mergewindow.ApprovalCheck{}); !got.Ready {
-		t.Fatalf("a ruleset of no checks asks none: got %+v", got)
+	pull.GitHubReadiness.Rules.Required = nil
+	if got := read(); !got.Ready {
+		t.Fatalf("a complete rules read with no checks asks none: got %+v", got)
 	}
 }
 
 func TestReadyRefusesAnUnreadDefaultBranch(t *testing.T) {
 	pull := readyPull(7, 1)
-	pull.SuccessfulChecks = append(pull.SuccessfulChecks, "private-names")
-	got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, nil, nil, "", mergewindow.ApprovalCheck{})
-	if got.Reason != mergebot.LeftOutFactNotRead || got.Fact != "default_branch" {
+	pull.GitHubReadiness = &mergewindow.GitHubReadiness{
+		Head: pull.Head, BaseRef: botBranch, Base: botBaseSHA, Review: "APPROVED", Conflict: mergewindow.MergeableYes,
+		Rules: &mergewindow.GitHubReadinessRules{Ref: botBranch, Checks: mergewindow.BranchRules{Read: true}},
+	}
+	if got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, "", botBaseSHA); got.Reason != mergebot.LeftOutFactNotRead || got.Fact != "default_branch" {
 		t.Fatalf("unread default branch: got %+v", got)
 	}
-	if got = mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, nil, nil, "main", mergewindow.ApprovalCheck{}); !got.Ready {
+	if got := mergebot.Ready(pull, freeAdmission(pull), mergebot.IssueResults{Read: true}, botBranch, botBaseSHA); !got.Ready {
 		t.Fatalf("known default branch: got %+v", got)
 	}
 }
