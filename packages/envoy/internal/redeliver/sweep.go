@@ -463,6 +463,11 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 	// (outcomeNotRecorded). The sweep reads the records the index says are due in its window, and
 	// acts on them after the head, which decides the newest deliveries first, less those it
 	// decided.
+	//
+	// While a backlog waits, the head and the OK attempts take at most half the page cap
+	// (atBacklogShare), and the backlog the rest, so a burst of failures in the head cannot take
+	// every page of every sweep; a head the share cuts short leaves the progress where it was
+	// (advance), so the next sweep's head reads its pages again.
 	unlisted, indexEntries, err := s.openDue(floor, now)
 	run.report.IndexEntries = indexEntries
 	if err != nil {

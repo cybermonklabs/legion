@@ -284,6 +284,17 @@ func (r *sweepRun) atPageCap() bool {
 	return r.report.ListingRequests >= r.maxListingPages()
 }
 
+// atBacklogShare is a sweep holding a stretch an earlier sweep left unfinished (backlog) whose
+// head or listing of OK attempts, read before the backlog, has taken its share of the cap: half
+// the cap, and at least one page. A head after a cut reads again every failure newer than the cut
+// sweep's start less cursorOverlap, and a burst there could otherwise take the whole cap of every
+// sweep with failures already decided and leave the backlog unread until the burst left the head.
+// A head this share cuts short records nothing of its progress (advance), so the next sweep's head
+// reads its pages again, and the backlog, read on from its own link, is the one stretch owed.
+func (r *sweepRun) atBacklogShare(seg segment) bool {
+	return r.backlog != nil && (seg.head || seg.answers) && r.report.ListingRequests >= max(1, r.maxListingPages()/2)
+}
+
 // resume takes up the progress the bucket holds for a sweep whose head is head. It keeps as the
 // backlog the stretches an earlier sweep left unfinished, read as one from the newest one's page
 // down past the end of each (segment.ends): below the oldest bound and, where a stretch names a
@@ -335,7 +346,7 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 	}
 	unfinished := false
 	for {
-		if r.halted() || r.atDecisionCap() || r.atPageCap() {
+		if r.halted() || r.atDecisionCap() || r.atPageCap() || r.atBacklogShare(seg) {
 			r.report.Complete = false
 			return false, nil
 		}
@@ -597,6 +608,12 @@ func (r *sweepRun) advance(seg segment, finished bool, next string, ended bool) 
 		owed = []stretch{seg.owedFrom(next)}
 	}
 	if seg.head {
+		if r.backlog != nil && !ended {
+			// A head read while a backlog waits moves the progress only at its end, so a head the
+			// cap or its share cuts short leaves the progress where it was, its pages read again by
+			// the next sweep's head, and the progress owes the backlog alone.
+			return
+		}
 		r.headAdvanced = true
 		r.progress.At = r.now
 		if r.judged != nil {
