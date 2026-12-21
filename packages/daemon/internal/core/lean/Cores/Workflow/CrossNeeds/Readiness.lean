@@ -80,6 +80,9 @@ def InputProof.revision (proof : InputProof) : String :=
 def requiredMilestone (ownMerge attests : Bool) : Milestone :=
   if ownMerge && !attests then .ownMain else .lastPass
 
+def attestsTask (attests : List TaskRef) (ref : TaskRef) : Bool :=
+  attests.any fun target => decide (target = ref)
+
 def selectedFacts (s : State) (ref : SelectedRef) : Option TaskFacts :=
   (s.find? fun row => decide (row.selected.task = ref.task)).filter fun row =>
     decide (row.selected = ref ∧ row.availability = .active)
@@ -88,13 +91,15 @@ private def currentPass (row : TaskFacts) (p : FinalPass) : Prop :=
   p.revision ≠ "" ∧ p.revision = row.workRevision ∧ p.attempt = row.finalAttempt
 
 private instance (row : TaskFacts) (p : FinalPass) : Decidable (currentPass row p) :=
-  inferInstanceAs (Decidable (_ ∧ _ ∧ _))
+  inferInstanceAs (Decidable (p.revision ≠ "" ∧ p.revision = row.workRevision ∧
+    p.attempt = row.finalAttempt))
 
 private def currentMain (row : TaskFacts) (p : MainMerge) : Prop :=
   p.proofRevision ≠ "" ∧ p.proofRevision = row.workRevision ∧ p.containingRevision ≠ ""
 
 private instance (row : TaskFacts) (p : MainMerge) : Decidable (currentMain row p) :=
-  inferInstanceAs (Decidable (_ ∧ _ ∧ _))
+  inferInstanceAs (Decidable (p.proofRevision ≠ "" ∧ p.proofRevision = row.workRevision ∧
+    p.containingRevision ≠ ""))
 
 def milestoneEvidence (row : TaskFacts) : Milestone → Option Evidence
   | .lastPass => (row.lastPass.filter fun p => decide (currentPass row p)).map Evidence.lastPass
@@ -111,12 +116,12 @@ theorem milestone_exact (row : TaskFacts) (kind : Milestone) (evidence : Evidenc
 
 def proveNeed (s : State) (attests : List TaskRef) (ref : SelectedRef) : Option InputProof :=
   (selectedFacts s ref).bind fun row =>
-    (milestoneEvidence row (requiredMilestone row.ownMerge (decide (ref.task ∈ attests)))).map
+    (milestoneEvidence row (requiredMilestone row.ownMerge (attestsTask attests ref.task))).map
       (InputProof.mk ref row.repository)
 
 def Proves (s : State) (attests : List TaskRef) (ref : SelectedRef) (proof : InputProof) : Prop :=
   ∃ row, selectedFacts s ref = some row ∧ proof.selected = ref ∧ proof.repository = row.repository ∧
-    Holds row (requiredMilestone row.ownMerge (decide (ref.task ∈ attests))) proof.evidence
+    Holds row (requiredMilestone row.ownMerge (attestsTask attests ref.task)) proof.evidence
 
 theorem proveNeed_exact (s : State) (attests : List TaskRef) (ref : SelectedRef) (p : InputProof) :
     proveNeed s attests ref = some p ↔ Proves s attests ref p := by
@@ -156,7 +161,12 @@ theorem needsDone_exact (s : State) (task : Task) (ps : List InputProof) :
 private theorem vector_exists (s : State) (attests : List TaskRef) (ns : List SelectedRef) :
     (∃ ps, VectorOf s attests ns ps) ↔ ∀ n ∈ ns, ∃ p, Proves s attests n p := by
   induction ns with
-  | nil => exact ⟨fun _ _ h => nomatch h, fun _ => ⟨[], trivial⟩⟩
+  | nil =>
+    constructor
+    · intro _ _ h
+      cases h
+    · intro _
+      exact ⟨[], trivial⟩
   | cons n ns ih =>
     constructor
     · rintro ⟨ps, h⟩ ref href
@@ -199,23 +209,33 @@ theorem first_start_exact (s : State) (task : Task) (gates : LocalGates) (ticket
       VectorOf s task.attests task.needs ticket.inputs := by
   simp [firstStart, needsDone_exact]
 
+theorem enqueue_exact (s : State) (task : Task) (gates : LocalGates) (ticket : Ticket) :
+    enqueue s task gates = some ticket ↔ gates.enqueueOpen = true ∧
+      task.selected = ticket.subject ∧ task.repository = ticket.repository ∧
+      VectorOf s task.attests task.needs ticket.inputs := by
+  cases ticket
+  by_cases h : gates.enqueueOpen <;> simp [enqueue, h, needsDone_exact, and_comm, and_left_comm]
+
 theorem first_start_requires_every_need {s : State} {task : Task} {g : LocalGates} {ticket : Ticket}
     (h : firstStart s task g ticket = true) : ∀ n ∈ task.needs, ∃ p, Proves s task.attests n p :=
   (vector_exists s task.attests task.needs).mp ⟨ticket.inputs, (first_start_exact s task g ticket).mp h |>.2.2.2⟩
 
-theorem needs_frame (s s' : State) (task : Task)
-    (h : ∀ n ∈ task.needs, selectedFacts s n = selectedFacts s' n) :
-    needsDone s task = needsDone s' task := by
-  unfold needsDone
-  generalize hs : task.needs = ns at h ⊢
+private theorem collect_frame (s s' : State) (attests : List TaskRef) (ns : List SelectedRef)
+    (h : ∀ n ∈ ns, selectedFacts s n = selectedFacts s' n) :
+    collect s attests ns = collect s' attests ns := by
   induction ns with
   | nil => rfl
   | cons n ns ih =>
-    change (proveNeed s task.attests n).bind _ = (proveNeed s' task.attests n).bind _
-    have hn : proveNeed s task.attests n = proveNeed s' task.attests n := by
+    change (proveNeed s attests n).bind _ = (proveNeed s' attests n).bind _
+    have hn : proveNeed s attests n = proveNeed s' attests n := by
       unfold proveNeed
       rw [h n List.mem_cons_self]
     rw [hn, ih (fun ref hm => h ref (List.mem_cons_of_mem _ hm))]
+
+theorem needs_frame (s s' : State) (task : Task)
+    (h : ∀ n ∈ task.needs, selectedFacts s n = selectedFacts s' n) :
+    needsDone s task = needsDone s' task :=
+  collect_frame s s' task.attests task.needs h
 
 theorem ready_noninterference (s s' : State) (task : Task) (g : LocalGates) (ticket : Ticket)
     (h : ∀ n ∈ task.needs, selectedFacts s n = selectedFacts s' n) :
@@ -227,7 +247,7 @@ theorem proving_identity {s : State} {attests : List TaskRef} {n : SelectedRef} 
       p.selected = n ∧ p.repository = row.repository ∧ p.revision = row.workRevision := by
   obtain ⟨row, hs, hn, hr, he⟩ := (proveNeed_exact s attests n p).mp h
   refine ⟨row, hs, hn, hr, ?_⟩
-  cases hm : requiredMilestone row.ownMerge (decide (n.task ∈ attests)) <;>
+  cases hm : requiredMilestone row.ownMerge (attestsTask attests n.task) <;>
     cases hp : p.evidence <;> simp [hm, hp, Holds, currentPass, currentMain] at he <;>
     simpa [InputProof.revision, hp] using he.2.2.1
 
@@ -243,5 +263,10 @@ theorem repository_partition (repository : String) (ps : List InputProof) (p : I
     (p ∈ sameRepositoryInputs repository ps ↔ p ∈ ps ∧ p.repository = repository) ∧
     (p ∈ otherRepositoryInputs repository ps ↔ p ∈ ps ∧ p.repository ≠ repository) := by
   simp [sameRepositoryInputs, otherRepositoryInputs]
+
+theorem foreign_proof_not_local {repository : String} {ps : List InputProof} {p : InputProof}
+    (h : p ∈ otherRepositoryInputs repository ps) : p ∉ sameRepositoryInputs repository ps :=
+  fun same => ((repository_partition repository ps p).2.mp h).2
+    ((repository_partition repository ps p).1.mp same).2
 
 end Workflow.CrossNeeds

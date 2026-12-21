@@ -16,6 +16,7 @@ Lean proves the core's theorems over the copy.
 - `Cores/<Core>/`: one core's copy: its types, their `Wire` and `Mark` instances, its step, its `Link` module, its theorems and its planted faults.
 - `entries/<id>.json`: one file per step entry, which `cores.bzl` makes the targets `<id>_archive`, `<id>_link`, `<id>_test`, `<id>_seeded_test` and `<id>_fuzz_test` of (`step-workflow` gives `step_workflow_test`); `BUILD.bazel`'s `go_tests` names the Go test targets of each entry's `go.packages`.
 - `entries/models/<id>.json`: one file per Lean model that has no Go copy to compare, such as the issue tree's (`Cores/Tree`): its `id` and its `lean.modules`. `models_test` holds every model's modules built, so a broken proof or `#guard_msgs` line fails it; no model entry at all fails it as UNKNOWN.
+  The qualified-needs model (`Cores/Workflow/CrossNeeds.lean`) takes resolved task references and checks the complete composition before activation. It is not wired into the workflow step.
 - `entries/harness/harness.json`: the harness every copy links: its `lean.modules`, its `lean.archive` and its `go.packages`, which `harness_test` runs.
 - `modules.bzl`: every module and what it imports, and each entry's modules, which `leancores` writes from the Lean files' imports and the entry files (`go run ./internal/core/lean/leancores generate`, in `packages/daemon`); `leancores_test` fails while it is stale, so no BUILD line names a module.
 - `cores.bzl`, `lean-module.sh` and `entry-test.sh`: the Bazel targets, below.

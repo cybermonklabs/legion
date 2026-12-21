@@ -57,7 +57,7 @@ private def lastGroup (ref : TaskRef) (groups : List (List String)) : List Event
 
 private def needEvent (tasks : Composition) (consumer : Task) (need : SelectedRef) : Event :=
   let own := (planTaskOf tasks need.task).any (mergesByItself tasks)
-  match requiredMilestone own (decide (need.task ∈ consumer.attests)) with
+  match requiredMilestone own (attestsTask consumer.attests need.task) with
   | .lastPass => .lastPass need.task
   | .ownMain => .ownMerge need.task
 
@@ -157,25 +157,24 @@ private theorem checks_refusal (tasks : Composition) {x : Validation}
 
 theorem accepted_acyclic (tasks : Composition) (h : validate tasks = .accepted) :
     WaitGraph.Acyclic (waitGraph tasks) := by
-  unfold validate at h
-  split at h
-  · rename_i x hx
-    exact ((checks_refusal tasks hx).1 h).elim
-  · split at h
-    · assumption
-    · contradiction
+  cases hc : checkComposition tasks with
+  | some x => exact ((checks_refusal tasks hc).1 (by simpa [validate, hc] using h)).elim
+  | none =>
+    cases hg : WaitGraph.validate (waitGraph tasks) with
+    | acyclic proof => exact proof
+    | cycle c => simp [validate, hc, hg] at h
 
 theorem refused_cycle_real (tasks : Composition) (root : Event) (tail : List Event)
     (h : validate tasks = .cycle root tail) :
     tail ≠ [] ∧ WaitGraph.Walk (waitGraph tasks) root tail root := by
-  unfold validate at h
-  split at h
-  · rename_i x hx
-    exact ((checks_refusal tasks hx).2 root tail h).elim
-  · split at h
-    · contradiction
-    · rename_i c
-      obtain ⟨rfl, rfl⟩ := Validation.cycle.inj h
+  cases hc : checkComposition tasks with
+  | some x => exact ((checks_refusal tasks hc).2 root tail (by simpa [validate, hc] using h)).elim
+  | none =>
+    cases hg : WaitGraph.validate (waitGraph tasks) with
+    | acyclic proof => simp [validate, hc, hg] at h
+    | cycle c =>
+      have he : Validation.cycle c.root c.tail = .cycle root tail := by simpa [validate, hc, hg] using h
+      obtain ⟨rfl, rfl⟩ := Validation.cycle.inj he
       exact ⟨c.nonempty, c.walk⟩
 
 structure StoredComposition where

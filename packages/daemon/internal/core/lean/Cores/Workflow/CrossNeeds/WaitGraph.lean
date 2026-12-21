@@ -2,7 +2,7 @@ import Std
 
 namespace Workflow.CrossNeeds.WaitGraph
 
-variable {Vertex : Type} [DecidableEq Vertex]
+variable {Vertex : Type}
 
 abbrev Graph (Vertex : Type) := List (Vertex × Vertex)
 
@@ -51,6 +51,8 @@ private theorem avoids_removed {g : Graph Vertex} {vertices : List Vertex} {v a 
     rcases List.mem_cons.mp hv with rfl | hv
     · exact noIncoming a ha edge
     · exact ih (ht b List.mem_cons_self) (fun x hm => ht x (List.mem_cons_of_mem _ hm)) hv
+
+variable [DecidableEq Vertex]
 
 private def remove (v : Vertex) (vs : List Vertex) : List Vertex :=
   vs.filter fun x => decide (x ≠ v)
@@ -107,9 +109,9 @@ private def findCycle (g : Graph Vertex) (vs : List Vertex)
     (bound : pool.length ≤ fuel) : Cycle g :=
   let incoming := fun p => decide ((p, current) ∈ g)
   match h : vs.find? incoming with
-  | none => by
+  | none => False.elim (by
     obtain ⟨p, hp, he⟩ := stuck current hc
-    exact False.elim ((List.find?_eq_none.mp h p hp) (by simpa [incoming] using he))
+    exact (List.find?_eq_none.mp h p hp) (by simpa [incoming] using he))
   | some p =>
     have hp : p ∈ vs := List.mem_of_find?_eq_some h
     have he : (p, current) ∈ g := by simpa [incoming] using List.find?_some h

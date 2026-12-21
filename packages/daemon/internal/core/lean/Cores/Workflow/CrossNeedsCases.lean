@@ -1,3 +1,4 @@
+import Lean
 import Cores.Workflow.CrossNeeds
 
 namespace Workflow.CrossNeeds
@@ -54,8 +55,9 @@ theorem attester_control :
 theorem attester_exception_plant : needsDone [source] ordinary ≠ needsDone [source] consumer := by decide
 
 theorem foreign_repo_control :
-    sameRepositoryInputs consumer.repository [proofB] = [] ∧
-    otherRepositoryInputs consumer.repository [proofB] = [proofB] ∧
+    needsDone [{ source with ownMerge := false }] ordinary = some [proofB] ∧
+    sameRepositoryInputs ordinary.repository [proofB] = [] ∧
+    otherRepositoryInputs ordinary.repository [proofB] = [proofB] ∧
     sameRepositoryInputs "owner/lib" [proofB] = [proofB] := by decide
 
 /-- The plant drops the repository qualifier before the same-repository join. -/
@@ -112,15 +114,29 @@ theorem inaccessible_source_control :
     validate [planA, { planB with availability := .otherDaemon }] = .invalidReference buildA buildB := by
   decide
 
-#print axioms dependency_readiness_exact
-#print axioms ready_noninterference
-#print axioms first_start_requires_every_need
-#print axioms proving_identity
-#print axioms repository_partition
-#print axioms default_merge_exact
-#print axioms accepted_acyclic
-#print axioms refused_cycle_real
-#print axioms refused_activation_unchanged
-#print axioms implicit_cycle_plant
+theorem missing_fence_plant :
+    let ticket := (enqueue [source] consumer gate).getD default
+    let stale := { source with lastPass := some ⟨"b-new", 8⟩ }
+    gate.firstStartOpen ≠ firstStart [stale] consumer gate ticket := by decide
+
+theorem unchecked_removal_plant :
+    let stored : StoredComposition := { selected := [planA, defaultB], starts := [buildA] }
+    { stored with selected := [planA] } ≠ activate stored [planA] := by decide
+
+open Lean in
+run_cmd do
+  let allowed := #[``propext, ``Classical.choice, ``Quot.sound]
+  for theoremName in #[``needsDone_exact, ``dependency_readiness_exact, ``ready_noninterference,
+      ``enqueue_exact, ``first_start_requires_every_need, ``proving_identity, ``repository_partition,
+      ``foreign_proof_not_local, ``default_merge_exact, ``accepted_acyclic, ``refused_cycle_real,
+      ``refused_activation_unchanged, ``stale_pass_control, ``stale_attempt_plant,
+      ``wrong_issue_control, ``slug_lookup_plant, ``attester_control, ``attester_exception_plant,
+      ``foreign_repo_control, ``unqualified_join_plant, ``fence_control, ``missing_fence_plant,
+      ``implicit_cycle_control, ``implicit_cycle_plant, ``qualified_inbound_control,
+      ``local_only_inbound_plant, ``removal_control, ``unchecked_removal_plant,
+      ``inaccessible_source_control] do
+    for ax in ← collectAxioms theoremName do
+      unless allowed.contains ax do
+        throwError "{theoremName} depends on unapproved axiom {ax}"
 
 end Workflow.CrossNeeds
