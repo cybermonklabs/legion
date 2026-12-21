@@ -474,14 +474,13 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 	}
 }
 
-// A pass has one sweep interval to work, so a stuck cache cannot hold up the sweep
-// indefinitely. The runtime logs individual cache failures; a deadline leaves the
-// caches the pass did not reach for the next sweep. Shutdown is not a failure.
+// The pass shares the orphan sweep's interval, so a cache cannot indefinitely hold up
+// the other work in that sweep. Shutdown is not a failure.
 func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.RepositoryCacheSweeper) {
 	pass, cancel := context.WithTimeout(ctx, s.plan.orphanSweep)
 	defer cancel()
 	if err := caches.SweepRepositoryCaches(pass); err != nil && ctx.Err() == nil {
-		s.log.Error("reconcile orphans: the repository cache pass ran out of its bound; the caches it did not reach wait for the next pass",
+		s.log.Error("reconcile orphans: the repository cache pass ran out of its bound",
 			"bound", s.plan.orphanSweep, "error", err)
 	}
 }

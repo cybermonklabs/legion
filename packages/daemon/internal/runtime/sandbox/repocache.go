@@ -1023,6 +1023,7 @@ func (r *Runtime) SweepRepositoryCaches(ctx context.Context) error {
 		r.mu.Lock()
 		r.cacheSweepAfter = last
 		r.mu.Unlock()
+		return fmt.Errorf("repository cache pass ran out of time; last attempted Sandbox %s: %w", last, err)
 	}
 	return err
 }

@@ -240,7 +240,7 @@ func TestTheOrphanSweepPassesOverTheRepositoryCachesBesideTheClaims(t *testing.T
 		case <-time.After(2 * interval):
 			t.Fatalf("the cache pass did not end within its %s bound", interval)
 		}
-		const cutShort = "reconcile orphans: the repository cache pass ran out of its bound; the caches it did not reach wait for the next pass"
+		const cutShort = "reconcile orphans: the repository cache pass ran out of its bound"
 		var line string
 		if !testwait.Holds(interval, 10*time.Millisecond, func() bool {
 			line = logLine(logs.String(), cutShort)

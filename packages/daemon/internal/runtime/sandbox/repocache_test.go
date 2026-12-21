@@ -1026,8 +1026,12 @@ func TestRepositoryCacheSweepReachesTheNextRepositoryAfterATimeout(t *testing.T)
 				return sweeper.SweepRepositoryCaches(ctx)
 			}
 
-			if err := pass(); !errors.Is(err, context.DeadlineExceeded) {
+			err := pass()
+			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("first cache pass = %v, want its deadline with %s still incomplete", err, firstName)
+			}
+			if !strings.Contains(err.Error(), firstName) {
+				t.Errorf("first cache pass deadline = %v, want it to name the attempted Sandbox %s", err, firstName)
 			}
 			if s := g.sandbox(secondName); s != nil {
 				t.Fatalf("the expired first pass reached %s; want it left for the next pass", secondName)
