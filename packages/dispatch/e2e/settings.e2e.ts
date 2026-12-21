@@ -376,7 +376,7 @@ test("an architecture source saves after the GitHub App access check, fails inli
     await expect(
       page
         .getByRole("alert")
-        .filter({ hasText: "the branch does not exist: no-such-branch on legion/arch" })
+        .filter({ hasText: "branch no-such-branch of legion/arch: the branch does not exist" })
     ).toBeVisible();
     await expect(page.getByRole("cell", { exact: true, name: "main" })).toBeVisible();
     await expect(page.getByRole("cell", { exact: true, name: "no-such-branch" })).toHaveCount(0);
