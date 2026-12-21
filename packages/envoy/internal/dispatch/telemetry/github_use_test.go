@@ -884,9 +884,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	instant := store.Query(t, telemetrytest.Admin, "SELECT toString(now64(9, 'UTC'))")
-	if err := admin.Exec(ctx, "CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic"); err != nil {
-		t.Fatal(err)
-	}
+	store.CreateControlDatabase(t)
 	before, beforeViews := map[string]string{}, map[string]string{}
 	for _, statement := range statements {
 		for _, view := range githubUseViewNames {
@@ -1017,6 +1015,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 		{"the tables, as Grafana reads", "SELECT * FROM events.github_use_hourly" + panel, telemetrytest.Reader, ", max_threads = 4, max_execution_time = 30", 0},
 		{"the refused calls, as Grafana reads", "SELECT * FROM events.github_refused_hourly" + panel, telemetrytest.Reader, ", max_threads = 4, max_execution_time = 30", 0},
 	}
+	since := store.Query(t, telemetrytest.Admin, "SELECT now64(6, 'UTC')")
 	for i, read := range reads {
 		comment := "github-use-thirty-days-" + strconv.Itoa(i)
 		_, err := store.Client(read.login).Query(ctx, read.statement+" SETTINGS log_comment = '"+comment+"'"+read.settings)
@@ -1033,7 +1032,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	for i, read := range reads {
 		comment := "github-use-thirty-days-" + strconv.Itoa(i)
 		got := strings.Split(store.Query(t, telemetrytest.Admin, "SELECT read_bytes, query_duration_ms, exception_code FROM system.query_log "+
-			"WHERE log_comment = '"+comment+"' AND type != 'QueryStart' ORDER BY event_time_microseconds DESC LIMIT 1"), "\t")
+			"WHERE log_comment = '"+comment+"' AND type != 'QueryStart' AND query_start_time_microseconds >= toDateTime64('"+since+"', 6, 'UTC') ORDER BY event_time_microseconds DESC LIMIT 1"), "\t")
 		if len(got) != 3 {
 			t.Errorf("UNKNOWN: system.query_log holds no end of the panel's read, %s", read.label)
 			continue
