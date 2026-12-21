@@ -23,6 +23,7 @@ var databaseURLReaders = []string{
 	"premortem-convert",
 	"keyword-versions-restore",
 	"stored-order",
+	"load-card-corpus",
 	"delivery-audit",
 	"project-owner",
 	"issue-records",
