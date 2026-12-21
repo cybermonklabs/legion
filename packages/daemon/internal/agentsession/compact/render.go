@@ -65,6 +65,10 @@ func Render(text string, s Shape) (frames [][]byte, uncovered float64, first run
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	return renderScanned(text, s, ttf, scan)
+}
+
+func renderScanned(text string, s Shape, ttf *sfnt.Font, scan renderScan) (frames [][]byte, uncovered float64, first rune, err error) {
 	face, dot, err := rendererFace(ttf, s)
 	if err != nil {
 		return nil, scan.ratio, scan.first, err
@@ -129,6 +133,9 @@ func Render(text string, s Shape) (frames [][]byte, uncovered float64, first run
 // stripEscapes drops only the ESC of a cut sequence. Waiting for its
 // terminator could otherwise erase the transcript text after a truncated result.
 func stripEscapes(text string) string {
+	if strings.IndexByte(text, '\x1b') < 0 {
+		return text
+	}
 	var out strings.Builder
 	for {
 		i := strings.IndexByte(text, '\x1b')
@@ -190,9 +197,13 @@ func escapeLen(text string) int {
 }
 
 func normalizeRenderText(text string) string {
-	if strings.IndexByte(text, '\x1b') >= 0 {
-		text = stripEscapes(text)
-	}
+	text = stripEscapes(text)
+	text = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, text)
 	text = norm.NFC.String(text)
 	var out strings.Builder
 	copied, start := 0, -1
@@ -209,7 +220,7 @@ func normalizeRenderText(text string) string {
 		start, replacement = -1, ""
 	}
 	for i, r := range text {
-		if unicode.IsGraphic(r) && !unicode.IsSpace(r) {
+		if !unicode.IsControl(r) && !unicode.IsSpace(r) {
 			flush(i)
 			continue
 		}
