@@ -334,13 +334,16 @@ func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer)
 // their database here: the one moves file bytes and the other writes keyword versions' vectors,
 // and neither parses a document, so the store's types are nothing they read, and a store whose
 // types this build cannot install is no reason for them to refuse. It reports each failure on out
-// under the subcommand's label. The caller closes the returned store's pool.
+// under the subcommand's label. The caller closes the returned store's pool. Its store runs the
+// index build budget (store.WithIndexBuildBudget), as the server's does, since an operator runs it
+// on a deployed database, where a small marked build that waits must not hold the command; it reads
+// no test setting, since a subcommand has no boot configuration.
 func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL, store.WithIndexBuildBudget())
 	if err != nil {
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false

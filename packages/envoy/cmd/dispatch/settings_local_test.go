@@ -782,6 +782,90 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			name+`="61s" (expected at most 1m0s`)
 		refusedWith(t, map[string]string{name: "500ms"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
+	"DISPATCH_TEST_LARGE_TABLE_BYTES": func(t *testing.T) {
+		const name = "DISPATCH_TEST_LARGE_TABLE_BYTES"
+		if boot := resolveWith(t, nil); boot.LargeTableBytes != 0 {
+			t.Errorf("%s unset: LargeTableBytes = %d, want 0 (store.LargeTableBytes)", name, boot.LargeTableBytes)
+		}
+		for raw, want := range map[string]int64{"1": 1, " 4096 ": 4096} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: raw}); boot.LargeTableBytes != want {
+				t.Errorf("%s=%q: LargeTableBytes = %d, want %d", name, raw, boot.LargeTableBytes, want)
+			}
+		}
+		for _, invalid := range []string{"x", "0", "-1", "1.5", "+1"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive integer)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		// Its reader: the server's store reads the bound it sets, and store.LargeTableBytes without it.
+		databaseURL := databaseURLOf(t, storetest.Open(t))
+		for raw, want := range map[string]int64{"1": 1, "": store.LargeTableBytes} {
+			if got := openedServerStore(t, databaseURL, map[string]string{name: raw}).LargeTableBytes(); got != want {
+				t.Errorf("%s=%q: the server's store reads the bound %d, want %d", name, raw, got, want)
+			}
+		}
+	},
+	"DISPATCH_TEST_MIGRATIONS": func(t *testing.T) {
+		const name = "DISPATCH_TEST_MIGRATIONS"
+		migration := writeFile(t, "migrations/29991231000000_reader_case_build.up.sql",
+			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists reader_case_build on issues (id);\n")
+		dir := filepath.Dir(migration)
+		if boot := resolveWith(t, nil); boot.ExtraMigrations != "" {
+			t.Errorf("%s unset: ExtraMigrations = %q, want none", name, boot.ExtraMigrations)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: " " + dir + " "}); boot.ExtraMigrations != dir {
+			t.Errorf("%s=%q: ExtraMigrations = %q, want %q", name, dir, boot.ExtraMigrations, dir)
+		}
+		for _, invalid := range []string{filepath.Join(dir, "absent"), migration} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a directory of migrations)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: dir}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		// Its reader: the server's store joins the directory's migrations to its set, so it owes the
+		// marked build there, and without the setting owes none of that name.
+		databaseURL := databaseURLOf(t, storetest.Open(t))
+		for value, want := range map[string]bool{dir: true, "": false} {
+			if got := owes(t, openedServerStore(t, databaseURL, map[string]string{name: value}), "public.reader_case_build"); got != want {
+				t.Errorf("%s=%q: the server's store owes public.reader_case_build %t, want %t", name, value, got, want)
+			}
+		}
+	},
+	"DISPATCH_TEST_INDEX_BUILD_JOB_OFF": func(t *testing.T) {
+		const name = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.IndexBuildJobOff {
+			t.Errorf("%s=1: IndexBuildJobOff false", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "true"}); boot.IndexBuildJobOff {
+			t.Errorf("%s=true: IndexBuildJobOff true, want only 1 to set it", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.IndexBuildJobOff {
+			t.Errorf("%s unset: IndexBuildJobOff true", name)
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_NO_LONGER_OWED_INDEXES": func(t *testing.T) {
+		const name = "DISPATCH_TEST_NO_LONGER_OWED_INDEXES"
+		if boot := resolveWith(t, nil); boot.NoLongerOwedIndexes != nil {
+			t.Errorf("%s unset: NoLongerOwedIndexes = %q, want none", name, boot.NoLongerOwedIndexes)
+		}
+		want := []string{"public.ib_gone_x", "public.graph_tuples_current_in"}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: " public.ib_gone_x , public.graph_tuples_current_in "}); !slices.Equal(boot.NoLongerOwedIndexes, want) {
+			t.Errorf("%s: NoLongerOwedIndexes = %q, want %q", name, boot.NoLongerOwedIndexes, want)
+		}
+		for raw, entry := range map[string]string{"ib_gone_x": "ib_gone_x", "public.": "public.", ".ib_gone_x": ".ib_gone_x", "public.a,,public.b": ""} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: raw},
+				fmt.Sprintf("%s: entry %q (expected an index's schema and name joined by a dot", name, entry))
+		}
+		refusedWith(t, map[string]string{name: "public.ib_gone_x"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		// Its reader: the server's store leaves out of its owed set an index of the embedded set that
+		// the setting lists, and owes it without the setting.
+		databaseURL := databaseURLOf(t, storetest.Open(t))
+		for value, want := range map[string]bool{"public.graph_tuples_current_in": false, "": true} {
+			if got := owes(t, openedServerStore(t, databaseURL, map[string]string{name: value}), "public.graph_tuples_current_in"); got != want {
+				t.Errorf("%s=%q: the server's store owes public.graph_tuples_current_in %t, want %t", name, value, got, want)
+			}
+		}
+	},
 	"DISPATCH_TEST_HTTP_DRAIN": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.HTTPDrain != 0 {
 			t.Errorf("DISPATCH_TEST_HTTP_DRAIN unset: HTTPDrain = %v, want 0 (httpDrainBeforeDocuments' eleven seconds)", boot.HTTPDrain)
@@ -1107,3 +1191,30 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// whose two process boots run beside the package's other tests.
 	},
 })
+
+// openedServerStore is the store openServerStore opens on databaseURL from what the settings table
+// reads of values, with the test hooks on; its pools close when t ends.
+func openedServerStore(t *testing.T, databaseURL string, values map[string]string) *store.Store {
+	t.Helper()
+	env := map[string]string{"DISPATCH_TEST_HOOKS": "1", "DATABASE_URL": databaseURL}
+	for name, value := range values {
+		env[name] = value
+	}
+	opened, err := openServerStore(testwait.Context(t), resolveWith(t, env))
+	if err != nil {
+		t.Fatalf("openServerStore with %v: %v", values, err)
+	}
+	t.Cleanup(opened.Pool.Close)
+	return opened
+}
+
+// owes says whether database's owed set (store.OwableIndexes) holds index, its schema and name
+// joined by a dot.
+func owes(t *testing.T, database *store.Store, index string) bool {
+	t.Helper()
+	owable, err := database.OwableIndexes()
+	if err != nil {
+		t.Fatalf("the owed set: %v", err)
+	}
+	return slices.ContainsFunc(owable, func(o store.OwableIndex) bool { return o.Schema+"."+o.Index == index })
+}

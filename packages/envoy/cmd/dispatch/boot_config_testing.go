@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -104,6 +106,39 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 	}
 	if err := testHookBool(env, "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", boot.TestHooksEnabled, &boot.SearchIndexBackground); err != nil {
 		return bootConfig{}, err
+	}
+	var largeTableBytes int
+	if err := testHookCount(env, "DISPATCH_TEST_LARGE_TABLE_BYTES", boot.TestHooksEnabled, &largeTableBytes); err != nil {
+		return bootConfig{}, err
+	}
+	boot.LargeTableBytes = int64(largeTableBytes)
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_MIGRATIONS")); raw != "" {
+		if !boot.TestHooksEnabled {
+			return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MIGRATIONS")
+		}
+		info, err := os.Stat(raw)
+		if err == nil && !info.IsDir() {
+			err = errors.New("not a directory")
+		}
+		if err != nil {
+			return bootConfig{}, fmt.Errorf("DISPATCH_TEST_MIGRATIONS=%q (expected a directory of migrations): %w", raw, err)
+		}
+		boot.ExtraMigrations = raw
+	}
+	if err := testHookBool(env, "DISPATCH_TEST_INDEX_BUILD_JOB_OFF", boot.TestHooksEnabled, &boot.IndexBuildJobOff); err != nil {
+		return bootConfig{}, err
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_NO_LONGER_OWED_INDEXES")); raw != "" {
+		if !boot.TestHooksEnabled {
+			return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_NO_LONGER_OWED_INDEXES")
+		}
+		for value := range strings.SplitSeq(raw, ",") {
+			entry := strings.TrimSpace(value)
+			if schema, index, ok := strings.Cut(entry, "."); !ok || schema == "" || index == "" {
+				return bootConfig{}, fmt.Errorf("DISPATCH_TEST_NO_LONGER_OWED_INDEXES: entry %q (expected an index's schema and name joined by a dot, such as public.my_index)", entry)
+			}
+			boot.NoLongerOwedIndexes = append(boot.NoLongerOwedIndexes, entry)
+		}
 	}
 	if boot.HTTPDrain > httpDrainBeforeDocuments {
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",

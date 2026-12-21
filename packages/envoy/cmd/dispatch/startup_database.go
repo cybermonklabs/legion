@@ -26,13 +26,32 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// openServerStore opens the server's database (store.Open), applying any test-only pool options
-// boot carries: DISPATCH_TEST_POOL_BUDGET (store.WithPoolBudget), whose scaled pool sizes
-// (store.PoolSizes) it logs so a test can read them, and DISPATCH_TEST_POOL_IDLE
-// (store.WithMaxConnIdleTime). When neither is set it passes no options and keeps production's
-// pool sizes and DATABASE_URL's idle time and health-check period, else pgxpool's 30m and 1m.
+// storeOpenOptions are the store's options for an open that migrates the database a deployment
+// serves: the index build budget (store.WithIndexBuildBudget), and each test setting the store reads
+// where boot sets it: DISPATCH_TEST_LARGE_TABLE_BYTES (store.WithLargeTableBytes),
+// DISPATCH_TEST_MIGRATIONS (store.WithExtraMigrations) and DISPATCH_TEST_NO_LONGER_OWED_INDEXES
+// (store.WithNoLongerOwedIndexes).
+func storeOpenOptions(boot bootConfig) []store.OpenOption {
+	opts := []store.OpenOption{store.WithIndexBuildBudget()}
+	if boot.LargeTableBytes > 0 {
+		opts = append(opts, store.WithLargeTableBytes(boot.LargeTableBytes))
+	}
+	if boot.ExtraMigrations != "" {
+		opts = append(opts, store.WithExtraMigrations(os.DirFS(boot.ExtraMigrations)))
+	}
+	if len(boot.NoLongerOwedIndexes) > 0 {
+		opts = append(opts, store.WithNoLongerOwedIndexes(boot.NoLongerOwedIndexes...))
+	}
+	return opts
+}
+
+// openServerStore opens the server's database (store.Open) with storeOpenOptions and any test-only
+// pool options boot carries: DISPATCH_TEST_POOL_BUDGET (store.WithPoolBudget), whose scaled pool
+// sizes (store.PoolSizes) it logs so a test can read them, and DISPATCH_TEST_POOL_IDLE
+// (store.WithMaxConnIdleTime). When neither is set it keeps production's pool sizes and
+// DATABASE_URL's idle time and health-check period, else pgxpool's 30m and 1m.
 func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
-	var opts []store.OpenOption
+	opts := storeOpenOptions(boot)
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}

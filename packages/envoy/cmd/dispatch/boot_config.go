@@ -244,6 +244,24 @@ type bootConfig struct {
 	// under the test hooks, sets it, so a test whose held key keeps the build waiting sees it try
 	// again soon after the key is free; resolveBootConfig refuses one longer than a minute.
 	SearchIndexRetry time.Duration
+	// LargeTableBytes replaces store.LargeTableBytes as the store's bound (store.WithLargeTableBytes),
+	// zero for that: above it the migration runner records a marked index build as owed, and the boot
+	// leaves the search indexes to the background. Only DISPATCH_TEST_LARGE_TABLE_BYTES, under the
+	// test hooks, sets it, so a test's table of a few rows reads as large.
+	LargeTableBytes int64
+	// ExtraMigrations is the directory whose migrations the store joins to the ones this binary embeds
+	// (store.WithExtraMigrations), empty for none. Only DISPATCH_TEST_MIGRATIONS, under the test
+	// hooks, sets it, so a test process applies and owes marked index builds of its own.
+	ExtraMigrations string
+	// IndexBuildJobOff keeps this process from starting the background job that builds the indexes
+	// the migration runner recorded as owed. Only DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1, under the test
+	// hooks, sets it, so a test holds an index owed while the process serves.
+	IndexBuildJobOff bool
+	// NoLongerOwedIndexes are indexes, each its schema and name joined by a dot, that the store owes
+	// no longer beside store.NoLongerOwedIndexes (store.WithNoLongerOwedIndexes), nil for none. Only
+	// DISPATCH_TEST_NO_LONGER_OWED_INDEXES, under the test hooks, sets it, so a test process stops
+	// owing a marked build of its own.
+	NoLongerOwedIndexes []string
 	// HTTPDrain is how long shutdown waits for the requests in flight before the document service
 	// settles the documents owed with requests still running, zero for httpDrainBeforeDocuments'
 	// eleven seconds; only DISPATCH_TEST_HTTP_DRAIN, under the test hooks, sets it, since a test
