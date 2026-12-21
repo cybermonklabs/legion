@@ -115,7 +115,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// of its run stopped, as a return (endRetroAtReturn), since the merger sent the work back.
 	movedBack := w.MovesBack(row)
 	if at == phase.Merging && movedBack {
-		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
+		if err := e.endRetroAtReturn(ctx, tx, s); err != nil {
 			return err
 		}
 	}

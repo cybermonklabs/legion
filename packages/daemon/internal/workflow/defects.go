@@ -237,11 +237,11 @@ func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Is
 	if fact.By == "" {
 		return false, nil
 	}
-	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
-	if err != nil || open == nil {
+	open, err := e.store.RetroOfAgent(ctx, tx, issue.Key, issue.Generation, fact.By)
+	if err != nil || open == nil || !open.Open() {
 		return false, err
 	}
-	return open.Agent == fact.By && open.Generation == issue.Generation && record.RetroTaskHolds(issue, open.Generation), nil
+	return record.RetroTaskHolds(issue, open.Generation), nil
 }
 
 // ownsBySignOff says whether architect owns issue by the rule of sign_off: an architect of the

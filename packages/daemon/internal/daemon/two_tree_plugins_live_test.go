@@ -122,17 +122,29 @@ func (r *lateCompletionLive) oldRetroReported(retro *paneCall, mark time.Time) {
 
 func (r *lateCompletionLive) reportedRetro() *record.RunRetro {
 	var recorded *record.RunRetro
+	var besideMerge bool
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		recorded, err = r.records.NewestRunRetro(ctx, tx, r.key)
+		issue, err := r.records.Issue(ctx, tx, r.key)
+		if err != nil || issue == nil {
+			return err
+		}
+		run, err := r.records.RunRetro(ctx, tx, r.key, issue.Generation)
+		if err != nil || run == nil {
+			return err
+		}
+		besideMerge = run.RetroBesideMerge
+		retros, err := r.records.RetrosOfRun(ctx, tx, r.key, issue.Generation)
+		if len(retros) == 1 {
+			recorded = &retros[0]
+		}
 		return err
 	}); err != nil {
 		r.t.Fatal(err)
 	}
 	legacy := r.twoTreeInputs.ViaSupport && r.twoTreeInputs.Old.Contract < 312
-	if recorded == nil || legacy && (recorded.RetroBesideMerge || recorded.RetroStartedAt == nil) ||
+	if recorded == nil || legacy && (besideMerge || recorded.RetroStartedAt == nil) ||
 		!legacy && (recorded.EndedAt == nil || recorded.EndedBy != record.RetroEndReport) {
-		r.t.Fatalf("old-plugins-early-retro-state: %+v", recorded)
+		r.t.Fatalf("old-plugins-early-retro-state: %+v (beside merge: %t)", recorded, besideMerge)
 	}
 	return recorded
 }
@@ -262,7 +274,22 @@ func (h *twoTreeHarness) storeEvidence() map[string]any {
 			h.t.Fatal(err)
 		}
 	}
-	return map[string]any{"database": database, "migrations": versions, "runRetrosPresent": hasRetros, "runs": runs}
+	taskRetros := []map[string]any{}
+	var hasTaskRetros bool
+	if err := h.store.Pool().QueryRow(ctx, `select to_regclass('task_retros') is not null`).Scan(&hasTaskRetros); err != nil {
+		h.t.Fatal(err)
+	}
+	if hasTaskRetros {
+		var body []byte
+		if err := h.store.Pool().QueryRow(ctx, `select coalesce(jsonb_agg(to_jsonb(r) order by generation, task), '[]'::jsonb)
+			from task_retros r where issue = $1`, h.issue).Scan(&body); err != nil {
+			h.t.Fatal(err)
+		}
+		if err := json.Unmarshal(body, &taskRetros); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	return map[string]any{"database": database, "migrations": versions, "runRetrosPresent": hasRetros, "runs": runs, "taskRetros": taskRetros}
 }
 
 func (r *lateCompletionLive) oldTurnEvidence(token claim.Token) map[string]any {

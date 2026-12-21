@@ -134,8 +134,18 @@ func (f *completionRecords) RunOfClaim(_ context.Context, _ pgx.Tx, _ string, _ 
 	return f.run, f.run.Ref.Kind() != "", f.reading("run")
 }
 
-func (f *completionRecords) NewestRetroAfterClose(_ context.Context, _ pgx.Tx, _ string) (*record.RunRetro, error) {
-	return f.retro, f.reading("retro")
+func (f *completionRecords) RetroOfTask(_ context.Context, _ pgx.Tx, key record.TaskRetroKey) (*record.RunRetro, error) {
+	if f.retro != nil && f.retro.Key() == key {
+		return f.retro, f.reading("retro")
+	}
+	return nil, f.reading("retro")
+}
+
+func (f *completionRecords) RetrosOfRun(_ context.Context, _ pgx.Tx, issue string, generation uint64) ([]record.RunRetro, error) {
+	if f.retro != nil && f.retro.Issue == issue && f.retro.Generation == generation {
+		return []record.RunRetro{*f.retro}, f.reading("retro")
+	}
+	return nil, f.reading("retro")
 }
 
 // completionShapeRecords gives only completion-bearing shape states durable identity and issue
@@ -158,7 +168,7 @@ func completionShapeRecords(state State, claims []supervise.Claim) (record.Store
 			Role: claim.RoleArchitect, State: supervise.StateRetired,
 		}
 		if issue.CompletionRetroReport != nil && *issue.CompletionRetroReport {
-			c.ServingRetroRun = 1
+			c.ServingRetroRun, c.ServingRetroTask = 1, "a"
 		}
 		claims = append(claims, c)
 	}
@@ -373,9 +383,9 @@ func TestTheCompletionMetadataIsNarrowedWholeForEveryStoredPhase(t *testing.T) {
 	}
 }
 
-// completionRetroReport is servedRetroRun > 0 for the stored claim and nothing else: its served
-// marker, or the retained turn's generation, entry and agent on a retro that is open, and false
-// once that retro closes without a marker. It needs no phase: the implementer here runs no run
+// completionRetroReport is true for the stored claim's retro marker or for the generation,
+// entry and agent of a retained turn on an open retro, and false once that retro closes
+// without a marker. It needs no phase: the implementer here runs no run
 // at the issue's generation, so no phase is selected for it, and a served retro still reads true.
 // It never moves completionPhase either: the architect, which runs no run, keeps the phase its
 // issue stands in, retro served or not, and a claim of no task of the plan reads none.
@@ -393,7 +403,7 @@ func TestTheRetroDescriptorIsServedRetroRunAloneAndNeedsNoPhase(t *testing.T) {
 			"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
 		},
 	}
-	marked := func(c *supervise.Claim) { c.ServingRetroRun = 1 }
+	marked := func(c *supervise.Claim) { c.ServingRetroRun, c.ServingRetroTask = 1, "a" }
 	for _, row := range []struct {
 		name        string
 		role        claim.Role
@@ -450,6 +460,7 @@ func TestTheClaimedRecordRefusesAnIncompleteSnapshot(t *testing.T) {
 	for _, failed := range []string{"source", "claim", "issue", "rows", "plan", "run", "retro", "commit"} {
 		t.Run(failed, func(t *testing.T) {
 			c := supervise.Claim{Token: "legion-legion-legion-208-tester", Project: "legion", Issue: "LEGION-208", Role: claim.RoleTester}
+			c.ServingRetroRun, c.ServingRetroTask = 1, "a"
 			tx := &fakeTx{}
 			if failed == "commit" {
 				tx.commitErr = pgx.ErrTxCommitRollback

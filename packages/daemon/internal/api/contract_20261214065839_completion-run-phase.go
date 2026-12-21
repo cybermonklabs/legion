@@ -13,7 +13,7 @@ package api
 // the issue. completionStanding scopes a plan to the task of that run, else to the task that
 // merges, and an issue with no plan keeps the issue's standing. The run is read in the record's
 // repeatable-read snapshot beside the claim, the issue, its phases rows, its plan and
-// NewestRetroAfterClose, and the completion route selects from the same reads in its own snapshot
+// the claim's retro, and the completion route selects from the same reads in its own snapshot
 // (selectCompletion). completionRetroReport does not change.
 //
 // No key, value, route or request moves, so the entry holds no band, no value strip and no row: a

@@ -93,15 +93,15 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	readRunRetro := func() (endedAt *time.Time, outcome, endedBy string) {
 		t.Helper()
 		if err := r.st.Pool().QueryRow(context.Background(),
-			`select ended_at, outcome, ended_by from run_retros where issue = $1 and generation = 1`,
+			`select ended_at, outcome, ended_by from task_retros where issue = $1 and generation = 1 and task = 'a'`,
 			r.key).Scan(&endedAt, &outcome, &endedBy); err != nil {
-			t.Fatalf("read run_retros of %s run 1: %v", r.key, err)
+			t.Fatalf("read task a's retro of %s run 1: %v", r.key, err)
 		}
 		return endedAt, outcome, endedBy
 	}
 	endedAt, outcome, endedBy := readRunRetro()
 	if endedAt == nil || outcome != string(record.RetroOutcomeStopped) || endedBy != string(record.RetroEndReturn) {
-		t.Fatalf("run_retros of %s run 1 at return = ended %v outcome %q ended_by %q, want ended stopped by %q",
+		t.Fatalf("task a's retro of %s run 1 at return = ended %v outcome %q ended_by %q, want ended stopped by %q",
 			r.key, endedAt, outcome, endedBy, record.RetroEndReturn)
 	}
 	r.waitSteps("the retro step record ended stopped with no rating", func(got stepRecordsRead) error {
@@ -142,11 +142,11 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	if status != http.StatusConflict || refusal.Code != "RETRO_NOT_OPEN" || !strings.Contains(refusal.Error, "stopped when the merger sent the work back") {
 		t.Fatalf("the late retro report answered %d %+v (%s), want 409 RETRO_NOT_OPEN naming the stop", status, refusal, body)
 	}
-	// Nothing changed after the refused report: run_retros row, step record, and phase stand as
+	// Nothing changed after the refused report: the task's retro, step record, and phase stand as
 	// they were, and what the retro posted before the return stays on Dispatch.
 	afterEnd, afterOutcome, afterEndedBy := readRunRetro()
 	if afterEnd == nil || !afterEnd.Equal(*endedAt) || afterOutcome != string(record.RetroOutcomeStopped) || afterEndedBy != string(record.RetroEndReturn) {
-		t.Fatalf("run_retros after refused report = ended %v outcome %q ended_by %q, want unchanged", afterEnd, afterOutcome, afterEndedBy)
+		t.Fatalf("task a's retro after refused report = ended %v outcome %q ended_by %q, want unchanged", afterEnd, afterOutcome, afterEndedBy)
 	}
 	if got := r.d.state().Issues[r.key].Phase; got != phase.Implementing {
 		t.Fatalf("%s stands in %s after refused report, want implementing", r.key, got)

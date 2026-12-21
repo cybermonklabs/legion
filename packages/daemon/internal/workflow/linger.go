@@ -154,19 +154,15 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			if err != nil {
 				return err
 			}
-			pr, err := e.taskPullRequest(ctx, tx, issue, plan)
-			if err != nil {
-				return err
-			}
 			// Nothing is stopped here, and every claim kept is a retro's agent.
 			retro, err := e.keptRetroAgents(ctx, tx, issue, plan)
 			if err != nil {
 				return err
 			}
-			if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), ""); err != nil {
+			if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, runningRetroAgents(plan), ""); err != nil {
 				return err
 			}
-			return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
+			return e.openRetrosAfterClose(ctx, tx, issue, plan)
 		}
 		// A root whose step rests on an ancestor's approval ends here the wait that ancestor's
 		// sign-off and close hold for it (dispatch://INFRA-3320, R8), whichever way it leaves, so
@@ -195,11 +191,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if status != "done" {
 			return nil
 		}
-		pr, err := e.taskPullRequest(ctx, tx, issue, plan)
-		if err != nil {
-			return err
-		}
-		if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
+		if err := e.openRetrosAfterClose(ctx, tx, issue, plan); err != nil {
 			return err
 		}
 		merges, _, err := e.mergesOfRun(ctx, tx, issue, "the leave")
@@ -327,7 +319,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
 		return err
 	}
-	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, plan.runningAgent(), checking); err != nil {
+	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, runningRetroAgents(plan), checking); err != nil {
 		return err
 	}
 	if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {
@@ -398,7 +390,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		}
 	}
 	// The retro opens after the close, as the check does, so its start follows the stops above.
-	if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
+	if err := e.openRetrosAfterClose(ctx, tx, issue, plan); err != nil {
 		return err
 	}
 	if len(merges) == 0 {
@@ -1028,7 +1020,7 @@ func InWorkflow(issue record.Issue) bool {
 // (tellKeptTurns, with by, who moved the root): each retro's agent as a retro's agent, and each
 // checking worker as the checking worker; a member's issue did not close, so its claims are told
 // nothing.
-func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plan retroClosePlan, by string) error {
+func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, status string, plans []retroClosePlan, by string) error {
 	until := e.lingerAt()
 	members, err := e.treeMembers(ctx, tx, root)
 	if err != nil {
@@ -1042,7 +1034,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	for _, retro := range open {
 		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
 	}
-	if plan.kind != retroCloseNone {
+	for _, plan := range plans {
 		spared[root.Key] = spareClaim(spared[root.Key], plan.agent)
 	}
 	rootRetros := slices.Clone(spared[root.Key])
@@ -1082,14 +1074,15 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 			return err
 		}
 	}
-	if err := e.tellKeptTurns(ctx, tx, root, status, by, rootRetros, plan.runningAgent(), ""); err != nil {
+	running := runningRetroAgents(plans)
+	if err := e.tellKeptTurns(ctx, tx, root, status, by, rootRetros, running, ""); err != nil {
 		return err
 	}
 	for _, worker := range spared[root.Key] {
 		if slices.Contains(rootRetros, worker) {
 			continue
 		}
-		if err := e.tellKeptTurns(ctx, tx, root, status, by, nil, plan.runningAgent(), worker); err != nil {
+		if err := e.tellKeptTurns(ctx, tx, root, status, by, nil, running, worker); err != nil {
 			return err
 		}
 	}

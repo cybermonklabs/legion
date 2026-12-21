@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"reflect"
 	"testing"
 	"time"
@@ -230,7 +229,6 @@ func TestTheRunRetroMigrationFillsTheCurrentRuns(t *testing.T) {
 // columns were on stay, as the release before wrote them.
 func TestTheRunRetroMigrationsWayBackRemovesWhatTheReleaseBeforeCannotRead(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, runRetrosVersion-1)
 	seed := runRetroSeed{t: t, store: store}
@@ -280,8 +278,8 @@ func TestTheRunRetroMigrationsWayBackRemovesWhatTheReleaseBeforeCannotRead(t *te
 		t.Fatalf("claims of the retro's agent after the way back = %v, want the claim kept: the columns went, the row did not", got)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back: %v", err)
+	if count := migrateThrough(t, store, runRetrosVersion); count != 1 {
+		t.Fatalf("roll-forward through the run-retro schema applied %d migrations, want only the run-retro migration", count)
 	}
 	if got, want := rowsAsText(t, store, `select row(issue, generation, retro_started_at is not null)::text from run_retros order by issue`), []string{"(LEGION-5101,1,f)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("run_retros after the roll-forward = %v, want %v: the file applied again, filled from the issues as they stand", got, want)

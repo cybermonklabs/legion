@@ -1066,11 +1066,11 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 			return err
 		}
 		if record.Lingering(root, e.now()) && !claim.IsTreeRoot(issue.Key, issue.Tree) && len(openChecks) == 0 {
-			retro, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
+			retros, err := e.store.OpenTaskRetrosOfIssue(ctx, tx, issue.Key)
 			if err != nil {
 				return err
 			}
-			if retro == nil {
+			if len(retros) == 0 {
 				if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()}); err != nil {
 					return err
 				}

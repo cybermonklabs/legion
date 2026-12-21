@@ -160,7 +160,7 @@ func TestARetiredRetrosTaskLeavesItsRunOnTheClaimAndAPhaseTaskTakesItBack(t *tes
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "Continue Closed. Issue: LEGION-209. Phase: retro.", Generation: 7, RetroRun: 7})
+	h.must(RequestDeliver{Claim: testToken, Task: "Continue Closed. Issue: LEGION-209. Phase: retro.", Generation: 7, RetroRun: 7, PlanTask: "a"})
 	if p := h.pending(); p.RetroRun != 7 {
 		t.Fatalf("the queued delivery carries retro run %d, want the start's 7", p.RetroRun)
 	}
@@ -172,21 +172,61 @@ func TestARetiredRetrosTaskLeavesItsRunOnTheClaimAndAPhaseTaskTakesItBack(t *tes
 		t.Fatalf("during the retro's turn the claim serves retro run %d, want 7", got)
 	}
 	h.must(StreamTurnEnd{Claim: testToken})
-	if stored := h.store.load(testToken); stored.ServingRetroRun != 7 {
-		t.Fatalf("after the turn the stored claim serves retro run %d, want 7", stored.ServingRetroRun)
+	if stored := h.store.load(testToken); stored.ServingRetroRun != 7 || stored.ServingRetroTask != "a" {
+		t.Fatalf("after the turn the stored claim serves retro run %d for task %q, want 7 for a", stored.ServingRetroRun, stored.ServingRetroTask)
 	}
 	if got := h.claim().ServingRetro(); got != 7 {
 		t.Fatalf("after the turn the claim serves retro run %d, want 7: its next turn's report is still this retro's", got)
 	}
 
-	h.must(RequestDeliver{Claim: testToken, Task: "Continue Workflow. Issue: LEGION-209. Phase: testing.", Generation: 8, Phase: phase.Testing, Entry: 2})
+	h.must(RequestDeliver{Claim: testToken, Task: "Continue Workflow. Issue: LEGION-209. Phase: testing.", Generation: 8, Phase: phase.Testing, Entry: 2, PlanTask: "b"})
 	h.must(StreamTurnStart{Claim: testToken})
-	if got := h.claim().ServingRetro(); got != 0 {
-		t.Fatalf("during the phase task's turn the claim serves retro run %d, want none: its completion is the phase's", got)
+	if got := h.claim().ServingRetroRef(); got != (RetroRef{}) {
+		t.Fatalf("during the phase task's turn the claim serves retro %+v, want none: its completion is the phase's", got)
 	}
 	h.must(StreamTurnEnd{Claim: testToken})
-	if stored := h.store.load(testToken); stored.ServingRetroRun != 0 {
-		t.Fatalf("after the phase task's turn the stored claim serves retro run %d, want none", stored.ServingRetroRun)
+	if stored := h.store.load(testToken); stored.ServingRetroRun != 0 || stored.ServingRetroTask != "" {
+		t.Fatalf("after the phase task's turn the stored claim serves retro run %d for task %q, want none", stored.ServingRetroRun, stored.ServingRetroTask)
+	}
+}
+
+func TestARetroOfTheSameRunDoesNotServeUntilItsOwnTurn(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, ID: "retro-a", Task: "Retro for a.", Generation: 7, RetroRun: 7, PlanTask: "a"})
+	h.must(StreamTurnStart{Claim: testToken})
+	first := RetroRef{Run: 7, Task: "a"}
+	if got := h.claim().ServingRetroRef(); got != first {
+		t.Fatalf("during the first turn the claim serves retro %+v, want %+v", got, first)
+	}
+
+	h.must(RequestDeliver{Claim: testToken, ID: "retro-b", Task: "Retro for b.", Generation: 7, RetroRun: 7, PlanTask: "b"})
+	if p := h.pending(); p.ID != "retro-b" || p.PlanTask != "b" || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending = %+v, want the unconfirmed second retro for task b", p)
+	}
+	h.wantPrompts(1)
+	if got := h.claim().ServingRetroRef(); got != first {
+		t.Fatalf("while the second retro is queued the claim serves %+v, want %+v", got, first)
+	}
+	h.must(StreamTurnEnd{Claim: testToken})
+	h.wantPrompts(2)
+	if p := h.pending(); p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending = %+v, want the second task delivered but not confirmed", p)
+	}
+	if got := h.claim().ServingRetroRef(); got != first {
+		t.Fatalf("after sending the second task but before its turn the claim serves retro %+v, want %+v", got, first)
+	}
+
+	h.must(StreamTurnStart{Claim: testToken})
+	second := RetroRef{Run: 7, Task: "b"}
+	if got := h.claim().ServingRetroRef(); got != second {
+		t.Fatalf("during the second turn the claim serves retro %+v, want %+v", got, second)
+	}
+	h.must(StreamTurnEnd{Claim: testToken})
+	if stored := h.store.load(testToken); stored.Pending != nil || stored.ServingRetroRef() != second {
+		t.Fatalf("after the second turn the stored claim serves retro %+v with pending %+v, want %+v with nothing pending",
+			stored.ServingRetroRef(), stored.Pending, second)
 	}
 }
 
@@ -199,16 +239,17 @@ func TestAClaimServingARetroKeepsItAcrossARestartAndARelaunchOfItsSession(t *tes
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "Continue Closed. Issue: LEGION-209. Phase: retro.", Generation: 7, RetroRun: 7})
+	h.must(RequestDeliver{Claim: testToken, Task: "Continue Closed. Issue: LEGION-209. Phase: retro.", Generation: 7, RetroRun: 7, PlanTask: "a"})
 	h.must(StreamTurnStart{Claim: testToken})
 	h.must(StreamTurnEnd{Claim: testToken})
-	if got := h.claim().ServingRetro(); got != 7 {
-		t.Fatalf("after the retro's turn the claim serves retro run %d, want 7", got)
+	want := RetroRef{Run: 7, Task: "a"}
+	if got := h.claim().ServingRetroRef(); got != want {
+		t.Fatalf("after the retro's turn the claim serves retro %+v, want %+v", got, want)
 	}
 
 	h.restart()
-	if got := h.claim().ServingRetro(); got != 7 {
-		t.Fatalf("after a daemon restart the claim serves retro run %d, want the 7 the store held", got)
+	if got := h.claim().ServingRetroRef(); got != want {
+		t.Fatalf("after a daemon restart the claim serves retro %+v, want %+v", got, want)
 	}
 
 	before := h.generation()
@@ -219,8 +260,16 @@ func TestAClaimServingARetroKeepsItAcrossARestartAndARelaunchOfItsSession(t *tes
 	if h.generation() == before {
 		t.Fatalf("the claim is at launch %d after the resume, want another launch of the kept session", h.generation())
 	}
-	if got := h.claim().ServingRetro(); got != 7 {
-		t.Fatalf("after a relaunch in the kept session the claim serves retro run %d, want 7", got)
+	if got := h.claim().ServingRetroRef(); got != want {
+		t.Fatalf("after a relaunch in the kept session the claim serves retro %+v, want %+v", got, want)
+	}
+
+	session := h.claim().Session
+	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestForgetSession{Claim: testToken, Session: session, By: SuspendedByOperator})
+	if stored := h.store.load(testToken); stored.Session != "" || stored.ServingRetroRef() != want {
+		t.Fatalf("after forgetting the session the stored claim serves retro %+v in session %q, want %+v with no session",
+			stored.ServingRetroRef(), stored.Session, want)
 	}
 }
 
@@ -241,7 +290,7 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 		h.must(RequestDeliver{Claim: testToken, Task: lookTask, Generation: 7, CheckLook: look})
 	}
 	retroTurn := func(h *harness) {
-		h.must(RequestDeliver{Claim: testToken, Task: retroTask, Generation: 7, RetroRun: 7})
+		h.must(RequestDeliver{Claim: testToken, Task: retroTask, Generation: 7, RetroRun: 7, PlanTask: "a"})
 	}
 	t.Run("a retro queued behind a look's running turn", func(t *testing.T) {
 		h := newHarness(t)
@@ -277,8 +326,9 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 			t.Fatalf("while the look's own turn runs the claim serves retro run %d and look %+v, want none and %+v", got, serving, look)
 		}
 		h.must(StreamTurnEnd{Claim: testToken})
-		if stored := h.store.load(testToken); stored.ServingRetroRun != 0 || stored.ServingCheckLook != look {
-			t.Fatalf("after the look's turn the stored claim serves retro run %d and look %+v, want none and %+v", stored.ServingRetroRun, stored.ServingCheckLook, look)
+		if stored := h.store.load(testToken); stored.ServingRetroRun != 0 || stored.ServingRetroTask != "" || stored.ServingCheckLook != look {
+			t.Fatalf("after the look's turn the stored claim serves retro run %d for task %q and look %+v, want no retro and look %+v",
+				stored.ServingRetroRun, stored.ServingRetroTask, stored.ServingCheckLook, look)
 		}
 	})
 }
@@ -325,12 +375,12 @@ func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 		} {
 			t.Run(window.name+", "+answer.name, func(t *testing.T) {
 				h := newBareHarness(t)
-				var asked []RetroRun
-				h.deps.RetroAfterCloseHolds = func(_ context.Context, issue string, run RetroRun) (bool, error) {
+				var asked []RetroRef
+				h.deps.RetroAfterCloseHolds = func(_ context.Context, issue string, retro RetroRef) (bool, error) {
 					if issue != "LEGION-209" {
 						t.Errorf("asked whether a retro of %s is open, want the claim's issue LEGION-209", issue)
 					}
-					asked = append(asked, run)
+					asked = append(asked, retro)
 					return answer.open, nil
 				}
 				c := queuedClaim()
@@ -339,7 +389,7 @@ func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 				}
 				h.start(c)
 				sent := window.before(h)
-				h.must(RequestDeliver{Claim: testToken, ID: retroID, Task: retroTask, Generation: 7, RetroRun: 7})
+				h.must(RequestDeliver{Claim: testToken, ID: retroID, Task: retroTask, Generation: 7, RetroRun: 7, PlanTask: "a"})
 				h.wantPrompts(sent)
 				if p := h.pending(); p.ID != retroID || p.RetroRun != 7 || !p.DeliveredAt.IsZero() {
 					t.Fatalf("the claim holds %+v before the wait ends, want the retro's task %s of run 7, unsent", p, retroID)
@@ -363,8 +413,9 @@ func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 						t.Fatalf("the log says of the drop %q, want one line naming the delivery and the run", lines)
 					}
 				}
-				if len(asked) == 0 || slices.ContainsFunc(asked, func(run RetroRun) bool { return run != 7 }) {
-					t.Fatalf("the send asked about retro runs %v, want run 7 alone: only the retro's task is asked about", asked)
+				want := RetroRef{Run: 7, Task: "a"}
+				if len(asked) == 0 || slices.ContainsFunc(asked, func(retro RetroRef) bool { return retro != want }) {
+					t.Fatalf("the send asked about retros %v, want only %+v", asked, want)
 				}
 			})
 		}
