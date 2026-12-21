@@ -399,6 +399,7 @@ func alive(t *testing.T, admin *pgx.Conn, pid uint32) bool {
 func repairDatabase(t *testing.T, prefix string) (string, *pgx.Conn) {
 	t.Helper()
 	ctx := context.Background()
+	testdb.RequireUnderBazel(t)
 	dsn := testdb.PlainDatabase(t, prefix)
 	admin := connectFor(t, dsn)
 	for _, statement := range createTables {
