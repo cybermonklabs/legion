@@ -1042,6 +1042,7 @@ private theorem holdInputs_getD (ids : List String) (st : Stepping) (j : Nat)
   | nil => rfl
   | cons id ids ih =>
     unfold holdInputs
+    dsimp only
     split
     · exact ih st (fun a ha => hskip a (List.mem_cons_of_mem _ ha))
     · rename_i hguard
