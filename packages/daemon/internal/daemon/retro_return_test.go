@@ -1,7 +1,6 @@
-// The merger's return while the implementer is in a turn of the retro beside the merge stops that
-// retro, refuses its late report with RETRO_NOT_OPEN naming the stop, keeps what the retro posted
-// before the return, delivers the implementation task only once the retro turn ends, stops the
-// claim from serving the retro, and starts the merger alone on the next pass.
+// A merger's return stops the implementer's retro and refuses its late report without losing
+// anything the retro posted. The implementing task goes into the running turn, and only its
+// card moves the claim off the retro. The next sign-off starts the merger alone.
 package daemon
 
 import (
@@ -61,6 +60,7 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	retroTask := takeText(implementer)
 	retroTaskOfTheMerge(t, "retro", retroTask)
 	implementer.waitState(supervise.StateWorking)
+	retroDelivery := r.heldRetroTask(implementer).ID
 
 	const learningsComment = "Retro learnings: add a regression test for the edge case."
 	const retroMessage = "Retro summary: learnings recorded on the issue."
@@ -108,16 +108,17 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 		return nil
 	})
 
-	// Wait for the outbox to queue the implementing task behind the implementer's running retro
-	// turn, and verify the implementing task has NOT been sent while that turn still runs.
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the implementing task queued behind the running retro turn", func() bool {
-		p := r.d.claim(implementer.token).Pending
-		return p != nil && p.Phase == phase.Implementing && p.DeliveredAt == nil
+	// The session has the implementing task, but has not taken its card. A report now must
+	// still be judged against the stopped retro, not the work the claim will take next.
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the implementing task published during the running retro turn", func() bool {
+		c := r.d.claim(implementer.token)
+		p := c.Pending
+		return c.State == string(supervise.StateWorking) && p != nil && p.Phase == phase.Implementing &&
+			p.DeliveredAt != nil && p.ConfirmedAt == nil
 	})
-	select {
-	case unexpected := <-implementer.prompts:
-		t.Fatalf("the implementer received prompt %q while its retro turn was still running, want it held until that turn ends", unexpected.Message)
-	default:
+	implTask := implementer.receive()
+	if implTask.Replaces != retroDelivery || !strings.Contains(implTask.Message, "Phase: implementing.") {
+		t.Fatalf("the implementer's next task = %+v, want implementing in place of %s", implTask, retroDelivery)
 	}
 
 	// Still inside the retro turn, the implementer posts its late retro report: it must be refused
@@ -178,16 +179,13 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 		t.Fatalf("issue message %s = %+v, want it to hold %q", postedMessage.ID, readMessage.Message, retroMessage)
 	}
 
-	// Once the retro turn ends, the implementation task reaches the implementer and its claim
-	// stops serving the retro.
-	implementer.endTurn()
-	implTask := takeText(implementer)
-	if !strings.Contains(implTask, "Phase: implementing.") {
-		t.Fatalf("the implementer's task after the retro turn ended = %q, want Phase: implementing.", implTask)
-	}
-	if p := r.d.claim(implementer.token).Pending; p == nil || p.Phase != phase.Implementing || p.ConfirmedAt == nil {
-		t.Fatalf("the implementer's pending task during implementation = %+v, want confirmed implementing task", p)
-	}
+	// The implementer takes the card at its next step in this same turn.
+	implementer.sendAll(envoyCard(implTask.EventID))
+	implementer.answer()
+	testwait.Eventually(t, "the implementing card to be confirmed", func() bool {
+		p := r.d.claim(implementer.token).Pending
+		return p != nil && p.ID == implTask.DeliveryID && p.Phase == phase.Implementing && p.ConfirmedAt != nil
+	})
 
 	// Completing implementing succeeds as a phase completion (rather than being routed as a retro
 	// report) and leaves serving_retro_run 0 in the store. The issue reaches accepting once the
@@ -232,8 +230,8 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 		t.Fatalf("retro starts after second sign-off = %v, want unchanged from %v", afterRetro, beforeRetro)
 	}
 	select {
-	case unexpected := <-implementer.prompts:
-		t.Fatalf("the implementer received prompt %q after the second sign-off, want no second retro", unexpected.Message)
+	case unexpected := <-implementer.tasks:
+		t.Fatalf("the implementer was published %q after the second sign-off, want no second retro", unexpected.Message)
 	default:
 	}
 }

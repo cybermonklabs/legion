@@ -13,8 +13,8 @@ package daemon
 // One sweep is one call of tellSilentPhaseWorkers over the claims the store holds now, as the
 // orphan sweep's tick makes it (sweepForSilence). What the sweep writes is a fact, and what the
 // fact writes is a start row and a notice; the rig's own outbox runner then runs those rows, so
-// the prompt a test reads at the worker's connection is the one the daemon's lifecycle lane
-// really sends.
+// the task a test reads from the rig's stand-in for the Envoy listener is the one the daemon's
+// lifecycle lane really publishes.
 
 import (
 	"context"
@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -236,41 +235,42 @@ func aSilentPhaseWorker(t *testing.T, beside ...podUpdateRole) *podUpdateRig {
 	return rig
 }
 
-// assertPromptedWithItsPhasesTask waits for the task the repair sent to reach the worker's
-// connection and holds it to the task the record builds for the issue, the phase's resume task a
-// claim level with the entry its run names is sent, on the row that carried it.
-func assertPromptedWithItsPhasesTask(t *testing.T, rig *podUpdateRig, conn *fake.Conn, before int) {
+// assertPublishedItsPhasesTask waits for the task the repair sent to be published to role's claim
+// and holds it to the task the record builds for the issue, the phase's resume task a claim level
+// with the entry its run names is sent, on the row that carried it. before is how many tasks the
+// claim had been published before the repair.
+func assertPublishedItsPhasesTask(t *testing.T, rig *podUpdateRig, role claim.Role, before int) {
 	t.Helper()
 	want := resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue)
-	testwait.Eventually(t, "the silent worker to be prompted with its phase's task", func() bool {
-		return len(conn.Prompts()) > before
+	testwait.Eventually(t, "the silent worker to be published its phase's task", func() bool {
+		return len(rig.published(role)) > before
 	})
-	sent := conn.Prompts()[before:]
+	sent := rig.published(role)[before:]
 	if len(sent) != 1 || sent[0].Message != want {
-		t.Fatalf("the silent worker was sent %+v, want the one prompt %q", sent, want)
+		t.Fatalf("the silent worker was published %+v, want the one task %q", sent, want)
 	}
 }
 
 // takesRelaunchSentence is role's replacement, relaunched holding nothing, reading the daemon's
 // own delivery of the sentence of what its pod's end took (dispatch://INFRA-3276 R3), which its
-// ready sent it at once, and saying says: Oh My Pi's acknowledgement, the turn it starts, its end,
-// and the prompt's result behind it. That turn is all the delivery asks of it, and its result
-// retires the delivery, so the worker holds nothing again and is the one nothing will prompt.
+// ready published at once, and saying says: the card it takes, the turn that card opens, the
+// model's answer and the turn's end. That turn is all the delivery asks of it, and its end retires
+// the delivery, so the worker holds nothing again and is the one nothing will give a task.
 func (r *podUpdateRig) takesRelaunchSentence(role claim.Role, says string) {
 	r.t.Helper()
-	token, conn := r.tokens[role], r.workers[role]
-	testwait.Eventually(r.t, "the relaunched "+string(role)+" to be sent the relaunch's sentence", func() bool {
-		return len(conn.Prompts()) > 0
+	testwait.Eventually(r.t, "the relaunched "+string(role)+" to be published the relaunch's sentence", func() bool {
+		held := r.claimOf(role).Pending
+		return held != nil && len(r.publishedOf(role, held.ID)) > 0
 	})
-	prompts := conn.Prompts()
-	sent := prompts[len(prompts)-1]
-	if held := r.claimOf(role).Pending; held == nil || !held.Relaunch() || held.ID != sent.DeliveryID || !strings.Contains(sent.Message, says) {
-		r.t.Fatalf("the relaunched %s holds %+v and was sent %+v, want the relaunch's sentence saying %q", role, held, sent, says)
+	held, published := r.claimOf(role).Pending, r.published(role)
+	sent := published[len(published)-1]
+	if held == nil || !held.Relaunch() || held.ID != sent.DeliveryID || !strings.Contains(sent.Message, says) {
+		r.t.Fatalf("the relaunched %s holds %+v and was published %+v last, want the relaunch's sentence saying %q", role, held, sent, says)
 	}
-	r.awaitClaim(role, "the relaunch's sentence to be acknowledged", func(c supervise.Claim) bool {
+	r.awaitClaim(role, "the relaunch's sentence to be marked read", func(c supervise.Claim) bool {
 		return c.Pending != nil && !c.Pending.DeliveredAt.IsZero()
 	})
-	r.handle(role, supervise.StreamTurnStart{Claim: token})
+	r.takesTask(role)
 	r.endTurn(role, sent.DeliveryID)
 	r.awaitClaim(role, "the sentence's turn to retire its delivery", func(c supervise.Claim) bool {
 		return c.Pending == nil && c.State == supervise.StateIdle && c.EndedWork.Told
@@ -285,16 +285,16 @@ func (r *podUpdateRig) takesRelaunchSentence(role claim.Role, says string) {
 // (TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady) gives it nothing
 // here, and the sweep is the backstop that finds it. Every link of the chain is asserted here, not
 // only the last: the fact writes the start row, the lifecycle lane carries that row's task to the
-// worker's connection, and the turn that task starts moves the claim from ready to working. The
-// other half of that truth — that the end of the round itself prompts nobody — is
-// TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds.
+// worker's claim, which the task is published to, and the take of that task opens the turn that
+// moves the claim from ready to working. The other half of that truth — that the end of the round
+// itself gives nobody a task — is TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds.
 //
 // Beside the silent worker stands one the sweep must leave alone: the issue's tester, which
 // went through the same round and stepped inside the bound, so it is a worker of the same pod,
 // up, between turns and holding nothing, differing from the silent one in the silence itself
-// and in the phase its role works. It is prompted nothing, which is what holds the sweep to the
-// one claim it is owed: a pass that read a pod and prompted the workers in it — for the drift
-// that pod carried, or for the silence of the one worker beside them — would prompt this one
+// and in the phase its role works. It is published nothing, which is what holds the sweep to the
+// one claim it is owed: a pass that read a pod and gave the workers in it a task — for the drift
+// that pod carried, or for the silence of the one worker beside them — would give this one one
 // too, and its architect would get a task for work no worker of its phase is doing.
 //
 // The silence itself is read at the end, put to the one claim of this issue it can decide,
@@ -307,7 +307,6 @@ func TestSilentPhaseWorkerGetsItsTaskAgainAfterAPodReplacement(t *testing.T) {
 	t.Parallel()
 	worker, healthy := claim.RoleImplementer, claim.RoleTester
 	rig := aSilentPhaseWorker(t, readyWorker(healthy))
-	token := rig.tokens[worker]
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	for _, role := range []claim.Role{worker, healthy} {
@@ -326,8 +325,7 @@ func TestSilentPhaseWorkerGetsItsTaskAgainAfterAPodReplacement(t *testing.T) {
 	// The pod that replaced it brings the worker back on its own session, which is what the
 	// daemon's displaced path does, and the replacement registers and readies.
 	rig.displacedInto(worker, podUpdateReplacementPod)
-	conn, beside := rig.workers[worker], rig.workers[healthy]
-	before, besideBefore := len(conn.Prompts()), len(beside.Prompts())
+	before, besideBefore := len(rig.published(worker)), len(rig.published(healthy))
 	rig.clock.advance(podUpdateSilence + time.Minute)
 	// The worker beside it moves at the clock the sweep is about to read, so the last step the
 	// sweep judges it by is this moment and no silence stands over it.
@@ -345,17 +343,17 @@ func TestSilentPhaseWorkerGetsItsTaskAgainAfterAPodReplacement(t *testing.T) {
 
 	rig.drain()
 
-	assertPromptedWithItsPhasesTask(t, rig, conn, before)
-	if sent := beside.Prompts()[besideBefore:]; len(sent) != 0 {
-		t.Fatalf("the %s was sent %+v, want nothing: it stepped inside the bound, and nothing of this sweep is owed to a worker that is not silent",
+	assertPublishedItsPhasesTask(t, rig, worker, before)
+	if sent := rig.published(healthy)[besideBefore:]; len(sent) != 0 {
+		t.Fatalf("the %s was published %+v, want nothing: it stepped inside the bound, and nothing of this sweep is owed to a worker that is not silent",
 			healthy, sent)
 	}
 	if c := rig.claimOf(worker); c.State != supervise.StateReady || c.Pending == nil {
 		t.Fatalf("the worker is %s holding %+v, want it ready holding the task the start row carried", c.State, c.Pending)
 	}
 	sent := rig.claimOf(worker).Pending.ID
-	rig.handle(worker, supervise.StreamTurnStart{Claim: token})
-	rig.awaitClaim(worker, "the turn its task started", func(c supervise.Claim) bool { return c.State == supervise.StateWorking })
+	rig.takesTask(worker)
+	rig.awaitClaim(worker, "the turn its task's take opened", func(c supervise.Claim) bool { return c.State == supervise.StateWorking })
 
 	// That turn ends, which retires the task the repair sent and leaves the worker up, between
 	// turns, holding nothing — a claim every term of the rule is true of but the silence, its
@@ -389,8 +387,7 @@ func TestSilentPhaseWorkerGetsItsTaskAgainWithNoUpdateRound(t *testing.T) {
 	rig.goesQuiet(worker)
 	rig.reportsNothingRunning(worker)
 	rig.displacedInto(worker, podUpdateReplacementPod)
-	conn := rig.workers[worker]
-	before := len(conn.Prompts())
+	before := len(rig.published(worker))
 	if c := rig.claimOf(worker); c.UpdateRound != "" {
 		t.Fatalf("the worker is in the round %q, which this case is the absence of", c.UpdateRound)
 	}
@@ -398,7 +395,7 @@ func TestSilentPhaseWorkerGetsItsTaskAgainWithNoUpdateRound(t *testing.T) {
 	rig.sweepForSilence()
 	rig.drain()
 
-	assertPromptedWithItsPhasesTask(t, rig, conn, before)
+	assertPublishedItsPhasesTask(t, rig, worker, before)
 	if pending := rig.claimOf(worker).Pending; pending == nil || !pending.PhaseAssignment || pending.PhaseAssignmentEntry != silenceEntry {
 		t.Fatalf("the silence repair left %+v, want a phase assignment of entry %d", pending, silenceEntry)
 	}
@@ -565,10 +562,12 @@ func TestSilentPhaseWorkerIsToldOncePerSilence(t *testing.T) {
 		// The drain is what tells the architect the first notice and finishes its row, so what
 		// the outbox holds after it is the second silence's notice alone.
 		rig.drain()
-		rig.awaitClaim(worker, "the task the repair sent", func(c supervise.Claim) bool { return c.Pending != nil })
+		rig.awaitClaim(worker, "the task the repair sent to be published", func(c supervise.Claim) bool {
+			return c.Pending != nil && !c.Pending.DeliveredAt.IsZero()
+		})
 		sent := rig.claimOf(worker).Pending.ID
 		second := rig.clock.Now().UTC()
-		rig.handle(worker, supervise.StreamTurnStart{Claim: rig.tokens[worker]})
+		rig.takesTask(worker)
 		rig.endTurn(worker, sent)
 		rig.awaitClaim(worker, "the task to retire with its turn", func(c supervise.Claim) bool { return c.Pending == nil })
 		if last := rig.lastStep(worker); !last.Equal(second) {
@@ -865,7 +864,7 @@ func (r *podUpdateRig) reportsNothingRunning(role claim.Role) {
 // A worker waiting on background work of its own that has stood past the longer bound is named
 // to its architect once and sent nothing at all. It is the worker the silence repair must leave
 // alone — its session says work of its own is running, which no bound can tell from a job that
-// hung — so the daemon tells and decides nothing, and that it told is no reason to prompt: the
+// hung — so the daemon tells and decides nothing, and that it told is no reason to give it a task: the
 // sweep reads the same claim for both halves in the same minute, and the start row the silence
 // half would write is exactly what an architect must never get for a worker that is busy.
 //
@@ -878,15 +877,14 @@ func TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing(t *testin
 	rig := aBackgroundStalledWorker(t)
 	worker := claim.RoleImplementer
 	rig.goesQuiet(worker)
-	conn := rig.workers[worker]
-	before := len(conn.Prompts())
+	before := len(rig.published(worker))
 	reported := rig.reportsBackgroundWork(worker, "async-job", "subagent")
 	rig.clock.advance(podUpdateBackground + time.Minute)
 
 	rig.sweepForSilence()
 
 	if got := rig.starts(); len(got) != 0 {
-		t.Fatalf("the supervise rows of %s = %+v, want none: a worker whose session says work of its own is running is told of and never prompted",
+		t.Fatalf("the supervise rows of %s = %+v, want none: a worker whose session says work of its own is running is told of and never given a task",
 			podUpdateIssue, got)
 	}
 	notices := rig.silenceNotices()
@@ -919,8 +917,8 @@ func TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing(t *testin
 	if len(topics) != 1 || topics[0] != notify.RoleTopicPrefix+string(architect) {
 		t.Fatalf("the notice was published to %v, want the one topic of %s", topics, architect)
 	}
-	if sent := conn.Prompts()[before:]; len(sent) != 0 {
-		t.Fatalf("the worker was sent %+v, want nothing at all", sent)
+	if sent := rig.published(worker)[before:]; len(sent) != 0 {
+		t.Fatalf("the worker was published %+v, want nothing at all", sent)
 	}
 	lines := loggedLines(t, rig.logs.String(), "is waiting on background work that has stood past the bound")
 	if len(lines) != 1 {
@@ -1194,8 +1192,7 @@ func TestSilentPhaseWorkerReadAsBusyBeforeItsPodWentGetsItsTaskAgain(t *testing.
 
 	rig.displacedInto(worker, podUpdateReplacementPod)
 	rig.takesRelaunchSentence(worker, "Each Claude Code background task that you started stopped with that process.")
-	conn := rig.workers[worker]
-	before := len(conn.Prompts())
+	before := len(rig.published(worker))
 	rig.clock.advance(podUpdateSilence + time.Minute)
 
 	rig.sweepForSilence()
@@ -1209,7 +1206,7 @@ func TestSilentPhaseWorkerReadAsBusyBeforeItsPodWentGetsItsTaskAgain(t *testing.
 		t.Fatalf("the notices of %s = %+v, want the one worker-silent notice its architect is owed", podUpdateIssue, notices)
 	}
 	rig.drain()
-	assertPromptedWithItsPhasesTask(t, rig, conn, before)
+	assertPublishedItsPhasesTask(t, rig, worker, before)
 }
 
 // The worker's session reports between the sweep's read of the claims and the fact's
@@ -1225,8 +1222,7 @@ func TestSilentPhaseWorkerWhoseReminderReArmedAfterTheSweepReadGetsItsTaskOnceIt
 	rig := aSilentPhaseWorker(t)
 	worker := claim.RoleImplementer
 	rig.goesQuiet(worker)
-	conn := rig.workers[worker]
-	before := len(conn.Prompts())
+	before := len(rig.published(worker))
 	// The sweep reads the claims while the worker's report explains nothing.
 	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
@@ -1263,7 +1259,7 @@ func TestSilentPhaseWorkerWhoseReminderReArmedAfterTheSweepReadGetsItsTaskOnceIt
 		t.Fatalf("the notices of %s = %+v, want the one worker-silent notice its architect is owed", podUpdateIssue, notices)
 	}
 	rig.drain()
-	assertPromptedWithItsPhasesTask(t, rig, conn, before)
+	assertPublishedItsPhasesTask(t, rig, worker, before)
 }
 
 // A dead process's report of background work can reach the store after the relaunch that
@@ -1295,8 +1291,7 @@ func TestSilentPhaseWorkerWhoseDeadProcessReportLandedAfterItsRelaunchGetsItsTas
 	}); err != nil {
 		t.Fatalf("write the dead process's report: %v", err)
 	}
-	conn := rig.workers[worker]
-	before := len(conn.Prompts())
+	before := len(rig.published(worker))
 	rig.clock.advance(podUpdateSilence + time.Minute)
 
 	rig.sweepForSilence()
@@ -1310,7 +1305,7 @@ func TestSilentPhaseWorkerWhoseDeadProcessReportLandedAfterItsRelaunchGetsItsTas
 		t.Fatalf("the notices of %s = %+v, want the one worker-silent notice its architect is owed", podUpdateIssue, notices)
 	}
 	rig.drain()
-	assertPromptedWithItsPhasesTask(t, rig, conn, before)
+	assertPublishedItsPhasesTask(t, rig, worker, before)
 
 	rig.clock.advance(podUpdateBackground)
 
@@ -1392,7 +1387,7 @@ func (r *podUpdateRig) waitEnds(blocker string) {
 // its pod meanwhile. The first sweep past workflow.WaitSilenceBound tells the architect once, with a
 // notice naming that bound, and still writes no start row; the sweep after it writes nothing
 // more. Once the blocker is done and the issue takes its slot back, which clears the mark, the
-// next sweep writes the start row, and the worker is prompted with its phase's task.
+// next sweep writes the start row, and the worker is published its phase's task.
 //
 // INFRA-2753 is the case: its daemon wrote the start row and published the notice while the
 // issue waited on LINUX-1478, holding no slot.
@@ -1403,8 +1398,7 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsItsTaskOnceTheWaitEnds(t 
 	rig.waitsOn(silenceBlocker)
 	last := rig.clock.Now().UTC()
 	rig.goesQuiet(worker)
-	conn := rig.workers[worker]
-	before := len(conn.Prompts())
+	before := len(rig.published(worker))
 
 	// Under a day: a sweep just past the configured bound, and one a minute short of the day.
 	rig.sweepForSilence()
@@ -1451,5 +1445,5 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsItsTaskOnceTheWaitEnds(t 
 		t.Fatalf("the notices of %s once the wait ended = %+v, want the wait's notice and the repair's, which names worker_silence_minutes", podUpdateIssue, notices)
 	}
 	rig.drain()
-	assertPromptedWithItsPhasesTask(t, rig, conn, before)
+	assertPublishedItsPhasesTask(t, rig, worker, before)
 }

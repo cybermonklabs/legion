@@ -97,9 +97,7 @@ func TestTheClaimedRecordKeepsARatedRetroReplayMarkedAfterItsReport(t *testing.T
 	if !found {
 		t.Fatal("the retro's claim has no supervised machine")
 	}
-	if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
-		t.Fatalf("retire the confirmed retro delivery: %v", err)
-	}
+	finishesTurn(t, machine, worker.token)
 	var stored supervise.Claim
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -359,9 +357,7 @@ func TestTheClaimedRecordDescribesARetroBesideTheMergeAndItsLaterReports(t *test
 			if !found {
 				t.Fatal("the retro's claim has no supervised machine")
 			}
-			if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
-				t.Fatalf("retire the confirmed retro delivery: %v", err)
-			}
+			finishesTurn(t, machine, worker.token)
 			stored, found, err := h.store.ReadClaim(context.Background(), worker.token)
 			if err != nil || !found {
 				t.Fatalf("read the retro's stored claim: found %t, error %v", found, err)
@@ -397,9 +393,7 @@ func TestTheRetroEntryFallbackEndsWithItsReport(t *testing.T) {
 		ID: "outbox:retained-retro-entry", Task: "the retro's phase task retained at the close",
 		Generation: run, Entry: 1, Phase: phase.Retro,
 	})
-	if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
-		t.Fatalf("retire the retained phase delivery: %v", err)
-	}
+	finishesTurn(t, machine, worker.token)
 	// This is a retro phase already running at the close, rather than a task carrying RetroRun.
 	if _, err := h.store.Pool().Exec(context.Background(),
 		"update run_retros set entry = 1 where issue = $1 and generation = $2", worker.issue, int64(run)); err != nil {

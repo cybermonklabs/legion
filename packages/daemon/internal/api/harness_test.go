@@ -280,6 +280,9 @@ type harness struct {
 	tokens     *BootTokens
 	supervisor *testSupervisor
 	handler    http.Handler
+	// tasks is the Envoy listener's publish route the supervisor sends each task through
+	// (supervise.Deps.Tasks), which keeps each publish.
+	tasks *taskPublisher
 	// rankHandlers is the server's handler chain used to answer rank asks after a request.
 	rankHandlers []intake.Handler
 	// readied is each claim ClaimReady was told of, in order.
@@ -359,7 +362,7 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 	t.Cleanup(cancel)
 	st := testStore(t)
 	tokens := NewBootTokens(st)
-	rt, conns := fake.NewRuntime(), fake.NewConns()
+	rt, conns, tasks := fake.NewRuntime(), fake.NewConns(), &taskPublisher{}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	sup := &testSupervisor{
 		ctx: ctx,
@@ -371,6 +374,7 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 			},
 			PluginContract:     DaemonAPIVersion(),
 			PluginRelaunchable: relaunchable,
+			Tasks:              tasks,
 			RefreshGate:        supervise.NewRefreshGate(0),
 			// The daemon's own wiring: a tree a workflow issue backs does not close here.
 			TreeClosable: func(ctx context.Context, c supervise.Claim) (bool, error) {
@@ -389,13 +393,14 @@ func newHarnessIn(t *testing.T, relaunchable bool, deployment plan.Deployment) *
 		machines: map[claim.Token]*supervise.Machine{},
 		prompts:  map[claim.Token]string{},
 	}
+	tasks.holder = sup.sessionOf
 	readied := &[]supervise.Claim{}
 	reported, reportedContextErr := &[]capabilities.Report{}, &[]error{}
 	roleHolders, roleHoldersErr := &[]supervise.Claim{}, new(error)
 	rounds := &PodUpdateRounds{}
 	serverLog := &lockedLog{}
 	h := &harness{
-		t: t, ctx: ctx, store: st, runtime: rt, conns: conns, tokens: tokens, supervisor: sup,
+		t: t, ctx: ctx, store: st, runtime: rt, conns: conns, tasks: tasks, tokens: tokens, supervisor: sup,
 		readied:            readied,
 		reported:           reported,
 		reportedContextErr: reportedContextErr,

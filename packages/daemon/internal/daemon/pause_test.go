@@ -92,8 +92,9 @@ func TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch(t *testing
 	})
 	r.handle(token, supervise.RequestRegister{Claim: token, Generation: relaunched.Generation, Session: session,
 		SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()})
+	r.envoy.takeTasks(token, session)
 	r.handle(token, supervise.RequestReady{Claim: token, Generation: relaunched.Generation, Session: session})
-	r.startTurn(sh, task)
+	r.startTurn(sh, token, task)
 	r.awaitState(token, supervise.StateWorking, "the spawn takes its task in a turn")
 	if got := len(r.rt.launchesOf(token)) - before; got != 1 {
 		t.Fatalf("the spawn was launched %d times after the resume, want once", got)

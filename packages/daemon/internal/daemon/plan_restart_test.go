@@ -488,8 +488,7 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 							t.Fatalf("the implementer received no task of the %s within %s: claim %s at generation %d",
 								what, stepRecordsWait, got.State, got.Generation)
 						}
-						implementer.answer()
-						implementer.startTurn(prompt)
+						implementer.startAnsweredTurn(prompt)
 						discloses("the "+what+"'s start task", prompt.Message)
 					}
 					implementerStarts := func() int {
@@ -514,8 +513,8 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 						}
 						suspended(implementer)
 						testwait.Eventually(t, "the first restart's start to leave the outbox", func() bool { return implementerStarts() == 0 })
-						if !row.taken && len(implementer.prompts) != 0 {
-							t.Fatalf("the implementer holds %d prompts after the second stop, want the first restart's start never sent", len(implementer.prompts))
+						if !row.taken && len(implementer.tasks) != 0 {
+							t.Fatalf("the implementer holds %d tasks after the second stop, want the first restart's start never sent", len(implementer.tasks))
 						}
 						restart("second restart", 3, textPlan(selection.again, "implementer", "Make the change the issue asks for, within the retry's budget."),
 							selection.again, selection.againPass)

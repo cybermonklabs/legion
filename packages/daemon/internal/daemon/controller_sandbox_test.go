@@ -336,6 +336,7 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
+	tasks := taskListenerFor(t, &cfg)
 	apiSocket := takeHeldSocket(t, net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port)))
 	streamSocket, streamPort := heldSocket(t)
 	cfg.WorkerStreamPort = streamPort
@@ -365,6 +366,7 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
 			return idleRigDialer{address: idleRigHostPort(t, pool)}, nil
 		})
+	r.pods.tasks = tasks
 	kube.onPodReady = r.pods.podReady
 	kube.onPodGone = r.pods.launchers.podGone
 	kube.onSecret = r.pods.launchers.project
@@ -788,6 +790,9 @@ type controllerSandboxPods struct {
 	tools     string
 	daemonURL string
 	pool      *store.Pool
+	// tasks is the listener the daemon publishes the controller's tasks to, where each
+	// generation's session takes its role (controllerSandboxShim.register).
+	tasks *noticeListener
 
 	mu    sync.Mutex
 	shims map[uint64]*controllerSandboxShim
@@ -944,12 +949,14 @@ func (p *controllerSandboxPods) shimsLine() string {
 // process (controllerSandboxLegionTool says why): it dials the pod's worker stream with the boot
 // token the launcher wrote for the generation, registers the generation's agent with the daemon
 // once, with this daemon's contract so no relaunch installs a plugin pair (specs'
-// stalePluginInstall), and reports it ready, as registeredLaunch and the controller launch tests
-// do; it answers the daemon's frames as the idle rig's role process answers them, a prompt with a
-// turn; and it dials again whenever the stream drops, as `legion worker-shim` does, so a daemon
-// that boots again finds the generation's shim back. It lives as long as its generation: once the
-// launcher has removed the generation's private directory, which it does once the generation's
-// process has ended, the shim closes its connection and dials no more.
+// stalePluginInstall), takes the controller's role for its tasks on the rig's listener, and
+// reports it ready, as registeredLaunch and the controller launch tests do; it answers the
+// daemon's frames as the idle rig's role process answers them, and works each task Envoy hands its
+// session in a whole turn (takeTasks); and it dials again whenever the stream drops, as `legion
+// worker-shim` does, so a daemon that boots again finds the generation's shim back. It lives as
+// long as its generation: once the launcher has removed the generation's private directory, which
+// it does once the generation's process has ended, the shim closes its connection and dials no
+// more.
 type controllerSandboxShim struct {
 	pods       *controllerSandboxPods
 	address    string
@@ -963,6 +970,8 @@ type controllerSandboxShim struct {
 	acks       int
 	registered bool
 	ended      bool
+	// queue is each task Envoy hands the generation's session, once it took its role (register).
+	queue <-chan rigTask
 }
 
 func (s *controllerSandboxShim) state() controllerSandboxShimState {
@@ -1074,6 +1083,9 @@ func (s *controllerSandboxShim) connect() error {
 			return err
 		}
 	}
+	done := make(chan struct{})
+	defer close(done)
+	go s.takeTasks(writer, done)
 	for {
 		line, err := lines.ReadBytes('\n')
 		if err != nil {
@@ -1085,6 +1097,34 @@ func (s *controllerSandboxShim) connect() error {
 		}
 		if err := s.answer(writer, frame); err != nil {
 			return err
+		}
+	}
+}
+
+// takeTasks works each task Envoy hands the generation's session in a whole turn on writer, as
+// Oh My Pi works a card: the card's message_end, the turn's start, the model's answer and the
+// run's end, the last of the turn. It ends with the connection (done) or the session's hold of
+// the role.
+func (s *controllerSandboxShim) takeTasks(writer *shimwire.Writer, done <-chan struct{}) {
+	s.mu.Lock()
+	queue := s.queue
+	s.mu.Unlock()
+	if queue == nil {
+		return
+	}
+	for {
+		select {
+		case task, held := <-queue:
+			if !held {
+				return
+			}
+			for _, frame := range []shimwire.Frame{envoyCard(task.EventID), shimwire.AgentStart{}, workedAnswer(), shimwire.AgentEnd{}} {
+				if err := writer.WriteFrame(frame); err != nil {
+					return
+				}
+			}
+		case <-done:
+			return
 		}
 	}
 }
@@ -1121,6 +1161,10 @@ func (s *controllerSandboxShim) register() error {
 			return fmt.Errorf("register generation %d: the shim has ended: %d %v", s.generation, status, err)
 		}
 	}
+	queue := s.pods.tasks.takeTasks(registration.ClaimToken, controllerSandboxSession)
+	s.mu.Lock()
+	s.queue = queue
+	s.mu.Unlock()
 	status, err := s.post("/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: registration.ClaimToken, SessionID: controllerSandboxSession, Secret: registration.Secret, Generation: s.generation,
 	}, nil)
@@ -1157,8 +1201,8 @@ func (s *controllerSandboxShim) post(path string, body, answer any) (int, error)
 }
 
 // answer answers one of the daemon's frames as the idle rig's role process does
-// (idleRigRoleProcess.serve): a prompt with a whole turn, the state as not streaming, the
-// protocol as accepted, and a shutdown by having the generation's process exit.
+// (idleRigRoleProcess.serve): the state as not streaming, the protocol as accepted, and a
+// shutdown by having the generation's process exit.
 func (s *controllerSandboxShim) answer(writer *shimwire.Writer, frame shimwire.Frame) error {
 	switch f := frame.(type) {
 	case shimwire.NegotiateProtocol:
@@ -1170,16 +1214,6 @@ func (s *controllerSandboxShim) answer(writer *shimwire.Writer, frame shimwire.F
 			return err
 		}
 		return writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-	case shimwire.Prompt:
-		for _, reply := range []shimwire.Frame{
-			shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true},
-			shimwire.AgentStart{}, shimwire.AgentEnd{},
-			shimwire.PromptResult{ID: f.ID, AgentInvoked: true},
-		} {
-			if err := writer.WriteFrame(reply); err != nil {
-				return err
-			}
-		}
 	case shimwire.Shutdown:
 		return s.pods.die(s.generation)
 	}

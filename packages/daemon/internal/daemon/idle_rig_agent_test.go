@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -48,10 +49,10 @@ const idleRigURLVariable = "LEGION_IDLE_RIG_URL"
 const idleRigDeadlineVariable = "LEGION_IDLE_RIG_DEADLINE"
 
 // idleRigRole is one role process the rig has seen: the claim it registered, the session it
-// became, and every message it was given — the daemon's prompts over the worker stream, and the
-// messages the session's own consumer was relayed. Stopping is how many held stops its processes
-// have begun (idleRigPlan.StopDelaySeconds): each one's session record is gone from the listener
-// while the process still runs.
+// became, the tasks published to its role and the other messages relayed to its session.
+// Stopping is how many held stops its processes have begun
+// (idleRigPlan.StopDelaySeconds): each one's session record is gone from the listener while the
+// process still runs.
 type idleRigRole struct {
 	Claim       string
 	Secret      string
@@ -62,28 +63,32 @@ type idleRigRole struct {
 	Resumes     []string
 	Turns       []idleRigMessage
 	Prompts     []idleRigMessage
-	// WirePrompts records stream reads, before the serial handler records Prompts or answers.
+	// WirePrompts records each task as the session's consumer relays it, before the serial
+	// handler records it in Prompts or writes its card.
 	WirePrompts []idleRigMessage
 	Messages    []idleRigMessage
 }
 
-// idleRigMessage is one message a role process recorded, with the moment it arrived. Delivery is
-// the delivery a prompt carried (shimwire.Prompt.DeliveryID), the id the daemon's own log names
-// the task by; a message the session's consumer relayed carries none.
+// idleRigMessage is one message a role process recorded, with the moment it arrived. ID is the
+// Envoy message's event id. Delivery is the delivery a task names (its payload's delivery_id),
+// the id the daemon's own log names the task by; any other message carries none. Replaces is the
+// delivery a task takes the place of (its payload's replaces), "" for none.
 type idleRigMessage struct {
 	ID       string
 	Delivery string
+	Replaces string
 	Text     string
 	At       time.Time
 	Session  string
-	// DuringTurn is the delivery whose turn was running when a wire prompt was read, if any.
+	// DuringTurn is the delivery whose turn was running when a task was relayed, if any.
 	DuringTurn string
 }
 
-// idleRigPlan is what a role process does with the next prompt it is given: take a turn on it, or
-// acknowledge it and take none, which is the shape of a resume that never reaches its first turn.
-// Topics are the topics the process registers with the Envoy listener beside its agent subject,
-// as `envoy_subscribe` adds one.
+// idleRigPlan is what a role process does with the next task it is given: take it, writing its
+// card and working it in a turn, or take nothing, which is the shape of a resume that never
+// reaches its first turn: the task is recorded and no card is written, so the daemon sees no
+// take. Topics are the topics the process registers with the Envoy listener beside its agent
+// subject, as `envoy_subscribe` adds one.
 //
 // Background is the background work the session's host runs, by the kind its activity report
 // names it with — `subagent` for a running `task` subagent, `async-job` for any other job the
@@ -121,12 +126,23 @@ type idleRigMessage struct {
 // of a role and no later one. So a plan that sets either of the first two, or HoldsBeforeEnvoy,
 // reaches only a process that starts after it is set. The daemon's boot starts the role process
 // of every pod of the rig, so a plan for that process is given to newIdleWakeRig, which sets it
-// before the boot; a plan for a woken process is set before its wake.
+// before its wake.
 //
-// HoldsTurn is a turn the test holds open: at its task the process sends agent_start, then asks
-// the rig's service when to end the turn (/agent/turn, idleRigAgents.releaseTurn) and sends
-// agent_end only once the test lets it, while its frame loop goes on answering the daemon. It is
-// read at each task, as TakeTurn is, and outranks it.
+// HoldsTurn is a turn the test holds open: at its task the process writes the card and
+// agent_start, then asks the rig's service when to end the turn (/agent/turn,
+// idleRigAgents.releaseTurn) and sends agent_end only once the test lets it, while its frame loop
+// goes on answering the daemon. It is read at each task, as TakeTurn is, and outranks it.
+//
+// WithholdsDone is a session that never answers `done` for a frame its consumer relays: it
+// answers `received` and records the message, so the frame stays unacknowledged on the session's
+// consumer, and the next process of the same session is relayed it again and records it again (its
+// ledger is its own). It is read at each frame.
+//
+// SessionPerSpawn is an Oh My Pi that starts a session of its own at each spawn: a process started
+// with no --resume is session "ses-<pod>-<role>-g<generation>", its file
+// /legion/sessions/<pod>-<role>-g<generation>.jsonl, and a process started with --resume=<file>
+// keeps the session that file names. Without it every process of a role is session
+// "ses-<pod>-<role>". It is read once, before the process opens its delivery.
 type idleRigPlan struct {
 	TakeTurn                    bool     `json:"takeTurn"`
 	HoldsTurn                   bool     `json:"holdsTurn"`
@@ -138,11 +154,13 @@ type idleRigPlan struct {
 	HoldTurn                    bool     `json:"holdTurn"`
 	Unpushed                    bool     `json:"unpushed"`
 	ExitBeforeReady             bool     `json:"exitBeforeReady"`
+	WithholdsDone               bool     `json:"withholdsDone"`
+	SessionPerSpawn             bool     `json:"sessionPerSpawn"`
 }
 
 // idleRigAgents is the rig's own service: it hands each role process the boot token its pod's
 // launcher wrote for the generation, records what each process registered and every message it
-// was given, and answers what the next prompt should do. A role process reaches it at
+// was given, and answers what the next task should do. A role process reaches it at
 // idleRigURLVariable.
 //
 // The boot token is handed over rather than read from the path the launch names, because the path
@@ -225,10 +243,11 @@ func (a *idleRigAgents) role(pod, role string) idleRigRole {
 	return copied
 }
 
-// prompts is every task the daemon gave the role over the worker stream.
+// prompts is every task the daemon gave the role over Envoy, as the role's serial handler took
+// it up.
 func (a *idleRigAgents) prompts(pod, role string) []idleRigMessage { return a.role(pod, role).Prompts }
 
-// messages is every message the role's session was given, relayed from its own consumer.
+// messages is every other message the role's session was given, relayed from its own consumer.
 func (a *idleRigAgents) messages(pod, role string) []idleRigMessage {
 	return a.role(pod, role).Messages
 }
@@ -317,9 +336,12 @@ func (a *idleRigAgents) registered(w http.ResponseWriter, r *http.Request) {
 	writeIdleRigJSON(w, map[string]string{})
 }
 
-// record files what a role process was given under the kind it names.
+// record files what a role process was given under the kind it names. An adopt-working-copy frame
+// is filed apart from every list of what the role was told: it is no message, and a frame filed
+// under Messages would read as one the session was given, which is the list
+// ARoleMessageThatKeepsNothingStillWakesTheRole reads for a woken session that was given nothing.
 func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Pod, Role, Kind, ID, Delivery, Text, DuringTurn string }
+	var request struct{ Pod, Role, Kind, ID, Delivery, Replaces, Text, DuringTurn string }
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -331,7 +353,7 @@ func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
 		seen = &idleRigRole{}
 		a.roles[key] = seen
 	}
-	message := idleRigMessage{ID: request.ID, Delivery: request.Delivery, Text: request.Text, At: time.Now().UTC(),
+	message := idleRigMessage{ID: request.ID, Delivery: request.Delivery, Replaces: request.Replaces, Text: request.Text, At: time.Now().UTC(),
 		Session: seen.Session, DuringTurn: request.DuringTurn}
 	switch request.Kind {
 	case "wire_prompt":
@@ -441,11 +463,13 @@ func writeIdleRigJSON(w http.ResponseWriter, body any) {
 // (idleRigLegionTool), with the argv and environment a role is given.
 //
 // It is the stand-in of packages/daemon/internal/capabilities/image_test.go's fakeOmp grown the
-// three things the rig's claims need: it registers with the daemon and reports ready over the
-// worker stream the shim speaks (packages/daemon/internal/daemon/daemon_test.go's shim), claims
-// its role on the Envoy listener and takes the session's messages from the session's own
-// consumer over NATS, and records every message it is given — the daemon's prompts and the
-// consumer's frames alike — with the rig.
+// things the rig's claims need: it registers with the daemon and reports ready over the worker
+// stream the shim speaks (packages/daemon/internal/daemon/daemon_test.go's shim), claims its role
+// on the Envoy listener and takes the session's messages from the session's own consumer over
+// NATS, takes each task among them as Oh My Pi takes a card (the card's message_end on the worker
+// stream, then the turn that works it), and records every message it is given — the daemon's
+// tasks and the consumer's other frames alike — with the rig, and every adopt-working-copy frame
+// the daemon sends it as a thing apart, before it answers it.
 //
 // Run by anything but that launcher it does nothing: with no rig service named in its
 // environment there is no rig to serve.
@@ -542,14 +566,20 @@ type idleRigRoleProcess struct {
 	lines  *bufio.Reader
 	writer *shimwire.Writer
 
-	// turn is set before AgentStart and cleared before AgentEnd. The independent stream reader
-	// snapshots it before recording a prompt, so a late record cannot lose a held-turn arrival.
+	// turn is set before AgentStart and cleared before AgentEnd. relayed snapshots it before it
+	// records a task, so a late record cannot lose a held-turn arrival.
 	turnMu sync.Mutex
 	turn   string
+	// tasks is each task the session's consumer relayed, which the serial handler takes up in
+	// order (serve, prompted).
+	tasks chan idleRigTask
 
 	claimToken claim.Token
 	secret     string
 	session    string
+	// sessionFile is the file the session is kept in, which its registration names and a resume
+	// of it is told.
+	sessionFile string
 	// epoch is this process's one NATS connection, as a plugin's registration names it: a new
 	// one tells the listener to restart the session's relay at its consumer's ack floor.
 	epoch          string
@@ -594,7 +624,7 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 	// that is after every wait of the rig has given up. A fixed 20 s timeout is too short here: on
 	// a machine at load5 1,100 to 2,000 the listener answers POST /v1/interests/subscribe later
 	// than that, and the process ends before it registers, so the pod never becomes ready.
-	p := &idleRigRoleProcess{rig: rig, client: &http.Client{}, recorded: map[uint64]bool{}}
+	p := &idleRigRoleProcess{rig: rig, client: &http.Client{}, recorded: map[uint64]bool{}, tasks: make(chan idleRigTask, 64)}
 	p.pod = os.Getenv("LEGION_SANDBOX")
 	if p.pod == "" {
 		p.pod = os.Getenv("LEGION_ISSUE")
@@ -643,9 +673,21 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 	// The session id is this pod's role, as its registration with the daemon reports it: the
 	// subjects the session is reached on are built from it before anything is registered, so
 	// nothing the listener relays can arrive before this process is listening for it.
-	p.session = "ses-" + p.pod + "-" + p.role
+	p.session, p.sessionFile = "ses-"+p.pod+"-"+p.role, idleRigSessionFile(p.pod, p.role)
 	p.epoch = fmt.Sprintf("idle-rig-%d-%d", os.Getpid(), time.Now().UnixNano())
 	return p, nil
+}
+
+// spawnSession is the session of a process whose plan gives each spawn a session of its own
+// (idleRigPlan.SessionPerSpawn): one named for its generation, or, for a resume, the session the
+// file it resumes names.
+func (p *idleRigRoleProcess) spawnSession() {
+	if p.resume != "" {
+		p.session, p.sessionFile = "ses-"+strings.TrimSuffix(path.Base(p.resume), ".jsonl"), p.resume
+		return
+	}
+	name := fmt.Sprintf("%s-%s-g%d", p.pod, p.role, p.generation)
+	p.session, p.sessionFile = "ses-"+name, "/legion/sessions/"+name+".jsonl"
 }
 
 // run connects, registers, waits while its plan holds it (idleRigPlan.HoldsBeforeEnvoy),
@@ -697,6 +739,12 @@ func (p *idleRigRoleProcess) run() error {
 			end()
 		}
 	}()
+	// The session is chosen before anything is opened on its id (idleRigPlan.SessionPerSpawn).
+	if first, err := p.plan(); err != nil {
+		return err
+	} else if first.SessionPerSpawn {
+		p.spawnSession()
+	}
 	if err := p.openDelivery(); err != nil {
 		return err
 	}
@@ -905,7 +953,10 @@ func (p *idleRigRoleProcess) openDelivery() error {
 
 // relayed takes one frame of the session's own consumer: it answers `received` as soon as the
 // frame decodes, records the message with the rig, and only then answers `done`, which is what
-// acknowledges the message to the consumer. A frame whose stream sequence this process has
+// acknowledges the message to the consumer, unless the plan withholds it (WithholdsDone). A task
+// the daemon published (idleRigTaskOf) is recorded as it arrives, with the delivery whose turn was
+// running then, and handed to the serial handler (serve), which writes its card; every other
+// message is recorded as one the session was given. A frame whose stream sequence this process has
 // already recorded — the relay sends again what it saw no reply to — is acknowledged and not
 // recorded twice. The listener's connection probe is no frame: it is answered `done`, as a
 // plugin answers it before it decodes anything, and recorded nowhere.
@@ -936,17 +987,55 @@ func (p *idleRigRoleProcess) relayed(msg *nats.Msg) {
 	}
 	p.reply(msg, idleRigRelayReceived)
 	if p.firstSighting(sequence) {
-		if err := p.post(p.rig+"/agent/record", map[string]any{
-			"pod": p.pod, "role": p.role, "kind": "message", "id": item.EventID, "text": item.text(),
-		}, nil); err != nil {
+		record := map[string]any{"pod": p.pod, "role": p.role, "kind": "message", "id": item.EventID, "text": item.text()}
+		task, isTask := idleRigTaskOf(item)
+		if isTask {
+			p.turnMu.Lock()
+			turn := p.turn
+			p.turnMu.Unlock()
+			record = map[string]any{"pod": p.pod, "role": p.role, "kind": "wire_prompt", "id": task.EventID,
+				"delivery": task.Delivery, "replaces": task.Replaces, "text": task.Text, "duringTurn": turn}
+		}
+		if err := p.post(p.rig+"/agent/record", record, nil); err != nil {
 			// The message is not recorded, so it is not acknowledged either: the frame's ack
 			// wait runs out and the consumer delivers it again.
 			p.forget(sequence)
 			fmt.Fprintf(os.Stderr, "idle rig role process: record a message for %s: %v\n", p.session, err)
 			return
 		}
+		if isTask {
+			p.tasks <- task
+		}
+	}
+	if plan, err := p.plan(); err == nil && plan.WithholdsDone {
+		return
 	}
 	p.reply(msg, idleRigRelayDone)
+}
+
+// idleRigTask is a task the daemon published to the session's role, as its consumer relayed it:
+// the envelope's event id, which the card the session writes names, and the delivery, the delivery
+// it replaces and the text its payload carries (supervise's taskPayload). It travels the serial
+// handler's queue as a frame of its own (serve).
+type idleRigTask struct {
+	EventID, Delivery, Replaces, Text string
+}
+
+func (idleRigTask) FrameType() string { return "idle_rig_task" }
+
+// idleRigTaskOf reads a relayed envelope as a task: one whose payload names a delivery. The
+// listener keeps a message's text only as its one-line summary where the sender gives a payload,
+// so the task's whole text is the payload's own.
+func idleRigTaskOf(item idleRigEnvelope) (idleRigTask, bool) {
+	var payload struct {
+		Task       string `json:"task"`
+		DeliveryID string `json:"delivery_id"`
+		Replaces   string `json:"replaces"`
+	}
+	if json.Unmarshal([]byte(item.Payload), &payload) != nil || payload.DeliveryID == "" {
+		return idleRigTask{}, false
+	}
+	return idleRigTask{EventID: item.EventID, Delivery: payload.DeliveryID, Replaces: payload.Replaces, Text: payload.Task}, true
 }
 
 // firstSighting reports whether this process has not recorded the stream sequence yet, taking it
@@ -980,7 +1069,7 @@ func (p *idleRigRoleProcess) reply(msg *nats.Msg, word string) {
 }
 
 func (p *idleRigRoleProcess) register(bootToken string) error {
-	sessionFile := idleRigSessionFile(p.pod, p.role)
+	sessionFile := p.sessionFile
 	var answer claim.RegisterResponse
 	if err := p.postDaemon(p.daemon+"/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: bootToken, SessionID: p.session, OmpSessionFile: sessionFile,
@@ -1104,15 +1193,21 @@ func (p *idleRigRoleProcess) report(kinds []string) error {
 	return err
 }
 
-// serve reads and records wire prompts independently of the serial frame handler. The queue
-// keeps reading even when a turn holds the handler, including past intervening control frames.
-// Neither recording a wire prompt nor queueing it acknowledges it or starts another turn.
+// serve hands the serial frame handler each frame the daemon sends on the worker stream and each
+// task the session's consumer relays (relayed), in the order they come. The stream keeps being
+// read even when a turn holds the handler, including past intervening control frames, and
+// queueing a task writes no card and starts no turn: the handler does, when it takes the task up.
 func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) error {
 	var mu sync.Mutex
 	ready := sync.NewCond(&mu)
 	var frames []shimwire.Frame
-	var readErr error
 	ended := false
+	queue := func(frame shimwire.Frame) {
+		mu.Lock()
+		frames = append(frames, frame)
+		ready.Signal()
+		mu.Unlock()
+	}
 	go func() {
 		defer close(readDone)
 		defer func() {
@@ -1126,24 +1221,17 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 			if err != nil {
 				return
 			}
-			if prompt, ok := frame.(shimwire.Prompt); ok {
-				p.turnMu.Lock()
-				turn := p.turn
-				p.turnMu.Unlock()
-				if err := p.postUnder(ctx, p.rig+"/agent/record", map[string]any{
-					"pod": p.pod, "role": p.role, "kind": "wire_prompt", "id": prompt.ID,
-					"delivery": prompt.DeliveryID, "text": prompt.Message, "duringTurn": turn,
-				}, nil); err != nil {
-					mu.Lock()
-					readErr = err
-					mu.Unlock()
-					return
-				}
+			queue(frame)
+		}
+	}()
+	go func() {
+		for {
+			select {
+			case task := <-p.tasks:
+				queue(task)
+			case <-ctx.Done():
+				return
 			}
-			mu.Lock()
-			frames = append(frames, frame)
-			ready.Signal()
-			mu.Unlock()
 		}
 	}()
 	head := 0
@@ -1153,9 +1241,8 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 			ready.Wait()
 		}
 		if head == len(frames) {
-			err := readErr
 			mu.Unlock()
-			return err
+			return nil
 		}
 		frame := frames[head]
 		frames[head] = nil
@@ -1175,7 +1262,7 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 			if err := p.writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data}); err != nil {
 				return err
 			}
-		case shimwire.Prompt:
+		case idleRigTask:
 			if err := p.prompted(f); err != nil {
 				return err
 			}
@@ -1195,16 +1282,14 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 	}
 }
 
-// prompted records the task and, when the rig's plan says so, takes a turn on it. A plan that
-// takes no turn acknowledges the prompt and nothing else, which is a resume whose woken role
-// never reaches its first turn.
-func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
+// prompted records the task and, when the rig's plan says so, takes it as Oh My Pi takes a card:
+// the card's message_end, which names the task's Envoy message (envoyCard) and is the agent's take
+// of it, then the turn that works it. A plan that takes no turn writes no card, which is a resume
+// whose woken role never reaches its first turn.
+func (p *idleRigRoleProcess) prompted(task idleRigTask) error {
 	if err := p.post(p.rig+"/agent/record", map[string]any{
-		"pod": p.pod, "role": p.role, "kind": "prompt", "id": prompt.ID, "delivery": prompt.DeliveryID, "text": prompt.Message,
+		"pod": p.pod, "role": p.role, "kind": "prompt", "id": task.EventID, "delivery": task.Delivery, "replaces": task.Replaces, "text": task.Text,
 	}, nil); err != nil {
-		return err
-	}
-	if err := p.writer.WriteFrame(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true}); err != nil {
 		return err
 	}
 	plan, err := p.plan()
@@ -1212,6 +1297,9 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 		return err
 	}
 	if plan.HoldsTurn {
+		if err := p.writer.WriteFrame(envoyCard(task.EventID)); err != nil {
+			return err
+		}
 		if err := p.writer.WriteFrame(shimwire.AgentStart{}); err != nil {
 			return err
 		}
@@ -1220,10 +1308,10 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 		go func() {
 			err := p.post(p.rig+"/agent/turn", map[string]any{"pod": p.pod, "role": p.role}, nil)
 			if err == nil {
-				err = p.writer.WriteFrame(shimwire.AgentEnd{})
+				err = p.writer.WriteFrame(workedAnswer())
 			}
 			if err == nil {
-				err = p.writer.WriteFrame(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+				err = p.writer.WriteFrame(shimwire.AgentEnd{})
 			}
 			if err == nil {
 				err = p.reportActivity()
@@ -1236,13 +1324,16 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 	}
 	if plan.TakeTurn {
 		p.turnMu.Lock()
-		p.turn = prompt.DeliveryID
+		p.turn = task.Delivery
 		p.turnMu.Unlock()
+		if err := p.writer.WriteFrame(envoyCard(task.EventID)); err != nil {
+			return err
+		}
 		if err := p.writer.WriteFrame(shimwire.AgentStart{}); err != nil {
 			return err
 		}
 		if err := p.post(p.rig+"/agent/record", map[string]any{
-			"pod": p.pod, "role": p.role, "kind": "turn_start", "delivery": prompt.DeliveryID,
+			"pod": p.pod, "role": p.role, "kind": "turn_start", "delivery": task.Delivery,
 		}, nil); err != nil {
 			return err
 		}
@@ -1255,21 +1346,20 @@ func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {
 		p.turnMu.Lock()
 		p.turn = ""
 		p.turnMu.Unlock()
+		if err := p.writer.WriteFrame(workedAnswer()); err != nil {
+			return err
+		}
 		if err := p.writer.WriteFrame(shimwire.AgentEnd{}); err != nil {
 			return err
 		}
-		if err := p.writer.WriteFrame(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true}); err != nil {
-			return err
-		}
 		if err := p.post(p.rig+"/agent/record", map[string]any{
-			"pod": p.pod, "role": p.role, "kind": "turn_end", "delivery": prompt.DeliveryID,
+			"pod": p.pod, "role": p.role, "kind": "turn_end", "delivery": task.Delivery,
 		}, nil); err != nil {
 			return err
 		}
 	}
-	// The report that follows every turn, and every task acknowledged without one: the idle rule
-	// releases no pod whose session has said nothing since its last turn, and a task
-	// acknowledged is a turn as far as that rule reads it (claim.ReadSessionWork).
+	// The report that follows every turn, and every task taken up without one: the idle rule
+	// releases no pod whose session has said nothing since its last turn.
 	return p.reportActivity()
 }
 

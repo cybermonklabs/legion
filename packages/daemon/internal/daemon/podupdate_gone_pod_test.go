@@ -76,9 +76,8 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 	rig.handle(claim.RoleImplementer, supervise.RequestDeliver{Claim: implementer, ID: held,
 		Task: "Carry the implementation on.", Phase: phase.Implementing, Generation: 1})
 	rig.settle(claim.RoleImplementer)
-	conn := rig.workers[claim.RoleImplementer]
-	if sent := promptsOf(conn, held); len(sent) != 0 {
-		t.Fatalf("the implementer was sent %+v while it stood in the round it answered, want the task held", sent)
+	if sent := rig.publishedOf(claim.RoleImplementer, held); len(sent) != 0 {
+		t.Fatalf("the implementer was published %+v while it stood in the round it answered, want the task held", sent)
 	}
 
 	rig.tick()
@@ -98,8 +97,8 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 		}
 	}
 	rig.settle(claim.RoleImplementer)
-	if sent := promptsOf(conn, held); len(sent) == 0 {
-		t.Fatalf("the implementer was sent %+v once its round ended, want the task the round held back", conn.Prompts())
+	if sent := rig.publishedOf(claim.RoleImplementer, held); len(sent) == 0 {
+		t.Fatalf("the implementer was published %+v once its round ended, want the task the round held back", rig.published(claim.RoleImplementer))
 	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Errorf("the issue was written %q; the one member of the round had answered before its pod went", messages)

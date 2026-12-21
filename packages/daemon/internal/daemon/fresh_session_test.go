@@ -40,7 +40,6 @@ type freshSessionRig struct {
 	operatorAPI http.Handler
 	implementer claim.Token
 	machine     *supervise.Machine
-	conn        *fake.Conn
 }
 
 const (
@@ -97,8 +96,7 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 		t.Fatalf("create the implementer: %v", err)
 	}
 	rig.machine = machine
-	rig.conn = fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(rig.implementer, rig.conn)
+	sup.deps.Conns.(*fake.Conns).Register(rig.implementer, fake.NewConn())
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: rig.implementer}); err != nil {
 		t.Fatalf("spawn the implementer: %v", err)
 	}
@@ -154,32 +152,41 @@ func (r *freshSessionRig) operator(method, target string, body any) *httptest.Re
 // for a malformed request, which the turn-outcome report carries as the provider gave them.
 const refusal400 = "400 invalid_request_error: messages: unexpected role"
 
-// refuseTurns works the claim's pending task through turns its provider refuses, each reported
-// refused by the claim's producer, and then answers the task's prompt with a provider error that
-// cannot clear: an HTTP 400, a client error that is none of 401, 403, 408 and 429, which fails the
-// claim (supervise's classifyProviderError). The reports fail nothing, however many there are
-// (dispatch://INFRA-4508): they are the claim's run of refused turns, which the daemon answers each
-// report with and which decides nothing.
+// refuseTurns works the claim's pending task through turns its provider refuses: the agent takes
+// the task's card in the first, and each ends on the provider's failure (its last answer stopped
+// on "error") and is reported refused by the claim's producer. That first turn's end keeps the
+// task it took (supervise's taskErrored). Every report but the last carries no status, which fails
+// no claim; those reports count toward its run of refused turns. The last is a 400, which
+// fails the claim
+// (supervise's unpromptedTurnEnded, classifyProviderError). Each report is marked unprompted, as
+// the plugin marks every turn whose task came as an Envoy card.
 func (r *freshSessionRig) refuseTurns(turns int) {
 	r.t.Helper()
-	// The phase task's prompt is acknowledged once its send is over, so its result is awaited
-	// across the turns below.
+	// The phase task's publish lands once its send is over, and the card names what it stored.
 	r.machine.Wait()
 	pending := r.machine.Claim().Pending
 	if pending == nil {
 		r.t.Fatal("the implementer holds no task for its provider to refuse")
 	}
+	event := tasksOf(r.sup).eventOf(pending.ID)
 	for turn := 1; turn <= turns; turn++ {
 		generation := r.machine.Claim().Generation
+		if turn == 1 {
+			r.must(supervise.StreamCardTaken{Claim: r.implementer, EventID: event})
+		}
 		r.must(supervise.StreamTurnStart{Claim: r.implementer})
-		r.must(supervise.RequestTurnOutcome{Claim: r.implementer, Generation: generation, Sequence: uint64(turn), Refused: true, Message: refusal400})
+		r.must(supervise.StreamAnswered{Claim: r.implementer, Model: workedProvider + "/" + workedModel, StopReason: "error", Generation: generation})
 		r.must(supervise.StreamTurnEnd{Claim: r.implementer})
-		if got := r.machine.Claim(); got.State == supervise.StateFailed {
-			r.t.Fatalf("the report of refused turn %d failed the claim (%q); a run of refused turns fails none", turn, got.Failure)
+		report := supervise.RequestTurnOutcome{Claim: r.implementer, Generation: generation, Sequence: uint64(turn), Refused: true,
+			Message: refusal400, Unprompted: true}
+		if turn == turns {
+			report.HTTPStatus = 400
+		}
+		r.must(report)
+		if got := r.machine.Claim(); turn < turns && got.State == supervise.StateFailed {
+			r.t.Fatalf("the report of refused turn %d failed the claim (%q); a run of refused turns with no status fails none", turn, got.Failure)
 		}
 	}
-	r.must(supervise.StreamPromptResult{Claim: r.implementer, DeliveryID: pending.ID, AgentInvoked: true,
-		Error: "invalid_request_error", HTTPStatus: 400})
 	r.machine.Wait()
 }
 
@@ -265,10 +272,11 @@ func (r *freshSessionRig) wantsHeldForTheArchitect() {
 }
 
 // A refused turn whose provider error cannot clear fails the claim at once, and the workflow holds
-// the issue for its architect. The turn makes both reports an Oh My Pi worker's refused turn
-// makes: its producer's report of the turn, refused, and the result of the prompt the turn ran,
-// which names the status and is what decides (supervise's providerErrored). The claim keeps its
-// session and the task it owes, which are the architect's to decide, and the task is not sent
+// the issue for its architect. The turn makes both records an Oh My Pi worker's refused turn
+// makes: its last answer stopped on the provider's failure on the worker stream, which keeps the
+// task the turn took (supervise's taskErrored), and its producer's report of the turn, refused,
+// which names the status and is what decides (supervise's unpromptedTurnEnded). The claim keeps
+// its session and the task it owes, which are the architect's to decide, and the task is not sent
 // again. The supervise tests of the same decision have no workflow, and the retry test below reads
 // the same hold after a run of refused turns that reaches launch_failure_limit, so this is the one
 // test in which a single refused turn holds the issue, with the claim's task kept and sent no
@@ -289,18 +297,17 @@ func TestARefusal400HoldsTheIssueForItsArchitect(t *testing.T) {
 		t.Fatalf("the failed implementer records session %q holding %+v, want its session and the task it owes kept", got.Session, got.Pending)
 	}
 	rig.wantsHeldForTheArchitect()
-	if prompts := rig.conn.Prompts(); len(prompts) != 1 {
-		t.Fatalf("the implementer was prompted %d times, want once: a provider error that cannot clear sends nothing again", len(prompts))
+	if tasks := tasksOf(rig.sup).to(rig.implementer); len(tasks) != 1 {
+		t.Fatalf("the implementer was published %d tasks, want one: a provider error that cannot clear sends nothing again", len(tasks))
 	}
 }
 
-// A turn that ran no prompt of the daemon's — the phase reminder's, which the plugin starts itself
-// with pi.sendMessage — has no prompt result, so the daemon judges it from its producer's report,
-// marked unprompted and carrying the status the provider refused it with (supervise's
-// turnOutcome, dispatch://INFRA-4508's R4). Refused with a 400, it fails the claim at once with
-// cause provider_error, and the workflow holds the issue for its architect, as a refused prompt's
-// 400 does in the test above. The claim first finishes its task's turn with no error, so it is
-// idle and owes nothing, which is where a worker is when its reminder fires.
+// A turn that took no task — the phase reminder's, which the plugin starts itself with
+// pi.sendMessage — is judged from its producer's report as a task's turn is, marked unprompted and
+// carrying the provider's status (supervise's turnOutcome). A 400 fails the claim with cause
+// provider_error, and the workflow holds the issue for its architect, as the 400 of the turn that
+// took the task does in the test above. The claim first finishes its task's turn with no error, so
+// it is idle and owes nothing, which is where a worker is when its reminder fires.
 func TestAPluginTurnRefused400HoldsTheIssueForItsArchitect(t *testing.T) {
 	t.Parallel()
 	rig := newFreshSessionRig(t)
@@ -309,9 +316,9 @@ func TestAPluginTurnRefused400HoldsTheIssueForItsArchitect(t *testing.T) {
 	if pending == nil {
 		t.Fatal("the implementer holds no task to finish before its reminder's turn")
 	}
-	rig.must(supervise.StreamTurnStart{Claim: rig.implementer})
-	rig.must(supervise.StreamTurnEnd{Claim: rig.implementer})
-	rig.must(supervise.StreamPromptResult{Claim: rig.implementer, DeliveryID: pending.ID, AgentInvoked: true})
+	for _, ev := range tookAndWorked(rig.implementer, rig.machine.Claim().Generation, tasksOf(rig.sup).eventOf(pending.ID)) {
+		rig.must(ev)
+	}
 	rig.machine.Wait()
 	if got := rig.machine.Claim(); got.State != supervise.StateIdle || got.Pending != nil {
 		t.Fatalf("after its task's turn the implementer is %s holding %+v, want it idle owing nothing", got.State, got.Pending)
@@ -336,7 +343,7 @@ func TestAPluginTurnRefused400HoldsTheIssueForItsArchitect(t *testing.T) {
 // A claim whose provider refused the recorded session's last launch_failure_limit turns in a row
 // keeps that session at its retry, whoever retries it, unless the retry asks for a new one
 // (supervise's freshSession, dispatch://INFRA-4508's R5). The run of refusals fails no claim: this
-// one fails because the prompt those turns ran ended in a provider error that cannot clear, and
+// one fails because the last of those turns ended in a provider error that cannot clear, and
 // its issue is held, so the tree's architect can retry it. That one retry resumes the recorded
 // session with fresh budgets and gives it the task the claim owes; if the provider refuses it
 // again, the claim fails again at once, and a new session stays the operator's or the
@@ -384,9 +391,9 @@ func TestAnArchitectsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *te
 	// The task the claim owes, which the provider error took back: the retried phase's own task
 	// waits behind it, as it does behind any task the claim still owes. No sentence of an
 	// abandoned session goes with it: the session is the one the agent was working in.
-	prompts := rig.conn.Prompts()
-	if len(prompts) != 2 || !strings.HasSuffix(prompts[1].Message, phaseTask) || strings.Contains(prompts[1].Message, "abandoned") {
-		t.Fatalf("the resumed session was prompted %+v, want it to end with the phase task the claim owes and name no abandoned session", prompts)
+	tasks := tasksOf(rig.sup).to(rig.implementer)
+	if len(tasks) != 2 || !strings.HasSuffix(tasks[1].Message, phaseTask) || strings.Contains(tasks[1].Message, "abandoned") {
+		t.Fatalf("the resumed session was published %+v, want it to end with the phase task the claim owes and name no abandoned session", tasks)
 	}
 }
 
@@ -439,25 +446,25 @@ func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePh
 	if got := rig.machine.Claim(); got.Session != newSession || got.Session == oldSession {
 		t.Fatalf("the retried implementer registered session %q, want the new %q", got.Session, newSession)
 	}
-	prompts := rig.conn.Prompts()
-	if len(prompts) != 2 || !strings.HasSuffix(prompts[1].Message, phaseTask) {
-		t.Fatalf("the new session was prompted %+v, want it to end with its phase's task", prompts)
+	tasks := tasksOf(rig.sup).to(rig.implementer)
+	if len(tasks) != 2 || !strings.HasSuffix(tasks[1].Message, phaseTask) {
+		t.Fatalf("the new session was published %+v, want it to end with its phase's task", tasks)
 	}
-	wantsAbandonment(t, prompts[1].Message, "`legion claims forget-session`")
+	wantsAbandonment(t, tasks[1].Message, "`legion claims forget-session`")
 }
 
-// wantsAbandonment is the check both retries make of the fresh session's first prompt: it names
+// wantsAbandonment is the check both retries make of the fresh session's first task: it names
 // the session that was abandoned and why, in the words the claim recorded, and the two things that
 // outlived that session, the issue's branch and the handoff records its phases wrote on the
 // Dispatch issue.
-func wantsAbandonment(t *testing.T, prompt, why string) {
+func wantsAbandonment(t *testing.T, task, why string) {
 	t.Helper()
 	for _, want := range []string{
 		oldSession, "abandoned", why,
 		"legion/" + "LEGION-208", "dispatch handoff-read --issue LEGION-208 --phase", "(plan, implement, test, review)",
 	} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("the fresh session's first prompt does not name %q:\n%s", want, prompt)
+		if !strings.Contains(task, want) {
+			t.Errorf("the fresh session's first task does not name %q:\n%s", want, task)
 		}
 	}
 }

@@ -36,7 +36,7 @@ import (
 // Verification document at version 10).
 //
 // The path is main's own: admission queues the start, the outbox runner launches the architect on
-// it, the agent comes up and is prompted the task, and the turn that task starts runs and ends.
+// it, the agent comes up and is published the task, and the turn its take opens runs and ends.
 // The two later phases are written onto the root's record, as the gate's registration and its
 // approval would leave it.
 func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
@@ -46,8 +46,8 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 	r.admitPass()
 	r.runStarts()
 	r.bringUp()
-	if prompts := r.prompts(); len(prompts) != 1 {
-		t.Fatalf("the architect was prompted %#v, want its one start task", prompts)
+	if tasks := tasksOf(r.sup).to(r.token); len(tasks) != 1 {
+		t.Fatalf("the architect was published %#v, want its one start task", tasks)
 	}
 	machine := r.machine()
 	pending := machine.Claim().Pending
@@ -55,9 +55,10 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 		t.Fatal("the architect holds no task after its start, so this test proves nothing")
 	}
 
-	// The turn the task's prompt starts confirms it, and the state shows both times while it runs.
-	if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: r.token, DeliveryID: pending.ID}); err != nil {
-		t.Fatalf("start the architect's turn: %v", err)
+	// The agent's take of the task's card opens its turn and confirms it, and the state shows both
+	// times while it runs.
+	if err := machine.Handle(r.ctx, supervise.StreamCardTaken{Claim: r.token, EventID: tasksOf(r.sup).eventOf(pending.ID)}); err != nil {
+		t.Fatalf("take the architect's task: %v", err)
 	}
 	r.waitMachine()
 	during := r.rootView()
@@ -66,10 +67,12 @@ func TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt(t *testing.T) {
 			"this is the handshake the test holds past the turn", during.EntryQueuedAt, during.EntryConfirmedAt)
 	}
 
-	// The turn ends, and the prompt's result retires the task the claim held.
+	// The turn runs, the model answers, and the turn's end retires the task the claim held.
+	generation := machine.Claim().Generation
 	for _, ev := range []supervise.Event{
+		supervise.StreamTurnStart{Claim: r.token},
+		workedAnswered(r.token, generation),
 		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: pending.ID, AgentInvoked: true},
 	} {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			t.Fatalf("handle %T for the architect: %v", ev, err)

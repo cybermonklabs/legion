@@ -661,8 +661,9 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 		const session = "ses-checker"
 		r.handle(token, supervise.RequestRegister{Claim: token, Generation: started.Generation, Session: session,
 			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()})
+		r.envoy.takeTasks(token, session)
 		r.handle(token, supervise.RequestReady{Claim: token, Generation: started.Generation, Session: session})
-		r.startTurn(sh, lacksRoleTask)
+		r.startTurn(sh, token, lacksRoleTask)
 	})
 	t.Run("a resume", func(t *testing.T) {
 		t.Parallel()
