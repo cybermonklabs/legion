@@ -4633,11 +4633,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
-		// So does a start whose role runs `legion working-copy` where a daemon below the contract
-		// from which a pod's `legion` carries it made the live pod (workingCopyWaitsForItsPod).
-		if err := r.workingCopyWaitsForItsPod(issue, payload); err != nil {
-			return err
-		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
 		// on a child its tree left mid-run — may still run a role of its old tree: one in a turn when
 		// the old tree's close held its suspension, which that close's row, and the stop the move
@@ -4656,10 +4651,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		// A task of a next change on the issue's own branch
-		// names that start (record.SuperviseRequest.StartAt, supervise.Delivery.StartAt), which its
-		// role makes with `legion working-copy` before it changes a file, as the task's first line
-		// names. The start carries the final head of the merge the change's branch starts from,
-		// which that command is given, and that head is found here, before any claim is created or
+		// names that start (record.SuperviseRequest.StartAt, supervise.Delivery.StartAt). The start
+		// carries the final head of the merge the change's branch starts from, and that head is
+		// found here, before any claim is created or
 		// told of the start (startMergedHead): the head the start was written with, else the head
 		// the issue's start merge names now (record.Issue.NextChangeStart.Head), else the head
 		// GitHub answers for the pull request that start merge names. Where none of them gives one,
@@ -6121,7 +6115,7 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	}
 	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
-	_, err = r.acts.Provision(ctx, workspace.Request{
+	provisioned, err := r.acts.Provision(ctx, workspace.Request{
 		StateDir: r.stateDir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, CredentialHelper: workspace.GitHubCredentialHelper,
 		Origin:       r.gitOrigin,
 		StoreLock:    store,
@@ -6129,6 +6123,14 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	}, mint, paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "provisioning: ", Attrs: []any{"issue", key}})
 	if err != nil {
 		return fmt.Errorf("provision workspace for %s: %w", key, err)
+	}
+	// A warm-up that could not be started fails no provision: the launch this provision serves
+	// needs the workspace, and an agent whose index was not built reads the source instead, as it
+	// does on a host with no codegraph at all. Its error quotes what the pane user's helper
+	// answered, which the act cut to paneuser.LineKept where it read it (PaneAct), naming the
+	// bytes it cut.
+	if err := r.acts.WarmCodegraphIndex(ctx, r.stateDir, provisioned.Dir); err != nil {
+		r.log.Warn("the codegraph index of a provisioned workspace could not be warmed as the pane user", "workspace", provisioned.Dir, "error", err.Error())
 	}
 	return nil
 }
@@ -7074,36 +7076,6 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, kind record.No
 	}
 	r.wake(issue, payload.OutboxKind())
 	return nil
-}
-
-// workingCopyWaitsForItsPod is roleWaitsForItsPod's fence for every start of a phase, whose role
-// runs `legion working-copy`, which the first line of its task names, in a working copy of its
-// session's own (supervise's workingCopyLine); a start of no phase carries no such line and never
-// waits here. It holds a start of a phase where the issue's live pod records a maker below the first contract whose pods tell
-// each role its agent session and whose `legion` makes that session's own copies
-// (api.DaemonAPISessionWorkingCopies), or records none (runtime.IssuePodWorkingCopy): that pod's
-// roles cannot run the line the start's task opens with. The image the pod runs decides nothing.
-// It answers the same wait in the same words as roleWaitsForItsPod, naming the branch where the
-// start has one, which is runtime.ErrAwaitsPodUpdate. The row tries again on its own backoff; once
-// the pod is gone, the start creates or reaches its claim, whose launch builds the new pod, which
-// records this daemon's contract. The pod's roles keep working in it: the waiting start opens the
-// pod's update round over a draining kind (waitingStartDrift, waitBegan), as roleWaitsForItsPod's
-// wait does, so the round asks each role to push first and keeps a pod that holds work origin does
-// not hold (roundKeeps). A runtime with no pods answers nothing.
-func (r *outbox) workingCopyWaitsForItsPod(issue record.Issue, start record.SuperviseRequest) error {
-	copies, ok := r.supervisor.deps.Runtime.(runtime.IssuePodWorkingCopy)
-	if !ok || start.Phase == "" {
-		return nil
-	}
-	pod, lacks := copies.PodLacksWorkingCopy(issue.Key)
-	if !lacks {
-		return nil
-	}
-	on := ""
-	if start.Branch != "" {
-		on = " on " + start.Branch
-	}
-	return wait.Errorf("%s%s of %s%s, in the pod %s: %w", pods.StartWaitsForPodPrefix, start.Role, issue.Key, on, pod, runtime.ErrAwaitsPodUpdate)
 }
 
 // checkLookHolds reads the check, opening, look and look ID named by the start row.

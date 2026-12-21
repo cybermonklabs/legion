@@ -86,8 +86,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if c.WorkingRepository == nil {
 		return d.Task, d.News, nil
 	}
-	agent, _ := c.Token.Slot()
-	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository, agent)
+	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository)
 	if len(d.News) == 0 {
 		return task, d.News, nil
 	}
@@ -95,7 +94,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if err != nil {
 		return "", nil, err
 	}
-	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository, agent)
+	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository)
 	if own == carried.Task {
 		return task, d.News, nil
 	}

@@ -496,8 +496,6 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 // sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against:
 //   - this daemon's contract, which each pod it makes records;
 //   - the floor and first floor of internal/api's version.go;
-//   - the number of the entry from which a pod tells each role its agent session and its
-//     `legion` makes that session's own working copies (api.DaemonAPISessionWorkingCopies);
 //   - the entry from which a pod's shim and launcher leave a workspace read's merged heads out
 //     (api.DaemonAPIWorkspaceMergedHeads);
 //   - the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
@@ -508,7 +506,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 //     owners alone (api.DaemonAPINarrowedGitHub up to api.DaemonAPIInstallationWideGitHub).
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
-		WorkingCopy: api.DaemonAPISessionWorkingCopies(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
+		MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
 		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles(),
 		GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
 }

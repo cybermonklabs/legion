@@ -95,8 +95,8 @@ type Engine interface {
 	ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, error)
 	// AttestationReport is the report of an attesting step's completion, as the engine tells it.
 	AttestationReport(issue record.Issue, row record.PhaseRow) string
-	// WorkingCopyArg is the shell argument for agent's own working copy of branch.
-	WorkingCopyArg(issue record.Issue, branch string, agent claim.Agent) string
+	// WorkingCopyArg is the working copy a task names for a pull request on branch.
+	WorkingCopyArg(issue record.Issue, branch string) string
 	// CommentReviews is the project's `review_on_github: comment` (workflow.Config.CommentReviews),
 	// which the loader gives every pull request (workflow.PullRequest.CommentReviews).
 	CommentReviews() bool

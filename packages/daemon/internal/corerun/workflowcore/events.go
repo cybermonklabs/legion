@@ -46,15 +46,7 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 	if err != nil {
 		return err
 	}
-	var agent claim.Agent
-	if own && tells {
-		implementer, err := e.core.flow.TaskWorker(ctx, tx, stood, task, claim.RoleImplementer)
-		if err != nil {
-			return err
-		}
-		agent, _ = implementer.Slot()
-	}
-	read := e.core.pullRequestOf(stood, pr, agent)
+	read := e.core.pullRequestOf(stood, pr)
 	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
 		Own: own, Tells: tells}))); err != nil {
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)

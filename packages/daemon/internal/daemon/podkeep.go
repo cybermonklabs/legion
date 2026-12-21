@@ -31,8 +31,7 @@ import (
 // keeps the pod: it found work that no branch or tag on origin holds, or it could not be made, and
 // the round is over a drift the pod's roles can keep working under.
 // The roles can keep working under the drift of a round the project's controller asked for, and
-// of a round the walk opened only for a start or a claim of a role the pod was built without, or
-// for a start whose role runs `legion working-copy` where the pod's `legion` lacks it
+// of a round the walk opened only for a start or a claim of a role the pod was built without
 // (runtime.DriftRoles, a kind that drains and that a start waits on): every role the pod was built
 // with keeps working in it, and only the start or the claim that waits cannot start until the pod
 // is replaced.
@@ -175,25 +174,23 @@ func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group
 }
 
 // podWaitKey is one wait on an issue's pod as the walk marks it told (podWaitHeld): the role of
-// the step that waits, the slot its claim runs in, the task branch a start runs on, "" for the
-// issue's own, and whether a start names a start at the issue's branch. Two agents of one role
-// (`implementer-2`, `implementer-3`) are two waits, and so are two starts of one role on two task
-// branches; a start and a claim of one role in its own slot, on the issue's own branch and naming
-// no start at it, are one.
+// the step that waits, the slot its claim runs in and the task branch a start runs on, "" for the
+// issue's own. Two agents of one role (`implementer-2`, `implementer-3`) are two waits, and so are
+// two starts of one role on two task branches; a start and a claim of one role in its own slot,
+// on the issue's own branch, are one.
 type podWaitKey struct {
-	role    claim.Role
-	slot    claim.Agent
-	branch  string
-	startAt bool
+	role   claim.Role
+	slot   claim.Agent
+	branch string
 }
 
 // podWaiter is one wait on an issue's pod for its update round (waitingRoles): the role of its
-// step, the slot its claim runs in, the task branch a start runs on, whether it names a start at
-// the issue's branch, and what the pod lacks of them (startPodLack), which the notice of the wait
-// names (podMadeList). reviewCommits is whether the pod lacks the recorded review commits of its
-// role, a review role (reviewCommitsLack), a wait the walk names of a claim alone. held is whether
-// that claim's process runs in the pod and what waits is a task or a message held for it
-// (reviewRolePods.held), not its start (podWaitLead). unasked is whether the
+// step, the slot its claim runs in, the task branch a start runs on, and what the pod lacks of
+// them (startPodLack), which the notice of the wait names (podMadeList). reviewCommits is whether
+// the pod lacks the recorded review commits of its role, a review role (reviewCommitsLack), a wait
+// the walk names of a claim alone. held is whether that claim's process runs in the pod and what
+// waits is a task or a message held for it (reviewRolePods.held), not its start (podWaitLead).
+// unasked is whether the
 // wait runs in a slot of another name than its role (runtime.OtherSlot) and was judged by the zero
 // podPlanRoles, which asks the plan nothing and reads that role as no role of the plan
 // (podPlanRoles.judged): a claim (awaitingPodClaims). Such a role can be one the issue's plan
@@ -203,7 +200,6 @@ type podWaiter struct {
 	role          claim.Role
 	slot          claim.Agent
 	branch        string
-	startAt       bool
 	lack          startLack
 	reviewCommits bool
 	held          bool
@@ -211,17 +207,14 @@ type podWaiter struct {
 }
 
 // key is how the walk marks w told (podWaitHeld).
-func (w podWaiter) key() podWaitKey {
-	return podWaitKey{role: w.role, slot: w.slot, branch: w.branch, startAt: w.startAt}
-}
+func (w podWaiter) key() podWaitKey { return podWaitKey{role: w.role, slot: w.slot, branch: w.branch} }
 
 // waitingRoles is each wait on pod, issue's pod, for its update round because the pod lacks its
-// claim's slot, its role or the command its role runs (startPodLack): each start of waiting, as
-// plans judges it, then each claim of group whose launch waits on the pod for that cause
-// (awaitingPodClaims), each role, slot, branch and start at the branch once (podWaitKey), with what
-// the pod lacks of it. It reads through the rule waitBegan reads through waitReasons
-// (startPodLack), with the reading of the plan the caller hands both (podDrift.plans). A claim is
-// named with the slot and
+// claim's slot or its role (startPodLack): each start of waiting, as plans judges it, then each
+// claim of group whose launch waits on the pod for that cause (awaitingPodClaims), each role, slot
+// and branch once (podWaitKey), with what the pod lacks of it. It reads through the rule waitBegan
+// reads through waitReasons (startPodLack), with the reading of the plan the caller hands both
+// (podDrift.plans). A claim is named with the slot and
 // the lack awaitingPodClaims read of it, and the pod is not read of it again: a pod replaced
 // between two reads would leave a claim the first took with no lack to name. A claim in a slot of
 // another name than its role is named as judged without asking the plan of its role
@@ -238,11 +231,11 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 		return slices.ContainsFunc(waiters, func(w podWaiter) bool { return w.key() == key })
 	}
 	for _, start := range waiting {
-		if named(podWaitKey{role: start.Role, slot: start.Slot, branch: start.Branch, startAt: start.StartAt}) {
+		if named(podWaitKey{role: start.Role, slot: start.Slot, branch: start.Branch}) {
 			continue
 		}
-		if lack := startPodLack(s.runtime, issue, pod, start.Slot, start.Role, start.Phase, plans); lack.Any() {
-			waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, branch: start.Branch, startAt: start.StartAt, lack: lack})
+		if lack := startPodLack(s.runtime, issue, pod, start.Slot, start.Role, plans); lack.Any() {
+			waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, branch: start.Branch, lack: lack})
 		}
 	}
 	for _, a := range awaitingPodClaims(s.runtime, issue, pod, group) {
@@ -276,7 +269,7 @@ type awaitingPodClaim struct {
 // awaitingPodClaims is each claim of group that records no process and whose launch waits on pod
 // (supervise.Claim.AwaitsPod) because the pod was built without its role or the slot its token
 // names. It reads the claim's slot and role once. The caller handles claims waiting for
-// a review commit separately. A claim's launch does not run `legion working-copy`.
+// a review commit separately.
 func awaitingPodClaims(rt runtime.Runtime, issue, pod string, group []supervise.Claim) []awaitingPodClaim {
 	var claims []awaitingPodClaim
 	for _, c := range group {
@@ -284,7 +277,7 @@ func awaitingPodClaims(rt runtime.Runtime, issue, pod string, group []supervise.
 			continue
 		}
 		slot := c.Slot()
-		if lack := startPodLack(rt, issue, pod, slot, c.Role, false, podPlanRoles{}); lack.Any() {
+		if lack := startPodLack(rt, issue, pod, slot, c.Role, podPlanRoles{}); lack.Any() {
 			claims = append(claims, awaitingPodClaim{claim: c, slot: slot, lack: lack})
 		}
 	}

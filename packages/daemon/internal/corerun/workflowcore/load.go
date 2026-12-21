@@ -397,24 +397,22 @@ func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 	if err != nil {
 		return err
 	}
-	var agent claim.Agent
 	if _, ok := stored.TaskOf(task); stored == nil || ok {
 		implementer, err := c.flow.TaskWorker(ctx, tx, issue, task, claim.RoleImplementer)
 		if err != nil {
 			return err
 		}
 		s.Implementer = string(implementer)
-		agent, _ = implementer.Slot()
 	}
 	if pr != nil {
-		s.PullRequest = c.pullRequestOf(issue, *pr, agent)
+		s.PullRequest = c.pullRequestOf(issue, *pr)
 	}
 	linked, err := c.flow.LinkedPullRequests(ctx, tx, issue, pr)
 	if err != nil {
 		return err
 	}
 	for _, other := range linked {
-		s.Linked = append(s.Linked, c.pullRequestOf(issue, other, ""))
+		s.Linked = append(s.Linked, c.pullRequestOf(issue, other))
 	}
 	return nil
 }
@@ -774,9 +772,9 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 // merge forward, its pushes, GitHub's last reads of its merge state with the evidence beside them,
 // the check runs on its head, the review decision it holds of its own, and the project's
 // review_on_github.
-func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest, agent claim.Agent) workflow.PullRequest {
+func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
-		Task: pr.Task, Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch, agent),
+		Task: pr.Task, Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
 		MergeForward: mergeForwardOf(pr.MergeForward), MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),

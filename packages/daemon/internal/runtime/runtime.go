@@ -279,8 +279,7 @@ var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My P
 // issue's record names one (DriftMergedHeads, which the daemon decides too: internal/daemon's
 // mergedHeadsDrift). The daemon opens an update round over a pod at once for such a kind, and for the
 // one kind a start waits on, a role the pod was built without whose start or claim waits for the
-// pod, or a `legion` too old for `legion working-copy`, for which a start whose role runs it
-// waits (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
+// pod (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
 // records its reasons as one string at its open (DriftReasons.String, RoundReasons,
 // supervise.Claim.UpdateReasons), with every marked reason
 // first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round
@@ -490,12 +489,8 @@ type CallerPod struct {
 // nothing and answers this; the pod's update round, which asks each role in it to push first and
 // replaces the pod only once its read of the workspace finds nothing that origin does not hold, or
 // its release replaces it, and the claim starts in the new pod (IssuePodRoles). A runtime refuses
-// such a launch with AwaitsPodUpdate, which is also an AwaitingPodRound naming the pod. A start
-// whose role runs `legion working-copy` — a step on a task's own branch, or a next change's task
-// that names a start at the issue's branch — whose issue's live pod was made below the entry from
-// which a pod's `legion` carries that command waits for the pod the same way, on its row
-// (IssuePodWorkingCopy, internal/daemon's workingCopyWaitsForItsPod).
-var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, or before its `legion` could run `legion working-copy`, and only its update round or its release replaces it")
+// such a launch with AwaitsPodUpdate, which is also an AwaitingPodRound naming the pod.
+var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, and only its update round or its release replaces it")
 
 // AwaitsPodUpdate is a runtime's refusal of a launch into the issue's live pod, which was built
 // without lacks, what runtime.PodLacks found it was made without (the slot of the claim's agent,
@@ -590,14 +585,6 @@ type IssuePodRoles interface {
 // drift read. A runtime with no pods (tmux) does not implement it.
 type PlanSlotsDrift interface {
 	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
-}
-
-// IssuePodWorkingCopy answers whether the issue's Sandbox holds a live pod whose `legion` cannot
-// run `legion working-copy`, since the pod records a maker below the entry from which it can, or
-// records none, and that pod's uid; the image the pod runs decides nothing. A runtime with no pods
-// (tmux) does not implement it.
-type IssuePodWorkingCopy interface {
-	PodLacksWorkingCopy(issue string) (pod string, lacks bool)
 }
 
 // IssuePodReviewCommits answers whether the issue's Sandbox holds a live pod in which role would
@@ -1053,7 +1040,7 @@ type WorkspaceWork struct {
 	OriginHeld []string
 }
 
-// StartAt names where `legion working-copy` starts a session's working copy for its next change
+// StartAt names where a next change starts the working copy every role of an issue shares
 // (workspace.StartAtBranch): Bookmark is the issue's branch, Base is where the previous change
 // merged, and MergedHead is the final head of that pull request, not the merge or squash commit.
 // The start excludes MergedHead and its ancestors when it checks what work the move would leave

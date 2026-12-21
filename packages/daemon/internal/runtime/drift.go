@@ -7,8 +7,7 @@ import "slices"
 // once (DriftDeclarations) as one the pod's roles keep working under, which drains, or one they
 // cannot, which breaks. Breaking drift can open an update round, and so can a kind a start waits on
 // (DriftKind.StartWaits) although it drains: a role the pod was built without, whose start or claim
-// waits until the pod is replaced; a pod whose `legion` cannot run `legion working-copy`, which a
-// start whose role runs that command waits on the same way. Both normally use the opening limits.
+// waits until the pod is replaced. It normally uses the opening limits.
 // Any other kind that drains leaves the pod on its old configuration until the usual release or
 // close replaces it, and the next pod is built from the configuration then. A kind no declaration
 // names breaks, since nothing shows its roles can keep working under it.
@@ -52,8 +51,7 @@ const (
 
 // DriftDeclaration is one kind's answer, whether a pod's roles keep working under it, with the
 // reason that answers it. StartWaits is whether a start waits on drift of the kind: the pod cannot
-// run the start's role, or its `legion` cannot run `legion working-copy` for a start whose role
-// runs it. Such drift can open an update round although the pod's roles keep working (Drains); the
+// run the start's role. Such drift can open an update round although the pod's roles keep working (Drains); the
 // sweep still applies the opening limits, and the round's read of the workspace keeps a pod that
 // holds work.
 type DriftDeclaration struct {
@@ -90,11 +88,8 @@ var driftDeclarations = []DriftDeclaration{
 		"built with, and every one of them keeps working in it. A role the deployment defined since, or an " +
 		"agent the issue's plan named since under a name no role has (its slot, PlanSlotsDrift), cannot start " +
 		"in it: a start with a row waits on that row (roleWaitsForItsPod), and a launch with no row is refused " +
-		"with a wait that names the pod and is charged nothing (AwaitsPodUpdate); neither writes anything. A " +
-		"start whose role runs `legion working-copy` (a step on a task's own branch, or a next change's task " +
-		"that names a start at the issue's branch) waits on its row the same way where the pod records a " +
-		"contract below the working-copy-command entry, or none, since the pod's `legion` cannot run that " +
-		"command (workingCopyWaitsForItsPod). So the drift opens a round only where such a start, or a start or a claim " +
+		"with a wait that names the pod and is charged nothing (AwaitsPodUpdate); neither writes anything. " +
+		"So the drift opens a round only where a start or a claim " +
 		"of such a role, waits, or where the plan names such an agent, and that round, whose read keeps a pod " +
 		"that holds work, asks each role to push first."},
 	{Kind: DriftLeakCheck, Drains: true, Reason: "A pod keeps the leak check its install was made under, and a kept pod's " +

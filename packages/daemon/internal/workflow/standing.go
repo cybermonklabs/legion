@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // Standing is the part of a start's task that names where the started worker's work stands, as
@@ -98,30 +97,25 @@ func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir Work
 // (LEGION_WORKSPACE).
 const issueWorkingCopyArg = `"$LEGION_WORKSPACE"`
 
-// WorkingCopyArg is the working copy a jj command of a remedy the daemon tells agent, the worker of
-// issue's task on branch, names after -R, as one shell word: the directory of that agent session's
-// own copy of the branch (sessionCopyWhere, under Config.WorkspaceDir), which its task's `legion
-// working-copy` line made, rendered as the daemon renders an argument (shellprefix.Word), so the
-// shell reads its bytes as they are; and "$LEGION_WORKSPACE", the issue's workspace, for a run with
-// no plan rows on the issue's own branch, for a remedy that names no agent, for a copy whose
-// directory the runtime gives none (no WorkspaceDir, or none it gives: no launch reaches such a
-// record) and for a branch of no task of the issue, which no plan gives. The api's refusal of a
-// completion and the workflow's notice of a pull request at another head both read it, so each
-// names the copy the agent works in.
-func (e *Engine) WorkingCopyArg(issue record.Issue, branch string, agent claim.Agent) string {
-	if branch == "" {
-		branch = claim.IssueBranch(issue.Key)
-	}
-	name, ok := workingCopyName(issue.Key, branch)
-	repo, err := issue.Repository()
-	if !ok || err != nil || (agent == "" && name == issue.Key) {
+// WorkingCopyArg is the working copy a jj command of a remedy the daemon tells the worker of
+// issue's task on branch names after -R, as one shell word: for a task on a branch of its own,
+// the directory the working copy line of that task's text names (taskWorkingCopy, under
+// Config.WorkspaceDir), since LEGION_WORKSPACE is the issue's working copy, the one the task on the
+// issue's own branch works in, rendered as the daemon renders an argument (shellprefix.Word), so
+// the shell reads its bytes as they are; and "$LEGION_WORKSPACE" for the issue's own branch
+// (claim.IssueBranch), for a run with no plan rows (""), for a task whose line names no directory
+// (no WorkspaceDir, or none it gives: no launch reaches such a record) and for a branch of no task
+// of the issue, which no plan gives. The api's refusal of a completion and the workflow's notice
+// of a pull request at another head both read it, so each names the copy the task text names.
+func (e *Engine) WorkingCopyArg(issue record.Issue, branch string) string {
+	if branch == "" || branch == claim.IssueBranch(issue.Key) {
 		return issueWorkingCopyArg
 	}
-	where := sessionCopyWhere(name, agent, repo, e.cfg.WorkspaceDir)
-	if where == "" {
+	at, err := taskWorkingCopy(issue, "", branch, e.cfg.WorkspaceDir)
+	if err != nil || at.where == "" {
 		return issueWorkingCopyArg
 	}
-	return shellprefix.Word(where)
+	return shellprefix.Word(at.where)
 }
 
 // workingCopyOf composes a directory and branch line for the task's phase.
@@ -150,6 +144,11 @@ func workingCopyName(key, branch string) (string, bool) {
 // (Config.WorkspaceDir), "" where it names none.
 type WorkspaceDir func(key string, repo ghrepo.Repository) string
 
+// workingCopyAt formats the working-copy line for an issue key or task name.
+func workingCopyAt(name string, repo ghrepo.Repository, dir WorkspaceDir) string {
+	return workingCopyLineOf(name, workingCopyWhere(name, repo, dir))
+}
+
 // workingCopyWhere is the directory dir gives the working copy name on repo, or "" without dir.
 func workingCopyWhere(name string, repo ghrepo.Repository, dir WorkspaceDir) string {
 	if dir == nil {
@@ -160,7 +159,7 @@ func workingCopyWhere(name string, repo ghrepo.Repository, dir WorkspaceDir) str
 
 // workingCopyLineOf formats the working copy line for name at directory where, or the branch alone
 // when where is empty: the one writer of the line, for a composing (workingCopyOf, under
-// WorkingCopy and taskWorkingCopy).
+// WorkingCopy and taskWorkingCopy) and for a send (workingCopyAt).
 func workingCopyLineOf(name, where string) string {
 	if where == "" {
 		return workingCopyOpening(name) + "."
@@ -195,28 +194,16 @@ const workingCopyEnd = "\n"
 
 // WorkingCopyAtSend is task, a worker's task as this package composed it (task, resumeText) and
 // as it is kept until its send, with the working copy line rewritten from the repository of the
-// process the task goes to (the daemon's workingCopy) and the agent session that process is: the
-// directory it names is that session's own copy of the branch (workspace.CopyName), which the
-// task's `legion working-copy` line makes. It preserves the task's named branch and rewrites only
-// its line. A task without that line is returned unchanged.
-func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository, agent claim.Agent) string {
+// process the task goes to (the daemon's workingCopy). It preserves the task's named
+// working copy and rewrites only its line. A task without that line is returned unchanged.
+func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) string {
 	name := keptWorkingCopy(task, key)
-	line := workingCopyLineOf(name, sessionCopyWhere(name, agent, repo, e.cfg.WorkspaceDir))
+	line := workingCopyAt(name, repo, e.cfg.WorkspaceDir)
 	start, end, ok := workingCopyLine(task, name, line)
 	if !ok || task[start:end] == line {
 		return task
 	}
 	return task[:start] + line + task[end:]
-}
-
-// sessionCopyWhere is the directory dir gives agent's own working copy of the branch whose
-// working copy name is name on repo (workspace.CopyName), or the branch's own directory where the
-// task names no agent, and "" without dir.
-func sessionCopyWhere(name string, agent claim.Agent, repo ghrepo.Repository, dir WorkspaceDir) string {
-	if agent == "" {
-		return workingCopyWhere(name, repo, dir)
-	}
-	return workingCopyWhere(workspace.CopyName(name, agent), repo, dir)
 }
 
 // keptWorkingCopy is the name of the working copy (workingCopyName) whose line task, a task kept

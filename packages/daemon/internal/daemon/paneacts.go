@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -18,11 +19,10 @@ import (
 
 // workspaceActs is every act the outbox makes on a workspace of this daemon's host: a provision,
 // the preparation of the commits a reviewer's launch reads in the issue's shared clone, the
-// removal of a removed task's working copy (which answers why it kept the copy, "" where it removed
-// it) and of an issue's workspace, the read of why a workspace needs provisioning, and the warm-up
-// of a provisioned workspace's codegraph index. The daemon's own are paneActs, built once at boot
-// and handed to newOutbox; a test that builds the outbox by hand puts a stand-in of its own in
-// their place.
+// removal of a workspace, the read of why a workspace needs provisioning, and the warm-up of a
+// provisioned workspace's codegraph index. The daemon's own are paneActs, built once at boot and
+// handed to newOutbox; a test that builds the outbox by hand puts a stand-in of its own in their
+// place.
 //
 // A provision logs lines as it goes, and so does a review preparation or a removal as the pane
 // user (its wait for the shared clone's lock), which the act relays to log, the plain logger its
@@ -38,9 +38,10 @@ import (
 type workspaceActs interface {
 	Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error)
 	PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error
-	RemoveTaskCopy(ctx context.Context, copy workspace.Workspace, store sync.Locker, log paneuser.Lines) (string, error)
+	Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
 	RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
 	Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error)
+	WarmCodegraphIndex(ctx context.Context, stateDir, dir string) error
 	CloneLockAcross(clone string) sync.Locker
 }
 
@@ -180,15 +181,11 @@ func (a ownActs) PrepareReview(ctx context.Context, stateDir string, review revi
 	return workspace.PrepareReviewObjects(ctx, a.runnerOf(map[string]string{"git": review.git}), review.located.Dir, review.base, review.head, fetch)
 }
 
-// RemoveTaskCopy takes a removed task's working copy off this host unless a session of its agent
-// holds the lease of its working copies or the copy holds work origin does not hold
-// (workspace.RemoveTaskCopy), holding store for every step on the shared clone, and answers why it
-// kept the copy, "" where it removed it. Its lines, a wait for the copy's own lock, reach log
-// (paneuser.Relay); the daemon takes the clone's lock across processes itself (CloneLockAcross).
-func (a ownActs) RemoveTaskCopy(ctx context.Context, copy workspace.Workspace, store sync.Locker, log paneuser.Lines) (string, error) {
-	relay := paneuser.NewRelay(log)
-	defer relay.End()
-	return workspace.RemoveTaskCopy(ctx, a.runner(), copy, store, relay.Line)
+// Remove takes the workspace off this host (workspace.Remove), holding store for every step on
+// the shared clone. It logs nothing of its own, so log hears nothing here: the daemon takes the
+// clone's lock across processes itself (CloneLockAcross).
+func (a ownActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
+	return workspace.Remove(ctx, a.runner(), working, store)
 }
 
 // RemoveIssue discovers and removes the issue's task copies as their owner before removing the
@@ -226,6 +223,16 @@ func (a ownActs) ConfigureCloneCredential(ctx context.Context, stateDir string, 
 // error.
 func (ownActs) SharedClones(stateDir string, _ paneuser.Entries) ([]workspace.Workspace, error) {
 	return sharedClones(stateDir)
+}
+
+// WarmCodegraphIndex starts the warm-up of a freshly provisioned workspace's codegraph index and
+// returns at once, so no launch waits on an index build: a goroutine of this process
+// (workspace.WarmCodegraphIndexInBackground), which the daemon outlives. It reads neither ctx,
+// since it asks no helper and so has no ask to bound, nor stateDir, under which only a helper
+// keeps a build's log (paneUserActs.WarmCodegraphIndex).
+func (ownActs) WarmCodegraphIndex(_ context.Context, _, dir string) error {
+	workspace.WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
+	return nil
 }
 
 // paneUserActs is the acts of a deployment that names a pane user. The clones and the workspaces
@@ -332,18 +339,15 @@ func paneGitCA(origin workspace.GitOrigin) (string, error) {
 	return readGitOriginCA(origin.CAFile)
 }
 
-// RemoveTaskCopy makes the removal of a removed task's working copy in the helper
-// (workspace.RemoveTaskCopy), holding store for every step on the shared clone: the helper takes
-// and lets go of that same lock over the pipe, since it is the daemon's. The copy's session lease
-// and its work are the pane user's to read, so the whole act runs there, and the helper answers
-// why it kept the copy on its done line (paneuser.ActLine.Reason). What it logs — its wait for the
-// copy's own lock or the shared clone's, which a pane may hold — reaches log, within the bound
-// PaneAct holds every act's lines to.
-func (a paneUserActs) RemoveTaskCopy(ctx context.Context, copy workspace.Workspace, store sync.Locker, log paneuser.Lines) (string, error) {
-	line, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
-		paneuser.WorkspaceRequest{Act: paneuser.ActRemoveTaskCopy, Tools: a.tools, Workspace: WorkspaceAt(copy)},
+// Remove takes the workspace off this host in the helper (workspace.Remove), holding store for
+// every step on the shared clone: the helper takes and lets go of that same lock over the pipe,
+// since it is the daemon's. What it logs — its wait for the shared clone's own lock, which a pane
+// may hold — reaches log, within the bound PaneAct holds every act's lines to.
+func (a paneUserActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
+	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
+		paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: a.tools, Workspace: WorkspaceAt(working)},
 		PaneAnswers{Store: store, Log: log})
-	return line.Reason, err
+	return err
 }
 
 // RemoveIssue keeps discovery and removal in the owner's helper: the directory of task copies
@@ -413,6 +417,36 @@ func (paneUserActs) SharedClones(stateDir string, passed paneuser.Entries) ([]wo
 	named := paneuser.NewStepLog(passed)
 	defer named.End()
 	return paneUsersSharedClones(stateDir, func(path, why string) { named.Line("path", path, "why", why) }), nil
+}
+
+// thisDaemonsRepairs is the name a warm-up request of this daemon process gives the build it asks
+// for (paneuser.WarmCodegraphRequest.Repairer): one random word, made once and the same for the
+// life of the process, so the one index repair of a workspace a daemon allows is this process's
+// and a daemon started again allows one more.
+var thisDaemonsRepairs = sync.OnceValue(rand.Text)
+
+// WarmCodegraphIndex starts the warm-up of a freshly provisioned workspace's codegraph index and
+// returns at once, so no launch waits on an index build: a process of the pane user's own,
+// started by the helper in a session of its own, which outlives both that helper and this act
+// (paneuser.OpWarmCodegraph). ctx is the provision's and bounds no build: it bounds the ask alone.
+//
+// Each build runs in a process of its own, whose own guard on a repair of an index that is not
+// current (workspace's indexed) holds nothing, so the request names this daemon process
+// (thisDaemonsRepairs) and the build keeps that guard on the workspace's disk for it, as a marker
+// of the first repair it makes for this daemon (workspace.WarmCodegraphIndexNow): an index left
+// partial or built by another CodeGraph is repaired at most once per workspace for the life of
+// this daemon, at the first warm-up that needs it, as the daemon's own warm-up repairs it with no
+// pane user. An `init` of a workspace never initialized spends no repair.
+//
+// stateDir is the daemon's state directory, under which `panes` — the pane user's own — holds
+// the detached build's log file. A warm-up that could not be started is the caller's to log and
+// fails no provision: an agent whose workspace has no index reads the source instead, as it does
+// where the host has no codegraph at all.
+func (a paneUserActs) WarmCodegraphIndex(ctx context.Context, stateDir, dir string) error {
+	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWarmCodegraph,
+		paneuser.WarmCodegraphRequest{Dir: dir, LogDir: paneuser.PaneStateDir(stateDir), Repairer: thisDaemonsRepairs()},
+		PaneAnswers{})
+	return err
 }
 
 // ensureLayout makes the directories above located's clone and workspace — `workspaces/<owner>/`,
@@ -611,7 +645,7 @@ func (a *paneActRun) took(ctx context.Context, raw []byte) error {
 	switch a.op {
 	case paneuser.OpConfigureCredential:
 		return a.tookOfTheCredentialFixUp(line)
-	case paneuser.OpGate:
+	case paneuser.OpGate, paneuser.OpWarmCodegraph:
 		return a.tookOfAnActThatAsksNothing(line)
 	}
 	switch line.Kind {

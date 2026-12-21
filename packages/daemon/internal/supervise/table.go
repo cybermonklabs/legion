@@ -946,10 +946,9 @@ type RequestDeliver struct {
 	// gives way to a task of an entry while no turn has taken it (Machine.supersedes), since the
 	// start of an entry carries the same news itself.
 	NewsOnly bool
-	// StartAt is where the task's role starts its agent session's own working copy of the issue's
-	// branch before it changes a file: the issue's branch and the base it moved to, for every task
-	// of a next change on the issue's own branch (record.SuperviseRequest.StartAt). Every other task
-	// names none (Delivery.StartAt).
+	// StartAt is the start at the issue's branch the task names: the issue's branch and the base it
+	// moved to, for every task of a next change on the issue's own branch
+	// (record.SuperviseRequest.StartAt). Every other task names none (Delivery.StartAt).
 	StartAt runtime.StartAt
 	// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
 	// plan.AgentID), "" for a start of no step's agent. It is carried onto the delivery, which the

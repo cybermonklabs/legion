@@ -247,9 +247,9 @@ type startMarks struct {
 // It is also the one rule of where a start of a phase worker begins its working copy
 // (record.SuperviseRequest.StartAt, startAtOf), read here so every start names it alike whichever
 // door it came through. Every start of an issue on a next change, on the issue's own branch, names
-// the issue's branch, which the merge the change starts from moved (nextChangeStartAt): each agent
-// session starts its own working copy at it, and `legion working-copy` changes nothing where the
-// working copy already stands at the branch's commit (workspace.StartAtBranch). A change whose run
+// the issue's branch, which the merge the change starts from moved (nextChangeStartAt), and a start
+// of the working copy at it changes nothing where the working copy already stands at the branch's
+// commit (workspace.StartAtBranch). A change whose run
 // before merged nothing in the issue's own repository names none at all.
 // A task with a branch of its own starts from its needs' work instead, through the join of those
 // branches.
@@ -311,9 +311,9 @@ func readmissionIn(ctx context.Context, issue string) *record.Readmission {
 // startAtOf is where a start of s's step begins its worker's own working copy of the issue's
 // branch (started's rule): the issue's branch, which the merge it starts from moved
 // (nextChangeStartAt), for every start of an issue on a next change, and none otherwise, a change
-// whose run before merged nothing in the issue's own repository among them. Each agent session
-// works in a copy of its own, so each start of the generation names the start, and a session whose
-// copy already stands at the branch moves nothing (workspace.StartAtBranch). The branch is
+// whose run before merged nothing in the issue's own repository among them. Each start of the
+// generation names the start, and a working copy that already stands at the branch moves nothing
+// (workspace.StartAtBranch). The branch is
 // legion/<KEY>, the issue's own, and the merge is the newest merge of the run the change left in
 // that repository (record.Issue.NextChangeStart), never the merge snapshot, which can be a linked
 // merge of another repository. So only a start on the issue's own branch names it: a run with no

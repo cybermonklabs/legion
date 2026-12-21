@@ -578,7 +578,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		// implementer's completion of implementing that carries no report is one the core refuses
 		// whatever GitHub shows (HANDOFF_REPORT_REQUIRED), so it reads nothing.
 		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {
-			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, grant.Claim, req.Commit, eventID); !goesOn {
+			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
 				return
 			}
 		}
@@ -933,7 +933,7 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // does not linger. It answers whether the completion goes on, false when it wrote the
 // answer, and whether it goes on with GitHub unread. Its mint and its read count as
 // handoffPullRequestCaller's (githubrate.WithCaller).
-func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, position completionPosition, worker claim.Token, commit, eventID string) (goesOn, unread bool) {
+func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, position completionPosition, commit, eventID string) (goesOn, unread bool) {
 	issue, branch, recorded := position.issue, position.branch, position.pullRequest
 	ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
 	applied, err := intake.Applied(ctx, s.pool, "api", []string{eventID})
@@ -1043,10 +1043,10 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		return false, false
 	}
 	if pull.Head.SHA != commit {
-		// The jj commands run in the completing session's own working copy of its task's branch, as
-		// its task text names it (Options.WorkingCopyArg).
-		agent, _ := worker.Slot()
-		working := s.workingCopyArg(*issue, branch, agent)
+		// The jj commands run in the working copy of the completing task: the issue's
+		// ($LEGION_WORKSPACE) on its own branch, and the task's own, as its task text names it, on a
+		// branch of its own (Options.WorkingCopyArg).
+		working := s.workingCopyArg(*issue, branch)
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", fmt.Sprintf(
 			"the open pull request #%d on %s %s is at head %s, not at this completion's commit %s; nothing was recorded. "+
 				"If %s holds %s, stand on it (`jj -R %s git fetch`, then `jj -R %s new %s@origin`), and complete again with a report whose `head` is %s. "+

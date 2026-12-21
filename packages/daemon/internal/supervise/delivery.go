@@ -379,46 +379,23 @@ type Delivery struct {
 	// promptResulted), so a send refused before then records nothing, and a task the issue
 	// has left is dropped before it. A task of no step's agent — an operator's own, a resume — carries "".
 	Agent plan.AgentID
-	// StartAt is where the role this task goes to starts its own working copy of the issue's branch,
-	// before it changes a file: a task of a next change on the issue's own branch, whose start row
-	// names the issue's branch and the base the branch moved to (RequestDeliver.StartAt). Every send
-	// carries the command the role runs for it (workingCopyLine), and changes no working copy
-	// itself. The zero value is a task that starts nothing: every other task. It is the delivery's
-	// own column (pending_task_deliveries.start_at), so a restart between the queue and the send
-	// still carries the command.
+	// StartAt is the start at the issue's branch that a task of a next change on the issue's own
+	// branch names, whose start row names the issue's branch and the base the branch moved to
+	// (RequestDeliver.StartAt). The zero value is a task that names none: every other task. It is
+	// the delivery's own column (pending_task_deliveries.start_at), so a restart between the queue
+	// and the send keeps it. No send acts on it: a send changes no working copy, and its prompt
+	// names no start.
 	StartAt StartAt
 }
 
-// StartAt is where a task's role starts its own working copy at its issue's branch
-// (Delivery.StartAt): the branch and its base (runtime.StartAt). A Bookmark of "" is no start.
+// StartAt is the start at its issue's branch that a task names (Delivery.StartAt): the branch and
+// its base (runtime.StartAt). A Bookmark of "" is no start.
 type StartAt struct {
 	runtime.StartAt
 }
 
 // Set is whether s names a start at all.
 func (s StartAt) Set() bool { return s.Bookmark != "" }
-
-// workingCopyLine is the line a task opens with where its role makes or starts its own working copy
-// before it changes a file, and "" for a task that needs neither: the one command the role runs,
-// `legion working-copy` (cmd/legion's working-copy). Each agent session works in a copy of its own
-// of each branch, beside the issue's workspace, so every task of a phase carries the command that
-// makes the session's copy of the task's branch (Delivery.BranchOf issue), at every send, since the
-// copy may not be there yet; start says the send carries the command that starts the copy of the
-// issue's own branch at the branch of a next change instead (startSend), which makes the copy
-// too, so a task that starts one carries no other. A task of no phase carries neither: it hands its
-// role no work in a working copy.
-func workingCopyLine(d Delivery, issue string, start bool) string {
-	switch {
-	case d.Phase == "":
-		return ""
-	case start:
-		return fmt.Sprintf("Start your working copy at this change's branch before you change a file: `legion working-copy --branch %s --base %s --merged-head %s`.\n\n",
-			d.StartAt.Bookmark, d.StartAt.Base, d.StartAt.MergedHead)
-	case d.StartAt.Set():
-		return ""
-	}
-	return fmt.Sprintf("Make this task's working copy before you change a file: `legion working-copy --branch %s`.\n\n", d.BranchOf(issue))
-}
 
 // BranchOf is the GitHub branch this delivery works on, for the issue keyed issue: d.Branch when
 // non-empty, or the issue's own branch (claim.IssueBranch) when d is nil or d.Branch is empty.
@@ -574,12 +551,6 @@ type sentences struct{ abandoned, ended bool }
 // sentence last of all (ProviderErrorNote), so the agent reads what the provider did and then the
 // task; each of these says something the others do not.
 //
-// In front of all of them goes the command the role runs to make this task's working copy
-// (workingCopyLine), where the task works a branch of its own: the role reads what to make before
-// what became of its earlier work. The command that starts the issue's own working copy at the
-// branch of a next change goes in the same place, put there by the send that decides it carries
-// one (startSend).
-//
 // The daemon's own delivery of a relaunch's record (Delivery.Relaunch, queueRelaunch) has no task:
 // its text is the record's sentence alone (RelaunchSentence), composed from the record as it
 // stands when the prompt goes, so a let-go recorded after it was queued is told in it too. One
@@ -658,7 +629,7 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if d.ProviderErrorNote != "" {
 		prefix += d.ProviderErrorNote + "\n\n"
 	}
-	return workingCopyLine(d, c.Issue, false) + prefix + text, carried
+	return prefix + text, carried
 }
 
 // HashBootToken is the one hash a boot token is stored and looked up by. A launch mints the token
@@ -1468,8 +1439,8 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// crash took that daemon between the prompt and the write of its acknowledgement — and then
 	// this send goes under the same id, which the shim answers without a second turn (shimwire's
 	// Dedupe), so the resend does no harm. Where no prompt of it reached the agent, its
-	// confirmation would retire a task nobody sent, whose working-copy command nobody ran: of the
-	// two faults, the resend is the one that loses nothing.
+	// confirmation would retire a task nobody sent: of the two faults, the resend is the one that
+	// loses nothing.
 	restarted := m.askFirst
 	askAgent := restarted && !m.askFirstNeverTakes(*p)
 	m.askFirst = false
@@ -1639,9 +1610,8 @@ func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.Deli
 // may be a task nobody has sent, a task carrying news no acknowledged prompt carried
 // (unsentNews), a production check look task no prompt of its own carried to an acknowledgement
 // (unacknowledgedLook), and a phase task no prompt carried to an acknowledgement. The confirmation
-// of each tells something — a person's decisions, the news, a look, a task whose working-copy
-// command its role runs before anything else — so only a turn a send of this machine's own
-// started may confirm it.
+// of each tells something — a person's decisions, the news, a look, a phase task its role never
+// read — so only a turn a send of this machine's own started may confirm it.
 func (m *Machine) askFirstNeverTakes(d Delivery) bool {
 	return m.asksRoot(d) || unsentNews(d) || unacknowledgedLook(d) || (d.Phase != "" && d.DeliveredAt.IsZero())
 }
@@ -2418,13 +2388,7 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // agent before the goroutine starts (Delivery.Prompted), whatever the agent then answers: from
 // here on, a prompt of it has gone out. Of the claim's two untold records, this marks which the
 // prompt carries the sentence of, as message composed it (Machine.carried), and tells neither, as
-// confirmCarrying states. The send changes no working copy: the role makes or starts its own with
-// the command its prompt opens with (workingCopyLine).
-//
-// A task of a next change on the issue's own branch (Delivery.StartAt) carries the command that
-// starts the role's own working copy of the issue's branch at the branch, at every send: each
-// agent session works in a copy of its own, so each session's copy is started by its own task, and
-// a copy already at the branch is not moved (workspace.StartAtBranch).
+// confirmCarrying states. The send changes no working copy.
 //
 // An answer of an earlier send can make this send moot before its prompt is written
 // (sending.resulted). The send checks before writing its prompt (answeredBeforePrompt); its unsent
@@ -2442,7 +2406,6 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	}
 	d := *m.claim.Pending
 	token, generation := m.claim.Token, m.claim.Generation
-	issue := m.claim.Issue
 	prompt, carried := d.message(m.claim)
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
@@ -2461,9 +2424,6 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		// The send runs on a goroutine of its own, so its prompt and its outcome's decision share
 		// one fresh context, one after another.
 		working := m.worker()
-		if d.StartAt.Set() {
-			prompt = workingCopyLine(d, issue, true) + prompt
-		}
 		if held != nil {
 			held(working, d.ID)
 		}

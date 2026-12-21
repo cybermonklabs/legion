@@ -164,7 +164,6 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		roleFile: p.roleFile, controllerRoleFile: p.controllerRoleFile,
 		variants: variants, mergedHeads: mergedHeads,
 		gitBase: cfg.GitOrigin.Base, paneModes: p.paneModes,
-		slowCommandTimeout: cfg.SlowCommandTimeout,
 	}
 }
 

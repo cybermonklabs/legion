@@ -13,13 +13,17 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
 // codegraphTimeout bounds each codegraph invocation independently. The warm-up runs only in the
@@ -29,21 +33,23 @@ import (
 var codegraphTimeout = 30 * time.Minute
 
 // codegraphStopGrace is how long a codegraph child whose context ended has to leave on its SIGTERM
-// before it is killed and the invocation returns: CodeGraph 1.6.4, SIGTERMed mid-build, exits in
-// 0.03 s (exit 143). It is also how long Run waits, once the child has exited, for a grandchild
-// that still holds its pipes (os/exec's WaitDelay). It is a variable so that a test can lengthen
-// it.
+// before it is killed and the invocation returns: a shim's warm-up ends with the shim's Oh My Pi
+// (WarmCodegraphIndex), and the shim waits on it inside the role's stop grace (internal/shim's
+// Config.StopGrace, the pod's terminationGracePeriodSeconds, `worker_stop_timeout_seconds`, 10 s
+// by default), so this grace is well inside what is left of that once the agent's own grace is
+// spent; CodeGraph 1.6.4, SIGTERMed mid-build, exits in 0.03 s (exit 143). It is also how long Run
+// waits, once the child has exited, for a grandchild that still holds its pipes (os/exec's
+// WaitDelay). It is a variable so that a test can lengthen it.
 var codegraphStopGrace = 2 * time.Second
 
 // codegraphStopSettle is how long a warm-up whose build a signal or a non-zero exit ended, while
 // its own context still ran, waits for that context to end before it reads the end as the build's
 // own and records it (warmBuild). A role's stop is role-init's SIGTERM to every process of the role
 // at once (WarmCodegraphIndex): the build, which CodeGraph 1.6.4 leaves 0.03 s after it, and the
-// `warm-codegraph-run` process, whose own SIGTERM ends this warm-up's context only after a few of
-// its goroutines have run.
+// shim, whose own SIGTERM ends this warm-up's context only after a few of its goroutines have run.
 // Read before that, the stop's SIGTERM would be recorded as a build that died, and every later
 // warm-up on that disk would leave the partial index unrepaired, where R2 repairs an orderly stop
-// at the next launch (INFRA-5717). That process's SIGTERM comes in the same kill as the build's, so
+// at the next launch (INFRA-5717). The shim's SIGTERM comes in the same kill as the build's, so
 // its context ends well inside codegraphStopGrace; this is that grace. A cap's kill and the
 // timeout are the warm-up's own ends and wait for nothing.
 var codegraphStopSettle = codegraphStopGrace
@@ -77,16 +83,18 @@ const codegraphEmptyLockGrace = 5 * time.Second
 // what the six-tick budget is for, and a heartbeat ended there would let a live build's lease go
 // stale under it, a sibling take it over and a second build run on the same workspace. A
 // holder releases its lease on every exit it can see: the warm-up's deferred release runs once its
-// codegraph child has ended. Only a holder killed outright (SIGKILL, a pod that went away, a node
-// lost) leaves one, and the minute is what it costs. The lease is the one cross-process guard
-// here; everything else is this process's.
+// codegraph child has ended, and the one process that runs a warm-up and may exit before it, a
+// role's shim, ends the warm-up and waits for that release before it exits (WarmCodegraphIndex),
+// so a stopped generation leaves no lease. Only a holder killed outright (SIGKILL, a pod that went
+// away, a node lost) leaves one, and the minute is what it costs. The lease is the one
+// cross-process guard here; everything else is this process's. `warming` is a map in this process.
 // nextCodegraphStep lets a live CodeGraph lock veto a repair but not an `init`: an uninitialized
 // workspace has no `codegraph.lock` to read, so two processes that both find it uninitialized would
 // both run `init`. codegraphLockHeldByLiveProcess judges liveness by PID, which another
 // role's PID namespace makes meaningless; it stays as it is for the one-process case. The
-// contenders are the builds a session's `legion working-copy` starts for its own copy, two of
-// which can overlap where a session runs the command again while its first build runs; no other
-// pod mounts the issue's volume. The lease is a file judged by its existence and mtime on that
+// contenders are the six roles of one issue pod, which share the issue's workspace and
+// each warm it once their Oh My Pi starts (`legion worker-shim --warm-codegraph`); no other pod
+// mounts the issue's volume. The lease is a file judged by its existence and mtime on that
 // volume: an exclusive create its holder keeps fresh,
 // and the only exclusive step on this filesystem is that create: a stale lease is removed under a
 // second exclusive create, the takeover marker (takeOverWarmLease), so two contenders that both
@@ -108,57 +116,104 @@ const (
 // patch of @bopstack/pi-codegraph (packages/daemon/docker/omp-plugins/patches/) read this name.
 const warmLeaseName = "legion-warm.lock"
 
-// repairMarkerPrefix begins the name of the record under a workspace's `.codegraph/` that a
-// `codegraph index` repair of it exited 0 under the CodeGraph its name ends in (repairMarker), and
-// that the index has read current nowhere since. A build that never leaves the index current
-// (codegraphStatus: a `"partial"` or `"failed"` result that recurs, or a status this warm-up can't
-// parse) is so repaired at most once per workspace and CodeGraph, rather than at every later
-// warm-up: each warm-up runs in a process of its own (`legion worker-shim host
-// warm-codegraph-run`, which every `legion working-copy` starts), so the record is on the
-// workspace's disk, beside its index, written under the warm-up's lease. A warm-up that reads the
-// index current removes every such record (forgetRepairs), so an index a later stop leaves partial
-// gets its one repair again. CodeGraph's own `.gitignore` there (`*`) keeps it out of the
-// repository.
+// warming holds the workspace directories with a background warm-up in flight in this process.
+var warming sync.Map
+
+// indexed holds the workspace directories where this process has already attempted a
+// `codegraph index` repair, so a build that never leaves the index current (codegraphStatus: a
+// `"partial"` or `"failed"` result that recurs, or a status this daemon can't parse) gets
+// re-indexed at most once per workspace per process rather than on every later spawn. A build
+// that runs in a process of its own for a daemon that asked for it (WarmCodegraphIndexNow's
+// repairer) reads the marker that daemon's earlier repair left too (firstRepair).
+var indexed sync.Map
+
+// repairMarkerPrefix begins the name of the marker under a workspace's `.codegraph/` that says
+// the daemon its name ends in has had an index repair of that workspace attempted (firstRepair).
+// CodeGraph's own `.gitignore` there (`*`) keeps it out of the repository.
 const repairMarkerPrefix = "legion-repaired-"
 
+// WarmCodegraphIndexInBackground starts the warm-up of dir in its own goroutine and returns at
+// once, so no launch ever waits on an index build; a second call for a directory whose warm-up is
+// still running in this process does nothing, and one running in another process is what the
+// lease settles (warmLeaseHeartbeat). The daemon's host provisioning for tmux panes with no pane
+// user (internal/daemon's ownActs.WarmCodegraphIndex, after outbox.go's provision) calls it: the
+// daemon outlives any build. The pod init container
+// builds no index: it runs on the pod's registration path and its goroutines die with it. The
+// daemon's tmux path warms a workspace right after provisioning it, so now is that launch, the
+// instant the success line reports its build against. start starts each codegraph
+// (WarmCodegraphIndex): the daemon's is procgroup.NoReaper. It is the caller's to name, not this
+// package's, so the start that reaps nothing never flows into the warm-up's code in a program
+// that is not the daemon's (internal/startwalk, whose walk of a shim or a launcher is not told one
+// caller of a function from another). A host's warm-up runs without the issue pod's guard
+// (warmCodegraphIndexOn's podGuard): no memory cap, CodeGraph's own parse pool, the build in the
+// daemon's process group, and no record of its last build, since a host's memory is no issue pod's
+// and its workspace never gets the new disk that would let a record go.
+func WarmCodegraphIndexInBackground(start procgroup.Starter, dir string) {
+	if _, busy := warming.LoadOrStore(dir, struct{}{}); busy {
+		return
+	}
+	go func() {
+		defer warming.Delete(dir)
+		WarmCodegraphIndexNow(context.Background(), start, dir, "")
+	}()
+}
+
 // WarmCodegraphIndexNow is a host's warm-up of dir run to its end in this process: the lease, the
-// `status` and the `init` or `index`, with no issue pod's guard (warmCodegraphIndexOn's podGuard),
-// and it returns once the build has ended and the lease is released. ctx ending ends the build.
+// `status` and the `init` or `index` the goroutine of WarmCodegraphIndexInBackground runs, with
+// no issue pod's guard (warmCodegraphIndexOn's podGuard), and it returns once the build has
+// ended and the lease is released. ctx ending ends the build.
 //
 // Its caller outside this package is the one process that is nothing but that build: `legion
-// worker-shim host warm-codegraph-run`, which a session's `legion working-copy` starts in a session
-// of its own for the copy it made on a host. start starts each codegraph (WarmCodegraphIndex); that
-// process reaps nothing it did not start itself, so its own is procgroup.NoReaper.
-func WarmCodegraphIndexNow(ctx context.Context, start procgroup.Starter, dir string) {
-	warmCodegraphIndexOn(ctx, clock.Real(), start, false, dir, time.Now())
+// worker-shim host warm-codegraph-run`, which a daemon under a pane user starts, through the
+// pane user's helper, in a session of its own for each workspace it provisions. The daemon
+// cannot build the index in its own process there — the workspace belongs to the pane user —
+// and the helper that starts the build ends with the act, so the build runs here and the
+// process exits when it ends. start starts each codegraph (WarmCodegraphIndex); that process
+// reaps nothing it did not start itself, so its own is procgroup.NoReaper.
+//
+// repairer names the daemon that asked for this build where the build runs in a process of its
+// own, "" where it runs in the daemon's: the one `codegraph index` repair a daemon allows of a
+// workspace (indexed) is then that daemon's, read and recorded in a marker under the workspace's
+// `.codegraph/` named for it (firstRepair), since the process's own indexed holds nothing. A
+// daemon under a pane user names itself so (internal/daemon's paneUserActs.WarmCodegraphIndex);
+// its own warm-up with no pane user passes "" and reads indexed alone.
+func WarmCodegraphIndexNow(ctx context.Context, start procgroup.Starter, dir, repairer string) {
+	warmCodegraphIndexOn(ctx, clock.Real(), start, false, dir, time.Now(), repairer)
 }
 
 // WarmCodegraphIndex is the warm-up a caller waits on: it returns once the build it started has
 // ended and the workspace's lease is released, and ctx ending ends the build (its codegraph child
-// is SIGTERMed, then killed after codegraphStopGrace) rather than the other way round. Its caller
-// outside this package is `legion worker-shim host warm-codegraph-run` for a session's copy on an
-// issue pod's volume, which a stop of the role ends — role-init's SIGTERM to every process of the
-// role (its kill(-1) as the role's PID 1 in a gVisor pod, internal/launcher's signalGeneration, and
-// in a microVM pod one SIGTERM through a pidfd to each descendant of its own, signalDescendants
-// there), which ends the build, in its own process group, with it. Since the build can end on that
-// SIGTERM before the process's own has ended ctx, a build a signal or a non-zero exit ended waits
-// up to codegraphStopSettle for ctx before its end is read as the build's own
-// (warmCodegraphIndexOn).
+// is SIGTERMed, then killed after codegraphStopGrace) rather than the other way round. A role's
+// `legion worker-shim --warm-codegraph` runs it under the shim's own lifetime (internal/shim's
+// Config.WarmCodegraph): once its Oh My Pi has exited the shim ends the warm-up and waits for it,
+// so a stop mid-build — role-init's SIGTERM to every process of the role (its kill(-1) as the
+// role's PID 1 in a gVisor pod, internal/launcher's signalGeneration, and in a microVM pod one
+// SIGTERM through a pidfd to each descendant of its own, signalDescendants there), which ends Oh
+// My Pi and the build, in its own process group, together — never leaves the lease behind for the
+// role's relaunch to read as a live build. A launcher that is not PID 1 signals the shim's group
+// alone, and the shim's end of
+// the warm-up then reaches the build (runCodegraph). Since the build can end on that SIGTERM
+// before the shim's own has ended ctx, a build a signal or a non-zero exit ended waits up to
+// codegraphStopSettle for ctx before its end is read as the build's own (warmCodegraphIndexOn).
 // The index such a stop leaves partial is repaired by the next warm-up, as is
 // one another CodeGraph CLI version built (nextCodegraphStep: initialized, not current, no live
 // CodeGraph lock, no record of a build that died → `index`). launched is the instant the caller's
-// process started, which the one line a built index logs reports the build against, beside the
-// build's own duration. start starts each codegraph the warm-up runs (procgroup.Starter, never
-// nil). The issue pod's guard (podGuard) is on: the build is the issue pod's.
+// process started — a role shim's Run — which the one line a built index logs reports the build
+// against, beside the build's own duration, so a pod's log says how long after the role's launch
+// its index was ready. start starts each codegraph the warm-up runs (procgroup.Starter, never
+// nil): a shim's is its own guard's (internal/shim's Config.WarmCodegraph), which holds the child
+// out of the reaper of the shim's orphans. The issue pod's guard (podGuard) is on: the shim's
+// warm-up is the issue pod's.
 func WarmCodegraphIndex(ctx context.Context, start procgroup.Starter, dir string, launched time.Time) {
-	warmCodegraphIndexOn(ctx, clock.Real(), start, true, dir, launched)
+	warmCodegraphIndexOn(ctx, clock.Real(), start, true, dir, launched, "")
 }
 
 // warmCodegraphIndexOn builds a workspace's codegraph index before any worker needs it, each
 // codegraph run bounded by codegraphTimeout on c. Its callers outside the tests are
-// WarmCodegraphIndex, an issue pod's, with podGuard, and WarmCodegraphIndexNow, a host's, without
-// it, each run by `legion worker-shim host warm-codegraph-run`; both pass clock.Real, and a test
-// hands it a fake (boundRow). Each role's
+// WarmCodegraphIndex, the shim's, with podGuard, and WarmCodegraphIndexNow, a tmux host's,
+// without it, which the daemon's own goroutine runs with no pane user
+// (WarmCodegraphIndexInBackground) and `legion worker-shim host warm-codegraph-run` runs as the
+// pane user under one; both pass clock.Real, and a test hands it a fake (boundRow). Each role's
 // `impact`, `callers`, `affected` and `explore` queries (the role prompts) need an index already
 // built, not one built on first use. A tmux host's warm-up runs outside any provisioning
 // serialization: indexing reads only the issue's own workspace directory.
@@ -200,11 +255,14 @@ func WarmCodegraphIndex(ctx context.Context, start procgroup.Starter, dir string
 //
 // podGuard is what an issue pod's warm-up adds around its build (INFRA-5717): R1's memory cap with
 // its parse-worker count and the build in a process group of its own (runCodegraph), and R2's
-// record of the last build, with the wait for a stop that reached the build first. The issue
-// pod's warm-ups run with it (WarmCodegraphIndex), the warm-up of a tmux host's workspace without
-// it (WarmCodegraphIndexNow), which is the warm-up as it was before the cap, but
+// record of the last build, with the wait for a stop that reached the build first. The shim's
+// warm-up runs with it (WarmCodegraphIndex), the warm-up of a tmux host's workspace without it
+// (WarmCodegraphIndexNow), which is the warm-up as it was before the cap, but
 // with CODEGRAPH_NO_WAL_DEFER=1 (codegraphEnvironment).
-func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, dir string, launched time.Time) {
+//
+// repairer is WarmCodegraphIndexNow's: the daemon whose one repair of dir a build in a process
+// of its own spends (firstRepair), "" for a build in the daemon's own process or a pod's.
+func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, dir string, launched time.Time, repairer string) {
 	codegraphPath, err := exec.LookPath("codegraph")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up skipped for %s: %s\n", dir, err)
@@ -255,9 +313,6 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 	// record (podGuard), and every step of the record below does nothing there.
 	recordFile := filepath.Join(codegraphDir, warmBuildName)
 	version := codegraphVersion(codegraphPath)
-	if current {
-		forgetRepairs(dir, codegraphDir)
-	}
 	var record warmBuild
 	recorded, holding, priorExits := false, false, 0
 	if podGuard {
@@ -297,8 +352,7 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 	}
 	subcommand := "init"
 	if step == codegraphStepIndex {
-		if repairRan(codegraphDir, version) {
-			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s skipped: a `codegraph index` repair under this CodeGraph already ran here, and the index has read current nowhere since (%s)\n", dir, repairMarker(codegraphDir, version))
+		if !firstRepair(dir, repairer) {
 			return
 		}
 		subcommand = "index"
@@ -375,73 +429,41 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 		return
 	}
 	removeRecord()
-	if subcommand == "index" {
-		markRepair(dir, codegraphDir, version)
-	}
 	fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s built the index: codegraph %s took %s, done %s after launch\n", dir, subcommand, built.Round(time.Millisecond), time.Since(launched).Round(time.Millisecond))
 }
 
-// repairMarker is the path of the record of a repair under CodeGraph version of the workspace
-// whose `.codegraph/` is codegraphDir (repairMarkerPrefix): the version with every rune that is no
-// letter, digit, `.`, `-`, `+` or `_` read as `_`, at most 64 of them, and `unknown` for a version
-// that could not be read (codegraphVersion's "").
-func repairMarker(codegraphDir, version string) string {
-	name := strings.Map(func(r rune) rune {
-		if 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9' || strings.ContainsRune(".-+_", r) {
-			return r
-		}
-		return '_'
-	}, version)
-	if len(name) > 64 {
-		name = name[:64]
+// firstRepair is whether this warm-up makes the one `codegraph index` repair of dir its daemon
+// allows, and spends it if so. In one process it is indexed's: the first repair of dir there is
+// the one. A build that runs in a process of its own for a daemon under a pane user, repairer, has
+// an indexed that holds nothing, so it reads the marker that daemon's repair of dir left under
+// `.codegraph/` (repairMarkerPrefix and repairer), and leaves it before its own repair runs: a
+// marker already there is a repair of this daemon's, and this warm-up makes none, as indexed
+// holds a second one in a daemon's own process. The marker is made by an exclusive
+// create that follows no link (rolefile.OpenRegular), under the warm-up's lease, so of two
+// warm-ups one repairs. A marker that cannot be made is a repair this warm-up does not make: one
+// made without it could repeat at every provision. An `init` spends nothing.
+func firstRepair(dir, repairer string) bool {
+	if _, already := indexed.LoadOrStore(dir, struct{}{}); already {
+		return false
 	}
-	if name == "" {
-		name = "unknown"
+	if repairer == "" {
+		return true
 	}
-	return filepath.Join(codegraphDir, repairMarkerPrefix+name)
-}
-
-// repairRan is whether a repair under CodeGraph version already ran in the workspace whose
-// `.codegraph/` is codegraphDir and its index has read current nowhere since (repairMarker). A
-// record whose presence cannot be read counts as present: a repair made without knowing could
-// repeat at every warm-up.
-func repairRan(codegraphDir, version string) bool {
-	_, err := os.Lstat(repairMarker(codegraphDir, version))
-	return !errors.Is(err, os.ErrNotExist)
-}
-
-// markRepair records that a repair under CodeGraph version of the workspace dir, whose
-// `.codegraph/` is codegraphDir, exited 0 (repairMarker), by an exclusive create, which follows no
-// link at its path. A record it cannot write is said on stderr; the next warm-up then repairs once
-// more.
-func markRepair(dir, codegraphDir, version string) {
-	marker := repairMarker(codegraphDir, version)
-	made, err := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		if !errors.Is(err, os.ErrExist) {
-			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not record its repair: %s\n", dir, err)
-		}
-		return
+	if strings.ContainsFunc(repairer, func(r rune) bool { return !('A' <= r && r <= 'Z' || 'a' <= r && r <= 'z' || '0' <= r && r <= '9') }) {
+		fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s makes no repair: the daemon that asked for it is named %q, which is no word of letters and digits\n", dir, repairer)
+		return false
+	}
+	marker := filepath.Join(dir, ".codegraph", repairMarkerPrefix+repairer)
+	made, err := rolefile.OpenRegular(unix.AT_FDCWD, marker, marker, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0o600)
+	switch {
+	case errors.Is(err, os.ErrExist):
+		return false
+	case err != nil:
+		fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s makes no repair: it could not mark the repair as made: %s\n", dir, err)
+		return false
 	}
 	_ = made.Close()
-}
-
-// forgetRepairs removes every repair record of the workspace dir, whose `.codegraph/` is
-// codegraphDir (repairMarkerPrefix), once its index reads current: an index a later stop leaves
-// partial gets its one repair again.
-func forgetRepairs(dir, codegraphDir string) {
-	entries, err := os.ReadDir(codegraphDir)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), repairMarkerPrefix) {
-			continue
-		}
-		if err := os.Remove(filepath.Join(codegraphDir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not remove the record of an earlier repair: %s\n", dir, err)
-		}
-	}
+	return true
 }
 
 // warmBuildReason is what the skipped line says of a record that holds: a build still `running`
@@ -684,10 +706,10 @@ func nextCodegraphStep(dirExists, lockLive, held bool, statusExitCode int, statu
 			return codegraphStepNone
 		default:
 			// Left partial, or built by another CLI version. warmCodegraphIndexOn runs this
-			// `index` at most once per workspace and CLI version (repairMarkerPrefix), and once it
-			// succeeds the index's builtWithVersion is the running CLI's version, or null when the
-			// build indexed no file, and codegraphStatus reads either as current, so every later
-			// start does nothing: a kept volume's index is rebuilt once, never at each start.
+			// `index` at most once per directory per process (indexed), and once it succeeds the
+			// index's builtWithVersion is the running CLI's version, or null when the build indexed
+			// no file, and codegraphStatus reads either as current, so every later start does
+			// nothing: a kept volume's index is rebuilt once, never at each start.
 			return codegraphStepIndex
 		}
 	}
@@ -796,8 +818,7 @@ func codegraphLockHeldByLiveProcess(dir string) bool {
 // `codegraph init` killed mid-build exits in 0.03 s on SIGTERM, exit 143, and in 0.02 s on
 // SIGKILL, exit 137, and either way `status --json` then reads `"initialized":true` and
 // `"state":"indexing"`), which a later warm-up repairs with `codegraph index`, at most once per
-// workspace and CodeGraph (repairMarkerPrefix) and never where the record of that build holds
-// (warmBuild).
+// directory per process (indexed) and never where the record of that build holds (warmBuild).
 // exitCode is -1 where signal is set. cappedAt is the size the run's process group was read at
 // when the cap ended it, and 0 for every other end.
 type codegraphResult struct {

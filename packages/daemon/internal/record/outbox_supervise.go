@@ -62,8 +62,7 @@ type SuperviseRequest struct {
 	// steps stand side by side.
 	PlanTask string `json:"planTask,omitempty"`
 	// Branch is the start's task branch, where it is not the issue's own: the branch of the plan
-	// task of a phase start (workflow's nameStartBranch), whose working copy the role makes by the
-	// `legion working-copy` line its task opens with, or of the retro beside the merge (workflow's
+	// task of a phase start (workflow's nameStartBranch), or of the retro beside the merge (workflow's
 	// handRetroTask), a task of no phase whose delivery names it as the branch it works on
 	// (supervise.Delivery.BranchOf). Empty means the issue's own branch.
 	Branch string `json:"branch,omitempty"`
@@ -348,9 +347,8 @@ type SuperviseRequest struct {
 	// or a moved phase took the role over while the row waited (decision 10).
 	// A start that is no wake, and every request of another op, carries none.
 	WakeKind string `json:"wakeKind,omitempty"`
-	// StartAt is where a phase worker's start of a next change starts the role's own working copy
-	// before its role changes a file: the task's first line names `legion working-copy`, which the
-	// role runs to start its copy at the branch the merge moved (supervise's workingCopyLine). Every
+	// StartAt is the start at the branch the merge moved that a phase worker's start of a next
+	// change names (supervise.Delivery.StartAt). Every
 	// start of a phase worker on a next change whose start merge names a merge
 	// (Issue.NextChangeStart) carries it (workflow's started), and a start that replaces a start
 	// carrying it in the outbox carries it too (Store.EnqueueStart). Every other request carries none, a start of a next change whose

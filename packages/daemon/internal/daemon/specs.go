@@ -69,8 +69,7 @@ type specs struct {
 	// (workspace.GitOriginCASecret): a role's leak guard reads the two, and a pod reviewer's
 	// role-init the origin it fetches the review commits from. "" is GitHub, and a launch is then
 	// told nothing.
-	gitBase            string
-	slowCommandTimeout time.Duration
+	gitBase string
 	// roleOf is the role of the deployment named name, and whether `roles` defines one
 	// (config.Config.RoleOf): a launch of such a role runs its prompt's copy
 	// (rolePromptPaths) and its model, unless the plan of the claim's issue defines a role of its
@@ -262,9 +261,6 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	spec.Env[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
 	if s.gitBase != "" {
 		spec.Env[workspace.GitBaseURLVariable] = s.gitBase
-	}
-	if c.Role != claim.RoleController && s.slowCommandTimeout > 0 {
-		spec.Env[workspace.SlowCommandTimeoutEnv] = s.slowCommandTimeout.String()
 	}
 	part, err := s.backendPart(c, spec.Backend)
 	if err != nil {
@@ -468,8 +464,8 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	// failed mint of it fails the launch. Every role's — Legion's six and each role the deployment
 	// defines — is the table the push step of `legion jj` reads to set the author of a commit a push
 	// sends from the role its Legion-Role trailer names, where the step's rules let it
-	// (runtime.RoleIdentitiesVariable): an agent session can push a commit another role's session made,
-	// so a commit's author may be another role's App. The table is built with the claim's own identity for its own App's
+	// (runtime.RoleIdentitiesVariable): an issue's roles share one working copy, so a commit's author
+	// may be another role's App. The table is built with the claim's own identity for its own App's
 	// roles and with one resolution of the other App's (roleIdentities); when the other App's
 	// identity cannot be resolved, the launch goes on with a table of its own App's roles alone, and
 	// a commit whose trailer names a role left out keeps its author. A launch whose context ended

@@ -15,7 +15,7 @@ const refusedCommitsShown = 3
 // StartedAt is what StartAtBranch did with the working copy: whether it started a new working copy
 // on the branch (Moved), the working copy's commit before (From), the branch's commit the working
 // copy stands on now (At), and whether origin's base holds a commit the branch does not
-// (BehindBase). `legion working-copy` prints it to the role (cmd/legion's startWorkingCopy).
+// (BehindBase).
 type StartedAt struct {
 	Moved      bool
 	From       string
@@ -38,8 +38,7 @@ const startFetchKeeps = "--config=git.abandon-unreachable-commits=false"
 // without it the start cannot tell that pull request's commits from work only this workspace holds,
 // so an empty mergedHead is refused before the fetch (leftBehindRevset). Its jj commands run
 // through run, which runs one command and answers its trimmed standard output (RunCommand under the
-// caller's budget and environment). A role runs it in its own working copy by `legion working-copy`
-// (cmd/legion's startWorkingCopy), with its own jj and git credential. Its steps:
+// caller's budget and environment). Its steps:
 //
 //  1. It reads the working copy's commit and its parents, which snapshots the working copy, and then
 //     without a snapshot the work a move would leave behind (leftBehindRevset). leftBehindRevset
@@ -72,7 +71,7 @@ const startFetchKeeps = "--config=git.abandon-unreachable-commits=false"
 //     work, and would take the pod with it.
 //  6. It reads the work a move would leave behind again, right before the move, with a snapshot of
 //     its own, less the ancestry of the parents step 1 read, and refuses as step 5 does where it
-//     names any. A background job can write in the session's copy while the start runs. No
+//     names any. A background job can write in the working copy while the start runs. No
 //     earlier read saw that edit. The `jj new` snapshot would take it into the working copy the
 //     move leaves: a change no working copy and no bookmark reaches once `jj new` has moved the
 //     working copy to the branch, whose tree does not hold the edit. Step 1 read that ancestry,
