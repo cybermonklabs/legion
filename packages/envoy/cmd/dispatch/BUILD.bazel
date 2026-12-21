@@ -639,7 +639,9 @@ go_test_part(
 # CHECKOUT_BUILDS: its tests take envoy-dispatch-newer, envoy-dispatch-observations and the COMMIT
 # the second is stamped with from :checkout_builds (DISPATCH_CHECKOUT_BUILDS), and the unstamped
 # envoy-dispatch from :dispatch_test_plain (ENVOY_TEST_BINARIES), so they run no go command and
-# read no source tree; it runs on dispatch_test's Postgres, in the sandbox.
+# read no source tree; it runs on dispatch_test's Postgres, in the sandbox. On x86_64, sampling
+# its process tree with a 0.1 s pause between readings found a 3,921,472 KiB peak summed RSS
+# (shared pages count per process); the tag adds a tenth. A run averaged up to 1.67 CPUs.
 # keep
 go_test_part(
     name = "dispatch_checkout_builds_test",
@@ -661,7 +663,10 @@ go_test_part(
         "DISPATCH_CHECKOUT_BUILDS": "$(rlocationpath :checkout_builds)",
         "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
     },
-    tags = [],
+    tags = [
+        "cpu:2",
+        "resources:memory:4300",
+    ],
 )
 
 # MERGE_BOT_RUNTIME: it builds the server and the merge window worker with the declared go and
@@ -670,7 +675,8 @@ go_test_part(
 # `git rev-parse HEAD`, in the tree of the files declared here made a git repository of one commit
 # (source_tree_git). It takes no declared binary (its env is empty) and runs on dispatch_test's
 # Postgres, in the sandbox. Its data is what it reads from the tree, the command's workspace
-# packages among it.
+# packages among it. Its builds held 2,469 MB at once (run 50601219288's test-arm64 (9),
+# 08:37:07Z), so it reserves 2,800 MB and two CPUs.
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
@@ -689,7 +695,10 @@ go_test_part(
         "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",
     ],
     env = {},
-    tags = [],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
     tools = [
         "bun",
         "bun_checkout",
@@ -773,6 +782,8 @@ go_tagged_inner(
 # first-rollout build for the one row that reads it, the keyed-write rollback build
 # (RETRY_ROLLBACK_COMMIT) for the rollback rows of TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback
 # and the rank-first build (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
+# Its builds held 5,018 MB at once (run 50592398535's test-x86_64 (14), 07:03:07Z),
+# so it reserves 5,600 MB and two CPUs.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
@@ -788,9 +799,11 @@ dispatch_build_test(
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
     tags = [
+        "cpu:2",
         "no-sandbox",
         "release-comparison",
         "requires-network",
+        "resources:memory:5600",
         "x86_64",
     ],
 )
@@ -798,6 +811,8 @@ dispatch_build_test(
 # The owner lock gate's boot row beside the first-rollout build, protocol 0, as the previous
 # build: beside the newest release the row skips (skipGateRowBeside), so it runs here, and the
 # target fails unless that one test passed.
+# resources:memory: its processes held 2,376 MB at once (run 50601219288's test-x86_64 (3), its
+# leg's `ci-leg: machine` line at 08:34:12Z), with a tenth more (INFRA-6469).
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_first_rollout_gate_test",
@@ -810,6 +825,7 @@ dispatch_build_test(
         "no-sandbox",
         "release-comparison",
         "requires-network",
+        "resources:memory:2700",
         "x86_64",
     ],
     test = "TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept",
@@ -818,6 +834,8 @@ dispatch_build_test(
 # The decisions document against the base release at BASE_COMMIT
 # (packages/envoy/scripts/dispatch-build-pins.txt), linked as $TMPDIR/base-dispatch; the target
 # fails unless that one test passed.
+# resources:memory: its processes held 2,418 MB at once (run 50592398535's test-x86_64 (5), its
+# leg's `ci-leg: machine` line at 06:56:08Z), with a tenth more (INFRA-6469).
 # keep
 dispatch_build_test(
     name = "dispatch_basebuild_test",
@@ -829,6 +847,7 @@ dispatch_build_test(
         "no-sandbox",
         "release-comparison",
         "requires-network",
+        "resources:memory:2700",
         "x86_64",
     ],
     test = "TestNoReadReachesTheDecisionsDocument",
@@ -839,6 +858,8 @@ dispatch_build_test(
 # it rather than once a release carries that change. The first-rollout row skips here, since
 # DISPATCH_FIRST_ROLLOUT_BUILD is unset, the rank-first rows too, since DISPATCH_RANK_FIRST_BUILD
 # is unset, and so do the two owner lock gate rows, by the protocol this tree's build registers.
+# Its builds held 3,362 MB at once (run 50592398535's test-x86_64 (13), 06:57:24Z),
+# so it reserves 3,700 MB and two CPUs.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",
@@ -849,8 +870,10 @@ dispatch_build_test(
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
     tags = [
+        "cpu:2",
         "no-sandbox",
         "requires-network",
+        "resources:memory:3700",
         "x86_64",
     ],
 )
