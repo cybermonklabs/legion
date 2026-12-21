@@ -1104,7 +1104,7 @@ export async function executePhaseOp(
 }
 
 /** A release woken again within this of its release is churn: the pod was given up and paid for
- * again at once (`docs/kubernetes.md`, "Idle release"). */
+ * again at once (`docs/kubernetes/idle-release.md`, "Idle release"). */
 const WOKEN_SOON_MS = 10 * 60 * 1000;
 
 /** How many rows of each `key`, the key's own order kept. */
