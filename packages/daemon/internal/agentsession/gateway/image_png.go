@@ -57,7 +57,7 @@ func checkPNG(raw []byte, width, height int) error {
 			}
 			afterIDAT = end + 4
 		case "IEND":
-			if length != 0 || end+4 != len(raw) || firstIDAT == 0 || colorType == 3 && paletteEntries == 0 {
+			if length != 0 || firstIDAT == 0 || colorType == 3 && paletteEntries == 0 {
 				return fmt.Errorf("invalid PNG end or missing image data")
 			}
 			return checkPNGScanlines(raw[firstIDAT:afterIDAT], width, height, depth*channels[colorType], raw[28] == 1)

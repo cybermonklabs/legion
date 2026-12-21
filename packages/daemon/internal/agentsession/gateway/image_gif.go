@@ -20,8 +20,8 @@ func checkGIF(raw []byte, width, height int) error {
 		rest = rest[1:]
 		switch tag {
 		case 0x3b: // Trailer
-			if !seenFrame || len(rest) != 0 {
-				return fmt.Errorf("invalid GIF trailer or missing frame")
+			if !seenFrame {
+				return fmt.Errorf("GIF is missing an image frame")
 			}
 			return nil
 		case 0x21: // Extension introducer
@@ -124,7 +124,9 @@ func checkGIFPixels(data gifData, literalWidth, remaining, colors int) error {
 		}
 		remaining -= len(pixels)
 	}
-	if n, err := decoder.Read(buf[:1]); n != 0 || err != io.EOF {
+	// Like image/gif, accept a missing LZW end code once all pixels have been read.
+	// https://golang.org/issue/9856
+	if n, err := decoder.Read(buf[:1]); n != 0 || (err != io.EOF && err != io.ErrUnexpectedEOF) {
 		return fmt.Errorf("invalid GIF image stream end (extra output: %d, error: %v)", n, err)
 	}
 	return nil
