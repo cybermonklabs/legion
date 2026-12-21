@@ -154,14 +154,15 @@ It keeps no answer after its request: it reads the writer's claims and settles o
 As in a writer's read, `githubapp.Client.RepositoryToken` fills the installation and token caches, and `delivery.Branches.unseenHeld` deletes a lapsed unseen hold when read.
 The REST transport records a limit GitHub answers in `github_rate_limits` for every process (`githubapp.Client.recordRESTLimit`).
 So every read at the present time asks GitHub what a writer's read at that moment asks.
-For each result commit that no stored head and no writer's claim or settle covers when the read plans, it makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`, following each next page GitHub names, up to 10 pages of 30, `delivery.commitPullPages`).
+For each result commit that no stored head and no writer's claim or settle covers when the read plans, it makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`, following each next page GitHub names, up to 10 pages of 30, `delivery.commitPullPages`, each page read within 16 MiB, `githubapp.CommitPullRequestsResponseLimit`).
+A page past that bound fails the pulls read, so its commit reads as unknown, never as a commit no pull request heads.
 For each pull request that read names, it reads commit messages when the head is in the pull request's own repository and no link, eligible cited GitHub issue, branch or body `Dispatch:` trailer names an issue Dispatch holds, whatever its title or body mentions (`delivery.attributeHead`).
 It reads those messages once within the results read, however many of that read's pulls reads name the same pull request (`delivery.CommitMessageReads`).
 [`fetchCommitMessagesWithToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go) defines the paging bounds.
 A pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
 It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers.
 It reads the check runs for a check CI proves at the newest pull request head on every read, following each next page GitHub names, up to 100 pages of 100 runs.
-A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`): from then a pull request's run of ci.yaml runs no test job, so its ci-ok proves no check (dispatch://INFRA-6469/ask/b2cd254b-6b29-4fc0-a624-058720bb4d12).
+A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`): ci-ok is a roll-up of every job, so from then a check names the job or target that proves it, never ci-ok.
 Of a head's runs of ci-ok's, the newest that started before then decides, whatever later run of the name the head holds, such as the plain `ci-ok` a label event's run posts at a head it tested before.
 It reads the default branch where the process's cached answer is older than five minutes or the newest read of the repository failed, however fresh that failure is (`delivery.Branches.DefaultBranchOf`).
 A read of results [at a cut](/legion/dispatch/server/reads-at-a-past-time/) asks GitHub nothing.

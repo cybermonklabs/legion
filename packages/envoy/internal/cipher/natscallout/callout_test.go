@@ -117,6 +117,13 @@ func serviceSettings(t *testing.T, url string, keys testnats.CalloutKeys) Settin
 // server sends this connection, and hands every asynchronous error the server sends it to errs.
 func connectSession(t *testing.T, url string, s *session, errs chan<- error) (*nats.Conn, error) {
 	t.Helper()
+	return connectSessionWithin(t, url, s, errs, 10*time.Second)
+}
+
+// connectSessionWithin is connectSession with the client's connect deadline at timeout: nats.go sets
+// that one deadline over the whole handshake, the callout's answer included.
+func connectSessionWithin(t *testing.T, url string, s *session, errs chan<- error, timeout time.Duration) (*nats.Conn, error) {
+	t.Helper()
 	sign := func(nonce []byte) ([]byte, error) {
 		proof, err := cipherclient.ConnectionProof(s.key, s.token, string(nonce))
 		return []byte(proof), err
@@ -124,7 +131,7 @@ func connectSession(t *testing.T, url string, s *session, errs chan<- error) (*n
 	options := []nats.Option{
 		nats.UserJWT(func() (string, error) { return "-", nil }, sign),
 		nats.Token(s.token),
-		nats.Timeout(10 * time.Second),
+		nats.Timeout(timeout),
 		nats.NoReconnect(),
 	}
 	if errs != nil {

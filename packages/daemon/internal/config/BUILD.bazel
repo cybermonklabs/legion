@@ -110,6 +110,7 @@ go_test(
         "production_check_test.go",
         "providerkeys_test.go",
         "repository_renames_test.go",
+        "review_on_github_test.go",
         "roleconfig_test.go",
         "roleprompts_test.go",
         "roles_test.go",

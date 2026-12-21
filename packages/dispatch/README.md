@@ -527,7 +527,7 @@ Each direct child of a `data-layout-group` element is one entry, except the one 
 which is marked `data-layout-more`; so each child must be one chip, since a child that draws
 several chips still counts as one and its group can show more chips than its cap and pass. The
 rows are
-`e2e/layout-rule.stub.e2e.ts`, in the stubbed layer on every pull request: their HTTP answers are
+`e2e/layout-rule.stub.e2e.ts`, in the stubbed layer in every merge group: their HTTP answers are
 recorded as every stubbed row's are, and the document and live sockets beside the HAR
 (`e2e/layout-sockets.ts`); `bun run e2e:stub:record -- layout-rule.stub` records them again after
 a change to the stress layer. Before the next width, the row moves the pointer to the viewport
@@ -824,6 +824,18 @@ The other timing marks are `dispatch.send`, `dispatch.display`, `dispatch.displa
 `dispatch.model-aid` is one action for each press of Rewrite or Define: `shown` with the milliseconds from the press to the render of its words and of the whole answer, `failed` when its failure rendered, or `abandoned` when the person left it first; `e2e/acceptance/model-aid-timing.sh` reads it.
 The browser and the report share timing types in `web/src/lib/timing-contract.ts`.
 This module imports no browser or live socket implementation.
+
+`dispatch.first-load` records each first load of a tab of today's issue page and of the project Board (`web/src/lib/first-load.ts`), whether RUM tracks or not: the page writes it as a `performance` mark and sends it to RUM where RUM tracks.
+Today's page starts each tab's record, and the Board its own; the new outline page draws no tab panel and sends none.
+A load starts at the navigation for the page's first load, at the trusted press or history move that moved the view for a later one, and else at the moment the address changed; the page keeps its presses whether or not RUM is configured.
+Its reads end as R1 ends them, once none has been in flight for 1,500 ms, or at 15 s: `total_bytes` and `reads` are taken there, and `project_list_reads` counts its reads of a whole project's issue list.
+`total_bytes` sums the decoded body of every answer the client, the deployment check and the page's elements (an image artifact's `<img>`) received, and every `/ws/live` frame, a repeated path each time; `refetch_bytes` is the part that answered a path already answered, and is never subtracted.
+Its first screen is the later of the header's Element Timing paint (`issue-page-content`) and the first paint inside the active tab panel of an element marked `issue-panel-content`, `issue-panel-empty`, `issue-page-content` or `issue-page-row`; on the Board, the first paint of a column's first card, an empty column or a rail (`board-card`, `board-empty`); on a page that draws an error in place of the issue, that error (`issue-page-error`).
+The record waits for it until 15 s; a load with no first screen by then records `first_screen_missing`.
+Where the browser has no Element Timing, or the page was hidden during the load, no first screen can be read: the record ends with its reads and says `first_screen_readable: false`.
+A load the reader leaves, by another view or by leaving the page, is sent as `ended: "left"`. The page's largest contentful paint is recorded apart as `lcp_ms`.
+`e2e/acceptance/page-reads-rum.sh` reads these records from RUM and judges them per view and per named issue, each aggregate grouped by one field every record it reads carries; a view with no record, or with fewer than `MIN_VIEWS`, is `UNKNOWN` and exits 3.
+`e2e/acceptance/page-reads-replay.sh` sends each view's listed reads to a running Dispatch, production included, with GET only and only under `/api/` or `/auth/`, and prints the bytes of each; INFRA-5939's lab rows write the lists.
 
 The report puts frame estimates in **Draw estimate** rows, separate from native paints.
 The browser still sends `render_source: frame_bound` for an estimate.
