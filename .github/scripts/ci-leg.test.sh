@@ -3,9 +3,13 @@
 #   - restores, the leg's first step: empty=true for an empty part, which ci.yaml's restore,
 #     install and setup steps skip on, and empty=false otherwise, an empty part whose entry says
 #     docker among them (it sets up for the test Docker's canary, then its own steps pass it as a
-#     validated empty part); uv and docker-plugin true only where the entry's env_inherit holds
-#     that tool's variable whole, and no output for Claude Code or Codex, which no leg installs;
-#     the leg numbers the manifest gives accepted and one it does not hold refused by name;
+#     validated empty part); host-go and buildx true for a part with a label on every route but
+#     pull_request, and false there, for an empty part and for the canary's empty part, with
+#     broken copies that read no route or never set them; go-envoy-infra and go-envoy-darwin-vet true only where
+#     host-go is and the part holds their readers; uv and docker-plugin true only where the
+#     entry's env_inherit holds that tool's variable whole, and no output for Claude Code or
+#     Codex, which no leg installs; the leg numbers the manifest gives accepted and one it does
+#     not hold refused by name;
 #   - the registry range: a merge group's, a dispatch of main's and the merge bot's group route on
 #     its two refs is the merged range, and every other run's the head;
 #   - a valid empty part passes and runs no Bazel command, and an empty part whose validation left
@@ -22,14 +26,15 @@
 #     passes as a validated empty part;
 #   - the service step's runtime.bazelrc: its lines, its further lines and their refusals, its
 #     freeze and its recorded SHA-256; in a test-browser leg whose entry says playwright, the two
-#     identities of `runtime-inputs browser <lane>` (the lane pull-request on a pull request, full
-#     on a group), built and run from the checkout's root with the container's image and options,
-#     and refused with no output, one assignment or a failed run; a non-browser leg identifies no
-#     service, and a browser leg with no Playwright target identifies its container's image and
-#     options, and fails without BROWSER_IMAGE;
+#     identities of `runtime-inputs browser`, built and run from the checkout's root with the
+#     container's image and options, and refused with no output, one assignment or a failed run;
+#     a non-browser leg identifies no service, and a browser leg with no Playwright target
+#     identifies its container's image and options, and fails without BROWSER_IMAGE;
 #   - the ordinary run's command line, the fuzz and property variables, the change base
 #     (LEGION_BASE_SHA) and the event reaching Bazel's client environment, a failed run recorded
-#     while the step succeeds, and a fresh dispatch;
+#     while the step succeeds, and a fresh dispatch; on the pull_request route the fast filters
+#     (short and moderate timeouts, no external test), on group and full neither, with a broken
+#     copy that keys them on another route;
 #   - the ordinary step run from ci.yaml's own `run:` text as the runner runs it: a plain run ends
 #     with Bazel, unsignalled, and leaves no process; the runner's SIGINT and SIGTERM at the step's
 #     limit reach the Bazel client as two SIGINTs; the leg's own deadline cuts the client with no
@@ -143,6 +148,10 @@ JSON
 # The ordinary run's flag that keeps Bazel from restarting the whole command after a lost input,
 # which would truncate its BEP file (.bazelrc's build:ci --rewind_lost_inputs recovers the input).
 lost_flags="--experimental_remote_cache_eviction_retries=0"
+# The filters the ordinary run adds on the manifest's route pull_request (ci-leg.sh's
+# cmd_ordinary), which hold Bazel to the fast tests targets.py selects there; select_leg's
+# manifest takes that route unless a case's edit names another.
+fast_flags="--test_timeout_filters=short,moderate --test_tag_filters=-external"
 
 # The stand-in Bazel. It logs each call's arguments to $STUB_LOG, one line each, and after a test
 # command the fuzz and property variables, LEGION_BASE_SHA, GITHUB_EVENT_NAME and CI_COMPARISON_KIND of its environment
@@ -622,7 +631,7 @@ export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
 leg ordinary test-arm64 1
 check "ordinary exits 0" "$(is "$status" 0)"
 check "runs bazel test over attempt 1's part" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $fast_flags $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 leg evidence test-arm64 1 ordinary
 check "evidence exits 0" "$(is "$status" 0)"
 leg verdict test-arm64 1
@@ -1024,30 +1033,26 @@ check "the job's services are no input: runtime-inputs reads no --services-json"
   "$(is "$(count "$calls" "--services-json")" 0)"
 
 # A test-browser leg whose entry says playwright takes its two service identities from
-# `runtime-inputs browser <lane>`, run from the checkout's root with the container's image and
-# options, so the browser bytes enter the shards' keys; other legs take `runtime-inputs services`.
+# `runtime-inputs browser`, run from the checkout's root with the container's image and options,
+# so the browser bytes enter the shards' keys; other legs take `runtime-inputs services`.
 browser_image=ghcr.io/cybermonklabs/legion/ci@sha256:$(printf '%064d' 9)
 browser_options='--user 1001 --ipc=host'
 browser_rc="test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 3)
 test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:$(printf '%064d' 4)"
-for route in pull_request group; do
-  lane=full
-  [ "$route" != pull_request ] || lane=pull-request
-  new_case "a Playwright browser leg on the $route route freezes the $lane lane's browser identities"
-  select_leg test-browser 1 '["//packages/dispatch:e2e_full_shard_1"]' '[]' \
-    ".route = \"$route\" | .legs[\"test-browser\"][\"1\"].playwright = true"
-  export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
-  leg service test-browser 1
-  check "exits 0" "$(is "$status" 0)"
-  check "runs the built runtime-inputs over the lane from the checkout's root, with the container's image and options" \
-    "$(has "$calls" "runtime-inputs browser $lane in $root BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options")"
-  check "builds it rather than running it under bazel run, whose directory is its runfiles" \
-    "$(has "$calls" "build --config=ci //tools/bazelci/cmd/runtime-inputs")"
-  check "the frozen runtime.bazelrc holds the browser identities and nothing else" "$(is "$(cat "$temp/runtime.bazelrc")" "$browser_rc")"
-  check "runs no runtime-inputs services" "$(is "$(count "$calls" "runtime-inputs -- services")" 0)"
-  check "is read-only and recorded" \
-    "$(is "$(stat -c %a "$temp/runtime.bazelrc") $(test -s "$temp/leg/runtime.bazelrc.sha256" && echo recorded)" "444 recorded")"
-done
+new_case "a Playwright browser leg freezes its browser identities"
+select_leg test-browser 1 '["//packages/dispatch:e2e_full_shard_1"]' '[]' \
+  '.route = "group" | .legs["test-browser"]["1"].playwright = true'
+export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
+leg service test-browser 1
+check "exits 0" "$(is "$status" 0)"
+check "runs the built runtime-inputs from the checkout's root, with the container's image and options" \
+  "$(has "$calls" "runtime-inputs browser in $root BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options")"
+check "builds it rather than running it under bazel run, whose directory is its runfiles" \
+  "$(has "$calls" "build --config=ci //tools/bazelci/cmd/runtime-inputs")"
+check "the frozen runtime.bazelrc holds the browser identities and nothing else" "$(is "$(cat "$temp/runtime.bazelrc")" "$browser_rc")"
+check "runs no runtime-inputs services" "$(is "$(count "$calls" "runtime-inputs -- services")" 0)"
+check "is read-only and recorded" \
+  "$(is "$(stat -c %a "$temp/runtime.bazelrc") $(test -s "$temp/leg/runtime.bazelrc.sha256" && echo recorded)" "444 recorded")"
 
 new_case "a non-browser leg's runtime.bazelrc holds the services' identities, never the browser's"
 select_leg test-x86_64 1 '["//packages/dispatch:e2e_host_test"]' '[]' '.legs["test-x86_64"]["1"].playwright = true'
@@ -1092,7 +1097,7 @@ for refusal in missing partial failed; do
   case $refusal in
     missing)
       export STUB_BROWSER_OUTPUT=''
-      browser_refused "no output" "runtime-inputs browser pull-request printed \"\", not the two assignments"
+      browser_refused "no output" "runtime-inputs browser printed \"\", not the two assignments"
       ;;
     partial)
       STUB_BROWSER_OUTPUT="LEGION_SERVICE_IMAGES=v1:sha256:$(printf '%064d' 3)"
@@ -1101,7 +1106,7 @@ for refusal in missing partial failed; do
       ;;
     failed)
       export STUB_BROWSER_EXIT=1
-      browser_refused "a failed run" "runtime-inputs browser pull-request failed (its error is above)"
+      browser_refused "a failed run" "runtime-inputs browser failed (its error is above)"
       check "a failed run: keeps the program's own error" "$(contains "$err" "browser runtime input is missing or empty: packages/contracts/dist")"
       ;;
   esac
@@ -1154,7 +1159,7 @@ leg ordinary test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "records Bazel's exit status" "$(is "$(cat "$temp/leg/ordinary/status")" 0)"
 check "runs bazel test over the part with the frozen file and its BEP in the leg" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $fast_flags $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 check "Bazel's client environment holds the step's fuzz and property values, the change base and the event" \
   "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=unset")"
 check "logs the machine as Bazel starts: memory, swap, disk, load and each of the largest processes with its work" \
@@ -1167,7 +1172,7 @@ leg verdict test-arm64 1
 check "verdict exits 0" "$(is "$status" 0)"
 check "verdict passes it" "$(contains "$out" "PASS, every label of its part PASS and complete")"
 check "verdict asks the reader about exactly the part" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt $temp/leg/ordinary/bep.json")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt --action-logs $temp/leg/ordinary/action-stderr $temp/leg/ordinary/bep.json")"
 check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json")" PASS)"
 check "a pull-request run owes no daily pair" "$(is "$(count "$calls" "/fresh/")" 0)"
 
@@ -1665,8 +1670,8 @@ new_case "control: Bazel run in the foreground, with no trap or forward, is neve
 select_leg test-arm64 1 '["//:pass_test"]'
 leg service test-arm64 1
 export STUB_CANCEL_SECONDS=10 STUB_END_AT_SECOND=true
-broken_root foreground $'  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part") &\n  pid=$!\n  trap \'forward_cut SIGINT\' INT\n  trap \'forward_cut SIGTERM\' TERM\n' \
-  $'  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?\n  pid=$!\n'
+broken_root foreground $'  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part") &\n  pid=$!\n  trap \'forward_cut SIGINT\' INT\n  trap \'forward_cut SIGTERM\' TERM\n' \
+  $'  bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \\\n    --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \\\n    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?\n  pid=$!\n'
 ends_by=20 leftovers_by=1 run_step "$broken" "$step_text" runner
 check "the stand-in Bazel got no SIGINT" "$(is "$signals" '')"
 check "ordinary/status is not written" "$(is "$( [ -e "$temp/leg/ordinary/status" ] && echo written)" '')"
@@ -1684,7 +1689,8 @@ check "ordinary/status is not written" "$(is "$( [ -e "$temp/leg/ordinary/status
 check "processes the step started are left" "$(is "$( [ -n "$left" ] && echo yes)" yes)"
 
 new_case "a fresh named-job dispatch adds --nocache_test_results, and a value it does not know is refused"
-select_leg test-arm64 1 '["//:pass_test"]'
+event=workflow_dispatch ref=refs/heads/feature
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.route = "named"'
 leg service test-arm64 1
 export CI_LEG_FRESH=true
 leg ordinary test-arm64 1
@@ -1694,6 +1700,36 @@ export CI_LEG_FRESH=yes
 leg ordinary test-arm64 1
 check "CI_LEG_FRESH=yes exits 1" "$(is "$status" 1)"
 check "names it" "$(contains "$err" "CI_LEG_FRESH is yes; want true, false or empty")"
+
+new_case "a pull request's ordinary run keeps to the fast tests, and a group's and a full run's carry neither filter"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+leg ordinary test-arm64 1
+check "pull_request: exits 0" "$(is "$status" 0)"
+check "pull_request: the run takes both filters, once" \
+  "$(is "$(count "$calls" "test --config=ci $fast_flags $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json")" 1)"
+for routed in "group merge_group refs/heads/gh-readonly-queue/main/pr-7-$head_sha" "full schedule refs/heads/main"; do
+  read -r route event ref <<<"$routed"
+  rm -f "$temp/bazel.log"
+  select_leg test-arm64 1 '["//:pass_test"]' '[]' ".route = \"$route\""
+  leg ordinary test-arm64 1
+  check "$route: exits 0" "$(is "$status" 0)"
+  check "$route: the run takes neither filter" \
+    "$(is "$(count "$calls" "--test_timeout_filters")$(count "$calls" "--test_tag_filters")" 00)"
+  check "$route: the run is the plain ordinary run" \
+    "$(is "$(count "$calls" "test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json")" 1)"
+done
+# The control: a copy whose fast_only keys on the group route instead adds no filter on a pull
+# request.
+event=pull_request ref=refs/pull/7/merge
+select_leg test-arm64 1 '["//:pass_test"]'
+rm -f "$temp/bazel.log"
+broken_root fast-route '[ "$(field route)" = pull_request ]' '[ "$(field route)" = group ]'
+saved_root=$root root=$broken
+leg ordinary test-arm64 1
+root=$saved_root
+check "control fast-route: the pull request's run takes neither filter" \
+  "$(is "$(count "$calls" "--test_timeout_filters")$(count "$calls" "--test_tag_filters")" 00)"
 
 new_case "the ordinary run refuses a runtime.bazelrc the service step did not freeze"
 select_leg test-arm64 1 '["//:pass_test"]'
@@ -1760,7 +1796,7 @@ check "records the comparator's status and output" \
 leg verdict test-arm64 1
 check "verdict exits 0" "$(is "$status" 0)"
 check "verdict judges the fresh run over the set" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/leg/daily/set.txt $temp/leg/fresh/bep.json")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/leg/daily/set.txt --action-logs $temp/leg/fresh/action-stderr $temp/leg/fresh/bep.json")"
 
 new_case "a comparator difference fails the leg verdict"
 ready test-arm64 1 '["//:pass_test"]' '["//:pass_test"]'
@@ -1854,7 +1890,7 @@ held_port_test=//packages/envoy/infra/host:host_pulumilive_test
 smoke_tag=legion-envoy-smoke:$head_sha
 held_port_tag=legion-envoy-smoke-heldport:$head_sha
 merge_order_test=//packages/daemon/internal/api:api_merge_order_test
-group2_test=//packages/envoy/internal/dispatch/api:api_group2_test
+api_pg_tools_test=//packages/envoy/internal/dispatch/api:api_test
 smoke_role_test=//packages/pi-envoy:smoke_role_takeover
 nats_stall_test=//packages/envoy-client:bun_test_nats_stall
 stack_bin=envoy-stack-bin
@@ -2267,7 +2303,7 @@ rm -f "$temp/bazel.log"
 export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
 leg ordinary test-arm64 1
 check "the ordinary run reads that file" \
-  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $fast_flags $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 
 new_case "a part that holds the worker image's target asks git nothing in prepare, and writes no stamp"
 select_leg test-arm64 1 '["//:pass_test", "//packages/daemon:worker_image"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
@@ -2288,8 +2324,8 @@ check "exits 0" "$(is "$status" 0)"
 check "asks git nothing" "$(is "$git_calls" "")"
 check "stamps for the target that links the order alone" "$(is "$(cat "$temp/leg/stamp")" "${merge_order_test}_inner")"
 
-new_case "prepare needs no host PostgreSQL client for api_group2_test"
-select_leg test-arm64 1 "[\"//:pass_test\", \"$group2_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+new_case "prepare needs no host PostgreSQL client for api_test, which declares the postgresql tool"
+select_leg test-arm64 1 "[\"//:pass_test\", \"$api_pg_tools_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
@@ -2309,14 +2345,14 @@ check "names it" "$(contains "$err" "gh-read.test.sh --runner-worker failed: gh-
 check "runs no Bazel command after it, as it runs first" "$(is "$calls" "")"
 
 new_case "restores names go-envoy-infra for a part that holds one of the entry's two host-go readers"
-select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra/host:host_pulumilive_test"]'
+select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra/host:host_pulumilive_test"]' '[]' '.route = "group"'
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-infra=true for host_pulumilive_test, whose provider build reads it" \
   "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
 check "writes empty=false, so the leg sets up" "$(has "$(cat "$temp/output")" "empty=false")"
 check "runs no Bazel command" "$(is "$calls" "")"
-select_leg test-arm64 2 '["//packages/envoy/infra:go_vet_darwin"]'
+select_leg test-arm64 2 '["//packages/envoy/infra:go_vet_darwin"]' '[]' '.route = "group"'
 GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 2
 check "  and for the infra module's darwin vet" "$(has "$(cat "$temp/output-arm")" "go-envoy-infra=true")"
 
@@ -2324,27 +2360,28 @@ check "  and for the infra module's darwin vet" "$(has "$(cat "$temp/output-arm"
 # declared Go SDK (go_vet_live) or on a provider Bazel built (plugin_schema), or a host-go build of
 # the envoy module's commands, which go-envoy-test serves (gcp_natslive_test).
 new_case "restores writes go-envoy-infra=false for a part with no host-go reader of the entry"
-select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test", "//packages/envoy/infra:go_vet_live", "//packages/envoy/infra:plugin_schema", "//packages/envoy/infra/core:core_natslive_test", "//packages/envoy/infra/gcp:gcp_test", "//packages/envoy/infra/host:host_test", "//packages/envoy/infra:go_vet_darwin_extra", "//packages/envoy/infra/host:host_pulumilive_test_inner"]'
+select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test", "//packages/envoy/infra:go_vet_live", "//packages/envoy/infra:plugin_schema", "//packages/envoy/infra/core:core_natslive_test", "//packages/envoy/infra/gcp:gcp_test", "//packages/envoy/infra/host:host_test", "//packages/envoy/infra:go_vet_darwin_extra", "//packages/envoy/infra/host:host_pulumilive_test_inner"]' '[]' '.route = "group"'
 GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-infra=false, for other infra tests and near names alike" \
   "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
 check "writes no go-envoy-infra=true" "$(is "$(has "$(cat "$temp/output")" "go-envoy-infra=true")" false)"
 
-new_case "restores writes empty=true and go-envoy-infra=false for a validated empty part"
-select_leg test-arm64 1 '[]'
+new_case "restores writes empty=true, host-go=false and go-envoy-infra=false for a validated empty part"
+select_leg test-arm64 1 '[]' '[]' '.route = "group"'
 GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes empty=true, which every restore, install and setup step of ci.yaml's legs skips on" \
   "$(has "$(cat "$temp/output")" "empty=true")"
 check "writes no empty=false" "$(is "$(has "$(cat "$temp/output")" "empty=false")" false)"
+check "writes host-go=false" "$(has "$(cat "$temp/output")" "host-go=false")"
 check "writes go-envoy-infra=false" "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
 check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=false")"
 check "says the leg skips its setup" "$(contains "$out" "an empty part, so the leg skips its restores, installs and setup")"
 check "runs no Bazel command" "$(is "$calls" "")"
 
 new_case "restores names go-envoy-darwin-vet for a part that holds the envoy module's darwin vet"
-select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy:go_vet_darwin"]'
+select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy:go_vet_darwin"]' '[]' '.route = "group"'
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-darwin-vet=true" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=true")"
@@ -2354,12 +2391,58 @@ check "says so" "$(contains "$out" "go-envoy-darwin-vet=true")"
 check "runs no Bazel command" "$(is "$calls" "")"
 
 new_case "restores writes go-envoy-darwin-vet=false for the other darwin vets and a near name"
-select_leg test-arm64 1 '["//packages/envoy/infra:go_vet_darwin", "//packages/daemon:go_vet_darwin", "//packages/envoy:go_vet_darwin_extra"]'
+select_leg test-arm64 1 '["//packages/envoy/infra:go_vet_darwin", "//packages/daemon:go_vet_darwin", "//packages/envoy:go_vet_darwin_extra"]' '[]' '.route = "group"'
 GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=false")"
 check "writes no go-envoy-darwin-vet=true" "$(is "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=true")" false)"
 check "writes go-envoy-infra=true for the infra module's vet" "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
+
+# The host Go caches serve external tests alone, and the buildx builder image builds alone, which a
+# pull request's ordinary run filters out or targets.py leaves out (fast_only), so its legs set up
+# neither, the host-go readers' own entries included.
+new_case "restores writes host-go=true and buildx=true on every route but pull_request, for a part that holds a label"
+for route in group full named release; do
+  select_leg test-arm64 1 '["//:pass_test"]' '[]' ".route = \"$route\""
+  GITHUB_OUTPUT="$temp/output-$route" leg restores test-arm64 1
+  check "$route: exits 0" "$(is "$status" 0)"
+  check "$route: writes host-go=true" "$(has "$(cat "$temp/output-$route")" "host-go=true")"
+  check "$route: writes buildx=true" "$(has "$(cat "$temp/output-$route")" "buildx=true")"
+  check "$route: says so" "$(contains "$out" "empty=false host-go=true buildx=true")"
+done
+select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra/host:host_pulumilive_test", "//packages/envoy:go_vet_darwin"]'
+GITHUB_OUTPUT="$temp/output-pr" leg restores test-x86_64 1
+check "pull_request: exits 0" "$(is "$status" 0)"
+check "pull_request: writes empty=false, so the leg sets up" "$(has "$(cat "$temp/output-pr")" "empty=false")"
+check "pull_request: writes host-go=false" "$(has "$(cat "$temp/output-pr")" "host-go=false")"
+check "pull_request: writes no host-go=true" "$(is "$(has "$(cat "$temp/output-pr")" "host-go=true")" false)"
+check "pull_request: writes buildx=false" "$(has "$(cat "$temp/output-pr")" "buildx=false")"
+check "pull_request: writes go-envoy-infra=false for host_pulumilive_test, which the run filters out" \
+  "$(has "$(cat "$temp/output-pr")" "go-envoy-infra=false")"
+check "pull_request: writes go-envoy-darwin-vet=false for the darwin vet, which the run filters out" \
+  "$(has "$(cat "$temp/output-pr")" "go-envoy-darwin-vet=false")"
+check "pull_request: says so" "$(contains "$out" "empty=false host-go=false buildx=false go-envoy-infra=false go-envoy-darwin-vet=false")"
+select_leg test-arm64 1 '[]' '[]' '.route = "group" | .legs["test-arm64"]["1"].docker = true'
+GITHUB_OUTPUT="$temp/output-canary" leg restores test-arm64 1
+check "the canary's empty part on group: writes empty=false, so the leg sets up" "$(has "$(cat "$temp/output-canary")" "empty=false")"
+check "  and host-go=false and buildx=false, as it runs no test of a part" \
+  "$(is "$(has "$(cat "$temp/output-canary")" "host-go=false")$(has "$(cat "$temp/output-canary")" "buildx=false")" truetrue)"
+# The controls: a copy whose restores reads no route writes host-go=true on a pull request, and a
+# copy that never sets them drops the restores on the group route, where external tests run.
+select_leg test-arm64 1 '["//:pass_test"]'
+broken_root host-go-route 'if [ "${#labels[@]}" -gt 0 ] && ! fast_only; then' 'if [ "${#labels[@]}" -gt 0 ]; then'
+saved_root=$root root=$broken
+GITHUB_OUTPUT="$temp/output-control-route" leg restores test-arm64 1
+root=$saved_root
+check "control host-go-route: the pull request's leg writes host-go=true" "$(has "$(cat "$temp/output-control-route")" "host-go=true")"
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.route = "group"'
+broken_root host-go-never $'    whole=true\n' $'    whole=false\n'
+saved_root=$root root=$broken
+GITHUB_OUTPUT="$temp/output-control-never" leg restores test-arm64 1
+root=$saved_root
+check "control host-go-never: the group leg writes host-go=false" "$(has "$(cat "$temp/output-control-never")" "host-go=false")"
+check "  and no host-go=true, so the group run's restores would not run" \
+  "$(is "$(has "$(cat "$temp/output-control-never")" "host-go=true")" false)"
 
 # targets.py writes each job's legs 1 to the count its selection needs, and the job's matrix is
 # those numbers: restores, the leg's first step after the download, accepts each and refuses

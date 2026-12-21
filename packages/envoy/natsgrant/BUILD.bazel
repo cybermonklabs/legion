@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
+# gazelle:build_tags natslive
+
 go_library(
     name = "natsgrant",
     srcs = [
