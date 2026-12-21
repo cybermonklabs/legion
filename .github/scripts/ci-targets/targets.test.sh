@@ -370,7 +370,7 @@ class Graph:
                 "CI_LEG_FRESH": fresh}
 
     def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge", daily_pair="",
-               fresh=""):
+               fresh="", times=None):
         args = ["select", "--route", route, "--out", str(self.out)]
         if job:
             args += ["--job", job]
@@ -378,6 +378,10 @@ class Graph:
             path = self.tmp / "impacted.txt"
             path.write_text("".join(f"{line}\n" for line in impacted))
             args += ["--impacted", str(path), "--base", self.base]
+        if times is not None:
+            path = self.tmp / "live-times.json"
+            path.write_text(times if isinstance(times, str) else json.dumps(times))
+            args += ["--times", str(path)]
         return self.run(args, event=event, ref=ref, daily_pair=daily_pair, fresh=fresh)
 
     def run(self, args, **env):
@@ -1453,6 +1457,56 @@ class WorkThatRuns(unittest.TestCase):
         self.assertEqual([legs[n]["labels"] for n in ("1", "2")], [["//c:e1_test", "//c:u1_test"], ["//c:e2_test", "//c:u2_test"]])
         for n in ("1", "2"):
             self.assertAlmostEqual(legs[n].get("expected_test_seconds", -1), 400 + untagged_seconds)
+
+    def test_the_live_test_times_replace_rows_a_later_run_measured(self):
+        # --times is the live table (live-times.sh fetch). Its row replaces the checked-in one where
+        # a later run measured it, or where the checked-in table has none; an older row does not.
+        # On a fresh run each 400 s, 100 s or 200 s run costs a quarter of it.
+        labels = ["//l:newer_test", "//l:older_test", "//l:live_only_test"]
+        rows = {labels[0]: {"uncached_seconds": 100, "uncached_runs": ["10"]},
+                labels[1]: {"uncached_seconds": 100, "uncached_runs": ["30"]}}
+        live = {"targets": {labels[0]: {"uncached_seconds": 400, "uncached_runs": ["20"]},
+                            labels[1]: {"uncached_seconds": 400, "uncached_runs": ["20"]},
+                            labels[2]: {"uncached_seconds": 200, "uncached_runs": ["20"]}}}
+        for times, expected, said in ((live, 100 + 25 + 50, "with 2 later row(s) of the live test times"),
+                                      (None, 25 + 25 + 25, None)):
+            with self.subTest(live=times is not None):
+                graph = Graph(graph={label: {"kind": "sh_test"} for label in labels}, table={"targets": rows})
+                self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main", fresh="true",
+                                              times=times).returncode, 0, graph.stderr)
+                legs = graph.selection()["legs"]["test-arm64"]
+                self.assertAlmostEqual(sum(leg["expected_test_seconds"] for leg in legs.values()), expected)
+                self.assertEqual(said is not None and said in graph.stderr, said is not None, graph.stderr)
+
+    def test_a_live_table_that_cannot_be_read_leaves_the_checked_in_one(self):
+        # The times only place tests, so a live table that is no JSON, or has no `targets` object,
+        # is named in a warning and the legs are packed by the checked-in table alone.
+        labels = ["//l:one_test", "//l:two_test"]
+        rows = {label: {"uncached_seconds": 100, "uncached_runs": ["10"]} for label in labels}
+        for times in ("{not json", json.dumps({"rows": {}}), json.dumps({"targets": []})):
+            with self.subTest(times=times):
+                graph = Graph(graph={label: {"kind": "sh_test"} for label in labels}, table={"targets": rows})
+                self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main", fresh="true",
+                                              times=times).returncode, 0, graph.stderr)
+                self.assertIn("::warning::the live test times at", graph.stderr)
+                legs = graph.selection()["legs"]["test-arm64"]
+                self.assertAlmostEqual(sum(leg["expected_test_seconds"] for leg in legs.values()), 50)
+
+    def test_a_live_row_with_no_finite_time_or_no_list_of_runs_is_left_out(self):
+        # A row of a readable live table is taken only with a finite time of 0 or more and a list of
+        # runs: NaN, a negative time or runs given as one number keep the checked-in row (a number,
+        # where a reader that iterates the runs fails, rather than a string it reads as run digits).
+        labels = ["//l:one_test", "//l:two_test", "//l:three_test"]
+        rows = {label: {"uncached_seconds": 100, "uncached_runs": ["10"]} for label in labels}
+        times = ('{"targets": {"//l:one_test": {"uncached_seconds": NaN, "uncached_runs": ["20"]}, '
+                 '"//l:two_test": {"uncached_seconds": 400, "uncached_runs": 20}, '
+                 '"//l:three_test": {"uncached_seconds": -4, "uncached_runs": ["20"]}}}')
+        graph = Graph(graph={label: {"kind": "sh_test"} for label in labels}, table={"targets": rows})
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main", fresh="true",
+                                      times=times).returncode, 0, graph.stderr)
+        self.assertNotIn("later row(s) of the live test times", graph.stderr)
+        legs = graph.selection()["legs"]["test-arm64"]
+        self.assertAlmostEqual(sum(leg["expected_test_seconds"] for leg in legs.values()), 75)
 
     def test_a_run_from_nothing_counts_each_uncached_test(self):
         # On a run that owes the daily pair, each leg runs its whole part again from nothing, and a
