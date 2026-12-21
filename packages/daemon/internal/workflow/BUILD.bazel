@@ -503,6 +503,7 @@ go_test(
         "running_steps_readers_test.go",
         "runs_test.go",
         "same_role_release_notice_test.go",
+        "same_step_pair_test.go",
         "scope_helpers_test.go",
         "second_pull_request_test.go",
         "seed_at_test.go",

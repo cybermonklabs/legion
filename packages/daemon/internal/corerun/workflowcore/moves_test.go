@@ -71,17 +71,20 @@ func TestATestersMoveBackCountsOnePassAndItsPair(t *testing.T) {
 	}
 }
 
-// A return from testing to the same place counts one pass. It records no phase pair and fires
-// no work-back hook because testing-testing is not a move pair (phase.IsMovePair).
-func TestAReturnToTheSamePlaceCountsItsPass(t *testing.T) {
+// A return from testing to the same place counts one pass and its pair, testing-testing, and fires
+// the deployment's work-back hook that counts it (phase.SameStepPhases; LEGION 2026-12-21 17:53Z),
+// through the engine's one recordPass, as the core's return to an earlier step does.
+func TestAReturnToTheSamePlaceCountsItsPairAndFiresTheWorkBackHook(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing, nil)
 	r.carry("same-place", func(s *workflow.State) { s.Tasks[0].Pass++ })
-	if counts := countsOf(r); counts.Pass != 1 || len(counts.BackwardMoves) != 0 {
-		t.Errorf("the task's counts after a return to its own place = %+v, want one pass and no pair", counts)
+	pair := phase.Pair(phase.Testing, phase.Testing)
+	if counts := countsOf(r); counts.Pass != 1 || counts.BackwardMoves[pair] != 1 || len(counts.BackwardMoves) != 1 {
+		t.Errorf("the task's counts after a return to its own place = %+v, want one pass and the one %s move", counts, pair)
 	}
-	if prompts := payloads[record.HookPrompt](r, record.HookPrompt{}.OutboxKind()); len(prompts) != 0 {
-		t.Errorf("the issue's hook prompts after a return to its own place = %+v, want none", prompts)
+	prompts := payloads[record.HookPrompt](r, record.HookPrompt{}.OutboxKind())
+	if len(prompts) != 1 || prompts[0].Hook != "back" || prompts[0].From != phase.Testing || prompts[0].To != phase.Testing {
+		t.Errorf("the issue's hook prompts after a return to its own place = %+v, want the work-back hook's one, of %s", prompts, pair)
 	}
 }
 

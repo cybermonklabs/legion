@@ -803,12 +803,16 @@ Legion uses GitHub's own review mechanisms rather than labels:
   writes the new plan with them.
 - Each move back is counted by its kind, as the pair `<from>-<to>` of the phase it leaves
   and the phase it goes to — `testing-implementing`, `reviewing-implementing`, `merging-implementing`,
-  or any other of the 41 moves back a task's line can make, such as `testing-reviewing` on a
+  or any other of the 44 moves a task's line can make, such as `testing-reviewing` on a
   task whose reviewer step comes before its tester step —
   beside the round count.
   A step of a role the deployment or the issue's plan defines moves back from `step`, the phase it
   runs as: its fail back to the implementer is `step-implementing`, and a move from one such step
   back to another is `step-step`.
+  A failed step with no implementation step before it runs again at its own place, and counts that
+  return as the pair of its phase with itself: `testing-testing`, `reviewing-reviewing`, `step-step`,
+  and `implementing-implementing` for an implementation step a failed attestation sends back to
+  itself. The `work_back` hook counts these returns as it counts every other.
   A move made while the daemon's request to merge the base forward onto
   the current head is open and not withdrawn raises no pair; a move at a head that only conflicts
   with its base raises its pair as any other.

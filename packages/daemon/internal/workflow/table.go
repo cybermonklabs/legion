@@ -132,7 +132,8 @@ var stepRows = []struct {
 // each position before it (backwardRows). A head that conflicts with its base moves no phase
 // (merge_forward.go). A failed step's return is one of those rows: to the first step of the type
 // implementation before it (Walk.returnTarget), or to the earlier step its completion names
-// (StoredTableOf), and a failed step with neither stops its task. Each row carries the places of
+// (StoredTableOf), and a failed step with neither runs again at its own place, by a row no table
+// holds (Walk.returnOf). Each row carries the places of
 // its two positions (placeAt), so a line that holds a phase at two places, two steps of roles the
 // deployment defines, has a row for each; the merge's two rows and verifying's close are each at
 // the merge, where the merge leaves the task done. In verifying the task stays where it stands,
