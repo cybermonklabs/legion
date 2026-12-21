@@ -392,6 +392,7 @@ var rebuildFields = map[string]string{
 	"send":                   built,
 	"helloDuringSend":        built,
 	"heldSend":               built,
+	"unansweredPrompt":       built,
 	"unsaved":                built,
 	"owedWrite":              built,
 	"rowState":               built,
