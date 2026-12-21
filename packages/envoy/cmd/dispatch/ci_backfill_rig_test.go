@@ -405,18 +405,20 @@ func (r *backfillRig) storeRun(sha string, id, suite int64, name string, unresol
 
 // wholeRun are the statements that store check run id of suite at sha, completed with success, and
 // its suite completed by its one attempt: a run of an App other than GitHub Actions, so the suite
-// owes no workflow run, and a head of such runs alone reads whole.
+// owes no workflow run, and a head of such runs alone reads whole. The suite's GitHub creation time,
+// on the run and on the suite, is the database's now, long after the rig's activation
+// (activateLongAgo), so both count as made after it.
 func wholeRun(sha string, id, suite int64, name string) []string {
 	return []string{
 		fmt.Sprintf(`insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id, app_slug, check_suite_id,
-			status, conclusion, completed_at, html_url, first_stored_at, first_delivery_at, last_delivery_at, last_message_at,
-			stream_seq, stream_epoch, delivery)
-			values (%d, 1, '%s', '%s', '%s', 9999, 'other-ci', %d, 'completed', 'success', now(), 'https://github.com/x',
+			check_suite_created_at, status, conclusion, completed_at, html_url, first_stored_at, first_delivery_at, last_delivery_at,
+			last_message_at, stream_seq, stream_epoch, delivery)
+			values (%d, 1, '%s', '%s', '%s', 9999, 'other-ci', %d, now(), 'completed', 'success', now(), 'https://github.com/x',
 			now(), now(), now(), now(), 1, 1, 'seeded-%d')`, id, backfillRepo, sha, name, suite, id),
 		fmt.Sprintf(`insert into ci_check_suites (check_suite_id, repository_id, repo, head_sha, app_id, app_slug, status, conclusion,
-			latest_check_runs_count, lists_pull_request, updated_at, completed_attempt, first_stored_at, last_message_at, stream_seq,
-			stream_epoch, delivery)
-			values (%d, 1, '%s', '%s', 9999, 'other-ci', 'completed', 'success', 1, true, now(), 1, now(), now(), 1, 1,
+			latest_check_runs_count, lists_pull_request, created_at, updated_at, completed_attempt, first_stored_at, last_message_at,
+			stream_seq, stream_epoch, delivery)
+			values (%d, 1, '%s', '%s', 9999, 'other-ci', 'completed', 'success', 1, true, now(), now(), 1, now(), now(), 1, 1,
 			'seeded-suite-%d') on conflict (check_suite_id) do nothing`, suite, backfillRepo, sha, suite),
 	}
 }
