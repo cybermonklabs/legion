@@ -191,8 +191,8 @@ revision:
   - A paused candidate is refused, never corrected. nats-server v2.15.1 sets a consumer's own
     pause back on every create or update of a consumer that exists (server/jetstream_api.go
     :5261-5264, server/jetstream_cluster.go :12678-12680), so only a `CONSUMER.PAUSE` request
-    changes it, and no listener grant holds that request. Its operation stays open, as for any
-    refused candidate, until an operator repairs the key.
+    changes it. Its operation stays open, as for any refused candidate, until an operator repairs
+    the key.
 
   Every setting an update changes is then written back to the family's create (the filters, max
   batch, headers only, ack wait and the others; `bus.CorrectedConfig`), in place, before anything is

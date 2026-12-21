@@ -97,6 +97,14 @@ const (
 	// settings, while the lease records expire much sooner. Like ListenerStateBucket it is in no
 	// ListenerBuckets list: its grant is narrower than KVWrite (natsgrant.LastSeen).
 	LastSeenBucket = "envoy_last_seen"
+	// ConsumerRepairsBucket is for the claims under which a listener repairs a session consumer
+	// past the stream's end in the fixed naming mode: one key per repair, under the session's id,
+	// so two listeners that each find the consumer past the end do not both delete it. It is
+	// created only, never updated, with a fixed age of one hour, one value per key and the
+	// notification stream's copies. No listener of this build opens it yet. Like ListenerStateBucket
+	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
+	// narrower than KVWrite (natsgrant.ConsumerRepairs).
+	ConsumerRepairsBucket = "envoy_consumer_repairs"
 	// PrivateProjectsBucket holds one key per private project, its value the repositories
 	// Dispatch names for it, and a key exists exactly while its project is private: Dispatch writes
 	// it and the listeners read it to hold each session to its token's projects. It is deliberately
