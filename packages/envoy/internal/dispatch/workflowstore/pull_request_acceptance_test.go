@@ -224,6 +224,9 @@ func TestAcceptanceForPRReadsOnlyThePullRequestItNames(t *testing.T) {
 	acceptancePlan(t, pool, "LEG-1", 1)
 	first := daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 1, commitOf("a"))
 	second := daemonAcceptance(t, pool, "LEG-1", "default", 13, 1, 2, commitOf("b"))
+	otherRepo := daemonAcceptanceWrite("LEG-1", "default", 12, 1, 3, commitOf("c"))
+	otherRepo.PullRequest.Repo = "acme/other"
+	put(t, pool, otherRepo, minute(4))
 	requirePRAcceptance(t, pool, 12, first)
 	requirePRAcceptance(t, pool, 13, second)
 }
