@@ -52,5 +52,4 @@ go_test(
     name = "eventstoreimage_test",
     srcs = ["main_test.go"],
     embed = [":eventstoreimage_lib"],
-    deps = ["//packages/envoy/internal/dispatch/testlimits"],
 )
