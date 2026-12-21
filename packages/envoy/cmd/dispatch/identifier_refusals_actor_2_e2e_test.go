@@ -544,7 +544,7 @@ func (c *actorRowCase) buildAskStateV2(state string) identifierBuiltRequest {
 		path:    "/api/v2/asks/" + askID + "/state",
 		body:    map[string]any{"state": state, "reason": "Settled.", "actor": c.actorMap()},
 		sources: actorRowAskSources,
-		// Either arm writes ask.resolved (api/ask_transitions.go:469 at e510ed74).
+		// Either arm writes ask.resolved (api/ask_transitions.go:469 at da72fb0f).
 		seeds: c.askSeeds("ask.resolved", c.seedActorID(), false),
 	})
 }

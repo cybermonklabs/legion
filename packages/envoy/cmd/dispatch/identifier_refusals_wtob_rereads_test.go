@@ -35,7 +35,7 @@ func wtobWB4bReplayVary(c *identifierWToBCase) ([]string, error) {
 }
 
 // identifierKeyedRereadRoutes is every keyed route whose replay re-reads its post, as the build
-// whose tree is dir declares them (keyedRereads, api/request_keys.go:277-286 at B 58d974a3): each
+// whose tree is dir declares them (keyedRereads, api/request_keys.go:277-286 at B da72fb0f): each
 // key of its keyedRereads table, an /api/v1 method and pattern that v1Route copies onto the route
 // (api/routes_versions.go:652), and each routeRow of a route file that names its own Reread, which
 // that build mounts under /api/v2 alone (Versions: onlyV2). A row naming other versions, or a key

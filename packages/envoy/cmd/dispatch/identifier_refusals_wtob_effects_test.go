@@ -1329,11 +1329,11 @@ func (r *wtobFxRefusedWrite) item() error {
 // resolveActor is the actor B records for the write, every member of it: for a removal the
 // removing session (subscriptionRemover, api/subscribers.go:435-452 at B); for the other writes
 // correctionActor's, the person behind a personal token that holds the person scope, proves no
-// session and whose body names no writer (actingPerson, api/server.go:2619-2664), acting for the
+// session and whose body names no writer (actingPerson, api/server.go:2626-2671), acting for the
 // session its session parameter names with the white space at either end trimmed, and for none
-// where nothing is left (:2639-2652), else the session the body names, its id as sent: no
+// where nothing is left (:2646-2659), else the session the body names, its id as sent: no
 // credential the entry holds for proves a session, so bearerSessionActor trims the id only to
-// refuse one that is empty (:2096-2103). A session actor carries the body actor's origin, the
+// refuse one that is empty (:2103-2110). A session actor carries the body actor's origin, the
 // credential's owner and no service, since no credential the entry holds for names one.
 func (r *wtobFxRefusedWrite) resolveActor() error {
 	req := r.c.Request
@@ -1401,7 +1401,7 @@ func (r *wtobFxRefusedWrite) setActor(want map[string]any) {
 
 // wtobFxBodyOrigin is the origin of the body's actor as B stores it, nil where the body's actor
 // names none. List v2 marks an origin a member of which holds a carriage return, which B rewrites
-// with line feeds alone (actorWithOriginLineFeeds, api/server.go:2118-2133 at B), as a gap.
+// with line feeds alone (actorWithOriginLineFeeds, api/server.go:2125-2140 at B), as a gap.
 func wtobFxBodyOrigin(body []byte) (map[string]any, error) {
 	var in struct {
 		Actor *struct {
@@ -2902,7 +2902,7 @@ func wtobFxWithoutActSession(actor map[string]any) map[string]any {
 // (subscriptionRemover, api/subscribers.go:434-466 at B), in the actor and in the payload's by, each
 // the session of the request whose actor it records (wtobFxRemovalSessions), in the events row and
 // in the outbox envelope's payload copy. The session a removal's body names is its actor's id with
-// the white space at either end trimmed, as actSessionFromBody reads it (api/server.go:2686-2690 at
+// the white space at either end trimmed, as actSessionFromBody reads it (api/server.go:2693-2697 at
 // B).
 func wtobWB12dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !identifierWToBRoute(c, http.MethodDelete, wtobFxSubscriberRemovals...) || !wtobFxSucceeded(c.W) || !wtobFxSucceeded(c.B) {
@@ -3469,7 +3469,7 @@ type identifierStoredWake struct {
 
 // identifierAgentWakeKind is the kind an agent wake report's payload names: each build names so its
 // report of a message sent to a session that has no record (wakeKindAgent,
-// envoy/cmd/listener/wake.go:37 at W 6cece6d2, :44 at B 9021eea7).
+// envoy/cmd/listener/wake.go:37 at W 6cece6d2, :44 at B da72fb0f).
 const identifierAgentWakeKind = "agent_message"
 
 // identifierWakePublish is a wake report publish the stack's listener sent through its NATS proxy:
@@ -4006,8 +4006,8 @@ func wtobFxBOnly(wTables map[string][]r4TableRow, facts wtobFxBOnlyFacts, out *i
 const wtobFxRankLockOrder = 1
 
 // wtobFxRankLockOrders holds each row to the registration that writes it, in the statement that
-// inserts the server_processes row (processes/processes.go:584-586 at B), or the removal that
-// deletes it (:818,:852): a row added with the launched process's registry row inserted in the
+// inserts the server_processes row (processes/processes.go:577-579 at B), or the removal that
+// deletes it (:811,:845): a row added with the launched process's registry row inserted in the
 // window, a row deleted with the stopped process's registry row deleted, each naming an instance
 // whose server_process_keyword_spec_vectors row, which every build's registration writes and
 // removal deletes, the window added or deleted the same way, and each holding exactly instance and

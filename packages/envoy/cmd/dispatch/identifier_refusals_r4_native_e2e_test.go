@@ -4276,10 +4276,10 @@ const (
 // send's path, which a cut may find answered or in flight without moving where it falls. The send's
 // own reads, at W 6cece6d2 and B 9021eea7 alike, are the role's claim from the role bucket stream's
 // leader, read by the send route (readRoleClaimHolder: cmd/listener/api.go:1100 and
-// role_keep.go:1503-1506 at W, api.go:1149 and role_keep.go:1902-1905 at B), the same claim again by
+// role_keep.go:1503-1506 at W, api.go:1149 and role_keep.go:1947-1950 at B), the same claim again by
 // the resolution from the leaders (send_role.go:67 at W and :68 at B, role_holder.go:126-127 and
 // internal/roles/roles.go:266 at both; leaderRoleClaims, role_keep.go:1524-1525 at W and
-// :1923-1924 at B; internal/store/roles.go:1198-1200 at W and :1220-1222 at B), and then the
+// :1968-1969 at B; internal/store/roles.go:1198-1200 at W and :1220-1222 at B), and then the
 // holder's session record from the session bucket stream's leader, the target read
 // (internal/roles/roles.go:274 at both; role_holder.go:110-111 and :271-274 at W, :110-111 and
 // :281-284 at B; internal/session/registry.go:1512-1514 at W and :1651-1653 at B). Nothing the
@@ -4360,7 +4360,7 @@ func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(
 // registry's (internal/session/registry.go:623 at W, :711 at B), the interest registry's
 // (store/kv.go:399 at W, :403 at B) and the known session store's (session/known.go:584 at W, :543
 // at B). The notification stream is read by the stream keeper every 30 s
-// (internal/bus/keeper.go:19, :170 and :254 at W, :19, :151 and :359 at B), which a listener that
+// (internal/bus/keeper.go:19, :170 and :254 at W, :19, :151 and :372 at B), which a listener that
 // is no edge runs, since it owns the stream (cmd/listener/edge_nats.go:62 at W, :72 at B), and by
 // the read of its subjects every 60 s
 // (followDeployedSubjects and readDeployedSubjectsAs, internal/bus/nats.go:1377, :1586 and
@@ -4408,7 +4408,7 @@ func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isCla
 //   - r4NativeMissHolderLapsed, a 404: the target read answered before the listener's client read
 //     its connection as down, and the resolution found no live holder, so the send's refusal of a
 //     role with no live holder (roleHolderRefusal, cmd/listener/role_holder.go:151-162 at W and B,
-//     :152-163 at H) with noSourceSessionSendNotKept (confirmed.go:367-369).
+//     :152-163 at H) with noSourceSessionSendNotKept (confirmed.go:369-371).
 //   - r4NativeMissClaimReadLost: the listener read the role's claim again after the cut, and the
 //     drop took that read: a claim read's "read role %s's claim: %w" (internal/store/roles.go:1139,
 //     :1161 and :1203 at W, :1155, :1177, :1194 and :1236 at B and H) of the lost request, or, on

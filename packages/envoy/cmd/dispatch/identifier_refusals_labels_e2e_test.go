@@ -127,7 +127,7 @@ var (
 	identifierIssueTextWrites = []string{"embeddings", "search_coverage_issues"}
 	// The stamp of the task count that a write of an issue's primary document records, in the
 	// statement that writes the count (docs' recordTaskProgressStatement and stampTaskProgress,
-	// docs/task_progress.go:57-73 at B 9021eea7 and H, migration 20261209152803): the issue's
+	// docs/task_progress.go:57-73 at B da72fb0f and H, migration 20261209152803): the issue's
 	// creation (docs.RecordWrittenTaskProgress from api.createIssueFrom, api/issue_create.go:522 at B,
 	// :525 at H) and a version of its spec (docs' writeVersionTx, docs/mutation.go:3495 at B, :3496
 	// at H). W's count (docs/task_progress.go:33-41 at W 6cece6d2) stamps nothing, and W has no
@@ -135,13 +135,13 @@ var (
 	identifierTaskProgressWrites = []string{"issue_task_progress_rules"}
 	// A design-gate publish records a change of the issue's stored record in design_gate_changes and
 	// writes its publication row in design_gate_publications, in the transaction that writes
-	// design_gates (api's writeDesignGates, api/issue_design_gates.go:295 and :310-316 at B 9021eea7,
+	// design_gates (api's writeDesignGates, api/issue_design_gates.go:295 and :310-316 at B da72fb0f,
 	// :297 and :312-318 at H); W has neither table. PUT /api/v1/issues/{key}/design-gates and PATCH
 	// /api/v2/issues/{key}'s design_gates both write through it.
 	identifierDesignGateWrites = []string{"design_gate_changes", "design_gate_publications"}
 	// An upload that versions a document with the text it already holds renders no tree, so its
 	// index takes the unrendered path (docs' indexDocument, docs/reference_excerpts.go:168 at B
-	// 7e7470c1 and H): it owes the document's excerpts whole (refs.OweExcerpts, queued at
+	// da72fb0f and H): it owes the document's excerpts whole (refs.OweExcerpts, queued at
 	// reference_excerpts.go:355, its insert at refs/excerpts.go:724), and it leaves owed the forms
 	// row the version's insert queues (artifact_versions_refs_forms_owed, migration
 	// 20261117025904:28, inserting at 20261117025900:67), which only a rendered index that wins its
@@ -171,7 +171,7 @@ var (
 		identifierDocumentBlockWrites, identifierDocumentAppendWrites, identifierDisplayTreeWrites)
 	// An accepted suggestion of an issue's spec writes a version of the issue's primary document in
 	// the request's own transaction (api's commentActionAs through docs.NamedVersion and
-	// writeVersionTx, api/comment_actions.go:744 at W 6cece6d2, :782 at B 9021eea7 and H), so it
+	// writeVersionTx, api/comment_actions.go:744 at W 6cece6d2, :782 at B da72fb0f and H), so it
 	// refreshes the issue's embedding and coverage rows and stamps its task count, the keyword fill
 	// records the issue's new version (textversions' rule for artifact.version, rules.go:90) and its
 	// spec vector pass marks the version that one replaced (textversions/specvectors.go:239).
@@ -217,11 +217,11 @@ var identifierRouteWriteTables = map[string][][]string{
 	"POST /api/v1/artifacts/{id}/reviews":                  {identifierDisplayTreeWrites},
 	// The status write records the event id it appended (its route's insert into event_write_ids,
 	// queueWriteID: api/route_api_v2_issues_{key}_status-writes+post.go:118 at W 6cece6d2, :112 at B
-	// e8e1d26b, :113 at H). One route row serves both versions.
+	// da72fb0f, :113 at H). One route row serves both versions.
 	"POST /api/v1/issues/{key}/status-writes": {identifierSessionIssueWrites, {"event_write_ids"}},
 	"POST /api/v2/issues/{key}/status-writes": {identifierSessionIssueWrites, {"event_write_ids"}},
 	// The v2 retry runs v1's (api's retryMessageDelivery, api/message_delivery.go:59 at W 6cece6d2,
-	// :63 at B 9021eea7, :64 at H), whose message.delivery event names the message's issue and its
+	// :63 at B da72fb0f, :64 at H), whose message.delivery event names the message's issue and its
 	// session.
 	"POST /api/v2/messages/{id}/deliveries": {identifierSessionIssueWrites},
 	// The v2 record runs v1's (api's recordCheckResultFrom, api/results.go:169 at W 6cece6d2 and B
@@ -253,7 +253,7 @@ var identifierRouteWriteTables = map[string][][]string{
 	"PUT /api/v2/comments/{id}/state":       identifierSuggestionSettleWrites,
 	// A reject's suggestion.rejected and a reopen's comment.reopened name the comment's issue and
 	// their session (api's commentActionAs, api/comment_actions.go:776 at W 6cece6d2, :814 at B
-	// 9021eea7 and H; reopenCommentAs, :209 at W, :238 at B and H).
+	// da72fb0f and H; reopenCommentAs, :209 at W, :238 at B and H).
 	"POST /api/v1/comments/{id}/reject": {identifierCommentListWrites, identifierSessionIssueWrites},
 	"POST /api/v1/comments/{id}/reopen": {identifierCommentListWrites, identifierSessionIssueWrites},
 
@@ -283,7 +283,7 @@ var identifierRouteWriteTables = map[string][][]string{
 	"POST /api/v1/broadcasts":                   identifierDirectMessageWrite,
 	"POST /api/v2/broadcasts":                   identifierDirectMessageWrite,
 	// A reply settles the attempt of the message it answers (api's answerMessageDelivery, its update
-	// at api/message_delivery.go:1457 at W 6cece6d2, :1538 at B 9021eea7, :1539 at H), and the v2
+	// at api/message_delivery.go:1457 at W 6cece6d2, :1538 at B da72fb0f, :1539 at H), and the v2
 	// reply runs v1's.
 	"POST /api/v1/messages/{id}/reply":   append(slices.Clone(identifierMessageWrite), []string{"message_deliveries"}),
 	"POST /api/v2/messages/{id}/replies": append(slices.Clone(identifierMessageWrite), []string{"message_deliveries"}),

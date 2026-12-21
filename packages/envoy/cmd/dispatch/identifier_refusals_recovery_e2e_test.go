@@ -4264,7 +4264,7 @@ const recoveryFactsAheadCursor = "legion_observations_ahead"
 // the reach it computes stands at most (store/text_versions.go textVersionsReachMargin).
 const recoveryStartupReachMargin = time.Second
 
-// recoveryStartupLiveWindow is how recent a heartbeat keeps a registry row live (processes.go:70,
+// recoveryStartupLiveWindow is how recent a heartbeat keeps a registry row live (processes.go:68,
 // LiveWindow, at H and R). The target's Legion facts pass counts a live row of another stamped build
 // as a roll and stamps the roll row of issue_facts_cursor (legionfacts/scope.go:182-232 at R), and
 // a row the seeds' killed processes leave beats no more, so it is live for this long after its last
@@ -4992,15 +4992,15 @@ func recoveryJudgeStartup(t *testing.T, in recoveryInputs, report *recoveryEvide
 // and a request.
 const recoveryWindowSpan = time.Minute
 
-// recoveryPruneInterval is how often the registry's prune runs (processes.go:78, PruneInterval, at
+// recoveryPruneInterval is how often the registry's prune runs (processes.go:74, PruneInterval, at
 // H and R), deleting each row whose heartbeat is recoveryStartupPruneAge old
-// (processes.go:833-870).
+// (processes.go:826-863).
 const recoveryPruneInterval = time.Minute
 
 // recoveryFillLease is the display tree fill's lease and recoveryFillPeriod the period one pass of
-// it serves (texttreefill.go:67-70 at H and R). A pass records its period in two rows of
+// it serves (texttreefill.go:68-71 at H and R). A pass records its period in two rows of
 // duty_passes, the period's own (recoveryFillPeriodKey) and the lease's name's, and a tick finds its
-// period served by either (duty/exclusive.go:172-188, readPeriod, recordPass and passKey, at W, H
+// period served by either (duty/exclusive.go:171-187, readPeriod, recordPass and passKey, at W, H
 // and R).
 const (
 	recoveryFillLease  = "text-tree-fill"
@@ -5010,7 +5010,7 @@ const (
 var recoveryFillPeriodKey = recoveryFillLease + "/" + strconv.FormatInt(recoveryFillPeriod.Nanoseconds(), 10)
 
 // recoveryFillSource is one kind of row that holds stored texts as the display tree fill walks it
-// (texttreefill.go treeSource, :183-202 at H and R): what a count of it reads from, its filter
+// (texttreefill.go treeSource, :175-194 at H and R): what a count of it reads from, its filter
 // under the pass's bound $1, and the rows past the key a pass stopped at, past $2 or, where pair is
 // set, past ($2, $3). owner and texts are what recoveryRetentionOwners reads of a row: the name it
 // is read by and the texts the fill reads of it, as a text[] (texttreefill's columns); an ask's
@@ -5022,7 +5022,7 @@ type recoveryFillSource struct {
 }
 
 // recoveryFillNodeTexts are the attributes that hold a node's stored texts, by kind
-// (texttreefill.go nodeTextAttributes, :205-211 at H and R).
+// (texttreefill.go nodeTextAttributes, :197-203 at H and R).
 var recoveryFillNodeTexts = map[string][]string{
 	graphstore.KindRisk:        {graphstore.AttributeHeading, graphstore.AttributeEarlyWarning, graphstore.AttributePrevention},
 	graphstore.KindConstraint:  {graphstore.AttributeStandard, graphstore.AttributeReference, graphstore.AttributeMeasurement, graphstore.AttributeValue, graphstore.AttributeTakenWhere},
@@ -5083,10 +5083,10 @@ var recoveryFillSources = func() []recoveryFillSource {
 }()
 
 // recoveryFillOwedRows counts the rows holding a stored text that the display tree fill's pass of
-// version has yet to read, as rowsLeft counts them (texttreefill.go:611-633 at H and R): none once
-// that pass is done, since fillVersion returns at once for a done cursor (:467-469), and otherwise
+// version has yet to read, as rowsLeft counts them (texttreefill.go:616-638 at H and R): none once
+// that pass is done, since fillVersion returns at once for a done cursor (:472-474), and otherwise
 // each row under the pass's bound, the through of its row of text_tree_rebuild or, before it writes
-// that row, now() (openCursor, :595-609), past the kind and key its cursor stopped at.
+// that row, now() (openCursor, :600-614), past the kind and key its cursor stopped at.
 func recoveryFillOwedRows(version int) string {
 	at := make([]string, len(recoveryFillSources))
 	counts := make([]string, len(recoveryFillSources))
@@ -5152,17 +5152,17 @@ const recoveryPruneOwedWork = "server_processes rows the prune comes due for"
 //     (startup_store_loops.go:175, :200 at H) runs under document-compaction, an idle duty the
 //     exercise holds (identifierIdleDuties), so a document only it would compact stays owed;
 //   - delivery.DrainPending moves the pending changes at the target's boot
-//     (startup_database.go:100-105, :103-109 at H);
+//     (startup_database.go:119-124, :122-128 at H);
 //   - the check states settler (startup_late_background.go:25, :28 at H), woken by each mark of
 //     check_states_owed and by each mark's due time, deletes each mark due, in passes at least a
 //     second apart (api/check_states.go:93-96, :161-178, :336-389 and :1197; :125-128, :242-259,
 //     :417-470 and :1330 at H; identifierCheckStatesOwedBusy);
-//   - the display tree fill (texttreefill.go:382-388, the same at R and H), once each aligned hour
+//   - the display tree fill (texttreefill.go:374-380, the same at R and H), once each aligned hour
 //     under its lease, which the exercise holds only in its negative control, reads every stored
 //     text with no tree at its build's display tree version until its pass of that version is done
 //     (recoveryFillOwedRows): owed until H's pass finishes, since R's version is H's;
 //   - the kept backlink counts' worker (refs.KeptCounts, startup_late_background.go:64-68 at B
-//     e510ed74 and H, every process, no lease), woken at each commit that marks an ask, counts each
+//     da72fb0f and H, every process, no lease), woken at each commit that marks an ask, counts each
 //     marked ask, expands each pending row and, at its start among other times, fills each ask with
 //     no count (refs/kept_counts_worker.go:140-164 and :273-298 at B; identifierKeptCountsOwed):
 //     owed for every mark, every pending row and every ask with no count, which R's startup would
@@ -5520,7 +5520,7 @@ func recoveryDeleteFillPeriod(ctx context.Context, pool *pgxpool.Pool, boundary 
 
 // recoveryRemoveFillPeriod removes the rows of duty_passes that record the period served by the last
 // pass of the display tree fill that a W or H process logged after since (recoveryFillPassSince), so
-// the first tick of the next process, which comes as it starts (texttreefill.go:385), runs a pass of
+// the first tick of the next process, which comes as it starts (texttreefill.go:377), runs a pass of
 // the fill in any hour. It fails the run, removing nothing, where no pass was logged after since or
 // the rows are not exactly those that pass recorded (recoveryDeleteFillPeriod). It adds the step,
 // labelled label, to record, and answers when it removed the rows, after which the next removal
@@ -5548,7 +5548,7 @@ func recoveryRemoveFillPeriod(t testing.TB, pool *pgxpool.Pool, in recoveryInput
 }
 
 // recoveryHoldFill holds the display tree fill's lease, on a connection of its own, while H runs in
-// the negative control, so each tick of H skips its pass whatever the hour (duty/exclusive.go:336,
+// the negative control, so each tick of H skips its pass whatever the hour (duty/exclusive.go:335,
 // a tick whose lease another session holds), and answers its release. The lease is the two-key
 // session lock duty.Exclusive takes (identifierRoleStack.holdIdleDuties).
 func recoveryHoldFill(t testing.TB, dbURL string, in recoveryInputs, record *recoveryFillRecord, report *recoveryEvidenceReport, label string) func() {
@@ -5607,12 +5607,12 @@ var recoveryLegacyWindow = store.OwnerLockLegacyWindow
 
 // recoveryLegacyRows counts the registry rows that keep retention at the older versions: each
 // process of a build that text_tree_builds records no version of, whose heartbeat is within $1
-// seconds, the legacy window (texttreefill.go:835-839, the same at B, H and R).
+// seconds, the legacy window (texttreefill.go:840-844, the same at B, H and R).
 const recoveryLegacyRows = `SELECT count(*) FROM server_processes p
 	WHERE p.heartbeat_at > now() - make_interval(secs => $1)
 	  AND NOT EXISTS (SELECT FROM text_tree_builds b WHERE b.build_commit = p.commit AND b.version IS NOT NULL)`
 
-// recoveryRetainBoundQuery is retainBoundQuery (texttreefill.go:825-846, the same at B, H and R):
+// recoveryRetainBoundQuery is retainBoundQuery (texttreefill.go:830-851, the same at B, H and R):
 // the oldest display tree version that a build $2 at version $1 keeps, with the legacy window $3
 // seconds.
 const recoveryRetainBoundQuery = `
