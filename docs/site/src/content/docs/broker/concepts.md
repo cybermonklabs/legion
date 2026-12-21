@@ -2543,8 +2543,10 @@ for each token and keeps for that token for an hour. It then uses the one name o
 whose `serves` covers that repository (a name of no `serves` covers each account it holds a
 placeholder for), with the installation token of that account. A request it cannot place is
 refused, and nothing reaches GitHub: `400 GITHUB_ACCOUNT_UNNAMED` when the request names no
-account, a node id of another type or of the legacy form included (the answer says to name the
-repository with `-R OWNER/REPO` or the header), or names more than 8 repositories by node id,
+account, a node id of another type or a legacy id of anything but a repository included (the
+answer says to name the repository with `-R OWNER/REPO` or the header; a repository's legacy id
+names it, read as GitHub reads it, with dots, spaces or no padding too), or names more than 8
+repositories by node id,
 `400 GITHUB_ACCOUNTS_MIXED` when it names two accounts, a node id's among them,
 `400 GITHUB_REPOSITORY_UNKNOWN` for a repository id GitHub answers 404 under every name of the
 grant, `403 GITHUB_REPOSITORY_NOT_SERVED` when no name of the grant serves the repository, and
