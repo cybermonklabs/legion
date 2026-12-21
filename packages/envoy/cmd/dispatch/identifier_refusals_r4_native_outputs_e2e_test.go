@@ -2609,13 +2609,19 @@ type r4OutputsAccessObservation struct {
 
 // r4OutputsAccessConfig binds the matched and unmatched access lines of left and right: each line's
 // time to its request's window; host, address, peer and bytes to what each side's request source
-// fixes; the timings to each side's own window; and, where protect holds, D13's mounted route
-// pattern, or '-' for the read no route matched, as the right side's access path.
+// fixes; the timings to each side's own window; db_calls exact to the head (toHead) and, from W to
+// B, whose releases run different numbers of statements for one request, to a non-negative count
+// on each side; and, where protect holds, D13's mounted route pattern, or '-' for the read no route
+// matched, as the right side's access path.
 func r4OutputsAccessConfig(left, right r4OutputsAccessObservation, protect, toHead bool) r4ComparisonConfig {
 	cfg := r4ComparisonConfig{LogRunScopedAttrs: map[string]func(string, string) error{}, LogTimestampAttrs: map[string]identifierTimestampBinding{}}
+	keys := []string{"host", "address", "peer", "bytes", "elapsed_ms", "db_ms", "db_wait_ms", "roster_wait_ms"}
+	if !toHead {
+		keys = append(keys, "db_calls")
+	}
 	for _, label := range []string{"matched", "unmatched"} {
 		cfg.LogTimestampAttrs[label+".time"] = identifierTimestampBinding{}
-		for _, key := range []string{"host", "address", "peer", "bytes", "elapsed_ms", "db_ms", "db_wait_ms", "roster_wait_ms"} {
+		for _, key := range keys {
 			cfg.LogRunScopedAttrs[label+"."+key] = func(lv, rv string) error {
 				for _, side := range []struct {
 					value string
@@ -2628,7 +2634,12 @@ func r4OutputsAccessConfig(left, right r4OutputsAccessObservation, protect, toHe
 					} else {
 						n, err := strconv.ParseInt(side.value, 10, 64)
 						win := side.out.windows[label]
-						if err != nil || n < 0 || n > win.End.Sub(win.Start).Milliseconds() {
+						switch {
+						case key == "db_calls":
+							if err != nil || n < 0 {
+								return fmt.Errorf("%s.%s is no non-negative count", label, key)
+							}
+						case err != nil || n < 0 || n > win.End.Sub(win.Start).Milliseconds():
 							return fmt.Errorf("%s.%s is outside its request window", label, key)
 						}
 					}
