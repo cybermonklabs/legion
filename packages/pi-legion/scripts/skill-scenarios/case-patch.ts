@@ -94,7 +94,7 @@ export async function fetchPublic(
 }
 
 /** GitHub's repository activity of main, newest first, 100 pushes a page. */
-export const MAIN_ACTIVITY = `https://api.github.com/repos/${REPOSITORY}/activity?ref=refs%2Fheads%2Fmain&per_page=100`;
+const MAIN_ACTIVITY = `https://api.github.com/repos/${REPOSITORY}/activity?ref=refs%2Fheads%2Fmain&per_page=100`;
 
 /** The GitHub token `env` sets for the reads of this tool, none where it sets none: `GH_TOKEN`,
  * else `GITHUB_TOKEN`, an empty value passed over, as the gh commands of this repository take a

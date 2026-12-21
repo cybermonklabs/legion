@@ -914,17 +914,19 @@ func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskSc
 // the run s holds, else the latest run of its task's place at its generation, open or ended
 // (record.Store.PullRequestOfLatestRun), none where that run names none; before that place has a
 // run, the stored task's own (record.Store.PullRequestOfTask); and for a scope with no task row,
-// the issue's merge pull request.
+// the issue's merge pull request. A run that began before a correction moved the issue can name a
+// pull request of the repository the issue left, which is none of the issue's (issuesOwn).
 func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
 	switch {
 	case s.run != (record.StepRef{}):
-		return e.store.PullRequestOfRun(ctx, tx, s.run)
+		pr, err := e.store.PullRequestOfRun(ctx, tx, s.run)
+		return e.issuesOwn(s, pr), err
 	case s.taskID == (record.TaskID{}):
 		return e.store.MergePullRequest(ctx, tx, s.issue.Key)
 	}
 	pr, ran, err := e.store.PullRequestOfLatestRun(ctx, tx, s.taskID, s.walk.Place)
 	if err != nil || ran {
-		return pr, err
+		return e.issuesOwn(s, pr), err
 	}
 	return e.store.PullRequestOfTask(ctx, tx, s.taskID)
 }
@@ -936,7 +938,7 @@ func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (
 // sign_off route's judgement, SignOffRefusal, and the merge-state read after a reviewer's
 // completion, askMergeState).
 func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
-	pr, ran, err := runPullRequestRow(ctx, e.store, tx, s)
+	pr, ran, err := e.runPullRequestRow(ctx, tx, s)
 	switch {
 	case err != nil || ran:
 		return pr, err
@@ -950,18 +952,32 @@ func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope
 // such a run: the run s holds (record.Store.PullRequestRowOfRun), else the latest run of s's task
 // at its place, open or ended, of its generation (record.Store.PullRequestRowOfLatestRun). A run
 // that names no pull request is still the applicable run, true with no row, whose readers never
-// rank the task's branch again. A scope with no task row and a place with no run of that
+// rank the task's branch again, and so is a run that names a pull request its issue left behind on
+// another repository (issuesOwn). A scope with no task row and a place with no run of that
 // generation yet answer false, where a caller keeps the lookup it makes before the task's first
 // run.
-func runPullRequestRow(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (*record.PullRequest, bool, error) {
+func (e *Engine) runPullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, bool, error) {
 	switch {
 	case s.run != (record.StepRef{}):
-		pr, err := store.PullRequestRowOfRun(ctx, tx, s.run)
-		return pr, true, err
+		pr, err := e.store.PullRequestRowOfRun(ctx, tx, s.run)
+		return e.issuesOwn(s, pr), true, err
 	case s.taskID == (record.TaskID{}):
 		return nil, false, nil
 	}
-	return store.PullRequestRowOfLatestRun(ctx, tx, s.taskID, s.walk.Place)
+	pr, ran, err := e.store.PullRequestRowOfLatestRun(ctx, tx, s.taskID, s.walk.Place)
+	return e.issuesOwn(s, pr), ran, err
+}
+
+// issuesOwn is pr, the pull request a run of s's task names, where it is the issue's, and nil
+// where the issue left it behind on another repository (LeftBehind): a run that began before a
+// correction moved the issue names the pull request of the repository it left, whose close or
+// merge the workflow writes on its row alone and which no reader of the issue's work takes as the
+// issue's.
+func (e *Engine) issuesOwn(s TaskScope, pr *record.PullRequest) *record.PullRequest {
+	if pr != nil && e.LeftBehind(&s.issue, pr) {
+		return nil
+	}
+	return pr
 }
 
 // ownAmong is the pull request among prs, the rows of the issue's tasks
@@ -969,7 +985,7 @@ func runPullRequestRow(ctx context.Context, store record.Store, tx pgx.Tx, s Tas
 // (runPullRequestRow), nil where the run names none or prs holds none of it; where s has no run,
 // the first row of s's task (pullRequestOfTaskIn).
 func (e *Engine) ownAmong(ctx context.Context, tx pgx.Tx, s TaskScope, prs []record.PullRequest) (*record.PullRequest, error) {
-	own, ran, err := runPullRequestRow(ctx, e.store, tx, s)
+	own, ran, err := e.runPullRequestRow(ctx, tx, s)
 	switch {
 	case err != nil:
 		return nil, err
@@ -1153,7 +1169,19 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // copy the record keeps for Dispatch (record.Issue.Phase, record.Issue.Hold), so a generation with
 // no plan rows and no state of its own stands at admitted, and a copy left stale is written over at
 // the next write. The one writer writes what it answers (putStanding).
+//
+// While the issue's own state is verifying, a running task whose step waits for that verifying
+// (record.StepWaitVerifying: the guard of the settle held its rejoin or its return, core's
+// waitVerifying) runs no step and waits on no prerequisite, as a passed task does
+// (heldForVerifying): the verifying it waits for is the issue's own, so the issue stands in
+// verifying, where its close, its next change and the owner's tell reach it, and either close, of a
+// tree that lingers or not (closeLingeringMember, leave), ends the wait by moving every task
+// (endTasks). Read as running, it would keep the issue at its own phase,
+// where nothing ends the verifying that holds it (LEGION's (B'): no state with no move).
 func derivedStanding(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hold) {
+	if issue.OwnState == record.IssueVerifying {
+		tasks = heldForVerifyingAsPassed(tasks)
+	}
 	if owner := waitingOwner(issue, tasks); owner >= 0 {
 		if at, _, runs := tasksPhaseBesides(tasks, owner); runs {
 			return at, nil

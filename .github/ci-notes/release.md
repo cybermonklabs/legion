@@ -18,27 +18,22 @@ Each package is built by a build job of its own and published by the one publish
 versions, installs, packs, builds and tests: it runs the dependencies' code and every third-party
 module it links, so it holds no write scope and no secret, uploads what it made as an artifact,
 and ends in a tripwire (`release-push.sh no-credential`) that fails when a credential is reachable
-from it anyway. Each build job's names job, between it and publish, checks what that build hands
-publish for private names with the deployment's term list, which no build job holds: the changelog
-entries publish writes into the release's body and, for each plugin, the packed tarball publish
-hands npm.
-The Pi tarballs hold public upstream text that the check's committed rules mistake for private
-names, so `check-private-names.sh` lets two audited units of it pass, keyed by their packed paths,
-and nothing else. The first is the NATS client's property in `packages/pi-envoy/dist/envoy.js`,
-once, and only while it stands in the 62 bytes the client compiles to; a version stamp elsewhere
-in that bundle does not matter. The second is the listed matches of the company's capitalized
-word in six files of the compound-engineering package that pi-legion bundles, only while each
-file's whole bytes are the audited ones. A Bun or NATS change to those 62 bytes, or a
-compound-engineering update that changes one of the six files, fails that package's names job
-until a person approves a new inventory in the script. Neither unit excuses a term of the list.
-A names job runs no dependency code, and publish runs a package's release only when its names job
-succeeded. The publish job holds the credentials and runs no dependency code: only
+from it anyway. For packages with a names job, that job checks the artifacts between build and
+publish for private names: rendered changelog entries and, for the scanned plugins, the tarballs.
+The Pi Legion tarball includes public upstream text that the committed rules mistake for a private
+name. `check-private-names.sh` allows the audited matches in six files of the bundled
+compound-engineering package only while their bytes match. An update that changes one of the six
+files fails `pi_legion_names` until a person approves a new inventory in the script. That
+exception does not apply to the deployment's term list.
+A names job runs no dependency code. Publishing Pi Envoy requires a successful build without
+a skip result; publishing the other packages also requires their names jobs to pass.
+The publish job holds the credentials and runs no dependency code: only
 release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed tarball) and the
 pinned actions its steps use (actions/checkout, actions/setup-node, actions/download-artifact, actions/attest-build-provenance), with no cache restored (`cache-mode: none`) and the deploy key in the env
 of the steps that push. release-push.sh handed checks what each build job handed over before
 anything acts on it.
 
-So a release waits for a runner five times: for the four build jobs together; for their names
+So a release waits for a runner five times: for the four build jobs together; for three names
 jobs; for publish beside worker_image's build; for worker_image_attest's attestation; and for
 worker_image_release. Each stage holds what the one before it may not: publish cannot run in a
 job that built what it publishes, a names job holds the term list no build job may, the image
@@ -389,13 +384,12 @@ If the script cannot read the archive or verify its pinned digest, it refuses th
 It runs on main even when nothing releases: its pair_ok output decides
 whether worker_image_attest attests the image, and each step decides for its own package.
 
-A package's first step runs when its build released and its names job succeeded, and each later
-step when the one before it in the same package succeeded (`steps.<id>.outcome`, under
-`!cancelled()`). So a private name in a package's changelog entries, or a failed step, stops
-the rest of its own package and no other: one package's failure never holds back another
-whose build released (legion, which links the two Oh My Pi plugins, waits for both, and
-codex-envoy waits for claude_envoy_names too, as below). Each
-package starts from the run's commit (`git checkout --force --detach
+A package's first publish step runs when its build released and, for packages with a names job,
+that job succeeded. Each later step runs when the one before it in the same package succeeded
+(`steps.<id>.outcome`, under `!cancelled()`). A failed artifact check or publish step stops the
+rest of its own package. One package's failure never holds back another whose build released,
+except that Legion waits for both Oh My Pi plugins because it links them, and Codex Envoy also
+waits for `claude_envoy_names`. Each package starts from the run's commit (`git checkout --force --detach
 "$GITHUB_SHA"` and `git clean -ffdx`, in its hand-over check), and nothing of a release is
 committed: `release-push.sh tag` tags $GITHUB_SHA itself, which main already holds, and
 `tagged` finds a tag only on HEAD. So no package's steps move main, and a re-run of this job

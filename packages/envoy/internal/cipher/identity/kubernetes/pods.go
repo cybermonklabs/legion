@@ -150,8 +150,9 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 // session, so a job pod registers as a person's pod does, and none where it fixes one.
 //
 // It answers LegionStatus for a Legion daemon's own entry alone (isLegionDaemon), and IssueCreate
-// for an account entry marked by BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS (entry.IssueCreate), which
-// never fixes a session and keeps its pod uid as Instance.
+// for a token bound to the one pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for the account
+// (entry.IssueCreatePod, read against the token's signed pod name), whose entry never fixes a
+// session and keeps its pod uid as Instance.
 //
 // An account no entry lists is a person's pod's where the broker's decision says so (personPod):
 // ctx is the request's and raw the token as the request carried it, which that decision has the
@@ -161,7 +162,9 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	uid := podUID(token)
+	kubernetes, _ := token["kubernetes.io"].(map[string]any)
+	boundPod, _ := kubernetes["pod"].(map[string]any)
+	uid, _ := boundPod["uid"].(string)
 	listing, err := p.podEntry(account, uid)
 	if errors.Is(err, exchange.ErrNoEntry) {
 		return p.personPod(ctx, raw, token, account, uid, session, projects, err)
@@ -190,7 +193,11 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 		return exchange.Claims{}, err
 	}
 	claims.LegionStatus = isLegionDaemon(entry)
-	claims.IssueCreate = entry.IssueCreate
+	if entry.IssueCreatePod != "" {
+		// The API server binds the signed pod name to its UID and account.
+		podName, _ := boundPod["name"].(string)
+		claims.IssueCreate = podName == entry.IssueCreatePod
+	}
 	if entry.Session == "" {
 		claims.Instance = uid
 	}
@@ -380,13 +387,4 @@ func (p *Provider) Registration(account, podUID, session string) error {
 		return fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, account, exchange.PersonPodSessionRule)
 	}
 	return nil
-}
-
-// podUID is the uid of the pod a projected service-account token is bound to (kubernetes.io → pod
-// → uid), and "" for a token bound to no pod, such as one kubectl create token mints.
-func podUID(token map[string]any) string {
-	kubernetes, _ := token["kubernetes.io"].(map[string]any)
-	pod, _ := kubernetes["pod"].(map[string]any)
-	uid, _ := pod["uid"].(string)
-	return uid
 }
