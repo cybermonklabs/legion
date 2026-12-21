@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -195,6 +196,38 @@ func TestALockLostBetweenTheCheckAndTheGateWrite(t *testing.T) {
 		t.Fatal("an earlier sweep's pass ran after the lock was taken again")
 	}
 	t.Logf("first epoch %d, second epoch %d", first.Epoch, second.Epoch)
+}
+
+// The fence writes only from a session that holds the earlier sweep's lease: a process whose lock
+// Postgres dropped, and whose fence statement therefore races the process that took the lock after
+// it, writes nothing and reads errLeaseLost. Here a session that never took the lock is refused and
+// leaves the boundary a holder wrote, and the holder's own fence lowers it: the control that shows
+// the same call writes when the lock is held.
+func TestTheFenceWritesOnlyFromTheSessionHoldingTheLease(t *testing.T) {
+	t.Parallel()
+	h := newHandoff(t, "")
+	holder, _ := leaseSessionOf(t, h)
+	if _, err := fence(t.Context(), holder, gateFenceBoundary); err != nil {
+		t.Fatalf("the holder's fence: %v", err)
+	}
+	stranger, err := leasePool(t, h).Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("acquire a session that holds no lease: %v", err)
+	}
+	t.Cleanup(stranger.Release)
+	if _, err := fence(t.Context(), stranger, time.Now()); !errors.Is(err, errLeaseLost) {
+		t.Fatalf("a fence from a session that holds no lease answered %v, want errLeaseLost", err)
+	}
+	if served, err := duty.PeriodServed(t.Context(), h.pool, earlierSweepLease, time.Now().Add(time.Hour), earlierSweepPeriod); err != nil || !served {
+		t.Fatalf("after the refused fence a tick an hour on is served %v, %v, want true: the refused write lowered the boundary", served, err)
+	}
+	lowered := time.Now().UTC()
+	if _, err := fence(t.Context(), holder, lowered); err != nil {
+		t.Fatalf("the holder lowers the fence: %v", err)
+	}
+	if served, err := duty.PeriodServed(t.Context(), h.pool, earlierSweepLease, lowered.Add(earlierSweepPeriod), earlierSweepPeriod); err != nil || served {
+		t.Fatalf("after the holder lowered the fence a tick a period later is served %v, %v, want false", served, err)
+	}
 }
 
 // A gate written under an earlier epoch never lands over a later one (writeGate): a process that
