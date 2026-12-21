@@ -111,6 +111,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-readme-guard:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
+        "//packages/envoy/cmd/dispatch/nextrelease:all_files",
         "//packages/envoy/cmd/github-native-cost:all_files",
         "//packages/envoy/cmd/intake-receiver:all_files",
         "//packages/envoy/cmd/listener:all_files",
@@ -133,6 +134,7 @@ filegroup(
         "//packages/envoy/going:all_files",
         "//packages/envoy/going/chips:all_files",
         "//packages/envoy/going/goingtest:all_files",
+        "//packages/envoy/hosttool:all_files",
         "//packages/envoy/httpoutage:all_files",
         "//packages/envoy/infra:all_files",
         "//packages/envoy/infra/aws:all_files",
@@ -162,6 +164,7 @@ filegroup(
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/bus/bustest:all_files",
+        "//packages/envoy/internal/bus/holdsseedallocs:all_files",
         "//packages/envoy/internal/bus/kvrecords:all_files",
         "//packages/envoy/internal/bus/signedrecord:all_files",
         "//packages/envoy/internal/census:all_files",
@@ -657,6 +660,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-readme-guard:context_files",
         "//packages/envoy/cmd/dispatch-route-adopt:context_files",
         "//packages/envoy/cmd/dispatch-seed:context_files",
+        "//packages/envoy/cmd/dispatch/nextrelease:context_files",
         "//packages/envoy/cmd/github-native-cost:context_files",
         "//packages/envoy/cmd/intake-receiver:context_files",
         "//packages/envoy/cmd/listener:context_files",
@@ -679,6 +683,7 @@ filegroup(
         "//packages/envoy/going:context_files",
         "//packages/envoy/going/chips:context_files",
         "//packages/envoy/going/goingtest:context_files",
+        "//packages/envoy/hosttool:context_files",
         "//packages/envoy/httpoutage:context_files",
         "//packages/envoy/infra:context_files",
         "//packages/envoy/infra/aws:context_files",
@@ -708,6 +713,7 @@ filegroup(
         "//packages/envoy/internal/buildversion:context_files",
         "//packages/envoy/internal/bus:context_files",
         "//packages/envoy/internal/bus/bustest:context_files",
+        "//packages/envoy/internal/bus/holdsseedallocs:context_files",
         "//packages/envoy/internal/bus/kvrecords:context_files",
         "//packages/envoy/internal/bus/signedrecord:context_files",
         "//packages/envoy/internal/census:context_files",
@@ -1201,8 +1207,8 @@ exports_files(
 # host before Docker compiles it inside the image), and the module tree the build reads as its
 # go-licenses-modules context. .github/scripts/check-image-trigger-paths.sh holds the list to the
 # Dockerfile: the data hold every file the build reads from the checkout and nothing more, but the
-# tree's own check script (bazel/tools/go-module-pinned.sh), an input of the action that makes the
-# tree.
+# tree's own downloader and check scripts (bazel/go/module-proxy.sh, bazel/tools/go-module-pinned.sh),
+# inputs of the action that makes the tree.
 # The wrapper is in its deps (merge_window_image_build), not its data: it runs the build and is not
 # a file the build reads.
 # The build reads no module proxy and no Alpine package: GOPROXY=off, so the build stage installs
@@ -1462,6 +1468,11 @@ harness_test(
 # build stands in for them, and no nogo, which would run in every Go compile of every job. Each runs
 # the declared go and module proxy over the tree of :go_vet_command's declared files (source_tree),
 # in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes.
+# go_vet_modellive_agentloop's resources and cpu (the moto vet's go stayed below 1.5 GB): what its
+# go vet's compiles hold, which Bazel would otherwise count as one test's 100 MB and one CPU:
+# 2,137 MB resident at once in run 50592398535's test-arm64 (7) (its leg's `ci-leg: machine` line,
+# 06:53:24Z), with margin; cpu:2 counts it as two of the leg's four CPUs, though its go may compile
+# more packages at once, since Bazel admits a cpu:4 request beside at most one running action.
 # keep
 with_tools_test(
     name = "go_vet_modellive_agentloop",
@@ -1476,6 +1487,10 @@ with_tools_test(
         "./agentloop/",
     ],
     deadline = 900,
+    tags = [
+        "cpu:2",
+        "resources:memory:2400",
+    ],
     test = ":go_vet_command",
     tools = [
         "go",
@@ -1507,6 +1522,10 @@ with_tools_test(
 # Job test-arm64: a vet of the build with no <kind> identity provider, one for each kind a build can
 # leave out with -tags cipher_no_<kind>, which drops that kind's file of
 # internal/cipher/identity/boot: each keeps every consumer of the registry compiling without it.
+# resources and cpu, as go_vet_modellive_agentloop's: their compiles held 2,837 MB
+# (cipher_no_kubernetes, run 50601219288's test-arm64 (3), 08:29:19Z), 2,698 MB (cipher_no_google,
+# run 50592398535's test-arm64 (11), 06:54:38Z) and 3,122 MB (cipher_no_github, run 50592398535's
+# test-arm64 (3), 06:54:27Z) at once, each with margin.
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_kubernetes",
@@ -1525,6 +1544,10 @@ with_tools_test(
         "./internal/cipherclient/...",
     ],
     deadline = 900,
+    tags = [
+        "cpu:2",
+        "resources:memory:3200",
+    ],
     test = ":go_vet_command",
     tools = [
         "go",
@@ -1550,6 +1573,10 @@ with_tools_test(
         "./internal/cipherclient/...",
     ],
     deadline = 900,
+    tags = [
+        "cpu:2",
+        "resources:memory:3000",
+    ],
     test = ":go_vet_command",
     tools = [
         "go",
@@ -1575,6 +1602,10 @@ with_tools_test(
         "./internal/cipherclient/...",
     ],
     deadline = 900,
+    tags = [
+        "cpu:2",
+        "resources:memory:3500",
+    ],
     test = ":go_vet_command",
     tools = [
         "go",
@@ -1623,6 +1654,10 @@ sh_binary(
     ],
 )
 
+# resources and cpu, as go_vet_modellive_agentloop's: its go vet's compiles held 6,421 MB at once
+# (run 50592398535's test-arm64 (2), 06:54:48Z; 5,506 MB in one compile in run 50601219288's
+# test-arm64 (11), where the leg's load reached 30 on 4 CPUs), with margin. Not exclusive: Bazel
+# runs exclusive tests after all the others, so its 9.5 minutes would be its leg's serial tail.
 # keep
 with_tools_test(
     name = "go_vet_linux",
@@ -1636,6 +1671,10 @@ with_tools_test(
         "./...",
     ],
     env = {"GOOS": "linux"},
+    tags = [
+        "cpu:2",
+        "resources:memory:7100",
+    ],
     test = ":go_vet_command",
     tools = [
         "go",
@@ -2021,19 +2060,23 @@ go_srcs(
         "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
         "//packages/envoy/cmd/dev-proxy-stands",
         "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/dispatch:dispatch_test_basebuild_head",
         "//packages/envoy/cmd/dispatch:dispatch_test_c1",
         "//packages/envoy/cmd/dispatch:dispatch_test_c2",
+        "//packages/envoy/cmd/dispatch:dispatch_test_current",
         "//packages/envoy/cmd/dispatch:dispatch_test_facts_c1",
         "//packages/envoy/cmd/dispatch:dispatch_test_facts_c2",
         "//packages/envoy/cmd/dispatch:dispatch_test_merge_group_cancel",
         "//packages/envoy/cmd/dispatch:dispatch_test_nats_down",
         "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+        "//packages/envoy/cmd/dispatch:dispatch_test_rank_cutover",
         "//packages/envoy/cmd/dispatch-freeze-test",
         "//packages/envoy/cmd/dispatch-grant",
         "//packages/envoy/cmd/dispatch-modules",
         "//packages/envoy/cmd/dispatch-readme-guard",
         "//packages/envoy/cmd/dispatch-route-adopt",
         "//packages/envoy/cmd/dispatch-seed",
+        "//packages/envoy/cmd/dispatch/nextrelease",
         "//packages/envoy/cmd/github-native-cost",
         "//packages/envoy/cmd/intake-receiver",
         "//packages/envoy/cmd/listener",
@@ -2067,6 +2110,7 @@ go_srcs(
         "//packages/envoy/going",
         "//packages/envoy/going/chips",
         "//packages/envoy/going/goingtest",
+        "//packages/envoy/hosttool",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bodybudget",
@@ -2559,6 +2603,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-readme-guard:go_files",
         "//packages/envoy/cmd/dispatch-route-adopt:go_files",
         "//packages/envoy/cmd/dispatch-seed:go_files",
+        "//packages/envoy/cmd/dispatch/nextrelease:go_files",
         "//packages/envoy/cmd/github-native-cost:go_files",
         "//packages/envoy/cmd/intake-receiver:go_files",
         "//packages/envoy/cmd/listener:go_files",
@@ -2581,12 +2626,14 @@ filegroup(
         "//packages/envoy/going:go_files",
         "//packages/envoy/going/chips:go_files",
         "//packages/envoy/going/goingtest:go_files",
+        "//packages/envoy/hosttool:go_files",
         "//packages/envoy/httpoutage:go_files",
         "//packages/envoy/internal/alonetest:go_files",
         "//packages/envoy/internal/bodybudget:go_files",
         "//packages/envoy/internal/buildversion:go_files",
         "//packages/envoy/internal/bus:go_files",
         "//packages/envoy/internal/bus/bustest:go_files",
+        "//packages/envoy/internal/bus/holdsseedallocs:go_files",
         "//packages/envoy/internal/bus/kvrecords:go_files",
         "//packages/envoy/internal/bus/signedrecord:go_files",
         "//packages/envoy/internal/census:go_files",

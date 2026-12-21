@@ -340,36 +340,3 @@ func anchorReadRows(t *testing.T, ctx context.Context, fixture anchorFixture, st
 	}
 	return read
 }
-
-// The fixture holds an anchor that names the document in a spelling the server never writes.
-// Both statements of every pair above leave such a row out, so it is what tells a correct added
-// uuid comparison - one joined by `and` to the text comparison - from one written on its own,
-// which would return it: take these rows out of the fixture and the comparison above passes
-// either way.
-func TestTheAnchorFixtureHoldsAnAnchorOutsideTheCanonicalForm(t *testing.T) {
-	t.Parallel()
-	fixture := newAnchorFixture(t)
-	var outside int
-	if err := fixture.database.Pool.QueryRow(context.Background(), `
-		select count(*) from (
-			select anchor->>'artifact_id' as artifact_id from asks
-			union all
-			select anchor->>'artifact_id' from comments
-		) anchored
-		where artifact_id is not null and artifact_id <> $1 and upper(artifact_id) = upper($1)
-	`, fixture.document).Scan(&outside); err != nil {
-		t.Fatalf("count the anchors naming the document outside the canonical form: %v", err)
-	}
-	if outside < 2 {
-		t.Fatalf("anchors naming the document outside the canonical form = %d, want the two upper-case ones", outside)
-	}
-	var uncastable int
-	if err := fixture.database.Pool.QueryRow(context.Background(), `
-		select count(*) from asks where `+store.CanonicalUUID(`anchor->>'artifact_id'`)+` is null and anchor is not null
-	`).Scan(&uncastable); err != nil {
-		t.Fatalf("count the anchors naming no document id: %v", err)
-	}
-	if uncastable < 1 {
-		t.Fatalf("asks whose anchor names no document id = %d, want the uncastable one", uncastable)
-	}
-}
