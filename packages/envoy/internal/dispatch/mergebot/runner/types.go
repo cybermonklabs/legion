@@ -60,7 +60,10 @@ const (
 // ReasonNoExecutorStarted and ReasonRunnerSetup start a reason that names more:
 // bazel_exit_<n> for an infrastructure exit n of Bazel's, bazel_not_started:<the option or file
 // Bazel refused before its build started>, no_executor_started:<a detail of the start signal> and
-// runner_setup:<what of the runner's own host failed>.
+// runner_setup:<what of the runner's own host failed>. ReasonHistoryStalled is a history step
+// (the clone, fetch and checkout before any Bazel command) still running at the detection bound,
+// which counts the executor's start from the run's first Bazel command and so never blames the
+// executor for the history.
 const (
 	ReasonRunnerLost                  = "runner_lost"
 	ReasonExecutorStopped             = "executor_stopped"
@@ -73,6 +76,7 @@ const (
 	ReasonBazelNotStarted             = "bazel_not_started"
 	ReasonNoExecutorStarted           = "no_executor_started"
 	ReasonRunnerSetup                 = "runner_setup"
+	ReasonHistoryStalled              = "history_stalled"
 )
 
 // The details of the start signal, each after no_executor_started:. ExecutorRefused and
