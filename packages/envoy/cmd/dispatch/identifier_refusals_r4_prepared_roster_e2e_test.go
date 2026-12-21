@@ -1276,33 +1276,35 @@ import { agentsAddress, matchesFilters } from "%[1]s/packages/dispatch/web/src/f
 
 const agents = JSON.parse(await Bun.stdin.text());
 const machines = machineList(agents).map((summary) => {
-  const grouping = machineGrouping(agents, summary.host);
-  const path = buildMachinePath(summary.host);
+  const grouping = machineGrouping(agents, summary.machine);
+  const path = buildMachinePath(summary.machine);
   return {
     summary,
     path,
     parsedPath: parseMachinePath(path) ?? null,
-    agentsLink: agentsAddress({ machines: [summary.host] }),
+    agentsLink: agentsAddress({ machines: [summary.machine] }),
     filtered: agents
-      .filter((agent) => matchesFilters(agent, "live", { groups: [], machines: [summary.host], roles: [] }, [], []))
+      .filter((agent) => matchesFilters(agent, "live", { groups: [], machines: [summary.machine], roles: [] }, [], []))
       .map((agent) => agent.session_id),
     sharedName: grouping.sharedName,
     noneInTmux: grouping.noneInTmux,
     servers: grouping.servers.map((server) => ({
+      host: server.host,
       socket: server.socket,
       serverPid: server.serverPid,
+      showHost: server.showHost,
       showPid: server.showPid,
       sessions: server.sessions.map((session) => ({
         name: session.name,
         windows: session.windows.map((window) => {
-          const choice = windowChoice(server.socket, server.serverPid, window.windowId);
+          const choice = windowChoice(server, window.windowId);
           return {
             windowId: window.windowId,
             windowName: window.windowName,
             layout: window.layout ?? null,
             parsed: window.layout === undefined ? null : parseTmuxLayout(window.layout) ?? null,
             choice,
-            chosen: chosenWindowId(choice, server.socket, server.serverPid) ?? null,
+            chosen: chosenWindowId(choice, server) ?? null,
             panes: window.panes.map((pane) => ({
               paneId: pane.paneId,
               session: pane.session.session_id,
