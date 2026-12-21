@@ -1,6 +1,6 @@
 package api
 
-// 20261216224800 architect-pod-acts: the architect that owns an issue asks for the replacement of
+// 20261221014731 architect-pod-acts: the architect that owns an issue asks for the replacement of
 // that issue's pod, records a person's confirmation that the pod's workspace may go, and resumes a
 // suspended agent of that issue, itself, on the routes the controller uses, so no step sends it to
 // the controller for any of the three acts. `POST /legion/v1/issues/pod-update`
@@ -35,7 +35,7 @@ package api
 // architect that owns the issue, and the controller relays no act those notices call for. The skew:
 // a daemon before this entry refuses the architect's grant 403 `CONTROLLER_REQUIRED` on each of the
 // three routes, which reaches the architect as its tool's failure.
-const architectPodActsContract = 20261216224800
+const architectPodActsContract = 20261221014731
 
 func init() {
 	registerEntry(contractEntry{id: architectPodActsContract, slug: "architect-pod-acts"})
