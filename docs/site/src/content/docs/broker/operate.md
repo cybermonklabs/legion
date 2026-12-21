@@ -3643,13 +3643,9 @@ text, and each has a placeholder in it written as `[placeholder]` (below). Its `
 `revoked_by` are the broker's own reading of the connection, of the grant and its enrollment, and
 of the password.
 
-The proxy answers `403 APP_TOKEN_REFUSED` when a request spends an App token placeholder outside its selected scope.
-The default allows only `GET` and `HEAD` at or under `/app` on the configured GitHub API host, normally `api.github.com`.
-With `github.operations: webhook-deliveries`, only `GET /app/hook/deliveries` and bodyless `POST /app/hook/deliveries/<decimal-id>/attempts` are allowed.
-The list accepts only `per_page`, `cursor` and `status` query keys.
-The POST accepts no query.
-Other methods and paths, a body on the POST, unrecognized query keys, malformed queries and method overrides are refused before GitHub.
-The selector replaces the default scope rather than extending it.
+The proxy answers `403 APP_TOKEN_REFUSED` when a request spends an App token placeholder
+outside the allowed host, methods or paths. The rule allows only `GET` and `HEAD` at or under
+`/app` on `api.github.com`. A refused call does not reach GitHub.
 
 A call the proxy carried, or could not carry, writes `airlock proxy: a call to a bound host` at
 INFO, with `answer_id`, `enrollment`, `grant`, `secret`, `issue`, `host`, `method`, `path`
