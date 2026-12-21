@@ -233,8 +233,8 @@ func TestAgentDecisionStopsInFlight(t *testing.T) {
 func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 	t.Parallel()
 	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
-	read := createTestIssue(t, mux, "LINK", "Returned by a read")
-	unread := createProjectIssue(t, mux, "LINK", "Not returned by a read", "")
+	read := createTestIssue(t, mux, "LINK", "Inspect the ferry manifest")
+	unread := createProjectIssue(t, mux, "LINK", "Rotate database credentials", "")
 	under := served.agentReads
 	served.agentReads = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/limits" {
