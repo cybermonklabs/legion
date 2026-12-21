@@ -1,0 +1,487 @@
+//go:build e2e
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// identifierRefusalBuildClassCommit is the tested main whose code the route classes below cite,
+// the commit the route event census was taken at.
+const identifierRefusalBuildClassCommit = "e510ed744f7863d9071ee15a1a0fb583b58e7cac"
+
+// identifierRefusalBuildKinds is, by route, the events one accepted refusal-build request of the
+// route appends at B, in id order, each kind cited to the code under
+// packages/envoy/internal/dispatch that appends it at identifierRefusalBuildClassCommit. None of
+// these routes' builders seeds a recipient B's selection reads for those events
+// (outbox/publisher.go selectEventDestinations, api/write_recipients.go writeRecipients): no issue
+// route, follower, mention or delivery, no claim a person's event reaches, no previous claim by
+// another session. So each class predicts no item.
+var identifierRefusalBuildKinds = map[string][]string{
+	"DELETE /api/v1/messages/{id}":                                   {"message.deleted"},                           // api/message_corrections.go:289
+	"DELETE /api/v2/messages/{id}":                                   {"message.deleted"},                           // api/message_corrections.go:289
+	"PATCH /api/v1/artifacts/{id}":                                   {"artifact.renamed"},                          // api/artifact_rename.go:133
+	"PATCH /api/v1/issues/{key}":                                     {"issue.updated"},                             // api/issue_patch.go:1035, :1500
+	"PATCH /api/v1/messages/{id}":                                    {"message.edited"},                            // api/message_corrections.go:173
+	"PATCH /api/v1/priorities/{id}":                                  {"priority.updated"},                          // api/priorities.go:643
+	"PATCH /api/v2/artifacts/{id}":                                   {"artifact.renamed"},                          // api/artifact_rename.go:133
+	"PATCH /api/v2/messages/{id}":                                    {"message.edited"},                            // api/message_corrections.go:173
+	"PATCH /api/v2/priorities/{id}":                                  {"priority.updated"},                          // api/priorities.go:643
+	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":             {"decision.kept"},                             // api/decisions.go:355, :448
+	"POST /api/v1/artifacts/{id}/comments":                           {"comment.created"},                           // api/comment_create.go:1009, :1503
+	"POST /api/v1/artifacts/{id}/edits":                              {"artifact.version"},                          // api/artifacts.go:2139
+	"POST /api/v1/artifacts/{id}/plan-reviews":                       {"artifact.approved"},                         // docs/approval_review.go:124
+	"POST /api/v1/artifacts/{id}/rebuild":                            {"artifact.version"},                          // api/artifacts.go:2139
+	"POST /api/v1/artifacts/{id}/reviews":                            {"artifact.changes_requested"},                // docs/approval_review.go:126
+	"POST /api/v1/artifacts/{id}/versions":                           {"artifact.version"},                          // api/artifacts.go:2139
+	"POST /api/v1/artifacts/{id}/versions/{number}/reviews":          {"artifact.changes_requested"},                // docs/approval_review.go:126
+	"POST /api/v1/comments/{id}/accept":                              {"artifact.version", "suggestion.accepted"},   // api/artifacts.go:2139; api/comment_actions.go:723
+	"POST /api/v1/comments/{id}/reject":                              {"suggestion.rejected"},                       // api/comment_actions.go:725
+	"POST /api/v1/comments/{id}/reopen":                              {"comment.reopened"},                          // api/comment_actions.go:239
+	"POST /api/v1/comments/{id}/reply":                               {"comment.answered"},                          // api/comment_delivery.go:2262
+	"POST /api/v1/comments/{id}/resolve":                             {"comment.resolved"},                          // api/comment_actions.go:607
+	"POST /api/v1/issues":                                            {"issue.created"},                             // api/issue_create.go:695
+	"POST /api/v1/issues/{key}/artifacts":                            {"artifact.created"},                          // api/artifacts.go:1179
+	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":               {"artifact.version"},                          // api/artifacts.go:2139
+	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert":   {"document.retired"},                          // docs/retire.go:184, :190
+	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":            {"artifact.version"},                          // api/artifacts.go:2139
+	"POST /api/v1/issues/{key}/claim":                                {"issue.claimed"},                             // api/issue_claim.go:802
+	"POST /api/v1/issues/{key}/comments":                             {"comment.created"},                           // api/comment_create.go:1009, :1503
+	"POST /api/v1/issues/{key}/handoffs/{phase}":                     {"handoff.recorded"},                          // api/handoffs.go:198
+	"POST /api/v1/issues/{key}/messages":                             {"message.created"},                           // api/message_delivery.go:736; api/messages.go:530
+	"POST /api/v1/issues/{key}/results":                              {"result.recorded"},                           // api/results.go:686
+	"POST /api/v1/issues/{key}/status-change":                        {"issue.updated"},                             // api/issue_patch.go:1035, :1500
+	"POST /api/v1/issues/{key}/status-writes":                        {"issue.updated"},                             // api/issue_patch.go:1035, :1500
+	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept":         {"message.accepted"},                          // api/message_delivery.go:238
+	"POST /api/v1/messages/{id}/reply":                               {"message.answered"},                          // api/message_delivery.go:1740
+	"POST /api/v1/priorities":                                        {"priority.updated"},                          // api/priorities.go:643
+	"POST /api/v1/projects":                                          {"project.created"},                           // api/projects.go:234
+	"POST /api/v1/projects/{key}/artifacts":                          {"artifact.created"},                          // api/artifacts.go:1179
+	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":             {"artifact.version"},                          // api/artifacts.go:2139
+	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":          {"artifact.version"},                          // api/artifacts.go:2139
+	"POST /api/v1/results/{id}/retract":                              {"result.retracted"},                          // api/results_retract.go:173
+	"POST /api/v2/artifacts/{id}/comments":                           {"comment.created"},                           // api/comment_create.go:1009, :1503
+	"POST /api/v2/artifacts/{id}/edits":                              {"artifact.version"},                          // api/artifacts.go:2139
+	"POST /api/v2/artifacts/{id}/plan-reviews":                       {"artifact.approved"},                         // docs/approval_review.go:124
+	"POST /api/v2/artifacts/{id}/rebuilds":                           {"artifact.version"},                          // api/artifacts.go:2139
+	"POST /api/v2/artifacts/{id}/reviews":                            {"artifact.changes_requested"},                // docs/approval_review.go:126
+	"POST /api/v2/artifacts/{id}/versions":                           {"artifact.version"},                          // api/artifacts.go:2139
+	"POST /api/v2/comments/{id}/replies":                             {"comment.answered"},                          // api/comment_delivery.go:2262
+	"POST /api/v2/issues":                                            {"issue.created"},                             // api/issue_create.go:695
+	"POST /api/v2/issues/{key}/artifacts":                            {"artifact.created"},                          // api/artifacts.go:1179
+	"POST /api/v2/issues/{key}/comments":                             {"comment.created"},                           // api/comment_create.go:1009, :1503
+	"POST /api/v2/issues/{key}/handoffs":                             {"handoff.recorded"},                          // api/handoffs.go:198
+	"POST /api/v2/issues/{key}/messages":                             {"message.created"},                           // api/message_delivery.go:736; api/messages.go:530
+	"POST /api/v2/issues/{key}/results":                              {"result.recorded"},                           // api/results.go:686
+	"POST /api/v2/issues/{key}/status-writes":                        {"issue.updated"},                             // api/issue_patch.go:1035, :1500
+	"POST /api/v2/messages/{id}/replies":                             {"message.answered"},                          // api/message_delivery.go:1740
+	"POST /api/v2/priorities":                                        {"priority.updated"},                          // api/priorities.go:643
+	"POST /api/v2/projects":                                          {"project.created"},                           // api/projects.go:234
+	"POST /api/v2/projects/{key}/artifacts":                          {"artifact.created"},                          // api/artifacts.go:1179
+	"PUT /api/v1/issues/{key}/role-holders":                          {"issue.role_holders_changed"},                // api/issue_role_holders.go:731
+	"PUT /api/v1/me/agents/{session_id}/state":                       {"user_agent_state.updated"},                  // api/state.go:392
+	"PUT /api/v1/me/asks/{id}/snooze":                                {"user_state.updated"},                        // api/ask_snooze.go:257
+	"PUT /api/v1/me/issues/{key}/state":                              {"user_state.updated"},                        // api/state.go:261
+	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}": {"settings.architecture_source.updated"},      // api/architecture_source.go:199
+	"PUT /api/v1/projects/{key}/controller":                          {"project.controller_changed"},                // api/project_controller.go:195
+	"PUT /api/v1/projects/{key}/default-assignee":                    {"settings.project_default_assignee.updated"}, // api/project_default_assignee.go:175
+	"PUT /api/v1/projects/{key}/default-repository":                  {"project.updated"},                           // api/project_default_repository.go:125
+	"PUT /api/v1/projects/{key}/gated-steps":                         {"project.updated"},                           // api/project_gated_steps.go:207
+	"PUT /api/v1/projects/{key}/proven-sessions":                     {"project.updated"},                           // api/project_proven_sessions.go:134
+	"PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}":         {"settings.spec_source.updated"},              // api/spec_source.go:126
+	"PUT /api/v2/issues/{key}/claim":                                 {"issue.claimed"},                             // api/issue_claim.go:802
+	"PUT /api/v2/issues/{key}/decisions/{block_id}/state":            {"decision.kept"},                             // api/decisions.go:355, :448
+	"PUT /api/v2/issues/{key}/role-holder-session-set":               {"issue.role_holders_changed"},                // api/issue_role_holders.go:731
+	"PUT /api/v2/issues/{key}/role-holder-set":                       {"issue.role_holders_changed"},                // api/issue_role_holders.go:731
+	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state":           {"message.accepted"},                          // api/message_delivery.go:238
+	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {"settings.architecture_source.updated"},      // api/architecture_source.go:199
+	"PUT /api/v2/projects/{key}/controller":                          {"project.controller_changed"},                // api/project_controller.go:195
+	"PUT /api/v2/results/{id}/state":                                 {"result.retracted"},                          // api/results_retract.go:173
+}
+
+// identifierRefusalBuildNoEvent is each route of refusal-build whose handler reaches no event type
+// at all at identifierRefusalBuildClassCommit: the route event census lists none for it, so its
+// accepted answer names no event and no recipient.
+var identifierRefusalBuildNoEvent = []string{
+	"DELETE /api/v2/me/signins/{id}",
+	"PATCH /api/v1/delivery/session-groups/{id}",
+	"PATCH /api/v1/me/agent-tokens/{id}",
+	"PATCH /api/v2/me/agent-tokens/{id}",
+	"PATCH /api/v2/session-groups/{id}",
+	"POST /api/v1/delivery/session-groups",
+	"POST /api/v1/issues/{key}/constraints",
+	"POST /api/v1/issues/{key}/lenses",
+	"POST /api/v1/issues/{key}/nodes/{id}/findings",
+	"POST /api/v1/issues/{key}/nodes/{id}/pointers",
+	"POST /api/v1/issues/{key}/nodes/{id}/settle",
+	"POST /api/v1/issues/{key}/nodes/{id}/state",
+	"POST /api/v1/issues/{key}/risks",
+	"POST /api/v1/me/agent-tokens",
+	"POST /api/v2/issues/{key}/lenses",
+	"POST /api/v2/me/agent-tokens",
+	"POST /api/v2/session-groups",
+	"PUT /api/v1/asks/{id}/agreement",
+	"PUT /api/v1/issues/{key}/design-gates",
+	"PUT /api/v1/issues/{key}/plans/{id}",
+	"PUT /api/v1/issues/{key}/steps/{id}",
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set",
+	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
+	"PUT /api/v1/issues/{key}/steps/{id}/rating",
+	"PUT /api/v1/me/documents/{id}/read",
+	"PUT /api/v1/projects/{key}/legion/daemon",
+	"PUT /api/v1/settings/delivery",
+	"PUT /api/v2/issues/{key}/plans/{id}",
+	"PUT /api/v2/issues/{key}/steps/{id}",
+	"PUT /api/v2/issues/{key}/steps/{id}/commit-set",
+	"PUT /api/v2/issues/{key}/steps/{id}/experiment",
+	"PUT /api/v2/issues/{key}/steps/{id}/rating",
+	"PUT /api/v2/projects/{key}/legion/daemon",
+	"PUT /api/v2/settings/delivery",
+}
+
+// identifierRefusalBuildChoice is the class of a route whose request chooses what it appends: Choose
+// gives the kinds, in id order, from the request's path values and decoded JSON body, and Kinds is
+// every kind it can give, which the census check holds to the route's reach. As for
+// identifierRefusalBuildKinds, the class predicts no item.
+type identifierRefusalBuildChoice struct {
+	Kinds  []string
+	Choose func(path map[string]string, body map[string]any) ([]string, error)
+}
+
+// identifierRefusalBuildChosen is, by route, the classes whose request chooses the kinds, each
+// branch cited to the code at identifierRefusalBuildClassCommit that decides it.
+var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
+	// A patch whose only field is design_gates changes no issue field, so it appends nothing
+	// (api/issue_patch.go:964-984); any other field is an issue.updated (:1035, :1500).
+	"PATCH /api/v2/issues/{key}": {Kinds: []string{"issue.updated"}, Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
+		fields := slices.DeleteFunc(slices.Sorted(maps.Keys(body)), func(field string) bool { return field == "actor" })
+		if slices.Equal(fields, []string{"design_gates"}) {
+			return nil, nil
+		}
+		return []string{"issue.updated"}, nil
+	}},
+	"PATCH /api/v2/me/marks/{kind}/{id}": {Kinds: identifierMarkEventKinds, Choose: func(path map[string]string, _ map[string]any) ([]string, error) {
+		return identifierMarkKinds(path["kind"])
+	}},
+	// Named items are each written as their kind's mark (api/v2_me.go:720-736); a filter with set
+	// narrows the Inbox's threads, which writes their dismissals and reads and appends nothing.
+	"PATCH /api/v2/me/marks": {Kinds: identifierMarkEventKinds, Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
+		items, _ := body["items"].([]any)
+		var kinds []string
+		for _, item := range items {
+			entry, _ := item.(map[string]any)
+			kind, _ := entry["kind"].(string)
+			written, err := identifierMarkKinds(kind)
+			if err != nil {
+				return nil, err
+			}
+			kinds = append(kinds, written...)
+		}
+		return kinds, nil
+	}},
+	// patchProjectV2's writes in order (api/v2_projects.go:268-304): the default assignee
+	// (api/project_default_assignee.go:175), proven_sessions, gated steps
+	// (api/project_gated_steps.go:207), then the default repository
+	// (api/project_default_repository.go:125). proven_sessions appends project.updated only where
+	// it changes the stored value (api/project_proven_sessions.go:123-134), and a refusal-build
+	// case's project is its own, whose proven_sessions is false as created
+	// (store/migrations/20261120204136_spec_writer_guard.up.sql:45).
+	"PATCH /api/v2/projects/{key}": {Kinds: []string{"settings.project_default_assignee.updated", "project.updated"}, Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
+		var kinds []string
+		if _, ok := body["default_assignee"]; ok {
+			kinds = append(kinds, "settings.project_default_assignee.updated")
+		}
+		if on, _ := body["proven_sessions"].(bool); on {
+			kinds = append(kinds, "project.updated")
+		}
+		for _, field := range []string{"gated_steps", "default_repository"} {
+			if _, ok := body[field]; ok {
+				kinds = append(kinds, "project.updated")
+			}
+		}
+		return kinds, nil
+	}},
+	// The delete sets proven_sessions false, which a refusal-build case's own project already holds
+	// (as for PATCH /api/v2/projects/{key} above), so it appends nothing.
+	"DELETE /api/v1/projects/{key}/proven-sessions": {Choose: func(map[string]string, map[string]any) ([]string, error) { return nil, nil }},
+	"PUT /api/v2/comments/{id}/state": {Kinds: []string{"artifact.version", "suggestion.accepted", "comment.reopened", "suggestion.rejected", "comment.resolved"},
+		Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
+			switch state, _ := body["state"].(string); state {
+			case "accepted": // api/artifacts.go:2139; api/comment_actions.go:723
+				return []string{"artifact.version", "suggestion.accepted"}, nil
+			case "open": // api/comment_actions.go:239
+				return []string{"comment.reopened"}, nil
+			case "rejected": // api/comment_actions.go:725
+				return []string{"suggestion.rejected"}, nil
+			case "resolved": // api/comment_actions.go:607
+				return []string{"comment.resolved"}, nil
+			default:
+				return nil, fmt.Errorf("no comment state %q", state)
+			}
+		}},
+}
+
+// identifierMarkEventKinds is every kind a mark write appends.
+var identifierMarkEventKinds = []string{"user_state.updated", "user_agent_state.updated"}
+
+// identifierMarkKinds is what one mark write of kind appends (planMarkWrite, api/v2_me.go:1131-1190):
+// an issue's mark user_state.updated (:1148), as an ask's snooze (planAskMark, :1277-1304;
+// api/ask_snooze.go:257); an agent's user_agent_state.updated (:1169); a document's read (:1180), a
+// thread's (:1198-1237) and a message's (:1241-1273) nothing.
+func identifierMarkKinds(kind string) ([]string, error) {
+	switch kind {
+	case "issue", "ask":
+		return []string{"user_state.updated"}, nil
+	case "agent":
+		return []string{"user_agent_state.updated"}, nil
+	case "document", "thread", "message":
+		return nil, nil
+	}
+	return nil, fmt.Errorf("no mark kind %q", kind)
+}
+
+// identifierRefusalBuildPredicted is what WB-1's positive contract holds B's accepted answer to
+// sent, a refusal-build request, to: the events its route's class appends, each bound to B's row of
+// its kind, and no item. False where the route has no class, or its choice cannot read sent: such a
+// case is judged as before it had one.
+func identifierRefusalBuildPredicted(sent *identifierSentRequest) (identifierWToBPrediction, bool) {
+	route := sent.Method + " " + sent.Pattern
+	kinds, ok := identifierRefusalBuildKinds[route]
+	if choice, chosen := identifierRefusalBuildChosen[route]; chosen {
+		values, err := identifierPathValues(sent.Pattern, sent.Path)
+		body := map[string]any{}
+		if err != nil || (len(sent.Body) > 0 && json.Unmarshal(sent.Body, &body) != nil) {
+			return identifierWToBPrediction{}, false
+		}
+		if kinds, err = choice.Choose(identifierNamedPathValues(sent.Pattern, values), body); err != nil {
+			return identifierWToBPrediction{}, false
+		}
+		ok = true
+	}
+	if !ok && slices.Contains(identifierRefusalBuildNoEvent, route) {
+		ok = true
+	}
+	if !ok {
+		return identifierWToBPrediction{}, false
+	}
+	events := make([]identifierWToBPredictedEvent, len(kinds))
+	for i, kind := range kinds {
+		events[i] = wtobPredictedEventOf(kind)
+	}
+	return wtobPredictEvents(events...), true
+}
+
+// identifierNamedPathValues is values, pattern's wildcard values in order (identifierPathValues),
+// by each wildcard's name.
+func identifierNamedPathValues(pattern string, values []string) map[string]string {
+	out := map[string]string{}
+	for segment := range strings.SplitSeq(pattern, "/") {
+		if len(out) == len(values) {
+			break
+		}
+		if len(segment) >= 3 && segment[0] == '{' && segment[len(segment)-1] == '}' {
+			out[strings.TrimSuffix(segment[1:len(segment)-1], "...")] = values[len(out)]
+		}
+	}
+	return out
+}
+
+// identifierRefusalBuildFixture is fixture with the prediction of B's answer to sent, the request
+// refusal-build sent B, in a W-to-B comparison; fixture unchanged in any other mode or where the
+// request's route has no class.
+func identifierRefusalBuildFixture(mode identifierComparisonMode, sent *identifierSentRequest, fixture identifierWToBFixture) identifierWToBFixture {
+	if mode != compareWToB || sent == nil {
+		return fixture
+	}
+	if p, ok := identifierRefusalBuildPredicted(sent); ok {
+		fixture.Predicted = map[string]identifierWToBPrediction{"": p}
+	}
+	return fixture
+}
+
+// identifierRouteEventsPath is the route event census (cmd/identifier-event-census).
+var identifierRouteEventsPath = filepath.Join("testdata", "identifier-refusals", "route-events.json")
+
+// identifierRefusalBuildOutsideCensus is each place the route classes (kinds, noEvent) leave the
+// census's route reach (census, by route, the event types its handler can reach): a predicted kind
+// the route cannot write, a class of a route the census does not list, or a no-event route whose
+// handler reaches a type. Each names the route and the kind.
+func identifierRefusalBuildOutsideCensus(kinds map[string][]string, noEvent []string, census map[string][]string) []string {
+	var out []string
+	for _, route := range slices.Sorted(maps.Keys(kinds)) {
+		reach, listed := census[route]
+		if !listed {
+			out = append(out, route+": the census lists no such route")
+			continue
+		}
+		for _, kind := range kinds[route] {
+			if !slices.Contains(reach, kind) {
+				out = append(out, fmt.Sprintf("%s: predicts %s, which its handler cannot reach", route, kind))
+			}
+		}
+	}
+	for _, route := range noEvent {
+		reach, listed := census[route]
+		switch {
+		case !listed:
+			out = append(out, route+": the census lists no such route")
+		case len(reach) > 0:
+			out = append(out, fmt.Sprintf("%s: predicts no event, but its handler reaches %s", route, strings.Join(reach, ", ")))
+		}
+	}
+	return out
+}
+
+// TestIdentifierRefusalBuildClassesStayInTheCensus holds every route class to the route event
+// census taken at the commit the classes cite: each predicted kind is one its route's handler can
+// reach, and each no-event route reaches none. A kind outside its route's reach, a route the census
+// does not list and a no-event route that reaches a type each fail, naming the route.
+func TestIdentifierRefusalBuildClassesStayInTheCensus(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(identifierRouteEventsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		BaseCommit string `json:"base_commit"`
+		Routes     map[string][]struct {
+			Type string `json:"type"`
+		} `json:"routes"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("decode %s: %v", identifierRouteEventsPath, err)
+	}
+	if file.BaseCommit != identifierRefusalBuildClassCommit {
+		t.Fatalf("the census was taken at %s, but the classes cite %s: take both at the tested main", file.BaseCommit, identifierRefusalBuildClassCommit)
+	}
+	census := map[string][]string{}
+	for route, types := range file.Routes {
+		census[route] = []string{}
+		for _, typ := range types {
+			census[route] = append(census[route], typ.Type)
+		}
+	}
+	classes := maps.Clone(identifierRefusalBuildKinds)
+	for route, choice := range identifierRefusalBuildChosen {
+		if _, both := classes[route]; both || slices.Contains(identifierRefusalBuildNoEvent, route) {
+			t.Errorf("%s has two classes", route)
+		}
+		classes[route] = choice.Kinds
+	}
+	if outside := identifierRefusalBuildOutsideCensus(classes, identifierRefusalBuildNoEvent, census); len(outside) > 0 {
+		t.Fatalf("route classes outside the census:\n%s", strings.Join(outside, "\n"))
+	}
+	for name, c := range map[string]struct {
+		kinds   map[string][]string
+		noEvent []string
+		names   string
+	}{
+		"a-kind-outside-its-route's-reach": {map[string][]string{"POST /api/v1/issues": {"comment.deleted"}}, nil, "POST /api/v1/issues: predicts comment.deleted"},
+		"a-route-the-census-lacks":         {map[string][]string{"POST /api/v1/nowhere": {"issue.created"}}, nil, "POST /api/v1/nowhere: the census lists no such route"},
+		"a-no-event-route-that-reaches":    {nil, []string{"POST /api/v1/issues"}, "POST /api/v1/issues: predicts no event, but its handler reaches"},
+	} {
+		if got := strings.Join(identifierRefusalBuildOutsideCensus(c.kinds, c.noEvent, census), "\n"); !strings.Contains(got, c.names) {
+			t.Errorf("%s: got %q, want it to name %q", name, got, c.names)
+		}
+	}
+}
+
+// TestIdentifierRefusalBuildComparisonHoldsWB1ToTheClass drives refusal-build's W-to-B comparison
+// (identifierWarningComparison) of an accepted comment create: B's answer naming the event its
+// route's class appends and no recipient compares equal; a recipient, another event id, an event of
+// a kind the class does not name and a write_recipients the class does not predict fail. A route
+// with no class takes no prediction, and B-to-H gets none.
+func TestIdentifierRefusalBuildComparisonHoldsWB1ToTheClass(t *testing.T) {
+	t.Parallel()
+	const pattern = "/api/v1/issues/{key}/comments"
+	req := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues/K-1/comments", Body: `{"body":"x"}`}
+	created := wtobTestEvent(7, "comment.created", map[string]any{"id": "c-1"})
+	w := wtobTestAnswer(0, 201, `{"id":"c-1"}`+"\n", nil)
+	w.Method, w.RequestEffects = http.MethodPost, wtobTestDelta(0, map[string][]r4TableRow{"events": {created}}, nil)
+	answer := func(recipients string, events ...r4TableRow) identifierObservedAnswer {
+		b := wtobTestAnswer(1, 201, `{"id":"c-1","write_recipients":`+recipients+`}`+"\n", nil)
+		b.Method, b.RequestEffects = http.MethodPost, wtobTestDelta(1, map[string][]r4TableRow{"events": events}, nil)
+		b.Sent = &identifierSentRequest{Method: http.MethodPost, Pattern: pattern, Path: req.Path, ContentType: "application/json", Body: []byte(req.Body)}
+		return b
+	}
+	compare := func(b identifierObservedAnswer) identifierComparisonResult {
+		fixture := identifierRefusalBuildFixture(compareWToB, b.Sent, identifierWToBFixture{})
+		return identifierWarningComparison(compareWToB, "refusal-build/comment/ordinary", w, b, req, req, nil, fixture, newIdentifierIDBinder(), nil, identifierEffectConfig{})
+	}
+	if res := compare(answer(`{"known":true,"items":[],"event_ids":[7]}`, created)); !res.Equal {
+		t.Fatalf("B's answer naming the class's event and no recipient must compare equal: %v", res.Differences)
+	}
+	delivery := wtobTestEvent(8, "comment.delivery", map[string]any{"comment_id": "c-1"})
+	for name, b := range map[string]identifierObservedAnswer{
+		"a-recipient":                answer(`{"known":true,"items":[{"kind":"session","id":"ses-a","state":"routed"}],"event_ids":[7]}`, created),
+		"another-event-id":           answer(`{"known":true,"items":[],"event_ids":[9]}`, created),
+		"an-event-of-another-kind":   answer(`{"known":true,"items":[],"event_ids":[7,8]}`, created, delivery),
+		"an-unknown-audience":        answer(`{"known":false,"items":[],"event_ids":[7]}`, created),
+		"no-row-of-the-class's-kind": answer(`{"known":true,"items":[],"event_ids":[8]}`, delivery),
+	} {
+		if res := compare(b); res.Equal {
+			t.Errorf("%s compared equal", name)
+		}
+	}
+	sent := answer("{}").Sent
+	if got := identifierRefusalBuildFixture(compareWToB, sent, identifierWToBFixture{}).Predicted; len(got) != 1 || len(got[""].Events) != 1 || got[""].Events[0].Kind != "comment.created" {
+		t.Errorf("the comment create's class predicts %+v", got)
+	}
+	if got := identifierRefusalBuildFixture(compareBToH, sent, identifierWToBFixture{}).Predicted; got != nil {
+		t.Errorf("B-to-H takes no prediction, got %+v", got)
+	}
+	other := *sent
+	other.Pattern = "/api/v1/issues/{key}/asks"
+	if got := identifierRefusalBuildFixture(compareWToB, &other, identifierWToBFixture{}).Predicted; got != nil {
+		t.Errorf("a route with no class takes no prediction, got %+v", got)
+	}
+}
+
+// TestIdentifierRefusalBuildChosenClassesReadTheRequest holds each class whose request chooses its
+// kinds to the path value or body member that chooses them, and a request it cannot read to no
+// prediction.
+func TestIdentifierRefusalBuildChosenClassesReadTheRequest(t *testing.T) {
+	t.Parallel()
+	kinds := func(method, pattern, path, body string) ([]string, bool) {
+		p, ok := identifierRefusalBuildPredicted(&identifierSentRequest{Method: method, Pattern: pattern, Path: path, Body: []byte(body)})
+		var out []string
+		for _, ev := range p.Events {
+			out = append(out, ev.Kind)
+		}
+		return out, ok
+	}
+	for _, c := range []struct {
+		name, method, pattern, path, body string
+		want                              []string
+		predicted                         bool
+	}{
+		{"an-issue-field", http.MethodPatch, "/api/v2/issues/{key}", "/api/v2/issues/K-1", `{"actor":{"kind":"session","id":"s"},"title":"t"}`, []string{"issue.updated"}, true},
+		{"design-gates-alone", http.MethodPatch, "/api/v2/issues/{key}", "/api/v2/issues/K-1", `{"actor":{"kind":"session","id":"s"},"design_gates":[]}`, nil, true},
+		{"an-issue-mark", http.MethodPatch, "/api/v2/me/marks/{kind}/{id}", "/api/v2/me/marks/issue/K-1", `{"pinned":true}`, []string{"user_state.updated"}, true},
+		{"an-agent-mark", http.MethodPatch, "/api/v2/me/marks/{kind}/{id}", "/api/v2/me/marks/agent/s", `{"pinned":true}`, []string{"user_agent_state.updated"}, true},
+		{"a-document-mark", http.MethodPatch, "/api/v2/me/marks/{kind}/{id}", "/api/v2/me/marks/document/d", `{"read_version":1}`, nil, true},
+		{"a-kind-no-mark-has", http.MethodPatch, "/api/v2/me/marks/{kind}/{id}", "/api/v2/me/marks/nothing/d", `{}`, nil, false},
+		{"named-items", http.MethodPatch, "/api/v2/me/marks", "/api/v2/me/marks", `{"items":[{"kind":"issue","id":"K-1","pinned":true},{"kind":"thread","id":"t"}]}`, []string{"user_state.updated"}, true},
+		{"a-filter", http.MethodPatch, "/api/v2/me/marks", "/api/v2/me/marks", `{"filter":{"kind":["reply"]},"set":{"read_through":"2020-01-01T00:00:00Z"}}`, nil, true},
+		{"a-default-assignee", http.MethodPatch, "/api/v2/projects/{key}", "/api/v2/projects/P", `{"default_assignee":"ada@example.test"}`, []string{"settings.project_default_assignee.updated"}, true},
+		{"proven-sessions-off", http.MethodPatch, "/api/v2/projects/{key}", "/api/v2/projects/P", `{"proven_sessions":false}`, nil, true},
+		{"proven-sessions-on-and-gated-steps", http.MethodPatch, "/api/v2/projects/{key}", "/api/v2/projects/P", `{"proven_sessions":true,"gated_steps":["spec"]}`, []string{"project.updated", "project.updated"}, true},
+		{"an-accepted-suggestion", http.MethodPut, "/api/v2/comments/{id}/state", "/api/v2/comments/c/state", `{"state":"accepted"}`, []string{"artifact.version", "suggestion.accepted"}, true},
+		{"a-state-no-comment-has", http.MethodPut, "/api/v2/comments/{id}/state", "/api/v2/comments/c/state", `{"state":"gone"}`, nil, false},
+		{"a-body-that-is-no-object", http.MethodPut, "/api/v2/comments/{id}/state", "/api/v2/comments/c/state", `[1]`, nil, false},
+		{"a-path-of-other-segments", http.MethodPatch, "/api/v2/me/marks/{kind}/{id}", "/api/v2/me/marks/issue", `{}`, nil, false},
+	} {
+		got, predicted := kinds(c.method, c.pattern, c.path, c.body)
+		if predicted != c.predicted || !slices.Equal(got, c.want) {
+			t.Errorf("%s: kinds %v predicted=%t, want %v predicted=%t", c.name, got, predicted, c.want, c.predicted)
+		}
+	}
+}
