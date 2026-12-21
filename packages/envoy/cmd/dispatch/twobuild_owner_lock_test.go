@@ -29,10 +29,10 @@ import (
 // A build before the owner lock (server_processes.owner_lock_protocol 0) serialised them on the
 // owner's row instead, and migration 20261221015254_owner_lock_gate_retired refuses its dashboard
 // publish and its registration, so it cannot serve beside this tree.
-// dispatch_twobuild_previous_test pairs this tree with the newest release, which registers owner
-// lock protocol 1, this tree's, and dispatch_twobuild_same_test pairs it with its own build, at the
-// same protocol. The first row reads the protocol the previous build registers, never a target's
-// name, a variable or the build's commit.
+// dispatch_twobuild_previous_test pairs this tree with the pinned previous release,
+// dispatch_twobuild_newest_release_test with the newest release (or the release a dispatch names),
+// and dispatch_twobuild_same_test with its own build. The first row reads the protocol the
+// previous build registers, never a target's name, a variable or the build's commit.
 //
 // The first row runs a process of each build on one database and puts one write of each on one
 // issue at once, the previous build's first: the test holds the issue's owner lock on its own

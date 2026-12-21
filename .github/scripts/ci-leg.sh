@@ -199,26 +199,38 @@
 #             leg/<run>/go-test-events/bazel/: invocations.jsonl, the one line {"name":
 #             "<job>-<leg>"}, and in <job>-<leg>/ targets.txt, the labels the run requests, and an
 #             empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
+#             Before Bazel starts and after its client ends, it reads the kernel's out-of-memory
+#             kill counts (oom_kills: /proc/vmstat's oom_kill and the job cgroup's memory.events
+#             oom_kill) into leg/ordinary/oom-kills.json, {"vmstat":{"before":N,"after":N},
+#             "cgroup":{...}}, null for a count it cannot read, never 0, and logs both, so
+#             failed-targets marks the leg's file when the kernel killed a process during the run.
+#             Before the first reading it plants one kill (oom_control: `tail /dev/zero` in a 32 MiB
+#             systemd scope). Where it ran, a count it does not raise by 1 reads as unread, since it
+#             is blind; where it cannot run (no systemd in a job container), the counts are used as
+#             read and oom-kills.json's control says `not_run (exit N)`. It logs which, and whether
+#             systemd-oomd or earlyoom runs.
 #   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
-#             which keeps the run's results, testlogs and its Go tests' test2json events (each
-#             executed result's file listed in the ledger's executed.jsonl), then the rest of the
-#             run's Go ledger, where the run has one: a copy of its BEP as bep.json, and
-#             go-targets.txt, the labels of leg/go-tests that the BEP configured, executed or
-#             reused: each go_test, and each wrapper whose data holds a ci-inner go_test, as a Go
-#             service_test does, never a shell service_test. A run that started no bazel test (a
-#             validated empty part) has no ledger, and gets none. It validates no manifest, and
-#             exits with leg-evidence.sh's status.
+#             which keeps the run's results, testlogs, each failed action's stderr and its Go
+#             tests' test2json events (each executed result's file listed in the ledger's
+#             executed.jsonl), then the rest of the run's Go ledger, where the run has one: a copy
+#             of its BEP as bep.json, and go-targets.txt, the labels of leg/go-tests that the BEP
+#             configured, executed or reused: each go_test, and each wrapper whose data holds a
+#             ci-inner go_test, as a Go service_test does, never a shell service_test. A run that
+#             started no bazel test (a validated empty part) has no ledger, and gets none. It
+#             validates no manifest, and exits with leg-evidence.sh's status.
 #   daily     The daily pair, on a run that owes it (CI_DAILY_PAIR true): the leg's daily set again
 #             from nothing, then `bazel-cache daily` over the two BEPs.
 #             why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 #   verdict   The leg's verdict. A validated empty part passes when leg/empty-part holds this
 #             manifest's SHA-256. Otherwise it runs `bazel-cache verdict --command test --requested
-#             <part>` over leg/ordinary/bep.json and reads its JSON, never its exit status alone
-#             (it exits 0 for PASS, FAIL and INCOMPLETE): the leg passes only on outcome PASS with
-#             complete true overall and for every label of the part, so a FLAKY summary or any
-#             failed attempt fails it. A non-empty part whose ordinary run left no BEP fails by name.
-#             Where a daily pair is owed, it also judges the run from nothing the same way, and
-#             requires leg/fresh/cache-hits.txt empty and the comparator's status 0.
+#             <part> --action-logs leg/ordinary/action-stderr` over leg/ordinary/bep.json, which
+#             reads each failed build's log line from the stderr the evidence step kept, and reads
+#             its JSON, never its exit status alone (it exits 0 for PASS, FAIL and INCOMPLETE): the
+#             leg passes only on outcome PASS with complete true overall and for every label of the
+#             part, so a FLAKY summary or any failed attempt fails it. A non-empty part whose
+#             ordinary run left no BEP fails by name. Where a daily pair is owed, it also judges the
+#             run from nothing the same way, and requires leg/fresh/cache-hits.txt empty and the
+#             comparator's status 0.
 #   failed-targets
 #             After a failed verdict: leg-failed-targets.sh beside this file, under the frozen rc.
 #
@@ -812,6 +824,75 @@ cmd_service() {
   cat "$rc"
 }
 
+# oom_kills <vmstat|cgroup>: the kernel's count of processes its out-of-memory killer ended: the
+# whole machine's oom_kill of /proc/vmstat (Linux 4.13 and later), which on a hosted runner, one job
+# a machine, also counts the requires-docker containers outside the job's cgroup, or the oom_kill
+# of the job cgroup's memory.events (cgroup v2, the 0:: line of /proc/self/cgroup), which counts
+# every process under it. null where it cannot be read: no file, or no oom_kill line in it, as on a
+# kernel that keeps none. CI_LEG_VMSTAT and CI_LEG_MEMORY_EVENTS name other files for the test.
+oom_kills() {
+  local file count='' cgroup=''
+  case "$1" in
+    vmstat) file=${CI_LEG_VMSTAT:-/proc/vmstat} ;;
+    cgroup)
+      file=${CI_LEG_MEMORY_EVENTS:-}
+      if [ -z "$file" ]; then
+        cgroup=$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup 2> /dev/null) || cgroup=''
+        file=/sys/fs/cgroup$cgroup/memory.events
+      fi
+      ;;
+  esac
+  count=$(awk '$1 == "oom_kill" { print $2; exit }' "$file" 2> /dev/null) || count=''
+  if [[ $count =~ ^[0-9]+$ ]]; then printf '%s' "$count"; else printf null; fi
+}
+
+# oom_span <before> <after>: a count's two readings for the log, "unreadable" where either is null.
+oom_span() {
+  if [ "$1" = null ] || [ "$2" = null ]; then printf unreadable; else printf '%s to %s' "$1" "$2"; fi
+}
+
+# oom_control: the planted kill that shows each count can see one. It runs `tail /dev/zero`, whose
+# memory grows without end, in a transient systemd scope held to 32 MiB with no swap, so the
+# kernel's out-of-memory killer ends it there within about a second; it never runs past 30 s. It
+# prints `ran` where the killer ended it, whose SIGKILL reaches this shell as exit 137 through sudo
+# and timeout, else `not_run (exit N)`, as in a job container that has no systemd (test-browser).
+# CI_LEG_OOM_CONTROL names another command for the test, whose exit is read the same way.
+oom_control() {
+  local status=0
+  if [ -n "${CI_LEG_OOM_CONTROL:-}" ]; then
+    bash -c "$CI_LEG_OOM_CONTROL" > /dev/null 2>&1 || status=$?
+  else
+    timeout 30 sudo -n systemd-run --scope --quiet -p MemoryMax=32M -p MemorySwapMax=0 -- tail /dev/zero \
+      > /dev/null 2>&1 || status=$?
+  fi
+  if [ "$status" -eq 137 ]; then printf ran; else printf 'not_run (exit %s)' "$status"; fi
+}
+
+# oom_controlled <control> <before> <after>: after, where the planted kill ran and raised the count
+# from before by exactly 1, else null: a count that did not see the kill it was shown is blind, so
+# it reads as unread, never as 0. Where the kill did not run, the count is used as read, unproven,
+# and the leg's oom-kills.json says so in control.
+oom_controlled() {
+  if [ "$1" != ran ]; then
+    printf '%s' "$3"
+  elif [ "$2" != null ] && [ "$3" != null ] && [ "$3" -eq $(($2 + 1)) ]; then
+    printf '%s' "$3"
+  else
+    printf null
+  fi
+}
+
+# oom_killers: whether systemd-oomd and earlyoom run, out-of-memory killers in userspace whose kills
+# raise neither count; "unknown" where systemctl cannot say, as in a job container.
+oom_killers() {
+  local state oomd earlyoom
+  state=$(systemctl is-active systemd-oomd 2> /dev/null) || true
+  oomd=${state:-unknown}
+  state=$(systemctl is-active earlyoom 2> /dev/null) || true
+  earlyoom=${state:-unknown}
+  printf 'systemd-oomd %s, earlyoom %s' "$oomd" "$earlyoom"
+}
+
 # machine_line: one line of what the runner has left: its available memory, the swap in use, the
 # root file system's free disk, the one-minute load and the three largest processes by resident
 # memory, each with what it belongs to where that is readable: the Bazel test it runs under
@@ -927,6 +1008,24 @@ cmd_ordinary() {
   # which GitHub keeps as the step writes it: when a hosted runner is lost mid-run, no later step of
   # the job runs, and these lines are the only reading of what the runner had left before it went.
   machine_line || true
+  # The kernel's out-of-memory kill counts as the run starts, each first shown a planted kill: where
+  # the kill ran, a count it does not raise by 1 reads as unread; where it could not run, the counts
+  # are used as read, unproven, and oom-kills.json says so. Read again when the run ends, a rise
+  # says the kernel killed a process meanwhile, perhaps the compiler rules_go's builder runs, after
+  # which the builder exits 1 as for a compile error; failed-targets marks the leg's file for it.
+  local control control_vmstat control_cgroup vmstat_shown cgroup_shown vmstat_before cgroup_before
+  control_vmstat=$(oom_kills vmstat)
+  control_cgroup=$(oom_kills cgroup)
+  control=$(oom_control)
+  vmstat_shown=$(oom_kills vmstat)
+  cgroup_shown=$(oom_kills cgroup)
+  vmstat_before=$(oom_controlled "$control" "$control_vmstat" "$vmstat_shown")
+  cgroup_before=$(oom_controlled "$control" "$control_cgroup" "$cgroup_shown")
+  if [ "$control" = ran ]; then
+    echo "ci-leg: $job leg $leg: a planted out-of-memory kill moved the counts: machine $(oom_span "$control_vmstat" "$vmstat_shown"), job cgroup $(oom_span "$control_cgroup" "$cgroup_shown"); a count it did not raise by 1 reads as unread; userspace killers: $(oom_killers)"
+  else
+    echo "ci-leg: $job leg $leg: the planted out-of-memory kill did not run ${control#not_run }, so the counts are used as read, unproven; userspace killers: $(oom_killers)"
+  fi
   # The sleep holds none of the step's output open, so a caller that reads this step's output to
   # its end is not held until the sleep after the kill ends; and the kill ends the sleep too, so a
   # cut step leaves no process of its own behind.
@@ -997,6 +1096,12 @@ cmd_ordinary() {
   else
     printf '%s\n' "$status" > "$legdir/ordinary/status"
   fi
+  local vmstat_after cgroup_after
+  vmstat_after=$(oom_kills vmstat)
+  cgroup_after=$(oom_kills cgroup)
+  printf '{"vmstat":{"before":%s,"after":%s},"cgroup":{"before":%s,"after":%s},"control":"%s"}\n' \
+    "$vmstat_before" "$vmstat_after" "$cgroup_before" "$cgroup_after" "$control" > "$legdir/ordinary/oom-kills.json"
+  echo "ci-leg: $job leg $leg: the out-of-memory killer's count while Bazel ran: machine $(oom_span "$vmstat_before" "$vmstat_after"), job cgroup $(oom_span "$cgroup_before" "$cgroup_after")"
   # The verdict step compares uncached attempt work with this wall time.
   printf '%s\n' "$((SECONDS - started))" > "$legdir/ordinary/wall-seconds"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
@@ -1070,7 +1175,9 @@ report_ordinary_work() {
 }
 
 # judge <run> <requested labels file>: reads bazel-cache verdict's judgment of leg/<run>/bep.json
-# over the labels, kept as leg/<run>/verdict.json, and names each reason it is not a pass.
+# over the labels, kept as leg/<run>/verdict.json, and names each reason it is not a pass. Each
+# failed build's log line comes from leg/<run>/action-stderr, where leg-evidence.sh kept each
+# failed action's stderr before a later Bazel command of the output base emptied it.
 judge() {
   local run=$1 requested=$2
   local bep=$legdir/$run/bep.json verdict=$legdir/$run/verdict.json
@@ -1081,7 +1188,7 @@ judge() {
   fi
   local status=0
   bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
-    --requested "$requested" "$bep" > "$verdict" || status=$?
+    --requested "$requested" --action-logs "$legdir/$run/action-stderr" "$bep" > "$verdict" || status=$?
   if [ "$status" -ne 0 ]; then
     problem "the verdict reader failed on the $run run's BEP: it exited $status"
     if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
