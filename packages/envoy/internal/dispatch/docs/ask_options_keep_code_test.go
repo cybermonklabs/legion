@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
 // An option sent back as its stored line, inline code included, is that option unchanged, so the
@@ -123,6 +124,44 @@ func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 			t.Fatalf("the move answered %v, want a refusal naming the ask", err)
 		}
 	})
+}
+
+// Under a manifest where poll waits on a person and ask does not, a doc-edit moving an option out
+// of an open poll block is refused, naming the block, as it is for an open ask block under the
+// shipped manifest; a move within the poll block's options stands, and so does a move out of an
+// ask block, which waits on nobody there.
+func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
+	// Not parallel: installs pmdoc's process-wide block schema.
+	pmdoctest.UseBlockSchema(t, pmdoctest.WaitingCopySchema("poll"))
+	block := func(typ string) string {
+		return ":::" + typ + "{#lists urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich build?\n\n- Yes: Ship it\n- Hold: Wait\n:::\n"
+	}
+	for _, row := range []struct {
+		name, typ, before string
+		refused           bool
+	}{
+		{name: "out of the open poll block", typ: "poll", before: "Intro.", refused: true},
+		{name: "within the open poll block's options", typ: "poll", before: "Yes: Ship it"},
+		{name: "out of an ask block, which waits on nobody", typ: "ask", before: "Intro."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tree, err := parseInput("Intro.\n\n" + block(row.typ))
+			if err != nil {
+				t.Fatal(err)
+			}
+			option := blockIDOfText(t, tree, "Hold: Wait")
+			out, err := applyAlone(tree, model.EditOp{Op: "move", Block: option, Before: row.before})
+			var invalid *ErrInvalidOp
+			switch held := blockWithID(out, "lists", row.typ); {
+			case row.refused && (!errors.As(err, &invalid) || !strings.Contains(err.Error(), `open ask "lists"`)):
+				t.Fatalf("the move answered %v, want a refusal naming the block lists", err)
+			case !row.refused && err != nil:
+				t.Fatalf("the move answered %v, want it applied", err)
+			case !row.refused && row.typ == "poll" && (held == nil || !holdsBlockID(held, option)):
+				t.Fatal("the move within the poll block's options left the option outside the block")
+			}
+		})
+	}
 }
 
 // An ask edit takes every part it keeps as the block holds it. An ask block an older edit wrote,

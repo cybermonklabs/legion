@@ -2829,17 +2829,17 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 }
 
 // refuseOptionMovedOutOfOpenAsk refuses a move of the block carrying id out of the options of the
-// open ask that holds it in before, naming the ask: such a move took the option from the list a
-// person answers from, and the ask record stopped listing it, with no refusal (INFRA-4345 R4, from
-// dispatch://INFRA-2374/comment/4a18cde4-4982-4477-bec4-23ed8bdaf332, item 2). A move within the
-// ask's options stands, as does a move of a block no open ask holds.
+// open ask that holds it in before, naming the ask: the move would take the option from the list a
+// person answers from, and the ask record would stop listing it. The ask is a block of a type that
+// waits on a person (openAskHolding). A move within the ask's options stands, as does a move of a
+// block no open ask holds.
 func refuseOptionMovedOutOfOpenAsk(before, after *pmdoc.Node, id string) error {
 	ask := openAskHolding(before, id)
 	if ask == nil {
 		return nil
 	}
 	askID := ask.ID()
-	if held := blockWithID(after, askID, "ask"); held != nil && holdsBlockID(held, id) {
+	if held := blockWithID(after, askID, ask.Type); held != nil && holdsBlockID(held, id) {
 		return nil
 	}
 	return &ErrInvalidOp{Field: "block", Reason: fmt.Sprintf(
@@ -2848,8 +2848,8 @@ func refuseOptionMovedOutOfOpenAsk(before, after *pmdoc.Node, id string) error {
 	)}
 }
 
-// openAskHolding is the open ask block of tree holding a block carrying id among its options, or
-// nil where none does.
+// openAskHolding is the open block of tree holding a block carrying id among its options, of a type
+// the installed manifest makes wait on a person (pmdoc.TypeWaitsOnPerson), or nil where none does.
 func openAskHolding(tree *pmdoc.Node, id string) *pmdoc.Node {
 	var found *pmdoc.Node
 	var walk func(node, ask *pmdoc.Node)
@@ -2857,7 +2857,7 @@ func openAskHolding(tree *pmdoc.Node, id string) *pmdoc.Node {
 		if found != nil {
 			return
 		}
-		if node.Type == "ask" {
+		if pmdoc.TypeWaitsOnPerson(node.Type) {
 			ask = nil
 			if state, _ := pmdoc.AskOf(node).State(); state == "" || state == asks.StateOpen {
 				ask = node
