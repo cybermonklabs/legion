@@ -33,27 +33,28 @@ func CheckRegenerates(ctx context.Context, r *gitx.Repo, head, main string, m ma
 	if err != nil {
 		return fmt.Errorf("map %s applied to the merge base %s: %w", m.ID, base, err)
 	}
-	var problems []string
-	differ, err := r.DiffPaths(ctx, want, head)
+	differ, err := r.DiffNames(ctx, want, head, []string{".", ":(exclude,literal)" + m.Dir})
 	if err != nil {
 		return err
-	}
-	for _, p := range differ {
-		if p == m.Dir || strings.HasPrefix(p, m.Dir+"/") {
-			continue
-		}
-		if manifest.MatchAny(m.Writes, p) {
-			problems = append(problems, refuse.Path(p)+": the head differs from what the map makes of the merge base")
-		} else {
-			problems = append(problems, refuse.Path(p)+": the head changes this path, which is outside the map's writes and not what the map makes")
-		}
 	}
 	made, err := r.DiffPaths(ctx, base, want)
 	if err != nil {
 		return err
 	}
+	inWrites, err := manifest.Select(ctx, r, m.Writes, append(differ, made...))
+	if err != nil {
+		return err
+	}
+	var problems []string
+	for _, p := range differ {
+		if inWrites[p] {
+			problems = append(problems, refuse.Path(p)+": the head differs from what the map makes of the merge base")
+		} else {
+			problems = append(problems, refuse.Path(p)+": the head changes this path, which is outside the map's writes and not what the map makes")
+		}
+	}
 	for _, p := range made {
-		if !manifest.MatchAny(m.Writes, p) {
+		if !inWrites[p] {
 			problems = append(problems, refuse.Path(p)+": the map writes this path, and its writes do not name it")
 		}
 	}

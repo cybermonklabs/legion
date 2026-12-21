@@ -123,6 +123,7 @@ exports_files(
         "leg_selection.py",
         "postgres-service-settings.sh",
         "proof-sdk-offline.sh",
+        "prove-carry-native-clock.sh",
         "repo-paths.sh",
         "squawk-migrations.sh",
         "test-intake-receiver-image.sh",

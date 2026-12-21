@@ -1,6 +1,6 @@
 // Package carry takes an open pull request's branch across the structural moves its target made:
 // it applies every move map in B..U to the branch's merge base B and head H, merges U with T(H)
-// over T(B) in one git merge-tree run, and writes that one tree, or its conflict, into the branch
+// over T(B) with git merge-tree, and writes that tree, or its conflict, into the branch
 // owner's checkout.
 package carry
 
@@ -9,6 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -21,11 +26,13 @@ import (
 
 // splitSides is what the steps after the merge read besides the merge: the entries each split of
 // T(B) and of T(H) wrote, for the settle rules; the whole shared file each map with a joiner split
-// there, for the whole-file merge; and U, the target commit.
+// there, for the whole-file merge; U, the target commit; and the native patch recovery inputs.
 type splitSides struct {
 	base, branch           transform.SplitEntries
 	baseJoins, branchJoins transform.SplitJoins
 	upstream               string
+	patches                *transform.PatchCarry
+	patchBase, patchedBase string
 }
 
 // afterMerge are the steps run in this order on the one merge-tree result, after the whole-file
@@ -116,15 +123,31 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 		baseJoins: transform.SplitJoins{}, branchJoins: transform.SplitJoins{},
 		upstream: upstream,
 	}
+	var patches *transform.PatchCarry
+	baseCtx := transform.WithSplitJoins(transform.WithSplitEntries(ctx, sides.base), sides.baseJoins)
+	headCtx := transform.WithSplitJoins(transform.WithSplitEntries(ctx, sides.branch), sides.branchJoins)
+	if slices.ContainsFunc(moves, func(m manifest.Loaded) bool { return len(m.Patches) > 0 }) {
+		patches = &transform.PatchCarry{}
+		baseCtx = transform.WithPatchCarry(baseCtx, patches, false)
+		headCtx = transform.WithPatchCarry(headCtx, patches, true)
+	}
 	baseSide, headSide := base, head
 	if len(moves) > 0 {
-		baseCtx := transform.WithSplitJoins(transform.WithSplitEntries(ctx, sides.base), sides.baseJoins)
 		if baseSide, err = transform.Compose(baseCtx, r, base+"^{tree}", moves); err != nil {
 			return result, baseTransformRefusal(ctx, co, base, head, upstream, target, o, err)
 		}
-		headCtx := transform.WithSplitJoins(transform.WithSplitEntries(ctx, sides.branch), sides.branchJoins)
 		if headSide, err = transform.Compose(headCtx, r, head+"^{tree}", moves); err != nil {
+			var later *transform.PatchLaterMap
+			if errors.As(err, &later) {
+				return result, patchLaterMapRefusal(ctx, co, base, head, upstream, target, o, later)
+			}
 			return result, fmt.Errorf("T(H), the branch head %s with the moves applied: %w", gitx.Short(head), err)
+		}
+	}
+	patchedBase := baseSide
+	if patches != nil && len(patches.Conflicts) > 0 {
+		if baseSide, err = patches.MergeBase(ctx, r, baseSide); err != nil {
+			return result, err
 		}
 	}
 	if err := stopBridge(); err != nil {
@@ -133,6 +156,12 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 	merged, err := r.MergeTree(ctx, baseSide, upstream, headSide)
 	if err != nil {
 		return result, err
+	}
+	if patches != nil && len(patches.Conflicts) > 0 {
+		if merged, err = patches.RestoreConflicts(ctx, r, baseSide, patchedBase, merged); err != nil {
+			return result, err
+		}
+		sides.patches, sides.patchBase, sides.patchedBase = patches, baseSide, patchedBase
 	}
 	merged, unsplit, err := mergeWhole(ctx, r, moves, sides, merged, stdout)
 	if err != nil {
@@ -143,8 +172,29 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 			return result, err
 		}
 	}
+	// Keep each unresolved patch conflict's native stages at a companion beside its real path.
+	var repaired []transform.PatchConflict
+	var companions []vcs.Companion
+	if patches != nil {
+		if merged, companions, err = addCompanions(ctx, co, patches.Unresolved, []string{base, head, upstream, patchedBase, baseSide, headSide}, merged); err != nil {
+			return result, err
+		}
+		for _, c := range patches.Repaired {
+			if slices.Contains(merged.Conflicted, c.Path) {
+				repaired = append(repaired, c)
+			}
+		}
+	}
 
-	m := vcs.Merge{Tree: merged.Tree, Head: head, Upstream: upstream, Target: target}
+	m := vcs.Merge{Tree: merged.Tree, Head: head, Upstream: upstream, Target: target, Companions: companions}
+	for _, c := range repaired {
+		m.Repaired = append(m.Repaired, c.Path)
+	}
+	if patches != nil {
+		for _, id := range patches.FormatPending {
+			_, _ = fmt.Fprintf(stdout, "legion-carry: FORMATTING PENDING: map %s: bazel_format did not run on your branch's side, which holds a patch conflict; once you resolve the conflict, %s\n", id, vcs.FormattingRecovery)
+		}
+	}
 	if merged.Clean {
 		if err := co.WriteClean(ctx, m, o.NoCommit); err != nil {
 			return result, err
@@ -162,6 +212,16 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 	}
 	result.Conflicted = merged.Conflicted
 	result.Exit = 2
+	for _, c := range repaired {
+		_, _ = fmt.Fprintf(stdout, "legion-carry: PATCH REPAIRED: map %s: %s: stage 3 and the target side of the markers hold the target with the patch's change at each patched hunk where the target had your branch's line or already held the patch's change\n", c.MapID, refuse.Path(c.Path))
+	}
+	for _, c := range companions {
+		if c.Settled {
+			_, _ = fmt.Fprintf(stdout, "legion-carry: PATCH COMPANION: map %s: %s was settled by a settle rule (see the SETTLED line above), and the companion %s holds the patch's own conflict there to reconcile into the real file: its base (stage 1) is the patch preimage, index stage 2 your branch's input, and index stage 3, in jj the side whose label names the target, the patch postimage\n", c.Map, refuse.Path(c.Real), refuse.Path(c.Path))
+		} else {
+			_, _ = fmt.Fprintf(stdout, "legion-carry: PATCH COMPANION: map %s: %s keeps its final conflict with the target, and the companion %s holds the patch's own conflict there, with the clean hunks of both: its base (stage 1) is the patch preimage, index stage 2 your branch's input, and index stage 3, in jj the side whose label names the target, the patch postimage\n", c.Map, refuse.Path(c.Real), refuse.Path(c.Path))
+		}
+	}
 	_, _ = fmt.Fprintf(stdout, "legion-carry: CONFLICT: %d path(s) left for you to resolve:\n", len(merged.Conflicted))
 	for _, p := range merged.Conflicted {
 		_, _ = fmt.Fprintf(stdout, "  %s\n", refuse.Path(p))
@@ -170,13 +230,169 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 	return result, nil
 }
 
+// companionPrefix begins the name of each companion path: the first .legion-carry-patch-<n> at the
+// repository root, n = 0, 1, ..., that nothing holds.
+const companionPrefix = ".legion-carry-patch-"
+
+// addCompanions keeps, for each unresolved patch conflict, its native conflict at a companion path
+// beside the real path, where merged keeps the final conflict. Each companion takes the first
+// companionPrefix name that no entry of trees or of merged's tree, no unmerged path, no index
+// entry, no earlier companion and no entry of the work tree, ignored ones included, holds, so it
+// overwrites nothing.
+func addCompanions(ctx context.Context, co vcs.Checkout, unresolved []transform.PatchConflict, trees []string, merged gitx.MergeResult) (gitx.MergeResult, []vcs.Companion, error) {
+	if len(unresolved) == 0 {
+		return merged, nil, nil
+	}
+	r := co.Repo()
+	taken, err := takenNames(ctx, r, append(trees, merged.Tree), merged.Stages, unresolved)
+	if err != nil {
+		return merged, nil, err
+	}
+	empty, err := r.Line(ctx, "mktree")
+	if err != nil {
+		return merged, nil, err
+	}
+	var edits []gitx.Edit
+	companions := make([]vcs.Companion, 0, len(unresolved))
+	for _, c := range unresolved {
+		name, err := companionName(co.Root(), taken)
+		if err != nil {
+			return merged, nil, err
+		}
+		entry, stages, err := companionConflict(ctx, r, empty, name, c.Stages)
+		if err != nil {
+			return merged, nil, err
+		}
+		if entry != nil {
+			edits = append(edits, *entry)
+		}
+		settled := !slices.Contains(merged.Conflicted, c.Path)
+		merged.Stages = append(merged.Stages, stages...)
+		merged.Conflicted = append(merged.Conflicted, name)
+		companions = append(companions, vcs.Companion{Path: name, Real: c.Path, Map: c.MapID, Settled: settled})
+	}
+	if merged.Tree, err = r.EditTree(ctx, merged.Tree, edits); err != nil {
+		return merged, nil, err
+	}
+	merged.Clean = false
+	return merged, companions, nil
+}
+
+// takenNames holds the first path element of each entry of trees, of each unmerged path of stages
+// and of the unresolved conflicts, and, where the checkout has an index (git's, or a colocated jj
+// workspace's), of each index entry whose name can collide with companionPrefix.
+func takenNames(ctx context.Context, r *gitx.Repo, trees []string, stages []gitx.Stage, unresolved []transform.PatchConflict) (map[string]bool, error) {
+	taken := map[string]bool{}
+	add := func(p string) {
+		first, _, _ := strings.Cut(p, "/")
+		taken[first] = true
+	}
+	list := func(args ...string) error {
+		out, err := r.Run(ctx, nil, args...)
+		if err != nil {
+			return err
+		}
+		for p := range strings.SplitSeq(string(out), "\x00") {
+			if p != "" {
+				add(p)
+			}
+		}
+		return nil
+	}
+	listed := map[string]bool{}
+	for _, tree := range trees {
+		if listed[tree] {
+			continue
+		}
+		listed[tree] = true
+		if err := list("ls-tree", "-z", "--name-only", tree); err != nil {
+			return nil, err
+		}
+	}
+	if !r.JJ || r.Colocated {
+		if err := list("ls-files", "-z", "--", companionPrefix+"*"); err != nil {
+			return nil, err
+		}
+	}
+	for _, s := range stages {
+		add(s.Path)
+	}
+	for _, c := range unresolved {
+		add(c.Path)
+		for _, s := range c.Stages {
+			add(s.Path)
+		}
+	}
+	return taken, nil
+}
+
+// companionName reserves in taken and returns the first companionPrefix name that taken does not
+// hold and that has no entry in the work tree under root: a file, a directory or a symbolic link.
+func companionName(root string, taken map[string]bool) (string, error) {
+	for n := 0; ; n++ {
+		name := companionPrefix + strconv.Itoa(n)
+		if taken[name] {
+			continue
+		}
+		_, err := os.Lstat(filepath.Join(root, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			taken[name] = true
+			return name, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("look for %s in the work tree: %w", refuse.Path(name), err)
+		}
+	}
+}
+
+// companionConflict is the patch conflict of native, in git apply's numbering (1 the preimage, 2
+// your branch's input, 3 the patch postimage), merged at its original path from native's stages
+// and placed at path. git merge-tree merges three trees that hold that original path alone, so
+// its rename detection pairs it with no other while Git reads its own attributes, not those of
+// the associated real path, which may now be a whole shared file. The preimage is the base, the
+// postimage takes the target slot and the input the branch slot, each at its own mode, and a side
+// the native conflict lacks stays missing. It returns path's entry from that merge, the marker
+// file or the side a deletion conflict keeps (none where the merge holds none), and native in
+// merge-tree's numbering at path.
+func companionConflict(ctx context.Context, r *gitx.Repo, empty, path string, native []gitx.Stage) (*gitx.Edit, []gitx.Stage, error) {
+	original := native[0].Path
+	// slot is merge-tree's stage for each of git apply's.
+	slot := [4]int{1: 1, 2: 3, 3: 2}
+	trees := [3]string{empty, empty, empty}
+	stages := make([]gitx.Stage, 0, len(native))
+	for _, s := range native {
+		n := slot[s.Number]
+		tree, err := r.EditTree(ctx, empty, []gitx.Edit{{Path: s.Path, Mode: s.Mode, OID: s.OID}})
+		if err != nil {
+			return nil, nil, err
+		}
+		trees[n-1] = tree
+		stages = append(stages, gitx.Stage{Mode: s.Mode, OID: s.OID, Number: n, Path: path})
+	}
+	slices.SortFunc(stages, func(a, b gitx.Stage) int { return a.Number - b.Number })
+	merged, err := r.MergeTree(ctx, trees[0], trees[1], trees[2])
+	if err != nil {
+		return nil, nil, err
+	}
+	entries, err := r.LsTree(ctx, merged.Tree)
+	if err != nil {
+		return nil, nil, err
+	}
+	i := slices.IndexFunc(entries, func(e gitx.Entry) bool { return e.Path == original })
+	if i < 0 {
+		return nil, stages, nil
+	}
+	return &gitx.Edit{Path: path, Mode: entries[i].Mode, OID: entries[i].OID}, stages, nil
+}
+
 // baseTransformRefusal identifies a refusal while transforming B as a merge-base problem and
 // gives the branch author the carry to the move's parent, P, that clears it: B cannot take a map
 // that main took at P, so carrying to P first moves the merge base to a tree the map applies to.
 // When P cannot take the map either, no tree the map applies to exists, and only a merge by hand
 // carries the branch. A refusal of the map itself (unsupported-kind, go_decl_extract's invalid-map,
 // file_split's bad-move-map) is no tree's fault, and is returned as it is, as is a refusal of the
-// machine: no Bun on PATH for the specifier pass (no-bun).
+// machine: no Bun on PATH for the specifier pass (no-bun), or no Bazel tool for bazel_format
+// (no-bazel-tool).
 func baseTransformRefusal(ctx context.Context, co vcs.Checkout, base, head, upstream, target string, o Options, err error) error {
 	r := co.Repo()
 	var original *refuse.Refusal
@@ -184,7 +400,7 @@ func baseTransformRefusal(ctx context.Context, co vcs.Checkout, base, head, upst
 	if !mapped || !errors.As(err, &original) {
 		return fmt.Errorf("T(B), the merge base %s with the moves applied: %w", gitx.Short(base), err)
 	}
-	if original.Kind == "unsupported-kind" || original.Kind == "invalid-map" || original.Kind == "bad-move-map" || original.Kind == "no-bun" {
+	if original.Kind == "unsupported-kind" || original.Kind == "invalid-map" || original.Kind == "bad-move-map" || original.Kind == "no-bun" || original.Kind == "no-bazel-tool" {
 		return original
 	}
 	parent, parentErr := moveParent(ctx, r, base, upstream, m.ID)
@@ -197,7 +413,12 @@ func baseTransformRefusal(ctx context.Context, co vcs.Checkout, base, head, upst
 		refusal.Next = fmt.Sprintf("legion-carry cannot carry this branch across map %s, which %s itself does not take: %s", m.ID, gitx.Short(parent), co.Next(vcs.ByHand, vcs.Merge{Head: head, Upstream: upstream, Target: target}))
 		return &refusal
 	}
-	carry := "legion-carry -C " + vcs.ShellQuoted(co.Root())
+	refusal.Next = twoStepCarry(co.Root(), parent, o)
+	return &refusal
+}
+
+func twoStepCarry(root, parent string, o Options) string {
+	carry := "legion-carry -C " + vcs.ShellQuoted(root)
 	first := carry
 	if o.Base != "" {
 		first += " --base " + vcs.ShellQuoted(o.Base)
@@ -206,8 +427,7 @@ func baseTransformRefusal(ctx context.Context, co vcs.Checkout, base, head, upst
 	if o.Target != "" {
 		second += " " + vcs.ShellQuoted(o.Target)
 	}
-	refusal.Next = first + " " + gitx.Short(parent) + " && " + second
-	return &refusal
+	return first + " " + gitx.Short(parent) + " && " + second
 }
 
 func moveParent(ctx context.Context, r *gitx.Repo, base, upstream, mapID string) (string, error) {

@@ -34,6 +34,9 @@ UNDECLARED = {
     "cipher_test_time_unit": ("packages/envoy/cmd",),
     # Files `go run` executes by their paths, which no package compiles.
     "ignore": ("scripts/e2e/lib", "tools/moves/gosplit"),
+    # The native clock scenario, which .github/scripts/prove-carry-native-clock.sh builds with the
+    # host go; no Bazel target compiles it.
+    "nativeclock": ("tools/moves/cmd/legion-carry",),
     # The program that writes the proof serialization fixtures of internal/cipher/jws by hand
     # (bazel/test-inventory.sh says why).
     "recordproofs": ("packages/envoy/internal/cipher/jws",),

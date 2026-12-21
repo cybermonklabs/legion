@@ -7,7 +7,7 @@
 // remove what it made for itself, and exits non-zero.
 //
 //	legion-carry [-C <dir>] [--base <sha>] [--no-commit] [<target>]
-//	legion-carry apply [-C <dir>] <id> [<onto>]
+//	legion-carry apply [-C <dir>] [--kind-only] <id> [<onto>]
 //	legion-carry specifiers [-C <dir>] [<revision>] [-- <path>...]
 package main
 
@@ -120,7 +120,8 @@ Exit codes: 0 clean, 1 refused or failed before anything was written, 2 conflict
 }
 
 func newApply(dir *string, stdout, stderr io.Writer) *cobra.Command {
-	return &cobra.Command{
+	var kindOnly bool
+	cmd := &cobra.Command{
 		Use:   "apply <id> [<onto>]",
 		Short: "Apply a move's map to the checkout's head, or take main forward in a move by applying it to main's tree",
 		Long: `Apply the map tools/moves/registry/<id>/manifest.json, read from the checkout's head, to a
@@ -129,17 +130,22 @@ tree, and leave the result uncommitted for you to review and commit.
 With no <onto>, the map applies to the head's own tree: this is how a move pull request makes its
 moved files, after committing its map. With <onto> (main), the map applies to that commit's tree,
 the map's registry directory is kept, and the result is left as the merge of <onto> into the move
-(parents: the move, then <onto>): this is how a move takes main forward.`,
+(parents: the move, then <onto>): this is how a move takes main forward.
+
+For a resolved whole-file carry, --kind-only applies only the map's kind transform, without its
+patches or bazel_format. The resolved file already holds the patch choices the author kept.`,
 		Args: usageArgs(cobra.RangeArgs(1, 2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			onto := ""
 			if len(args) == 2 {
 				onto = args[1]
 			}
-			if err := apply(cmd.Context(), *dir, args[0], onto, stdout); err != nil {
+			if err := apply(cmd.Context(), *dir, args[0], onto, kindOnly, stdout); err != nil {
 				return finish(refuse.Print(stderr, err))
 			}
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&kindOnly, "kind-only", false, "split a resolved whole-file carry without applying patches or bazel_format")
+	return cmd
 }

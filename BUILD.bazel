@@ -13,6 +13,10 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:map_kind go_library go_library //bazel/go:defs.bzl
 # gazelle:map_kind go_test go_test //bazel/go:defs.bzl
 #
+# go_deps gives the v2 Go module to the gazelle Bazel module, but the repository config omits
+# its nested go.mod, so resolve this package through that module rather than a go_repository.
+# gazelle:resolve go github.com/bazel-contrib/bazel-gazelle/v2/rule @gazelle//v2/rule
+#
 # A package declares the build tags its Go files need: docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md.
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
@@ -58,10 +62,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The selector's base-worktree control reads the current rc as fixture input.
+# The selector's base-worktree control reads the current rc as fixture input, and the native carry
+# image check reads the checkout's Bazel configuration.
 exports_files(
     [".bazelrc"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
+    ],
 )
 
 # A file of CI's reach (.github/scripts/check-ci-images.sh): its oci.pull calls fetch the images a
@@ -69,7 +77,10 @@ exports_files(
 # keep
 exports_files(
     ["MODULE.bazel"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
+    ],
 )
 
 # What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
@@ -614,6 +625,18 @@ exports_files(
     ],
 )
 
+# The native carry image check reads the checkout's Bazel configuration; MODULE.bazel is exported
+# to it beside CI's reach above.
+# keep
+exports_files(
+    [
+        ".bazelversion",
+        "MODULE.bazel.lock",
+        "REPO.bazel",
+    ],
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
 # The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
 # list the harnesses of .github/scripts and the formal-model steps' installers read, and
 # fixturegit's pin of jj, which every test that runs the pinned jj reads.
@@ -622,6 +645,7 @@ exports_files(
     [".github/ci-tools.yaml"],
     visibility = [
         "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",

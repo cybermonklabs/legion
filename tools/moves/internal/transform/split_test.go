@@ -244,6 +244,12 @@ func TestSplitTransform(t *testing.T) {
 			{"a ** destination", "destination docs/** holds **", func(m *manifest.Manifest) { m.Destinations = []string{"docs/**"} }},
 			{"a glob destination that selects the shared file", "destination docs/*.md selects the shared file docs/guide.md",
 				func(m *manifest.Manifest) { m.Destinations = []string{"docs/*.md"} }},
+			// git's glob, which selects a destination's files, reads [!...] as a negated class and
+			// [[:lower:]] as a POSIX class; path.Match reads neither, so it matches no guide.md.
+			{"a negated-class destination that selects the shared file", "destination docs/[!e]*.md selects the shared file docs/guide.md",
+				func(m *manifest.Manifest) { m.Destinations = []string{"docs/[!e]*.md"} }},
+			{"a character-class destination that selects the shared file", "destination docs/[[:lower:]]uide.md selects the shared file docs/guide.md",
+				func(m *manifest.Manifest) { m.Destinations = []string{"docs/[[:lower:]]uide.md"} }},
 			{"a glob destination that is no pattern", "destination docs/entry-[ is no valid glob",
 				func(m *manifest.Manifest) { m.Destinations = []string{"docs/entry-["} }},
 		} {

@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  The worker image ships buildozer and buildifier beside `legion-carry`, built from the
+  tools module's selected versions. The image build uses those executables and its existing
+  Bazel launcher for a native carry check that moves a Go package under `internal/`, checks
+  its BUILD rule and visibility, and preserves the branch's edit.
+time: 2026-12-11T02:10:56Z
+custom:
+    Issue: INFRA-8350

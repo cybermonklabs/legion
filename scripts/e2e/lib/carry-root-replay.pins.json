@@ -1,0 +1,29 @@
+{
+  "P0": "e1d913cca477f8dc94e99aa99fec09691b0d4e78",
+  "main": "784822fc8c3a1025b2135ea8728517194354960e",
+  "Pprime": "840eca3303e3b9fca3306b744fac13a8f8a258a0",
+  "Pprime_tree": "d47266dbd6f5b5757077b9cdb22757d4100c270a",
+  "origin": "https://github.com/cybermonklabs/legion.git",
+  "folded_modules": [
+    "packages/envoy",
+    "packages/daemon",
+    "packages/envoy/infra",
+    "tools",
+    "scripts/nats-census"
+  ],
+  "root_module": "github.com/cybermonklabs/legion",
+  "evidence_variable": "CARRY_ROOT_REPLAY_EVIDENCE_DIR",
+  "fixture_ref_prefix": "legion/INFRA-8350.replay-",
+  "heads": {
+    "6106": "1f2687258a02f12562b54e8cc00339e2cb1b941f",
+    "7470": "f37961b8833f1b4f926b1e36be8eba07d48753b6",
+    "7722": "de2d84054ad16773eff1d16566fd12b01e85d0df",
+    "7733": "623fed244330870c7bdd5661f5c5ccbab541edc9",
+    "7782": "0cb9f0a26a4bc900a5d0d5252e3e066d2bd9505b",
+    "7807": "84a0953ceddcaa45b6533922aeb23efa45915330",
+    "7810": "f0627764a96abe3e38f54e657ee07a5c7de133e0",
+    "7812": "9ffbba3b9cfc4a0e7dad120a985f54f17d0a2bc2",
+    "7816": "40bdeb9a04580e816094960742d2c2aafa1d918b",
+    "7820": "85e368ef5661fe6dd15fa17353824b2ebe92a401"
+  }
+}

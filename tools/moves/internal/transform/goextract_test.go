@@ -272,18 +272,132 @@ var _ [2 - model.KindMark]struct{}
 	})
 
 	t.Run("without aliases every reference moves to the destination", func(t *testing.T) {
-		r, dir, tree := repo(t, modelFiles())
+		// The analysis types package wait as a package with no members, so a value received
+		// through wait.Receive and the type wait.Queue are invalid there: go/types records no use
+		// of the type such a value is asserted to, nor of wait.Queue's type argument.
+		files := modelFiles()
+		files["internal/wait/wait.go"] = `// Package wait waits for values on channels.
+package wait
+
+// Sent is the value a channel delivered.
+type Sent struct{ Frame any }
+
+// Receive waits for the next value of ch.
+func Receive[T any](ch <-chan T) Sent { return Sent{Frame: <-ch} }
+
+// Queue holds values in arrival order.
+type Queue[T any] struct{ Items []T }
+`
+		files[modelDir+"/model.go"] = strings.Replace(modelGo, "\t\"fmt\"\n", "\t\"fmt\"\n\n\t\"example.com/m/internal/wait\"\n", 1) + `
+// Pending queues anchors.
+var Pending wait.Queue[Anchor]
+
+// NextAnchor is the anchor ch delivers next, if it is one.
+func NextAnchor(ch <-chan any) (Anchor, bool) {
+	sent := wait.Receive(ch)
+	anchor, ok := sent.Frame.(Anchor)
+	return anchor, ok
+}
+
+// NextKind is the kind ch delivers next.
+func NextKind(ch <-chan any) Kind { return wait.Receive(ch).Frame.(Kind) }
+
+// NextInput is the anchor input ch delivers next.
+func NextInput(ch <-chan any) *AnchorInput { return wait.Receive(ch).Frame.(*AnchorInput) }
+
+// KindName names the kind of value ch delivers next.
+func KindName(ch <-chan any) string {
+	switch wait.Receive(ch).Frame.(type) {
+	case Kind:
+		return "kind"
+	}
+	return "other"
+}
+
+// OwnKind reports whether ch delivers a value of its own Kind type next.
+func OwnKind(ch <-chan any) bool {
+	type Kind string
+	_, own := wait.Receive(ch).Frame.(Kind)
+	return own
+}
+`
+		files[modelDir+"/other_test.go"] = `package model
+
+import (
+	"testing"
+
+	"example.com/m/internal/wait"
+)
+
+func TestDescribe(t *testing.T) {
+	_ = Describe(Anchor{Version: 2})
+	_ = Unmoved{}
+}
+
+type liveConn struct{ frames chan any }
+
+func (c *liveConn) anchorSent(t *testing.T) Anchor {
+	t.Helper()
+	sent := wait.Receive(c.frames)
+	anchor, ok := sent.Frame.(Anchor)
+	if !ok {
+		t.Fatalf("sent %T, want an anchor", sent.Frame)
+	}
+	return anchor
+}
+
+func (c *liveConn) anchorsSent() []Anchor { return wait.Receive(c.frames).Frame.([]Anchor) }
+
+func ownAnchor[Anchor any](c *liveConn) bool {
+	_, own := wait.Receive(c.frames).Frame.(Anchor)
+	return own
+}
+
+func TestReceived(t *testing.T) {
+	c := &liveConn{frames: make(chan any, 4)}
+	c.frames <- Anchor{Version: 1}
+	c.frames <- []Anchor{{Version: 2}}
+	c.frames <- KindMark
+	c.frames <- 3
+	if got := c.anchorSent(t); got.Version != 1 {
+		t.Fatalf("anchorSent = %v, want version 1", got)
+	}
+	if got := c.anchorsSent(); len(got) != 1 || got[0].Version != 2 {
+		t.Fatalf("anchorsSent = %v, want one anchor of version 2", got)
+	}
+	switch sent := wait.Receive(c.frames).Frame.(type) {
+	case Kind:
+		queued := wait.Queue[Kind]{Items: []Kind{sent}}
+		if queued.Items[0] != KindMark {
+			t.Fatalf("queued %v, want KindMark", queued.Items)
+		}
+	default:
+		t.Fatalf("sent %T, want a kind", sent)
+	}
+	if !ownAnchor[int](c) {
+		t.Fatal("ownAnchor[int] = false for an int")
+	}
+}
+`
+		r, dir, tree := repo(t, files)
 		got, err := transform.Apply(ctx, r, tree, anchorsMap(false))
 		if err != nil {
 			t.Fatal(err)
 		}
 		model := testrepo.Show(t, dir, got, modelDir+"/model.go") + "\n"
 		gofmtClean(t, modelDir+"/model.go", model)
-		testrepo.Contains(t, modelDir+"/model.go", model, `"example.com/m/wire/anchors"`, "func Describe(a anchors.Anchor) string", "type Unmoved struct")
+		testrepo.Contains(t, modelDir+"/model.go", model, `"example.com/m/wire/anchors"`, "func Describe(a anchors.Anchor) string", "type Unmoved struct",
+			"var Pending wait.Queue[anchors.Anchor]\n", "anchor, ok := sent.Frame.(anchors.Anchor)\n",
+			"wait.Receive(ch).Frame.(anchors.Kind)", "wait.Receive(ch).Frame.(*anchors.AnchorInput)",
+			"\tcase anchors.Kind:\n", "\ttype Kind string\n\t_, own := wait.Receive(ch).Frame.(Kind)\n")
 		lacks(t, modelDir+"/model.go", model, "go:fix", "type Anchor", "func DecodeAnchor", "KindMark")
 		other := testrepo.Show(t, dir, got, modelDir+"/other_test.go") + "\n"
 		gofmtClean(t, modelDir+"/other_test.go", other)
-		testrepo.Contains(t, modelDir+"/other_test.go", other, `"example.com/m/wire/anchors"`, "Describe(anchors.Anchor{Version: 2})", "_ = Unmoved{}")
+		testrepo.Contains(t, modelDir+"/other_test.go", other, `"example.com/m/wire/anchors"`, "Describe(anchors.Anchor{Version: 2})", "_ = Unmoved{}",
+			"anchor, ok := sent.Frame.(anchors.Anchor)\n",
+			"wait.Receive(c.frames).Frame.([]anchors.Anchor)",
+			"func ownAnchor[Anchor any](c *liveConn) bool {\n\t_, own := wait.Receive(c.frames).Frame.(Anchor)\n",
+			"\tcase anchors.Kind:\n\t\tqueued := wait.Queue[anchors.Kind]{Items: []anchors.Kind{sent}}\n")
 		external := testrepo.Show(t, dir, got, modelDir+"/external_test.go") + "\n"
 		gofmtClean(t, modelDir+"/external_test.go", external)
 		testrepo.Contains(t, modelDir+"/external_test.go", external, `"example.com/m/internal/model"`, `"example.com/m/wire/anchors"`, "_ = anchors.Anchor{}", "_ = model.Unmoved{}")
@@ -292,7 +406,7 @@ var _ [2 - model.KindMark]struct{}
 		testrepo.Contains(t, "api/api.go", api, `"example.com/m/internal/model"`, `"example.com/m/wire/anchors"`,
 			`anchors.First(anchors.NewAnchors("a", "b"))`, "var Mark = anchors.KindMark", "func Decode(data []byte) (anchors.Anchor, error)",
 			"err := anchors.DecodeAnchor(data, &a)", "anchors.Box[anchors.AnchorInput]{}", "var Kept = model.Unmoved{}")
-		sameBlobs(t, dir, tree, got, "go.mod")
+		sameBlobs(t, dir, tree, got, "go.mod", "internal/wait/wait.go")
 		testrepo.GoBuildVet(t, testrepo.CheckoutTree(t, dir, got))
 
 		again, err := transform.Apply(ctx, r, got, anchorsMap(false))
@@ -702,10 +816,16 @@ func TestGoExtractRefusalKindsNameOffendingLines(t *testing.T) {
 		files["go.mod"] = "module example.com/m\n\ngo 1.27\n"
 		return files
 	}
+	// The analysis types package wait as one with no members, so go/types visits no key of a
+	// wait.Table literal: legion-carry can neither tell whether a bare key names a field or a
+	// value, nor bind a name inside a function literal in a key.
+	const waitTable = "package wait\n\n// Table maps kinds to names.\ntype Table map[int]string\n"
+	kindMark := extractMap(nil, nil, false)
+	kindMark.Consts = []string{"KindMark"}
 	for _, tc := range []struct {
-		name, kind, subject string
-		files               map[string]string
-		m                   manifest.Manifest
+		name, kind, subject, reason string
+		files                       map[string]string
+		m                           manifest.Manifest
 	}{
 		{
 			name: "cgo", kind: "cgo", subject: modelDir + "/model.go:5",
@@ -758,11 +878,33 @@ func TestGoExtractRefusalKindsNameOffendingLines(t *testing.T) {
 			files: base(map[string]string{modelDir + "/model.go": "package model\n\nimport \"io\"\n\ntype Anchor struct{}\nfunc (Anchor) label() string { return \"anchor\" }\nfunc Check() { _ = io.Discard.label }\n"}),
 			m:     extractMap([]string{"Anchor"}, nil, true),
 		},
+		{
+			name: "literal key of an unread type", kind: "unresolved-reference", subject: modelDir + "/model.go:9", reason: "Names uses KindMark as the key of a literal",
+			files: base(map[string]string{
+				"internal/wait/wait.go": waitTable,
+				modelDir + "/model.go":  "package model\n\nimport \"example.com/m/internal/wait\"\n\n// KindMark is the mark kind.\nconst KindMark = 1\n\n// Names names the kinds.\nvar Names = wait.Table{KindMark: \"mark\"}\n",
+			}),
+			m: kindMark,
+		},
+		{
+			name: "name in an unchecked function literal", kind: "unresolved-reference", subject: modelDir + "/model.go:9", reason: "Names uses KindMark inside a function literal",
+			files: base(map[string]string{
+				"internal/wait/wait.go": waitTable,
+				modelDir + "/model.go":  "package model\n\nimport \"example.com/m/internal/wait\"\n\n// KindMark is the mark kind.\nconst KindMark = 1\n\n// Names names the kinds.\nvar Names = wait.Table{func() int { return KindMark }(): \"mark\"}\n",
+			}),
+			m: kindMark,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, _, tree := repo(t, tc.files)
-			_, err := transform.Apply(context.Background(), r, tree, tc.m)
-			refusedAs(t, err, tc.kind, tc.subject)
+			got, err := transform.Apply(context.Background(), r, tree, tc.m)
+			refusal := refusedAs(t, err, tc.kind, tc.subject)
+			if !strings.Contains(refusal.Reason, tc.reason) {
+				t.Fatalf("the refusal does not say %q: %v", tc.reason, refusal)
+			}
+			if got != "" {
+				t.Fatalf("Apply = %s with its refusal; want no tree", got)
+			}
 		})
 	}
 }
