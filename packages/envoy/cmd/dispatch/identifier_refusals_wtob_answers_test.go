@@ -1076,13 +1076,19 @@ const (
 func (p wtobPatterns) has(pattern wtobPatterns) bool { return p&pattern != 0 }
 
 // wtobContractWant is the write_recipients value of the positive value contract for B's write
-// answer, never read from that answer: the case's fixture recipients where the fixture fixes them,
-// otherwise the rows B stored for the write, in the order writeRecipients adds items
-// (api/write_recipients.go:265-293): per event, its routed sessions (wtobRoutedSessions,
-// outbox/write_recipients.go:102), its recorded attempts, then its person inbox. It names the
-// captured pattern the value is, among the v1 patterns and those admits holds.
+// answer, never read from that answer: the case's fixture recipients or its prediction from its
+// inputs (wtobPredictedWant); a case that gives neither still takes the rows B stored for the write,
+// in the order writeRecipients adds items (api/write_recipients.go:265-293): per event, its routed
+// sessions (wtobRoutedSessions, outbox/write_recipients.go:102), its recorded attempts, then its
+// person inbox. It names the captured pattern the value is, among the v1 patterns and those admits
+// holds.
 func wtobContractWant(c *identifierWToBCase, admits wtobPatterns) (expectedWriteRecipients, string, error) {
-	if want, ok := wtobFixtureRecipients(c); ok {
+	_, fixed := wtobFixtureRecipients(c)
+	if _, predicted := c.Fixture.Predicted[c.Answer]; fixed || predicted {
+		want, err := wtobPredictedWant(c)
+		if err != nil {
+			return want, "", err
+		}
 		pattern, err := wtobContractPattern(c, want, admits)
 		return want, pattern, err
 	}
