@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
@@ -114,8 +115,9 @@ func TestRemoteAnthropic(t *testing.T) {
 			if len(res.WindowItems) != 1 || res.WindowItems[0].Role != event.RoleUser || res.WindowItems[0].Type != event.ItemMessage || len(res.WindowItems[0].Content) != 1 {
 				t.Fatalf("expected one readable user message, got %+v", res.WindowItems)
 			}
-			if text := res.WindowItems[0].Content[0].Text; !strings.HasPrefix(text, "Context replaced.") || !strings.Contains(text, "is a compaction summary") || !strings.Contains(text, block.Content) {
-				t.Errorf("readable opening is missing its lead-in or the provider's full summary")
+			if text := res.WindowItems[0].Content[0].Text; !strings.HasPrefix(text, "Context replaced.") ||
+				!strings.Contains(text, "is a compaction summary") || strings.Contains(text, "handoff document") || !strings.Contains(text, block.Content) {
+				t.Errorf("readable opening did not use the compaction lead-in and the provider's full summary")
 			}
 			want := event.ProviderRef{Provider: "gateway", API: string(api), ModelID: "configured-alias", ServedModel: "claude-sonnet-5", APIVersion: "route-version", Betas: []string{"compact-2026-09-04"}}
 			if api == agentloop.AzureAnthropic {
@@ -169,32 +171,44 @@ func TestRemoteFallsThrough(t *testing.T) {
 
 func TestRemoteUnavailable(t *testing.T) {
 	t.Parallel()
+	own := &event.ProviderRef{Provider: "p", API: string(agentloop.OpenAIResponses), ModelID: "m1"}
 	for _, tc := range []struct {
 		name                  string
 		api                   agentloop.Kind
 		enabled               bool
 		window, limit, normal int
-		opening               agentloop.Kind
+		opening               *event.Checkpoint
 		why                   string
 	}{
-		{"not enabled", agentloop.OpenAIResponses, false, 0, 32000, 4096, "", "not enabled"},
-		{"chat completions", agentloop.OpenAIChat, true, 0, 32000, 4096, "", "openai-chat"},
-		{"window too small", agentloop.AnthropicMessages, true, 1, 0, 4096, "", "context window"},
-		{"model output cap too low", agentloop.OpenAIResponses, true, 0, 19999, 32000, "", "20000"},
-		{"unknown model output cap", agentloop.OpenAIResponses, true, 0, 0, 4096, "", "output limit is unknown"},
-		{"exactly fits the window", agentloop.AnthropicMessages, true, 2, 0, 4096, "", ""},
-		{"exactly meets the minimum", agentloop.OpenAIResponses, true, 0, 20000, 4096, "", ""},
-		{"after a Responses compaction", agentloop.OpenAIResponses, true, 0, 20000, 4096, agentloop.OpenAIResponses, "Responses compaction"},
-		{"after an Anthropic compaction", agentloop.OpenAIResponses, true, 0, 20000, 4096, agentloop.AnthropicMessages, ""},
-		{"Anthropic after a Responses compaction", agentloop.AnthropicMessages, true, 0, 0, 4096, agentloop.OpenAIResponses, ""},
+		{"not enabled", agentloop.OpenAIResponses, false, 0, 32000, 4096, nil, "not enabled"},
+		{"chat completions", agentloop.OpenAIChat, true, 0, 32000, 4096, nil, "openai-chat"},
+		{"window too small", agentloop.AnthropicMessages, true, 1, 0, 4096, nil, "context window"},
+		{"model output cap too low", agentloop.OpenAIResponses, true, 0, 19999, 32000, nil, "20000"},
+		{"unknown model output cap", agentloop.OpenAIResponses, true, 0, 0, 4096, nil, "output limit is unknown"},
+		{"exactly fits the window", agentloop.AnthropicMessages, true, 2, 0, 4096, nil, ""},
+		{"exactly meets the minimum", agentloop.OpenAIResponses, true, 0, 20000, 4096, nil, ""},
+		{"after this model's Responses compaction", agentloop.OpenAIResponses, true, 0, 20000, 4096,
+			&event.Checkpoint{Method: event.MethodRemote, Provider: own}, "Responses compaction"},
+		{"after a copied Responses opening", agentloop.OpenAIResponses, true, 0, 20000, 4096,
+			&event.Checkpoint{Method: event.MethodOpen, OpensWith: event.MethodRemote, Provider: own}, "Responses compaction"},
+		{"after another model's Responses compaction", agentloop.OpenAIResponses, true, 0, 20000, 4096,
+			&event.Checkpoint{Method: event.MethodRemote, Provider: &event.ProviderRef{Provider: "p", API: string(agentloop.OpenAIResponses), ModelID: "m2"}}, ""},
+		{"after another provider's Responses compaction", agentloop.OpenAIResponses, true, 0, 20000, 4096,
+			&event.Checkpoint{Method: event.MethodRemote, Provider: &event.ProviderRef{Provider: "other", API: string(agentloop.OpenAIResponses), ModelID: "m1"}}, ""},
+		{"after a remote checkpoint with no provider", agentloop.OpenAIResponses, true, 0, 20000, 4096,
+			&event.Checkpoint{Method: event.MethodRemote}, ""},
+		{"after an Anthropic compaction", agentloop.OpenAIResponses, true, 0, 20000, 4096,
+			&event.Checkpoint{Method: event.MethodRemote, Provider: &event.ProviderRef{Provider: "p", API: string(agentloop.AnthropicMessages), ModelID: "m1"}}, ""},
+		{"Anthropic after a Responses compaction", agentloop.AnthropicMessages, true, 0, 0, 4096,
+			&event.Checkpoint{Method: event.MethodRemote, Provider: own}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			in := Input{Model: modelcall.Route{Model: agentloop.Model{Endpoint: agentloop.Endpoint{Kind: tc.api}},
+			in := Input{Model: modelcall.Route{
+				Route: agentdef.Route{Provider: "p", Model: "m1"},
+				Model: agentloop.Model{ID: "m1", Endpoint: agentloop.Endpoint{Kind: tc.api}},
 				Entry: agentdef.ModelEntry{RemoteCompaction: tc.enabled, ContextWindow: tc.window, OutputLimit: tc.limit}},
+				Source: reqctx.Window{Checkpoint: tc.opening},
 				Window: modelcall.Request{System: "12345678", OutputTokens: tc.normal}}
-			if tc.opening != "" {
-				in.Source.Checkpoint = &event.Checkpoint{Method: event.MethodRemote, Provider: &event.ProviderRef{API: string(tc.opening)}}
-			}
 			ok, why := NewRemote().Available(in)
 			if ok != (tc.why == "") || (ok && why != "") || !strings.Contains(why, tc.why) {
 				t.Errorf("Available = %t, %q; want reason containing %q", ok, why, tc.why)

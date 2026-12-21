@@ -35,10 +35,13 @@ func (remote) Available(in Input) (bool, string) {
 		case limit == 0 && in.Window.OutputTokens < minimum:
 			return false, fmt.Sprintf("the model's output limit is unknown and the configured limit of %d is below the Responses compaction minimum of %d", in.Window.OutputTokens, minimum)
 		}
-		if cp := in.Source.Checkpoint; cp != nil && cp.RemoteItem() && cp.Provider != nil && cp.Provider.API == string(agentloop.OpenAIResponses) {
-			// The native request does not count the readable opening that a second Responses
-			// checkpoint would copy. Repeating this would grow the checkpoint with session age.
-			return false, "the window opens with a Responses compaction, whose readable items a second one would copy"
+		if cp := in.Source.Checkpoint; cp != nil {
+			target := reqctx.Target{Provider: in.Model.Provider, API: api, Model: in.Model.Model.ID}
+			if native, _ := reqctx.Readable(*cp, target); native {
+				// This route replays the provider item without counting its readable opening.
+				// Copying that opening into successive checkpoints would grow it with session age.
+				return false, "the window opens with this model's Responses compaction, whose readable items a second one would copy"
+			}
 		}
 	case agentloop.AnthropicMessages, agentloop.AzureAnthropic:
 	default:
