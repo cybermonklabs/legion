@@ -235,9 +235,9 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 	})
 }
 
-// pageStatementWrite runs a write once, as the statement page starts on its pool, on another
-// connection of that pool, after which the write has committed: a write between a search's count
-// statement and its page statement.
+// pageStatementWrite runs a write once, as the statement page starts on its pool, alone or in a
+// batch (queryWithin), on another connection of that pool, after which the write has committed: a
+// write between a search's count statement and its page statement.
 type pageStatementWrite struct {
 	mu    sync.Mutex
 	page  string
@@ -259,19 +259,35 @@ func (h *pageStatementWrite) armed() bool {
 }
 
 func (h *pageStatementWrite) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	h.started(data.SQL)
+	return ctx
+}
+
+func (h *pageStatementWrite) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (h *pageStatementWrite) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		h.started(queued.SQL)
+	}
+	return ctx
+}
+
+func (h *pageStatementWrite) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (h *pageStatementWrite) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// started runs the armed write where sql is the page statement's.
+func (h *pageStatementWrite) started(sql string) {
 	h.mu.Lock()
 	var write func()
-	if h.write != nil && data.SQL == h.page {
+	if h.write != nil && sql == h.page {
 		write, h.write = h.write, nil
 	}
 	h.mu.Unlock()
 	if write != nil {
 		write()
 	}
-	return ctx
 }
-
-func (h *pageStatementWrite) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // searchResultIDs is each result of response as kind/id, in its order.
 func searchResultIDs(response displaymodel.SearchResponse) []string {

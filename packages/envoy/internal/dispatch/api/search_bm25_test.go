@@ -819,8 +819,8 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 		t.Fatalf("begin the control's transaction: %v", err)
 	}
 	defer func() { _ = control.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := control.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
-		t.Fatalf("set the control's BM25 plan settings: %v", err)
+	if _, err := control.Exec(ctx, searchBM25ReadPlanSettings+"; "+searchDeadlineSetting(time.Minute)); err != nil {
+		t.Fatalf("set the control's BM25 plan settings and its bound's end: %v", err)
 	}
 	body = answer(t, control, committed.Key)
 	_ = control.Rollback(context.Background())
