@@ -111,6 +111,7 @@ func TestLegionTreeGolden(t *testing.T) {
 }
 
 func TestLegionRejectsIssueStatusWrites(t *testing.T) {
+	// Not parallel: it sets LEGION_DAEMON_URL for the whole process (t.Setenv).
 	daemon := clitest.NewRecorder(t)
 	t.Setenv("LEGION_DAEMON_URL", daemon.URL())
 	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
