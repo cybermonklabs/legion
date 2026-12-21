@@ -176,3 +176,31 @@ func TestJobRefusesDeepFamiliesWithOrWithoutAnExhaustiveProfile(t *testing.T) {
 		})
 	}
 }
+
+// A Job may run the inductive stage, which needs inductive bounds at the depth: it runs that stage
+// with one CPU and memory for the inductive heap.
+func TestJobRunsTheInductiveStage(t *testing.T) {
+	catalog := strings.Replace(ciCatalog(), `{"name":"mutex","kind":"hold"}`, `{"name":"mutex","kind":"hold"},{"name":"proved","kind":"hold","stage":"inductive","depths":["ci"]}`, 1)
+	catalog = strings.Replace(catalog, `"ci":{"limit":"1m",`, `"ci":{"limit":"1m","inductive":{"invariant":"strong"},`, 1)
+	root := ciRepo(t, catalog)
+	if err := os.WriteFile(filepath.Join(root, "model/lock.qnt"), []byte("module lock { invariant mutex = true val proved = true val strong = true }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"job", "lock", "--image", buildjob.Image, "--commit", strings.Repeat("a", 40), "--stage"}
+	var stdout, stderr bytes.Buffer
+	if code := execute(root, append(slices.Clone(args), "inductive", "--depth", "ci"), &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("exit %d: %s", code, &stderr)
+	}
+	var job map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &job); err != nil {
+		t.Fatal(err)
+	}
+	container := job["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	script := container["command"].([]any)[2].(string)
+	resources := container["resources"].(map[string]any)["limits"].(map[string]any)
+	if !strings.Contains(script, `exec /scratch/models run "$2" --depth "$3" --stage inductive --jobs 1`) || resources["cpu"] != "1" || resources["memory"] != "5121Mi" {
+		t.Fatalf("script %q, resources %v", script, resources)
+	}
+	command(t, root, append(slices.Clone(args), "inductive", "--depth", "deep"), 2, "", "job: select a Quint model with an inductive check at this depth\n")
+	command(t, root, append(slices.Clone(args), "simulate", "--depth", "ci"), 2, "", "job: --stage must be exhaustive or inductive\n")
+}

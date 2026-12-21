@@ -83,8 +83,18 @@ func HasFamilyAt(m manifest.Model, depth string) bool {
 }
 
 func (m Model) NeedsJava(depth string) bool {
-	return m.RunsFamilies(depth) || (m.Kind == "quint" && m.Depths[depth].Exhaustive != nil && slices.Contains(m.Stages, "exhaustive") &&
+	return m.RunsFamilies(depth) || m.RunsInductive(depth) || (m.Kind == "quint" && m.Depths[depth].Exhaustive != nil && slices.Contains(m.Stages, "exhaustive") &&
 		slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.ChecksAt(depth) && p.ChecksStage("exhaustive") }))
+}
+
+// RunsInductive reports whether the run checks a selected inductive hold at depth with Apalache: in
+// the inductive stage, or, where the run selects exhaustive, the inductive baseline alone, which
+// the TLC searches of the hold's faults read as their base.
+func (m Model) RunsInductive(depth string) bool {
+	d := m.Depths[depth]
+	return m.Kind == "quint" && d.Inductive != nil &&
+		(slices.Contains(m.Stages, "inductive") || d.Exhaustive != nil && slices.Contains(m.Stages, "exhaustive")) &&
+		slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.ChecksAt(depth) && p.ChecksStage("inductive") })
 }
 
 func (m Model) RunsFamilies(depth string) bool {

@@ -11,6 +11,7 @@
       "quint": { "main": "fixture.qnt", "module": "fixture", "tests": ["fixture.qnt"] },
       "properties": [
         { "name": "mutex", "kind": "hold" },
+        { "name": "mutexProved", "kind": "hold", "stage": "inductive" },
         { "name": "bothEntered", "kind": "witness" },
         { "name": "lockAgrees", "kind": "hold", "go_test": "replay" }
       ],
@@ -27,17 +28,24 @@
           "name": "acquire-without-guard",
           "patch": "tests/models/fixture/faults/acquire-without-guard.patch",
           "violates": "mutex"
+        },
+        {
+          "name": "acquire-without-guard-proved",
+          "patch": "tests/models/fixture/faults/acquire-without-guard.patch",
+          "violates": "mutexProved"
         }
       ],
       "depths": {
         "ci": {
           "limit": "1m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 12 },
-          "exhaustive": { "workers": 1, "heap": "2G" }
+          "exhaustive": { "workers": 1, "heap": "2G" },
+          "inductive": { "invariant": "mutexInductive", "timeout": "1m", "faults": false }
         },
         "deep": {
-          "simulate": { "samples": 200000, "steps": 30 },
-          "exhaustive": { "workers": 2, "heap": "4G" }
+          "simulate": { "samples": 200000, "steps": 30, "timeout": "5m" },
+          "exhaustive": { "workers": 2, "heap": "4G" },
+          "inductive": { "invariant": "mutexInductive", "timeout": "5m" }
         }
       },
       "inputs": []

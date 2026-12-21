@@ -16,7 +16,8 @@ type faultModule struct {
 	faults  []manifest.Fault // In manifest order.
 }
 
-// newFaultModule takes each selected fault that a patch would run in simulate.
+// newFaultModule takes each selected fault that a patch would run in simulate and the module may
+// decide (manifest.FaultModuleDecides).
 func (s *session) newFaultModule(ctx context.Context, m manifest.Model, d manifest.Depth, props []manifest.Property) (*faultModule, error) {
 	if d.Faults == nil || d.Simulate == nil {
 		return nil, nil
@@ -24,7 +25,7 @@ func (s *session) newFaultModule(ctx context.Context, m manifest.Model, d manife
 	var faults []manifest.Fault
 	for _, f := range m.Faults {
 		if slices.ContainsFunc(props, func(p manifest.Property) bool {
-			return p.Name == f.Violates && manifest.SimulatesFault(p, f)
+			return p.Name == f.Violates && manifest.FaultModuleDecides(p, f)
 		}) {
 			faults = append(faults, f)
 		}
@@ -32,7 +33,7 @@ func (s *session) newFaultModule(ctx context.Context, m manifest.Model, d manife
 	if len(faults) == 0 {
 		return nil, nil
 	}
-	q, err := s.newSearch(ctx, m, "simulate", manifest.Search{Main: d.Faults.Main, Module: d.Faults.Module, Seed: d.Simulate.Seed, Samples: d.Faults.Samples, Steps: d.Faults.Steps})
+	q, err := s.newSearch(ctx, m, "simulate", manifest.Search{Main: d.Faults.Main, Module: d.Faults.Module, Seed: d.Simulate.Seed, Samples: d.Faults.Samples, Steps: d.Faults.Steps, Timeout: d.Simulate.Timeout})
 	if err != nil {
 		return nil, err
 	}

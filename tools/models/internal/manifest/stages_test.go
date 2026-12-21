@@ -12,15 +12,15 @@ func TestPropertyAndFaultStages(t *testing.T) {
 	for _, field := range []string{"property", "fault"} {
 		t.Run(field, func(t *testing.T) {
 			f := newFixture(t)
-			item, path := f.prop(0), "properties[0].stage"
+			item, path, reason := f.prop(0), "properties[0].stage", "expected simulate, exhaustive or inductive"
 			if field == "fault" {
-				item, path = f.fault(), "faults[0].stage"
+				item, path, reason = f.fault(), "faults[0].stage", "expected simulate or exhaustive"
 			}
 			item["stage"] = "exhaustive"
 			f.valid(1)
 			for _, invalid := range []any{"deep", "", nil, 1} {
 				item["stage"] = invalid
-				f.refused(path, "expected simulate or exhaustive")
+				f.refused(path, reason)
 			}
 		})
 	}
@@ -77,7 +77,7 @@ func TestGoPropertiesAndFaultsCannotNameSearchStages(t *testing.T) {
 		f.prop(0)["go_test"] = "replay"
 		if target == "property" {
 			f.prop(0)["stage"] = "simulate"
-			f.refused("properties[0].stage", "expected simulate or exhaustive")
+			f.refused("properties[0].stage", "expected simulate, exhaustive or inductive")
 		} else {
 			f.fault()["stage"] = "simulate"
 			f.refused("faults[0].stage", "a Go property runs in go-tests")

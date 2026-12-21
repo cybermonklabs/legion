@@ -26,5 +26,9 @@ module fixture {
   invariant mutex = holders.size() <= 1
   observation bothEntered = entered == CLIENTS
 
+  val TypeOK = holders.in(CLIENTS.powerset()) and entered.in(CLIENTS.powerset())
+  val mutexProved = mutex
+  val mutexInductive = TypeOK and holders.subseteq(entered) and holders.size() <= 1
+
   run lockTest = init.then(acquire("a")).then(release("a")).then(acquire("b")).expect(mutex and bothEntered)
 }

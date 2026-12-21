@@ -20,14 +20,14 @@ func newJob(dir string, stdout io.Writer) *cobra.Command {
 	var opts buildjob.Options
 	var stage string
 	var selectors, labels []string
-	cmd := &cobra.Command{Use: "job MODEL", Short: "Print an exhaustive-stage Kubernetes Job",
-		Long: "Print an exhaustive-stage Kubernetes Job. Example --image: " + buildjob.Image,
+	cmd := &cobra.Command{Use: "job MODEL", Short: "Print a Kubernetes Job for the exhaustive or inductive stage",
+		Long: "Print a Kubernetes Job for the exhaustive or inductive stage. Example --image: " + buildjob.Image,
 		Args: usageArgs(cobra.ExactArgs(1)), RunE: func(cmd *cobra.Command, args []string) error {
 			return writeJob(cmd, dir, stdout, args[0], opts, stage, selectors, labels)
 		}}
 	flags := cmd.Flags()
 	flags.StringVar(&opts.Depth, "depth", "", "depth profile: ci or deep")
-	flags.StringVar(&stage, "stage", "", "stage to run: exhaustive")
+	flags.StringVar(&stage, "stage", "", "stage to run: exhaustive or inductive")
 	flags.StringVar(&opts.Image, "image", "", "Debian or Ubuntu image (pin by digest)")
 	flags.StringVar(&opts.Commit, "commit", "", "full commit SHA (defaults to HEAD)")
 	flags.StringArrayVar(&selectors, "node-selector", nil, "pod node selector KEY=VALUE (repeatable)")
@@ -45,9 +45,10 @@ func writeJob(cmd *cobra.Command, dir string, stdout io.Writer, id string, opts 
 	if err := selection.CheckDepth("job", opts.Depth); err != nil {
 		return err
 	}
-	if stage != "exhaustive" {
-		return refuse("--stage must be exhaustive")
+	if stage != "exhaustive" && stage != "inductive" {
+		return refuse("--stage must be exhaustive or inductive")
 	}
+	opts.Stage = stage
 	if opts.Image == "" {
 		return refuse("--image is required")
 	}
@@ -69,14 +70,14 @@ func writeJob(cmd *cobra.Command, dir string, stdout io.Writer, id string, opts 
 	models := catalog.Models()
 	i := slices.IndexFunc(models, func(m manifest.Model) bool { return m.ID == id })
 	if i < 0 || models[i].Kind != "quint" {
-		return refuse("select a Quint model with an exhaustive check at this depth")
+		return refuse("select a Quint model with an " + stage + " check at this depth")
 	}
 	model := selection.Model{Model: models[i], Stages: []string{stage}}
 	if model.RunsFamilies(opts.Depth) {
 		return refuse("families run in " + selection.FamilyCIRoute)
 	}
-	if model.Depths[opts.Depth].Exhaustive == nil {
-		return refuse("select a Quint model with an exhaustive check at this depth")
+	if stage == "exhaustive" && model.Depths[opts.Depth].Exhaustive == nil || stage == "inductive" && model.Depths[opts.Depth].Inductive == nil {
+		return refuse("select a Quint model with an " + stage + " check at this depth")
 	}
 	if !explicitCommit {
 		out, err := selection.Git(ctx, root, "rev-parse", "HEAD")
