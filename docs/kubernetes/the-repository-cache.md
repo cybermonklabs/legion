@@ -153,7 +153,8 @@ at the first sweep after the upgrade, one whose first mark is less than one rete
 one none of whose marks is a time is annotated with that sweep's time and loses the old annotation, so it is kept one retention, and the sweep logs a warning naming the cache and each value (`repository cache carries no mark that is a time`).
 A cache that a live record names loses the old annotation at that sweep.
 Each cache that loses the old annotation is logged once, at info, with its repository, the old value and what the sweep did.
-An individual cache failure, such as a refused token request, logs a warning that names the cache. If the entire pass times out, the daemon logs the pass error instead.
+An individual cache failure, such as a refused token request, logs a warning that names the cache.
+If the entire pass times out, the daemon logs the pass error instead.
 The boot census refuses a Sandbox labelled `legion.dev/cache` that is not one this runtime builds (no repository annotation, or another container or claim template), by name.
 
 **The bucket.**
