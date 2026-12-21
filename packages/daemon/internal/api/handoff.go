@@ -443,17 +443,26 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// A late completion of a run whose step a plan version took off its task's line (runLeftLine),
 	// of a phase other than the one the task stands in, reaches the workflow core on that task's own
 	// run (workflow's ownRunOn), which takes it on that run's row. Where the role meanwhile works a
-	// newer run of another task (completing, record.RoleEntryRun, above the entry the claim serves)
-	// and runs no step at the phase the task stands in (record.Issue.RunsAt), the completion is of a
-	// phase the role no longer works. It is refused here, before the fact, as the released daemon
-	// does (legion-v30.25.4's intake.EntryFence, which INFRA-3570 p-daemon moved into the core for
-	// the run the core reads), so nothing is recorded and the key is left for the task's own turn. A
-	// completion of the phase the task stands in is the core's rule 9a's (HANDOFF_NOT_CURRENT_STEP),
-	// and a completion of a run whose step still stands keeps every rule the workflow core owns.
-	if works && position.runLeftLine(role) && position.completion != stands && record.EntriesDiffer(entry, completing.Entry.Entry) &&
-		!issue.RunsAt(stands, role) {
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE", notRunningPhaseCompletion(role, stands, grant.Issue))
-		return
+	// newer run of another task (completing, record.RoleEntryRun, above the entry the claim serves),
+	// it is refused here, before the fact, so nothing is recorded and the key is left for the task's
+	// own turn: where the role runs no step at the phase the task stands in (record.Issue.RunsAt), as
+	// a completion of a phase the role no longer works, in the released daemon's words
+	// (legion-v30.25.4's intake.EntryFence, which INFRA-3570 p-daemon moved into the core for the run
+	// the core reads); where it runs one there, a member of another task's join among them, which the
+	// core's left-phase rule does not read (its workingRoles reads each task's lead step), as a
+	// completion of a step another claim works (intake.StepWorkerFence), the answer the core gives
+	// where it reads the role's newest run. A completion of the phase the task stands in is the core's
+	// rule 9a's (HANDOFF_NOT_CURRENT_STEP), and a completion of a run whose step still stands keeps
+	// every rule the workflow core owns.
+	if works && position.runLeftLine(role) && position.completion != stands && record.EntriesDiffer(entry, completing.Entry.Entry) {
+		if !issue.RunsAt(stands, role) {
+			s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE", notRunningPhaseCompletion(role, stands, grant.Issue))
+			return
+		}
+		if refusal := intake.StepWorkerFence(grant.Issue, role, grant.Claim, completing.Claim); refusal != nil {
+			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+			return
+		}
 	}
 	// The rating of the plan is held here to its form alone (planRatingOf), which no state of the
 	// issue changes; which completion ends the retro, and so carries a rating or must, is the
