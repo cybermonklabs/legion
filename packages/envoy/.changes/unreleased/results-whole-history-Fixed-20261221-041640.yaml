@@ -22,10 +22,16 @@ body: |-
   reconcile reads those rows again, 50 a pass.
 
   A results read keeps inside the client's bound: its history reads stop 40 s after it starts to
-  wait for its results slot, one computation keeps at most 8 GitHub calls in flight and reads the
-  histories it needs side by side, each process keeps a memo of the whole histories its writers'
-  reads validated, and a stored row a whole history read proved at the pull request's head and base
-  branch stands in for that history on every process.
+  wait for its results slot; each process keeps at most 64 GitHub calls of its results reads in
+  flight, one pool that the API's reads and the merge bot's gate reads share, from which one read
+  takes at most 32 at once for its pages, its branch and holds compares and its default-branch
+  reads, and one for each head its check-run read reads, so a lone read asks about its commits and
+  reads the histories it needs side by side, 32 wide; each process keeps a memo of the whole
+  histories its writers' reads validated; and a stored row a whole history read proved at the pull
+  request's head and base branch stands in for that history on every process. A cold read writes a
+  pull request's row only where its facts changed since the read last wrote it, drops the expired
+  records of answered commits once, and applies each commit's answer as soon as that commit's fetch
+  lands, so its database work runs while later fetches are still under way.
 
   Each not-known answer of a results read now names its causes: the read writes one Info line,
   `dispatch: a results read answers not known for a read that failed`, for each failed read the

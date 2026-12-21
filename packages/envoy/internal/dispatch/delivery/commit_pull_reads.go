@@ -27,7 +27,8 @@ import (
 // asks land on any of them, so an answer one process stored holds the others off GitHub too.
 // Only a record of an answer that read each pull request's whole history counts
 // (answered_whole_at): a record the release before wrote from cut commit lists holds no read off
-// GitHub.
+// GitHub. A read that recorded answers drops, once and after its last record, every record whose
+// hold has ended (SweepCommitPullReads).
 
 // CommitPullReadStaleAfter is how long one commit's read-through stands before another may be
 // claimed for that commit. Each read costs one GET /repos/{owner}/{repo}/commits/{sha}/pulls for

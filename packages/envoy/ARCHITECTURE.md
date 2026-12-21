@@ -32,6 +32,10 @@ The three share one module, which pins their dependency versions, and one image;
   A stored attribution carries the marker of the whole read that wrote it (`attribution_whole_read_at` on `pull_request_heads` and `delivery_pull_requests`), as the record of a commit's answered pull requests does (`commit_pull_reads.answered_whole_at`), and a trigger clears each marker on a write that changes what it marks and names no marker, an older build's included.
   A head row of a source a history can change that holds no marker is unproven: no read of the issue it credits trusts that credit until a whole read proves it.
 
+- A Dispatch process keeps at most 64 GitHub calls of its results reads in flight: one pool, which `api.NewDeps` makes with the `api.Deps` the API's server and the merge bot's gate reader share (`internal/dispatch/api/server_results_state.go`).
+  Every GitHub call a results read's comparison makes takes one call of the pool for that call's length, at most 32 for one read at once (`delivery.WithCallSlots`), and each head its check-run read reads takes one for that head's read, so no read holds every call and none waits for another read to end before its next call.
+  The API's server and the gate reader each admit at most eight results reads that may ask GitHub at once.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   The store's retired-index list is the one a recurring rebuild of the database's indexes reads, and it rebuilds no index on it.

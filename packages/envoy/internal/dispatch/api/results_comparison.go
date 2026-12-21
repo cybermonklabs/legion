@@ -926,7 +926,7 @@ const keepFetchedBound = 30 * time.Second
 // rather than answered, and nothing is applied for it, nor for a fetch passed over unfetched. It
 // runs on the request's values without its cancellation, bounded by keepFetchedBound, since the
 // request that would have bounded it has ended. A read-only caller's read keeps nothing, as it
-// stores nothing (plan D32).
+// stores nothing.
 func (c *comparisonReader) keepFetched(ctx context.Context, reads map[[2]string]*commitPullRead) {
 	if c.readOnly || len(reads) == 0 {
 		return

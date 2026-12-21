@@ -197,7 +197,8 @@ var _ = declareRoute(routeDecl{
 		"that opened after the result was recorded.\n\n" +
 		"Dispatch asks GitHub for the commit's pull requests using GET " +
 		"/repos/{owner}/{repo}/commits/{sha}/pulls. It uses the stored result repository, or the check " +
-		"issue's repository if none is stored. A writer's read stores the heads GitHub returns. A read-only " +
+		"issue's repository if none is stored. A writer's read stores the heads GitHub returns, and writes no row " +
+		"for a pull request whose facts are those it last wrote of that pull request in the same read. A read-only " +
 		"caller uses them only for that request.\n\n" +
 		"The result write itself tries this lookup only once. A later read can learn a head that did not " +
 		"exist then or whose webhook Dispatch missed.\n\n" +
@@ -216,8 +217,15 @@ var _ = declareRoute(routeDecl{
 		"open, and one past the bound, is refused for good. A read's history reads stop " +
 		countWord(wholeDurationUnits(resultsHistoryTimeout, time.Second)) + " seconds after the read starts to wait for " +
 		"its results slot (resultsHistoryTimeout), and a history stopped there is incomplete for the rest of the request. " +
-		"One computation keeps at most " + countWord(resultsReadConcurrency) + " GitHub calls in flight, its history " +
-		"reads' among them, and reads the histories its pull requests need side by side.\n\n" +
+		"A Dispatch process keeps at most " + countWord(resultsCallPoolSize) + " GitHub calls of its results reads in " +
+		"flight, one pool that the reads of its API and of its merge bot's gate share. Each GitHub call a read makes " +
+		"for its comparison, a page of a commit's pull requests, of a pull request or of its history, a branch or holds " +
+		"compare, or a read of a repository's default branch, takes one call of the pool for its own length, at most " +
+		countWord(resultsReadCallCap) + " of them for one read at once, and within them the read asks about its result " +
+		"commits and reads the histories their pull requests need side by side. Each head whose check runs a read " +
+		"reads takes one call of the pool for that head's read, and waits for it within the check runs' deadline " +
+		"(below). The API and the merge bot each run at most " + countWord(resultsComputationConcurrency) + " reads " +
+		"that may ask GitHub at once, each in a results slot of its own.\n\n" +
 		"A stored row that a whole history read proved at the pull request's head and base branch, under the current " +
 		"attribution rule, holds that history's commit keys and stands in for the history: a read of that pull request at " +
 		"the same head and base branch, on any Dispatch process, takes those keys and reads no history, while the pull " +
@@ -246,8 +254,11 @@ var _ = declareRoute(routeDecl{
 		"The claim is in flight until its holder ends it: completed once GitHub's answer is stored, settled (below), " +
 		"failed where its ask of GitHub failed, or released where nothing was stored for a reason that says nothing " +
 		"about GitHub (the store failed, or the request ended), which lets the next read ask at once. " +
+		"A read's speculative reads fetch the pull requests of the result commits it plans to ask about side by " +
+		"side, ahead of its walk of the results, and the walk applies each such answer, in the order it reaches the " +
+		"results, once that commit's fetch has landed, so it stores while later fetches are still under way. " +
 		"A writer's read whose request ends before the read does keeps each answer its speculative reads had " +
-		"already received whole: for up to " + countInWords(wholeDurationUnits(keepFetchedBound, time.Second), "second") +
+		"already received whole and its walk had not applied: for up to " + countInWords(wholeDurationUnits(keepFetchedBound, time.Second), "second") +
 		" from the moment that pass starts, which is itself up to " + countInWords(wholeDurationUnits(recordAnsweredBound, time.Second), "second") +
 		" after the request ends, so the last store can run about " +
 		countInWords(wholeDurationUnits(keepFetchedBound+recordAnsweredBound, time.Second), "second") + " after it, the read " +
@@ -313,7 +324,8 @@ var _ = declareRoute(routeDecl{
 		"a discovery and the refresh of a merged row, read its history once), a commit on a branch, a merge a " +
 		"commit holds, a repository's default branch, a head's check runs, and an installation and its token " +
 		"while the cached token is unexpired. " +
-		"What a read keeps for itself, its answers and its memo of the histories it read, is dropped with " +
+		"What a read keeps for itself, its answers, its memo of the histories it read and its memo of the database " +
+		"rows it read and wrote, is dropped with " +
 		"the request and never shared with another, except that the keep pass of a writer's read cut short stores the " +
 		"answers its speculative reads had received whole, within the bounds above, and that a whole history a " +
 		"writer's read validated joins its process's memo of whole histories. What a writer's read stores, that " +
@@ -377,8 +389,9 @@ var _ = declareRoute(routeDecl{
 	Successor: successorIs(http.MethodGet, "/issues/{key}/checks"),
 	Read: readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route reads the checks of the Verification document's newest version at the cut, with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:…). At a cut, from as_of or from a token, ?at= is 400 " + contracts.DispatchAsOfNotServed + ". " + asOfTypelessVersionAtACut,
 		WriteNote: "A read-only caller's read reads GitHub and stores nothing. A writer's read stores what it read from GitHub: the pull request heads of a result's commit, and of each unproven head or merge of the issue it reads again (pull_request_heads), each with the marker of a whole read where it read every source, the commit keys of the whole history where it read one, and the id, time and cause of the read where that read left it incomplete, with the branch commits (branch_commits) and the attribution events (events) that come with them, the issue of a completely attributed head on the pull request's delivery row (delivery_pull_requests, followHeadIssue), the linked read a stored open or merged head makes due (pull_request_link_reads, unparkLinkedRead), and, for a head the write closes or reopens, the former heads of that pull request whose push is no later than the bound it sets (pull_request_former_heads, endHeadLifetime). " +
-			"It also records, for every Dispatch process, each claim on a result commit's pull requests that it completed or settled (delivery.RecordCommitPullAnswered): it inserts or updates the pair's commit_pull_reads row, then deletes the rows whose hold has ended. " +
-			"Two of its writes run on a context the request's end does not cancel, so they go on after the caller has left: each record the walk makes, for up to " + countInWords(wholeDurationUnits(recordAnsweredBound, time.Second), "second") + " (recordAnsweredBound), and the keep pass of a read cut short (keepFetched), which for up to " + countInWords(wholeDurationUnits(keepFetchedBound, time.Second), "second") + " (keepFetchedBound) stores the answers its speculative reads had received whole, with their pull_request_heads, branch_commits, events, delivery_pull_requests, pull_request_link_reads, pull_request_former_heads and commit_pull_reads rows, under claims of its own; each record that pass makes runs on its bound, not on a bound of its own. " +
+			"It also records, for every Dispatch process, each claim on a result commit's pull requests that it completed or settled (delivery.RecordCommitPullAnswered): it inserts or updates the pair's commit_pull_reads row. " +
+			"Once its walk, and the keep pass of a read cut short, have recorded, a read that recorded any claim deletes the commit_pull_reads rows whose hold has ended, in one statement (delivery.SweepCommitPullReads). " +
+			"Three of its writes run on a context the request's end does not cancel, so they go on after the caller has left: each record the walk makes, for up to " + countInWords(wholeDurationUnits(recordAnsweredBound, time.Second), "second") + " (recordAnsweredBound); the keep pass of a read cut short (keepFetched), which for up to " + countInWords(wholeDurationUnits(keepFetchedBound, time.Second), "second") + " (keepFetchedBound) stores the answers its speculative reads had received whole and its walk had not applied, with their pull_request_heads, branch_commits, events, delivery_pull_requests, pull_request_link_reads, pull_request_former_heads and commit_pull_reads rows, under claims of its own, each record that pass makes running on its bound, not on a bound of its own; and the sweep of the ended holds (sweepAnswered), for up to " + countInWords(wholeDurationUnits(recordAnsweredBound, time.Second), "second") + " of its own (recordAnsweredBound). " +
 			"Like every reader of GitHub, the GitHub client may record GitHub's rate limit in github_rate_limits on a detached context, and the check blocks are read through the document service, whose cold read may queue a compaction (docsCompactionNote)."},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: issueCheckResults{}, Params: issueResultsQuery{},

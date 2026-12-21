@@ -60,7 +60,7 @@ The cold-read cells (9k and 9l) prove the whole default read of that issue, its 
 
 The delay of cells 3, 4 and 6 is 130 ms on each commit-pulls request, which the fake GitHub holds.
 It is a stated control, not a measured GitHub latency:
-the baseline asks for 486 historical commits one at a time, so 130 ms each is past the client's 60 s on its own, while the head asks eight at a time.
+the baseline asks for 486 historical commits one at a time, so 130 ms each is past the client's 60 s on its own, while the head asks up to 32 at a time, the most one read takes of the process's results calls.
 Every line of the run that names the delay says so.
 
 The history cells' fake GitHub serves each history call (a pull request's commit pages, its read and its history's compare pages) at 1,050 ms in cells 9a, 9b and 9c: the slowest compare page timed from an issue pod for a 4,205-commit history of cybermonklabs/legion (pull request 10241).
@@ -82,7 +82,7 @@ Each item below names an input and its default, then what it means.
 - `RESULTS_MANY_HEADS_BASELINE` — `f6e969538d9747d457ad3cf40e39593b7e7e07c6`
 
   the commit the baseline server is built from, fetched by name from the checkout's origin into a repository under the work directory, so the checkout's own clone takes no object of it.
-  The default is the last `main` before the results read fetched the pull requests of its historical commits eight at a time:
+  The default is the last `main` before the results read fetched the pull requests of its historical commits side by side:
   it fetches them one at a time, which is the read whose timeout the head repairs, and its undelayed answer is the oracle every head answer is held to.
 
 - `RESULTS_MANY_HEADS_PRIOR` — `8e79a10179f1c7ecc5bdb72e02010c3f33810ec3`
@@ -285,6 +285,7 @@ The driver's `cells` list is the order they run in.
   - An `after_merge` or `default_branch` check under (a), (b) and (c): every issue of the fixture holds a known merge, so a failed discovery of a repository can change only that repository's merges, and each result of the check that is of a repository whose discovery the cell fails reads `unknown` for `read_failed`, while every other result stands as the oracle's does.
     The check's pass follows the newest result that counts, in the order the answer lists them, as the server's `newestResultStands` does: the first of a failed repository makes it `unknown` for `not_placed`, the first the oracle reads at a basis or unknown makes it the oracle's pass, and with neither it is the oracle's pass.
     So `c-after` and `c-default`, each holding one pass at an own merge commit, read that result `unknown` for `read_failed` and the pass `unknown` for `not_placed`.
+    So do `d-branch-1` to `d-branch-4`, whose results are all at commits of the own repository: each of their results reads `unknown` for `read_failed`, and each pass `unknown` for `not_placed` in place of the oracle's `no`.
     The case of no known merge, where a failed discovery in any repository leaves every result and the pass of a branch check unknown while it keeps its bases, is held by the Go rows of `TestAFailedDiscoveryLeavesTheCheckNotKnown` and not by this proof.
     In (b2) such a check may read its pass not known, or else answers as the oracle does.
 
