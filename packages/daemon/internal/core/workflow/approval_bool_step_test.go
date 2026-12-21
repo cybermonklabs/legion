@@ -271,7 +271,12 @@ func TestOnlyTheApprovedOriginOrCurrentHeadCanEndReviewAfterAForwardMerge(t *tes
 					s.Rows[3].Commit, s.Rows[3].Decision.Head = "h1", "h1"
 				})
 			case "h3":
-				reviewed, _ = rrStep(t, forward, NewReport(350, reviewedAt("h3")))
+				reviewed = with(forward, func(s *State) {
+					s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 2))
+				})
+				report := reviewedAt("h3")
+				report.Entry = 2
+				reviewed, _ = rrStep(t, reviewed, NewReport(350, report))
 			}
 			pr.MergeState = MergeStateClean
 			got, _ := Step(reviewed, NewPullRequest(400, PullRequestEvent{Task: "a", PullRequest: pr, Cause: CauseMergeState}))
@@ -353,6 +358,11 @@ func abAtMerge(pr PullRequest) State {
 		s.Tasks[0].At = 6
 		s.Runs = append(s.Runs, run(6, Merger, cMerger, 1))
 		s.PullRequest = pr
+		if pr.Approval.Yes {
+			row := completedReviewRow(VerdictPass, DecisionApproved)
+			row.Commit, row.Decision.Head = pr.Approval.Head, pr.Approval.Head
+			s.Rows[3] = row
+		}
 	})
 }
 
@@ -410,7 +420,15 @@ func abCases() []abCase {
 	// still reads yes, the merger was told merge@h2 before the return.
 	returned := atImplementing(abYes("h2"))
 	rerun := abRerunOwed()
-	approvalWithRerun := with(rerun, func(s *State) { s.PullRequest.Approval = Approval{Yes: true, Head: "h2"} })
+	newReview := with(atReviewApproved, func(s *State) {
+		s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 2))
+	})
+	changes := reviewerCompletion(VerdictFail)
+	changes.Entry = 2
+	approvalWithRerun := with(rerun, func(s *State) {
+		s.PullRequest.Approval = Approval{Yes: true, Head: "h2"}
+		s.Rows[3] = completedReviewRow(VerdictPass, DecisionApproved)
+	})
 	rebased := abGitHub("h2")
 	rebased.Base = "release"
 	pushed, back := abGitHub("h3"), abGitHub("h2")
@@ -449,8 +467,8 @@ func abCases() []abCase {
 		control: "a GitHub rejection cannot reset the approval or return the task from its merge",
 	}, {
 		name:    "a_changes_completion_resets_a_standing_approval",
-		start:   atReviewApproved,
-		event:   NewReport(200, reviewerCompletion(VerdictFail)),
+		start:   newReview,
+		event:   NewReport(250, changes),
 		want:    abView{Head: "h2", Base: abBase, ResetWhy: "the reviewer requested changes"},
 		control: "a changes completion from the claimed review run clears the approval",
 	}, {

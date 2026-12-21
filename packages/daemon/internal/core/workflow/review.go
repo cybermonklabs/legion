@@ -174,7 +174,7 @@ func (o mergeOutcome) hold() string {
 
 // reviewRound reads the completion of the task's own review against its pull request.
 func reviewRound(s State, t Task, row Row, at core.Time) round {
-	if !roundStands(t) {
+	if !roundStands(t) || !reviewRerunDecisionCurrent(s, t, row) {
 		return round{}
 	}
 	var own *PullRequest
@@ -183,6 +183,14 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		own = &pr
 	}
 	return pullRound(at, row, row.Decision, own, true)
+}
+
+func reviewRerunDecisionCurrent(s State, t Task, row Row) bool {
+	if !reviewRerun(t) {
+		return true
+	}
+	run, ok := entryRun(s.Runs, t.ID, row.Place, row.Role)
+	return ok && row.Decision.Entry == run.Entry
 }
 
 // StuckReason is why the review round of task stands stuck in s at time at, the reason its
@@ -345,31 +353,14 @@ func reviewedConflictingHead(row Row, pr PullRequest) bool {
 		row.Decision.State == DecisionApproved && row.Verdict == VerdictPass
 }
 
-// settleRound settles the round of the task at ti on row, its review step's row, at time at; by
-// names the fact that caused it, which a notice carries (INFRA-3570 spec v109, R27). A move it makes
-// tells ended and ends the reviewer's run (worked). Each exit that moves no task opens the round at
-// the reviewer's completion (roundOpens, LEGION 2026-12-17 23:07Z). S3 changes three things: a round
-// stuck on any cause is told once for each head and cause (stuckRound, N2); a request for changes on
-// work that is on main (onMain, LEGION 2026-12-18 00:51Z and 03:00Z) returns nothing, the reviewer is
-// told once that the failure is main's (tellRejection, 22:48Z and 22:52Z), and at the reviewer's
-// completion the step passes (N4, 23:05Z; R7: "its step passes"), while at any other fact nothing
-// moves, as main's engine applied no such rejection; and the round of a review step that runs again
-// at the merge ends there with no move of the task (point 2 of 23:31Z). At such a rerun "its step
-// passes" means that run passes, so the rerun is read before the work on main (LEGION 2026-12-18
-// 15:32Z): the rejected rerun on work already on main is rerunPassed, the reviewer is still told
-// once that the failure is main's, the next stale step runs, and the merger is told only once every
-// stale step passed again (R24's order; A8).
+// settleRound distinguishes a verdict the completion just recorded from a later pull request observation.
 func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carried Handoff, ended Notice, worked StepRecord, returnTo int64) {
 	t := st.s.Tasks[ti]
 	r := reviewRound(st.s, t, row, at)
 	switch r.outcome {
 	case roundRejected:
 		if onMain(t) {
-			// The failure is main's. Outside the reviewer's completion nothing moves, as main's engine
-			// applied no such rejection (2b8147d7 workflow/attestation.go:541-575): the reviewer is told
-			// once, approves, then passes the step. At the completion the run passes: at a rerun that is
-			// rerunPassed, the next stale step runs, and the merger is told once they all passed (LEGION
-			// 2026-12-18 15:32Z); elsewhere the task moves on (N4).
+			// A pull request observation must not advance a step in place of its completion.
 			st.tellRejection(t, row, r.other, by)
 			if by != byCompletion {
 				return
@@ -550,14 +541,11 @@ func (st *stepping) clearRound(ti int) int64 {
 	return episode
 }
 
-// roundWaits says whether the round of t waits on GitHub (N1, LEGION 2026-12-17 23:05Z; INFRA-3570
-// spec v109, R27, "The wait on GitHub"): a report at a conflicting head defers its notice to
-// GitHub's merge state (the core's rule 17), or an approval of a pull request of the round waits on
-// its merge state.
+// An incomplete review cannot spend its obligation waiting on GitHub.
 func roundWaits(s State, t Task) bool {
 	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
-	return roundStands(t) && s.PullRequest.State != "" &&
-		(deferredFor(row, s.PullRequest) || roundWaitsOnMergeState(row.Decision, s.PullRequest, true))
+	return roundStands(t) && s.PullRequest.State != "" && reviewRerunDecisionCurrent(s, t, row) &&
+		(deferredFor(row, s.PullRequest) || completionDecided(row, row.Decision) && roundWaitsOnMergeState(row.Decision, s.PullRequest, true))
 }
 
 // approveAttestation records what the approval attests of the work the round's step reads, and says
@@ -688,15 +676,6 @@ func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool)
 	return "", nil, false
 }
 
-// tellRejection tells t's reviewer once what rejectionTell says of a rejection of t's round that
-// returns nothing; by names the fact that settles the round (settleRound's by). At the reviewer's
-// completion it tells as main's core does (2b8147d7 core/workflow/review.go:518-552): a role message
-// of the failure on main or of the undecided linked pull request, and no clarification. At any other
-// fact (a review, or the round's re-ask at a pull-request fact) it tells what main's engine told
-// there, which S3 deletes (2b8147d7 workflow/attestation.go:541-575 rejectionReturnsWork and 757-776
-// clarifyAttestationFailure): the failure on main and the clarification as a prompt to the
-// reviewer's claim (EffectTell, carried as a cap prompt), and the undecided linked pull request as
-// the core's role message, which main's engine never told.
 func (st *stepping) tellRejection(t Task, row Row, other int, by string) {
 	kind, failed, tells := rejectionTell(st.s, t, row, other)
 	if !tells {
@@ -708,7 +687,7 @@ func (st *stepping) tellRejection(t Task, row Row, other int, by string) {
 		}
 		return
 	}
-	st.tellReviewerOnce(t, row, other, kind, kind == ToldFailureOnMain && by != byCompletion, func(pull, head string) string {
+	st.tellReviewerOnce(t, row, other, kind, func(pull, head string) string {
 		if kind == ToldLinkedUndecided {
 			return linkedUndecidedWords(pull, head, t.ID)
 		}
@@ -745,13 +724,7 @@ func (st *stepping) tellClarification(t Task, row Row, inputs []string) {
 	}
 }
 
-// tellReviewerOnce tells t's reviewer once what words says of the rejected pull request and head
-// (rejectedPull): the told record of kind is keyed on the issue, its generation, t, the entry of t's
-// reviewer run, t's join attempt, the pull request and the head, and a second rejection with the same
-// key tells nothing. The words go to the reviewer's claim, where the issue's key is an issue key: as
-// a prompt (EffectTell, main's engine's cap prompt) where prompt, else as a role message, where
-// tellStuckMergeState's goes.
-func (st *stepping) tellReviewerOnce(t Task, row Row, other int, kind string, prompt bool, words func(pull, head string) string) {
+func (st *stepping) tellReviewerOnce(t Task, row Row, other int, kind string, words func(pull, head string) string) {
 	pull, head := rejectedPull(st.s, t, row, other)
 	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
 	told := Told{Kind: kind, Key: fmt.Sprintf("%s:%d:%s:%d:%d:%s:%s", st.s.Issue, st.s.Generation, t.ID, entry.Entry, t.JoinAttempt, pull, head)}
@@ -761,10 +734,6 @@ func (st *stepping) tellReviewerOnce(t Task, row Row, other int, kind string, pr
 	st.s.Told = putTold(st.s.Told, told)
 	reviewer := reviewerClaim(st.s, t)
 	if reviewer == "" || !isIssueKey(st.s.Issue) {
-		return
-	}
-	if prompt {
-		st.emit(Effect{Kind: EffectTell, Tell: Tell{Claim: reviewer, Role: Reviewer, Task: t.ID, Why: words(pull, head)}})
 		return
 	}
 	st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: Reviewer, Body: words(pull, head)}})

@@ -26,8 +26,10 @@ func placesFrom(keep func(LineStep) bool, line []LineStep) []int64 {
 
 // mergePlace is the place of t's merge, 0 where its line holds none.
 func mergePlace(t Task) int64 {
-	if places := placesFrom(func(step LineStep) bool { return step.Phase == Merging }, t.Line); len(places) > 0 {
-		return places[0]
+	for i, step := range t.Line {
+		if step.Phase == Merging {
+			return int64(i + 1)
+		}
 	}
 	return 0
 }
@@ -142,6 +144,20 @@ func holdWhy(pr PullRequest, t Task) string {
 }
 
 func (st *stepping) tellMerger(ti int) {
+	st.checkMergerApproval(ti)
+	st.tellMergerApproval(ti)
+}
+
+func (st *stepping) checkMergerApproval(ti int) bool {
+	t, pr := st.s.Tasks[ti], st.s.PullRequest
+	if standing(t) != Merging || pr.State != PullRequestOpen || !st.discardUnbackedApproval(t) {
+		return false
+	}
+	st.carryLegacyApproval(ti, pr.Head, true)
+	return true
+}
+
+func (st *stepping) tellMergerApproval(ti int) {
 	t := st.s.Tasks[ti]
 	pr := st.s.PullRequest
 	if standing(t) != Merging || pr.State != PullRequestOpen {
@@ -180,12 +196,16 @@ func (st *stepping) tellMerger(ti int) {
 
 // A pass can go stale before a task enters its merge.
 func (st *stepping) afterEntry(t Task, step LineStep) {
-	if step.Phase != Merging || len(t.Reruns) == 0 {
+	if step.Phase != Merging {
 		return
 	}
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	st.oweRerun(ti, st.s.PullRequest.ResetWhy)
-	st.tellMerger(ti)
+	if len(t.Reruns) > 0 {
+		st.oweRerun(ti, st.s.PullRequest.ResetWhy)
+		st.tellMerger(ti)
+	} else if st.checkMergerApproval(ti) {
+		st.tellMergerApproval(ti)
+	}
 }
 
 // Returning from the merge runs the steps again in line, so their in-place starts no longer apply.
@@ -252,7 +272,6 @@ func (st *stepping) rerunAgain(ti int, why string, stale []int64, newCommit bool
 	if newCommit || !delivered {
 		st.oweRerun(ti, why)
 	}
-	st.tellMerger(ti)
 }
 
 // A later owe or a held start means the latest run is not the start that stands.
@@ -324,20 +343,42 @@ func linkedIndex(linked []PullRequest, repo string, number int64) (int, bool) {
 	return i, true
 }
 
+func completionApproves(row Row, head string) bool {
+	d := row.Decision
+	return d.State == DecisionApproved && d.Head == head && completionDecided(row, d)
+}
+
+func (st *stepping) discardUnbackedApproval(t Task) bool {
+	pr := &st.s.PullRequest
+	if !pr.Approval.Yes || slices.ContainsFunc(st.s.Rows, func(row Row) bool {
+		return row.Task == t.ID && completionApproves(row, pr.Approval.Head)
+	}) {
+		return false
+	}
+	pr.Approval = Approval{}
+	return true
+}
+
 // A GitHub snapshot cannot overwrite the approval recorded by a completion.
 // Linked decisions stay scoped to the heads they read.
 func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 	pr := p.PullRequest
 	if st.s.OwnsPullRequest(pr) {
-		old := st.s.PullRequest
+		t, old := st.s.Tasks[ti], st.s.PullRequest
+		moved := old.Head != pr.Head
+		unbacked := (moved || standing(t) == Merging) && st.discardUnbackedApproval(t)
+		old = st.s.PullRequest
 		pr.Approval, pr.ResetWhy, pr.MergerTold, pr.SeenAt, pr.SeenID = old.Approval, old.ResetWhy, old.MergerTold, old.SeenAt, old.SeenID
 		st.s.PullRequest = pr
-		if p.NewWork {
+		from := old.Head
+		if p.NewWork && moved {
 			st.resetOn(ti, ownEvent{old: old, new: pr, work: true})
-		} else if old.Head != pr.Head {
-			st.carryLegacyApproval(ti, old.Head)
+			from = ""
 		}
-		st.tellMerger(ti)
+		if unbacked || moved && !p.NewWork {
+			st.carryLegacyApproval(ti, from, unbacked)
+		}
+		st.tellMergerApproval(ti)
 		return
 	}
 	li, found := linkedIndex(st.s.Linked, pr.Repo, pr.Number)
@@ -353,24 +394,30 @@ func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 	st.s.Linked[li] = pr
 }
 
-// After a forward merge, an older record may have no approval binding. Recover it only
-// from a real completion at the prior head; otherwise a new review is needed to merge.
-func (st *stepping) carryLegacyApproval(ti int, from string) {
+// A forward merge can carry a completion from its starting head, not one from its destination.
+func (st *stepping) carryLegacyApproval(ti int, from string, discarded bool) {
 	t, pr := st.s.Tasks[ti], st.s.PullRequest
-	place := rolePlace(t, Reviewer)
-	if !isStepPlace(t, place) || place >= t.At || standing(t) != Merging || pr.State != PullRequestOpen || pr.Approval.Yes ||
-		pr.ResetWhy != "" || len(t.Reruns) != 0 {
+	place, atMerge := rolePlace(t, Reviewer), standing(t) == Merging
+	if !isStepPlace(t, place) || place >= t.At || pr.State != PullRequestOpen || pr.Approval.Yes ||
+		!discarded && (!atMerge || pr.ResetWhy != "" || len(t.Reruns) != 0) ||
+		!atMerge && t.At >= mergePlace(t) {
 		return
 	}
-	row := rowAt(st.s.Rows, t.ID, place, Reviewer)
-	d := row.Decision
-	if completionDecided(row, d) && d.State == DecisionApproved && d.Head == from {
-		st.s.PullRequest.Approval = Approval{Yes: true, Head: d.Head}
+	if completionApproves(rowAt(st.s.Rows, t.ID, place, Reviewer), from) {
+		st.s.PullRequest.Approval = Approval{Yes: true, Head: from}
+		return
+	}
+	if slices.Contains(t.Reruns, place) {
 		return
 	}
 	const why = "no recorded approval names the prior head"
 	st.s.PullRequest.ResetWhy = why
-	st.rerunAgain(ti, why, []int64{place}, false)
+	if atMerge {
+		st.rerunAgain(ti, why, []int64{place}, false)
+	} else {
+		t.Reruns = joinReruns(t, []int64{place})
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	}
 }
 
 // CauseDeferredReviewExpired is the expiry of a deferred merge-state read, not a new GitHub answer.

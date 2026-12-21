@@ -27,6 +27,7 @@ func TestALegacyMergeCarriesOnlyAnApprovalOfThePreMoveHead(t *testing.T) {
 		name, decisionHead string
 		newWork            bool
 		voteOnly           bool
+		materialized       bool
 		want               record.Approval
 		reruns             []int64
 		role               claim.Role
@@ -37,13 +38,21 @@ func TestALegacyMergeCarriesOnlyAnApprovalOfThePreMoveHead(t *testing.T) {
 			want: record.Approval{ResetWhy: "no recorded approval names the prior head", MergerTold: "hold@" + after}, reruns: []int64{4}, role: claim.RoleReviewer},
 		{name: "forward_with_only_a_github_vote_at_the_prior_head", decisionHead: before, voteOnly: true,
 			want: record.Approval{ResetWhy: "no recorded approval names the prior head", MergerTold: "hold@" + after}, reruns: []int64{4}, role: claim.RoleReviewer},
+		{name: "forward_with_a_materialized_github_approval_at_the_prior_head", decisionHead: before, voteOnly: true, materialized: true,
+			want: record.Approval{ResetWhy: "no recorded approval names the prior head", MergerTold: "hold@" + after}, reruns: []int64{4}, role: claim.RoleReviewer},
+		{name: "forward_with_a_materialized_completion_approval_at_the_prior_head", decisionHead: before, materialized: true,
+			want: record.Approval{Yes: true, Head: before, MergerTold: "merge@" + after}},
 		{name: "new_work_from_the_approved_head", decisionHead: before, newWork: true,
 			want: record.Approval{ResetWhy: "the head changed without a forward merge of main", MergerTold: "hold@" + after}, reruns: []int64{3, 4}, role: claim.RoleTester},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t, phase.Merging, nil)
-			r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: before, Base: "main"})
+			pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: before, Base: "main"}
+			if tc.materialized {
+				pr.Approval = &record.Approval{Yes: true, Head: before, MergerTold: "merge@" + before}
+			}
+			r.seedPullRequest(pr)
 			records := record.NewStore()
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				const body = `{"review":"approved"}`
