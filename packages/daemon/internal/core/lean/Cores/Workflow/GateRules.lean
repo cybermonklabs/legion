@@ -197,7 +197,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
       !joinedCurrent settled.tasks t && t.«at» != 0 then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
-  if t.state != TaskRunning || !waitsAttestation t || !ready || !ok then
+  if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
@@ -280,7 +280,7 @@ def RejoinsIdle (s : State) (t : Task) : Prop :=
 /-- doc.go lines 652-653 and 657-658: a task running and waiting for attestation at a place of its line whose work
 stands, its join ready. -/
 def WaitsSettled (s : State) (t : Task) : Prop :=
-  t.state = TaskRunning ∧ waitsAttestation t = true ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧ WorkStandsDoc s t
+  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧ WorkStandsDoc s t
 
 /-- doc.go lines 725-729: such a task that implements nothing, its work failed or requested changes, or its row holding
 only the completion a rejoin kept (`WorkUnreported`, LEGION's ruling (A) of 2026-12-19 12:50:38Z, whatever a person

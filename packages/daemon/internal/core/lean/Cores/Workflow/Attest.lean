@@ -22,21 +22,6 @@ def VerdictRead : String := "read"
 def WaitJoin : String := "join"
 def WaitAgent : String := "agent"
 def WaitAttestation : String := "attestation"
-def WaitReturned : String := "returned"
-
-def waitsAttestation (t : Task) : Bool :=
-  t.wait == WaitAttestation || t.wait == WaitReturned
-
-theorem waitsAttestation_of_gate {t : Task} (h : t.wait = WaitAttestation) : waitsAttestation t = true := by
-  simp [waitsAttestation, h]
-
-theorem waitsAttestation_nonempty {t : Task} (h : waitsAttestation t = true) : t.wait ≠ "" := by
-  intro empty
-  simp [waitsAttestation, empty, WaitAttestation, WaitReturned] at h
-
-theorem waitsAttestation_eq_false_of_empty {t : Task} (h : t.wait = "") : waitsAttestation t = false := by
-  simp [waitsAttestation, h, WaitAttestation, WaitReturned]
-
 
 def EffectTell : EffectKind := "tell"
 def EffectLateReview : EffectKind := "late_review"
@@ -68,6 +53,14 @@ def gatedPassed (t : Task) : Bool :=
 
 def inputPassed (t : Task) : Bool := stepsPassed t || gatedPassed t
 
+theorem inputPassed_of_stepsPassed {t : Task} (h : stepsPassed t = true) : inputPassed t = true := by
+  simp [inputPassed, h]
+
+theorem inputPassed_eq_of_not_merges {t : Task} (h : merges t = false) : inputPassed t = stepsPassed t := by
+  simp [inputPassed, gatedPassed, h]
+
+theorem inputPassed_eq_of_not_gate {t : Task} (h : t.wait ≠ WaitAttestation) : inputPassed t = stepsPassed t := by
+  simp [inputPassed, gatedPassed, beq_eq_false_iff_ne.mpr h]
 
 def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
@@ -553,7 +546,7 @@ run and the row are T's (`entry.task == t.id`, `row.task == t.id`). Model first:
 (`attest.go` `lateReviewReport`) follows this copy. -/
 def lateReviewReport (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool :=
   s.attests && !implements t && entry.role == Reviewer && entry.task == t.id && entry.place == t.«at» && entry.given &&
-    isStepPlace t t.«at» && waitsAttestation t && row.task == t.id && row.place == t.«at» && row.completed == 0 &&
+    isStepPlace t t.«at» && t.wait == WaitAttestation && row.task == t.id && row.place == t.«at» && row.completed == 0 &&
     row.decision.state == DecisionChangesRequested && row.decision.head == r.commit && r.commit != ""
 
 def keepAttestations (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) : Stepping := Id.run do
@@ -648,7 +641,7 @@ def tellInputHead (st : Stepping) (input source verdict head : String) : Steppin
     if !implements t || t.«at» == 0 || !(t.state == TaskRunning || t.state == TaskPassed) then
       continue
     let mut place := t.«at»
-    if t.state == TaskPassed || waitsAttestation t then
+    if t.state == TaskPassed || t.wait == WaitAttestation then
       place := lastImplementation t
     let (recipient, ok) := inputHeadRecipient st.s.runs t place
     if !ok then
@@ -937,12 +930,12 @@ def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping :=
 role (entry superseded), as `enter`'s busy branch and `awaitAgent` do before a wait, since a wait's release owes a
 fresh entry (LEGION, 2026-12-16 17:05Z, on INFRA-6532's finding that an owed start outlived the occupant this
 forgets), then forgets the task's occupant. -/
-def waitAttestation (st : Stepping) (ti : Nat) (w : String := WaitAttestation) : Stepping :=
+def waitAttestation (st : Stepping) (ti : Nat) : Stepping :=
   let t := st.s.tasks.getD ti default
-  if t.wait != w then
+  if t.wait != WaitAttestation then
     let st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == (stepAt t t.«at»).1.role) Core.EntrySuperseded
     let st := forgetRunningAgent st t.id
-    { st with s.tasks := putTask st.s.tasks ti { t with wait := w } }
+    { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAttestation } }
   else st
 
 /-- Go's `ownPull`: the pull request of `t`'s own branch, which a review round counted on `t` reads.
@@ -956,7 +949,7 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
   let implemented := t.«at» == lastImplementation t
   let mut changed := t.wait != ""
-  if st.s.attests && isStepPlace t t.«at» && !waitsAttestation t && (implemented || lastStep) then
+  if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
     let mut head := row.commit

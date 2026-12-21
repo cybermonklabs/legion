@@ -624,7 +624,7 @@ theorem step_settle_eq {s : State} {e : Event} (he : e.kind = EventSettle) : ste
 
 /-- C5 at a run's end over a whole `Settle`: the attestation pass and the join pass emit no run-end effect, so a
 `stopped` `end_step` is the run-end pass's (`endOverRuns_pass`), which leaves no task owed for its run; and the
-release, join and return passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
+release, join, return and stale-attester passes after it owe a task only by an owe effect of theirs (`AddsOwes`). -/
 theorem settle_run_end_owes : SettleRunEndOwes step := by
   intro s e he i g hg hk hr hpos o ho hfor
   rw [step_settle_eq he] at hg ho ⊢
@@ -633,8 +633,9 @@ theorem settle_run_end_owes : SettleRunEndOwes step := by
   generalize settleAttestations { s := s, effects := [], «at» := e.«at» } = sa at hA hg ho ⊢
   have hR := endOverRuns_pass sa none
   generalize endOverRuns sa none = mid at hR hg ho ⊢
-  have hF := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid)))
-  generalize returnLacking (joinCarried (releaseHeldRetro mid)) = fin at hF hg ho ⊢
+  have before := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid)))
+  have hF := rejoinStaleFinishedAttesters_keeps _ before fun _ _ h _ _ _ => h.rejoinAttester
+  generalize rejoinStaleFinishedAttesters (returnLacking (joinCarried (releaseHeldRetro mid))) = fin at hF hg ho ⊢
   obtain ⟨l0, e0, n0, -⟩ := hA
   obtain ⟨m, em, -, -, mc⟩ := hR
   obtain ⟨l2, e2, n2, o2⟩ := hF

@@ -79,7 +79,7 @@ instance (s : State) (t : Task) : Decidable (ReadDue s t) := by unfold ReadDue; 
 
 /-- The task passed, or waits for its attestation: the two states whose release the settle of the attestations reads. -/
 def Attesting (t : Task) : Prop :=
-  t.state = TaskPassed ∨ t.state = TaskRunning ∧ waitsAttestation t = true
+  t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation
 
 instance (t : Task) : Decidable (Attesting t) := by unfold Attesting; infer_instance
 
