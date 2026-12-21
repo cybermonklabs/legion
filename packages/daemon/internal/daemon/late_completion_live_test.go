@@ -197,8 +197,10 @@ func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
 }
 
 func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
-	// Outside Bazel, restore the script's environment, which can name LEGION_OMP_PATH. The
-	// Bazel run keeps TestMain's guard and its gh stand-in instead of restoring the runner's.
+	// Not parallel: fixtureenv.Live restores the script's environment outside Bazel, and the
+	// proof can set LEGION_E2E_DAEMON_LOG with t.Setenv. Outside Bazel that environment can name
+	// LEGION_OMP_PATH; the Bazel run keeps TestMain's guard and its gh stand-in instead of
+	// restoring the runner's.
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "" {
 		fixtureenv.Live(t)
 	}
