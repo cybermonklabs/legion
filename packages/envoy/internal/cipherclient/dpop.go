@@ -86,11 +86,13 @@ func (d *dpopTransport) send(r *http.Request) (*http.Response, error) {
 	}
 	signed := r.Clone(r.Context())
 	signed.Header.Set("DPoP", compact)
-	// net/http resends a request that names an idempotency key when a reused connection loses its
-	// answer, and that resend would carry the proof the server already spent: such a request goes
-	// with no GetBody, and its caller retries under the key with a fresh proof. net/http resends any
-	// other request with a body only when the server never received it, so its proof is unspent.
-	// r keeps its GetBody either way, for the nonce retry above.
+	// When a reused connection loses the answer to a request with a body that names an
+	// idempotency key, net/http resends it through GetBody with the proof the server already
+	// spent: such a request with a body goes with no GetBody, and its caller retries under the
+	// key with a fresh proof. net/http still resends a keyed request with no body, and any GET
+	// or HEAD, whatever GetBody holds; no caller sends a keyed write with no body today. net/http
+	// resends any other request with a body only when the server never received it, so its proof
+	// is unspent. r keeps its GetBody either way, for the nonce retry.
 	_, keyed := signed.Header["Idempotency-Key"]
 	_, xKeyed := signed.Header["X-Idempotency-Key"]
 	if keyed || xKeyed {
