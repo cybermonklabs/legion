@@ -46,6 +46,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-42", wtobV3TestWB42)
 	t.Run("WB-43", wtobV3TestWB43)
 	t.Run("WB-45", wtobV3TestWB45)
+	t.Run("WB-48", wtobV3TestWB48)
 	t.Run("WB-49", wtobV3TestWB49)
 }
 
@@ -1244,6 +1245,36 @@ func wtobV3TestWB36(t *testing.T) {
 		wtobFxExpect(t, "the "+table+" row on another page", false, wtobFxR4(compareWToB, pair(mintW, mintB2), wtobWB36Observation))
 	}
 
+	const (
+		jobsW      = "list jobs of acme/r4permjobs run 8101 (page 1): workflow run not found or gone: status 404: PERMJOBAA\rPERMJOBBB"
+		jobsB      = "workflow run not found or gone: list jobs of acme/r4permjobs run 8101 (page 1): status 404: PERMJOBAA\rPERMJOBBB"
+		jobsOther  = "workflow run not found or gone: list jobs of acme/r4permjobs run 8102 (page 1): status 404: PERMJOBAA\rPERMJOBBB"
+		jobsPage2  = "workflow run not found or gone: list jobs of acme/r4permjobs run 8101 (page 2): status 404: PERMJOBAA\rPERMJOBBB"
+		jobsInSitu = "list jobs of acme/r4permjobs run 8101 (page 1): status 404: workflow run not found or gone: PERMJOBAA\rPERMJOBBB"
+	)
+	runs := func(wText, bText string) identifierWToBObservationCase {
+		rows := func(text string) map[string][]r4TableRow {
+			return map[string][]r4TableRow{"r4/github|delivery_runs": {{Key: "run=1", Columns: map[string]any{"run_id": wtobFxNum(8101), "jobs_unfetchable_reason": text}}}}
+		}
+		return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/github/permanent-jobs/interior-and-split-crlf/interior-cr", W: r4Observation{Tables: rows(wText)}, B: r4Observation{Tables: rows(bText)}}
+	}
+	wtobFxExpect(t, "the recorded jobs not-found reason", true, wtobFxR4(compareWToB, runs(jobsW, jobsB), wtobWB36Observation))
+	wtobFxExpect(t, "the jobs not-found reason in B-to-H", false, wtobFxR4(compareBToH, runs(jobsW, jobsB), wtobWB36Observation))
+	wtobFxExpect(t, "the jobs not-found reason of another run", false, wtobFxR4(compareWToB, runs(jobsW, jobsOther), wtobWB36Observation))
+	wtobFxExpect(t, "the jobs not-found reason on another page", false, wtobFxR4(compareWToB, runs(jobsW, jobsPage2), wtobWB36Observation))
+	wtobFxExpect(t, "the not-found words moved elsewhere in B's text", false, wtobFxR4(compareWToB, runs(jobsW, jobsInSitu), wtobWB36Observation))
+	jobsWindow := func(wText, bText string) identifierWToBCase {
+		row := func(text string) r4TableRow {
+			return wtobFxRow("repo=acme/r4permjobs,run_id=8101", "changed", map[string]any{"run_id": wtobFxNum(8101), "jobs_unfetchable_reason": nil},
+				map[string]any{"run_id": wtobFxNum(8101), "jobs_unfetchable_reason": text})
+		}
+		return identifierWToBCase{Mode: compareWToB, CaseID: "r4/github/permanent-jobs/interior-and-split-crlf/interior-cr", Answer: "window:pass",
+			W: wtobFxNeutral(wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"delivery_runs": {row(wText)}}, nil, nil), nil),
+			B: wtobFxNeutral(wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"delivery_runs": {row(bText)}}, nil, nil), nil)}
+	}
+	wtobFxExpect(t, "the recorded jobs not-found reason a window wrote", true, wtobFxEffects(compareWToB, jobsWindow(jobsW, jobsB), wtobWB36Answer))
+	wtobFxExpect(t, "the jobs not-found reason a window wrote, of another run", false, wtobFxEffects(compareWToB, jobsWindow(jobsW, jobsOther), wtobWB36Answer))
+
 	for _, stream := range []string{"repair-shrinks|error-log", "pass-log", "backfill-log|backfill/runs/deploy"} {
 		t.Run(stream, func(t *testing.T) { wtobV3TestWB36Lines(t, stream, w, b, head) })
 	}
@@ -1873,5 +1904,78 @@ func wtobV3TestWB43(t *testing.T) {
 	if len(records) != 2 || records[0].Path != "table:merge_bot_groups" || !strings.HasPrefix(records[0].Source, "WB-43: W's schema lacks the table (67d27b26a9") ||
 		records[1].Path != "table:merge_bot_staging_left" {
 		t.Fatalf("the records must name WB-43 for the tables W lacks alone, got %+v", records)
+	}
+}
+
+func wtobV3TestWB48(t *testing.T) {
+	pass := func(table string, w, b []r4TableRow) identifierWToBCase {
+		return identifierWToBCase{Mode: compareWToB, CaseID: "r4/github/permanent-jobs/interior-and-split-crlf/interior-cr", Answer: "window:pass",
+			W: wtobFxNeutral(wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{table: w}, nil, nil), nil),
+			B: wtobFxNeutral(wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{table: b}, nil, nil), nil)}
+	}
+	with := func(image map[string]any, members ...any) map[string]any {
+		out := maps.Clone(image)
+		for i := 0; i+1 < len(members); i += 2 {
+			out[members[i].(string)] = members[i+1]
+		}
+		return out
+	}
+	without := func(image map[string]any, member string) map[string]any {
+		out := maps.Clone(image)
+		delete(out, member)
+		return out
+	}
+	run := func(complete bool) map[string]any {
+		return map[string]any{"repo": "acme/r4permjobs", "run_id": wtobFxNum(8101), "run_attempt": wtobFxNum(2), "jobs_complete": complete,
+			"jobs_unfetchable_reason": "list jobs of acme/r4permjobs run 8101 (page 1): workflow run not found or gone: status 404: PERMJOBAA"}
+	}
+	runs := func(w, b map[string]any) identifierWToBCase {
+		return pass("delivery_runs", []r4TableRow{wtobFxRow("repo=acme/r4permjobs,run_id=8101", "changed", w, w)},
+			[]r4TableRow{wtobFxRow("repo=acme/r4permjobs,run_id=8101", "changed", b, b)})
+	}
+	wtobFxExpect(t, "the recorded run: null where no jobs write landed", true,
+		wtobFxEffects(compareWToB, runs(run(false), with(run(false), "jobs_complete_attempt", nil)), wtobWB48Answer))
+	wtobFxExpect(t, "a run whose jobs were written for its attempt", true,
+		wtobFxEffects(compareWToB, runs(run(true), with(run(true), "jobs_complete_attempt", wtobFxNum(2))), wtobWB48Answer))
+	wtobFxExpect(t, "the run in B-to-H", false, wtobFxEffects(compareBToH, runs(run(false), with(run(false), "jobs_complete_attempt", nil)), wtobWB48Answer))
+	wtobFxExpect(t, "the run with no rule", false, wtobFxEffects(compareWToB, runs(run(false), with(run(false), "jobs_complete_attempt", nil))))
+	for name, tc := range map[string]struct {
+		w, b map[string]any
+		want string
+	}{
+		"a non-null where null is predicted":   {run(false), with(run(false), "jobs_complete_attempt", wtobFxNum(2)), "where WB-48 predicts null"},
+		"a value other than the predicted one": {run(true), with(run(true), "jobs_complete_attempt", wtobFxNum(1)), "where WB-48 predicts 2"},
+		"the column on W": {with(run(false), "jobs_complete_attempt", nil), with(run(false), "jobs_complete_attempt", wtobFxNum(2)),
+			"W's delivery_runs row holds jobs_complete_attempt"},
+	} {
+		res := wtobFxEffects(compareWToB, runs(tc.w, tc.b), wtobWB48Answer)
+		wtobV3ExpectNamed(t, name, "compat rule WB-48", res)
+		wtobV3ExpectNamed(t, name, tc.want, res)
+	}
+
+	pr := map[string]any{"repo": "acme/r4prunfetch", "number": wtobFxNum(9042), "attribution_title_keys": nil, "attribution_inputs_stale": false,
+		"unfetchable_reason": "fetch acme/r4prunfetch PR #9042: pull request not found or gone (status 404)"}
+	added := with(pr, "attribution_head_repo", nil, "attribution_gone_since", nil, "attribution_retry_after", nil)
+	prs := func(w, b map[string]any) identifierWToBCase {
+		return pass("delivery_pull_requests", []r4TableRow{wtobFxRow("repo=acme/r4prunfetch,number=9042", "changed", w, w)},
+			[]r4TableRow{wtobFxRow("repo=acme/r4prunfetch,number=9042", "changed", b, b)})
+	}
+	wtobFxExpect(t, "the recorded pull request: null where B stored no inputs and none is stale", true, wtobFxEffects(compareWToB, prs(pr, added), wtobWB48Answer))
+	for name, tc := range map[string]struct {
+		b    map[string]any
+		want string
+	}{
+		"a head repository where B stored no inputs":    {with(added, "attribution_head_repo", "acme/fork"), "where WB-48 predicts null"},
+		"a back-off where the inputs are not stale":     {with(added, "attribution_gone_since", "2026-12-21T12:07:18Z"), "where WB-48 predicts null"},
+		"a head repository on a row with stored inputs": {with(added, "attribution_title_keys", []any{"IDRF-1"}), "head repository WB-48 predicts nothing for"},
+		"the column absent on B":                        {without(added, "attribution_head_repo"), "B's delivery_pull_requests row lacks attribution_head_repo"},
+	} {
+		w := pr
+		if _, has := tc.b["attribution_title_keys"]; has {
+			w = with(pr, "attribution_title_keys", tc.b["attribution_title_keys"])
+		}
+		res := wtobFxEffects(compareWToB, prs(w, tc.b), wtobWB48Answer)
+		wtobV3ExpectNamed(t, name, "compat rule WB-48", res)
+		wtobV3ExpectNamed(t, name, tc.want, res)
 	}
 }

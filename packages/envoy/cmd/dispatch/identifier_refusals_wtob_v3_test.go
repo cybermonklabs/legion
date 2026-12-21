@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -883,16 +884,23 @@ func wtobWB35Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 
 // ---- WB-36: B's runs listing names a failed page in go-github's words ----
 
-// wtobWB36Words are a failed runs-listing page's prefixes in W's words and in B's, each with W's
-// words for B's page number: W's "page N (after 3 attempts): ", "page N: mint installation token: "
-// and "decode page N: " (delivery/github_runs.go:262,269,272,276 and delivery/github_pages.go:140
-// at W), and B's "list workflow runs (page N): ", "mint installation token for workflow runs (page
-// N): " and "decode workflow runs (page N): " (githubapp/pages.go:313,318,325,329 at B, 6261507ab4,
-// #9595), as the censuses recorded them, W's after 3 attempts alone.
+// wtobWB36Words are a failed runs-listing page's words in W's text and in B's, each with W's words
+// for B's page: W's "page N (after 3 attempts): ", "page N: mint installation token: " and
+// "decode page N: " (delivery/github_runs.go:262,269,272,276 and delivery/github_pages.go:140 at
+// W), and B's "list workflow runs (page N): ", "mint installation token for workflow runs (page
+// N): " and "decode workflow runs (page N): " (githubapp/pages.go:313,318,325,329 at B,
+// 6261507ab4, #9595), as the censuses recorded them, W's after 3 attempts alone. A run's jobs
+// listing that GitHub answered 404 is W's "list jobs of <run> (page N): workflow run not found or
+// gone: " (delivery/github_runs.go:405 and checkActionsAnswer :317-330 at W), and B's "workflow run
+// not found or gone: list jobs of <run> (page N): " (githubapp/pages.go:325, then
+// classifyActionsRead, delivery/github_runs.go:431,366 at B): the not-found words moved before the
+// step's. Each pattern names its page "page".
 var wtobWB36Words = []wtobWB36Wording{
-	{regexp.MustCompile(`page (\d+) \(after 3 attempts\): `), regexp.MustCompile(`list workflow runs \(page (\d+)\): `), "page ${1} (after 3 attempts): "},
-	{regexp.MustCompile(`page (\d+): mint installation token: `), regexp.MustCompile(`mint installation token for workflow runs \(page (\d+)\): `), "page ${1}: mint installation token: "},
-	{regexp.MustCompile(`decode page (\d+): `), regexp.MustCompile(`decode workflow runs \(page (\d+)\): `), "decode page ${1}: "},
+	{regexp.MustCompile(`page (?P<page>\d+) \(after 3 attempts\): `), regexp.MustCompile(`list workflow runs \(page (?P<page>\d+)\): `), "page ${page} (after 3 attempts): "},
+	{regexp.MustCompile(`page (?P<page>\d+): mint installation token: `), regexp.MustCompile(`mint installation token for workflow runs \(page (?P<page>\d+)\): `), "page ${page}: mint installation token: "},
+	{regexp.MustCompile(`decode page (?P<page>\d+): `), regexp.MustCompile(`decode workflow runs \(page (?P<page>\d+)\): `), "decode page ${page}: "},
+	{regexp.MustCompile(`list jobs of [^:]+? \(page (?P<page>\d+)\): workflow run not found or gone: `),
+		regexp.MustCompile(`workflow run not found or gone: (?P<step>list jobs of [^:]+? \(page (?P<page>\d+)\): )`), "${step}workflow run not found or gone: "},
 }
 
 // wtobWB36Wording is one wording of a failed page: W's words, B's, and W's words for B's page.
@@ -928,8 +936,9 @@ func wtobFxPageError(left, right any) (any, any, bool, error) {
 			return nil, nil, false, fmt.Errorf("B's text names %d failed pages in go-github's words %q, W's %d in its own", len(bPages), words.b, len(wPages))
 		}
 		for i := range bPages {
-			if bPages[i][1] != wPages[i][1] {
-				return nil, nil, false, fmt.Errorf("B's failed page %s is not W's page %s", bPages[i][1], wPages[i][1])
+			bPage, wPage := bPages[i][words.b.SubexpIndex("page")], wPages[i][words.w.SubexpIndex("page")]
+			if bPage != wPage {
+				return nil, nil, false, fmt.Errorf("B's failed page %s is not W's page %s", bPage, wPage)
 			}
 		}
 		r = words.b.ReplaceAllString(r, words.asW)
@@ -955,8 +964,8 @@ func wtobFxMemberAt(v any, path string) any {
 
 // wtobWB36Answer permits B's words for a failed runs-listing page where W's text at the same place
 // has W's: in a delivery read's last_error and freshness members, in the healthz read's delivery
-// reconcile cause, and in the delivery_settings last_error and github_read_attempts cause a window
-// wrote or found.
+// reconcile cause, and in the delivery_settings last_error, github_read_attempts cause and
+// delivery_runs jobs_unfetchable_reason a window wrote or found.
 func wtobWB36Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b := identifierDecodedBody(c.W), identifierDecodedBody(c.B)
 	for _, at := range []string{"$.last_error", "$.freshness.last_error", "$.measures.freshness.last_error", "$.github.delivery_reconcile.cause"} {
@@ -968,7 +977,7 @@ func wtobWB36Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !ok {
 		return nil
 	}
-	for _, place := range [][2]string{{"delivery_settings", "last_error"}, {"github_read_attempts", "cause"}} {
+	for _, place := range [][2]string{{"delivery_settings", "last_error"}, {"github_read_attempts", "cause"}, {"delivery_runs", "jobs_unfetchable_reason"}} {
 		for _, image := range []string{"before", "after"} {
 			holds := func(d *identifierRequestEffectDelta, side int) bool {
 				return slices.ContainsFunc(d.Tables[place[0]], func(row r4TableRow) bool {
@@ -989,7 +998,7 @@ func wtobWB36Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 var wtobWB36Columns = map[string]string{
 	"delivery_settings": "last_error", "github_read_attempts": "cause", "healthz": "cause", "pass_log": "error",
 	"diagnostics": "text", "named": "cause", "freshness_notify": "last_error", "live_frame": "freshness.last_error",
-	"backfill_log": "error",
+	"backfill_log": "error", "delivery_runs": "jobs_unfetchable_reason",
 }
 
 // wtobWB36Streams are the R4 log streams, a part of a stream's name between its "|"s, whose lines'
@@ -1667,6 +1676,114 @@ func wtobWB43Records(tables []string) []identifierBindingRecord {
 func wtobWB43Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
 
 func wtobWB43Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// ---- WB-48: W lacks two delivery migrations' columns ----
+
+// wtobWB48Migrations are the migrations of WB-48's commits, each with the columns it adds to a
+// delivery table W's schema holds without them.
+var wtobWB48Migrations = []wtobWB43Migration{
+	{"d6856e9e4f", "20261216202029_delivery_runs_jobs_complete_attempt.up.sql", nil, []string{"delivery_runs.jobs_complete_attempt"}},
+	{"6be0106ab8", "20261215043907_delivery_pull_requests_head_repo.up.sql", nil,
+		[]string{"delivery_pull_requests.attribution_head_repo", "delivery_pull_requests.attribution_gone_since", "delivery_pull_requests.attribution_retry_after"}},
+}
+
+// wtobWB48Columns is the columns of table that WB-48's migrations add.
+func wtobWB48Columns(table string) []string {
+	var out []string
+	for _, m := range wtobWB48Migrations {
+		for _, c := range m.columns {
+			if t, column, _ := strings.Cut(c, "."); t == table {
+				out = append(out, column)
+			}
+		}
+	}
+	return out
+}
+
+// wtobWB48Predict is the value WB-48 predicts for column of a B row whose image is row, from the
+// row's other columns and never from column itself:
+//   - jobs_complete_attempt: the row's run_attempt where its jobs were written for that attempt
+//     (jobs_complete; delivery.UpsertRunJobs, delivery/store.go:865 at B), null otherwise, since a
+//     run's write clears it with jobs_complete whenever run_attempt changes (:735-736);
+//   - attribution_head_repo: null where B stored no attribution inputs for the row
+//     (attribution_title_keys null), since B writes it with the inputs (delivery/store.go:363,449);
+//   - attribution_gone_since and attribution_retry_after: null where the row's inputs are not
+//     stale, the only rows a gone answer backs off (delivery.StoreGoneAttributionInputs,
+//     delivery/store.go:438-439).
+//
+// A row in another state has no prediction the censuses recorded, and fails.
+func wtobWB48Predict(column string, row map[string]any) (any, error) {
+	switch column {
+	case "jobs_complete_attempt":
+		if row["jobs_complete"] == true {
+			return row["run_attempt"], nil
+		}
+		return nil, nil
+	case "attribution_head_repo":
+		if row["attribution_title_keys"] == nil {
+			return nil, nil
+		}
+		return nil, errors.New("a row whose attribution inputs B stored holds a head repository WB-48 predicts nothing for")
+	case "attribution_gone_since", "attribution_retry_after":
+		if row["attribution_inputs_stale"] != true {
+			return nil, nil
+		}
+		return nil, errors.New("a row whose attribution inputs are stale holds a back-off WB-48 predicts nothing for")
+	}
+	return nil, fmt.Errorf("WB-48 names no column %s", column)
+}
+
+// wtobWB48Image permits, on a row image of table, B's columns of WB-48's migrations that W's image
+// lacks, each at its predicted value (wtobWB48Predict). W's image holding one, or B's lacking one,
+// contradicts the two schemas the entry names, and fails.
+func wtobWB48Image(table string) func(left, right any) (any, any, bool, error) {
+	columns := wtobWB48Columns(table)
+	return func(left, right any) (any, any, bool, error) {
+		l, lok := left.(map[string]any)
+		r, rok := right.(map[string]any)
+		if !lok || !rok {
+			return left, right, false, nil
+		}
+		o := maps.Clone(r)
+		for _, column := range columns {
+			if _, wHas := l[column]; wHas {
+				return nil, nil, false, fmt.Errorf("W's %s row holds %s, a column W's schema lacks", table, column)
+			}
+			v, bHas := r[column]
+			if !bHas {
+				return nil, nil, false, fmt.Errorf("B's %s row lacks %s, a column B's schema adds", table, column)
+			}
+			want, err := wtobWB48Predict(column, r)
+			if err != nil {
+				return nil, nil, false, fmt.Errorf("%s.%s: %w", table, column, err)
+			}
+			if !jsonEqualExact(v, want) {
+				return nil, nil, false, fmt.Errorf("B's %s.%s is %s, where WB-48 predicts %s", table, column, wtobFxShownJSON(v), wtobFxShownJSON(want))
+			}
+			delete(o, column)
+		}
+		return left, o, false, nil
+	}
+}
+
+// wtobWB48Answer permits, in a window's before and after images of delivery_runs and
+// delivery_pull_requests rows, B's columns of WB-48's migrations (wtobWB48Image).
+func wtobWB48Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	_, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil
+	}
+	for _, table := range []string{"delivery_runs", "delivery_pull_requests"} {
+		for _, image := range []string{"before", "after"} {
+			if slices.ContainsFunc(b.Tables[table], func(row r4TableRow) bool { return wtobFxImage(row, image) != nil }) {
+				out.Paths = append(out.Paths, wtobFxPath("WB-48", "table:"+table+"[*]."+image, wtobWB48Image(table)))
+			}
+		}
+	}
+	return nil
+}
+
+func wtobWB48Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
 // wtobFxMissingStreams takes B's missing_streams out of a /healthz answer whose W copy lacks it,
 // where B's value is [].
