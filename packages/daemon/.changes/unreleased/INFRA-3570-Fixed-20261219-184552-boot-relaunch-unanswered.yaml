@@ -17,12 +17,13 @@ body: |-
     controller's stop, a close, or a move of its issue out of the workflow, such as to backlog —
     now ends the start it serves and the boot's relaunch owed, also for a role that runs nothing:
     a start the outbox makes again launches nothing, and neither does a relaunch the boot owed or a
-    restart. Every launch now reads the role's row and its issue once more right before it starts
-    a process, so an end or an issue status written after the launch began also launches nothing;
-    a person's retry or fresh session of a stopped role still starts it. A boot whose orphan
-    reconciliation failed now tries it again at each orphan sweep until it succeeds, and then
-    relaunches each launch of this run that the database left with no process recorded, instead of
-    leaving it to the next restart.
+    restart. Every launch now reads the role's row and its issue once more right before the
+    runtime starts its process, so an end or an issue status written after the launch began also
+    launches nothing; a status written after that read is met by the move's own end, which stops
+    the process. A person's retry or fresh session, or an operator's spawn, still starts a role a
+    stop ended or whose issue left the workflow. A boot whose orphan reconciliation failed now
+    tries it again at each orphan sweep until it succeeds, and then relaunches each launch of this
+    run that the database left with no process recorded, instead of leaving it to the next restart.
     A refusal is still not retried, even when a later call of the same launch gets no answer, such
     as retiring the refused start's old task. A relaunch waiting with no process that the tree's
     lifecycle refuses — a stale epoch, a closed or an absent lifecycle — now ends the role's session
