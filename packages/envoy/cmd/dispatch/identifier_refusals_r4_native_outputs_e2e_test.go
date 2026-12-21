@@ -524,7 +524,7 @@ func r4OutputsLogControls(t *testing.T, caseID string, bLogs, hLogs map[string]r
 func r4NativeCreateIssueForced(t *testing.T, stack *identifierRoleStack, title string) string {
 	t.Helper()
 	key, observed := r4NativeCreateIssueForcedAnswer(t, stack, title)
-	r4NativeRecordHelper(t, stack, "forced create issue "+title, observed, nil)
+	r4NativeRecordHelper(t, stack, "forced create issue "+title, observed, nil, r4NativeIssueCreatedPrediction())
 	return key
 }
 
@@ -2414,7 +2414,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 		return fmt.Sprintf(`</api/v2/asks/%s/followers/%s>; rel="successor-version"`, ask, url.PathEscape(sess))
 	}
 	// pair is the comparison of l's answer with r's, each to its own ask on its own stack; toHead is r
-	// being the head.
+	// being the head. W-to-B, WB-1 holds the ask's creation to r4OutputsAskOpenedPrediction.
 	pair := func(t *testing.T, l, r sent, lStack, rStack *identifierRoleStack, lAsk, rAsk string, perms []r4PermittedTransform, toHead bool) r4ComparisonConfig {
 		t.Helper()
 		binder := newIdentifierIDBinder()
@@ -2424,7 +2424,12 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 		r4OutputsRequestLogConfig(&cfg, l.log, r.log, toHead)
 		r4BindWindows(&cfg, l.obs, r.obs)
 		r4OutputsBindAnswerValues(&cfg, l.obs, r.obs)
-		return cfg
+		if toHead {
+			return cfg
+		}
+		return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
+			c.Fixture.Predicted = map[string]identifierWToBPrediction{"setup:ask": r4OutputsAskOpenedPrediction()}
+		})
 	}
 
 	for _, form := range []struct{ name, sess string }{
@@ -2819,7 +2824,9 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 				bOut := probe("B", h.Inputs.Base)
 				bObs, left = &bOut.obs, bOut
 				if wObs != nil {
-					wb = r4OutputsAccessConfig(wOut, bOut, false, false)
+					wb = r4WithWToB(r4OutputsAccessConfig(wOut, bOut, false, false), func(c *identifierWToBObservationCase) {
+						c.Fixture.Predicted = map[string]identifierWToBPrediction{"setup:upload": r4OutputsDocumentPrediction("artifact.created")}
+					})
 				}
 			}
 			hOut := probe("H", h.Inputs.Head)
@@ -3317,6 +3324,14 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 					r4OutputsRequestLogConfig(&wb, wOut.logs, bOut.logs, false)
 					r4BindWindows(&wb, wOut.obs, bOut.obs)
 					r4OutputsBindAnswerValues(&wb, wOut.obs, bOut.obs)
+					wb = r4WithWToB(wb, func(c *identifierWToBObservationCase) {
+						c.Fixture.Predicted = map[string]identifierWToBPrediction{
+							"setup:ask":      r4OutputsAskOpenedPrediction(),
+							"setup:follower": r4OutputsFollowerAddedPrediction(ctrl.value),
+							"setup:upload":   r4OutputsDocumentPrediction("artifact.created"),
+							"setup:commit":   r4OutputsDocumentPrediction("artifact.version"),
+						}
+					})
 				}
 				bObs = &bOut.obs
 			} else {
@@ -4817,6 +4832,13 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 		wb, bh = r4OutputsBackgroundConfigs(t, wSide, bSide, hOut.r4OutputsBackground, map[string]string{"event_id": "events.id"}, nil)
 		if wOut != nil && bOut != nil {
 			bindAsk(&wb, *wOut, *bOut)
+			// The answer's ask.answered reaches the follower the case seeded, as a routed session.
+			wb = r4WithWToB(wb, func(c *identifierWToBObservationCase) {
+				c.Fixture.Predicted = map[string]identifierWToBPrediction{
+					"setup:ask": r4OutputsAskOpenedPrediction(),
+					"answer":    wtobPredictEvents(wtobPredictedEventOf("ask.answered")).Routed(badSess),
+				}
+			})
 		}
 		bindAsk(&bh, left, hOut)
 		bh.Permitted = perms
@@ -5272,6 +5294,20 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		}
 	}
 	wb, bh := r4OutputsBackgroundConfigs(t, wSide, bSide, hOut.r4OutputsBackground, map[string]string{"comment_id": "comments.id"}, nil)
+	if wSide != nil && bSide != nil {
+		// A person's comment, and its withdrawal, on an issue r4NativeCreateIssueForced made reach the
+		// issue's creator, whom its primary document credits, as a routed session.
+		comment := wtobPredictEvents(wtobPredictedEventOf("comment.created")).Routed(idRefSharedAgentSess)
+		wb = r4WithWToB(wb, func(c *identifierWToBObservationCase) {
+			c.Fixture.Predicted = map[string]identifierWToBPrediction{
+				"setup:refused":   comment,
+				"setup:withdrawn": comment,
+				"setup:decide":    comment,
+				"setup:withdraw":  wtobPredictEvents(wtobPredictedEventOf("comment.deleted")).Routed(idRefSharedAgentSess),
+				"fallback":        *r4NativeIssueCreatedPrediction(),
+			}
+		})
+	}
 	bh.Permitted = perms
 	r4NativeAssertHead(t, raw, "r4/outputs/fallback/"+form.name, wObs, bObs, hOut.obs, wb, bh)
 	if form.hasLoneCR {
@@ -5641,6 +5677,28 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 	r4NativeAssertShown(t, raw, "r4/outputs/held", "D36", r4NativeShown{lines: leftRes.allLines}, r4NativeShown{lines: hRes.allLines}, heldTokens, nil)
 }
 
+// r4OutputsAskOpenedPrediction is the write_recipients B names for a person's ask, naming nobody
+// to ask, on an issue r4NativeCreateIssue made: its ask.opened event, and the Inbox of the person
+// B asks it of, the seed project's default assignee, the fixture person (askedOfPersonExpression,
+// api/ask_rows.go:101 at B).
+func r4OutputsAskOpenedPrediction() identifierWToBPrediction {
+	return wtobPredictEvents(wtobPredictedEventOf("ask.opened")).Person(idRefPersonEmail)
+}
+
+// r4OutputsFollowerAddedPrediction is the write_recipients B names for a person's put of session as
+// an ask's follower: its ask.follower_added event, which B routes to that session's own topic.
+func r4OutputsFollowerAddedPrediction(session string) identifierWToBPrediction {
+	return wtobPredictEvents(wtobPredictedEventOf("ask.follower_added")).Routed(session)
+}
+
+// r4OutputsDocumentPrediction is the write_recipients B names for the shared session's document
+// write that appends one event of kind (an upload's artifact.created, a version's artifact.version):
+// that event and nobody, since a document event routes to no session or person and no session the
+// stacks register follows the project.
+func r4OutputsDocumentPrediction(kind string) identifierWToBPrediction {
+	return wtobPredictEvents(wtobPredictedEventOf(kind))
+}
+
 // r4OutputsHolderRecipients is the write_recipients the outbox-holder case's comment answer carries
 // on B, built from the case's setup, never from B's answer: the issue's route is role, whose claim
 // the case seeds after the route with holder, a session with no record, so the role's forward stays
@@ -5990,6 +6048,11 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 	wb = r4WithWToB(wb, func(c *identifierWToBObservationCase) {
 		c.Fixture.AnswerRecipients = map[string]expectedWriteRecipients{"setup:comment": wRight.recipients}
 		c.Fixture.RoleRoutes = wRight.roleRoutes
+		// The route PATCH, sent before the case seeds any claim of the role, appends issue.updated,
+		// whose copy B keeps for the role's next holder (r4OutputsHolderRoleRoutes).
+		c.Fixture.Predicted = map[string]identifierWToBPrediction{
+			"setup:route": wtobPredictEvents(wtobPredictedEventOf("issue.updated")).RoleKept(roleName),
+		}
 	})
 	bh.Permitted = perms
 	r4NativeAssertHead(t, raw, "r4/outputs/outbox-holder/"+form.name, wObs, bObs, hOut.obs, wb, bh)
@@ -6228,6 +6291,11 @@ func r4NativeOutputsExpiryRoleForm(t *testing.T, h *identifierRefusalsHarness, f
 		}
 	}
 	wb, bh := r4OutputsBackgroundConfigs(t, wSide, bSide, hOut.r4OutputsBackground, r4OutputsExpiryLogIDs, r4OutputsExpiryTableIDs)
+	if wSide != nil && bSide != nil {
+		wb = r4WithWToB(wb, func(c *identifierWToBObservationCase) {
+			c.Fixture.Predicted = map[string]identifierWToBPrediction{"setup:wake": *r4NativeIssueCreatedPrediction()}
+		})
+	}
 	bh.Permitted = perms
 	r4NativeAssertHead(t, raw, "r4/outputs/expiry-role/"+form.name, wObs, bObs, hOut.obs, wb, bh)
 	if form.hasLoneCR {
@@ -6571,6 +6639,11 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 			"window:replay": {Known: true, Items: []expectedRecipientItem{}, EventIDs: right.statusEvents},
 		}
 		c.Fixture.EventSubjects = right.subjects
+		// A person's status change of an issue whose claim the case seeded appends issue.updated,
+		// which reaches no claimant (a claimant hears answers, comments and messages) and nobody else.
+		c.Fixture.Predicted = map[string]identifierWToBPrediction{
+			"setup:status-change": wtobPredictEvents(wtobPredictedEventOf("issue.updated")),
+		}
 	})
 	var wObs, bObs *r4Observation
 	if wOut != nil {
