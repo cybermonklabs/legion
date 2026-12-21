@@ -454,7 +454,7 @@ func (r *liveRig) awaitCacheReady() (CacheStatus, error) {
 // same App on the same owner is narrowed to reading, all a pod needs to fetch it; under
 // that token GitHub refuses every one of those writes 403.
 func (r *liveRig) github() (githubrest.Client, error) {
-	lease, err := r.tokens.apps.Token(r.ctx, appauth.Implement, r.env.repo.Owner(), []string{"legion"})
+	lease, err := r.tokens.apps.Token(r.ctx, appauth.Implement, r.env.repo.Owner())
 	if err != nil {
 		return githubrest.Client{}, fmt.Errorf("minting the implement App's write token for %s: %w", r.env.repo, err)
 	}

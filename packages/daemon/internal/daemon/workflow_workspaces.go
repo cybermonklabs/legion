@@ -155,7 +155,7 @@ func (w *workflowRuntime) identity(ctx context.Context, issue string, role claim
 // of a tree open at the transfer.
 func (w *workflowRuntime) identityAs(ctx context.Context, app appauth.AppRole, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
 	served := w.repositories.serving(recorded)
-	lease, err := w.tokens.Token(ctx, app, served.Owner(), []string{served.Name()})
+	lease, err := w.tokens.Token(ctx, app, served.Owner())
 	if err != nil {
 		return runtime.GitIdentity{}, fmt.Errorf("mint the %s App lease for %s on %s: %w", app, role, served, err)
 	}

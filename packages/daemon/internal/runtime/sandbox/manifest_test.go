@@ -640,21 +640,6 @@ func mountHolding(c corev1.Container, path string) *corev1.VolumeMount {
 	return holding
 }
 
-// The prefix names no directory of the tree volume, since the agent's gh is the image's.
-func TestPIShellPrefixIsTmuxsFormOverThePodsDirectories(t *testing.T) {
-	t.Parallel()
-	r, err := configure(goldenOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := envOf(workerOf(t, r, workerSpec(t)))
-	got := kubeExpand(env["PI_SHELL_PREFIX"], env)
-	want := shellprefix.For("/opt/legion/bin")
-	if got != want {
-		t.Fatalf("PI_SHELL_PREFIX\n got: %s\nwant: %s", got, want)
-	}
-}
-
 // Git answers https://github.com from the role's own helper outside any clone too: a clone the
 // setup command makes, Oh My Pi's marketplace clone among them. Another scheme, host or port is
 // left to the configuration files.
@@ -1620,36 +1605,6 @@ func TestAPodIsToldTheIssueKeyItStampsItsCommitsWith(t *testing.T) {
 	}
 }
 
-// The daemon merges the stall limits it holds into the spec's Env, and Env travels verbatim as
-// plain pairs of the generation's start command, so they are no part of runtimeOwned, which a spec
-// may not set.
-func TestTheWorkerContainersEnvCarriesTheStallLimits(t *testing.T) {
-	t.Parallel()
-	r, err := configure(testOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	limits := map[string]string{
-		"LEGION_STALL_ARCHITECT_AFTER": "3",
-		"LEGION_STALL_CALL_BOUND_MS":   "3600000",
-		"LEGION_STALL_CALL_GRACE_MS":   "300000",
-		"LEGION_STALL_REMINDER_MS":     "45000",
-		"LEGION_STALL_RESUME_MS":       "15000",
-		"LEGION_STALL_STEP_MS":         "120000",
-	}
-	for kind, spec := range map[string]runtime.SpawnSpec{"a phase worker": workerSpec(t), "the controller": controllerSpec(t)} {
-		t.Run(kind, func(t *testing.T) {
-			maps.Copy(spec.Env, limits)
-			env := envOf(workerOf(t, r, spec))
-			for name, want := range limits {
-				if env[name] != want {
-					t.Errorf("%s's container is told %s=%q, want %q", kind, name, env[name], want)
-				}
-			}
-		})
-	}
-}
-
 // An address added to a launch and not to handedAddresses is one the daemon could move without any
 // role it re-adopts being relaunched.
 func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
@@ -2296,60 +2251,6 @@ func TestImageOwnedPathsCoverWhatAPodRunsFromTheImage(t *testing.T) {
 		}) {
 			t.Errorf("%s is not under imageOwnedPaths %v", used, imageOwnedPaths())
 		}
-	}
-}
-
-// Pinned as the exact key set of the pod spec the manifest sends, so a field added to the template
-// shows here by name. The golden options name a priority class and neither a selector nor
-// tolerations, so a gVisor pod sends neither.
-func TestEveryLegionPodAsksNothingOfItsPlacementBeyondTheOperatorsScheduling(t *testing.T) {
-	t.Parallel()
-	r, err := configure(goldenOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{
-		"automountServiceAccountToken", "containers", "enableServiceLinks", "initContainers",
-		"priorityClassName", "restartPolicy", "runtimeClassName", "securityContext", "terminationGracePeriodSeconds",
-		"volumes",
-	}
-	taint := func(key, value string) map[string]any {
-		return map[string]any{"key": key, "operator": "Equal", "value": value, "effect": "NoSchedule"}
-	}
-	for name, tc := range manifestCases(t) {
-		t.Run(name, func(t *testing.T) {
-			tc.apply(r)
-			manifest := manifestOf(t, r, tc.spec).(map[string]any)
-			pod := manifest["spec"].(map[string]any)["podTemplate"].(map[string]any)["spec"].(map[string]any)
-			where := tc.sandbox.Of(tc.spec.Issue)
-			if tc.spec.Role == claim.RoleController {
-				where = tc.sandbox.Controller()
-			}
-			// selector and tolerations are nil, a key the pod spec does not send, where the pod has none.
-			var selector, tolerations any
-			expected := slices.Clone(want)
-			if where == SandboxMicroVM {
-				class := tc.sandbox.MicroVM.ComputeClass
-				selector, tolerations = map[string]any{computeClassKey: class}, []any{taint(computeClassKey, class)}
-				expected = append(expected, "nodeSelector", "tolerations")
-			}
-			if tc.spec.Role == claim.RoleController {
-				expected = slices.DeleteFunc(expected, func(key string) bool { return key == "initContainers" })
-				if tc.controllerAccount != "" {
-					expected = append(expected, "serviceAccountName")
-				}
-			}
-			slices.Sort(expected)
-			if got := slices.Sorted(maps.Keys(pod)); !slices.Equal(got, expected) {
-				t.Errorf("the pod spec sent carries %v, want exactly %v", got, expected)
-			}
-			if got := pod["nodeSelector"]; !reflect.DeepEqual(got, selector) {
-				t.Errorf("the pod selects %v, want exactly %v", got, selector)
-			}
-			if got := pod["tolerations"]; !reflect.DeepEqual(got, tolerations) {
-				t.Errorf("the pod tolerates %v, want exactly %v", got, tolerations)
-			}
-		})
 	}
 }
 

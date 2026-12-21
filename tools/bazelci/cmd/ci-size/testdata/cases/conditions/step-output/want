@@ -1,0 +1,2 @@
+exit 0
+REVIEW	ci.yaml:check/gated	(steps.probe.outputs.run == 'true')	reads a step's output

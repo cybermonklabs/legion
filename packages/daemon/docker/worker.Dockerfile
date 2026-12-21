@@ -75,9 +75,10 @@
 # agent-browser at /opt/agent-browser, /usr/local/bin/agent-browser being a link to its wrapper:
 # the browser driver compound-engineering's ce-dogfood skill runs, which launches that chromium,
 # with the skill files its `skills` command serves;
-# the PostgreSQL 18 server with pgvector and pg_textsearch 1.5.1, and /usr/local/bin/legion-testpg
-# for the pod's own test database on a pod-lifetime emptyDir, or on a pod-lifetime disk of its own
-# where runtime.kubernetes.test_postgres_disk sizes one (the runtime-base stage says why);
+# the PostgreSQL 18 server with pgvector 0.8.7 and pg_textsearch 1.5.1, and
+# /usr/local/bin/legion-testpg for the pod's own test database on a pod-lifetime emptyDir, or on a
+# pod-lifetime disk of its own where runtime.kubernetes.test_postgres_disk sizes one (the
+# runtime-base stage says why);
 # and a generic toolchain for the
 # repositories the workers work, specific to none of them: uv and uvx, Node LTS with npm and
 # corepack's pnpm and yarn, the AWS CLI v2, the Google Cloud SDK at /opt/google-cloud-sdk with its
@@ -170,7 +171,7 @@ ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # takes about an hour, a large tree's checkout takes two to five times as long again, a checkout
 # or merge in a partial clone stops again on an object the clone lacks, or a push hides the lines
 # the hook printed last.
-ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261209-063922
+ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261219-140953
 ARG GH_TOOL=gh@2.98.0
 # github/gh-stack, the `gh stack` extension (GitHub's stacked pull requests), at the release this
 # pin names, as a `github:<owner>/<repo>@<version>` pin the tools stage reads as it reads .omp-pin.
@@ -187,7 +188,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
 # Oh My Pi's was read at its 18.18.6-sami.20261219-064046 pin, jj's at its
-# 0.46.0-sami.20261209-063922 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
+# 0.46.0-sami.20261219-140953 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
 # gh's is also its line in the release's gh_<version>_checksums.txt, and `gh attestation verify
@@ -196,10 +197,10 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
 # cybermonklabs/oh-my-pi`). The jj archive verifies against the fork's sami-build.yml workflow
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
-# c3e850bd1a43e06b73f9117ab4041de5d3b81b46 --source-ref refs/heads/sami
+# cb136db6b2e7178b16f4eb0ebcb63c883da2299c --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
 ARG OMP_SHA256=15d1d8be6aafdcd2af81809f1675f0697c0bdfa033fb76cfb7ce0cbb9029d665
-ARG JJ_SHA256=2ebea8b4c827ce6c302e034baa7c5a6666d6ac7f3dcab8759f3e9cf5cd120a2f
+ARG JJ_SHA256=3b749f30c14898361357e8403f1a0f2c53f6a9e8ea310a656b6b1433049739d4
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
 # ships bare binaries, `linux-amd64`, no archive). Read on 2026-11-22 as the `digest` GitHub's API
@@ -374,6 +375,19 @@ ARG AGENT_BROWSER_PACKAGE_SHA512=97376d6d1c13b612f2ff6172c58056a6223bae0e821a88e
 # it against this SHA-256 before apt reads one index signed by it, so a rotated or re-exported key
 # fails the build and gets read by a person instead of being trusted.
 ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
+# pgvector is the one package of that suite held to a version: Dispatch's store tests need the
+# server to offer the pgvector CI's Postgres offers, 0.8.7 (testpg.Image in
+# packages/envoy/internal/testpg/testpg.go, and //bazel/postgres's tree in
+# bazel/postgres/extensions.bzl), and trixie-pgdg's candidate follows pgvector's newest release. A
+# pin of a version in that index fails the build once the index drops the version, as above, so the
+# runtime-base stage fetches the package's file from apt-archive.postgresql.org's pool, which keeps
+# every file PGDG published, and checks it against PGVECTOR_SHA256 before apt installs it: the
+# SHA-256 that trixie-pgdg's Packages index, under a Release file signed by the key above, gives
+# postgresql-18-pgvector_<PGVECTOR_VERSION>_amd64.deb. The file is amd64's because the image is
+# built for linux/amd64 alone. The toolchain step fails the build unless a database made from
+# template1 holds vector at 0.8.7, so a bump moves these two lines and that check together.
+ARG PGVECTOR_VERSION=0.8.7-2.pgdg13+1
+ARG PGVECTOR_SHA256=c0943d51cba6f7150f0be2b75adaa47f160e12404cfbab78426ddf31f7ebd0be
 # GNU tar, which the tar stage builds for the image's /usr/bin/tar: Ubuntu's tar source package at
 # the version that Ubuntu 26.04's security pocket, resolute-security, holds, and the SHA-256 of each
 # of the package's two files, tar_<upstream version>.orig.tar.xz and tar_<version>.debian.tar.xz.
@@ -1526,10 +1540,12 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # databases and CI run (packages/daemon/internal/testpg/testdb/testdb.go), so both come from
 # apt.postgresql.org: trixie serves 17 alone, and a cluster of another major is a different planner,
 # a different catalog and a different dump format from the one a test meets everywhere else. The ARG
-# note above says what is pinned there and why a version pin is not. The source list and the key go
-# in the same RUN, since this stage's single apt RUN is the only one the image allows (the paragraph
-# at the top of the stage says why): it installs ca-certificates and curl first, writes the key and
-# the list, updates again and then installs the whole set. The client is postgresql-client-18, named
+# notes above say what is pinned there and why: the repository's key, and pgvector's package file at
+# the version CI's Postgres offers, while the server carries no version pin. The source list and the
+# key go in the same RUN, since this stage's single apt RUN is the only one the image allows (the
+# paragraph at the top of the stage says why): it installs ca-certificates and curl first, writes
+# the key and the list, fetches pgvector's file and checks its SHA-256, updates again and then
+# installs the whole set, pgvector by the file's path. The client is postgresql-client-18, named
 # by its major: the unversioned postgresql-client follows apt.postgresql.org's newest major, which
 # became 19 on 2026-11-19, and pulled postgresql-client-19 beside the server's 18.
 # legion-testpg puts vector and pg_textsearch in template1, so every database a test makes
@@ -1639,15 +1655,18 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # rebuilds packages trixie also carries, and without a pin its versions would win on candidate
 # order for anything the two archives share, so a server upgrade could quietly pull a different
 # libssl or ca-certificates into the fleet's image. Everything from that origin is priority 100,
-# below the 500 a Debian suite gets, and `postgresql*` and libpq5 are 600: the server, the client,
-# postgresql-common and the pgvector extension come from pgdg, libpq5 with them because 18's client
-# needs a newer one than trixie ships, and every other package stays Debian's.
+# below the 500 a Debian suite gets, and `postgresql*` and libpq5 are 600: the server, the client
+# and postgresql-common come from pgdg, libpq5 with them because 18's client needs a newer one than
+# trixie ships, and every other package stays Debian's. pgvector is pgdg's build as well, installed
+# from its file by path, which no pin of a suite selects.
 # The RUN also deletes /etc/ssl/private/ssl-cert-snakeoil.key and its certificate. postgresql-common
 # depends on ssl-cert, whose postinst generates that self-signed pair at install time; this image is
 # public, so it must carry no private key, and nothing here serves TLS from one — the pod's cluster
 # listens on loopback with ssl off. The `find … -xtype l -delete` clears the hash link the
 # certificate left behind in the trust directory, which would otherwise dangle.
 ARG PGDG_KEY_SHA256
+ARG PGVECTOR_VERSION
+ARG PGVECTOR_SHA256
 # hadolint ignore=DL3008
 RUN install -d -m 0755 /etc/apt/keyrings \
     && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -1655,6 +1674,11 @@ RUN install -d -m 0755 /etc/apt/keyrings \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
+    && curl --retry 1 --retry-all-errors -fsSL -o /tmp/postgresql-18-pgvector.deb \
+      "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-18-pgvector_${PGVECTOR_VERSION}_amd64.deb" \
+    && printf '%s  %s\n' "$PGVECTOR_SHA256" /tmp/postgresql-18-pgvector.deb > /tmp/pgvector.sha256 \
+    && sha256sum --check --strict /tmp/pgvector.sha256 \
+    && rm -f /tmp/pgvector.sha256 \
     && echo 'deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main' \
       > /etc/apt/sources.list.d/pgdg.list \
     && printf '%s\n' 'Package: *' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 100' '' \
@@ -1672,10 +1696,10 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       libopenjp2-7 libopus0 libpango-1.0-0 libpng16-16t64 libproxy1v5 libsecret-1-0 libsoup-3.0-0 libudev1 libvulkan1 \
       libwayland-client0 libwayland-egl1 libwayland-server0 libwebp7 libwebpdemux2 libwoff1 libx11-6 libxcb1 \
       libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxml2 libxrandr2 libxslt1.1 locales netcat-openbsd openssh-client patch pigz \
-      postgresql-18 postgresql-18-pgvector postgresql-client-18 procps python3 python3-yaml redis-tools socat sqlite3 \
+      postgresql-18 /tmp/postgresql-18-pgvector.deb postgresql-client-18 procps python3 python3-yaml redis-tools socat sqlite3 \
       tmux unzip util-linux wget xdg-utils xz-utils zstd \
     && echo 'en_US.UTF-8 UTF-8' > /etc/locale.gen && locale-gen \
-    && rm -rf /var/lib/apt/lists/* /var/lib/postgresql /etc/postgresql \
+    && rm -rf /var/lib/apt/lists/* /var/lib/postgresql /etc/postgresql /tmp/postgresql-18-pgvector.deb \
       /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem \
     && find /etc/ssl/certs -xtype l -delete \
     && chmod u-s /usr/lib/openssh/ssh-keysign \
@@ -2098,11 +2122,12 @@ COPY --from=gopls /out/gopls /usr/local/bin/gopls
 # later install or upgrade of Debian's tar package writes its binary there and never over this
 # one; --no-rename leaves trixie's binary in place for the COPY to overwrite, so no copy of Debian's
 # tar stays in the image. /bin is a link to /usr/bin in trixie, so the one diversion holds /bin/tar
-# too. The COPY takes the binary and nothing else of the tar stage, root's and mode 0755 like every
-# other program on the image's PATH: openat2-enosys and the tar checks reach this stage only through
-# the tar gate's bind mounts below.
+# too. The COPY takes the binary and nothing else of the tar stage, root's and mode 0755, as a
+# system binary is: the tar stage builds as uid 1000, and a COPY --from keeps the owner a file has
+# in its stage, so without --chown the binary would be uid 1000's. openat2-enosys and the tar
+# checks reach this stage only through the tar gate's bind mounts below.
 RUN dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/bin/tar
-COPY --from=tar --chmod=0755 /out/tar /usr/bin/tar
+COPY --from=tar --chown=0:0 --chmod=0755 /out/tar /usr/bin/tar
 # This gate checks `command -v tar` on the base's PATH because the image's ENV PATH is not set
 # here yet. The final step checks the image's own PATH. The diversion keeps a later install of
 # Debian's tar package from replacing /usr/bin/tar. The gate sits right after the COPY because
@@ -2407,6 +2432,8 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # database it makes from template1 it checks that the login may name a TOAST table: only the
 # USAGE grant on pg_toast that `ensure` gives template1 lets it, so a script without that grant
 # fails the build here too.
+# In that database it also checks that vector is at 0.8.7, the version PGVECTOR_VERSION pins, so an
+# image whose server offers another pgvector fails the build here.
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
     scratch="$(mktemp -d)"; \
@@ -2448,7 +2475,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     psql -X -q "$probe_dsn" -c 'set session_replication_role = replica'; \
     psql -X -q "$probe_dsn" -c 'create database probe'; \
     probe_db_dsn='postgres://legion_test@127.0.0.1:5433/probe?sslmode=disable'; \
-    psql -X -tAq "$probe_db_dsn" -c "select extname from pg_extension where extname = 'vector'" | grep -qx vector; \
+    test "$(psql -X -tAq "$probe_db_dsn" -c "select extversion from pg_extension where extname = 'vector'")" = 0.8.7; \
     test "$(psql -X -tAq "$probe_db_dsn" -c 'show shared_preload_libraries')" = pg_textsearch; \
     test "$(psql -X -tAq "$probe_db_dsn" -c 'show pg_textsearch.compress_segments')" = off; \
     test "$(psql -X -tAq "$probe_db_dsn" -c "select extversion from pg_extension where extname = 'pg_textsearch'")" = 1.5.1; \
