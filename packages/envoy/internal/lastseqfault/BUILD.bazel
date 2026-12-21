@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "lastseqfault",
+    srcs = ["lastseqfault.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lastseqfault",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+go_test(
+    name = "lastseqfault_test",
+    srcs = [
+        "kept_cursor_test.go",
+        "role_claim_test.go",
+        "takeover_test.go",
+    ],
+    deps = [
+        ":lastseqfault",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/store",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/roleholder",
+        "//packages/envoy/testnatsstream",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

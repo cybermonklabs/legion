@@ -26,9 +26,27 @@ index 1353a68..4aee329 100644
  			}
  			o.ackMsgs.recycle(&acks)
 diff --git a/server/filestore.go b/server/filestore.go
-index c563581..f940703 100644
+index c563581..774239f 100644
 --- a/server/filestore.go
 +++ b/server/filestore.go
+@@ -9784,7 +9784,7 @@ func (fs *fileStore) loadLast(subj string, sm *StoreMsg) (lsm *StoreMsg, err err
+ 
+ // Lock should be held.
+ func (fs *fileStore) loadLastLocked(subj string, sm *StoreMsg) (lsm *StoreMsg, err error) {
+-	mb, l, err := fs.lastSeqLocked(subj)
++	mb, l, err := fs.measureLastSeqLocked(subj, measureLastSeqRead)
+ 	if err != nil || l == 0 {
+ 		return nil, err
+ 	}
+@@ -9956,7 +9956,7 @@ func (fs *fileStore) LoadLastSeq(subject string) (uint64, error) {
+ 	}
+ 
+ 	fs.mu.RLock()
+-	_, seq, _ := fs.lastSeqLocked(subject)
++	_, seq, _ := fs.measureLastSeqLocked(subject, measureLastSeqCheck)
+ 	fs.mu.RUnlock()
+ 	if seq == 0 {
+ 		return 0, ErrStoreMsgNotFound
 @@ -13858,6 +13858,7 @@ type consumerFileStore struct {
  	writing bool
  	dirty   bool
