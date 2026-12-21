@@ -1,4 +1,4 @@
--- 20261220165625_commit_id_formats.up.sql — the six commit checks take a full commit id of either
+-- 20261221041139_commit_id_formats.up.sql — the six commit checks take a full commit id of either
 -- object format Legion works: 40 lower-case hex digits (SHA-1) or 64 (SHA-256).
 --
 -- Each check is replaced under its own name, with commitid.Pattern written out

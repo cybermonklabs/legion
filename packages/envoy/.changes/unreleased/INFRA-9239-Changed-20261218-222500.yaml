@@ -6,7 +6,7 @@ body: |-
   results, deploys, step commits, the CI verification and forward-merge reads, the GitHub App's
   reads, the delivery intake's `before` and deleted branches, the OIDC run's `sha` claims, the
   GitHub proxy's `head_sha` and check-runs commit, and a push that deletes a branch (64 zeros). A
-  SHA-1 repository works as before. Migration `20261220165625_commit_id_formats` widens the six commit
+  SHA-1 repository works as before. Migration `20261221041139_commit_id_formats` widens the six commit
   checks of `check_results`, `spec_check_results`, `deploys`, `spec_check_run_reads`, `check_states`
   and `check_state_sets` to `commitid.Pattern`, each kept under its name and added `not valid`, so
   it reads no row and the release before runs beside it. The conflict worker's clone of a
