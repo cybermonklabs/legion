@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/agenthistory"
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -146,6 +147,73 @@ func TestASessionAnswersFromItsOwnConversationAndARoleFromItsNewest(t *testing.T
 	}
 	if bySession["agent.ses_old.k1"] != "ses_old" || bySession["publish.k2"] != "ses_new" {
 		t.Fatalf("conversations chosen = %v; want ses_old for its own session, ses_new for the role", bySession)
+	}
+}
+
+func TestA2PreChangeAnswerRequiresTitleDiscoveryButIndexedAnswersDoNot(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		scan bool
+	}{
+		{name: "title discovery disabled"},
+		{name: "title discovery enabled", scan: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.conversation("ses_current", testerToken, 10)
+			r.conversation("ses_old", testerToken, 0)
+			const legacy, issue, fact = "ses_legacy", "LEGION-41", "SBOM-LANTERN-48"
+			token, err := claim.NewToken(project, issue, claim.RoleReviewer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(r.dir, legacy+".jsonl")
+			writeTestFile(t, path, fmt.Sprintf(
+				`{"type":"session","version":3,"id":%q,"timestamp":"2026-10-26T00:00:00Z","cwd":"/work","title":"Legion reviewer · LEGION-41","titleSource":"auto"}`+"\n"+
+					`{"id":"a1","parentId":null,"type":"custom","customType":"envoy-role-claim","data":{"role":%q}}`+"\n"+
+					`{"id":"a2","parentId":"a1","type":"message","message":{"role":"assistant","content":[{"type":"text","text":%q}]}}`+"\n", legacy, token, fact))
+			if _, found, err := r.st.AgentConversation(r.ctx, legacy); err != nil || found {
+				t.Fatalf("old session indexed before the title scan: %v, %v", found, err)
+			}
+			if tc.scan {
+				scan := agenthistory.Backfill{Project: project, Store: r.st, Now: r.cfg.Now, Log: r.cfg.Log}
+				if err := scan.Files(r.ctx, r.dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.answer = func(req answer.Request) (answer.Reply, error) {
+				file, err := os.ReadFile(filepath.Join(req.Store.SessionDir, req.Agent.Session+".jsonl"))
+				if err != nil {
+					return answer.Reply{}, err
+				}
+				for _, body := range []string{fact, "Tested: plum."} {
+					if strings.Contains(string(file), body) {
+						return answered(req, body), nil
+					}
+				}
+				return answer.Reply{}, fmt.Errorf("neither saved fact was in %s's conversation", req.Agent.Session)
+			}
+			r.receive(envoyHandoff("notifications.agent."+legacy, legacy, "evt-legacy", "legacy.k1", "Which release marker?"))
+			r.receive(envoyHandoff("notifications.agent.ses_old", "ses_old", "evt-old", "old.k1", "What did you test first?"))
+			r.receive(envoyHandoff("notifications.role."+string(testerToken), "ses_current", "evt-role", "role.k1", "What did you test last?"))
+			r.drain()
+			replies := make(map[string]map[string]any)
+			for _, post := range r.listener.posts() {
+				if event, ok := post.Body["in_reply_to"].(string); ok {
+					replies[event] = post.Body
+				}
+			}
+			for event, session := range map[string]string{"evt-old": "ses_old", "evt-role": "ses_current"} {
+				if got := replies[event]; got["source_session"] != session || !strings.Contains(fmt.Sprint(got["message"]), "Tested: plum.") {
+					t.Errorf("indexed control %s got %+v; want an answer from %s", event, got, session)
+				}
+			}
+			legacyReply, found := replies["evt-legacy"]
+			if found != tc.scan || (tc.scan && (legacyReply["source_session"] != legacy ||
+				!strings.Contains(fmt.Sprint(legacyReply["message"]), fact))) {
+				t.Fatalf("legacy reply with title discovery %t = %+v, present %t", tc.scan, legacyReply, found)
+			}
+		})
 	}
 }
 

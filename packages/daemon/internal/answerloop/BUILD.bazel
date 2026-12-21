@@ -53,6 +53,7 @@ go_test(
     services = ["postgres"],
     tags = ["x86_64"],  # keep
     deps = [
+        "//packages/daemon/internal/agenthistory",
         "//packages/daemon/internal/answer",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
