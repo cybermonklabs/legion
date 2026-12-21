@@ -105,6 +105,7 @@ begin() {
 }
 fail() {
   printf 'FAIL %s: %s\n' "$check" "$*" >&2
+  [ -z "${cev:-}" ] || [ ! -d "$cev" ] || printf '%s\n%s' "$check" "$*" | mark_abort "$cev" || true
   exit 1
 }
 [ -n "$evidence" ] || evidence=$(mktemp -d "${TMPDIR:-/tmp}/upgrade-row-evidence.XXXXXX")
@@ -117,6 +118,8 @@ export LEGION_E2E_RUN=$work
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/upgrade-row-case.sh disable=SC1091 # followed under shellcheck -x
+. "$root/scripts/e2e/lib/upgrade-row-case.sh"
 
 daemons=()
 tmux_servers=()
@@ -581,7 +584,10 @@ quiet_since() {
   last=$(jq -s '[.[] | select(.kind == "request") | .at] | max // 0' "$evidence/provider.jsonl")
   [ $(($(date +%s%3N) - last)) -ge $(($1 * 1000)) ] && at_rest
 }
-quiet() { until_true "$2" "${1}s with no model request and the claim at rest" quiet_since "$1"; }
+quiet() {
+  until_true "$2" "${1}s with no model request and the claim at rest" quiet_since "$1"
+  mark_settled "$cev"
+}
 pipe_pane() {
   local pane
   pane=$(claim_json | jq -r '.locator.tmux.pane // empty') || return 0
@@ -710,14 +716,14 @@ after_relaunch() {
   collect
   end_case "${case_name}_daemon_head"
 }
-pane_claude() { jq -R -s -c --arg i "$issue" '[split("\n")[] | fromjson? | select(.kind == "start" and .issue == $i and .session != null)] | last' "$evidence/processes.jsonl"; }
+pane_claude() { pane_claude_of "$evidence/processes.jsonl" "$issue"; }
 argv_unread() { jq -R -s -c --arg i "$issue" '[split("\n")[] | fromjson? | select(.kind == "start" and .issue == $i and .argvUnread != null) | {pid, argvUnread}]' "$evidence/processes.jsonl"; }
 # The monitor records a Claude Code process only once its argv names its session, so a pane started
 # a moment ago may not be in its record yet.
 recorded_pane_claude() {
   local claude deadline=$((SECONDS + 10))
   until claude=$(pane_claude) && [ "$claude" != null ]; do
-    [ "$SECONDS" -lt "$deadline" ] || fail "the monitor recorded no Claude Code of $issue whose argv names its session in 10 s; unread: $(argv_unread)"
+    [ "$SECONDS" -lt "$deadline" ] || fail "the monitor recorded no live Claude Code of $issue whose argv names its session in 10 s; unread: $(argv_unread)"
     sleep 0.2
   done
   printf '%s\n' "$claude"
@@ -1436,10 +1442,11 @@ run_case_B3() {
 }
 
 # The table is read after each case, so a later case's failure keeps the earlier cases' rows; a gate
-# that fails is judged once, at the end.
+# that fails is judged once, at the end. A case done, no later failure marks it stopped short.
 for name in "${wanted[@]}"; do
   begin "case-$name"
   "run_case_$name"
+  cev=''
   helper read --evidence "$evidence" --repo "$root" --dispatch "$dispatch_url" --user "$person" >"$evidence/table.txt" 2>&1 || true
 done
 

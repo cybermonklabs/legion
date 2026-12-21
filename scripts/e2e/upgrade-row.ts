@@ -38,6 +38,7 @@ import {
 import { basename, join } from "node:path";
 // By path: the root package does not depend on @legion/contracts, so bun resolves no value from it.
 import { MOVED_ACCEPTED_SEND_REPLY } from "../../packages/contracts/src/agent-stream";
+import { abortedCase, readAbort, readSettled, unstagedByAbort } from "./lib/upgrade-row-case";
 import {
   ONCE_SENDS,
   ONE_RUN_SENDS,
@@ -1195,6 +1196,8 @@ async function readTable(args: string[]) {
     .filter((name) => name.startsWith("case-"))
     .sort()) {
     const dir = join(evidence, caseDir);
+    const abort = readAbort(dir);
+    const settled = readSettled(dir);
     const sendsDir = join(dir, "sends");
     if (!existsSync(sendsDir)) continue;
     const transcript: TranscriptRow[] = existsSync(join(dir, "transcript.jsonl"))
@@ -1384,7 +1387,9 @@ async function readTable(args: string[]) {
         replies.every((reply) => reply.body === MOVED_ACCEPTED_SEND_REPLY);
       let verdict: string;
       let timing: string | undefined;
+      const unsettled = unstagedByAbort(abort, settled, Number(sent.acceptedAt ?? sent.firstTryAt));
       if (!sent.id) verdict = "NOT SENT";
+      else if (unsettled !== undefined) verdict = unsettled;
       else if (staging?.startsWith("UNSTAGED")) verdict = staging;
       else if (!gate)
         verdict = `RECORDED: reached the model ${reached} time(s), ${answered} answered; Dispatch ${latestOutcome ?? "no attempt"}`;
@@ -1527,6 +1532,11 @@ async function readTable(args: string[]) {
     .filter((name) => name.startsWith("case-"))
     .sort()) {
     const name = caseDir.slice("case-".length);
+    const abort = readAbort(join(evidence, caseDir));
+    if (abort !== undefined) {
+      cases.push({ case: name, verdict: abortedCase(abort), gate: false, detail: abort });
+      continue;
+    }
     // An R2 case (upgrade-row-r2.ts) registers no claim: its restarts, each back live on the same
     // session, stand in the same-session gate's place.
     const restarts = R2_RESTARTS[name];

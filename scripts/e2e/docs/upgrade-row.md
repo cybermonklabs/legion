@@ -157,7 +157,9 @@ Three cases with their builds ran in about 12 minutes in such a Job, and one cas
 
 ## Evidence
 
-`UPGRADE_ROW_EVIDENCE` holds `table.md`, `table.json` and `table.txt`; `provider.jsonl`, every model request with its newest user text and each block of it that carries a token; `processes.jsonl`; `build-sha256.txt` and `legacy-sha256.txt`; `logs/`, each daemon's log among them; and per case `case-<name>/`: `case.json`, `sends/`, `watch/`, `claim-*.json` at each generation, `claims.json`, `transcript.jsonl`, `dispatch-thread.json`, `bridge-journal/`, `plugin-data/`, `pane-*.log`, `plugin-stderr-gen<generation>-<pid>.log`, `legion.yaml.txt`, for F and O `staging.json`, and for P `plugin-starts.jsonl` and `pod-plugin-data/`.
+`UPGRADE_ROW_EVIDENCE` holds `table.md`, `table.json` and `table.txt`; `provider.jsonl`, every model request with its newest user text and each block of it that carries a token; `processes.jsonl`; `build-sha256.txt` and `legacy-sha256.txt`; `logs/`, each daemon's log among them; and per case `case-<name>/`: `case.json`, `sends/`, `watch/`, `claim-*.json` at each generation, `claims.json`, `transcript.jsonl`, `dispatch-thread.json`, `bridge-journal/`, `plugin-data/`, `pane-*.log`, `plugin-stderr-gen<generation>-<pid>.log`, `legion.yaml.txt`, `settled.txt` (each quiet the case reached), for a case that stopped short `aborted.json`, for F and O `staging.json`, and for P `plugin-starts.jsonl` and `pod-plugin-data/`.
 Each `plugin-stderr-gen<generation>-<pid>.log` is the stderr of one claude-envoy server, its `envoy-channel:` lines, named by the pane's `LEGION_GENERATION` and the server's pid as `processes.jsonl` records it.
 
 Exit status: 0 when every gate passes, 1 when one fails or a step fails (`FAIL <step>: …`).
+A case that stopped short reads `UNSTAGED`, and so does each of its Sends that no quiet settled before the stop, never `LOST` or `PASS` ([`lib/upgrade-row-case.md`](./lib/upgrade-row-case.md)); a Send a quiet settled keeps its own verdict.
+The pane's Claude Code that a case kills is the live one its bridge started, never a child that named the same session ([`lib/upgrade-row-case.md`](./lib/upgrade-row-case.md)).
