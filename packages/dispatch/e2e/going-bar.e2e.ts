@@ -4,7 +4,7 @@ import { createComment, createIssue, createProject, createProjectDocument } from
 import { documentEditor, holdFirstRequest, placeCaret } from "./editor";
 import { pressOnceTheShellListens } from "./keyboard";
 import { modKey } from "./keyboard-palette";
-import { waitForKeywordHit } from "./search-fixture";
+import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -45,7 +45,7 @@ test("a cut search snippet marks the omitted ending and draws its link as plain 
   });
   const context = await asUser(browser, "alice");
   try {
-    await waitForKeywordHit(context.request, "quasar", { id: comment.id, kind: "comment" });
+    await searchable("quasar", "comment", comment.id);
     const page = await context.newPage();
     await page.goto("/projects/CORE/issues");
     await expect(page.getByRole("link", { name: /Openers/u })).toBeVisible();

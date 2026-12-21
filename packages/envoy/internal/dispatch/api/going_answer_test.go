@@ -246,6 +246,11 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 	answerer, model := newGoingModelAnswerer(t, goingtest.Reply{
 		Final: &goingtest.Final{
 			Answer: "The pelicans arrive in spring, and the note Dispatch holds says so: " + link + ".",
+			Block: goingtest.Block{
+				Kind:  "chart",
+				Title: "Pelicans by season",
+				Spec:  `{"series":[{"name":"pelicans","points":[3,5,2]}]}`,
+			},
 		},
 		// Six runes a frame over the Final object that answer is written in: the first five frames
 		// write `{"answer":"The pelicans arrive`, the object's opening and the answer's first words,
@@ -287,6 +292,14 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 	ended := frames[len(frames)-1]
 	if ended.name != contracts.GoingEventEnd {
 		t.Fatalf("the stream ended with %s %s, want %s: %v", ended.name, ended.data, contracts.GoingEventEnd, goingFrameNames(frames))
+	}
+	// The provider also supplied a chart, but the live short-answer route must not emit it.
+	for _, frame := range frames {
+		switch frame.name {
+		case contracts.GoingEventText, contracts.GoingEventItem, contracts.GoingEventEnd:
+		default:
+			t.Errorf("short-answer HTTP stream emitted %q, want only text, item and end: %v", frame.name, goingFrameNames(frames))
+		}
 	}
 
 	// What the answer says, and what it links: the item frame names the issue search found, and
