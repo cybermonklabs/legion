@@ -270,6 +270,13 @@ type DispatchArgs struct {
 	// mergeWindowRepos, compared without case and named once. Empty by default, it renders no
 	// variable. Refused with clusterOnly.
 	MergeBotStacks []string `pulumi:"mergeBotStacks,optional"`
+	// MergeBotRunnerGoogleServiceAccount is the email of a project-owned Google IAM service account
+	// that the merge bot runner's Kubernetes ServiceAccount, merge-bot-runner in the component's
+	// namespace, acts as through Workload Identity Federation for GKE. Set, that ServiceAccount
+	// carries iam.gke.io/gcp-service-account naming it; empty by default, it carries no annotation.
+	// The component renders the ServiceAccount either way, and the deployment grants its Google
+	// account to it outside this component. Refused with clusterOnly.
+	MergeBotRunnerGoogleServiceAccount string `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -984,6 +991,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage},
 		{"frontDoorToolsImage", args.FrontDoorToolsImage},
 		{"mergeWindowImage", args.MergeWindowImage},
+		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
 		{"signInClientId", args.SignInClientId},
 		{"signInDomain", args.SignInDomain},
@@ -1565,6 +1573,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
+		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -2140,18 +2149,23 @@ func refuseDispatchEntrance(args *DispatchArgs, frontDoor bool) error {
 	return nil
 }
 
-// refuseDispatchHostname refuses a hostname that is not hostnameRule's shape, and one
+// refuseDispatchHostname refuses a hostname that is not hostnameRule's shape, one
 // weborigin.ReservedLabel refuses, since the front door puts <hostname>.<tailnetDnsName> on its
-// certificate (dispatch_frontdoor.go, its certificate field). Both resolvers run it, in every mode:
-// a stack in the cluster-only mode or the sandbox, which builds no front door, keeps a hostname a
-// front door can later serve, and its hostname, which names every cloud resource, is held to the
-// rule the full resolver holds it to, with the same refusals.
+// certificate (dispatch_frontdoor.go, its certificate field), and the merge bot runner's
+// ServiceAccount name: the app runs as ServiceAccount <hostname>, so that hostname would make the
+// app's account and the runner's one object, whose pods hold the runner's Google account. Both
+// resolvers run it, in every mode: a stack in the cluster-only mode or the sandbox, which builds no
+// front door, keeps a hostname a front door can later serve, and its hostname, which names every
+// cloud resource, is held to the rule the full resolver holds it to, with the same refusals.
 func refuseDispatchHostname(hostname string) error {
 	if !hostnameRule.MatchString(hostname) {
 		return core.InputErrorf("hostname", "hostname %q must match %s", hostname, hostnameRule)
 	}
 	if err := weborigin.ReservedLabel(hostname); err != nil {
 		return core.InputErrorf("hostname", "hostname: %w", err)
+	}
+	if hostname == dispatchMergeBotRunnerAccount {
+		return core.InputErrorf("hostname", "hostname %q is the merge bot runner's ServiceAccount, which the component renders in Dispatch's namespace beside the app's own ServiceAccount <hostname>: choose another hostname", hostname)
 	}
 	return nil
 }
@@ -2623,6 +2637,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	if args.MergeWindowImage != "" && !imageRule.MatchString(args.MergeWindowImage) {
 		return dispatchSettings{}, core.InputErrorf("mergeWindowImage", "mergeWindowImage %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", args.MergeWindowImage)
+	}
+	if args.MergeBotRunnerGoogleServiceAccount != "" && !googleServiceAccountRule.MatchString(args.MergeBotRunnerGoogleServiceAccount) {
+		return dispatchSettings{}, core.InputErrorf("mergeBotRunnerGoogleServiceAccount", "mergeBotRunnerGoogleServiceAccount must be <account>@<project>.iam.gserviceaccount.com with valid Google IAM account and project ids")
 	}
 	if err := refuseDispatchMergeWindowRepos(args.MergeWindowRepos, args.MergeWindowImage); err != nil {
 		return dispatchSettings{}, err
