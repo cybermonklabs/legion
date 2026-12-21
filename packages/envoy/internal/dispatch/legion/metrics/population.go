@@ -538,7 +538,7 @@ const treeStep = `(
 // here (treeScopeKeys says why the scope holds the issues below it); scope is climbed's seeds and
 // the issues above them, each issue whose reported tree names a root of roots, and every issue
 // below a scope issue by the step, however deep: an issue whose reported tree names it
-// (legion_current_tree_above, migration 20261220032530), and an issue whose parent link names it
+// (legion_current_tree_above, migration 20261221211037), and an issue whose parent link names it
 // and that reports no tree (issues_parent_key, migration 0032). Each keeps its parent link, its
 // creation and close, and the issue its step names (above). The walks stop at a key the project
 // does not hold (issueProbe), and at a key already reached, since `union` adds no row it holds, so

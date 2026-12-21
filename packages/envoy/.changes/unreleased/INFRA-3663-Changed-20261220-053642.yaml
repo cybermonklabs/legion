@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   A Legion facts pass that computes some issues of a project reads the issues of the trees those
   issues stand in, and the daemon's report of them, and none of the rest of the project: one walk of
-  the trees in the database (migration 20261220032530 adds a hash index of the reported tree for
+  the trees in the database (migration 20261221211037 adds a hash index of the reported tree for
   its step down) chooses them, for the links the pass states its set by and for the issues it
   computes. A narrow pass read every issue of the project twice and every row of its daemon's report
   twice before. A computation of so many keys that the walk would cost more, as a move of the

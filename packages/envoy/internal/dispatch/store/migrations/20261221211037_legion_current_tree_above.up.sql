@@ -1,5 +1,5 @@
 -- pgmigrate:non-transactional
--- 20261220032530_legion_current_tree_above.up.sql
+-- 20261221211037_legion_current_tree_above.up.sql
 --
 -- Serves the scope walk of a Legion facts pass (metrics' scopeWalk, through metrics.ReadIssues
 -- and metrics.TreeLinksOf, legion/metrics/population.go): its step down from an issue of the scope
