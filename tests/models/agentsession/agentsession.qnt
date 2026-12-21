@@ -154,17 +154,6 @@ module agentsession {
     }
   }
 
-  // What compaction would cover now, in the summary.
-  def wouldCover: (Set[str], Set[str]) = {
-    val planned = CALLS.filter(c => P::planned(c))
-    val done = CALLS.filter(c => P::finished(c))
-    val good = planned.filter(c => P::plannedBefore.get(c).subseteq(P::doneBefore.get(c)))
-    val latest = good.filter(c => good.forall(c2 => P::replyNo.get(c2) <= P::replyNo.get(c)))
-    if (planned.subseteq(done)) (planned, done)
-    else (CALLS.filter(x => latest.exists(c => P::plannedBefore.get(c).contains(x))),
-          CALLS.filter(x => latest.exists(c => P::doneBefore.get(c).contains(x))))
-  }
-
   // The properties and witnesses over the log and the starts.
 
   val oNoLostInput = DELIVERIES.forall(u => oInputCount(u) <= 1 and (P::acked.contains(u) implies oInputCount(u) == 1))
@@ -251,8 +240,8 @@ module agentsession {
     P::coveredResults == CALLS.filter(c => oResultIdx(c) >= 0 and oResultIdx(c) < oCovers),
     // compact's guard, and what it would cover, in every state.
     not(P::logEmpty) == (oBoundary > 0),
-    wouldCover._1 == CALLS.filter(c => oReplyIdx(c) >= 0 and oReplyIdx(c) < oBoundary),
-    wouldCover._2 == CALLS.filter(c => oResultIdx(c) >= 0 and oResultIdx(c) < oBoundary),
+    P::coverNow._1 == CALLS.filter(c => oReplyIdx(c) >= 0 and oReplyIdx(c) < oBoundary),
+    P::coverNow._2 == CALLS.filter(c => oResultIdx(c) >= 0 and oResultIdx(c) < oBoundary),
     P::starts == CALLS.mapBy(c => startList.select(s => s.call == c).length()),
     NoLostInput == oNoLostInput,
     OneResultPerCall == oOneResultPerCall,

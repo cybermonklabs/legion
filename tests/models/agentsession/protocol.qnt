@@ -324,22 +324,27 @@ module protocol {
     keepGw, keepLease, keepLog, keepCrashes, keepGhost,
   }
 
-  // One checkpoint, at the newest exchange boundary: the whole log when every planned call has its
-  // result; else the reply of the newest call before whose reply every call planned earlier had its
-  // result. No other position can be the newest boundary (README.md, "The boundary rule").
+  // The calls whose reply, and whose result, a checkpoint written now covers: the whole log when
+  // every planned call has its result; else up to the reply of the newest call before whose reply
+  // every call planned earlier had its result. No other position can be the newest exchange
+  // boundary (README.md, "The boundary rule").
+  def coverNow: (Set[str], Set[str]) = {
+    val P = CALLS.filter(c => planned(c))
+    val F = CALLS.filter(c => finished(c))
+    val good = P.filter(c => plannedBefore.get(c).subseteq(doneBefore.get(c)))
+    val latest = good.filter(c => good.forall(c2 => replyNo.get(c2) <= replyNo.get(c)))
+    if (P.subseteq(F)) (P, F)
+    else (CALLS.filter(x => latest.exists(c => plannedBefore.get(c).contains(x))),
+          CALLS.filter(x => latest.exists(c => doneBefore.get(c).contains(x))))
+  }
+
+  // One checkpoint, at the newest exchange boundary.
   action compact(d: str): bool = all {
     drvPhase.get(d) == "active",
     fenceOk(drvEpoch.get(d)),
     not(checkpointed),
     not(logEmpty),
-    val P = CALLS.filter(c => planned(c))
-    val F = CALLS.filter(c => finished(c))
-    val good = P.filter(c => plannedBefore.get(c).subseteq(doneBefore.get(c)))
-    val latest = good.filter(c => good.forall(c2 => replyNo.get(c2) <= replyNo.get(c)))
-    all {
-      coveredReplies' = if (P.subseteq(F)) P else CALLS.filter(x => latest.exists(c => plannedBefore.get(c).contains(x))),
-      coveredResults' = if (P.subseteq(F)) F else CALLS.filter(x => latest.exists(c => doneBefore.get(c).contains(x))),
-    },
+    coveredReplies' = coverNow._1, coveredResults' = coverNow._2,
     checkpointed' = true,
     noteWrite(drvEpoch.get(d)),
     keepInputs, keepTurns, keepPlans, keepStarted, keepResults,

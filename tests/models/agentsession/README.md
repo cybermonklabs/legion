@@ -88,7 +88,7 @@ Each guard keeps the log model's conjuncts in its order, with only the reads rep
 Every driver write runs `noteWrite(e)`, which raises `maxEpoch` and sets `unfenced` when the fence failed; `markMayHaveRun` runs it only when it marks a call, since it appends no entry for an empty set.
 `exRun`'s write keeps its refusals (stale, record, fence, cancelled turn, and the log's two: started and finished) as one predicate, `writes`, and sets `startEpoch`, `startCancelled` and `maxEpoch`.
 
-**The boundary rule** (`compact`).
+**The boundary rule** (`coverNow`, which `compact` writes and `Agrees` checks in every state).
 Over the log, a checkpoint covers to the largest `k` in `1..len` that splits no pair of a call's reply and its result.
 That `k` is the log's length or the index of some call's reply: if `k < len` splits no pair and no reply is at `k`, then `k + 1` splits none either, since a pair that `k + 1` splits and `k` does not has its reply at `k`.
 The reply of call `c` is such a `k` exactly when every call planned before it had its result before it: `plannedBefore.get(c).subseteq(doneBefore.get(c))`.

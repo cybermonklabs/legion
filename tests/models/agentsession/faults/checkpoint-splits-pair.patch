@@ -2,12 +2,12 @@
 # result yet: refutes CheckpointKeepsPairs.
 --- a/tests/models/agentsession/protocol.qnt
 +++ b/tests/models/agentsession/protocol.qnt
-@@ -337,7 +337,7 @@
+@@ -333,7 +333,7 @@
+     val F = CALLS.filter(c => finished(c))
      val good = P.filter(c => plannedBefore.get(c).subseteq(doneBefore.get(c)))
      val latest = good.filter(c => good.forall(c2 => replyNo.get(c2) <= replyNo.get(c)))
-     all {
--      coveredReplies' = if (P.subseteq(F)) P else CALLS.filter(x => latest.exists(c => plannedBefore.get(c).contains(x))),
-+      coveredReplies' = if (true) P else CALLS.filter(x => latest.exists(c => plannedBefore.get(c).contains(x))),
-       coveredResults' = if (P.subseteq(F)) F else CALLS.filter(x => latest.exists(c => doneBefore.get(c).contains(x))),
-     },
-     checkpointed' = true,
+-    if (P.subseteq(F)) (P, F)
++    if (true) (P, F)
+     else (CALLS.filter(x => latest.exists(c => plannedBefore.get(c).contains(x))),
+           CALLS.filter(x => latest.exists(c => doneBefore.get(c).contains(x))))
+   }

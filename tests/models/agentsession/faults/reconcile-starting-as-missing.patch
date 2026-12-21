@@ -3,7 +3,7 @@
 # its record: refutes MayHaveRunOnlyWithoutRecord.
 --- a/tests/models/agentsession/protocol.qnt
 +++ b/tests/models/agentsession/protocol.qnt
-@@ -482,7 +482,7 @@
+@@ -487,7 +487,7 @@
      busyCall == "",
      val d = cmd.driver
      val mine = drvPhase.get(d) == "reconciling" and drvEpoch.get(d) == cmd.epoch
