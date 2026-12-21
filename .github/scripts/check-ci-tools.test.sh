@@ -105,6 +105,8 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/actions/install-tool" \
     "$root/packages/daemon/docker" "$root/packages/envoy/infra/internal/pulumitest"
   ln -s "$check_script" "$root/.github/scripts/check-ci-tools.sh"
+  ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
+  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
   # The gate reads this repository's own name out of what repo-paths.sh answers, and stops with
   # no verdict at all when it cannot run it, so the fixture holds the real script beside the
   # gate. The name every fixture is judged against is the one that script defaults to,
@@ -783,9 +785,11 @@ YAML
 }
 
 quint_fixture() {
-  local root
+  local root file
   root=$(fixture "$1")
-  ln -s "$script_dir/ci-tools.sh" "$root/.github/scripts/ci-tools.sh"
+  for file in ci-tools.sh ci-log-guard.sh ci-log-command.sh; do
+    ln -s "$script_dir/$file" "$root/.github/scripts/$file"
+  done
   quint_row "$root" quint "${5-0.35.0}" "$TOOL"
   printf '    pairing_read_from: 0.35.0\n    evaluator_version: 0.8.0\n    apalache_version: %s\n' "${4-0.62.4}" >> "$root/.github/ci-tools.yaml"
   quint_row "$root" quint-aarch64 "${2:-0.35.0}" "$QUINT_AARCH64"
@@ -1478,12 +1482,7 @@ check "and refuses those five and nothing else" \
   "$(contains "$out" '^::error::5 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
 
 echo "case: rule 3 — a host that only ENDS in github.com, and github.com under another host"
-# What an optional scheme costs, and the guard that pays for it. notgithub.com is a third party
-# whose text ends in github.com; evil.example laying GitHub's path under its own host is
-# another, and those bytes come from evil.example, while the class this rule closes is the
-# release assets github.com serves. Neither is read, so neither is refused, and the day the
-# guard goes this case turns red rather than a release of notgithub.com being refused as
-# GitHub's.
+# A suffix or a path component does not make a third-party host GitHub.
 root=$(fixture reach-host-suffix)
 cat > "$root/.github/workflows/host-suffix.yaml" <<'YAML'
 name: Host suffix

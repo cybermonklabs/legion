@@ -15,8 +15,8 @@
 #
 # It reports every difference, each in an ::error line that ends with the command that writes the
 # lock again: the compile command, run in packages/daemon/docker/azure-cli with the uv the worker
-# image pins (ARG UV_VERSION). It reads those two files and nothing else, so it resolves nothing
-# and starts no other program.
+# image pins (ARG UV_VERSION). It reads those two files and nothing else, so it resolves nothing,
+# and the only program it starts is the step writer.
 # The image installs the lock with --require-hashes, which proves it installs what the lock names,
 # not that the lock matches requirements.in: a pin raised there with no new lock still builds the
 # old azure-cli.
@@ -28,11 +28,12 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import re
-import sys
 from collections import defaultdict
 from pathlib import Path
+
+from ci_log_command import emit
 
 DIRECTORY = Path("packages/daemon/docker/azure-cli")
 SOURCE = DIRECTORY / "requirements.in"
@@ -52,7 +53,7 @@ COMPILE = "uv pip compile"
 
 
 def fatal(path: Path, message: str) -> None:
-    print(f"::error file={path}::{message}", file=sys.stderr)
+    emit("error", message, file=str(path))
     raise SystemExit(1)
 
 
@@ -153,10 +154,9 @@ if problems:
         again = (f"Neither file gives the command that writes the lock again. Write it in "
                  f"{SOURCE}'s comment, then run it in {DIRECTORY}")
     for path, number, message in problems:
-        where = f",line={number}" if number else ""
         place = f"{path}:{number}: " if number else ""
-        text = f"{place}{message}. {again}".replace("%", "%25")
-        print(f"::error file={path}{where}::{text}", file=sys.stderr)
+        text = f"{place}{message}. {again}"
+        emit("error", text, file=str(path), **({"line": number} if number else {}))
     raise SystemExit(1)
 
 listed = ", ".join(f"{name}=={version}" for _, name, version in requirements) or "it names none"

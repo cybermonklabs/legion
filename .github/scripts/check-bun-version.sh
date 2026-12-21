@@ -89,6 +89,7 @@ from pathlib import Path
 import yaml
 
 from ci_images import BUILT, from_image, row_kind, same_repository, split_reference
+from ci_log_command import emit
 
 
 class LineLoader(yaml.SafeLoader):
@@ -181,8 +182,8 @@ wrapper_steps: list = []
 
 
 def one_line(value: object) -> str:
-    """A value quoted into a message cannot carry newlines: a block scalar in a workflow would
-    otherwise reach the Actions log as its own `::stop-commands::` line."""
+    """A value quoted into a message stays on one line: a block scalar in a workflow holds
+    newlines, and each finding reads as one line of the log."""
     return " ".join(str(value).split())
 
 
@@ -260,7 +261,7 @@ manifests = [path for path in files if path.name in MISE_FILES or path in MISE_P
 
 def fatal(message: str) -> None:
     """The pin itself is unreadable: nothing downstream can be judged, so stop here."""
-    print(f"::error file={PIN_FILE}::{message}", file=sys.stderr)
+    emit("error", message, file=PIN_FILE)
     raise SystemExit(1)
 
 
@@ -355,7 +356,7 @@ def read_text(path: Path) -> str | None:
     try:
         return path.read_bytes().decode("utf-8")
     except UnicodeDecodeError as error:
-        problems.append(f"::error file={path}::{path} is not readable as text: {one_line(error)}")
+        problems.append((path, f"{path} is not readable as text: {error}"))
         return None
 
 
@@ -368,7 +369,7 @@ for workflow in workflows:
     except yaml.YAMLError as error:
         # One named line, never a traceback: this gate runs in every merge group, and a file
         # it cannot parse is that file's problem to report, not a crash for everyone.
-        problems.append(f"::error file={workflow}::{workflow} is not valid YAML: {one_line(error)}")
+        problems.append((workflow, f"{workflow} is not valid YAML: {error}"))
         continue
     if workflow == SETUP_ACTION and isinstance(document, dict):
         held = (document.get("runs") or {}).get("steps")
@@ -429,10 +430,10 @@ for line in wrapper_path_writes:
     )
 
 if not SETUP_ACTION.is_file():
-    problems.append(
-        f"::error file={SETUP_ACTION}::{SETUP_ACTION} is missing: it is the one place Bun is "
-        f"installed, and every job uses it"
-    )
+    problems.append((
+        SETUP_ACTION,
+        f"{SETUP_ACTION} is missing: it is the one place Bun is installed, and every job uses it",
+    ))
 elif len(wrapper_setup_steps) != 1:
     problems.append(
         f"{SETUP_ACTION}:1: holds {len(wrapper_setup_steps)} oven-sh/setup-bun steps, not "
@@ -540,10 +541,11 @@ def mirror_rows() -> dict[str, tuple[str, str]]:
         return rows_by_digest
     rows_by_digest = {}
     if not CI_IMAGES.is_file():
-        problems.append(
-            f"::error file={CI_IMAGES}::{CI_IMAGES} is missing: it is the one file that says "
-            f"which upstream image or repository recipe each {MIRROR_REGISTRY} digest comes from"
-        )
+        problems.append((
+            CI_IMAGES,
+            f"{CI_IMAGES} is missing: it is the one file that says "
+            f"which upstream image or repository recipe each {MIRROR_REGISTRY} digest comes from",
+        ))
         return rows_by_digest
     content = read_text(CI_IMAGES)
     if content is None:
@@ -551,7 +553,7 @@ def mirror_rows() -> dict[str, tuple[str, str]]:
     try:
         document = yaml.safe_load(content)
     except yaml.YAMLError as error:
-        problems.append(f"::error file={CI_IMAGES}::{CI_IMAGES} is not valid YAML: {one_line(error)}")
+        problems.append((CI_IMAGES, f"{CI_IMAGES} is not valid YAML: {error}"))
         return rows_by_digest
     rows = document.get("images") if isinstance(document, dict) else None
     for row in rows or []:
@@ -645,7 +647,7 @@ if module_text is not None:
         module = ast.parse(module_text)
     except SyntaxError as error:
         module = None
-        problems.append(f"::error file={MODULE}::{MODULE} cannot be read as Starlark: {one_line(error)}")
+        problems.append((MODULE, f"{MODULE} cannot be read as Starlark: {error}"))
     if module is not None:
         rule_names = set()
         for node in ast.walk(module):
@@ -685,12 +687,13 @@ if module_text is not None:
                     f"{PIN_FILE} — Bazel's Bun comes from bun_toolchain"
                 )
 for problem in problems:
-    print(problem, file=sys.stderr)
+    if isinstance(problem, tuple):
+        path, message = problem
+        emit("error", message, file=str(path))
+    else:
+        print(problem, file=sys.stderr)
 if problems:
-    print(
-        f"::error::{len(problems)} place(s) do not install the Bun {PIN_FILE} locks ({pinned})",
-        file=sys.stderr,
-    )
+    emit("error", f"{len(problems)} place(s) do not install the Bun {PIN_FILE} locks ({pinned})")
     raise SystemExit(1)
 print(f"every Bun install reads {PIN_FILE} ({pinned})")
 PY

@@ -63,9 +63,10 @@ from pathlib import Path
 from image_build_entries import STAGES
 from workflow_paths import (DockerfileUnreadable, bind_mounts, copy_operands, dockerfile_instructions,
                             dockerignore_filter, glob_regex, read_docker_file, walk)
+from ci_log_command import emit
 
 REPO = os.path.realpath(".")
-problems: list[str] = []
+problems: list[tuple[str, str]] = []
 
 # A RUN instruction that runs a Bun build (rule 4): a bundler, a package script, a pack (its
 # prepack builds), Vite, or Bun on a script of the context by a relative path. An absolute path is
@@ -79,7 +80,7 @@ WILDCARD = re.compile(r"[*?\[]")
 
 
 def error(path: str, message: str) -> None:
-    problems.append(f"::error file={path}::{message}")
+    problems.append((path, message))
 
 
 def dockerfiles(files: list[str]) -> list[str]:
@@ -320,10 +321,10 @@ for dockerfile in dockerfiles(files):
                               f"that no row of image_build_entries.py's STAGES names, so what it reads is never "
                               f"held to the stage's COPY lines; add a row for it")
 
-for problem in problems:
-    print(problem, file=sys.stderr)
+for path, message in problems:
+    emit("error", message, file=path)
 if problems:
-    print(f"::error::{len(problems)} problem(s) across {steps} image build step(s)", file=sys.stderr)
+    emit("error", f"{len(problems)} problem(s) across {steps} image build step(s)")
     raise SystemExit(1)
 print(f"every image build step copies every file its builds read: {steps} steps, {builds_read} builds, "
       f"{files_read} files read")

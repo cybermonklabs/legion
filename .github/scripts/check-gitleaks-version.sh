@@ -20,10 +20,11 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import re
-import sys
 from pathlib import Path
+
+from ci_log_command import emit
 
 GOMOD = Path("packages/daemon/go.mod")
 RELEASE = Path(".github/scripts/release-push.sh")
@@ -35,7 +36,7 @@ ASSET = "https://github.com/gitleaks/gitleaks/releases/" + "download/vX.Y.Z/gitl
 
 
 def fatal(path: Path, message: str) -> None:
-    print(f"::error file={path}::{message}", file=sys.stderr)
+    emit("error", message, file=str(path))
     raise SystemExit(1)
 
 

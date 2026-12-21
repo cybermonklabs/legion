@@ -47,6 +47,8 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/$lock_dir"
   ln -s "$check_script" "$root/.github/scripts/check-azure-cli-lock.sh"
+  ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
+  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
   cp "$repo_root/$lock_dir/requirements.in" "$repo_root/$lock_dir/requirements.txt" "$root/$lock_dir/" &&
     chmod u+w "$root/$lock_dir/requirements.in" "$root/$lock_dir/requirements.txt" || return 1
   echo "$root"

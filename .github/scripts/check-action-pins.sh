@@ -49,12 +49,14 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import re
 import sys
 from pathlib import Path
 
 import yaml
+
+from ci_log_command import emit
 
 
 class LineLoader(yaml.SafeLoader):
@@ -251,7 +253,7 @@ for path in targets:
 
 if problems or setup_go_problems or buildx_problems:
     for problem in problems + setup_go_problems + buildx_problems:
-        print(f"::error::{problem}")
+        emit("error", problem)
     print(
         f"{len(problems)} remote action(s) not pinned to a commit SHA, "
         f"{len(setup_go_problems)} of {setup_go_steps} {SETUP_GO} step(s) not reading Go from "

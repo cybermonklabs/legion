@@ -332,6 +332,7 @@
 #                    .github/scripts/check-ci-images.sh package
 # CI runs the tree mode as the Bazel test //.github/scripts:check_ci_images_tree and the package
 # mode as //.github/scripts:check_ci_images_package. Its tests are //.github/scripts:check_ci_images_test.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -341,7 +342,7 @@ cd "$(dirname "$0")/../.."
 case "$#:${1:-}" in
   1:tree | 1:package) ;;
   *)
-    echo "::error file=.github/scripts/check-ci-images.sh::this check takes one mode: \`tree\` reads the files of this tree and makes no network read, and \`package\` reads ghcr.io/cybermonklabs/legion/ci. Run \`.github/scripts/check-ci-images.sh tree\` or \`.github/scripts/check-ci-images.sh package\`." >&2
+    { printf '%s' 'this check takes one mode: `tree` reads the files of this tree and makes no network read, and `package` reads ghcr.io/cybermonklabs/legion/ci. Run `.github/scripts/check-ci-images.sh tree` or `.github/scripts/check-ci-images.sh package`.' | ci_log_command error file=.github/scripts/check-ci-images.sh || exit "$?"; }
     exit 1
     ;;
 esac
@@ -382,6 +383,7 @@ from ci_images import (
     split_reference,
     upstream_parts,
 )
+from ci_log_command import emit
 
 
 class LineLoader(yaml.SafeLoader):
@@ -627,14 +629,14 @@ used_image_from: set[tuple[str, str]] = set()
 
 
 def one_line(value: object) -> str:
-    """A value quoted into a message cannot carry newlines: a block scalar in a workflow would
-    otherwise reach the Actions log as its own `::stop-commands::` line."""
+    """A value quoted into a message stays on one line: a block scalar in a workflow holds
+    newlines, and each finding reads as one line of the log."""
     return " ".join(str(value).split())
 
 
 def fatal(message: str) -> None:
     """Nothing downstream can be judged without the rows, so stop here."""
-    print(f"::error file={CI_IMAGES}::{message}", file=sys.stderr)
+    emit("error", message, file=str(CI_IMAGES))
     raise SystemExit(1)
 
 
@@ -802,7 +804,7 @@ def verdict(what: str, summary: str) -> None:
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:
-        print(f"::error::{len(problems)} problem(s) {what}", file=sys.stderr)
+        emit("error", f"{len(problems)} problem(s) {what}")
         raise SystemExit(1)
     print(summary)
     raise SystemExit(0)

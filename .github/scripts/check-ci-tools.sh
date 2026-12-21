@@ -224,7 +224,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-PYTHONDONTWRITEBYTECODE=1 python3 <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import os
 import re
 import subprocess
@@ -234,6 +234,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 import yaml
+
+from ci_log_command import emit
 
 
 class LineLoader(yaml.SafeLoader):
@@ -559,14 +561,14 @@ def asset_whole(url: str) -> re.Match[str] | None:
 
 
 def one_line(value: object) -> str:
-    """A value quoted into a message cannot carry newlines: a block scalar in a workflow would
-    otherwise reach the Actions log as its own `::stop-commands::` line."""
+    """A value quoted into a message stays on one line: a block scalar in a workflow holds
+    newlines, and each finding reads as one line of the log."""
     return " ".join(str(value).split())
 
 
 def fatal(message: str) -> None:
     """Nothing downstream can be judged without the rows, so stop here."""
-    print(f"::error file={CI_TOOLS}::{message}", file=sys.stderr)
+    emit("error", message, file=str(CI_TOOLS))
     raise SystemExit(1)
 
 
@@ -590,10 +592,7 @@ def verdict(summary: str) -> None:
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:
-        print(
-            f"::error::{len(problems)} problem(s) between {CI_TOOLS} and the tools CI installs",
-            file=sys.stderr,
-        )
+        emit("error", f"{len(problems)} problem(s) between {CI_TOOLS} and the tools CI installs")
         raise SystemExit(1)
     print(summary)
     raise SystemExit(0)

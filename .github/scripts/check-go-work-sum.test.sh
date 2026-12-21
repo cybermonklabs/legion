@@ -104,6 +104,7 @@ tree() {
   local root="$work/$1"
   mkdir -p "$root/.github/scripts" "$root/a" "$root/packages/envoy/infra" "$root/packages/daemon/docker"
   cp "$script_dir/check-go-work-sum.sh" "$script_dir/shell_commands.py" "$script_dir/workflow_paths.py" \
+    "$script_dir/ci-log-command.sh" "$script_dir/ci-log-command" "$script_dir/ci_log_command.py" \
     "$root/.github/scripts/"
   printf 'go 1.21\n\nuse (\n\t./a\n\t./packages/envoy/infra\n)\n' > "$root/go.work"
   cat > "$root/a/go.mod" <<'MOD'

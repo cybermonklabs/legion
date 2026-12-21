@@ -47,6 +47,8 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/docker"
   ln -s "$check_script" "$root/.github/scripts/check-playwright-version.sh"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
+  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
   cat > "$root/bun.lock" <<LOCK
 {
   "lockfileVersion": 1,
