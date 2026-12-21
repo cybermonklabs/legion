@@ -2174,6 +2174,12 @@ func listedSessions(registry *store.Registry, sessions *session.SessionRegistry,
 	return list(include...)
 }
 
+// sessionsListing is the options GET /v1/sessions lists with and listedSessionCount counts with, so
+// the route and its gauge judge each session alike: at the moment the session copy stopped
+// following its bucket while the copy is served unfollowed (session.AtStaleEpisodeStart), so a
+// re-read or a disconnect does not drop a working session whose renewals the copy cannot see.
+var sessionsListing = []session.ListOption{session.AtStaleEpisodeStart()}
+
 // listedSessionCount is how many live rows listedSessions would answer, counted under the session
 // copy's shared lock with no list built: the gauge wants the number alone (registerListGauges),
 // and it counts the sessions that are answering, never the stalled ones a caller may still
@@ -2186,7 +2192,7 @@ func listedSessionCount(registry *store.Registry, sessions *session.SessionRegis
 	if err := sessions.Servable(); err != nil {
 		return 0, err
 	}
-	return sessions.LiveCount(), nil
+	return sessions.LiveCount(sessionsListing...), nil
 }
 
 // includes reports whether the include selector both session routes take names value. The
@@ -2265,9 +2271,9 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			}
 			readRoles = func() (map[string][]string, error) { return registry.RolesOf(ids) }
 		}
-		var include []session.ListOption
+		include := sessionsListing
 		if includes(query.Get("include"), string(session.Unresponsive)) {
-			include = append(include, session.IncludeUnresponsive())
+			include = append(slices.Clip(include), session.IncludeUnresponsive())
 		}
 		entries, err := listedSessions(registry, sessions, list, include...)
 		if errors.Is(err, kvwatch.ErrRefilling) {
