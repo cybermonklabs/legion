@@ -4266,7 +4266,7 @@ func identifierLoneCRLayer(text string, decoded bool, backslashR int) string {
 	queue := []layer{{name: "raw", text: text}}
 	for step := 0; step < len(queue) && step < 32; step++ {
 		cur := queue[step]
-		if identifierLoneCRCount(cur.text) > min(cur.exempt, backslashR) {
+		if identifierLoneCRBytes(cur.text) > min(cur.exempt, backslashR) {
 			return cur.name
 		}
 		first := cur.depth == 0 && !decoded
@@ -4278,7 +4278,7 @@ func identifierLoneCRLayer(text string, decoded bool, backslashR int) string {
 			exempt := cur.exempt
 			if guessed {
 				if masked, ok := decode(identifierMaskBackslashR(cur.text)); ok {
-					exempt += max(0, identifierLoneCRCount(next)-identifierLoneCRCount(masked))
+					exempt += max(0, identifierLoneCRBytes(next)-identifierLoneCRBytes(masked))
 				}
 			}
 			if prior, ok := seen[next]; ok && prior <= exempt {
@@ -4299,8 +4299,8 @@ func identifierLoneCRLayer(text string, decoded bool, backslashR int) string {
 	return ""
 }
 
-// identifierLoneCRCount is how many lone CRs s holds.
-func identifierLoneCRCount(s string) int {
+// identifierLoneCRBytes is how many lone CRs s holds.
+func identifierLoneCRBytes(s string) int {
 	n := 0
 	for i := range len(s) {
 		if s[i] == '\r' && (i+1 == len(s) || s[i+1] != '\n') {
