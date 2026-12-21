@@ -304,7 +304,8 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 				t.Fatalf("stored replacement is not the validated winner: %v", err)
 			}
 			stand := rig.relayed(target, answerDone)
-			if got := framesOf(rig.throughMarker(stand, target), message); len(got) != 1 || got[0].item.EventID != answer.EventID {
+			got := framesOf(rig.throughMarker(stand, target), message)
+			if len(got) != 1 || got[0].item.EventID != answer.EventID {
 				t.Fatalf("actual recipient got %v, want canonical event %s once", frameEvents(got), answer.EventID)
 			}
 			// Restart at the unchanged ack floor; the held retry clock need not move.
@@ -313,6 +314,17 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 				t.Fatalf("settled original reached its previous holder: %v", frameEvents(got))
 			}
 			awaitAcked(t, rig.consumers, holder, original.Sequence)
+			if lateAcceptanceCell(reader, state, phase) {
+				// The previous holder's relay recovered the original once back: its forward met the
+				// eligible retry's forward, stored late, as its duplicate, so the copy check stored
+				// that winner's takeover copy, which the kept walk forwards to target as well.
+				got = append(got, framesOf(rig.throughHandover(stand, target, role), message)...)
+				requireDeliveries(t, target, got, answer.EventID, 1, 2)
+				if copies := arbitrationCopies(t, rig, role, stored[0].item, stored[0].seq); copies != 1 {
+					t.Fatalf("role %s's kept lanes hold %d arbitration copies of the late winner at %d on %s's subject, want one", role, copies, stored[0].seq, target)
+				}
+				return
+			}
 			copies := 0
 			for _, stored := range rig.stored(targetSubject) {
 				// throughMarker stores a separate direct message beside the role copy.
@@ -444,6 +456,10 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 			return
 		}
 		if recipient == holder {
+			if lateAcceptanceCell(reader, state, phase) {
+				requireLateAcceptanceCell(t, rig, reader, role, holder, message, original, framesOf(got, message))
+				return
+			}
 			if frames := framesOf(got, message); len(frames) != 1 || frames[0].item.EventID != storedFrame.EventID {
 				t.Fatalf("real relay delivered %v, want original once", frameEvents(frames))
 			}
@@ -466,9 +482,75 @@ func runIndexReader(t *testing.T, reader, state string, phase time.Duration) {
 		return
 	}
 	stand := rig.relayed(recipient, answerDone)
+	if lateAcceptanceCell(reader, state, phase) {
+		requireLateAcceptanceCell(t, rig, reader, role, recipient, message, original, framesOf(rig.throughHandover(stand, recipient, role), message))
+		return
+	}
 	got := framesOf(rig.throughMarker(stand, recipient), message)
 	if len(got) != 1 || got[0].item.EventID != storedFrame.EventID {
 		t.Fatalf("actual recipient got %v, want original %s once", frameEvents(got), storedFrame.EventID)
+	}
+}
+
+// lateAcceptanceCell reports whether the cell of reader at phase with state is one of the 24 in
+// which recovery accepts a replacement the stream stored late, so that its copy check runs: the 59-
+// and 61-minute cells with a valid fact at every reader but the cold repeat, whose restarted listener
+// stores no late replacement, and takeover copying at 61 minutes, which returns before recovery;
+// and those with another role's fact at the three relays and at takeover copying at 59 minutes.
+func lateAcceptanceCell(reader, state string, phase time.Duration) bool {
+	if phase != 59*time.Minute && phase != 61*time.Minute {
+		return false
+	}
+	switch state {
+	case "valid fact":
+		return reader != "HTTP cold repeat" && (reader != "takeover copying" || phase == 59*time.Minute)
+	case "another requested role":
+		switch reader {
+		case "own holder relay", "moved holder relay", "edge relay":
+			return true
+		case "takeover copying":
+			return phase == 59*time.Minute
+		}
+	}
+	return false
+}
+
+// requireLateAcceptanceCell states a late-acceptance cell's outcome from got, what recipient received
+// of message. In a non-edge cell the replacement recovery accepted on recipient's subject has one
+// arbitration copy, and recipient receives the message once or twice, each time under that
+// replacement's event id; the kept walk's cells keep their own kept copy beside that one. In an edge
+// cell, whose recovery stores no copy, recipient receives the replacement once and the original stays
+// unacknowledged.
+func requireLateAcceptanceCell(t *testing.T, rig *crashRig, reader, role, recipient, message string, original bus.StoredMessage, got []relayedFrame) {
+	t.Helper()
+	accepted, found := replacementAfter(t, rig, contracts.LegacyAgentSubject(recipient), message, original.Sequence)
+	if !found {
+		t.Fatalf("%s's subject holds no replacement of the original at %d", recipient, original.Sequence)
+	}
+	if reader == "edge relay" {
+		requireDeliveries(t, recipient, got, accepted.item.EventID, 1, 1)
+		if floor := processedAckFloor(t, rig, recipient); floor >= original.Sequence {
+			t.Fatalf("an edge recovery of a late replacement acknowledged the original: floor=%d original=%d", floor, original.Sequence)
+		}
+		return
+	}
+	requireDeliveries(t, recipient, got, accepted.item.EventID, 1, 2)
+	if copies := arbitrationCopies(t, rig, role, accepted.item, accepted.seq); copies != 1 {
+		t.Fatalf("role %s's kept lanes hold %d arbitration copies of the late replacement recovery accepted at %d on %s's subject, want one", role, copies, accepted.seq, recipient)
+	}
+	if reader != "kept walk" {
+		return
+	}
+	keptCopies := countStoredMatching(t, rig.harness.client, bus.KeptRoleSubject(role), func(stored bus.StoredMessage) bool {
+		frame, err := readRoleFrame(stored.Data)
+		if err != nil {
+			return false
+		}
+		item := frame.envelope()
+		return item.EventID == accepted.item.EventID && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, role)
+	})
+	if keptCopies != 2 {
+		t.Fatalf("role %s's kept lane holds %d copies of event %s, want the walk's own and the arbitration copy", role, keptCopies, accepted.item.EventID)
 	}
 }
 
