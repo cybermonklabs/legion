@@ -4,7 +4,6 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-	"unsafe"
 )
 
 // TestSameLineComparesTheFieldsTheLineReads: two blocks build the same line where neither is
@@ -63,7 +62,7 @@ func TestSameLineComparesTheFieldsTheLineReads(t *testing.T) {
 
 	// The fields NewWaitingLine reads, which SameLine compares, and the fields it does not read.
 	reads := map[string]bool{"Waiting": true, "Blocked": true}
-	notRead := map[string]bool{"Cap": true, "P0Holders": true, "Active": true, "Trees": true, "Rank": true, "held": true}
+	notRead := map[string]bool{"Cap": true, "P0Holders": true, "Active": true, "Trees": true, "Rank": true, "Held": true}
 	fields := reflect.TypeFor[Admission]()
 	for index := range fields.NumField() {
 		name := fields.Field(index).Name
@@ -75,11 +74,7 @@ func TestSameLineComparesTheFieldsTheLineReads(t *testing.T) {
 			t.Errorf("Admission.%s is neither compared by SameLine nor named as a field the line does not read", name)
 			continue
 		}
-		next := moved(func(next *Admission) {
-			field := reflect.ValueOf(next).Elem().Field(index)
-			// reflect sets no unexported field, such as held, through the struct; it sets one through its address.
-			moveField(t, name, reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem())
-		})
+		next := moved(func(next *Admission) { moveField(t, name, reflect.ValueOf(next).Elem().Field(index)) })
 		for _, order := range [][2]*Admission{{&block, next}, {next, &block}} {
 			if got := SameLine(order[0], order[1]); got == reads[name] {
 				t.Errorf("a move of Admission.%s alone: SameLine(%+v, %+v) = %t, want %t", name, order[0], order[1], got, !reads[name])

@@ -976,11 +976,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if err != nil {
 			return issueWriteResult{}, err
 		}
-		if !matched {
-			if labelController {
-				return issueWriteResult{}, legionLabelRefusal(key)
-			}
+		switch {
+		case matched:
+		case labelController:
+			return issueWriteResult{}, legionLabelRefusal(key)
+		case statusAuthority.controllerGranted:
 			return issueWriteResult{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: the writer no longer holds the project's controller role.", key, before.Status))
+		default:
+			// The binding moved after it named the writer, and the write needed no controller.
+			statusAuthority.controller = false
 		}
 	}
 	// A move between equal neighbours writes its run's new ranks first, with the issue's own update

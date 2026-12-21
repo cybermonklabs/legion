@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -276,6 +275,9 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 			map[string]any{"kind": "session", "id": childStatusController})}
 		requireTaken(t, "person names the controller session without taking its role", patch.write(t, rig, person, target, "todo", false), http.StatusOK)
 		expectEvent(target, "todo", "", "")
+		requireTaken(t, "person parks the root", patch.write(t, rig, person, target, "backlog", false), http.StatusOK)
+		expectEvent(target, "backlog", "", "true")
+		requireTaken(t, "person starts the root again", patch.write(t, rig, person, target, "todo", false), http.StatusOK)
 		requireTaken(t, "publish priority authority without status authority", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
 			controllerAPIPath(brokerTestProject), map[string]any{"session": childStatusArchitect, "status_session": nil, "revision": 2}), http.StatusOK)
 		before := childStatusSnapshotOf(t, rig, target)
@@ -351,45 +353,6 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 		seedLegionObservation(t, rig.database, brokerTestProject, child, legion.FieldPhase, `"planning"`, now.Add(time.Second))
 		expectStartWait("", "")
 	})
-}
-
-func TestXidWindowControllerClosesALegionChild(t *testing.T) {
-	// Not parallel: the xid rig measures only in a test that runs alone in the process.
-	tracer := xidwindowtest.NewXidTracer()
-	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject}, tracer: tracer})
-	requireTaken(t, "bind the status controller with P0 off", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
-		controllerAPIPath(brokerTestProject), map[string]any{"session": nil, "status_session": childStatusController, "revision": 1}), http.StatusOK)
-	root := rig.issue(t, []string{"legion"}, "", "in_progress")
-	child := rig.personIssue(t, map[string]any{"parent": root,
-		"spec": "Context\n\n:::ask{#controller-close urgency=\"high\" multiple=\"false\"}\nShip it now?\n:::\n"})
-	awaitQuietDatabase(t, rig.database, true)
-	caller := newBrokerCaller(t)
-	token := liveNamedToken(caller.jkt)
-	token.Session = childStatusController
-	rig.broker.Says("closing-controller", token)
-	request := caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child.Key, "closing-controller", map[string]any{"status": "done"})
-	response := httptest.NewRecorder()
-	report := tracer.Measure(t, rig.database.Pool, func() {
-		rig.handler.ServeHTTP(response, request.WithContext(xidwindowtest.MarkXid(request.Context())))
-	})
-	requireTaken(t, "controller closes the measured child", response, http.StatusOK)
-	if err := report.Err(); err != nil {
-		t.Error(err)
-	}
-	refuseAdvisoryReadsInXidWindow(t, report)
-	var lockedAndClosed bool
-	for _, window := range report.Windows {
-		var locked, closed bool
-		for _, statement := range window.Statements {
-			sql := strings.ToLower(statement.SQL)
-			locked = locked || (strings.Contains(sql, "project_controllers") && strings.Contains(sql, "status_session") && strings.Contains(sql, "for share"))
-			closed = closed || strings.Contains(sql, "update issues set")
-		}
-		lockedAndClosed = lockedAndClosed || (locked && closed)
-	}
-	if !lockedAndClosed {
-		t.Fatal("no measured close window contained both the controller row lock and the issue update")
-	}
 }
 
 func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
@@ -481,4 +444,68 @@ func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 	fresh := rig.provenSession(t, successor)
 	requireTaken(t, "the new manager moves the same child", childStatusRoutes[1].write(t, rig, fresh, child, "todo", false), http.StatusOK)
 	(ruleRig{database: rig.database}).requireIssue(t, child, "todo", parent)
+}
+
+// TestAMovedControllerBindingRefusesOnlyTheMovesItGranted: a controller's status write reads the
+// status binding before its write phase and again under its row lock there. When the binding moves
+// in between, a move only the binding allowed (a Legion root's backlog) is refused and changes
+// nothing, and a move any agent may make (the root's icebox) commits and names no controller.
+func TestAMovedControllerBindingRefusesOnlyTheMovesItGranted(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	caller := newBrokerCaller(t)
+	token := liveNamedToken(caller.jkt)
+	token.Session = childStatusController
+	rig.broker.Says("moving-controller", token)
+	for _, move := range []struct {
+		status  string
+		granted bool
+	}{{"icebox", false}, {"backlog", true}} {
+		t.Run(move.status, func(t *testing.T) {
+			root := rig.issue(t, []string{"legion"}, "", "in_progress")
+			if _, err := rig.database.Pool.Exec(t.Context(), `update project_controllers set status_session = $1 where project_key = $2`,
+				childStatusController, brokerTestProject); err != nil {
+				t.Fatal(err)
+			}
+			hold, err := rig.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = hold.Rollback(context.Background()) }()
+			if _, err := hold.Exec(t.Context(), `update project_controllers set status_session = $1 where project_key = $2`,
+				"replacement-controller", brokerTestProject); err != nil {
+				t.Fatal(err)
+			}
+			handler, pid := oneConnectionHandler(t, rig.deps)
+			request := caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+root, "moving-controller", map[string]any{"status": move.status})
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				answered <- response
+			}()
+			if early, replied := storetest.WaitForQueuedBehind(t, hold, pid, answered); replied {
+				t.Fatalf("the controller's %s answered %d before it rechecked the binding: %s", move.status, early.Code, early.Body.String())
+			}
+			before := childStatusSnapshotOf(t, rig, root)
+			if err := hold.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			response := testwait.Receive(t, "the controller's "+move.status, answered)
+			if move.granted {
+				requireChildStatusRefusal(t, response, "STATUS_WRITE_NOT_PERMITTED", "controller role")
+				requireChildStatusUnchanged(t, rig, before, root)
+				return
+			}
+			requireTaken(t, "the controller's unprotected "+move.status, response, http.StatusOK)
+			var status, role string
+			if err := rig.database.Pool.QueryRow(t.Context(), `select payload->>'status', coalesce(payload->>'status_role', '')
+				from events where issue_key = $1 and type = 'issue.updated' order by seq desc limit 1`, root).Scan(&status, &role); err != nil {
+				t.Fatal(err)
+			}
+			if status != move.status || role != "" {
+				t.Errorf("%s's event: status %q, status_role %q; want %s with no status_role", root, status, role, move.status)
+			}
+		})
+	}
 }

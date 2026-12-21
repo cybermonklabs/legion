@@ -93,7 +93,9 @@ type Admission struct {
 	Blocked []BlockedIssue `json:"blocked,omitempty"`
 	// Rank is the last delivery rank read and whether the daemon can use it now.
 	Rank *AdmissionRank `json:"rank,omitempty"`
-	held []heldIssue
+	// Held is each issue the daemon keeps out of its waiting line, with its reason. The admission
+	// observation records it, and the public block leaves it out.
+	Held []HeldIssue `json:"-"`
 }
 
 // AdmissionRank records the daemon's delivery rank for the waiting line.
@@ -126,7 +128,8 @@ type BlockedIssue struct {
 	BlockedBy []string `json:"blockedBy,omitempty"`
 }
 
-type heldIssue struct {
+// HeldIssue is one entry of `admission.held`: the issue, and the daemon's word for why it is held.
+type HeldIssue struct {
 	Issue  string `json:"issue"`
 	Reason string `json:"reason"`
 }
@@ -137,7 +140,7 @@ type admissionFields Admission
 
 type admissionObservation struct {
 	*admissionFields
-	Held []heldIssue `json:"held,omitempty"`
+	Held []HeldIssue `json:"held,omitempty"`
 }
 
 func (admission *Admission) UnmarshalJSON(value []byte) error {
@@ -145,7 +148,7 @@ func (admission *Admission) UnmarshalJSON(value []byte) error {
 	if err := json.Unmarshal(value, &wire); err != nil {
 		return err
 	}
-	admission.held = wire.Held
+	admission.Held = wire.Held
 	return nil
 }
 
@@ -356,7 +359,7 @@ func admissionValue(admission *Admission) json.RawMessage {
 	if admission == nil {
 		return encodeValue(nil)
 	}
-	return encodeValue(admissionObservation{admissionFields: (*admissionFields)(admission), Held: admission.held})
+	return encodeValue(admissionObservation{admissionFields: (*admissionFields)(admission), Held: admission.Held})
 }
 
 // settingsValue is the settings the daemon reports, `null` for none.
