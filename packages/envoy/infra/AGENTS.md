@@ -15,7 +15,7 @@ Operators read `README.md`, which also has the commands and the tests; `docs/nat
 - Each Envoy package `core` imports makes every edit to that package cut a plugin release, so `core` copies small listener rules rather than import them.
   `core` imports `natslayout` and its verifier all the same, since a layout ships at the envoy-infra pin that applies it: the verifier brings `nats-server/v2/server` (`SubjectMatchesFilter`, `NewSubjectTransformStrict`) into the plugin and `envoy-infra` alone, and `natslayout` brings `listenerwire/native` into the plugin's build.
   `core` also imports nats-server's `conf`, to parse the one input of the deny digest, of which the digest takes only deny entries, the step and the held render's marker.
-  `natsgrant` imports no `nats-server/v2/server`: its `SubjectsOverlap` delegates to `bus.SubjectsOverlap`, the module's one token rule, so no production client links the server.
+  `natsgrant` imports no `nats-server/v2/server`: its `SubjectsOverlap` delegates to `bus.SubjectsOverlap`, and the layout's check of catch-up's rows uses `bus.SubjectContains`, both of the module's one token rule and each held equal to the server's relation by a test, so no production client links the server.
 
 - `downloadURL` in `provider/provider.go` and the archive names `release-envoy-infra.yaml` publishes must agree: changing either breaks every install.
 
