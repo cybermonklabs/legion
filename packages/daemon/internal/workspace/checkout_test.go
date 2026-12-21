@@ -76,6 +76,50 @@ func pushTreeFiles(t *testing.T, remote, branch string, files map[string]string)
 	runSetup(t, other, "git", "push", "--quiet", "origin", branch)
 }
 
+func TestTmuxCloneStartsAtTheDefaultBranchNotTheSameNamedTag(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			remote, seed := filepath.Join(root, "remote.git"), filepath.Join(root, "seed")
+			runSetup(t, root, "git", "init", "--quiet", "--bare", "--object-format="+format, "--initial-branch=main", remote)
+			runSetup(t, root, "git", "init", "--quiet", "--object-format="+format, "--initial-branch=main", seed)
+			runSetup(t, seed, "git", "commit", "--quiet", "--allow-empty", "-m", "tagged")
+			runSetup(t, seed, "git", "tag", "main")
+			if err := os.WriteFile(filepath.Join(seed, ".gitattributes"), []byte("a.txt text eol=crlf\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(seed, "a.txt"), []byte("hello\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runSetup(t, seed, "git", "add", ".")
+			runSetup(t, seed, "git", "commit", "--quiet", "-m", "branch tip")
+			runSetup(t, seed, "git", "push", "--quiet", remote, "refs/heads/main", "refs/tags/main")
+			want := strings.TrimSpace(runSetup(t, seed, "git", "rev-parse", "refs/heads/main"))
+			run := &recordingRunner{t: t, remote: remote, timeout: testTimeout, tools: testTools(t)}
+
+			working, err := Provision(t.Context(), run, provisionRequest(t))
+			if err != nil {
+				t.Fatalf("provision the tmux workspace: %v", err)
+			}
+			clone := working.Clone
+			if got := commitOf(t, clone, `remote_bookmarks(exact:"main", exact:"origin")`); got != want {
+				t.Errorf("remote main bookmark names %s, want %s", got, want)
+			}
+			if got := commitOf(t, clone, "parents(default@)"); got != want {
+				t.Errorf("the clone's default workspace starts at %s, want branch head %s", got, want)
+			}
+			if got, err := os.ReadFile(filepath.Join(clone, "a.txt")); err != nil || string(got) != "hello\n" {
+				t.Errorf("the clone's a.txt has %q, %v; want the blob's LF bytes", got, err)
+			}
+			if got := strings.TrimSpace(runSetup(t, clone, "jj", "log", "--no-graph", "-r", "default@", "-T", "empty")); got != "true" {
+				t.Errorf("the clone's default workspace is empty = %q, want true", got)
+			}
+		})
+	}
+}
+
 func TestIssuePodInitializesTheCloneWithoutSnapshottingMissingFiles(t *testing.T) {
 	t.Parallel()
 	for _, defaultBranch := range []string{"main", "release/v7.1"} {
