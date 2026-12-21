@@ -90,7 +90,7 @@ function firstDifference(live: DocumentReading, fixture: DocumentReading): strin
   return "a difference outside its tables and paragraphs";
 }
 
-test("the live editor matches every pmdoc fixture table reading", async () => {
+test("live editor setMarkdown matches every pmdoc fixture table reading", async () => {
   if (fixtures.length === 0) {
     throw new Error("UNKNOWN: fixtures.json holds no fixture, so no reading is compared");
   }
