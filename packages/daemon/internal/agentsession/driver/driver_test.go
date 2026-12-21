@@ -956,23 +956,27 @@ func TestASessionNearItsContextWindowCompactsByItself(t *testing.T) {
 
 // A wake input that joins a model call which a cost limit stops before any reply saw it starts
 // exactly one next turn, as that turn's starting input: the limit is reached by the compaction run
-// for the call it joined. turn_ended lists the turn's starting input only. Control: a core that
-// consumes the joined input on a cost limit starts no second turn, and the test fails.
+// for the call it joined. turn_ended lists the turn's starting input only. Nothing here waits on
+// timing: the turn's tool holds until the joined input is committed, and the compaction that
+// costs more than the limit is the second one, the one run for the call that input joined.
+// Control: a core that consumes the joined input on a cost limit starts no second turn, and the
+// test fails.
 func TestAnInputACostLimitLeftUnseenStartsOneNextTurn(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
 	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\nYou code.\n")
-	var expensive atomic.Bool
+	joinedIn := filepath.Join(t.TempDir(), "joined")
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		if req.system != "You code." {
+			// The compaction run for the call the joined input joins. The turn's first call has
+			// nothing to compact yet, so this is the session's one summary, and it passes the
+			// limit on its own.
 			res := say("SUMMARY")
-			if expensive.Load() {
-				res.Step.Usage.CostUSD = 2
-			}
+			res.Step.Usage.CostUSD = 2
 			return res, nil
 		}
 		if len(req.results()) == 0 {
-			return calls(toolCall{"c", "bash", `{"command":"sleep 1; printf x"}`}), nil
+			return calls(toolCall{"c", "bash", fmt.Sprintf(`{"command":"until [ -f %s ]; do sleep 0.05; done; printf x"}`, joinedIn)}), nil
 		}
 		return say("done"), nil
 	}
@@ -980,10 +984,15 @@ func TestAnInputACostLimitLeftUnseenStartsOneNextTurn(t *testing.T) {
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	first := r.send(sid, "d1", "go")
 	r.await(sid, "the tool to start", kind(event.KindToolStarted))
-	expensive.Store(true)
 	joined := r.send(sid, "d2", "and this too")
+	// The tool ends only now, so the joined input is in the log before the result that asks for
+	// the model call it joins.
+	if err := os.WriteFile(joinedIn, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if b := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1))); b.Code != event.CodeCostLimit || !slices.Equal(b.InputSeqs, []int64{first}) {
-		t.Fatalf("turn 1 ended %s with inputs %v, want cost_limit with only its starting input %d", b.Code, b.InputSeqs, first)
+		t.Fatalf("turn 1 ended %s with inputs %v, want cost_limit with only its starting input %d; log %v",
+			b.Code, b.InputSeqs, first, kinds(r.events(sid)))
 	}
 	r.await(sid, "turn 2 to end", turnEnded(2))
 	time.Sleep(1500 * time.Millisecond)
