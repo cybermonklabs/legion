@@ -13,12 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// Bucket is the retained merge-state bucket: a read of one key, a create and a
-// compare-and-swap update, a write that expires, and a scan of the keys a filter names.
-// bus.KeyValue serves it through KV; a test serves it from memory.
+// Bucket is the retained merge-state bucket: a read of one key, from any copy or from the
+// stream's leader, a create and a compare-and-swap update, a write that expires, and a scan of the
+// keys a filter names. bus.KeyValue serves it through KV; a test serves it from memory.
 type Bucket interface {
-	// Get answers a key's value and revision, and nats.ErrKeyNotFound when it holds none.
+	// Get answers a key's value and revision, and nats.ErrKeyNotFound when it holds none. Any
+	// copy of the bucket's stream may answer it, one a write behind included.
 	Get(key string) (value []byte, revision uint64, err error)
+	// GetFromLeader answers as Get does, from the leader of the bucket's stream, which holds every
+	// write the bucket acknowledged: a delivery's receipt (Listener.received), whose absence
+	// decides that a record owes the delivery.
+	GetFromLeader(key string) (value []byte, revision uint64, err error)
 	// Create writes a key that holds no value, and fails when it holds one.
 	Create(key string, value []byte) (uint64, error)
 	// Update writes a key whose revision is still last, and fails otherwise.
@@ -114,6 +119,17 @@ const scanIdle = 5 * time.Second
 
 func (k KV) Get(key string) ([]byte, uint64, error) {
 	entry, err := k.KV.Get(key)
+	if err != nil {
+		return nil, 0, err
+	}
+	return entry.Value(), entry.Revision(), nil
+}
+
+// GetFromLeader reads key with a stream message get, which the stream's leader alone answers
+// (bus.KeyValue.GetFromLeader), where Get's direct get, on the AllowDirect stream behind every
+// bucket bus opens, may be answered by a copy behind. RequestTimeout bounds it.
+func (k KV) GetFromLeader(key string) ([]byte, uint64, error) {
+	entry, err := k.KV.GetFromLeader(context.Background(), key)
 	if err != nil {
 		return nil, 0, err
 	}

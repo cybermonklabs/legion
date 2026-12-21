@@ -161,8 +161,11 @@ func (l *Listener) Observe(ctx context.Context, delivery, event string, body map
 
 // received reports whether the receipt of the delivery whose token is token says the delivery was
 // applied: it exists and the listener took the delivery no more than receiptLifetime before now.
+// The receipt is read from the stream's leader (Bucket.GetFromLeader), never from a copy a write
+// behind: a record drops a token once a read finds its receipt, so a read that missed a receipt
+// the bucket had acknowledged would find a record without the token and apply its delivery again.
 func (l *Listener) received(token string, now time.Time) (bool, error) {
-	value, _, err := l.Bucket.Get(receiptKey(token))
+	value, _, err := l.Bucket.GetFromLeader(receiptKey(token))
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, nil
 	}
