@@ -243,9 +243,10 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	if previous.commit == commit {
 		current = twoBuildCurrentBeside(t, previous)
 	} else {
-		// Let the ordinary lane finish before starting the edited cold boots, so they
-		// do not contend with both reference cold starts. The pair also checks which
-		// build published first and provides the NATS connection and boot options.
+		// Let the ordinary lane finish before starting N's boot and N+1's migrate step on the
+		// edited database, so they do not contend with both reference cold starts. The pair also
+		// checks that the previous build's step ran first on its own lane (requireEarlierBuildFirst)
+		// and provides the NATS connection and boot options.
 		pair = newTwoBuildsOf(t, previous)
 		current = pair.executable
 	}
@@ -255,8 +256,9 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 
 	lane := storetest.Empty(t)
 	migrateLaneDatabase(t, lane, current, next)
-	// Both boots stop and the fixture closes its own connections before this check.
-	// The grace preserves the clone's check for a future client that stays connected.
+	// N's boot and N+1's migrate step have exited, and the fixture closes its own connections,
+	// before this check. The grace preserves the clone's check for a future client that stays
+	// connected.
 	if err := storetest.WaitForNoClientSessions(t, lane); err != nil {
 		t.Fatalf("check for client sessions on the edited rollout database: %v", err)
 	}
