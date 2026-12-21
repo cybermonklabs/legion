@@ -45,8 +45,8 @@ type privateNodeFixture struct {
 	database *store.Store
 	// recorder keeps the statements of a read made on a recording context (recordingKey): the
 	// fixture's store is traced through it, so a route's statements are read as the route
-	// issued them.
-	recorder *statementRecorder
+	// issued them, a batch's among them, as a search sends its page statement (queryWithin).
+	recorder *searchStatementRecorder
 	issue    string
 	specID   string
 	refKey   string
@@ -888,7 +888,7 @@ func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 	t.Helper()
 	ctx := context.Background()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{privateNodePhrase: queryVector()}}
-	recorder := &statementRecorder{}
+	recorder := &searchStatementRecorder{}
 	database := storetest.TracedStore(t, storetest.Open(t), recorder)
 	// The broker-token rig's server is the package's one test server with the broker check
 	// wired to a stub broker, so a read can present a session the broker verified.
