@@ -289,8 +289,8 @@ type ContextKey struct {
 
 // Pass is a pass record that decides, which the partition applied: its sequence, its covered time,
 // the stored time of ENVOY_NOTIFICATIONS' newest message when its reads began, and the identities
-// of ENVOY_CONTROL and ENVOY_NOTIFICATIONS it names, either empty where a recovery's checkpoint
-// keeps none.
+// of ENVOY_CONTROL and ENVOY_NOTIFICATIONS it names, as the checkpoint keeps them
+// (FanoutCheckpoint's pass_control_stream_id and pass_stream_id).
 type Pass struct {
 	Seq                    uint64
 	At                     time.Time

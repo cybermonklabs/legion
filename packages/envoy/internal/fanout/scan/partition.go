@@ -826,7 +826,8 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	}
 	if pass := state.state.LastPass; pass != nil {
 		seq := pass.Seq
-		checkpoint.PassStreamID, checkpoint.LastPassSeq, checkpoint.LastPassAt = cmp.Or(pass.Notifications, identity), &seq, pass.At
+		checkpoint.PassStreamID, checkpoint.PassControlStreamID = pass.Notifications, pass.Control
+		checkpoint.LastPassSeq, checkpoint.LastPassAt = &seq, pass.At
 	}
 	if presence := state.presence; presence.StreamID != "" {
 		seq := presence.Seq

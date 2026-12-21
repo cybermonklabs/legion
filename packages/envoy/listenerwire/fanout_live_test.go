@@ -178,16 +178,16 @@ func TestTheLargestFanoutLivenessEncodesWithinItsStatedBytes(t *testing.T) {
 	requireFanoutRefused(t, "a liveness whose holder is one byte past its bound", liveness)
 }
 
-// The checkpoint's codec stays version 1, and the checkpoint with every field at its longest
-// encodes to exactly FanoutCheckpointMaxBytes: nine stream identities of StreamIDMaxBytes (the
-// source, the mailboxes, the cut, the applied pass, the lowest held source, the first unlinked
-// position, the first withheld source and both readers' buckets), ten sequences of
-// JSONSequenceMax, a recovery id of FanoutRecoveryIDMaxBytes each one JSON writes as two and a last
-// pass time with nine fraction digits. A recovery id one byte longer is refused.
+// The checkpoint's codec is version 2, and the checkpoint with every field at its longest encodes
+// to exactly FanoutCheckpointMaxBytes: ten stream identities of StreamIDMaxBytes (the source, the
+// mailboxes, the cut, the applied pass's two, the lowest held source, the first unlinked position,
+// the first withheld source and both readers' buckets), ten sequences of JSONSequenceMax, a
+// recovery id of FanoutRecoveryIDMaxBytes each one JSON writes as two and a last pass time with
+// nine fraction digits. A recovery id one byte longer is refused.
 func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
-	if listenerwire.FanoutCheckpointCodecVersion != 1 {
-		t.Errorf("FanoutCheckpointCodecVersion = %d, want 1", listenerwire.FanoutCheckpointCodecVersion)
+	if listenerwire.FanoutCheckpointCodecVersion != 2 {
+		t.Errorf("FanoutCheckpointCodecVersion = %d, want 2", listenerwire.FanoutCheckpointCodecVersion)
 	}
 	checkpoint := largestFanoutCheckpoint()
 	size := fanoutEncodedSize(t, checkpoint)
@@ -203,27 +203,28 @@ func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 // largestFanoutCheckpoint is the checkpoint with every field at its longest.
 func largestFanoutCheckpoint() listenerwire.FanoutCheckpoint {
 	return listenerwire.FanoutCheckpoint{
-		SourceStreamID:     maximalStreamID,
-		SourceSeq:          maximalSeq,
-		MailboxStreamID:    maximalStreamID,
-		CoveredCopySeq:     &maximalSeq,
-		RecoveryID:         wideText(listenerwire.FanoutRecoveryIDMaxBytes),
-		RestoredThrough:    &maximalSeq,
-		CutStreamID:        maximalStreamID,
-		CutSeq:             &maximalSeq,
-		PassStreamID:       maximalStreamID,
-		LastPassSeq:        &maximalSeq,
-		LastPassAt:         maximalTime,
-		LowestHeldStreamID: maximalStreamID,
-		LowestHeldSeq:      &maximalSeq,
-		UnlinkedStreamID:   maximalStreamID,
-		UnlinkedSeq:        &maximalSeq,
-		WithheldStreamID:   maximalStreamID,
-		WithheldSeq:        &maximalSeq,
-		PresenceStreamID:   maximalStreamID,
-		PresenceSeq:        &maximalSeq,
-		PositionsStreamID:  maximalStreamID,
-		PositionsSeq:       &maximalSeq,
+		SourceStreamID:      maximalStreamID,
+		SourceSeq:           maximalSeq,
+		MailboxStreamID:     maximalStreamID,
+		CoveredCopySeq:      &maximalSeq,
+		RecoveryID:          wideText(listenerwire.FanoutRecoveryIDMaxBytes),
+		RestoredThrough:     &maximalSeq,
+		CutStreamID:         maximalStreamID,
+		CutSeq:              &maximalSeq,
+		PassStreamID:        maximalStreamID,
+		PassControlStreamID: maximalStreamID,
+		LastPassSeq:         &maximalSeq,
+		LastPassAt:          maximalTime,
+		LowestHeldStreamID:  maximalStreamID,
+		LowestHeldSeq:       &maximalSeq,
+		UnlinkedStreamID:    maximalStreamID,
+		UnlinkedSeq:         &maximalSeq,
+		WithheldStreamID:    maximalStreamID,
+		WithheldSeq:         &maximalSeq,
+		PresenceStreamID:    maximalStreamID,
+		PresenceSeq:         &maximalSeq,
+		PositionsStreamID:   maximalStreamID,
+		PositionsSeq:        &maximalSeq,
 	}
 }
 

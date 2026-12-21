@@ -1,0 +1,33 @@
+Control checkpoint-pass-control-ignored of fanout-v-engine: a restart recovers its newest deciding pass
+without the ENVOY_CONTROL identity its checkpoint keeps (FanoutCheckpoint.pass_control_stream_id), and a
+pass that names none is current under any identity of ENVOY_CONTROL, so after a restore of ENVOY_CONTROL,
+or from a checkpoint written before the field, the recovered pass decides sources read under the new identity.
+It must fail the restart row, TestARestartAfterAControlStoreRestoreDecidesNothingByItsRecoveredPass:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestartAfterAControlStoreRestoreDecidesNothingByItsRecoveredPass$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/state.go
++++ b/packages/envoy/internal/fanout/scan/state.go
+@@ -66,7 +66,9 @@
+ 			// identity, so its pass decides nothing (protocol.Pass).
+ 			state.LastPass = &protocol.Pass{
+ 				Seq: *checkpoint.LastPassSeq, At: checkpoint.LastPassAt,
+-				Control: checkpoint.PassControlStreamID, Notifications: checkpoint.PassStreamID,
++				// Control checkpoint-pass-control-ignored: the recovered pass takes no ENVOY_CONTROL
++				// identity from the checkpoint.
++				Notifications: checkpoint.PassStreamID,
+ 			}
+ 		}
+ 		if checkpoint.CutStreamID != "" && checkpoint.CutSeq != nil {
+--- a/packages/envoy/internal/fanout/protocol/authority.go
++++ b/packages/envoy/internal/fanout/protocol/authority.go
+@@ -206,7 +206,9 @@
+ // control. A pass recovered from a checkpoint that holds no identity of ENVOY_CONTROL, one written
+ // before FanoutCheckpoint declared it, names none and is current under no identity.
+ func current(pass Pass, notifications, control string) bool {
+-	return pass.Notifications == notifications && pass.Control == control
++	// Control checkpoint-pass-control-ignored: a pass that names no ENVOY_CONTROL identity is
++	// current under any.
++	return pass.Notifications == notifications && (pass.Control == "" || pass.Control == control)
+ }
+ 
+ // decidesAt reports whether pass decides src: it names src's ENVOY_NOTIFICATIONS identity and

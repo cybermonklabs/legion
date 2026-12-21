@@ -203,9 +203,10 @@ func decides(rec listenerwire.CatchupPassRecord, notifications, control string) 
 }
 
 // current reports whether pass, the partition's newest deciding pass, names notifications and
-// control; an identity a recovered pass does not keep matches any.
+// control. A pass recovered from a checkpoint that holds no identity of ENVOY_CONTROL, one written
+// before FanoutCheckpoint declared it, names none and is current under no identity.
 func current(pass Pass, notifications, control string) bool {
-	return (pass.Notifications == "" || pass.Notifications == notifications) && (pass.Control == "" || pass.Control == control)
+	return pass.Notifications == notifications && pass.Control == control
 }
 
 // decidesAt reports whether pass decides src: it names src's ENVOY_NOTIFICATIONS identity and

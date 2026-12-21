@@ -18,6 +18,10 @@
       "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
     },
     {
+      "name": "a partition whose applied pass names the ENVOY_CONTROL identity it was computed under",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"pass_control_stream_id\":\"ctl-1\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
+    },
+    {
       "name": "a partition whose readers have each a position",
       "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"presence_stream_id\":\"prs-1\",\"presence_seq\":0,\"positions_stream_id\":\"pos-1\",\"positions_seq\":4410}"
     },
@@ -95,6 +99,10 @@
     {
       "name": "a presence reader's bucket identity holding a space",
       "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"presence_stream_id\":\"prs 1\",\"presence_seq\":12}"
+    },
+    {
+      "name": "a pass's ENVOY_CONTROL identity holding a space",
+      "value": "{\"source_stream_id\":\"src-1\",\"source_seq\":880,\"mailbox_stream_id\":\"mbx-2026a\",\"pass_stream_id\":\"src-1\",\"pass_control_stream_id\":\"ctl 1\",\"last_pass_seq\":874,\"last_pass_at\":\"2026-12-12T04:00:30.5Z\"}"
     },
     {
       "name": "a last pass stored time without its sequence",

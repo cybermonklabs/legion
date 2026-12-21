@@ -114,10 +114,10 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  * - FanoutOwner: a term, a holder, a phase and three fence sequences, every one at its longest.
  * - FanoutFence: a term, a holder, a phase and a fence sequence, every one at its longest.
  * - FanoutLiveness: a holder and a term, each at its longest.
- * - FanoutCheckpoint: nine stream identities of STREAM_ID_MAX_BYTES each (the source, the
- *   mailboxes, the cut, the applied pass, the lowest held source, the first unlinked position, the
- *   first withheld source and both readers' buckets), ten sequences, a last pass time and a
- *   recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two.
+ * - FanoutCheckpoint: ten stream identities of STREAM_ID_MAX_BYTES each (the source, the
+ *   mailboxes, the cut, the applied pass's two, the lowest held source, the first unlinked
+ *   position, the first withheld source and both readers' buckets), ten sequences, a last pass time
+ *   and a recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two.
  * - FanoutNonce: a 32-character nonce and a settling sequence at its longest.
  * - FanoutContextState: the status `registered`, a change id, a cut, a retirement sequence, a
  *   revision, an epoch and a count of authority parts, FANOUT_LIMITS.context_topics accepted and
@@ -128,16 +128,17 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
 export const FANOUT_OWNER_MAX_BYTES = 418;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
-export const FANOUT_CHECKPOINT_MAX_BYTES = 1688;
+export const FANOUT_CHECKPOINT_MAX_BYTES = 1780;
 export const FANOUT_NONCE_MAX_BYTES = 74;
 export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34605;
 
 /**
  * The version of FanoutCheckpoint's codec, which the role service reads beside fan-out: version 1,
  * the first that ships, declares every pair the checkpoint holds, the lowest held source's among
- * them, and each later change of the codec raises it by one.
+ * them, and each later change of the codec raises it by one. Version 2 adds
+ * pass_control_stream_id.
  */
-export const FANOUT_CHECKPOINT_CODEC_VERSION = 1;
+export const FANOUT_CHECKPOINT_CODEC_VERSION = 2;
 
 /**
  * The largest encoded authority state, one project's state on one partition. The state is one KV
@@ -356,6 +357,13 @@ export const FANOUT_SHAPES = {
         type: { of: "stream_id" },
         optional: true,
         doc: "The identity of ENVOY_NOTIFICATIONS under which the partition read the pass record at last_pass_seq.",
+      },
+      {
+        name: "pass_control_stream_id",
+        go: "PassControlStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_CONTROL that the pass record at last_pass_seq names, written with each checkpoint that records a pass; absent from a checkpoint written before it was declared, whose recovered pass then decides nothing until the partition applies a pass that decides.",
       },
       {
         name: "last_pass_seq",
@@ -637,6 +645,7 @@ export interface FanoutCheckpoint extends Kept {
   readonly cut_stream_id?: string;
   readonly cut_seq?: number;
   readonly pass_stream_id?: string;
+  readonly pass_control_stream_id?: string;
   readonly last_pass_seq?: number;
   readonly last_pass_at?: string;
   readonly lowest_held_stream_id?: string;

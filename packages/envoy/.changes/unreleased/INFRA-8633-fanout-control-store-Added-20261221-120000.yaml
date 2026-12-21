@@ -14,7 +14,10 @@ body: |-
   are read under, and counts as fresh by its covered time, not its stored time:
   `FanoutCheckpoint.last_pass_seq` names the newest deciding pass, and `last_pass_at` and
   `FanoutAuthorityState.pass_at` now hold the pass's covered time, which the authority rule's
-  freshness reads.
+  freshness reads. Each checkpoint that records a pass also records the ENVOY_CONTROL identity the
+  pass names, `FanoutCheckpoint.pass_control_stream_id`, so a restart's recovered pass decides only
+  under both identities; a checkpoint written before that field gives a recovered pass that decides
+  nothing until the next deciding pass.
 time: 2026-12-21T12:00:00Z
 custom:
     Issue: INFRA-8633

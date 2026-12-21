@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The topics the tests' contexts follow.
@@ -414,6 +415,158 @@ func TestAHeldRepositoryEventIsCopiedOnlyOnceAReadReachesThePassRecord(t *testin
 	noMessage.Release()
 	copyStep(t, p)
 	w.requireCopies(t, "once the read reached the pass record, its index and acme/widget's record", sid, ctxN(1), event)
+}
+
+// A partition's restart recovers its newest deciding pass from its checkpoint, with the identities
+// of ENVOY_NOTIFICATIONS and ENVOY_CONTROL that pass names (FanoutCheckpoint's pass_stream_id and
+// pass_control_stream_id). Partition 0's owner stores a pass, commits a checkpoint past it and
+// stops; a GitHub event of acme/widget is stored within the freshness window; a new owner takes the
+// partition. With no restore, the recovered pass decides the event, which is copied. Where
+// ENVOY_CONTROL took a new identity in place meanwhile, as a restore does, the event is read under
+// that identity, the recovered pass names the earlier one and decides nothing: the event is held
+// until the new owner's first pass, which decides it. Where the checkpoint holds no ENVOY_CONTROL
+// identity, as one written before it was declared, the recovered pass decides nothing either.
+func TestARestartAfterAControlStoreRestoreDecidesNothingByItsRecoveredPass(t *testing.T) {
+	for _, row := range []struct {
+		name                       string
+		restore, dropped, wantHeld bool
+	}{
+		{"a restart with no restore", false, false, false},
+		{"a restart after a restore of ENVOY_CONTROL", true, false, true},
+		{"a checkpoint written before the field", false, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := testnats.Context(t)
+			w := startWorld(t, 1, fanouttest.Options{})
+			sid := w.sessionIn(t, "ses_restart", 0)
+			w.register(t, sid, ctxN(1), contracts.GithubRepositoryPrefix("acme", "widget")+".>")
+			w.cipher.answer(project, "acme/widget")
+			conn, _ := w.rig.ConnectFanout(t, 0)
+			first, err := scan.Activate(ctx, conn, w.config("replica-a"), 0)
+			if err != nil {
+				t.Fatalf("activate partition 0 as replica-a: %v", err)
+			}
+			if err := first.Pass(ctx); err != nil {
+				t.Fatalf("replica-a's pass: %v", err)
+			}
+			passes := w.messagesOn(t, bus.Stream, native.AuthorityPassSubject)
+			pass := passes[len(passes)-1].Sequence
+			testwait.Until(t, "replica-a's checkpoint to pass its pass record", func() (uint64, bool) {
+				copyStep(t, first)
+				if err := first.CommitStep(ctx); err != nil {
+					t.Fatalf("replica-a's commit step: %v", err)
+				}
+				got := w.checkpoint(t, 0)
+				return got, got >= pass
+			})
+			first.Close()
+			if row.restore {
+				w.takeIdentity(t, topology.ControlStream, "control-restored")
+			}
+			if row.dropped {
+				w.dropPassControlIdentity(t, 0)
+			}
+			subject := contracts.GithubSubject("acme", "widget", "pr")
+			event := w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: fanouttest.GitHubEvent(t, subject, fanouttest.RepositoryPayload("acme/widget"))})
+
+			conn, proxy := w.rig.ConnectFanout(t, 1)
+			second, err := scan.Activate(ctx, conn, w.config("replica-b"), 0)
+			if err != nil {
+				t.Fatalf("activate partition 0 as replica-b: %v", err)
+			}
+			t.Cleanup(second.Close)
+			readAfter := proxy.RecordAnswers(messageGet, authorityRead(event+1))
+			if !row.wantHeld {
+				testwait.Until(t, "the event's copy, decided by the recovered pass", func() ([]uint64, bool) {
+					copyStep(t, second)
+					if n := len(readAfter.Answers()); n != 0 {
+						t.Fatalf("replica-b read for a pass after the event at %d %d times, want the event decided by the recovered pass", event, n)
+					}
+					got := w.copiedSources(t, sid, ctxN(1))
+					return got, slices.Equal(got, []uint64{event})
+				})
+				return
+			}
+			testwait.Until(t, "replica-b to hold the event and read for a pass after it", func() (int, bool) {
+				copyStep(t, second)
+				if got := w.copiedSources(t, sid, ctxN(1)); len(got) != 0 {
+					t.Fatalf("replica-b copied the sources %v, want the event at %d held: the recovered pass decided it", got, event)
+				}
+				n := len(readAfter.Answers())
+				return n, n > 0
+			})
+			w.requireHeld(t, second, "with the recovered pass deciding nothing", sid, event)
+			if err := second.Pass(ctx); err != nil {
+				t.Fatalf("replica-b's pass: %v", err)
+			}
+			testwait.Until(t, "the event's copy, decided by replica-b's first pass", func() ([]uint64, bool) {
+				copyStep(t, second)
+				got := w.copiedSources(t, sid, ctxN(1))
+				return got, slices.Equal(got, []uint64{event})
+			})
+		})
+	}
+}
+
+// takeIdentity gives stream the identity identity in place, as the operator, with the test-written
+// recovery record a restore writes, naming the identity it held and its last sequence as
+// restored_through.
+func (w *world) takeIdentity(t *testing.T, stream, identity string) {
+	t.Helper()
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", stream, err)
+	}
+	info := s.CachedInfo()
+	record, err := listenerwire.EncodeCatchup(listenerwire.CatchupRecoveryRecord{
+		RecoveryID:       "restore-" + identity,
+		PreviousStreamID: info.Config.Metadata[bus.StreamIDMetadataKey],
+		StreamID:         identity,
+		RestoredThrough:  info.State.LastSeq,
+	})
+	if err != nil {
+		t.Fatalf("encode the test-written recovery record: %v", err)
+	}
+	cfg := info.Config
+	metadata := map[string]string{}
+	for key, value := range cfg.Metadata {
+		metadata[key] = value
+	}
+	metadata[bus.StreamIDMetadataKey] = identity
+	metadata[listenerwire.CatchupRecoveryMetadataPrefix+identity] = string(record)
+	cfg.Metadata = metadata
+	if _, err := w.ops.JetStream(stream).UpdateStream(testnats.Context(t), cfg); err != nil {
+		t.Fatalf("give %s the identity %s: %v", stream, identity, err)
+	}
+}
+
+// dropPassControlIdentity rewrites partition's checkpoint without its pass's ENVOY_CONTROL
+// identity, as the operator, as a checkpoint written before the field was declared holds it.
+func (w *world) dropPassControlIdentity(t *testing.T, partition uint32) {
+	t.Helper()
+	kv, err := w.ops.JetStream("KV_"+topology.FanoutStateBucket).KeyValue(testnats.Context(t), topology.FanoutStateBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", topology.FanoutStateBucket, err)
+	}
+	entry, err := kv.Get(testnats.Context(t), store.CheckpointKey(partition))
+	if err != nil {
+		t.Fatalf("read partition %d's checkpoint: %v", partition, err)
+	}
+	var checkpoint map[string]json.RawMessage
+	if err := json.Unmarshal(entry.Value(), &checkpoint); err != nil {
+		t.Fatalf("read partition %d's checkpoint as JSON: %v", partition, err)
+	}
+	if _, ok := checkpoint["last_pass_seq"]; !ok {
+		t.Fatalf("partition %d's checkpoint %s records no pass", partition, entry.Value())
+	}
+	delete(checkpoint, "pass_control_stream_id")
+	value, err := json.Marshal(checkpoint)
+	if err != nil {
+		t.Fatalf("encode partition %d's checkpoint: %v", partition, err)
+	}
+	if _, err := kv.Update(testnats.Context(t), store.CheckpointKey(partition), value, entry.Revision()); err != nil {
+		t.Fatalf("rewrite partition %d's checkpoint: %v", partition, err)
+	}
 }
 
 // decisions are the decisions Config.OnDecided took, from any owner's goroutine.

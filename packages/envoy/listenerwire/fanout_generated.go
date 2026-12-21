@@ -60,7 +60,7 @@ const (
 	FanoutOwnerMaxBytes          = 418
 	FanoutFenceMaxBytes          = 339
 	FanoutLivenessMaxBytes       = 290
-	FanoutCheckpointMaxBytes     = 1688
+	FanoutCheckpointMaxBytes     = 1780
 	FanoutNonceMaxBytes          = 74
 	FanoutContextStateMaxBytes   = 34605
 	FanoutAuthorityStateMaxBytes = 1047552
@@ -69,7 +69,7 @@ const (
 // FanoutCheckpointCodecVersion is the version of FanoutCheckpoint's codec, which the role service
 // reads beside fan-out: 1, the first that ships, and each later change of the codec raises it by
 // one. Generated from FANOUT_CHECKPOINT_CODEC_VERSION.
-const FanoutCheckpointCodecVersion = 1
+const FanoutCheckpointCodecVersion = 2
 
 // The kinds of wake report on notifications.legion.wake, which the Legion daemon decodes,
 // taking a kind it does not know as no fact. Generated from WAKE_REPORT_KINDS, whose comment says
@@ -195,6 +195,10 @@ type FanoutCheckpoint struct {
 	// The identity of ENVOY_NOTIFICATIONS under which the partition read the pass record at
 	// last_pass_seq.
 	PassStreamID string `json:"pass_stream_id,omitempty"`
+	// The identity of ENVOY_CONTROL that the pass record at last_pass_seq names, written with each
+	// checkpoint that records a pass; absent from a checkpoint written before it was declared, whose
+	// recovered pass then decides nothing until the partition applies a pass that decides.
+	PassControlStreamID string `json:"pass_control_stream_id,omitempty"`
 	// The sequence in ENVOY_NOTIFICATIONS of the newest authority pass record that decides at or
 	// before source_seq, one that names both stores' identities the partition's sources were read
 	// under, whatever projects it names read or failed; absent before any. The authority rule holds a
@@ -392,6 +396,7 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "cut_stream_id", goName: "CutStreamID", kind: fanoutStreamID, optional: true},
 		{json: "cut_seq", goName: "CutSeq", kind: fanoutSeq, min: 0, optional: true},
 		{json: "pass_stream_id", goName: "PassStreamID", kind: fanoutStreamID, optional: true},
+		{json: "pass_control_stream_id", goName: "PassControlStreamID", kind: fanoutStreamID, optional: true},
 		{json: "last_pass_seq", goName: "LastPassSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "last_pass_at", goName: "LastPassAt", kind: fanoutTime, optional: true},
 		{json: "lowest_held_stream_id", goName: "LowestHeldStreamID", kind: fanoutStreamID, optional: true},

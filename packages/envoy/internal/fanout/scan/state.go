@@ -62,9 +62,12 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
 	kept := saved{contexts: map[protocol.ContextKey]listenerwire.FanoutContextState{}, authority: map[string][]byte{}}
 	if checkpoint != nil {
 		if checkpoint.LastPassSeq != nil {
-			// The checkpoint keeps the pass's ENVOY_NOTIFICATIONS identity and not its ENVOY_CONTROL
-			// one, which the recovered pass then leaves open (protocol.Pass).
-			state.LastPass = &protocol.Pass{Seq: *checkpoint.LastPassSeq, At: checkpoint.LastPassAt, Notifications: checkpoint.PassStreamID}
+			// A checkpoint written before pass_control_stream_id was declared names no ENVOY_CONTROL
+			// identity, so its pass decides nothing (protocol.Pass).
+			state.LastPass = &protocol.Pass{
+				Seq: *checkpoint.LastPassSeq, At: checkpoint.LastPassAt,
+				Control: checkpoint.PassControlStreamID, Notifications: checkpoint.PassStreamID,
+			}
 		}
 		if checkpoint.CutStreamID != "" && checkpoint.CutSeq != nil {
 			state.Cut = &protocol.Position{StreamID: checkpoint.CutStreamID, Seq: *checkpoint.CutSeq}
