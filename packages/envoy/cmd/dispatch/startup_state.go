@@ -164,4 +164,5 @@ type startupWakes struct {
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	upkeep                                            <-chan struct{}
+	keptCounts                                        <-chan struct{}
 }

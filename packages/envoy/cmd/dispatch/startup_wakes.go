@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -104,6 +105,9 @@ func (startup *startupState) configureWakes() {
 	// The search upkeep worker's wake (upkeep.Run): the upkeep mark triggers notify upkeep.Channel
 	// at the commit of each write that left marks to apply.
 	upkeepWake := listenerHub.Wake(upkeep.Channel)
+	// The kept backlink counts' worker (refs.KeptCounts): the marking triggers notify at each
+	// writer's commit that wrote a mark or a pending row.
+	keptCountsWake := listenerHub.Wake(refs.KeptCountsChannel)
 	startup.listenerHub = listenerHub
 	startup.wakes = startupWakes{
 		embeddings:           embeddingsWake,
@@ -127,5 +131,6 @@ func (startup *startupState) configureWakes() {
 		textVersionsEvents:   textVersionsEventsWake,
 		textVersionsReleased: textVersionsReleasedWake,
 		upkeep:               upkeepWake,
+		keptCounts:           keptCountsWake,
 	}
 }
