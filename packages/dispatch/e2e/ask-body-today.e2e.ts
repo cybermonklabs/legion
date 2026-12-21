@@ -1370,8 +1370,9 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
 });
 
 /** Main's shell reads and the issue, Inbox, Conversation, answer and document reads its surfaces
- *  already use, the one read R21 adds and the two a decision block's card adds (its question
- *  read where its card is drawn outside its block, and the picture it holds). In
+ *  already use, the one read R21 adds, the two a decision block's card adds (its question
+ *  read where its card is drawn outside its block, and the picture it holds) and the drawer's
+ *  reads of the seed's comment thread and its two message conversations, each by its id. In
  *  particular a document read here must be for the document actually drawn, never another
  *  document on a surface that shows only a decision card. */
 function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
@@ -1426,6 +1427,14 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${issue}/comments`,
     `${issue}/messages`,
   ]);
+  // A thread's card reads only that thread, its root and the replies beneath it, never every
+  // comment or message of its issue: the seed's comment thread and its two message
+  // conversations, each by its own id.
+  const threadReads = new Set([
+    `${api}/comments/${data.threads.comment}`,
+    `${issue}/messages/${data.threads.message}`,
+    `${issue}/messages/${data.threads.daemon}`,
+  ]);
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
   const done = surface.startsWith("Done");
@@ -1473,6 +1482,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       if (surface === "Inbox drawer") {
         // This drawer opens over Agents, whose groups read the sessions' ask counts.
         if (path === `${api}/me/asks/by-session`) return true;
+        if (threadReads.has(path)) return true;
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }
       return false;
