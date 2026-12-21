@@ -1022,6 +1022,10 @@ RUNNER_RUN_SLACK_SECONDS=900
 RUN_LABEL=dispatch-loadtest/run
 ROLE_LABEL=dispatch-loadtest/role
 BUILD_LABEL=dispatch-loadtest/build
+# A pod in a terminal phase runs no container, yet its object stays: the kubelet marks a pod it
+# preempts to admit a critical pod Failed rather than deleting it, and its ReplicaSet leaves it. So
+# a wait for a scaled-down Deployment's pods to go counts only the pods not in one.
+LIVE_PODS=--field-selector=status.phase!=Succeeded,status.phase!=Failed
 # The runner Job's one pod, resolved by up (resolve_runner_pod) and loaded from state.json by
 # set_run; every exec and cp into the runner names it. Bound to "" at load so a context that
 # sources this file without a run (cluster.test.sh) reads it under set -u.
@@ -3229,7 +3233,7 @@ scale_to() {
   if ((n == 0)); then
     deadline=$((EPOCHSECONDS + 180))
     while :; do
-      pods=$(kube get pods -l "$RUN_LABEL=$RUN,$selector" -o name) || pods="(kubectl get failed)"
+      pods=$(kube get pods -l "$RUN_LABEL=$RUN,$selector" -o name "$LIVE_PODS") || pods="(kubectl get failed)"
       [ -n "$pods" ] || break
       ((EPOCHSECONDS < deadline)) || die "deployment $d still has pods 180 s after it was scaled to 0: $pods"
       sleep 2
@@ -8706,7 +8710,7 @@ replay_phase_stop_pods() {
     [ "$d" != "$DISPATCH_WORKER" ] || continue
     replicas[$d]=$n
     # shellcheck disable=SC2016 # $l and $d are jq's variables
-    listed=$(kube get pods -l "$RUN_LABEL=$RUN,$DEPLOYMENT_LABEL=$d" -o json |
+    listed=$(kube get pods -l "$RUN_LABEL=$RUN,$DEPLOYMENT_LABEL=$d" -o json "$LIVE_PODS" |
       jq -r --arg l "$DEPLOYMENT_LABEL" --arg d "$d" '.items[] | select(.metadata.labels[$l] == $d) | .metadata.name') ||
       die "replay-mix $name: kubectl could not list the pods of deployment $d before step 4"
     for pod in $listed; do names+=("$pod") owner[$pod]=$d; done
@@ -8725,7 +8729,7 @@ replay_phase_stop_pods() {
   while :; do
     listed=" "
     for d in "${!replicas[@]}"; do
-      listed+="$(kube get pods -l "$RUN_LABEL=$RUN,$DEPLOYMENT_LABEL=$d" -o name | tr '\n' ' ') " ||
+      listed+="$(kube get pods -l "$RUN_LABEL=$RUN,$DEPLOYMENT_LABEL=$d" -o name "$LIVE_PODS" | tr '\n' ' ') " ||
         die "replay-mix $name: kubectl could not list the pods of deployment $d at step 4"
     done
     now=$(utc_now) left=0
