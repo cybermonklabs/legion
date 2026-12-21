@@ -32,6 +32,9 @@ PINNED = {
     "TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce": (2, [
         "# In group 2 (api_group2_test): this restore test runs the PostgreSQL 18 client.",
     ]),
+    "TestNoListingShapeReadsMoreThanMainsText": (2, [
+        "# In group 2 (api_group2_test): a serial test adds its whole time to its leg, and this leg has the most room.",
+    ]),
 }
 
 # The heaviest tests, one to three a group, so that no leg holds two of the long chains: the

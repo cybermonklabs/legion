@@ -539,25 +539,26 @@ func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, query string, a
 //
 // The two counts must agree on the plan's shape and its rows — the nodes, the walks, the rows the
 // plan produces and reads and throws away, and the rows it answers — and on the buffer accesses of
-// its scan nodes (scanBuffers), which is the statement's work on the corpus and what the machine
-// cannot move, and the test stops where they do not: two counts that answer different rows are
-// counts of two plans, and two whose scans access different buffers over one plan are not the
-// statement's work alone. What a scan accesses moves with the state of the pages it reads, so the
-// tables it reads are held still (settleSpeedCorpus): no autovacuum reaches them, each of their
-// pages that holds a row is all-visible and none of their rows is dead, so nothing changes them
-// between the two counts. The test reads their rows, vacuum and analyze counters and all-visible
-// pages before and after the counts to show that nothing did (speedCorpusState), and holds the two
-// reads equal before it compares the counts, so that counts that differ because the corpus moved
-// say so. A scan of a table no settle holds still (speedCountedTables) can access other buffers in
-// the second count than in the first, so the test stops on a plan that reads one. A count of no
-// rows or no scan buffer accesses is a plan this read could not see into, so the test stops on
-// that too.
+// its scan nodes (scanBuffers), which is the statement's work on the corpus, and the test stops
+// where they do not: two counts that answer different rows are counts of two plans, and two whose
+// scans access different buffers over one plan are not the statement's work alone. What a scan
+// accesses moves with the state of the pages it reads, so the tables it reads are held still
+// (settleSpeedCorpus): no autovacuum reaches them, each of their pages that holds a row is
+// all-visible and none of their rows is dead, so nothing changes them between the two counts. The
+// test reads their rows, vacuum and analyze counters and all-visible pages before and after the
+// counts to show that nothing did (speedCorpusState), and holds the two reads equal before it
+// compares the counts, so that counts that differ because the corpus moved say so. A scan of a
+// table no settle holds still (speedCountedTables) can access other buffers in the second count
+// than in the first, so the test stops on a plan that reads one. A count of no rows or no scan
+// buffer accesses is a plan this read could not see into, so the test stops on that too.
 //
 // The other nodes' own accesses are not counted. They are catalog lookups, such as a Sort's of its
 // operators and collations when it starts, which hit the backend's catalog caches and read the
-// catalogs only after a reset of those caches, which other tests that create and drop databases
-// and tables on the same server can cause between the two counts: their accesses can then differ
-// over one plan with no counted table changed.
+// catalogs only after a reset of those caches. A reset charges scan nodes too: a lookup a scan's
+// quals make while it runs, and a btree's metapage, which the scan reads again once a relcache
+// flush drops it. Other tests that create and drop databases and tables on the same server cause
+// such resets, so each caller of this count runs serially, never beside the package's parallel
+// tests.
 func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string, arguments []any, generic bool) speedWork {
 	t.Helper()
 	ctx := context.Background()

@@ -575,7 +575,6 @@ GROUPS = [
         "TestMetadataWritesStoreLineFeeds",
         "TestMissingIssueReadKeepsTheConnectionsPreparedStatements",
         "TestNoListingRequestReadsMoreOnTheGenericPlan",
-        "TestNoListingShapeReadsMoreThanMainsText",
         "TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner",
         "TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead",
         "TestObjectBackedVersionIsNotEmptyMarkdown",
@@ -908,6 +907,8 @@ GROUPS = [
         "TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock",
         "TestNewChildPlaceSkipsDoneIssues",
         "TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount",
+        # In group 2 (api_group2_test): a serial test adds its whole time to its leg, and this leg has the most room.
+        "TestNoListingShapeReadsMoreThanMainsText",
         "TestNoMeaningDocumentArmReadsArtifactVersions",
         "TestOneExpressionDecidesWhoWaits",
         "TestOnlyAVerdictIsStored",

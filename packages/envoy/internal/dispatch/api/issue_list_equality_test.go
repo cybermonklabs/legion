@@ -353,7 +353,14 @@ func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStateme
 // the priority's whole and open lists must read strictly fewer on both plans. Both comparisons
 // use the same database with its component attachments, not separate seeds.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
-	t.Parallel()
+	// Not parallel: each count is two reads of one plan that must agree to the buffer, with no
+	// allowance (countSpeedStatement), and a reset of the backend's catalog caches between them
+	// charges a scan node with the catalog pages it reads again. On the corpus (PostgreSQL 18.7,
+	// 2026-12-21), a reset before the first count of the open issues, unpaged, under the generic
+	// plan added 21 shared buffers to the scan of priority_tuples and 1 to an index scan of
+	// delivery_rank_issue_revisions. A test beside it would change the catalog the server shares:
+	// the package's parallel tests create and drop databases on the same Postgres server all the
+	// time, and one reset between the two reads fails the count.
 	corpus := seedListCorpus(t)
 	attachListCorpusComponents(t, corpus)
 	trace := &speedTrace{}
