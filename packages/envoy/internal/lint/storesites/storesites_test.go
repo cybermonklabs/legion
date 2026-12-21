@@ -65,7 +65,9 @@ func diagnostics(t *testing.T, list register.List) []string {
 // to add: a legacy and a jetstream method of the table, a raw request on a subject concatenated
 // from a constant, one on a subject a module builder writes (its fact), a helper's call with the
 // store in its configuration's Bucket, a subscribe that looks its stream up (a bound one is none),
-// and a module interface's call with a nats.Msg whose subject folds to the prefix.
+// and a module interface's call with a nats.Msg whose subject folds to the prefix; a helper whose
+// stream configuration a function of its package returns in a field; and a helper taken as a
+// value, the site of each call through the value, whose store folds to no constant.
 func TestAnUnlistedStreamCallIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, filepath.Join(analysistest.TestData(), "unlisted"), newAnalyzer(register.List{}, []string{testListener}), testListener)

@@ -25,3 +25,20 @@ func EnsureKeyValue(ctx context.Context, js nats.JetStreamContext, cfg *nats.Key
 	}
 	return js.CreateKeyValue(cfg)
 }
+
+// MakeStream makes the stream of cfg's bucket, whose configuration a function of the package
+// builds and returns in a field: a helper, through the result's field path.
+func MakeStream(js nats.JetStreamContext, cfg *nats.KeyValueConfig) error {
+	made := built(cfg)
+	_, err := js.AddStream(made.stream)
+	return err
+}
+
+type answer struct {
+	stream *nats.StreamConfig
+}
+
+func built(cfg *nats.KeyValueConfig) answer {
+	stream := &nats.StreamConfig{Name: "KV_" + cfg.Bucket}
+	return answer{stream: stream}
+}

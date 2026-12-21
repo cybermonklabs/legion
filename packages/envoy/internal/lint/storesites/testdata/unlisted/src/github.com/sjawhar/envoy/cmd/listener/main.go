@@ -43,3 +43,12 @@ func subscribed(js nats.JetStreamContext) {
 func requested(ctx context.Context, r consumers.Requester) {
 	r.Request(ctx, &nats.Msg{Subject: "$JS.API.STREAM.MSG.GET." + name}) // want `add \{"package":"github.com/sjawhar/envoy/cmd/listener","function":"requested","call":"\(github.com/sjawhar/envoy/internal/consumers.Requester\).Request","store":"S","ordinal":0,"verbs":\["MSG.GET"\],"reached":\[\]\}`
 }
+
+func valued(ctx context.Context, js nats.JetStreamContext) {
+	open := bus.EnsureKeyValue // want `storesites: github.com/sjawhar/envoy/cmd/listener valued calls github.com/sjawhar/envoy/internal/bus.EnsureKeyValue on a store that folds to no constant \[CREATE INFO UPDATE\]: list it once for each store it can take, as \{"package":"github.com/sjawhar/envoy/cmd/listener","function":"valued","call":"github.com/sjawhar/envoy/internal/bus.EnsureKeyValue","store":"<store>","ordinal":0,`
+	open(ctx, js, &nats.KeyValueConfig{Bucket: "v"})
+}
+
+func made(js nats.JetStreamContext) {
+	bus.MakeStream(js, &nats.KeyValueConfig{Bucket: "m"}) // want `add \{"package":"github.com/sjawhar/envoy/cmd/listener","function":"made","call":"github.com/sjawhar/envoy/internal/bus.MakeStream","store":"KV_m","ordinal":0,"verbs":\["CREATE"\],"reached":\[\]\}`
+}

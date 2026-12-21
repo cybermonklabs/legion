@@ -18,12 +18,17 @@
 //   - a call of a helper: a module function one of whose sites takes its store, or its subject,
 //     from a parameter. The helper's own call is then no site, and each call of the helper is,
 //     on the store its argument gives. The register's helpers name a function whose calls the rule
-//     cannot follow, an interface method say, with the parameter that names its store.
+//     cannot follow, an interface method say, with the parameter that names its store;
+//   - a method of storesites.Methods, or a helper whose store a parameter names, taken as a
+//     value: the call through the value sends the request, so the value is the site, on its
+//     handle's store, on no store for a method that names none, and else on one that folds to no
+//     constant.
 //
 // The rule folds a string through constants, concatenation, fmt.Sprintf with %s and %v, a
 // conversion, the values a local variable takes in its function (a += over a range of a variadic
-// parameter among them), a configuration's Name or Bucket and a nats.Msg's Subject, set in a
-// literal or a local variable, a handle's Bucket(), and the result of a module function whose fact
+// parameter among them), a field of a value built in a literal, a local variable or the return of
+// a function of the package (a configuration's Name or Bucket, a nats.Msg's Subject), a handle's
+// Bucket(), the handle a table's method opens, and the result of a module function whose fact
 // says what it returns over its parameters (bus.jsAPI). A site whose store folds to no constant,
 // in a function no helper, is listed once for each store it can take.
 //
@@ -151,9 +156,9 @@ type Site struct {
 	At      report.Site
 }
 
-// Hidden is a helper whose calls the rule cannot follow: an interface method whose
-// implementation, Through, takes its store from a parameter, or a helper used as a value. Helper
-// is the register's entry that names it, where the rule can write one.
+// Hidden is an interface method whose calls the rule cannot follow: its implementation, Through,
+// is a method of register.Methods or names its store by a parameter. Helper is the register's
+// entry that names the interface method, where the rule can write one.
 type Hidden struct {
 	Call    string
 	Through string
@@ -259,7 +264,9 @@ func (f *finder) exportFacts() {
 
 // hidden is each helper of the closure the package's own code hides from the rule: a method of an
 // interface the package declares that a type in its scope, or in its imports', implements with a
-// method of register.Methods or a helper; and a helper the package uses as a value.
+// method of register.Methods or a helper that names its store by a parameter. A helper that takes
+// a whole subject is no such helper: a call through the interface passes the subject, which the
+// rule folds there.
 func (f *finder) hidden(files []*ast.File) []Hidden {
 	var out []Hidden
 	candidates := namedTypes(f.pass.Pkg)
@@ -283,42 +290,6 @@ func (f *finder) hidden(files []*ast.File) []Hidden {
 				out = append(out, Hidden{Call: call, Through: through, Helper: helper, At: at})
 			}
 		}
-	}
-	called := map[*ast.Ident]bool{}
-	for _, file := range files {
-		ast.Inspect(file, func(n ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok {
-				switch fun := ast.Unparen(call.Fun).(type) {
-				case *ast.Ident:
-					called[fun] = true
-				case *ast.SelectorExpr:
-					called[fun.Sel] = true
-				case *ast.IndexExpr:
-					if id, ok := fun.X.(*ast.Ident); ok {
-						called[id] = true
-					}
-				}
-			}
-			return true
-		})
-	}
-	for _, file := range files {
-		ast.Inspect(file, func(n ast.Node) bool {
-			id, ok := n.(*ast.Ident)
-			if !ok || called[id] {
-				return true
-			}
-			fn, ok := f.pass.TypesInfo.Uses[id].(*types.Func)
-			if !ok {
-				return true
-			}
-			fn = fn.Origin()
-			if _, method := f.methods[fn.FullName()]; method || len(f.entriesOf(fn)) > 0 {
-				at, _ := report.SiteOf(f.pass, id.Pos())
-				out = append(out, Hidden{Call: fn.FullName(), Through: "a value of it at " + at.String(), At: at})
-			}
-			return true
-		})
 	}
 	return out
 }
@@ -353,7 +324,7 @@ func (f *finder) implementedByHelper(named types.Type, iface *types.Interface, m
 			if m, ok := f.methods[name]; ok {
 				return name, helperOfMethod(method.FullName(), m), true
 			}
-			if entries := f.entriesOf(implementation); len(entries) > 0 {
+			if entries := f.entriesOf(implementation); storeHelper(entries) {
 				return name, helperOfEntries(method.FullName(), entries), true
 			}
 		}
@@ -474,12 +445,13 @@ func judge(pass *analysis.Pass, list register.List, closure *census) {
 			if helpers[hidden.Call] {
 				continue
 			}
-			add := "name the function and the parameter that gives the store"
-			if hidden.Helper != nil {
-				add = "list " + compact(hidden.Helper)
+			if hidden.Helper == nil {
+				reportSite(pass, hidden.At, "%s reaches %s, which sends a $JS.API.STREAM. request, and the rule follows no call through it: name the method's parameter that gives its store among the helpers of %s",
+					hidden.Call, hidden.Through, sitesFile)
+				continue
 			}
-			reportSite(pass, hidden.At, "%s reaches %s, which takes its store from its parameter %s, and the rule follows no call through it: %s among the helpers of %s",
-				hidden.Call, hidden.Through, parameterOf(hidden.Helper), add, sitesFile)
+			reportSite(pass, hidden.At, "%s reaches %s, which takes its store from its parameter %d, and the rule follows no call through it: list %s among the helpers of %s",
+				hidden.Call, hidden.Through, hidden.Helper.Param, compact(hidden.Helper), sitesFile)
 		}
 	}
 }
@@ -492,11 +464,10 @@ func folds(pkg Package, entry register.Site) bool {
 	})
 }
 
-func parameterOf(helper *register.Helper) string {
-	if helper == nil {
-		return "?"
-	}
-	return strconv.Itoa(helper.Param)
+// storeHelper is whether entries hold a request whose store a parameter names: a helper whose
+// calls through an interface or a value pass a name the rule cannot read as a subject.
+func storeHelper(entries []Entry) bool {
+	return slices.ContainsFunc(entries, func(entry Entry) bool { return !entry.Subject })
 }
 
 func checkVerbs(pass *analysis.Pass, pkg string, site Site, entry register.Site) {

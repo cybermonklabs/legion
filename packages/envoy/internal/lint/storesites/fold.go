@@ -241,12 +241,7 @@ func (s *scope) fold(e ast.Expr) []template {
 		return s.foldVariable(e)
 	case *ast.SelectorExpr:
 		if selection, ok := s.info().Selections[e]; ok && selection.Kind() == types.FieldVal {
-			switch name := e.Sel.Name; {
-			case (name == "Name" || name == "Bucket") && configType(s.info().TypeOf(e.X)) != "":
-				return s.foldField(e.X, name)
-			case name == "Subject" && msgType(s.info().TypeOf(e.X)):
-				return s.foldField(e.X, "Subject")
-			}
+			return s.foldPath(e.X, []string{e.Sel.Name})
 		}
 	case *ast.CallExpr:
 		return s.foldCall(e)
@@ -279,7 +274,7 @@ func (s *scope) foldVariable(id *ast.Ident) []template {
 		case w.value == nil:
 			values = union(values, lit(""))
 		case w.index >= 0:
-			values = union(values, unknownValue)
+			values = union(values, s.callResult(w.value, w.index, nil))
 		default:
 			values = union(values, s.fold(w.value))
 		}
@@ -382,36 +377,52 @@ func (s *scope) sprintf(call *ast.CallExpr) []template {
 	}
 }
 
-// foldField is each value the field (Name, Bucket or Subject) of the configuration or message e
-// can hold.
-func (s *scope) foldField(e ast.Expr, field string) []template {
+// maxPath bounds the fields the rule follows into a value.
+const maxPath = 4
+
+// foldPath is each string value the field path of e can hold: e's own value where path is empty,
+// and else its field path[0]'s path[1:], such as a configuration's Name or a nats.Msg's Subject,
+// read where the value is built in the function, or where a function of the package returns it.
+func (s *scope) foldPath(e ast.Expr, path []string) []template {
+	if len(path) == 0 {
+		return s.fold(e)
+	}
+	if len(path) > maxPath {
+		return unknownValue
+	}
 	e = ast.Unparen(e)
 	switch x := e.(type) {
 	case *ast.UnaryExpr:
 		if x.Op == token.AND {
-			return s.foldField(x.X, field)
+			return s.foldPath(x.X, path)
 		}
 	case *ast.StarExpr:
-		return s.foldField(x.X, field)
+		return s.foldPath(x.X, path)
+	case *ast.SelectorExpr:
+		if selection, ok := s.info().Selections[x]; ok && selection.Kind() == types.FieldVal {
+			return s.foldPath(x.X, append([]string{x.Sel.Name}, path...))
+		}
 	case *ast.CompositeLit:
 		for _, elt := range x.Elts {
 			if pair, ok := elt.(*ast.KeyValueExpr); ok {
-				if key, ok := pair.Key.(*ast.Ident); ok && key.Name == field {
-					return s.fold(pair.Value)
+				if key, ok := pair.Key.(*ast.Ident); ok && key.Name == path[0] {
+					return s.foldPath(pair.Value, path[1:])
 				}
 			}
 		}
+		return nil
 	case *ast.CallExpr:
-		if fn, ok := typeutil.Callee(s.info(), x).(*types.Func); ok && field == "Subject" && fn.Pkg() != nil && fn.Pkg().Path() == natsGo && fn.Name() == "NewMsg" && len(x.Args) == 1 {
+		if fn, ok := typeutil.Callee(s.info(), x).(*types.Func); ok && len(path) == 1 && path[0] == "Subject" && fn.Pkg() != nil && fn.Pkg().Path() == natsGo && fn.Name() == "NewMsg" && len(x.Args) == 1 {
 			return s.fold(x.Args[0])
 		}
+		return s.callResult(x, 0, path)
 	case *ast.Ident:
 		v := s.variable(x)
 		if v == nil {
 			break
 		}
 		if index, ok := s.params[v]; ok {
-			return []template{{{Kind: param, Param: index, Path: field}}}
+			return []template{{{Kind: param, Param: index, Path: strings.Join(path, ".")}}}
 		}
 		if v.Pkg() == nil || s.visiting[v] || v.Parent() == v.Pkg().Scope() {
 			break
@@ -422,11 +433,13 @@ func (s *scope) foldField(e ast.Expr, field string) []template {
 		var out []template
 		for _, w := range s.writes[v] {
 			switch {
-			case w.field == field:
-				out = union(out, s.fold(w.value))
+			case w.field == path[0]:
+				out = union(out, s.foldPath(w.value, path[1:]))
 			case w.field != "", w.index < 0 && w.value == nil && w.ranged == nil:
-			case w.index < 0 && w.value != nil && w.ranged == nil && !w.add:
-				out = union(out, s.foldField(w.value, field))
+			case w.index >= 0 && w.ranged == nil:
+				out = union(out, s.callResult(w.value, w.index, path))
+			case w.ranged == nil && !w.add:
+				out = union(out, s.foldPath(w.value, path))
 			default:
 				out = union(out, unknownValue)
 			}
@@ -436,6 +449,33 @@ func (s *scope) foldField(e ast.Expr, field string) []template {
 		}
 	}
 	return unknownValue
+}
+
+// callResult is each string value the field path of result index of call can hold: a function of
+// the package's own, read from its returns, and for a string result, a function whose fact says
+// what it returns.
+func (s *scope) callResult(e ast.Expr, index int, path []string) []template {
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok {
+		return unknownValue
+	}
+	if index == 0 && len(path) == 0 {
+		return s.fold(call)
+	}
+	fn, ok := typeutil.Callee(s.info(), call).(*types.Func)
+	if !ok {
+		return unknownValue
+	}
+	fn = fn.Origin()
+	results, ok := s.f.resultOf(fn, index, path)
+	if !ok {
+		return unknownValue
+	}
+	var out []template
+	for _, t := range results {
+		out = union(out, s.instantiate(t, call, fn))
+	}
+	return out
 }
 
 // handleName is each name of the bucket, or the stream, whose handle e can be.
@@ -528,9 +568,9 @@ func (s *scope) named(form register.Form, arg int, call *ast.CallExpr) []templat
 	case register.FormStream, register.FormBucket:
 		return s.fold(call.Args[arg])
 	case register.FormStreamConfig:
-		return s.foldField(call.Args[arg], "Name")
+		return orUnknown(s.foldPath(call.Args[arg], []string{"Name"}))
 	case register.FormBucketConfig:
-		return s.foldField(call.Args[arg], "Bucket")
+		return orUnknown(s.foldPath(call.Args[arg], []string{"Bucket"}))
 	}
 	return unknownValue
 }
@@ -585,12 +625,20 @@ func (s *scope) argument(call *ast.CallExpr, signature *types.Signature, index i
 	arg := call.Args[index]
 	switch path {
 	case "":
-		return s.fold(arg)
+		return orUnknown(s.fold(arg))
 	case "handle":
 		return s.handleName(arg)
 	default:
-		return s.foldField(arg, path)
+		return orUnknown(s.foldPath(arg, strings.Split(path, ".")))
 	}
+}
+
+// orUnknown is values, or unknown where a value built with no such field leaves none.
+func orUnknown(values []template) []template {
+	if len(values) == 0 {
+		return unknownValue
+	}
+	return values
 }
 
 // spread is each value a spread of call's variadic arguments takes.

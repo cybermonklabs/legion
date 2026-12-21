@@ -76,10 +76,24 @@ type finder struct {
 	helpers   map[string]register.Helper
 	decls     map[*types.Func]*ast.FuncDecl
 	summaries map[*types.Func]*summary
+	results   map[resultKey]*resultValues
+}
+
+// resultKey names a field path of one result of a function of the package.
+type resultKey struct {
+	fn    *types.Func
+	index int
+	path  string
+}
+
+// resultValues is what resultOf answers for a resultKey, done once its read ends.
+type resultValues struct {
+	done   bool
+	values []template
 }
 
 func newFinder(pass *analysis.Pass, list register.List, files []*ast.File) *finder {
-	f := &finder{pass: pass, methods: map[string]register.Method{}, helpers: map[string]register.Helper{}, decls: map[*types.Func]*ast.FuncDecl{}, summaries: map[*types.Func]*summary{}}
+	f := &finder{pass: pass, methods: map[string]register.Method{}, helpers: map[string]register.Helper{}, decls: map[*types.Func]*ast.FuncDecl{}, summaries: map[*types.Func]*summary{}, results: map[resultKey]*resultValues{}}
 	for _, method := range register.Methods {
 		f.methods[method.Call()] = method
 	}
@@ -109,6 +123,42 @@ func (f *finder) returnsOf(fn *types.Func) ([]template, bool) {
 		return fact.Returns, len(fact.Returns) > 0
 	}
 	return nil, false
+}
+
+// resultOf is each value the field path of result index of fn, a function of the package, takes
+// over its parameters, read from its returns. A result a cycle of calls reaches again while it is
+// read is unknown.
+func (f *finder) resultOf(fn *types.Func, index int, path []string) ([]template, bool) {
+	decl, ok := f.decls[fn]
+	if !ok {
+		return nil, false
+	}
+	key := resultKey{fn, index, strings.Join(path, ".")}
+	if known := f.results[key]; known != nil {
+		if !known.done {
+			return unknownValue, true
+		}
+		return known.values, len(known.values) > 0
+	}
+	known := &resultValues{}
+	f.results[key] = known
+	results := fn.Signature().Results()
+	s := newScope(f, decl.Body, fn.Signature())
+	ast.Inspect(decl.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			if len(n.Results) == results.Len() && index < len(n.Results) {
+				known.values = union(known.values, s.foldPath(n.Results[index], path))
+			} else {
+				known.values = union(known.values, unknownValue)
+			}
+		}
+		return true
+	})
+	known.done = true
+	return known.values, len(known.values) > 0
 }
 
 // entriesOf is each request of the helper fn whose store or subject a parameter gives.
@@ -168,38 +218,112 @@ type request struct {
 	verbs   []register.Verb
 }
 
-// read is each site of the calls in body, the declaration of function, and each request among
-// them whose store or subject a parameter gives.
+// read is each site in body, the declaration of function, and each request among them whose
+// store or subject a parameter gives. A site is a call, or a method of register.Methods or a
+// helper that body takes as a value: the call through the value sends the request, and the value
+// is where it is named, its store a handle's own or folding to no constant.
 func (s *scope) read(body ast.Node, function string) ([]found, []Entry) {
 	var sites []found
 	var entries []Entry
+	called, selectors := map[*ast.Ident]bool{}, map[*ast.Ident]*ast.SelectorExpr{}
 	ast.Inspect(body, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		callee, requests := s.requests(call)
-		stores := map[string][]register.Verb{}
-		var unfolded []register.Verb
-		for _, req := range requests {
-			for _, store := range s.classify(req, &entries) {
-				if store.folded {
-					stores[store.name] = mergeVerbs(stores[store.name], req.verbsOf(store))
-				} else {
-					unfolded = mergeVerbs(unfolded, req.verbsOf(store))
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			switch fun := ast.Unparen(n.Fun).(type) {
+			case *ast.Ident:
+				called[fun] = true
+			case *ast.SelectorExpr:
+				called[fun.Sel] = true
+			case *ast.IndexExpr:
+				if id, ok := fun.X.(*ast.Ident); ok {
+					called[id] = true
 				}
 			}
+		case *ast.SelectorExpr:
+			selectors[n.Sel] = n
 		}
-		for name, verbs := range stores {
-			sites = append(sites, found{function: function, call: callee, store: name, folded: true, verbs: verbs, pos: call.Pos()})
-		}
-		if unfolded != nil {
-			sites = append(sites, found{function: function, call: callee, verbs: unfolded, pos: call.Pos()})
+		return true
+	})
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			callee, requests := s.requests(n)
+			sites = append(sites, s.found(function, callee, n.Pos(), requests, &entries)...)
+		case *ast.Ident:
+			if !called[n] {
+				callee, requests := s.valueRequests(n, selectors[n])
+				sites = append(sites, s.found(function, callee, n.Pos(), requests, &entries)...)
+			}
 		}
 		return true
 	})
 	slices.SortFunc(sites, func(a, b found) int { return cmp.Or(cmp.Compare(a.pos, b.pos), cmp.Compare(a.store, b.store)) })
 	return sites, dedupeEntries(entries)
+}
+
+// found is the sites of the requests a call, or a value, at pos sends: one for each store that
+// folds to a constant, and one for those that fold to none. A request whose store or subject a
+// parameter gives is an entry.
+func (s *scope) found(function, callee string, pos token.Pos, requests []request, entries *[]Entry) []found {
+	stores := map[string][]register.Verb{}
+	var unfolded []register.Verb
+	for _, req := range requests {
+		for _, store := range s.classify(req, entries) {
+			if store.folded {
+				stores[store.name] = mergeVerbs(stores[store.name], req.verbsOf(store))
+			} else {
+				unfolded = mergeVerbs(unfolded, req.verbsOf(store))
+			}
+		}
+	}
+	var sites []found
+	for name, verbs := range stores {
+		sites = append(sites, found{function: function, call: callee, store: name, folded: true, verbs: verbs, pos: pos})
+	}
+	if unfolded != nil {
+		sites = append(sites, found{function: function, call: callee, verbs: unfolded, pos: pos})
+	}
+	return sites
+}
+
+// valueRequests is the full name of the function id names as a value, and the requests a call
+// through the value can send, where it is a method of register.Methods or a helper whose store a
+// parameter names: on the receiver's store for a handle's method, on no store for one that names
+// none, and else on a store that folds to no constant. selector is the selector id ends, if any.
+func (s *scope) valueRequests(id *ast.Ident, selector *ast.SelectorExpr) (string, []request) {
+	fn, ok := s.info().Uses[id].(*types.Func)
+	if !ok {
+		return "", nil
+	}
+	fn = fn.Origin()
+	callee := fn.FullName()
+	if method, ok := s.f.methods[callee]; ok {
+		switch {
+		case method.Form == register.FormNone || method.Form == register.FormSubscribe:
+			return callee, s.storeRequests(lit(""), method.Verbs)
+		case method.Form == register.FormHandle && selector != nil:
+			kv, _ := handleType(s.info().TypeOf(selector.X))
+			names := s.handleName(selector.X)
+			if kv {
+				names = prefixed("KV_", names)
+			}
+			return callee, s.storeRequests(names, method.Verbs)
+		}
+		return callee, s.storeRequests(unknownValue, method.Verbs)
+	}
+	if helper, ok := s.f.helpers[callee]; ok {
+		return callee, s.storeRequests(unknownValue, helper.Verbs)
+	}
+	var verbs []register.Verb
+	for _, entry := range s.f.entriesOf(fn) {
+		if !entry.Subject {
+			verbs = mergeVerbs(verbs, entry.Verbs)
+		}
+	}
+	if verbs == nil {
+		return callee, nil
+	}
+	return callee, s.storeRequests(unknownValue, verbs)
 }
 
 // classified is a store a request names, and the verb it sends where its subject named it.
@@ -313,7 +437,7 @@ func (s *scope) requests(call *ast.CallExpr) (string, []request) {
 		case isString(t):
 			values = s.fold(arg)
 		case msgType(t):
-			values = s.foldField(arg, "Subject")
+			values = s.foldPath(arg, []string{"Subject"})
 		}
 		for _, value := range values {
 			out = append(out, request{subject: true, t: value})

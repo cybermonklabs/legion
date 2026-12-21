@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "storesites",
+    srcs = [
+        "find.go",
+        "fold.go",
+        "storesites.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/lint/storesites",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/storesites",
+        "@org_golang_x_tools//go/analysis",
+        "@org_golang_x_tools//go/types/typeutil",
+    ],
+)
+
+go_analysis_test(
+    name = "storesites_test",
+    srcs = ["storesites_test.go"],
+    data = glob(["testdata/**"]) + [
+        # TestEveryRootIsAPackageOfTheModule stats each root's directory for a non-test Go file:
+        # the go_files of each root (internal/lint/internal/linttest).
+        "//packages/envoy/cmd/dispatch:go_files",  # keep
+        "//packages/envoy/cmd/listener:go_files",  # keep
+    ],
+    embed = [":storesites"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/linttest",
+        "//packages/envoy/internal/storesites",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)
