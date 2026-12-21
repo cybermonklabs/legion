@@ -228,6 +228,16 @@ export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
   });
 }
 
+/** Intent deduplicates only on the active branch that may retain the prepared policy. */
+export function hasTrialJournalEntry(entries: readonly unknown[], data: unknown): boolean {
+  return entries.some((entry) => {
+    const row = recordOf(entry);
+    return (
+      row?.type === "custom" && row.customType === "experiments" && Bun.deepEquals(row.data, data)
+    );
+  });
+}
+
 export function readLaunchTrialPrompt(
   manifestPath: string,
   bootTokenPath: string,

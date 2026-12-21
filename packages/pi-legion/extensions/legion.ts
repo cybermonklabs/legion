@@ -71,11 +71,12 @@ import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
   hasPreparedTrialPolicy,
-  readLaunchTrialPrompt,
+  hasTrialJournalEntry,
   type LaunchTrialPrompt,
+  readLaunchTrialPrompt,
   systemPromptArmsVariable,
-  trialLineageFor,
   type TrialPromptLineage,
+  trialLineageFor,
 } from "../src/arm-prompt-exposure";
 import {
   type CapabilityBudgets,
@@ -832,13 +833,9 @@ export default function legionExtension(pi: PiApi): void {
   // with the id its copies carry, and owed until that run starts (agent_start), whatever starts it.
   let recreatedNotice: WorkspaceRecreatedNotice | undefined;
   let rootTrial: LaunchTrialPrompt | undefined;
-  let rootTrialRecorded = false;
   let trialRootID: string | undefined;
   let trialHost: { sessionID: string; lineage: TrialPromptLineage } | undefined;
-  let pendingChildTrial:
-    | { sessionID: string; key: string; records: readonly unknown[] }
-    | undefined;
-  let priorChildTrial: string | undefined;
+  let pendingChildTrial: { sessionID: string; records: readonly unknown[] } | undefined;
   let priorPreparedChildSession: string | undefined;
 
   const attachTrialHost = (context: SessionContext): void => {
@@ -1016,9 +1013,9 @@ export default function legionExtension(pi: PiApi): void {
       if (trialRootID !== sessionID || !claimSession.capability(sessionID)) {
         return { systemPrompt: base, replaceSystemPromptPrefix: true };
       }
-      if (!rootTrialRecorded) {
-        for (const record of rootTrial.arms) pi.appendEntry("experiments", record);
-        rootTrialRecorded = true;
+      const entries = context.sessionManager.getBranch?.() ?? [];
+      for (const record of rootTrial.arms) {
+        if (!hasTrialJournalEntry(entries, record)) pi.appendEntry("experiments", record);
       }
       const passages = rootTrial.arms.map(({ live }) => live.intendedText).filter(Boolean);
       return { systemPrompt: [...base, ...passages, marker], replaceSystemPromptPrefix: true };
@@ -1032,7 +1029,6 @@ export default function legionExtension(pi: PiApi): void {
       const rootSessionId = answer.rootSessionID ?? lineage.soleRootSessionID();
       pendingChildTrial = {
         sessionID,
-        key: `${sessionID}:unverified:${rootSessionId ?? ""}`,
         records: [
           {
             v: 1,
@@ -1052,7 +1048,6 @@ export default function legionExtension(pi: PiApi): void {
     const rootSessionId = answer.rootSessionID;
     pendingChildTrial = {
       sessionID,
-      key: `${sessionID}:verified:${rootSessionId}`,
       records: records.map((record) => ({
         ...record,
         live: { ...record.live, rootSessionId, ancestry: "verified" },
@@ -1373,9 +1368,11 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("before_provider_request", async (_event, context) => {
     const sessionID = context.sessionManager.getSessionId();
     turnOutcomes.requestSent(sessionID);
-    if (pendingChildTrial?.sessionID === sessionID && priorChildTrial !== pendingChildTrial.key) {
-      priorChildTrial = pendingChildTrial.key;
-      for (const record of pendingChildTrial.records) pi.appendEntry("experiments", record);
+    if (pendingChildTrial?.sessionID === sessionID) {
+      const entries = context.sessionManager.getBranch?.() ?? [];
+      for (const record of pendingChildTrial.records) {
+        if (!hasTrialJournalEntry(entries, record)) pi.appendEntry("experiments", record);
+      }
     }
     return undefined;
   });

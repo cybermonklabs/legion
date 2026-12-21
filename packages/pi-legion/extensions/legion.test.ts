@@ -1281,10 +1281,18 @@ describe("live arm launch", () => {
     expect(experimentEntries(pane)).toEqual([]);
 
     const beforeAgentStart = hook(pane.handlers, "before_agent_start");
+    let rewound = false;
+    const liveContext = {
+      ...pane.context,
+      sessionManager: {
+        ...pane.context.sessionManager,
+        getBranch: () => (rewound ? [] : pane.entries),
+      },
+    };
     await beforeAgentStart(preparation(), sessionContext("ses_trial_other"));
     expect(experimentEntries(pane)).toEqual([]);
 
-    expect(await beforeAgentStart(preparation(), pane.context)).toEqual({
+    expect(await beforeAgentStart(preparation(), liveContext)).toEqual({
       systemPrompt: ["Role instructions.", "Trial instructions.", activeClaim],
       replaceSystemPromptPrefix: true,
     });
@@ -1310,8 +1318,11 @@ describe("live arm launch", () => {
 
     expect(experimentEntries(pane)).toEqual(withoutWireHook);
     await providerRequest(request, pane.context);
-    await beforeAgentStart(preparation(), pane.context);
+    await beforeAgentStart(preparation(), liveContext);
     expect(experimentEntries(pane)).toEqual(withoutWireHook);
+    rewound = true;
+    await beforeAgentStart(preparation(), liveContext);
+    expect(experimentEntries(pane)).toEqual([...withoutWireHook, ...withoutWireHook]);
   });
 
   test("prepares ordinary /new without a trial append and preserves the repository's quotation", async () => {
@@ -1581,6 +1592,19 @@ describe("live arm launch", () => {
           },
         },
       ]);
+      if (verified) {
+        const accepted = experimentEntries(child);
+        const rewound = {
+          ...childContext,
+          sessionManager: { ...childContext.sessionManager, getBranch: () => [] },
+        };
+        await beforeAgentStart(
+          { prompt: "Try another branch.", systemPrompt: ordinaryPrompt },
+          rewound
+        );
+        await hook(child.handlers, "before_provider_request")({}, rewound);
+        expect(experimentEntries(child)).toEqual([...accepted, ...accepted]);
+      }
     }
   );
 });
