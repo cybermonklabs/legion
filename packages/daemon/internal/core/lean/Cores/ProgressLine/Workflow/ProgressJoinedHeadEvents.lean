@@ -239,14 +239,8 @@ theorem jhOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map
   have hk : KeepsJH { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsJH.refl _ hN (hS t)
   have hA : AnchorOut s { s, effects := [], «at» := t } := anchor_refl (hS t)
   have hS0 := hS 0
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
-    exact jhOut_refuse hk hA
-  · rw [report_appliedSame h]
-    exact jhOut_same hS0 rfl
-  · rw [report_changedRetry h]
-    exact jhOut_refuse hk hA
-  · rw [report_writeFailed h]
     exact jhOut_refuse hk hA
   · rw [report_noRun h]
     rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
@@ -262,6 +256,17 @@ theorem jhOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map
     rw [hw]
     exact jhOut_refuseSpent hk hA
   · obtain ⟨w, hw⟩ := report_author (t := t) h
+    rw [hw]
+    exact jhOut_refuse hk hA
+  · obtain ⟨hT, hsup⟩ := h
+    obtain ⟨f0, -, -, -⟩ := Fresh.bools hT.1.1.1
+    obtain ⟨g1, g2, g3⟩ := OfTask.bools hT.1
+    have fwk := OfTheWorker.bool hT
+    simp only [Case.worker] at fwk
+    have hw : ∃ w, report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_RUN_SUPERSEDED" w := by
+      navigate [↓ite_serves hT.1.1, f0, g1, g2, g3, fwk, hsup]
+      exact ⟨_, rfl⟩
+    obtain ⟨w, hw⟩ := hw
     rw [hw]
     exact jhOut_refuse hk hA
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
@@ -512,8 +517,8 @@ theorem awaitTaken {s : State} {E : List Effect} {t : Core.Time} {start : Owe} {
   have hH : HasHead s ti := hasHead_of_starts (a := { s, effects := E, «at» := t }) hS hnu
   exact ⟨TaskJH.headed ((KeepsJH.refl { s, effects := E, «at» := t } hN hS).task ti) rfl rfl hH, hH⟩
 
-/-- An `AwaitAgent` changes nothing, ends the task's wait (and owes its start at once, `enterReady`), or holds it in
-a wait (`waitAgent`): S2's answers (`AwaitAgentRepeat.awaitAgent_cases`), each of a task out of `Unjoined`. -/
+/-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), or holds it in a wait (`waitAgent`):
+S2's answers (`AwaitAgentRepeat.awaitAgent_cases`), each of a task out of `Unjoined`. -/
 theorem jhOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks.map (·.id)).Nodup)
     (hS : StartsJH { s, effects := [], «at» := t }) (hS0 : StartsJH { s, effects := [], «at» := 0 })
     (hM : Progress.StartMatches s start) : JHOut s (awaitAgent s t start) := by
@@ -531,16 +536,12 @@ theorem jhOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.task
       have h := taskIndex_found_proof (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])
       rw [hT.1] at h
       exact h.1
-  have hKE : ∀ {ti : Nat} {step : LineStep}, AwaitAgentRepeat.Takes s start ti step → KeepsJH { s, effects := [], «at» := t }
-      { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t } := fun hT =>
-    KeepsJH.put (KeepsJH.refl _ hN hS) rfl rfl (awaitTaken hN hS hM hT).1
   rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
       ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
   · exact jhOut_same hS0 rfl
-  · exact jhOut_of (X := { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t }) (hKE hT) (anchor_refl hS) []
+  · exact jhOut_same hS0 rfl
   · refine jhOut_of (b := { s, effects := [], «at» := t }) ?_ (anchor_refl hS) _
-    exact KeepsJH.enterReady (hKE hT)
-      (EnterJH.headed (hE ti hT.1) rfl rfl (hEH ti hN (hlt hT) (awaitTaken hN hS hM hT).2))
+    exact KeepsJH.enterReady (KeepsJH.refl _ hN hS) (hE ti hT.1)
       (hEH ti hN (hlt hT) (awaitTaken hN hS hM hT).2)
   · refine jhOut_of (b := { s, effects := [], «at» := t }) ?_ (anchor_refl hS) _
     exact KeepsJH.waitAgent (KeepsJH.forgetRunningAgent (KeepsJH.mootOwed (KeepsJH.refl _ hN hS))) (hE ti hT.1)

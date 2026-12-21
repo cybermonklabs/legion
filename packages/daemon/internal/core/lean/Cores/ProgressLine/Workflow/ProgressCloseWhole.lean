@@ -499,7 +499,7 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hN : x.attests 
     rcases AwaitAgentRepeat.awaitAgent_cases x at_ start with h | ⟨ti, stp, hT, -, -, h⟩ |
       ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩
     · rw [h]; exact MidKeeps.refl x
-    · rw [h]; exact endWait_keeps hT.2.2.2.1
+    · rw [h]; exact MidKeeps.refl x
     · rw [h]
       unfold AwaitAgentRepeat.owes
       have hti : ti < x.tasks.length := by

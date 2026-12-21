@@ -223,11 +223,8 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
     (hown : ∀ o ∈ s.owed, o.role = r.role → ∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
       x.generation = s.generation) (hp : IdsPositive (report s t r).2) : InvAt P (report s t r).1 := by
   have h0 : ProgressEntry.Keeps P ({ s, effects := [], «at» := t } : Stepping) := ProgressEntry.Keeps.start h
-  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
+  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
   · rw [report_invalidReturnTo hc] at hp ⊢; exact invAt_refuse h0 hp
-  · rw [report_appliedSame hc]; exact h
-  · rw [report_changedRetry hc] at hp ⊢; exact invAt_refuse h0 hp
-  · rw [report_writeFailed hc] at hp ⊢; exact invAt_refuse h0 hp
   · rw [report_noRun hc] at hp ⊢
     rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
       with he | ⟨code, w, he⟩
@@ -238,6 +235,16 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
   · obtain ⟨code, w, hw⟩ := report_noTask (t := t) hc
     rw [hw] at hp ⊢; exact invAt_refuseSpent h0 hp
   · obtain ⟨w, hw⟩ := report_author (t := t) hc
+    rw [hw] at hp ⊢; exact invAt_refuse h0 hp
+  · obtain ⟨hT, hsup⟩ := hc
+    obtain ⟨f0, -, -, -⟩ := Fresh.bools hT.1.1.1
+    obtain ⟨g1, g2, g3⟩ := OfTask.bools hT.1
+    have fwk := OfTheWorker.bool hT
+    simp only [Case.worker] at fwk
+    have hw : ∃ w, report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_RUN_SUPERSEDED" w := by
+      navigate [↓ite_serves hT.1.1, f0, g1, g2, g3, fwk, hsup]
+      exact ⟨_, rfl⟩
+    obtain ⟨w, hw⟩ := hw
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) hc
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp

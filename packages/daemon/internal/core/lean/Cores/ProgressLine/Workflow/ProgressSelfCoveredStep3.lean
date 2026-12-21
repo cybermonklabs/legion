@@ -380,18 +380,14 @@ theorem agentAvailable_frame (s : State) (at_ : Core.Time) (g : Int64) (point : 
 theorem awaitAgent_frame (s : State) (at_ : Core.Time) (start : Owe) (hF : SelfFrame s) :
     SelfFrame (awaitAgent s at_ start).1 := by
   have hR := KS.refl ({ s, effects := [], «at» := at_ } : Stepping) hF
-  have hput : ∀ ti, KS { s, effects := [], «at» := at_ }
-      { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := at_ } :=
-    fun ti => KS.put hR rfl rfl rfl (TaskOK.waitNe (KS.task hR ti) rfl rfl rfl rfl rfl (by dsimp only; decide))
   rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with hc | ⟨ti, -, -, -, -, hc⟩ | ⟨ti, stp, hT, -, -, hc⟩ |
       ⟨ti, stp, since, hT, -, hc⟩ <;> rw [hc]
   · exact hF
-  · exact KS.frame (a := { s, effects := [], «at» := at_ }) hF (hput ti)
+  · exact hF
   · have hti : ti < s.tasks.length := by
       have := SettleFrame.taskIndex_bound (l := s.tasks) (id := start.task) (by rw [hT.1])
       rwa [hT.1] at this
-    refine KS.frame (a := { s, effects := [], «at» := at_ }) hF (KS.enterReady (hput ti) ?_)
-    exact EnterOK.of_at hR hti (TaskOK.waitNe (KS.task hR ti) rfl rfl rfl rfl rfl (by dsimp only; decide)) rfl
+    exact KS.frame (a := { s, effects := [], «at» := at_ }) hF (KS.enterReady hR (KS.fresh_at hR hti))
   · have hti : ti < s.tasks.length := by
       have := SettleFrame.taskIndex_bound (l := s.tasks) (id := start.task) (by rw [hT.1])
       rwa [hT.1] at this

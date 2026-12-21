@@ -529,11 +529,8 @@ theorem report_frame (s : State) (at_ : Core.Time) (r : Report) (hF : SelfFrame 
     SelfFrame (report s at_ r).1 := by
   have hA : KS ⟨s, [], at_⟩ ⟨s, [], at_⟩ := KS.refl _ hF
   have hF' : SelfFrame (⟨s, [], at_⟩ : Stepping).s := hF
-  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
+  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
   · rw [report_invalidReturnTo hc]; exact KSR.frame hF' (ksR_refuse hA)
-  · rw [report_appliedSame hc]; exact hF
-  · rw [report_changedRetry hc]; exact KSR.frame hF' (ksR_refuse hA)
-  · rw [report_writeFailed hc]; exact KSR.frame hF' (ksR_refuse hA)
   · rw [report_noRun hc]
     rcases servesNoRun_shape (s := s) (t := at_) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
       with he | ⟨code, w, he⟩
@@ -544,6 +541,16 @@ theorem report_frame (s : State) (at_ : Core.Time) (r : Report) (hF : SelfFrame 
   · obtain ⟨code, w, hw⟩ := report_noTask (t := at_) hc
     rw [hw]; exact KSR.frame hF' (ksR_refuseSpent hA)
   · obtain ⟨w, hw⟩ := report_author (t := at_) hc
+    rw [hw]; exact KSR.frame hF' (ksR_refuse hA)
+  · obtain ⟨hT, hsup⟩ := hc
+    obtain ⟨f0, -, -, -⟩ := Fresh.bools hT.1.1.1
+    obtain ⟨g1, g2, g3⟩ := OfTask.bools hT.1
+    have fwk := OfTheWorker.bool hT
+    simp only [Case.worker] at fwk
+    have hw : ∃ w, report s at_ r = refuse { s, effects := [], «at» := at_ } 409 "HANDOFF_RUN_SUPERSEDED" w := by
+      navigate [↓ite_serves hT.1.1, f0, g1, g2, g3, fwk, hsup]
+      exact ⟨_, rfl⟩
+    obtain ⟨w, hw⟩ := hw
     rw [hw]; exact KSR.frame hF' (ksR_refuse hA)
   · obtain ⟨code, w, hw⟩ := report_ahead (t := at_) hc
     rw [hw]; exact KSR.frame hF' (ksR_refuse hA)
