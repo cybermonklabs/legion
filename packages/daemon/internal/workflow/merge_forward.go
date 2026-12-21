@@ -1141,6 +1141,7 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 	}
 	at := record.StandsAt(*issue)
 	var withdrawn withdrawnAt
+	var former string
 	if pr != nil {
 		stored, err := store.Plan(ctx, tx, key, issue.Generation)
 		if err != nil {
@@ -1159,12 +1160,51 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 				return nil, nil, "", err
 			}
 		}
+		if msg.Role == claim.RoleMerger {
+			if former, err = formerMergerOf(ctx, store, tx, s, msg); err != nil {
+				return nil, nil, "", err
+			}
+		}
 	} else if lostRole(msg.Role, deployment) {
 		if deployment, err = deploymentOf(ctx, store, tx, *issue, deployment); err != nil {
 			return nil, nil, "", err
 		}
 	}
-	return issue, pr, leftMergeForwardAt(*issue, at, lingers, pr, deployment, msg.Role, msg.Step, msg.Head, withdrawn), nil
+	if left := leftMergeForwardAt(*issue, at, lingers, pr, deployment, msg.Role, msg.Step, msg.Head, withdrawn); left != "" {
+		return issue, pr, left, nil
+	}
+	return issue, pr, former, nil
+}
+
+// formerMergerOf says why msg, a message to the merger about the merge forward of s's task's pull
+// request, is for a claim that no longer merges it, "" where it is not: the open run of s's task's
+// merge names another claim than the one msg is for (record.ClaimOrOwn: a message that names none
+// is for the merger's own token). A task with no open run of its merge has no merger to tell the
+// claims apart by, and is judged by the rest of the rule alone.
+func formerMergerOf(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope, msg record.MergeForwardMessage) (string, error) {
+	runs, err := store.OpenRuns(ctx, tx, []string{s.issue.Key})
+	if err != nil {
+		return "", err
+	}
+	project, err := claim.ProjectToken(s.issue.Project)
+	if err != nil {
+		return "", err
+	}
+	at := slices.IndexFunc(runs, func(run record.Run) bool {
+		return run.Ref.Issue() == s.issue.Key && run.Ref.Place().Task == s.walk.Task && run.Ref.Kind() == record.PlaceMerge
+	})
+	if at < 0 {
+		return "", nil
+	}
+	merger, err := record.RunWorker(project, s.issue.Key, claim.RoleMerger, runs[at], true)
+	if err != nil {
+		return "", err
+	}
+	named, err := record.ClaimOrOwn(project, s.issue.Key, msg.Role, msg.Claim)
+	if err != nil || named == merger {
+		return "", err
+	}
+	return fmt.Sprintf("the message is for %s, and the merge of task %s of %s runs on %s", named, s.walk.Task, s.issue.Key, merger), nil
 }
 
 // messagePullRequest is the pull request of issue the merge-forward message msg is about, as
