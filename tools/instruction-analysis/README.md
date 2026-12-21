@@ -5,3 +5,37 @@ Each command has its own `--help`.
 
 Run `bazel test //tools/instruction-analysis:unittest_test` from the repository root to test the tool with synthetic data.
 Do not put live input or output in this checkout.
+
+## Run a diagnosis
+
+Set `ANALYSIS_OUTPUT` to a new private directory outside the checkout.
+The command reads an inclusive start and an exclusive end, both in UTC:
+
+```sh
+python3 tools/instruction-analysis/instruction_analysis.py diagnose \
+  --start 2026-01-01T00:00Z --end 2026-01-15T00:00Z
+```
+
+Supply these inputs in the run environment:
+
+| Input | What it names |
+| --- | --- |
+| `ANALYSIS_OWNER`, `ANALYSIS_TYPED_HOST` | The Dispatch author and their dev-box host. |
+| `DISPATCH_URL`, `DISPATCH_TOKEN_FILE` (or `DISPATCH_TOKEN`) | The event log and a read credential that sees the author's acting session. |
+| `tq` on `PATH` | A transcript-store read client configured for the pod's identity. |
+| `ANALYSIS_LEGION_PG_SERVICES_FILE`, `PGSERVICEFILE` | A private JSON object from transcript host to PostgreSQL service name, and the libpq file that defines those read-only services. The command uses `psql` on `PATH`. |
+| `ANALYSIS_GATEWAY_URL`, `ANALYSIS_GATEWAY_TOKEN_FILE` | The model gateway origin and credential file. For workload identity, set `ANALYSIS_GATEWAY_IDENTITY_URL` to the metadata endpoint for a token with the gateway audience instead. |
+| `ANALYSIS_ADJUDICATOR_MODEL`, `ANALYSIS_AUDIT_MODEL` | Two distinct `provider/model` names. Neither may be a discovery reader. |
+| `TYPESAFE_API_KEY` (or `TYPESAFE_API_KEY_FILE`) | The Jev credential from the broker. |
+| `ANALYSIS_LINK_BASE` | HTTPS URL of the published private result directory. Omit for local links. |
+| `ANALYSIS_PAGE_LABELS`, `ANALYSIS_LABEL_IDENTITY` | Optional label store and the signed-in reviewer whose labels count. Other reviewers do not count as the owner. |
+
+Where only a separate worker can use the Jev credential, run `--phase prepare` in the data pod.
+Stage its protected output for the Jev worker, run `--phase jev` there with the same window and output directory, then return `jev-results.jsonl` and `jev-calls.jsonl` to the data pod.
+Run `--phase finish` there with the same window.
+The key does not move between workers.
+
+The output records the authorship exclusions, raw episodes, versioned codebook, classifier probabilities, reader reasons, held-out judgments, and `diagnosis-v0.md`.
+Use `report-check.json` to see how many report rows and example links were checked against the saved labels and episodes.
+Publish the report only after the run exits successfully and the episode links open from the private result directory.
+The first diagnosis does not attribute causes to instruction passages.

@@ -6,6 +6,11 @@ deadline_test(
     args = [
         "tools/instruction-analysis",
         "instruction_analysis_test",
+        "pull_test",
+        "episodes_test",
+        "kinds_test",
+        "classify_test",
+        "report_test",
     ],
     data = glob(["**"], exclude = ["**/__pycache__/**"]),
 )
