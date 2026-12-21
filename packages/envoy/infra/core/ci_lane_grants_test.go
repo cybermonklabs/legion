@@ -2,7 +2,6 @@ package core_test
 
 import (
 	"encoding/json"
-	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -159,7 +158,7 @@ func TestTheRenderedHostUserCannotRepublishOntoTheCILane(t *testing.T) {
 	}}.Render(nil)
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
-	_, admin, _ := connectGranted(t, uri, adminSeed, 10*time.Second)
+	adminConn, admin, _ := connectGranted(t, uri, adminSeed, 10*time.Second)
 	makeCIEventsStream(t, admin)
 	_, err = admin.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Storage: natsgo.MemoryStorage})
 	require.NoError(t, err, "make the interest bucket")
@@ -177,14 +176,11 @@ func TestTheRenderedHostUserCannotRepublishOntoTheCILane(t *testing.T) {
 	requirePublishRefused(t, hostRefusals, update)
 	require.NoError(t, hostConn.Publish(keys+"host", []byte("written-by-host")))
 	require.NoError(t, hostConn.Flush())
-	// Flush only confirms the connection processed the publish, not that JetStream stored it.
-	testwait.Eventually(t, "the interest stream to store the host's write", func() bool {
-		_, err := admin.GetLastMsg(interests, keys+"host")
-		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			return false
-		}
-		require.NoError(t, err)
-		return true
+	// JetStream can store the write after Flush returns. Wait for the store before the
+	// listener enables republishing, so the listener's update cannot carry the host's key.
+	testwait.Until(t, "the interest bucket to store the host's write", func() (uint64, bool) {
+		stored := testnats.LastSequence(t, adminConn, bus.InterestBucket, "host")
+		return stored, stored > 0
 	})
 
 	listenerConn, listenerJS, _ := connectGranted(t, uri, listenerSeed, 10*time.Second)
