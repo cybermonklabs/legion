@@ -211,7 +211,8 @@ func liveDaemonTokenOf(jkt, key string) ciphertoken.Introspection {
 	return token
 }
 
-// liveIssueCreateToken is the broker's answer for a marked project controller's own token:
+// liveIssueCreateToken is the broker's answer for the token of the pod
+// BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller pod:
 // ProjectScopeNamed for project under dynamic session, holding ScopeIssueCreate alone.
 func liveIssueCreateToken(jkt, project, session string) ciphertoken.Introspection {
 	token := liveNamedToken(jkt)

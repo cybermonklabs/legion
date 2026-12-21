@@ -82,14 +82,14 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
-	// These request budgets include the timeout save/set/restore statements used by their backlink
-	// reads, lock waits and graph appends. The operations remain batched, so those statements increase
-	// these totals without adding client calls.
-	const timeoutBookkeepingStatements = 3
 	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
 	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
 	// statement in the batch's last round trip); the first answer only adds the part, which no
 	// reply names yet, and marks nothing.
+	// These request budgets include the timeout save/set/restore statements used by their backlink
+	// reads, lock waits and graph appends. The operations remain batched, so those statements increase
+	// these totals without adding client calls.
+	const timeoutBookkeepingStatements = 3
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             12 + timeoutBookkeepingStatements,
 		"bearer-get-ask":             10 + timeoutBookkeepingStatements,

@@ -14,11 +14,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -28,6 +33,42 @@ import (
 
 // callerShareStartMinute is a UTC minute boundary each caller-share test starts its fake clock on.
 var callerShareStartMinute = time.Date(2026, time.December, 2, 10, 0, 0, 0, time.UTC)
+
+// databaseTimeFloor is a tracer the caller-share tests install beside the store's own: at the end
+// of each query and each batch a request sends, it adds 1 ms to that request's database time
+// (accesslog.TimingOf), and no statement. A line's db_ms is whole milliseconds, rounded down, and a
+// fast runner answers a request's few statements in under 1 ms, so without it a caller's requests
+// can charge nothing at all; with it each request that reaches the database charges at least 1 ms
+// on any runner, and the store's own timer still adds the time it measured. A statement on a
+// context that carries no request adds nothing, as the store's timer does.
+type databaseTimeFloor struct{}
+
+func (databaseTimeFloor) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (databaseTimeFloor) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	accesslog.TimingOf(ctx).AddDatabase(time.Millisecond, 0)
+}
+
+func (databaseTimeFloor) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (databaseTimeFloor) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (databaseTimeFloor) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	accesslog.TimingOf(ctx).AddDatabase(time.Millisecond, 0)
+}
+
+// flooredStore is a store on a new database whose every connection carries databaseTimeFloor after
+// the store's own tracer, request timer included, for a caller-share test's server.
+func flooredStore(t *testing.T) *store.Store {
+	t.Helper()
+	return storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, databaseTimeFloor{})
+	})
+}
 
 // startShareLedger starts shares.Run on fake, waiting for it to arm the first minute boundary, and
 // stops it on cleanup before the caller's log capture restores the default logger.
@@ -165,7 +206,13 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		var aMS int64
 		var aCount int64
 		driveCtx := testwait.Context(t)
+		// Each of A's requests charges at least 1 ms (databaseTimeFloor), so 10*bMS+3 of them pass
+		// 10 times B's; past that the floor did not reach them.
 		for aCount < 3 || aMS <= 0 || aMS <= 10*bMS {
+			if aCount > 10*bMS+3 {
+				t.Fatalf("%s caller A's %d requests were charged %d ms in all, not past 10 times caller B's %d ms, though databaseTimeFloor charges each of them at least 1 ms",
+					rig.kind, aCount, aMS, bMS)
+			}
 			if err := driveCtx.Err(); err != nil {
 				t.Fatalf("%s caller A did not reach >90%% of the minute's db_ms (a=%d ms in %d reqs, b=%d ms): %v",
 					rig.kind, aMS, aCount, bMS, err)
@@ -210,7 +257,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
 		shares := accesslog.NewShares(registry, fake)
-		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{clock: fake, metrics: registry, shares: shares})
+		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 		startShareLedger(t, shares, fake)
 		seedShareProject(t, handler)
 		personReq := func(login string) func() *http.Request {
@@ -232,7 +279,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
 		shares := accesslog.NewShares(registry, fake)
-		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{clock: fake, metrics: registry, shares: shares})
+		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 		startShareLedger(t, shares, fake)
 		key := seedShareProject(t, handler)
 		commentReq := func(session string) func() *http.Request {
@@ -262,7 +309,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
 		shares := accesslog.NewShares(registry, fake)
-		rig := newBrokerTokenRigOn(t, testServerOptions{clock: fake, metrics: registry, shares: shares})
+		rig := newBrokerTokenRigOn(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 		startShareLedger(t, shares, fake)
 		seedProject(t, rig, brokerTestProject, "Broker")
 		if created := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -297,7 +344,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
 		shares := accesslog.NewShares(registry, fake)
-		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{clock: fake, metrics: registry, shares: shares})
+		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 		startShareLedger(t, shares, fake)
 		seedShareProject(t, handler)
 		tokA1 := mintPersonalToken(t, handler, "alice", "token-a1", nil)
@@ -317,7 +364,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		beforeShares := len(accesslogtest.ShareLines(logged.String()))
 
 		bMS := serveAndReadDBms(t, handler, logged, tokenReq(tokB.Token), http.StatusOK)
-		var a1MS, a2MS int64
+		var a1MS, a2MS, largest int64
 		var aCount int64
 		driveCtx := testwait.Context(t)
 		for {
@@ -325,14 +372,26 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 			if a1MS > 0 && a2MS > 0 && a1MS*10 > total && a2MS*10 > total && bMS*10 <= total {
 				break
 			}
+			// Each request charges at least 1 ms (databaseTimeFloor) and the smaller of the two
+			// takes the next, so the smaller grows by 1 ms at least every second request and the
+			// two differ by no more than the largest single request: 20*(bMS+largest)+4 requests
+			// end the loop.
+			if aCount > 20*(bMS+largest)+4 {
+				t.Fatalf("alice's two tokens did not both pass 10%% in %d requests (a1=%d a2=%d b=%d ms, largest request %d ms), though databaseTimeFloor charges each request at least 1 ms",
+					aCount, a1MS, a2MS, bMS, largest)
+			}
 			if err := driveCtx.Err(); err != nil {
 				t.Fatalf("alice's two tokens did not both pass 10%% (a1=%d a2=%d b=%d): %v", a1MS, a2MS, bMS, err)
 			}
+			var spent int64
 			if a1MS <= a2MS {
-				a1MS += serveAndReadDBms(t, handler, logged, tokenReq(tokA1.Token), http.StatusOK)
+				spent = serveAndReadDBms(t, handler, logged, tokenReq(tokA1.Token), http.StatusOK)
+				a1MS += spent
 			} else {
-				a2MS += serveAndReadDBms(t, handler, logged, tokenReq(tokA2.Token), http.StatusOK)
+				spent = serveAndReadDBms(t, handler, logged, tokenReq(tokA2.Token), http.StatusOK)
+				a2MS += spent
 			}
+			largest = max(largest, spent)
 			aCount++
 		}
 		total := a1MS + a2MS + bMS
@@ -379,7 +438,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		shares := accesslog.NewShares(registry, fake)
 		issuer := newServiceTokenIssuer(t)
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{
-			clock: fake, metrics: registry, shares: shares,
+			store: flooredStore(t), clock: fake, metrics: registry, shares: shares,
 			oidc: issuer.discoveredVerifier(t),
 		})
 		startShareLedger(t, shares, fake)
@@ -411,7 +470,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
 		shares := accesslog.NewShares(registry, fake)
-		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{clock: fake, metrics: registry, shares: shares})
+		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 		startShareLedger(t, shares, fake)
 		seedShareProject(t, handler)
 		const addrA, addrB = "198.51.100.10", "198.51.100.20"
@@ -435,7 +494,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
 		shares := accesslog.NewShares(registry, fake)
-		database := storetest.Open(t)
+		database := flooredStore(t)
 		cookieIdentity := identity.CookieIdentity{
 			SigningKey: testSigningKey,
 			Sessions:   peoplestore.NewPgSessionStore(database.Pool),
@@ -483,84 +542,74 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 		charges = append(charges, accesslogtest.Charge{Kind: kind, Key: key, Milliseconds: milliseconds})
 		mu.Unlock()
 	})
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{clock: fake, metrics: registry, shares: shares})
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), clock: fake, metrics: registry, shares: shares})
 	tok := mintPersonalToken(t, handler, "alice", "whoami-token", nil)
 
 	t.Run("personal token on whoami", func(t *testing.T) {
 		beforeCounter := counterMilliseconds(t, registry, "token")
-		var sumMS int64
-		driveCtx := testwait.Context(t)
-		for sumMS == 0 {
-			if err := driveCtx.Err(); err != nil {
-				t.Fatalf("personal token lookup on GET /api/v1/whoami spent 0 ms: %v", err)
-			}
-			beforeLines := len(accessLines(t, logged))
-			mu.Lock()
-			beforeCharges := len(charges)
-			mu.Unlock()
+		beforeLines := len(accessLines(t, logged))
+		mu.Lock()
+		beforeCharges := len(charges)
+		mu.Unlock()
 
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
-			req.Header.Set("Authorization", "Bearer "+tok.Token)
-			resp := httptest.NewRecorder()
-			handler.ServeHTTP(resp, req)
-			if resp.Code != http.StatusOK {
-				t.Fatalf("GET /api/v1/whoami = %d, want 200: %s", resp.Code, resp.Body.String())
-			}
-			line := accessLines(t, logged)[beforeLines]
-			timings := accesslogtest.Timings(t, line)
-			if timings[1] == 0 {
-				t.Fatalf("GET /api/v1/whoami with a personal token wrote db_calls=0, want the lookup statement: %s", line)
-			}
-			mu.Lock()
-			got := charges[beforeCharges:]
-			mu.Unlock()
-			if len(got) != 1 || got[0] != (accesslogtest.Charge{Kind: "token", Key: tok.ID, Milliseconds: timings[0]}) {
-				t.Fatalf("charges = %+v, want one charge {token %s %d}", got, tok.ID, timings[0])
-			}
-			sumMS += timings[0]
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+		req.Header.Set("Authorization", "Bearer "+tok.Token)
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/whoami = %d, want 200: %s", resp.Code, resp.Body.String())
 		}
-		if rise := counterMilliseconds(t, registry, "token") - beforeCounter; rise != sumMS {
-			t.Errorf("token counter rose by %d ms, want %d ms", rise, sumMS)
+		line := accessLines(t, logged)[beforeLines]
+		timings := accesslogtest.Timings(t, line)
+		if timings[1] == 0 {
+			t.Fatalf("GET /api/v1/whoami with a personal token wrote db_calls=0, want the lookup statement: %s", line)
+		}
+		if timings[0] == 0 {
+			t.Fatalf("GET /api/v1/whoami with a personal token wrote db_ms=0, though databaseTimeFloor charges its lookup at least 1 ms: %s", line)
+		}
+		mu.Lock()
+		got := charges[beforeCharges:]
+		mu.Unlock()
+		if len(got) != 1 || got[0] != (accesslogtest.Charge{Kind: "token", Key: tok.ID, Milliseconds: timings[0]}) {
+			t.Fatalf("charges = %+v, want one charge {token %s %d}", got, tok.ID, timings[0])
+		}
+		if rise := counterMilliseconds(t, registry, "token") - beforeCounter; rise != timings[0] {
+			t.Errorf("token counter rose by %d ms, want %d ms", rise, timings[0])
 		}
 	})
 
 	t.Run("refused personal token charged to address", func(t *testing.T) {
 		const clientAddr = "198.51.100.77"
 		beforeCounter := counterMilliseconds(t, registry, "address")
-		var sumMS int64
-		driveCtx := testwait.Context(t)
-		for sumMS == 0 {
-			if err := driveCtx.Err(); err != nil {
-				t.Fatalf("refused token lookup on GET /api/v1/whoami spent 0 ms: %v", err)
-			}
-			beforeLines := len(accessLines(t, logged))
-			mu.Lock()
-			beforeCharges := len(charges)
-			mu.Unlock()
+		beforeLines := len(accessLines(t, logged))
+		mu.Lock()
+		beforeCharges := len(charges)
+		mu.Unlock()
 
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
-			req.RemoteAddr = clientAddr + ":40001"
-			req.Header.Set("Authorization", "Bearer not-a-token")
-			resp := httptest.NewRecorder()
-			handler.ServeHTTP(resp, req)
-			if resp.Code != http.StatusUnauthorized {
-				t.Fatalf("GET /api/v1/whoami with unknown bearer = %d, want 401: %s", resp.Code, resp.Body.String())
-			}
-			line := accessLines(t, logged)[beforeLines]
-			timings := accesslogtest.Timings(t, line)
-			if timings[1] == 0 {
-				t.Fatalf("refused token wrote db_calls=0, want the lookup statement: %s", line)
-			}
-			mu.Lock()
-			got := charges[beforeCharges:]
-			mu.Unlock()
-			if len(got) != 1 || got[0] != (accesslogtest.Charge{Kind: "address", Key: clientAddr, Milliseconds: timings[0]}) {
-				t.Fatalf("charges = %+v, want one charge {address %s %d}", got, clientAddr, timings[0])
-			}
-			sumMS += timings[0]
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+		req.RemoteAddr = clientAddr + ":40001"
+		req.Header.Set("Authorization", "Bearer not-a-token")
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != http.StatusUnauthorized {
+			t.Fatalf("GET /api/v1/whoami with unknown bearer = %d, want 401: %s", resp.Code, resp.Body.String())
 		}
-		if rise := counterMilliseconds(t, registry, "address") - beforeCounter; rise != sumMS {
-			t.Errorf("address counter rose by %d ms, want %d ms", rise, sumMS)
+		line := accessLines(t, logged)[beforeLines]
+		timings := accesslogtest.Timings(t, line)
+		if timings[1] == 0 {
+			t.Fatalf("refused token wrote db_calls=0, want the lookup statement: %s", line)
+		}
+		if timings[0] == 0 {
+			t.Fatalf("refused token wrote db_ms=0, though databaseTimeFloor charges its lookup at least 1 ms: %s", line)
+		}
+		mu.Lock()
+		got := charges[beforeCharges:]
+		mu.Unlock()
+		if len(got) != 1 || got[0] != (accesslogtest.Charge{Kind: "address", Key: clientAddr, Milliseconds: timings[0]}) {
+			t.Fatalf("charges = %+v, want one charge {address %s %d}", got, clientAddr, timings[0])
+		}
+		if rise := counterMilliseconds(t, registry, "address") - beforeCounter; rise != timings[0] {
+			t.Errorf("address counter rose by %d ms, want %d ms", rise, timings[0])
 		}
 	})
 }

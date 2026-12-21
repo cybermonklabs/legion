@@ -264,7 +264,11 @@ func sentStatementsSince(t *testing.T, sent *storetest.SentStatements, mark int)
 	all := sent.Statements()
 	out := make([]storetest.SentStatement, 0, len(all)-mark)
 	for _, stmt := range all[mark:] {
-		if strings.TrimSpace(stmt.SQL) == storetest.PoolPing {
+		// A pool's connect hook records the session's default statement_timeout as the first
+		// statement of each connection it opens, whichever read opens it, so that one statement is
+		// no statement of the read; the same text sent later on a connection is.
+		sql := strings.TrimSpace(stmt.SQL)
+		if sql == storetest.PoolPing || stmt.ConnectionFirst && sql == store.RecordDefaultStatementTimeoutQuery {
 			continue
 		}
 		out = append(out, stmt)

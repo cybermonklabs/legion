@@ -399,7 +399,7 @@
 // # Default statement timeout
 //
 // Every session of the server's database role starts with a 30-second statement_timeout
-// (store.RoleStatementTimeout). Migration 20261220164500_role_statement_timeout sets this default
+// (store.RoleStatementTimeout). Migration 20261221120000_role_statement_timeout sets this default
 // for the role the server runs as, in the database it runs in (alter role … in database … set). It
 // reaches every session of that role in that database, in every process, that starts after the
 // migration. A statement that runs or waits past it ends with SQLSTATE 57014 and fails its caller.
@@ -470,7 +470,10 @@
 //   - 340 s, objectReadStatementTimeout: the object pass's reads (graphcensus/projects_backfill.go,
 //     objectRead).
 //   - 170 s, backlinkCountStatementTimeout: the backlink counts (refs/backlink_counts.go,
-//     BacklinkCounts and QueueBacklinkCounts).
+//     BacklinkCounts and QueueBacklinkCounts), and the ask's count, whose read holds the live count
+//     wherever no stored count is exact (refs/kept_counts.go, QueueAskBacklinkCounts) and whose
+//     worker reads what the live count reads: each ask's reader keys and count, and the expansion
+//     of the pending rows (refs/kept_counts_worker.go, underCountBound).
 //   - 150 s, windowsStatementTimeout: the block windows' write (refs/blocks.go, writeWindows).
 //   - 150 s, versionInsertStatementTimeout: a document version's insert (docs/mutation.go,
 //     versionInsert).
@@ -492,13 +495,55 @@
 //     priorityReadQuery; priorityReadIssuesQuery while the fields fill is incomplete; and
 //     priorityReadWalkQuery while the membership fill is incomplete or at a cut.
 //
-// One statement that no Query Insights row names keeps a bound of its own as well:
+// Statements that no Query Insights row names keep a bound of their own as well:
 //
+//   - 10 min, textTreeDropStatementTimeout: the guarded drop of a detached partition of text_trees
+//     (store/text_tree_partitions.go, guardedDropTextTreePartition), whose time is the unlink of
+//     its files.
 //   - 5 min, walkedColumnsAnalysisTimeout: the census backfill's analyze of the columns its walks
 //     read their rows by (graphcensus/backfill.go, analyzeWalkedColumns), the migration runner's
 //     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
+//   - 55 s, textTreeDetachStatementTimeout: a detach of a partition of text_trees and its
+//     FINALIZE (store/text_tree_partitions.go, withDetachTimeouts), and the repair's attach of a
+//     detach-pending partition again (attachPendingTextTreePartitionAgain). The boot repairs on the
+//     shared pool, whose sessions opened after the role-default migration start at the role's
+//     default, and the fill pass on the display tree pool, at TextTreeStatementTimeout.
+//
+// The index of a whole version of a document runs under a bound of its own, since its reads and
+// writes grow with the version's blocks: a 150,000-block version's settlement measured its
+// graph_nodes insert at 17.8 s and its document_blocks insert at 23.1 s alone on a build runner,
+// and past 30 s under load.
+//
+//   - 150 s, wholeVersionStatementTimeout, for every statement of the transaction, its reads and
+//     its write phase (docs/reference_excerpts.go, wholeVersionBeginQuery), where no wait of the
+//     transaction must stay unbounded: a document settlement's (docs/settlement.go,
+//     settleRoomWithin) and the block-index reconciliation's pass over an owed document
+//     (docs/block_index.go, indexOwedDocument), which indexes each document whose write left its
+//     blocks to it. A statement in it that keeps a bound of its own (the version insert at 150 s,
+//     the tuple append and the version event's read at 140 s) gives this one back after it, and
+//     its lock waits keep this one (Lock waits, below).
+//   - 150 s, wholeVersionStatementTimeout, for the index's reads and every write it queues alone
+//     (docs/reference_excerpts.go, boundWholeVersionIndex), in every other transaction that
+//     indexes a version: a request's version write (an edit's, a named version's, a rebuild's, the
+//     anchor of an ask's or a comment's, a comment's delete), an upload's and an issue creation's
+//     (indexRenderedVersion; for a version of more than deferBlockIndexBlocks blocks
+//     indexDeferredVersion's typed-node pass and references; for a version with no rendering
+//     indexUnrenderedVersion's references), and the decisions step's restore. The index gives the
+//     transaction back the bound it had, kept in settings of its own, so the transaction's other
+//     statements and its lock waits keep theirs. The one lock wait of an index's references, the
+//     excerpt clear a version owes while a process of an older build serves (refs.ClearExcerpts),
+//     runs after the index gives its bound back.
+//   - 150 s, blockRefsStampStatementTimeout, for a document's block_refs stamp after its event
+//     (refs/refs.go, queueStamp), which names every block_refs row the index wrote, so it grows
+//     with the version's mentions, on every path that stamps a document, set before it and given
+//     back after it.
+//   - 150 s, excerptWriteStatementTimeout, for the two statements outside a version's index that
+//     write every mention row of one document (refs/excerpts.go): the reconciliation's record
+//     (RecordExcerpts) and the marking's owe of each stale document (MarkStaleExcerpts), set before
+//     them and given back after them. At 150,000 mention rows of one document they took up to
+//     20.6 s and 12.0 s, past a third of the default.
 //
 // Not every statement that production measured past 20 s keeps a bound of its own. Twelve rows of
 // production's pg_stat_statements measured at 30 to 64 s, and its row of 4,809,105 calls with a
@@ -522,15 +567,18 @@
 // value is absent, such as after discard all or reset all. So a transaction that set a bound of its
 // own keeps that bound on its lock waits too. For example, the Inbox's mark-all, dismissal and marks
 // transactions bound every statement at 10 s (boundInboxStatements), because they hold owners'
-// locks in shared mode.
+// locks in shared mode. A document settlement's and the block-index reconciliation's waits for
+// their document's locks end at their transaction's 150 s (wholeVersionStatementTimeout), more
+// than three times the longest hold of a document's owner lock measured, 44 s, by a block-index
+// pass.
 //
 // The wait still ends when the request's context ends, and under any lock_timeout in force. The
 // statements after it run under the bound in force before it. Each helper waits this way for every
 // caller: a request writer, a background pass and a boot path alike. These waits use the helpers:
 //
 //   - The owner lock (store.LockOwner, LockOwners, LockOwnersShared, LockOwnerAndRead,
-//     LockOwnersAndRead, QueueLockOwner, and the owners' rows beside an earlier build), and so
-//     docs' lockArtifactOwner and api's lockIssueOwners. A try (TryLockOwners) waits for nothing.
+//     LockOwnersAndRead and QueueLockOwner), and so docs' lockArtifactOwner and api's
+//     lockIssueOwners. A try (TryLockOwners) waits for nothing.
 //   - The decision step's boot lock (docs/decision_step.go), a room's append lock
 //     (docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
 //     withRoomLock writers and a failed room's eviction through passRoomLock or writeCompaction),
@@ -582,7 +630,9 @@
 // key update ahead of the update or the delete it guards. A try (pg_try_advisory_lock, for update
 // skip locked) waits for nothing. The shutdown settlement's room lock keeps its own 100 ms
 // lock_timeout, the meaning vectors partition attach its own 500 ms lock_timeout
-// (attachMeaningVectorPartitionInTx), and a migration's lock waits run under
+// (attachMeaningVectorPartitionInTx), the text trees' partition key its own 500 ms lock_timeout
+// (withTextTreePartitionKey) and their guarded drop its own 1 s lock_timeout
+// (guardedDropTextTreePartition), and a migration's lock waits run under
 // pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.
 //

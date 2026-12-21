@@ -573,7 +573,7 @@ func (s *server) goingWithdrawal(ctx context.Context, requestID string, state go
 // body the answerer then leaves out for the run's rune budget is recorded all the same, since
 // only the answerer knows which it kept, and a post two searches of one run both found is two
 // rows, which the verdict reads as one.
-func (s *server) recordGoingPosts(ctx context.Context, requestID string, hits []going.Hit, texts map[string]string) error {
+func (s *server) recordGoingPosts(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
 	var comments, messages []string
 	for _, hit := range hits {
 		if _, given := texts[hit.Key()]; !given {
