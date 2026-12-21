@@ -61,7 +61,7 @@ func TestLoadedSiblingPRRecoveryCanStrandAReviewRound(t *testing.T) {
 		Generation: version, Serving: version, Entry: 1, Commit: head, Verdict: workflow.VerdictPass, Body: `{"review":"approved"}`, Record: "rec-a", Version: 1})
 	r.apply("review-a", first)
 	subject := workflow.RoundSubject(issueKey, a)
-	var oldRound core.EffectID
+	var oldRound int64
 	for _, entry := range r.projectState().Table.Entries {
 		if entry.ID.Kind == workflow.ObligationRound && entry.ID.Subject == subject {
 			oldRound = entry.ID.Episode
