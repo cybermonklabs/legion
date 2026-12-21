@@ -30,7 +30,6 @@ import {
   useContext,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -76,7 +75,7 @@ import {
 } from "../../theme/shell-classes";
 import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
-import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../conversation/near-cards";
+import { useNearCards } from "../conversation/near-cards";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
 import {
   refusesTyping,
@@ -89,10 +88,9 @@ import { resetTextareaHistory, useTextareaHistory } from "../conversation/textar
 import { textareaListNewline } from "../conversation/textarea-list-keys";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
-import { keepTheReadersPlace, placeInView } from "../doc/readers-place";
+import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { markdownClassName } from "../refs/markdown-engine";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
@@ -100,11 +98,12 @@ import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
-import { readDispatchMarks, turnKey } from "./dispatch-marks";
+import { readDispatchMarks, turnKey, useTurnKey } from "./dispatch-marks";
 import { FittedTextarea } from "./FittedTextarea";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
+import { NearTurns, ReadersLine, ReasoningBody } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
@@ -240,80 +239,15 @@ function useThoughtSeconds(thinking: boolean): number | undefined {
   return seconds;
 }
 
-/** The turns of the transcript near the reader (`useNearCards`); a view that watches nothing, as
- *  outside a thread, holds nothing. */
-const NearTurns = createContext<NearCards>({
-  keep: () => {},
-  near: () => true,
-  subscribe: () => () => {},
-  watches: false,
-});
-
-/** A held reasoning part's words (`Reasoning`): its own text, its line breaks kept, in a block that
- *  says its formatting is owed (`data-markdown-pending`), so find reaches every word and the view
- *  mounts no Markdown body for a part its reader is not near. */
-function HeldReasoning({
-  elementTiming,
-  markdown,
-}: {
-  elementTiming: string | undefined;
-  markdown: string;
-}): ReactNode {
-  return (
-    <div
-      className={`${markdownClassName} max-w-none whitespace-pre-wrap`}
-      data-markdown-held="true"
-      data-markdown-pending="true"
-      {...{ elementtiming: elementTiming }}
-    >
-      {markdown}
-    </div>
-  );
-}
-
 /** A turn's reasoning, open from its first draw however the view came on it, so a reader sees what
  *  the session thought with no press: only the reader's press folds it, and their next press opens
- *  it. The fold is the part's own state, so a draw that mounts the part again shows it open.
- *
- *  A transcript opens every part it replays at once, a hundred and more, so a part draws its
- *  words as plain text (`HeldReasoning`) until its turn comes near the reader (`useCardNear`) or
- *  is one of the newest screenful, where the view places a reader who follows; only then does it
- *  mount its Markdown body. The reader's place is taken as the turn comes near, before the body
- *  replaces the text, and kept until the body's first formatted paint, as a late paint keeps it
- *  (`keepTheReadersPlace`). */
+ *  it. The fold is the part's own state, so a draw that mounts the part again shows it open. Its
+ *  words are `ReasoningBody`'s. */
 const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
-  const running = useAuiState((state) => state.message.status?.type === "running");
   const thinking = status.type === "running";
   const seconds = useThoughtSeconds(thinking);
   const [expanded, setExpanded] = useState(true);
-  const newest = useAuiState(
-    (state) => state.thread.messages.length - state.message.index <= FIRST_CARDS
-  );
-  const turns = useContext(NearTurns);
-  const turn = useTurnKey();
-  const near = useCardNear(turns, turn, newest);
-  const held = !near;
-  const words = useRef<HTMLDivElement>(null);
-  const keeping = useRef<(() => void) | undefined>(undefined);
-  useLayoutEffect(() => {
-    if (!held || !expanded) return;
-    return turns.subscribe(turn, () => {
-      if (words.current !== null && keeping.current === undefined) {
-        keeping.current = keepTheReadersPlace(words.current);
-      }
-    });
-  }, [expanded, held, turn, turns]);
-  const letGo = useCallback(() => {
-    const release = keeping.current;
-    keeping.current = undefined;
-    // After the paint's own mutations, which the keeper answers in a microtask of its own.
-    if (release !== undefined) queueMicrotask(release);
-  }, []);
-  useLayoutEffect(() => () => keeping.current?.(), []);
   const wordsId = useId();
-  const draft = useFrameCoalesced(text);
-  const markdown = running ? draft : text;
-  const elementTiming = rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined;
   return (
     <div className="my-1" data-testid="agent-reasoning">
       <DisclosureToggle
@@ -325,37 +259,12 @@ const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
         onToggle={() => setExpanded((open) => !open)}
         testId="agent-reasoning-toggle"
       />
-      <div className={`text-xs ${textMutedOnCanvas}`} id={wordsId} ref={words}>
-        {expanded ? (
-          held ? (
-            <HeldReasoning elementTiming={elementTiming} markdown={markdown} />
-          ) : (
-            <MarkdownBody
-              taskComments={WHOLE_TEXT}
-              elementTiming={elementTiming}
-              markdown={markdown}
-              onRendered={letGo}
-              preservePaintedNodes
-              resolveReferences={!running}
-              softBreaks="line"
-              surface="agent-turn-reasoning"
-              wholeText
-            />
-          )
-        ) : null}
+      <div className={`text-xs ${textMutedOnCanvas}`} id={wordsId}>
+        {expanded ? <ReasoningBody text={text} /> : null}
       </div>
     </div>
   );
 };
-
-/**
- * The key this turn keeps across a rebuild of the transcript, which every rendered turn carries in
- * `data-message-id` so `useLiveFollow` can find the turn a reader was on. One selector returning
- * the string, for the `Object.is` reason `AssistantMessage` documents below.
- */
-function useTurnKey(): string {
-  return useAuiState((state) => turnKey(state.message.metadata.custom, state.message.id));
-}
 
 /**
  * The marks the turn's stored Dispatch message carries once its author corrected it. Three
@@ -1456,7 +1365,9 @@ export function AgentThread({
                   value={sendAgain === undefined ? null : { ...sendAgain, held }}
                 >
                   <NearTurns.Provider value={nearTurns}>
-                    <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+                    <ReadersLine.Provider value={follow.holdLine}>
+                      <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+                    </ReadersLine.Provider>
                   </NearTurns.Provider>
                 </SendAgainContext.Provider>
               </SendControls.Provider>

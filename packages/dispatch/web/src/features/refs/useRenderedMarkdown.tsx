@@ -277,6 +277,10 @@ export type RenderedMarkdownOptions = {
   pictures?: "block" | "inline";
   /** The surface's last pass over its rendered element (`DecorateMarkdown`); none by default. */
   decorate?: DecorateMarkdown;
+  /** Whether a paint that lands after its commit keeps the reader's place itself
+   *  (`keepTheReadersPlace`), as it does by default. False where the surface holds the reader's
+   *  place across that paint, so its growth has one keeper (`ReasoningBody`). */
+  keepsPlace?: boolean;
   /** Called after each render lands; none by default. */
   onRendered?: () => void;
   /** Whether to report the references each paint drew its portals from (`drawnReferences`), and,
@@ -650,7 +654,8 @@ class PreservingPaintRunner {
  * by scrolling that column rather than the page it does not move. It answers every batch where
  * the batch is seen and holds to wherever the reader has scrolled to meanwhile, and tells
  * `use-follow-latest.ts` about itself (`onMarkdownLatePaint`), which places the reader again
- * where Jump to latest had placed them at the turn that just formatted.
+ * where Jump to latest had placed them at the turn that just formatted. A surface that holds the
+ * reader's place across the paint itself turns that keeper off (`keepsPlace`).
  *
  * A body of more nodes than one task puts into the page (`paintsAcrossTasks`) is sliced if the
  * surface gave a `paintInSlices` or `buildInSlices` callback. It is built a piece at a time and
@@ -676,6 +681,7 @@ export function useRenderedMarkdown(
   {
     pictures = "block",
     decorate,
+    keepsPlace = true,
     onRendered,
     paintInSlices,
     buildInSlices,
@@ -690,6 +696,8 @@ export function useRenderedMarkdown(
   const preserving = buildInSlices !== undefined;
   const onRenderedRef = useRef(onRendered);
   onRenderedRef.current = onRendered;
+  const keepsTheirPlace = useRef(keepsPlace);
+  keepsTheirPlace.current = keepsPlace;
   const tracksDrawn = useRef(tracksDrawnReferences);
   tracksDrawn.current = tracksDrawnReferences;
   const Card = useContext(TextAskCard);
@@ -881,7 +889,7 @@ export function useRenderedMarkdown(
           first && paintInSlices !== undefined && paintsAcrossTasks(parsed)
             ? paintInSlices
             : undefined;
-        if (replacesPending || replaceInSlices !== undefined) {
+        if ((replacesPending || replaceInSlices !== undefined) && keepsTheirPlace.current) {
           releaseTheirPlace = keepTheReadersPlace(element);
         }
         if (replaceInSlices === undefined) {
@@ -921,7 +929,7 @@ export function useRenderedMarkdown(
       const fromMarkdown = tree === undefined;
       const slices = (function* (): Generator<SliceYield> {
         // A sliced paint, including one from the parse cache, can land after its own commit.
-        if (replacesPending || inSlices) {
+        if ((replacesPending || inSlices) && keepsTheirPlace.current) {
           releaseTheirPlace = keepTheReadersPlace(element);
         }
         const openFence =
