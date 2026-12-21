@@ -33,7 +33,7 @@ name: Image Publish
 # before; ci.yaml's call of that file only ever built it, which //packages/daemon:worker_image now
 # does.
 #
-# On every push to main, with no path filter: an unchanged recipe pushes nothing (the recipe hash
+# On every push to main, with no workflow-wide path filter: an unchanged recipe pushes nothing (the recipe hash
 # says so) and a package that holds every row copies nothing, so a run that has nothing to publish
 # ends in its reads, and no input of any image can be left out of a filter. A dispatch of any
 # branch publishes that branch's recipes and copies its rows: the way a pull request that changes a
@@ -43,6 +43,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      goose-archive:
+        description: Publish only the native Goose proof archives, and print their archive.lock pins.
+        type: boolean
+        default: false
 
 # One run of a ref at a time, never cancelled: a newer push waits for the run before it, whose
 # pushes it would otherwise race.
@@ -55,6 +60,7 @@ permissions:
 
 jobs:
   ci-images:
+    if: ${{ !inputs.goose-archive }}
     runs-on: ubuntu-24.04-arm
     # The copy of the images and up to four release archives of the tools, as the ci-images job of
     # ci.yaml was budgeted before it moved here.
@@ -90,6 +96,7 @@ jobs:
         run: .github/scripts/mirror-ci-tools.sh
 
   browser-image:
+    if: ${{ !inputs.goose-archive }}
     uses: ./.github/workflows/ci-image-build.yaml
     # Every scope the called workflow's jobs declare: GitHub refuses a run whose calling job grants
     # less (rule 8 of .github/scripts/check-workflow-files.sh).
@@ -103,6 +110,7 @@ jobs:
       context: .github/docker
 
   pgvector-textsearch-image:
+    if: ${{ !inputs.goose-archive }}
     uses: ./.github/workflows/ci-image-build.yaml
     permissions: *image-build
     with:
@@ -110,8 +118,63 @@ jobs:
       context: .github/pgvector-textsearch
 
   tar-build-image:
+    if: ${{ !inputs.goose-archive }}
     uses: ./.github/workflows/ci-image-build.yaml
     permissions: *image-build
     with:
       dockerfile: .github/tar-build/tar-build.Dockerfile
       context: .github/tar-build
+
+  goose-archive-inputs:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.paths.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packages/daemon/internal/core/goose
+      - id: paths
+        name: Select pushes that changed an archive input
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          source packages/daemon/internal/core/goose/archive-inputs.sh
+          inputs=$(goose_input_paths)
+          mapfile -t paths <<< "$inputs"
+          git fetch --no-tags --filter=blob:none --depth=1 origin "$BEFORE"
+          status=0
+          git diff --quiet "$BEFORE" HEAD -- "$goose_lock" "${paths[@]}" || status=$?
+          case $status in
+            0) echo changed=false >> "$GITHUB_OUTPUT" ;;
+            1) echo changed=true >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
+  goose-archive:
+    needs: goose-archive-inputs
+    if: ${{ !cancelled() && (inputs.goose-archive || needs.goose-archive-inputs.outputs.changed == 'true') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/setup-bazel
+            .github/workflows
+            packages/daemon/internal/core/goose
+      - name: Build the native archive and verify or publish it
+        env:
+          MODE: ${{ inputs.goose-archive && 'publish' || 'verify' }}
+          GITHUB_TOKEN: ${{ inputs.goose-archive && secrets.GITHUB_TOKEN || '' }}
+        run: packages/daemon/internal/core/goose/archive-publish.sh "$MODE"

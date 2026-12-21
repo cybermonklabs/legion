@@ -1,0 +1,65 @@
+{
+  "inputs": {
+    "files": [
+      ".github/actions/setup-bazel/go-version.sh",
+      ".github/workflows/image-publish.yaml",
+      "go.work",
+      "packages/daemon/internal/core/goose/archive-inputs.sh",
+      "packages/daemon/internal/core/goose/archive-publish.sh",
+      "packages/daemon/internal/core/goose/lake-manifest.json",
+      "packages/daemon/internal/core/goose/lakefile.toml",
+      "packages/daemon/internal/core/goose/lean-toolchain",
+      "packages/daemon/internal/core/goose/perennial.patch"
+    ],
+    "go": "1.27.3",
+    "lean": "4.37.0",
+    "oras": "1.3.0",
+    "platforms": {
+      "linux/amd64": {
+        "go_sha256": "65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40",
+        "lean_suffix": "linux",
+        "lean_sha256": "7b808df6098591a7f3ce1d473e7a6d55043683fc9fb35242db744ce871f25a43",
+        "oras_sha256": "6cdc692f929100feb08aa8de584d02f7bcc30ec7d88bc2adc2054d782db57c64"
+      },
+      "linux/arm64": {
+        "go_sha256": "a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f1193269587165f49",
+        "lean_suffix": "linux_aarch64",
+        "lean_sha256": "fa099aaa5180a3fe5ee9765eacab0db88f4c7c510b39fe01d03095643fef0483",
+        "oras_sha256": "7649738b48fde10542bcc8b0e9b460ba83936c75fb5be01ee6d4443764a14352"
+      }
+    },
+    "sources": {
+      "perennial": {
+        "repository": "mit-pdos/perennial",
+        "revision": "24604b5c9a029cf90b704f82d77e6d650a203e43",
+        "sha256": "5da7a3c068571652e0be16e47c845a3a5eb6baec154e931f3a70d3aa2b83143a"
+      },
+      "iris": {
+        "repository": "leanprover-community/iris-lean",
+        "revision": "086bb5c06399a1ef56c6f1263a1bf1f75399defe",
+        "sha256": "d2c649dde810701a486887cc1289d4c318994810d12c22b6ba5e6c0ac596b42d"
+      },
+      "batteries": {
+        "repository": "leanprover-community/batteries",
+        "revision": "18769424d1fbdc9c879be31a1c59d2f3aa5622b1",
+        "sha256": "86e01592294b3700f6c35155ad08c8ac79f52f4c93c46cb5d34326862c6d6a7b"
+      },
+      "Qq": {
+        "repository": "leanprover-community/quote4",
+        "revision": "18f91fdfbd847b5caa9f53cab0431d61a070bb7e",
+        "sha256": "dfd9bb253e718ac420b03f4b0eccc8dea2ac2b2b6406c78c7766ec1399363501"
+      }
+    },
+    "modules": [
+      "Perennial.GeneratedProof.cmp",
+      "Perennial.Proof.fmt.Base",
+      "Perennial.Proof.fmt.Link",
+      "Perennial.Proof.fmt.PureArgs",
+      "Perennial.Proof.slices.Base",
+      "Perennial.Proof.slices.Clone",
+      "Perennial.Proof.strings.Base",
+      "Perennial.Proof.time.Base"
+    ]
+  },
+  "archives": {}
+}
