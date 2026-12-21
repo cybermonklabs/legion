@@ -175,12 +175,16 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	}
 	now := a.now()
 	// Step 1: the reading that costs no query. A root inside the bound here is inside it under
-	// any claim of its tree, so this is the whole of a working project's pass.
+	// any claim of its tree, so this is the whole of a working project's pass. A root Dispatch
+	// parks in backlog, itself or through an ancestor, takes no agents (record.WantsAgents): its
+	// tree is quiet because a person or the project's controller stopped it, which is no stall to
+	// tell them of, so it is no candidate. Its return moves it again (admission's grant marks the
+	// movement), so its quiet is measured afresh from there.
 	recorded := record.QuietTrees(issues, nil, now)
 	running := record.RunningRoots(issues, facts)
 	candidates := make([]record.Issue, 0, len(running))
 	for _, issue := range issues {
-		if _, runs := running[issue.Key]; !runs {
+		if _, runs := running[issue.Key]; !runs || !record.WantsAgents(issue) {
 			continue
 		}
 		if recorded[issue.Key].Quiet > a.stalledTreeNotice {

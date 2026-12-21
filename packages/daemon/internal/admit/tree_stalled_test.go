@@ -535,6 +535,60 @@ func TestAWaitForChecksIsAWaitByDesign(t *testing.T) {
 	}
 }
 
+// A tree Dispatch parks in backlog is no stall. A person or the project's controller moved its
+// root to backlog, or Dispatch shows an ancestor of the root in backlog, and the backlog stop ended
+// its writers and gave its slot back: the tree is quiet because they stopped it, so the controller
+// is told nothing of it (record.WantsAgents). The control stands beside them on the same database,
+// the same clock and the same quiet time: a root stopped in implementing with no backlog is told,
+// so the pass sees a stall where one stands.
+func TestAParkedTreeIsNeverToldAsStopped(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	bound := deploymentBound(t, "")
+	admission := quiet(t, 4)
+	admission.UseStalledTreeNotice(bound)
+	registerController(t, pool)
+	records := claimStore(t, pool)
+
+	// The parked roots stand where the backlog stop left them: in implementing, their claims
+	// ended and queued, no slot, the stop's episode recorded with its writers stopped. One is in
+	// backlog itself; the other stands under an ancestor in backlog, its own status unchanged.
+	const parked, underParked, stoppedRoot = "LEGION-920", "LEGION-925", "LEGION-930"
+	seedUnslottedRoot(t, pool, parked, "A", phase.Implementing)
+	seedUnslottedRoot(t, pool, underParked, "C", phase.Implementing)
+	for _, key := range []string{parked, underParked} {
+		seedClaim(t, records, key, key, claim.RoleArchitect, supervise.StateQueued)
+	}
+	if _, err := pool.Exec(ctx, `update issues set dispatch_status = 'backlog', backlog_at = now(), backlog_stopped = true
+		where key = $1`, parked); err != nil {
+		t.Fatalf("park %s in backlog: %v", parked, err)
+	}
+	if _, err := pool.Exec(ctx, `update issues set ancestor_in_backlog = true, backlog_at = now(), backlog_stopped = true
+		where key = $1`, underParked); err != nil {
+		t.Fatalf("park %s under an ancestor in backlog: %v", underParked, err)
+	}
+	for _, key := range []string{parked, underParked} {
+		if got := issue(t, pool, key); record.WantsAgents(got) || !record.InWorkflow(got) {
+			t.Fatalf("fixture: %s reads WantsAgents %t, InWorkflow %t, want a parked issue still in the workflow",
+				key, record.WantsAgents(got), record.InWorkflow(got))
+		}
+	}
+	// The control: a root that has stopped in implementing, holding the slot its phase keeps.
+	seedQuietRoot(t, pool, stoppedRoot, "B", phase.Implementing)
+	seedClaim(t, records, stoppedRoot, stoppedRoot, claim.RoleImplementer, supervise.StateIdle)
+
+	settled := settleMovements(t, pool, parked, underParked, stoppedRoot)
+	admission.now = func() time.Time { return settled.Add(bound + time.Hour) }
+
+	tick(t, pool, admission, "parked")
+
+	if got, want := stalledRoots(t, pool), []string{stoppedRoot}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the controller was told of %v, want %v alone: a tree parked in Dispatch backlog was stopped by a person or the controller, and the root in implementing has stopped",
+			got, want)
+	}
+}
+
 // A root that waits in verifying is told to nobody whatever the rest of its project does. The
 // case above cannot show that: there the stopped root's slot keeps the project's line moving
 // (lineCanMove), and the ladder's waits (lineHolds.waitsByDesign) are read only under a moving
