@@ -30,7 +30,10 @@ over the counts stored.
   ticks, and both Postgres servers' non-idle sessions with their wait events
   (`sample-<start>.jsonl`). After the live sets, `loadgen cshaped-diag` names each start's sweeps
   and each head comment's lag to its issue's count commit, and a start from a cutover's state over
-  the head's live database times its fill with no read beside it.
+  the head's live database times its fill with no read beside it, then stays up until a sweep has
+  ended and its leased pass ran, and reports it (`DIAG-FILL-SWEEP`: held attempts, start and end
+  against the fill's end, issues compared). A sweep the definition's unended fill held (`sweep
+  held`, which serves no day) is counted apart from one that began.
   With `DIAG_HEAD_WORKER=off` every timed start of the head runs with its worker off
   (`DISPATCH_TEST_BACKLINK_WORKER=0`): no count commits, so no start has a cut, both sides end
   their first starts after the first reads, the until sets get no pair, and no fill start runs.

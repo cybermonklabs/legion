@@ -1134,18 +1134,39 @@ for set in unfilled-roster-stored unfilled-stored; do trace_verdict "$set"; done
 say "VERDICT fill passes default=$DEFAULT_PASSES logged=${logged:-none} peak=$peak ${void:+VOID: $void}"
 fi
 run_live_sets
+# diag_fill_sweep <name> <db>: waits (at most FILL_SECONDS) until the start's log holds a sweep that
+# ended and the duty's line that the sweep lease's pass ran, then prints its held attempts, its
+# start and end against the fill's end, and what it compared.
+diag_fill_sweep() {
+  local log=/work/server-$1.log waited=$SECONDS started ended fill_end
+  until [ "$(grep -c 'msg="dispatch: backlink count sweep ended"' "$log")" -ge 1 ] &&
+    [ "$(grep -cE 'msg="dispatch duty: leased pass ran" lease=backlink-count-sweep(/[0-9]+)?( |$)' "$log")" -ge 1 ]; do
+    if [ $((SECONDS - waited)) -ge "$FILL_SECONDS" ]; then
+      say "DIAG-FILL-SWEEP $1 no sweep ended within $FILL_SECONDS s after the fill: held=$(grep -c 'msg="dispatch: backlink count sweep held' "$log") started=$(grep -c 'msg="dispatch: backlink count sweep started"' "$log")"
+      return 0
+    fi
+    sleep 1
+  done
+  started=$(grep -m1 'msg="dispatch: backlink count sweep started"' "$log" | grep -oE '^time=[^ ]+' | cut -d= -f2)
+  ended=$(grep -m1 'msg="dispatch: backlink count sweep ended"' "$log")
+  fill_end=$(q "$2" "select to_char(fill_ended_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') from public.issue_backlink_count_definitions")
+  say "DIAG-FILL-SWEEP $1 held=$(grep -c 'msg="dispatch: backlink count sweep held' "$log") sweeps=$(grep -c 'msg="dispatch: backlink count sweep started"' "$log") fill_ended_at=$fill_end sweep_started_at=$started sweep_ended_at=$(grep -oE '^time=[^ ]+' <<< "$ended" | cut -d= -f2) started_after_fill_end_s=$(python3 -c "from datetime import datetime as d; f = lambda s: d.fromisoformat(s.replace('Z', '+00:00')); print(round((f('$started') - f('$fill_end')).total_seconds(), 3))") $(grep -oE '(length|issues|parts|marked)=[^ ]+' <<< "$ended" | paste -sd' ')"
+}
+
 if [ "$ROLE" = diagnostic ]; then
   # ---- Each start's sweeps and each head comment's lag to its issue's count commit, then, with the
   # head's worker on, a start from a cutover's state over the head's live database whose fill runs
-  # to its end with no read beside it: the fill's times, and whether that start swept.
+  # to its end with no read beside it: the fill's times, then its sweep. A head that sweeps only
+  # after its fill holds the sweep until then (`sweep held`, no day served), so the start stays up
+  # until a sweep has ended and the duty has logged its leased pass ran (at most FILL_SECONDS).
   /work/loadgen cshaped-diag -starts /work/live-starts.jsonl -logs /work | sed "s/^/$P-/"
   [ "${PIPESTATUS[0]}" = 0 ] || fail "the diagnostic's sweeps and comment lags"
   if [ "$DIAG_HEAD_WORKER" = on ]; then
     live_reset diag-fill
     fill_run diag-fill "$HEAD_BIN" "$LIVE_HEAD_DB" 8830
     fill_times diag-fill "$LIVE_HEAD_DB"
+    diag_fill_sweep diag-fill "$LIVE_HEAD_DB"
     stop_server diag-fill
-    say "DIAG-SWEEP diag-fill sweeps=$(grep -c 'msg="dispatch: backlink count sweep started"' /work/server-diag-fill.log)"
   else
     say "DIAG-FILL none: the head's worker is off, so no start fills"
   fi

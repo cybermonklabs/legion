@@ -243,8 +243,9 @@ type cshapedCommentLag struct {
 }
 
 // cshapedDiagStart reads one start's server log: the commits of each issue's count (every "stored"
-// or "unchanged" line, in epoch ms) and the sweeps it began.
-func cshapedDiagStart(log io.Reader) (commits map[string][]int64, sweeps int, err error) {
+// or "unchanged" line, in epoch ms), the sweeps it began, and the sweeps the definition's unended
+// fill held (a head that sweeps only after its fill logs `sweep held` and ranks nothing).
+func cshapedDiagStart(log io.Reader) (commits map[string][]int64, sweeps, held int, err error) {
 	commits = map[string][]int64{}
 	scanner := bufio.NewScanner(log)
 	scanner.Buffer(make([]byte, 0, 1<<16), 1<<24)
@@ -253,16 +254,18 @@ func cshapedDiagStart(log io.Reader) (commits map[string][]int64, sweeps int, er
 		switch {
 		case strings.Contains(line, `msg="dispatch: backlink count sweep started"`):
 			sweeps++
+		case strings.Contains(line, `msg="dispatch: backlink count sweep held`):
+			held++
 		case strings.Contains(line, `msg="dispatch: backlink count stored"`), strings.Contains(line, `msg="dispatch: backlink count unchanged"`):
 			f := cshapedLogFields(line)
 			at, err := time.Parse(time.RFC3339Nano, f["committed_at"])
 			if err != nil {
-				return nil, 0, fmt.Errorf("a count line's committed_at %q: %w", f["committed_at"], err)
+				return nil, 0, 0, fmt.Errorf("a count line's committed_at %q: %w", f["committed_at"], err)
 			}
 			commits[f["issue"]] = append(commits[f["issue"]], at.UnixMilli())
 		}
 	}
-	return commits, sweeps, scanner.Err()
+	return commits, sweeps, held, scanner.Err()
 }
 
 // cshapedCommentLags gives each comment of a head comment start its lag to the first commit of its
@@ -298,20 +301,25 @@ func runCshapedDiag(args []string) error {
 	}
 	var lags []int64
 	byIssue := map[string][]int64{}
-	swept, missing := 0, 0
+	swept, heldStarts, missing := 0, 0, 0
 	for _, r := range records {
 		f, err := os.Open(filepath.Join(*logs, "server-"+r.Name+".log"))
 		if err != nil {
 			return err
 		}
-		commits, sweeps, err := cshapedDiagStart(f)
+		commits, sweeps, held, err := cshapedDiagStart(f)
 		f.Close()
 		if err != nil {
 			return fmt.Errorf("start %s: %w", r.Name, err)
 		}
 		if sweeps > 0 {
 			swept++
-			fmt.Printf("DIAG-SWEEP %s side=%s kind=%s sweeps=%d\n", r.Name, r.Side, r.Kind, sweeps)
+		}
+		if held > 0 {
+			heldStarts++
+		}
+		if sweeps > 0 || held > 0 {
+			fmt.Printf("DIAG-SWEEP %s side=%s kind=%s sweeps=%d held=%d\n", r.Name, r.Side, r.Kind, sweeps, held)
 		}
 		if r.Side != "head" || r.Kind != cshapedComment {
 			continue
@@ -326,7 +334,7 @@ func runCshapedDiag(args []string) error {
 			byIssue[l.Issue] = append(byIssue[l.Issue], l.LagMs)
 		}
 	}
-	fmt.Printf("DIAG-SWEEPS starts=%d starts_with_a_sweep=%d\n", len(records), swept)
+	fmt.Printf("DIAG-SWEEPS starts=%d starts_with_a_sweep=%d starts_with_a_held_sweep=%d\n", len(records), swept, heldStarts)
 	summary := func(label string, xs []int64) {
 		if len(xs) == 0 {
 			fmt.Printf("DIAG-COMMENT-LAG-SUMMARY %s n=0\n", label)
