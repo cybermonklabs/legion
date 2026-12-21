@@ -232,6 +232,7 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
+	grant.Publish = append(grant.Publish, KVWrite("envoy_storeaudit_later")...)
 	return grant
 }
 
