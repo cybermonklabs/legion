@@ -2136,9 +2136,13 @@ async function prepareColdRead(cold: ColdRead, stack: Stack, manifest: Manifest)
  *  of merge, a proven merged row with none, judged by a rule below every build's, so a read that
  *  orders the issue's merges refreshes it (results_merge.go, fillMergeTimes). Each runs on the
  *  cell's copy of the baseline's seed, in the baseline's schema, before its server starts, and
- *  stops where it changed no row. */
+ *  stops where it changed no row. The fake's commit-pulls answers then name the pull request at
+ *  none of its commits: h-selectors' results at its earlier heads are read through, and a read
+ *  through that names it stores GitHub's answer for its row, its time of merge and its credit
+ *  among them, before the read could read it again. */
 async function prepareReread(
   how: "pull-unproven" | "pull-merge",
+  stack: Stack,
   manifest: Manifest
 ): Promise<void> {
   const number = manifest.targets.merged_reread;
@@ -2154,6 +2158,15 @@ async function prepareReread(
       `${manifest.own}#${number}, merged and credited to ${manifest.issue}, was changed in ${changed} rows for ${how}, want 1`
     );
   }
+  const seed = objectOf(parsedJson(JSON.stringify(manifest.github_seed)));
+  const seeded = objectOf(seed[manifest.own]);
+  const commitPulls = Object.fromEntries(
+    Object.entries(objectOf(seeded.commit_pulls)).map(([commit, numbers]) => [
+      commit,
+      (Array.isArray(numbers) ? numbers : []).filter((each) => each !== number),
+    ])
+  );
+  await fixture(stack, "PATCH", `/__fixture/repos/${manifest.own}`, { commit_pulls: commitPulls });
 }
 
 /** Runs a cell's steps before its server starts and prints its server's own settings, one
@@ -2181,7 +2194,9 @@ async function beforeServer(id: string, stack: Stack): Promise<void> {
     settings.DISPATCH_TEST_RECONCILE_AT_START = "1";
   }
   const reread = cell.hang ?? cell.diagnosis?.dependency;
-  if (reread === "pull-unproven" || reread === "pull-merge") await prepareReread(reread, manifest);
+  if (reread === "pull-unproven" || reread === "pull-merge") {
+    await prepareReread(reread, stack, manifest);
+  }
   if (cell.coldRead !== undefined) await prepareColdRead(cell.coldRead, stack, manifest);
   for (const [name, value] of Object.entries(settings)) console.log(`${name}=${value}`);
 }

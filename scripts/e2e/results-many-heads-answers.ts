@@ -1102,8 +1102,10 @@ export function answerBoundProblems(elapsedMs: number | null): string[] {
     : [];
 }
 
-/** Each of `checks` reads not known for read_failed: its pass, one of its results, or its CI
- *  unread, since the dependency GitHub never answered could change it. */
+/** Each of `checks` reads not known for read_failed, since the dependency GitHub never answered
+ *  could change it: its pass, one of its results, one of its pass's subjects (where a head's
+ *  check runs went unread, that head's subject reads so, beside the CI of the heads that
+ *  answered), or its CI unread. */
 export function readFailedProblems(answer: JsonValue, checks: readonly string[]): string[] {
   return checks.flatMap((id) => {
     const check = checkOf(answer, id);
@@ -1111,11 +1113,14 @@ export function readFailedProblems(answer: JsonValue, checks: readonly string[])
     const failed =
       passOf(check) === "unknown:read_failed" ||
       objectsOf(check.results).some((result) => standsOf(result) === "unknown:read_failed") ||
+      subjectsOf(check).some(
+        (subject) => subject.answer === "unknown" && subject.reason === "read_failed"
+      ) ||
       objectOf(check.ci).state === "unread";
     return failed
       ? []
       : [
-          `${id}: a pass stands ${passOf(check) || "nothing"}, and neither a result reads unknown:read_failed nor its CI unread`,
+          `${id}: a pass stands ${passOf(check) || "nothing"}, and neither a result nor a subject reads unknown:read_failed, nor is its CI unread`,
         ];
   });
 }
