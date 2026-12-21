@@ -98,7 +98,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The same transaction queues the snapshot, and the board lane sends it with a revision that does not depend on the plan document's version.
   If Dispatch does not serve the route yet, the board lane keeps retrying the newest pending snapshot rather than discarding the task's last change.
   At the start of a step run, the daemon records the plan ID and, for an owner's plan, its document and version. Dispatch can place the run under its task even if the run arrives before the plan.
-  The outbox keeps these fields beside the step payload: a daemon rolled back to an older release can still decode and send the queued payload without them.
+  The run's saved start and queued payload keep these fields in separate columns rather than their JSON. An older daemon can read the saved start and send the queued payload without them.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits after its task is stopped and removed from the plan, so a generation never gives one name twice.

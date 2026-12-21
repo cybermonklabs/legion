@@ -123,7 +123,17 @@ export function WaitValue({ wait }: { wait: PlanWait }): ReactNode {
   }
 }
 
-function RecordedRuns({ emptyLine, runs }: { emptyLine?: string; runs: StepTaskRows }): ReactNode {
+const landingHooks = { "data-stage-landing": "" };
+
+function RecordedRuns({
+  emptyLine,
+  landing,
+  runs,
+}: {
+  emptyLine?: string;
+  landing?: boolean;
+  runs: StepTaskRows;
+}): ReactNode {
   const [open, setOpen] = useState(false);
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
@@ -160,6 +170,7 @@ function RecordedRuns({ emptyLine, runs }: { emptyLine?: string; runs: StepTaskR
       <DisclosureToggle
         controls={id}
         expanded={open}
+        hooks={landing ? landingHooks : undefined}
         label={`Runs of ${runs.task} (${runs.rows.length})`}
         onToggle={() => setOpen(!open)}
       />
@@ -239,8 +250,9 @@ export function PlanItemDetails({ row }: { row: PlanWorkRow }): ReactNode {
 
 export function AdditionalPlanWork({
   extra,
+  landOnUnmatchedRun,
   unmatched,
-}: Pick<JoinedPlanWork, "extra" | "unmatched">): ReactNode {
+}: Pick<JoinedPlanWork, "extra" | "unmatched"> & { landOnUnmatchedRun?: boolean }): ReactNode {
   return (
     <>
       {extra.length === 0 ? null : (
@@ -257,20 +269,16 @@ export function AdditionalPlanWork({
         </ul>
       )}
       {unmatched.length === 0 ? null : (
-        <section
-          aria-label="Runs without a matching plan task"
-          className="mt-4 min-w-0 space-y-2"
-          data-plan-unmatched-runs=""
-        >
+        <section aria-label="Runs without a matching plan task" className="mt-4 min-w-0 space-y-2">
           <h2 className="text-sm font-semibold">Runs without a matching plan task</h2>
-          {unmatched.map((runs) => (
+          {unmatched.map((runs, index) => (
             <div className="min-w-0" key={runs.key}>
               <p className="text-xs">
                 {runs.document
                   ? `Plan version ${runs.document.version}`
                   : "No recorded plan document"}
               </p>
-              <RecordedRuns runs={runs} />
+              <RecordedRuns landing={landOnUnmatchedRun && index === 0} runs={runs} />
             </div>
           ))}
         </section>

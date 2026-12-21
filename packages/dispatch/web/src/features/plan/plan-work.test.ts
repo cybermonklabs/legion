@@ -50,16 +50,18 @@ function run(
   };
 }
 
-test("a task shows runs of its selected plan version, not just runs with its name", () => {
+test("a task shows runs of its selected plan version without interpreting its item ID", () => {
   const selected = { artifact_id: "plan-doc", version: 5 };
   const former = { artifact_id: "plan-doc", version: 3 };
   const item: PlanItem = {
     block_id: "compile",
     issue: "CORE-1",
-    item_id: "p1/compile",
+    item_id: "plan item 42",
     kind: "legion",
     plan_document: selected,
+    plan_id: "p1",
     steps: [{ name: "reviewer", state: "not started", step: 1 }],
+    task_id: "compile",
     title: "Compile",
   };
   const joined = joinPlanWork(
@@ -93,8 +95,10 @@ test("a documentless default task does not acquire a run with no recorded plan",
   const item: PlanItem = {
     block_id: "",
     issue: "CORE-1",
-    item_id: "default-plan/default",
+    item_id: "default item",
     kind: "legion",
+    plan_id: "default-plan",
+    task_id: "default",
     title: "default",
   };
   const joined = joinPlanWork(
@@ -111,6 +115,30 @@ test("a documentless default task does not acquire a run with no recorded plan",
   );
   expect(joined.extra[0]?.runs?.rows.map(({ id }) => id)).toEqual(["matched"]);
   expect(joined.unmatched[0]?.rows.map(({ id }) => id)).toEqual(["unplanned"]);
+});
+
+test("a Legion item missing explicit identity does not claim a run by its item ID", () => {
+  const item: PlanItem = {
+    block_id: "",
+    issue: "CORE-1",
+    item_id: "default-plan/default",
+    kind: "legion",
+    title: "default",
+  };
+  const joined = joinPlanWork(
+    new Set(),
+    [item],
+    [
+      {
+        document: null,
+        needs: null,
+        steps: [run("known-run", "default", "default-plan")],
+        task: "default",
+      },
+    ]
+  );
+  expect(joined.extra[0]?.runs).toBeUndefined();
+  expect(joined.unmatched[0]?.rows.map(({ id }) => id)).toEqual(["known-run"]);
 });
 
 test("a new run refreshes recorded step badges without a new task-state snapshot", async () => {
@@ -131,10 +159,12 @@ test("a new run refreshes recorded step badges without a new task-state snapshot
   const task: PlanItem = {
     block_id: "",
     issue,
-    item_id: "default-plan/default",
+    item_id: "default item",
     kind: "legion",
+    plan_id: "default-plan",
     steps: [{ name: "reviewer", state: "not started", step: 2 }],
     task_state: "running",
+    task_id: "default",
     title: "default",
   };
   const items: PlanItems = {

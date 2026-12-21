@@ -839,9 +839,7 @@ func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (Outbox
 	}
 	row := OutboxRow{Kind: payload.OutboxKind(), Issue: issue, NextAt: nextAt}
 	if step, ok := payload.(StepRecord); ok {
-		if row.StepPlan = step.takePlan(); row.StepPlan != nil {
-			payload = step
-		}
+		row.StepPlan = step.StepPlan.nullable()
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -1118,7 +1116,9 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
-		value.restorePlan(row.StepPlan)
+		if row.StepPlan != nil {
+			value.StepPlan = *row.StepPlan
+		}
 		payload = value
 	case OutboxKindPlanRecord:
 		value := PlanRecord{}

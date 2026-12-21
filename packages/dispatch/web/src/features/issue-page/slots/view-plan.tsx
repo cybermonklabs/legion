@@ -4,7 +4,7 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
-import { AdditionalPlanWork, PlanItemDetails, PlanRunsStatus } from "../../plan/PlanItemDetails";
+import { PlanItemDetails, PlanRunsStatus } from "../../plan/PlanItemDetails";
 import { PlanWorkHeader } from "../../plan/PlanWorkHeader";
 import { joinPlanWork, usePlanWork } from "../../plan/plan-work";
 import { standsFailed } from "../../refs/reference-target";
@@ -180,7 +180,7 @@ export function ViewPlanSlot({
       <div className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]">
         <PlanFilterBody
           {...(acts === undefined ? {} : { addressActs: acts })}
-          additionalWork={<AdditionalPlanWork extra={extra} unmatched={unmatched} />}
+          additionalWork={{ extra, unmatched }}
           artifacts={artifacts}
           context={view.context}
           emptyLine={

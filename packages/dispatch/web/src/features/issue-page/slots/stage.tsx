@@ -420,16 +420,16 @@ export const SLOT_FILLED: SlotsFilled = {
 /** A slot's tree itself, which holds the focus only where it has no row to give it to. */
 const SLOT_TREE = '[role="tree"]';
 
-/** Plan renders unmatched runs outside the tree. Use their first disclosure only when Plan
- * has no rows and its reads have answered. */
-const PLAN_RUN_LANDING = "[data-plan-empty-work] [data-plan-unmatched-runs] button";
+/** A view can mark the exact focusable element to use when it has no row or Retry to take focus. */
+const VIEW_LANDING_ATTRIBUTE = "data-stage-landing";
+const VIEW_LANDING = `[${VIEW_LANDING_ATTRIBUTE}]`;
 
 /**
  * One view, drawn where the outline is, which takes the keyboard focus on its tree's tab-stop
  * row once that row is drawn, where the tester found the focus left on the page's body: a page
  * opened at a view's address, or a view turned on while the focus was on the outline it
  * replaced, puts focus in the view. When there is no row, the failed read's Retry takes it
- * (`FailedReadLine`), or Plan's first unmatched run disclosure takes it. The focus is taken
+ * (`FailedReadLine`), or the control the view marks as its fallback takes it. The focus is taken
  * only while nothing holds it - on the page itself, or on an element that holds the stage,
  * as the app's main element does when a view's address is opened from another page. A reader
  * who pressed a control keeps focus there. Once taken, the stage does nothing more for that
@@ -443,7 +443,7 @@ const PLAN_RUN_LANDING = "[data-plan-empty-work] [data-plan-unmatched-runs] butt
  * with no row holds nothing to act on, and Tab from it never reaches the Retry over it, so a
  * focus on the tree itself from outside the view restarts the placement. A focus the reader
  * moves onto the tree from inside the view stays there, except when it came from the stage's
- * placement in the same frame, or when Plan's empty tree can hand focus to unmatched runs.
+ * placement in the same frame, or when the view marks a fallback and has no Retry.
  * When the tree has rows, focus on the tree itself stays there.
  *
  * A failed read's line that leaves the page with the focus in it gives the focus back as every
@@ -517,7 +517,7 @@ export function ViewStage({
       const to =
         stage.querySelector<HTMLElement>(TAB_STOP_ROW) ??
         stage.querySelector<HTMLElement>(FAILED_READ_RETRY) ??
-        stage.querySelector<HTMLElement>(PLAN_RUN_LANDING);
+        stage.querySelector<HTMLElement>(VIEW_LANDING);
       if (to === null) return false;
       place(to);
       placed = to;
@@ -529,7 +529,7 @@ export function ViewStage({
       ending.add(frame);
       return true;
     };
-    // A late read can draw the landing target or make an existing run disclosure eligible.
+    // A late read can draw the landing target or mark a control that is already drawn.
     const drawn = new MutationObserver(() => {
       if (take()) drawn.disconnect();
     });
@@ -540,7 +540,7 @@ export function ViewStage({
       acts.signal.addEventListener("abort", () => drawn.disconnect(), { once: true });
       if (!take()) {
         drawn.observe(stage, {
-          attributeFilter: ["data-plan-empty-work"],
+          attributeFilter: [VIEW_LANDING_ATTRIBUTE],
           attributes: true,
           childList: true,
           subtree: true,
@@ -549,7 +549,7 @@ export function ViewStage({
     };
     watch(followingActs?.current?.signal);
     // An empty tree can take a chord from outside the view, or from where the stage just placed
-    // it. Plan can hand off to unmatched runs on a chord within Plan too.
+    // it. A view with a marked fallback can also redirect focus from its own empty tree.
     const treeFocused = (event: FocusEvent) => {
       const target = event.target;
       if (!(target instanceof Element) || !target.matches(SLOT_TREE)) return;
@@ -559,7 +559,7 @@ export function ViewStage({
         from instanceof Node &&
         from !== placed &&
         stage.contains(from) &&
-        (stage.querySelector(PLAN_RUN_LANDING) === null ||
+        (stage.querySelector(VIEW_LANDING) === null ||
           stage.querySelector(FAILED_READ_RETRY) !== null)
       ) {
         return;
@@ -587,7 +587,7 @@ export function ViewStage({
  * (`display: contents`), a place to look for the slot's tree, which draws its own measure. A
  * failed read's line drawn in it that leaves the page with the focus in it says so
  * (`FailedLineLeaves`), and the focus goes to the next failed read's Retry, to the tree's
- * tab-stop row, to Plan's first unmatched run when it has no rows, or to the tree itself,
+ * tab-stop row, to the view's marked fallback, or to the tree itself,
  * in that order, without scrolling. If something else took the focus in the render the line
  * left in, it stays there. Otherwise focus is on the page's body, which does not say where
  * the reader was.
@@ -628,7 +628,7 @@ function StageBox({
       const to =
         stage.querySelector<HTMLElement>(FAILED_READ_RETRY) ??
         stage.querySelector<HTMLElement>(TAB_STOP_ROW) ??
-        stage.querySelector<HTMLElement>(PLAN_RUN_LANDING) ??
+        stage.querySelector<HTMLElement>(VIEW_LANDING) ??
         stage.querySelector<HTMLElement>(SLOT_TREE);
       to?.focus({ preventScroll: true });
     });

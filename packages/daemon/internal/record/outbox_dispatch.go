@@ -185,10 +185,9 @@ type StepRecord struct {
 	Result     *string       `json:"result,omitempty"`
 	ReturnedTo *int          `json:"returned_to,omitempty"`
 	Report     *string       `json:"report,omitempty"`
-	// PlanID and PlanDocument name the plan the run started on. Both are stored separately from
-	// the kept start and the queued payload JSON so older daemons can still read either.
-	PlanID       string        `json:"plan_id,omitempty"`
-	PlanDocument *PlanDocument `json:"plan_document,omitempty"`
+	// StepPlan names the plan the run started on. The step_plan columns carry it separately
+	// so older daemons can still read the kept start and queued payload JSON.
+	StepPlan `json:"-"`
 	// StartCommit and EndCommit are the commits the run of the step started and ended at. Each is
 	// nil where the write does not name it. The release before decodes strictly, so the way back
 	// of 20261208143936_step_commits takes the two off each queued record.
@@ -246,20 +245,12 @@ type StepPlan struct {
 	PlanDocument *PlanDocument `json:"plan_document,omitempty"`
 }
 
-// takePlan separates provenance from the JSON used by both the kept start and the outbox.
-func (r *StepRecord) takePlan() *StepPlan {
-	if r.PlanID == "" && r.PlanDocument == nil {
+// nullable returns nil for a run whose plan is unknown so the store writes SQL NULL.
+func (p StepPlan) nullable() *StepPlan {
+	if p.PlanID == "" && p.PlanDocument == nil {
 		return nil
 	}
-	plan := &StepPlan{PlanID: r.PlanID, PlanDocument: r.PlanDocument}
-	r.PlanID, r.PlanDocument = "", nil
-	return plan
-}
-
-func (r *StepRecord) restorePlan(plan *StepPlan) {
-	if plan != nil {
-		r.PlanID, r.PlanDocument = plan.PlanID, plan.PlanDocument
-	}
+	return &p
 }
 
 // PlanRecord is the plan one run of an issue carries out, written onto Dispatch (PUT

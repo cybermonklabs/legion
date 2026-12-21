@@ -613,26 +613,34 @@ func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	t.Parallel()
 	recordType, writeType := reflect.TypeFor[record.StepRecord](), reflect.TypeFor[dispatch.StepWrite]()
-	recordFields := map[string]reflect.StructField{}
-	for i := range recordType.NumField() {
-		field := recordType.Field(i)
-		if name := field.Name; name != "ID" && name != "PlanRating" && name != "StepExperiment" &&
-			name != "StartCommit" && name != "EndCommit" {
-			recordFields[field.Name] = field
+	recordFields := reflect.VisibleFields(recordType)
+	wireFields := map[string]reflect.StructField{}
+	for _, field := range recordFields {
+		switch recordType.Field(field.Index[0]).Name {
+		case "ID", "PlanRating", "StepExperiment", "StartCommit", "EndCommit":
+			continue
+		}
+		if field.Name != "StepPlan" {
+			wireFields[field.Name] = field
 		}
 	}
-	if len(recordFields) != writeType.NumField() {
+	if len(wireFields) != writeType.NumField() {
 		t.Errorf("record.StepRecord has %d fields beside its ID, its rating, its commits and its experiment, dispatch.StepWrite %d: a field of one is not a field of the other",
-			len(recordFields), writeType.NumField())
+			len(wireFields), writeType.NumField())
 	}
 	answersType, writeAnswersType := reflect.TypeFor[*[]record.ModelCalls](), reflect.TypeFor[*[]dispatch.ModelCalls]()
 	documentType, writeDocumentType := reflect.TypeFor[*record.PlanDocument](), reflect.TypeFor[*dispatch.PlanDocument]()
 	for i := range writeType.NumField() {
 		field := writeType.Field(i)
-		mirror, ok := recordFields[field.Name]
+		mirror, ok := wireFields[field.Name]
 		sameType := ok && (mirror.Type == field.Type || mirror.Type == answersType && field.Type == writeAnswersType ||
 			mirror.Type == documentType && field.Type == writeDocumentType)
-		if !sameType || mirror.Tag.Get("json") != field.Tag.Get("json") {
+		tag := mirror.Tag.Get("json")
+		if field.Name == "PlanID" {
+			// A stored StepPlan always writes plan_id; the wire can omit an unknown plan.
+			tag += ",omitempty"
+		}
+		if !sameType || tag != field.Tag.Get("json") {
 			t.Errorf("dispatch.StepWrite's %s is %s %q; record.StepRecord's is %s %q (present: %t)", field.Name,
 				field.Type, field.Tag.Get("json"), mirror.Type, mirror.Tag.Get("json"), ok)
 		}
@@ -672,13 +680,14 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 		{"the end of a step with no call", noCall},
 		{"the rating of a retro", rating},
 	}
-	for i := range recordType.NumField() {
+	for _, field := range recordFields {
 		set := false
 		for _, fixture := range fixtures {
-			set = set || !reflect.ValueOf(fixture.rec).Field(i).IsZero()
+			value, err := reflect.ValueOf(fixture.rec).FieldByIndexErr(field.Index)
+			set = set || err == nil && !value.IsZero()
 		}
 		if !set {
-			t.Errorf("no fixture sets %s, so a write that dropped it would pass", recordType.Field(i).Name)
+			t.Errorf("no fixture sets %s, so a write that dropped it would pass", field.Name)
 		}
 	}
 	if t.Failed() {
@@ -776,7 +785,7 @@ func assertStepPlanPUT(t *testing.T) {
 		t.Fatal(err)
 	}
 	step := record.StepRecord{ID: stepRecordID, Task: "a", Step: 1, Kind: "step", Role: "implementer", Type: "implementation",
-		Agent: "legion-legion-legion-1-implementer", Generation: 1, StartedAt: &at, PlanID: planID}
+		Agent: "legion-legion-legion-1-implementer", Generation: 1, StartedAt: &at, StepPlan: record.StepPlan{PlanID: planID}}
 	withDocument := step
 	withDocument.PlanDocument = &record.PlanDocument{ArtifactID: artifactID, Version: 3}
 	for _, tc := range []struct {

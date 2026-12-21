@@ -179,6 +179,8 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
   });
   expect(seeded.items.find(({ block_id }) => block_id === "t1")).toMatchObject({
     plan_document: { artifact_id: plan.id, version: 1 },
+    plan_id: planId,
+    task_id: "t1",
     task_state: "passed",
   });
 

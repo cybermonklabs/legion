@@ -372,7 +372,7 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now,
 		PullRequestRead: !pull.legacy, PullRequest: pull.row, Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
-			write.PlanID, write.PlanDocument = provenance.PlanID, provenance.PlanDocument
+			write.StepPlan = provenance
 			write.StartedAt = new(now)
 			if head != "" {
 				write.StartCommit = new(head)
@@ -449,7 +449,7 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 		return false, err
 	}
 	write := identity(ended)
-	write.PlanID, write.PlanDocument = ended.Kept.PlanID, ended.Kept.PlanDocument
+	write.StepPlan = ended.Kept.StepPlan
 	if !ended.StartedAt.IsZero() {
 		write.StartedAt = new(ended.StartedAt)
 	}
@@ -738,7 +738,7 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	start := stepWrite(issue, drawn, step.place, step.role, step.typ, "", starts)
-	start.PlanID, start.PlanDocument = provenance.PlanID, provenance.PlanDocument
+	start.StepPlan = provenance
 	start.StartedAt = new(e.now().Truncate(time.Microsecond))
 	end := start
 	end.EndedAt, end.Result = new(e.now()), new(string(ResultPassed))
@@ -1066,8 +1066,7 @@ func (e *Engine) startAgainAt(ctx context.Context, tx pgx.Tx, issue record.Issue
 	// A retro can outlive the plan's standing. The run supplies its own typed task identity.
 	s := TaskScope{issue: issue, taskID: run.Ref.Task(), run: run.Ref}
 	step := runStanding(run)
-	provenance := record.StepPlan{PlanID: run.Kept.PlanID, PlanDocument: run.Kept.PlanDocument}
-	if err := e.startStep(ctx, tx, &s, step, run.Claim, run.Entry, decidedPull(pull), provenance); err != nil {
+	if err := e.startStep(ctx, tx, &s, step, run.Claim, run.Entry, decidedPull(pull), run.Kept.StepPlan); err != nil {
 		return record.StepRef{}, err
 	}
 	return s.run, nil

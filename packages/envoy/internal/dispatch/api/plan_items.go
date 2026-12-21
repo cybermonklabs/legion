@@ -17,6 +17,8 @@ import (
 type planItem struct {
 	docs.OwnerItem
 	Kind         string                  `json:"kind" enum:"owner,legion"`
+	PlanID       string                  `json:"plan_id,omitempty" format:"uuid"`
+	TaskID       string                  `json:"task_id,omitempty"`
 	Steps        *[]model.PlannedStep    `json:"steps,omitempty"`
 	TaskState    workflowstore.TaskState `json:"task_state,omitempty" enum:"waiting,running,held,passed,done,stopped,left"`
 	PlanDocument *model.StepPlanDocument `json:"plan_document,omitempty"`
@@ -109,8 +111,13 @@ func readIssueItems(ctx context.Context, tx pgx.Tx, issue string) (issueItems, e
 				revision = stateRevision
 			}
 			answer.Items = append(answer.Items, planItem{
-				OwnerItem: docs.OwnerItem{ItemID: id, Issue: issue, BlockID: block, Title: title, Revision: revision},
-				Kind:      "legion", Steps: &task.Planned, TaskState: state, PlanDocument: document,
+				OwnerItem:    docs.OwnerItem{ItemID: id, Issue: issue, BlockID: block, Title: title, Revision: revision},
+				Kind:         "legion",
+				PlanID:       selected.ID,
+				TaskID:       task.Task,
+				Steps:        &task.Planned,
+				TaskState:    state,
+				PlanDocument: document,
 			})
 		}
 	}

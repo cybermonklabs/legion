@@ -1358,6 +1358,12 @@ test("the saved Steps address and t e focus the first unmatched run control in P
         steps: [stepRecord({ id: "run-unmatched" })],
         task: "default",
       },
+      {
+        document: null,
+        needs: null,
+        steps: [stepRecord({ id: "run-later", task: "later" })],
+        task: "later",
+      },
     ],
   });
   const view = renderSlot(client, issueRead(), `/issues/${KEY}/steps`);
@@ -1366,7 +1372,9 @@ test("the saved Steps address and t e focus the first unmatched run control in P
     const name = "Runs of default (1)";
     const direct = await view.findByRole("button", { name });
     expect(rowIds(view.container)).toEqual([]);
-    expect(view.getByText("No recorded plan document")).not.toBeNull();
+    expect(view.getAllByText("No recorded plan document")).toHaveLength(2);
+    expect(view.container.querySelectorAll("[data-stage-landing]")).toHaveLength(1);
+    expect(direct).toHaveAttribute("data-stage-landing", "");
     await waitFor(() => expect(document.activeElement).toBe(direct));
     await user.keyboard("tw");
     const other = await view.findByRole("button", { name: "Dashboard control" });
@@ -1379,6 +1387,14 @@ test("the saved Steps address and t e focus the first unmatched run control in P
       "data-path",
       `/issues/${KEY}/plan`
     );
+
+    // The same chord from inside Plan moves focus from the second disclosure to the first.
+    const later = view.getByRole("button", { name: "Runs of later (1)" });
+    act(() => later.focus());
+    expect(later).toHaveFocus();
+    await user.keyboard("te");
+    await aFrame();
+    await waitFor(() => expect(reached).toHaveFocus());
     await user.keyboard("{Enter}");
     expect(view.getByRole("table", { name: "Steps of task default" })).not.toBeNull();
   } finally {
@@ -1388,26 +1404,70 @@ test("the saved Steps address and t e focus the first unmatched run control in P
   }
 });
 
-test("the stage focuses an existing unmatched run when it becomes the landing target", async () => {
+test("the stage focuses the marked control when it becomes eligible, not an earlier nested button", async () => {
   const view = render(
     <ViewStage>
-      <div data-testid="plan-work">
-        <div data-plan-unmatched-runs="">
-          <button type="button">Runs of default (1)</button>
+      <div>
+        <div>
+          <button type="button">Other control</button>
         </div>
+        <button type="button">Chosen control</button>
       </div>
     </ViewStage>
   );
   try {
-    const run = view.getByRole("button", { name: "Runs of default (1)" });
+    const target = view.getByRole("button", { name: "Chosen control" });
     await settled();
     expect(document.activeElement).toBe(document.body);
 
-    // A document answer can make the existing disclosure eligible without changing any children.
-    act(() => view.getByTestId("plan-work").setAttribute("data-plan-empty-work", ""));
-    await waitFor(() => expect(document.activeElement).toBe(run));
+    // A read can make the existing control eligible without changing any children.
+    act(() => target.setAttribute("data-stage-landing", ""));
+    await waitFor(() => expect(target).toHaveFocus());
   } finally {
     view.unmount();
+  }
+});
+
+test("a cleared Plan Retry hands focus to the existing unmatched run disclosure", async () => {
+  setViewport(1440);
+  const client = slotClient({ specHeld: false });
+  client.setQueryData(artifactBlocksQuery(PLAN_ARTIFACT).queryKey, []);
+  const spec = Promise.withResolvers<ArtifactBlock[]>();
+  const blocks = spyOn(api, "getArtifactBlocks")
+    .mockRejectedValueOnce(new Error("refused"))
+    .mockReturnValue(spec.promise);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const steps = spyOn(api, "listSteps").mockResolvedValue({
+    issue: KEY,
+    tasks: [
+      {
+        document: null,
+        needs: null,
+        steps: [stepRecord({ id: "run-unmatched" })],
+        task: "default",
+      },
+    ],
+  });
+  const view = renderSlot(client, issueRead(), `/issues/${KEY}/plan`);
+  try {
+    const name = "Runs of default (1)";
+    const run = await view.findByRole("button", { name });
+    const retry = await waitFor(() => retryOf(view, "statements"));
+    await waitFor(() => expect(retry).toHaveFocus());
+    expect(run).not.toHaveAttribute("data-stage-landing");
+
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
+    spec.resolve([]);
+    await waitFor(() => expect(run).toHaveFocus());
+    expect(view.queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
+    expect(view.getByRole("button", { name })).toBe(run);
+    expect(run).toHaveAttribute("data-stage-landing", "");
+  } finally {
+    view.unmount();
+    blocks.mockRestore();
+    names.mockRestore();
+    steps.mockRestore();
   }
 });
 
@@ -1421,9 +1481,11 @@ test("Plan scopes a task's empty run message to the current plan version", async
       {
         block_id: "t1",
         issue: KEY,
-        item_id: "plan/t1",
+        item_id: "task-record-one",
         kind: "legion",
         plan_document: { artifact_id: PLAN_ARTIFACT, version: 2 },
+        plan_id: "plan",
+        task_id: "t1",
         title: "Task t1",
       },
     ],
@@ -1476,16 +1538,20 @@ test("Plan draws the recorded task state in both layouts and retains a removed i
       {
         block_id: "t1",
         issue: KEY,
-        item_id: "plan/t1",
+        item_id: "task-record-one",
         kind: "legion",
+        plan_id: "plan",
+        task_id: "t1",
         task_state: "passed",
         title: "Task t1",
       },
       {
         block_id: "t2",
         issue: KEY,
-        item_id: "plan/t2",
+        item_id: "task-record-two",
         kind: "legion",
+        plan_id: "plan",
+        task_id: "t2",
         title: "Task t2",
       },
       {
@@ -1531,7 +1597,15 @@ test("Plan draws the recorded task state in both layouts and retains a removed i
     read.mockResolvedValue({
       ...items,
       items: [
-        { block_id: "t1", issue: KEY, item_id: "plan/t1", kind: "legion", title: "Task t1" },
+        {
+          block_id: "t1",
+          issue: KEY,
+          item_id: "task-record-one",
+          kind: "legion",
+          plan_id: "plan",
+          task_id: "t1",
+          title: "Task t1",
+        },
         ...items.items.slice(1),
       ],
     });

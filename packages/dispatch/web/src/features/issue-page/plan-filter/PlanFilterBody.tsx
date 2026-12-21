@@ -24,6 +24,8 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
+import { AdditionalPlanWork } from "../../plan/PlanItemDetails";
+import type { JoinedPlanWork } from "../../plan/plan-work";
 import {
   type KnownReferences,
   namesBlockByLine,
@@ -144,7 +146,7 @@ export function PlanFilterBody({
   rowExtra,
   ...tree
 }: ComponentProps<typeof IssueTree> & {
-  additionalWork?: ReactNode;
+  additionalWork?: Pick<JoinedPlanWork, "extra" | "unmatched">;
   header?: ReactNode;
   /** The names' line while the page's names reads stand failed (`outline-reads.ts`'s
    *  `useOutlineReads`), the outline's own: its words and a Retry that asks those reads again, and
@@ -378,9 +380,7 @@ export function PlanFilterBody({
         />
       )}
       {additionalWork == null ? null : (
-        <div className="contents" data-plan-empty-work={empty && answered ? "" : undefined}>
-          {additionalWork}
-        </div>
+        <AdditionalPlanWork {...additionalWork} landOnUnmatchedRun={empty && answered} />
       )}
     </div>
   );

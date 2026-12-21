@@ -167,13 +167,28 @@ func TestStepPlanStaysOutsideTheLegacyOutboxPayload(t *testing.T) {
 	must(t, err)
 	step := StepRecord{ID: legacy.ID, Task: legacy.Task, Step: legacy.Step, Kind: legacy.Kind, Role: legacy.Role,
 		Type: legacy.Type, Agent: legacy.Agent, Generation: legacy.Generation, StartedAt: &started,
-		PlanID:       "7fd5bf7c-f556-5d89-93a5-0c70ea1594ba",
-		PlanDocument: &PlanDocument{ArtifactID: "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", Version: 3}}
+		StepPlan: StepPlan{PlanID: "7fd5bf7c-f556-5d89-93a5-0c70ea1594ba",
+			PlanDocument: &PlanDocument{ArtifactID: "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", Version: 3}}}
+	history := step
+	history.StepPlan = StepPlan{}
+	defaultStep := step
+	defaultStep.StepPlan = StepPlan{PlanID: planRecordID}
+	for _, tc := range []struct {
+		name string
+		step StepRecord
+	}{
+		{"owner plan", step},
+		{"default plan", defaultStep},
+		{"unknown plan", history},
+	} {
+		payload, err := json.Marshal(tc.step)
+		must(t, err)
+		if !bytes.Equal(payload, olderPayload) {
+			t.Fatalf("ordinary JSON with %s = %s, want the old payload %s", tc.name, payload, olderPayload)
+		}
+	}
 	row, err := NewOutboxRow("LEG-1", step, started)
 	must(t, err)
-	defaultStep := step
-	defaultStep.PlanID = planRecordID
-	defaultStep.PlanDocument = nil
 	defaultRow, err := NewOutboxRow("LEG-1", defaultStep, started)
 	must(t, err)
 	for _, newRow := range []OutboxRow{row, defaultRow} {
@@ -203,8 +218,6 @@ func TestStepPlanStaysOutsideTheLegacyOutboxPayload(t *testing.T) {
 		if len(rows) != 3 || rows[0].ID != id || rows[1].ID != defaultID {
 			t.Fatalf("due rows = %+v, want owner row %d, default row %d, then the legacy row", rows, id, defaultID)
 		}
-		history := step
-		history.PlanID, history.PlanDocument = "", nil
 		for i, want := range []StepRecord{step, defaultStep, history} {
 			got, err := DecodeOutboxPayload(rows[i])
 			if err != nil || !reflect.DeepEqual(got, want) {
@@ -248,7 +261,7 @@ func TestStepOutboxRefusesInvalidPlanProvenance(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := start
-			record.PlanID, record.PlanDocument = tc.plan.PlanID, tc.plan.PlanDocument
+			record.StepPlan = tc.plan
 			row, err := NewOutboxRow("LEG-1", record, started)
 			if err == nil || !strings.Contains(err.Error(), tc.reason) || row.Payload != nil {
 				t.Errorf("NewOutboxRow = %+v, %v; want no payload and an error containing %q", row, err, tc.reason)

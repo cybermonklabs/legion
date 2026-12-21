@@ -1,6 +1,7 @@
 /** @stack real the attempt is the server's count of the daemon's writes, and a start written twice
  *  keeps the server's first */
 import { createIssue, createProject, putStep } from "./api";
+import { withIssuePage } from "./issue-page-option";
 import { expect, test } from "./test";
 
 // Plan preserves every run Legion recorded, even when it matches no current task.
@@ -94,4 +95,14 @@ test("the Steps address opens Plan with each recorded run and attempt", async ({
   await expect(page.getByRole("region", { name: "Plan empty state" })).toHaveText(
     new RegExp(`${never.key} has no plan document`)
   );
+
+  await withIssuePage(page.context(), "alice");
+  await page.goto(`/issues/${issue.key}/steps`);
+  const unmatched = page.getByRole("region", { name: "Runs without a matching plan task" });
+  const disclosure = unmatched.getByRole("button", { name: "Runs of default (3)" });
+  await expect(disclosure).toBeFocused();
+  await page.keyboard.press("t");
+  await page.keyboard.press("e");
+  await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
+  await expect(disclosure).toBeFocused();
 });

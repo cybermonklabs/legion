@@ -581,7 +581,7 @@ func (s *Postgres) StartRun(ctx context.Context, tx pgx.Tx, task TaskID, place T
 func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, place TaskPlace, starts int64, start RunStart) (Run, error) {
 	ref := StepRef{task: task, kind: place.Kind, place: place.Position, starts: starts}
 	written := start.Record(ref)
-	provenance := written.takePlan()
+	provenance := written.StepPlan.nullable()
 	kept, err := json.Marshal(written)
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
@@ -1214,7 +1214,9 @@ func scanRun(row pgx.Row) (Run, error) {
 		if err := json.Unmarshal(kept, &run.Kept); err != nil {
 			return Run{}, fmt.Errorf("read the kept start of %s: %w", run.Ref.describe(), err)
 		}
-		run.Kept.restorePlan(provenance)
+		if provenance != nil {
+			run.Kept.StepPlan = *provenance
+		}
 	}
 	if totals != nil {
 		run.StartTotals = new(StartTotals)

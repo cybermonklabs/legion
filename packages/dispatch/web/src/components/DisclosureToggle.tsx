@@ -26,10 +26,12 @@ export function ChevronIcon({ expanded }: { expanded: boolean }): ReactNode {
  * page's `Inactive (N)` sessions and `Show N older` exchanges, a component's `Show N done`
  * issues). `textClassName` is the text tone of the surface it sits on: the canvas by default,
  * `textSecondaryOnSurface` inside a card. `controls` is the id of the element it folds, where
- * that element stays in the page while folded. */
+ * that element stays in the page while folded. `hooks` adds the caller's `data-*` attributes
+ * to the button itself. */
 export function DisclosureToggle({
   controls,
   expanded,
+  hooks,
   label,
   onToggle,
   testId,
@@ -37,6 +39,7 @@ export function DisclosureToggle({
 }: {
   controls?: string;
   expanded: boolean;
+  hooks?: { readonly [name: `data-${string}`]: string };
   label: string;
   onToggle: () => void;
   testId?: string;
@@ -44,6 +47,7 @@ export function DisclosureToggle({
 }): ReactNode {
   return (
     <button
+      {...hooks}
       aria-controls={controls}
       aria-expanded={expanded}
       className={`flex min-h-11 items-center gap-1 text-sm font-medium ${textClassName}`}
