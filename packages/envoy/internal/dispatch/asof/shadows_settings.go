@@ -65,10 +65,11 @@ func ProjectSettingTypes() []string { return slices.Clone(projectSettingTypes) }
 //     a payload written before the column existed, when no project had it on; else the present
 //     value when no such event is later than the cut; else false.
 //   - owner, visibility, slack_channels and slack_channels_changed_at: the row's, as they stand
-//     now. They decide who may see the project and where its credentials may post, and no event
-//     records them (project.access_changed names the change and no value). Who may see what is
-//     read as it stands now at a cut, as graph_nodes' visibility is (CutReadTables), so an answer
-//     at a cut gives nothing its reader may not see today. No read at a cut reads them yet.
+//     now. They decide who may see the project and where its credentials may post. No event
+//     records the owner or the channels (project.access_changed names the change and the
+//     visibility after it, and only events from that change on carry the visibility). Who may see
+//     what is read as it stands now at a cut, as graph_nodes' visibility is (CutReadTables), so an
+//     answer at a cut gives nothing its reader may not see today. No read at a cut reads them yet.
 //
 // Each column read from events is a scalar subquery of the select list, so a statement that
 // joins a project for its key alone reads none of its events.

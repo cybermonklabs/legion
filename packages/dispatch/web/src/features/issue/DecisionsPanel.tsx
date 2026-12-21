@@ -131,17 +131,24 @@ function nodePath(ref: string): string | undefined {
 
 function Section({
   children,
+  elementTiming,
   empty,
   title,
 }: {
   children: ReactNode[];
+  /** The Element Timing mark of the heading, where its paint is the tab's first screen. */
+  elementTiming?: string | undefined;
   empty: string;
   title: string;
 }): ReactNode {
   const id = useId();
   return (
     <section aria-labelledby={id} className="space-y-3">
-      <h2 className={`text-xs font-semibold uppercase ${textSecondaryOnSurface}`} id={id}>
+      <h2
+        className={`text-xs font-semibold uppercase ${textSecondaryOnSurface}`}
+        id={id}
+        {...{ elementtiming: elementTiming }}
+      >
         {title}
       </h2>
       {children.length === 0 ? (
@@ -441,10 +448,16 @@ export function DecisionsPanel({
   return (
     <div className="space-y-4">
       {entries.length === 0 ? (
-        <p className={`text-sm ${textMutedOnSurface}`}>This issue has no decisions yet.</p>
+        <p className={`text-sm ${textMutedOnSurface}`} {...{ elementtiming: "issue-panel-empty" }}>
+          This issue has no decisions yet.
+        </p>
       ) : null}
       <StatementNamesError failure={namesFailure} />
-      <Section empty="No open questions." title="Open questions">
+      <Section
+        elementTiming={entries.length === 0 ? undefined : "issue-panel-content"}
+        empty="No open questions."
+        title="Open questions"
+      >
         {questions.map((entry) => (
           <OpenQuestion entry={entry} issueKey={issueKey} key={entry.ref} />
         ))}

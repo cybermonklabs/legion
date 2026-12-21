@@ -1,0 +1,39 @@
+After a Change answer pressed with the pointer, every Done row the list draws announces one row
+more than the list holds (aria-setsize), while the drawn window keeps its place. It fails
+done.e2e.ts "done items at 1440x900", "done items at 1280x900, the reading column's width",
+"done items at 768x1024" and "done items at 390x844 @phone @phone-only", each in the walk of the
+whole loaded list after the pointer save (the step "walk Done's loaded list" of the check "after
+the pointer save Done lists every loaded row once, in its order"), at the walk's first check,
+the list's announced total (`loadedDoneIds`, e2e/inbox-window.ts): the place check before it
+reads only the drawn window, which this keeps.
+
+--- a/packages/dispatch/web/src/components/list/InboxRowFrame.tsx
++++ b/packages/dispatch/web/src/components/list/InboxRowFrame.tsx
+@@ -59,7 +59,12 @@
+     <li
+       aria-current={selected ? "true" : undefined}
+       aria-posinset={slot === undefined ? undefined : slot.index + 1}
+-      aria-setsize={slot?.count}
++      aria-setsize={
++        slot === undefined
++          ? undefined
++          : slot.count +
++            ((window as unknown as { __plantedPointerSave?: boolean }).__plantedPointerSave ? 1 : 0)
++      }
+       className={`group rounded-xl ${listFocusRing} ${selected ? surfaceMutedBg : ""}`}
+       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
+       data-inbox-group={groupKey}
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -2064,6 +2064,11 @@
+       true,
+       (into) => fromRow?.contains(into) === true || paneRef.current?.contains(into) === true
+     );
++    // Planted fault (INFRA-8839 B5): after a press with the pointer, each row drawn from then on
++    // announces one row more than the list holds.
++    if ((window.event as MouseEvent | undefined)?.detail) {
++      (window as unknown as { __plantedPointerSave?: boolean }).__plantedPointerSave = true;
++    }
+     keepPlace(answered);
+     setChanging((current) => ({
+       askId: answered.id,

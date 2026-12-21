@@ -7,6 +7,7 @@ import { badgeLow, textMutedOnCanvas } from "../../theme/classes";
 import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
+import { RowsLeftContext } from "./rows-left";
 import { isIndefinite, SNOOZE_PRESETS } from "./snooze";
 import { useAskSnooze } from "./useAskSnooze";
 
@@ -100,7 +101,7 @@ export function SnoozePick({
  * snooze early - nothing else does, which is the point: an agent answering a deferred ask leaves
  * it deferred.
  *
- * A snooze moves its row into Later, which starts folded, and an un-snooze moves it out, either
+ * A snooze moves its row into Snoozed, which starts folded, and an un-snooze moves it out, either
  * of which would unmount this control. So the write is not this control's: the Inbox holds it,
  * by ask (`useAskSnoozeWrites`), and keeps the row in the band the reader saw it in while the
  * write is out (`heldRow`). Every control drawn for the ask shows that one write - its
@@ -161,12 +162,15 @@ export function SnoozeControl({
 }): ReactNode {
   const write = useAskSnooze(askId);
   const bulkSnoozing = useContext(BulkSnoozingContext).has(askId);
+  const left = useContext(RowsLeftContext).has(askId);
   // A snooze out over this row: its own pick's write, whose variable is a moment where an
   // un-snooze's is null, or the bar's.
   const snoozing = typeof write.pendingUntil === "string" || bulkSnoozing;
   const held = useHeldThroughAnswer(write.pending || bulkSnoozing);
   const pickHeld = useHeldThroughAnswer(snoozing);
   const unsnoozeHeld = useHeldThroughAnswer(write.pendingUntil === null);
+  // A row the Inbox draws after it left the view is no row of the view's to defer.
+  if (left) return null;
   // `basis-full` inside the header's wrapping row: a refusal is wider than the badge it
   // replaces, so it takes a line of its own rather than drawing over the issue key. Its Retry is
   // held while either write is out, the bar's included, so a Retry cannot race the bar's snooze.

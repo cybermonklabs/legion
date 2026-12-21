@@ -35,15 +35,17 @@ function grantedBy(grant: ApproverGrantResp): string {
  * names neither — one the policy gave without asking, on a session that acts for nobody — to every
  * signed-in person, `NOT_APPROVER`. Such a grant ends when the machine login that enrolled that
  * session is revoked, which ends every session under it, or when it expires: anyone signed in may
- * revoke a service's login, and only the person `BROKER_POD_OPERATORS` now maps a pod's account
- * to may revoke that pod's login.
+ * revoke a service's login, and only the person a pod's login names may revoke that pod's login:
+ * the person `BROKER_POD_OPERATORS` now maps the pod's account to, or, for a pod of a role
+ * namespace (`BROKER_PERSON_ROSTER_GROUPS`), the person its owner label named at its login.
  *
  * `enrollment.operator` is the person the session acts for as the broker decides it
- * (`operatorOf`), not the enrollment's record. A person's pod that the broker's
- * `BROKER_POD_OPERATORS` stops mapping to its person acts for nobody, so its grants arrive with an
- * empty operator. An older broker can still list a grant that names neither an approver nor an
- * operator, so the section renders such a row read-only, as one that ends with its machine
- * login, which is how it ends.
+ * (`operatorOf`), not the enrollment's record. A person's pod that stops acting for its person
+ * acts for nobody, so its grants arrive with an empty operator: one whose account the broker's
+ * `BROKER_POD_OPERATORS` stops mapping to its person, or a role namespace's pod whose person the
+ * namespace's roster group no longer lists. An older broker can still list a grant that names
+ * neither an approver nor an operator, so the section renders such a row read-only, as one that
+ * ends with its machine login, which is how it ends.
  *
  * The wire says "nobody" two ways and both arrive here: an absent approver is `null`
  * (`approverGrantResp.Approver` is a `*string`), and an enrollment with no operator is `""`

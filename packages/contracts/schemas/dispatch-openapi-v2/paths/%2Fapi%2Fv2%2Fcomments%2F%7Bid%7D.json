@@ -195,10 +195,13 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/AmbiguousIDError"
+                  "$ref": "#/components/schemas/EditLostError"
                 },
                 {
                   "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDError"
                 }
               ]
             }
@@ -219,11 +222,13 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "COMMENT_NOT_FOUND": 404,
+      "DELEGATION_ONLY_TOKEN": 403,
       "DELETE_CONTENDED": 409,
       "DOCUMENT_UNLOADABLE": 409,
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
       "DOC_SERVICE_UNAVAILABLE": 503,
+      "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
@@ -358,6 +363,7 @@
       "CAP_EXCEEDED": 400,
       "COMMENT_NOT_FOUND": 404,
       "DECISION_BLOCK_IN_BODY": 400,
+      "DELEGATION_ONLY_TOKEN": 403,
       "DOCUMENT_UNLOADABLE": 409,
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,

@@ -9,7 +9,7 @@
  * **None** is no banding at all.
  *
  * Snoozed asks are the exception every grouping shares: a row the reader deferred folds into
- * **Later**, last, whatever the list is grouped by, because deferring it is them saying it is
+ * **Snoozed**, last, whatever the list is grouped by, because deferring it is them saying it is
  * not for now.
  */
 
@@ -182,7 +182,7 @@ export function sortRows(
   });
 }
 
-/** Whether `row` is a snoozed ask, the one row every grouping puts in **Later** instead. */
+/** Whether `row` is a snoozed ask, the one row every grouping puts in **Snoozed** instead. */
 function deferred(row: InboxListRow, now: number): boolean {
   return row.kind === "ask" && isSnoozed(row.ask, now);
 }
@@ -202,7 +202,7 @@ function bandLabel(
 }
 
 /**
- * The rows banded by `by`, in the order they were given, with every snoozed ask in **Later** at
+ * The rows banded by `by`, in the order they were given, with every snoozed ask in **Snoozed** at
  * the end. Bands are ordered by their own field - P0 first, blocking first, question to agent
  * message, a project by key, a person by login, the turn bands top to bottom - and a band is
  * drawn only when it holds a row.

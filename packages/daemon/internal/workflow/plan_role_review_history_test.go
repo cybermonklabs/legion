@@ -86,7 +86,7 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 						token = claim.Token(treeRoleToken(t, root.Key, claim.RoleTester))
 					}
 					id := fmt.Sprintf("tester-%d-%d", version, i)
-					mustTake(t, "tester pass", applyFacts(t, pool, engine)(id, intake.HandoffComplete{
+					mustTake(t, "tester pass", complete(t, pool, engine, id, intake.HandoffComplete{
 						Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester, Claim: token,
 						Verdict: "pass", Commit: commit, Entry: tester.Entry, HandoffRecord: id, HandoffVersion: 1,
 					}))
@@ -140,8 +140,7 @@ func TestLegacyReviewHistoryKeepsItsExplicitOwnerAndEntry(t *testing.T) {
 			before := record.PhaseRow{Issue: issue.Key, Role: role, StepTask: "a", StepPlace: 2,
 				Claim: entering, Entry: 9, ReviewedHead: stepCommitX}
 			if role == claim.RoleReviewer {
-				before.Decision = &record.ReviewDecision{State: "approved", Head: stepCommitX,
-					Body: reviewBodyOfEntry("Approved.", "old-session", stepCommitX, 3)}
+				before.Decision = &record.ReviewDecision{State: "approved", Head: stepCommitX, Body: "Approved."}
 			}
 			cases := []struct {
 				name      string
@@ -173,6 +172,11 @@ func TestLegacyReviewHistoryKeepsItsExplicitOwnerAndEntry(t *testing.T) {
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
 					candidate := reviewed
+					if role == claim.RoleReviewer {
+						// The builtin reviewer's legacy head was proven by its decision's footer, which
+						// nothing reads now: no historical record credits it, and none is read.
+						tc.credited, tc.wantError = false, false
+					}
 					if tc.change != nil {
 						tc.change(&candidate)
 					}
@@ -299,14 +303,14 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 			if err != nil {
 				return err
 			}
-			if !strings.HasSuffix(work, reviewround.Sentences("", first.Entry.Entry)) {
+			if !strings.HasSuffix(work, reviewround.RoundSentence("")) {
 				t.Fatalf("the builtin reviewer inherited an unknown legacy head: %s", work)
 			}
 			return nil
 		})
 		completion := reviewerCompletesAt(headOne)
 		completion.Claim, completion.Entry = first.Claim, first.Entry.Entry
-		mustTake(t, "the recorded review handoff", apply("complete-unknown", completion))
+		mustTake(t, "the recorded review handoff", complete(t, pool, engine, "complete-unknown", completion))
 		completed := reviewerRow(t, pool)
 		if completed.CompletedAt.IsZero() || completed.HandoffRecord != "review-1" || completed.HandoffVersion != 1 ||
 			len(completed.Reviews) != 0 || completed.ReviewedHead != stepCommitX {
@@ -325,44 +329,9 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 	})
 }
 
-func TestLegacyReviewHistoryRecoversItsImmutableRunRole(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	owner := wakeTokenOf(t, root.Key, claim.RoleReviewer) + "-2"
-	place := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}
-	reviewed := seedRunAt(t, pool, root.Key, root.Generation, place, owner,
-		record.RunEntry{Entry: 4, Task: "Review."}, stepClock, true)
-	reviewed = seedLegacyReviewEnd(t, pool, reviewed, stepCommitX, "old-session")
-	if _, err := pool.Exec(t.Context(), "update plan_steps set role = 'tester', type = 'testing' where issue = $1 and generation = $2 and task = 'a' and position = 2",
-		root.Key, int64(root.Generation)); err != nil {
-		t.Fatal(err)
-	}
-	seedRunAt(t, pool, root.Key, root.Generation, place, wakeTokenOf(t, root.Key, claim.RoleTester),
-		record.RunEntry{Entry: 8, Task: "Test."}, stepClock.Add(time.Minute), false)
-	before := record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 2,
-		Entry: 8, ReviewedHead: stepCommitX,
-		Decision: &record.ReviewDecision{State: "changes_requested", Head: stepCommitX,
-			Body: reviewBodyOfEntry("Changes needed.", "old-session", stepCommitX, 4)}}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		runs, err := records.Runs(t.Context(), tx, []string{root.Key})
-		if err != nil {
-			return err
-		}
-		row, err := reviewHistoryRow(t.Context(), tx, records, root, "a", before, runs)
-		if err != nil {
-			return err
-		}
-		if got := row.Reviews[reviewed.Claim]; got.Head != stepCommitX || got.Entry != reviewed.Entry.Entry || len(row.Reviews) != 1 {
-			t.Fatalf("the legacy review was filed as %+v, want the reviewer run %+v", row.Reviews, reviewed)
-		}
-		return nil
-	})
-}
-
-// The unfolded row reaches recordReview so its new report cannot supply the old head's owner.
+// The unfolded row reaches recordReview so its new report cannot supply the old head's owner: the
+// builtin reviewer's legacy head stays uncredited, and the entering worker's review is recorded as
+// its own alone.
 func TestLegacyReviewHistoryDoesNotUseTheEnteringAgentsRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -377,26 +346,22 @@ func TestLegacyReviewHistoryDoesNotUseTheEnteringAgentsRun(t *testing.T) {
 		record.RunEntry{Entry: 9, Task: "Review again."}, stepClock.Add(time.Minute), true)
 	before := record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 2,
 		Entry: entering.Entry.Entry, Claim: entering.Claim, ReviewedHead: stepCommitX,
-		Decision: &record.ReviewDecision{State: "changes_requested", Head: stepCommitX,
-			Body: reviewBodyOfEntry("Changes needed.", "old-session", stepCommitX, 4)}}
+		Decision: &record.ReviewDecision{State: "changes_requested", Head: stepCommitX, Body: "Changes needed."}}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		row, err := reviewHistoryRow(t.Context(), tx, record.NewStore(), root, "a", before, []record.Run{entering})
+		row, err := reviewHistoryRow(t.Context(), tx, record.NewStore(), root, "a", before, []record.Run{entering, old})
 		if err != nil {
 			return err
 		}
-		if got := row.Reviews[old.Claim]; got.Head != stepCommitX || got.Entry != old.Entry.Entry || len(row.Reviews) != 1 {
-			t.Fatalf("the old review became %+v, want only the stored review run %+v", row.Reviews, old)
-		}
-		if _, exists := row.Reviews[entering.Claim]; exists {
-			t.Fatalf("the entering worker inherited the legacy head: %+v", row.Reviews)
+		if len(row.Reviews) != 0 || row.ReviewedHead != "" {
+			t.Fatalf("the builtin reviewer's legacy head was credited: %+v", row)
 		}
 		recorded := before
 		if err := recordReview(t.Context(), tx, record.NewStore(), root, &recorded, entering, stepCommitY); err != nil {
 			return err
 		}
 		row = recorded
-		if got := row.Reviews[old.Claim]; got.Head != stepCommitX || got.Entry != old.Entry.Entry {
-			t.Fatalf("the new review rewrote the legacy read: %+v", row.Reviews)
+		if _, exists := row.Reviews[old.Claim]; exists || len(row.Reviews) != 1 {
+			t.Fatalf("the new review credited the legacy head: %+v", row.Reviews)
 		}
 		if got := row.Reviews[entering.Claim]; got.Head != stepCommitY || got.Entry != entering.Entry.Entry || row.ReviewedHead != stepCommitY {
 			t.Fatalf("the new review lost its stored run's owner or entry: %+v", row)
@@ -458,10 +423,6 @@ type legacyReviewReadFailure struct {
 	cause error
 }
 
-func (s legacyReviewReadFailure) EntryRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
-	return nil, s.cause
-}
-
 func (s legacyReviewReadFailure) LastRunOfRole(context.Context, pgx.Tx, string, uint64, string, claim.Role) (record.Run, bool, error) {
 	if s.at == "role" {
 		return record.Run{}, false, s.cause
@@ -484,12 +445,10 @@ func TestLegacyReviewHistoryKeepsInvalidIdentitiesAndReadFailuresDistinct(t *tes
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+	seedStepsPlanDefining(t, pool, root.Key, root.Generation, map[string]plan.Type{"critic": plan.TypeReview}, "implementer", "critic")
 	run := seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
-		wakeTokenOf(t, root.Key, claim.RoleReviewer), record.RunEntry{Entry: 9, Task: "Review again."}, stepClock, true)
-	before := record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 2, ReviewedHead: stepCommitX,
-		Decision: &record.ReviewDecision{State: "approved", Head: stepCommitX,
-			Body: reviewBodyOfEntry("Approved.", "historical-session", stepCommitX, 3)}}
+		wakeTokenOf(t, root.Key, "critic"), record.RunEntry{Entry: 9, Task: "Review again."}, stepClock, true)
+	before := record.PhaseRow{Issue: root.Key, Role: "critic", StepTask: "a", StepPlace: 2, ReviewedHead: stepCommitX}
 	for _, at := range []string{"role", "place", "earlier run"} {
 		cause := errors.New("stored provenance unavailable")
 		records := legacyReviewReadFailure{run: run, at: at, cause: cause}
@@ -497,12 +456,7 @@ func TestLegacyReviewHistoryKeepsInvalidIdentitiesAndReadFailuresDistinct(t *tes
 			t.Fatalf("%s lookup = %v, want its store error", at, err)
 		}
 	}
-	cause := errors.New("entry provenance unavailable")
-	if err := reviewHistoryRows(t.Context(), nil, legacyReviewReadFailure{cause: cause}, root, "a",
-		claim.RoleReviewer, []record.PhaseRow{before}, nil); !errors.Is(err, cause) {
-		t.Fatalf("the entry lookup = %v, want its store error", err)
-	}
-	for _, owner := range []claim.Token{"reviewer", "legion-other-legion-208-reviewer", "legion-legion-legion-209-reviewer"} {
+	for _, owner := range []claim.Token{"critic", "legion-other-legion-208-critic", "legion-legion-legion-209-critic"} {
 		row := before
 		row.Claim = owner
 		if _, err := reviewHistoryRow(t.Context(), nil, nil, root, "a", row, []record.Run{run}); err == nil {

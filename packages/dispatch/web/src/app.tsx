@@ -1,6 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
+  memo,
   type ReactNode,
   type RefObject,
   Suspense,
@@ -185,6 +186,16 @@ export const DASHBOARD_ROUTES = createRoutesFromElements(
     ));
   })
 );
+
+/**
+ * The page the address names, out of `DASHBOARD_ROUTES`. A component of its own, memoized with no
+ * props, so that a render of the shell draws no page again: each render of `useRoutes` hands the
+ * route context a new `matches`, and every link and every reader of the route under it, a long
+ * thread's among them, draws again for it.
+ */
+const ShellRoutes = memo(function ShellRoutes(): ReactNode {
+  return useRoutes(DASHBOARD_ROUTES);
+});
 
 function IssuePageFallback(): ReactNode {
   usePageReadsPending(true);
@@ -721,7 +732,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       ? shellMainInset
       : `${shellMainInset} pb-32 xl:pb-6`;
   const { pathname } = location;
-  const dashboardPage = useRoutes(DASHBOARD_ROUTES);
   const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {
     if (!rumTracking()) return;
@@ -1285,7 +1295,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             <ErrorBoundary region="this page" resetKey={location.pathname}>
               <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-                {dashboardPage}
+                <ShellRoutes />
               </Suspense>
             </ErrorBoundary>
             {/* The live views the person has open, inside `<main>` so each takes the layout and

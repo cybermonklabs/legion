@@ -106,7 +106,7 @@ phoneTest(
     await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
     await expectTouchTarget(filterPicker(page, "Status"));
     await expectTouchTarget(filterPicker(page, "Labels"));
-    // Needs you and Unread are chips in the panel the row's one **Filters** trigger opens.
+    // Needs you and Unread are chips in the panel the row's one **Filter** trigger opens.
     const flags = await openFilterPanel(page);
     await expectTouchTarget(flags.getByRole("button", { exact: true, name: "Needs you" }));
     await expectTouchTarget(flags.getByRole("button", { name: "Unread" }));

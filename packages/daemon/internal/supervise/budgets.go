@@ -132,10 +132,10 @@ const (
 	// CauseCyberPolicy: OpenAI refused the session's content for cyber policy, or an Oh My Pi before
 	// the pinned one held a request after such a refusal (Oh My Pi's class `cyber_policy`). No live
 	// path writes it: such a refusal clears (classifyProviderError), and the task goes to the same
-	// session again on the ladder. Within the refused turn the pinned Oh My Pi goes on to a model of
-	// another family where one is left; it cools no route for the refusal itself and keeps nothing
-	// of it past that turn. A daemon before this one failed claims under it and stored
-	// them as `provider_error` with claims.held_for beside it; migration
+	// session again on the ladder. Within the refused request's fallback walk the pinned Oh My Pi
+	// goes on to a model of another family where one is left; it cools no route for the refusal
+	// itself and keeps nothing of it for any later request. A daemon before this one failed claims
+	// under it and stored them as `provider_error` with claims.held_for beside it; migration
 	// 20261205174728_release_cyber_policy_holds released them, and each reads back as failed under
 	// CauseProviderError. The word stays in the API's closed set of causes (contract entry
 	// 20261125174608, cyber-policy), which plugins of that contract read.

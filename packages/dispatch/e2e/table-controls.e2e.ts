@@ -1570,14 +1570,14 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
     boardTrigger,
     "the Board's filter panel, left shut, is not shut after a reload"
   ).toHaveAttribute("aria-expanded", "false");
-  // The Board's other disclosure, Icebox & Done in the project header.
-  const edges = page.getByRole("button", { name: /Icebox & Done$/ });
+  // The Board's other disclosure, Icebox and Done in the project header.
+  const edges = page.getByRole("button", { name: /Icebox and Done$/ });
   const edgesLabel = await edges.textContent();
   await edges.click();
   await page.reload();
   await expect(
-    page.getByRole("button", { name: /Icebox & Done$/ }),
-    "the Board's Icebox & Done is not as it was left"
+    page.getByRole("button", { name: /Icebox and Done$/ }),
+    "the Board's Icebox and Done is not as it was left"
   ).not.toHaveText(edgesLabel ?? "");
   // The Board's own `o` opens the issue of the card in hand.
   await page.goto("/projects/CORE/issues");

@@ -35,6 +35,7 @@ import {
   issueCollaborators,
   searchResponse,
 } from "../../__tests__/search-fixture";
+import { shownText } from "../../__tests__/shown-text";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
   ApiError,
@@ -89,9 +90,10 @@ import type {
   ReplyTarget,
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { EDIT_READ_FAILED } from "./composer-words";
+import { COMPOSER_WORDS, EDIT_READ_FAILED } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
+import { withInsertText } from "./textarea-history-fixture";
 import { unsentDraftsOf } from "./unsent-drafts";
 
 /** What each attempt of a send is held to, beside the request it carries: its deadline and the
@@ -3280,6 +3282,29 @@ test.each([
   }
 );
 
+// An ask option's label has no newline key: Enter and Shift+Enter add the next option there, on a
+// list item line too. The page is given the browser's `insertText` command, which happy-dom lacks,
+// so a list key that ran in the label would write its marker into it.
+test.each(["{Enter}", "{Shift>}{Enter}{/Shift}"])(
+  "%s on a list item line in an ask option's label adds an option and leaves the label as typed",
+  async (key) => {
+    await withInsertText(async () => {
+      const user = userEvent.setup();
+      const { view } = renderComposer({ kind: "ask" });
+      try {
+        const label = screen.getByLabelText<HTMLTextAreaElement>("Option 1 label");
+        await user.click(label);
+        await user.keyboard("- One");
+        await user.keyboard(key);
+        expect(screen.queryAllByLabelText(/^Option \d+ label$/)).toHaveLength(2);
+        expect(label.value).toBe("- One");
+      } finally {
+        view.unmount();
+      }
+    });
+  }
+);
+
 // The same for Escape: one that ends an input method's composition raises no `Discard draft?`
 // over the draft, and a plain Escape still does.
 test.each([
@@ -5563,6 +5588,54 @@ test("the issue page's box draws its host's Retry word beside a refused upload a
     view.unmount();
     uploadArtifact.mockRestore();
     createComment.mockRestore();
+  }
+});
+
+/** The text of each line `button`'s `aria-describedby` names, in its order: an empty line reads
+ *  as an empty text, and a name of no element as that fault. */
+function describedLines(button: HTMLElement): string[] {
+  return (button.getAttribute("aria-describedby") ?? "")
+    .split(/\s+/u)
+    .filter((id) => id !== "")
+    .map((id) => document.getElementById(id)?.textContent ?? `no element ${id}`);
+}
+
+// The issue page's box draws why Send refuses only once the reader presses it, and Send says that
+// reason to a screen reader from the start: it names a line that holds the reason, never the
+// pressed-reason line while that line is empty. A press draws the reason, and Send names the line
+// it drew. Words in the box take the refusal away. Emptied again, the box draws no reason, since
+// the press was for the earlier draft, and Send names the reason again.
+test("the issue page's Send describes its actual refusal before a press, after it, and once the draft is emptied again", async () => {
+  const user = userEvent.setup();
+  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+  const { empty } = COMPOSER_WORDS.refusals;
+  const send = () => screen.getByRole("button", { name: "Post" });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    expect(send()).toHaveAttribute("aria-disabled", "true");
+    expect(describedLines(send())).toEqual([empty]);
+    expect(send()).toHaveAccessibleDescription(empty);
+    expect(shownText(view.container)).not.toContain(empty);
+
+    await user.click(send());
+    await waitFor(() => expect(shownText(view.container)).toContain(empty));
+    expect(describedLines(send())).toEqual([empty]);
+    expect(send()).toHaveAccessibleDescription(empty);
+
+    await user.click(field);
+    await user.paste("Agreed");
+    await waitFor(() => expect(send()).not.toHaveAttribute("aria-disabled"));
+    expect(describedLines(send())).toEqual([]);
+    expect(shownText(view.container)).not.toContain(empty);
+
+    await user.clear(field);
+    await waitFor(() => expect(send()).toHaveAttribute("aria-disabled", "true"));
+    expect(describedLines(send())).toEqual([empty]);
+    expect(send()).toHaveAccessibleDescription(empty);
+    expect(shownText(view.container)).not.toContain(empty);
+  } finally {
+    view.unmount();
   }
 });
 

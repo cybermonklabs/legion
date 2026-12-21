@@ -600,7 +600,6 @@ function DeliveryControls({
             </>
           ),
           count: chosen.length,
-          label: "Filter",
           onOpenChange: setPanelOpen,
           open: panelOpen,
           stacked: true,
