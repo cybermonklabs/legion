@@ -464,6 +464,87 @@ func wtobV3TestWB18(t *testing.T) {
 		wtobFxExpect(t, "a count of another document", false, wtobFxEffects(compareWToB, build("00000000-0000-4000-8000-000000000001", 1, "added"), wtobWB18Answer))
 		wtobFxExpect(t, "a changed count", false, wtobFxEffects(compareWToB, build(doc, 2, "changed"), wtobWB18Answer))
 	})
+	t.Run("artifact_version_counts/commit", func(t *testing.T) {
+		// The second version's commit of r4/outputs/key-paths/control/ordinary as OutputsHarness's
+		// collect run at f553142d recorded it: B's count of the document moves from 1 to 2.
+		const doc, slug, issue = "06006a67-d51b-4fd9-9289-103169b5bd44", "keyordaa-clean-keyordbb-md", "IDRF-1"
+		type commit struct {
+			before, after        int64
+			bVersions, wVersions int
+			stored               int
+			op                   string
+			extra                map[string]any
+			wSlug                string
+			noAfter              bool
+		}
+		recorded := commit{before: 1, after: 2, bVersions: 1, wVersions: 1, stored: 2, op: "changed", wSlug: slug}
+		build := func(c commit) identifierWToBCase {
+			versions := func(n int) []r4TableRow {
+				var rows []r4TableRow
+				for i := range n {
+					id := fmt.Sprintf("v%d", i+2)
+					rows = append(rows, wtobFxRow("id="+id, "added", nil, map[string]any{"id": id, "artifact_id": doc, "number": wtobFxNum(int64(i + 2))}))
+				}
+				return rows
+			}
+			image := func(count int64) map[string]any {
+				return map[string]any{"artifact_id": doc, "version_count": wtobFxNum(count)}
+			}
+			after := image(c.after)
+			maps.Copy(after, c.extra)
+			var row r4TableRow
+			switch c.op {
+			case "changed":
+				row = wtobFxRow("artifact_id="+doc, "changed", image(c.before), after)
+			case "deleted":
+				row = wtobFxRow("artifact_id="+doc, "deleted", image(c.before), nil)
+			}
+			snapshot := func(slug string, stored int) map[string]identifierSnapshotTable {
+				var rows []map[string]string
+				for i := range stored {
+					rows = append(rows, map[string]string{"id": fmt.Sprintf(`"v%d"`, i+1), "artifact_id": `"` + doc + `"`})
+				}
+				return map[string]identifierSnapshotTable{
+					"artifacts":         wtobV3Snapshot(map[string]string{"id": `"` + doc + `"`, "issue_key": `"` + issue + `"`, "slug": `"` + slug + `"`}),
+					"artifact_versions": wtobV3Snapshot(rows...),
+				}
+			}
+			bTables := map[string][]r4TableRow{"artifact_versions": versions(c.bVersions), "artifact_version_counts": {row}}
+			wTables := map[string][]r4TableRow{"artifact_versions": versions(c.wVersions)}
+			out := identifierWToBCase{Mode: compareWToB, CaseID: "r4/outputs/key-paths/control/ordinary", Answer: "setup:commit",
+				W:         wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, wtobFxDelta(wtobFxLWin, wTables, nil, nil), nil),
+				B:         wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, wtobFxDelta(wtobFxRWin, bTables, nil, nil), nil),
+				LeftAfter: snapshot(c.wSlug, c.stored), RightAfter: snapshot(slug, c.stored)}
+			if c.noAfter {
+				out.RightAfter = nil
+			}
+			return out
+		}
+		with := func(edit func(*commit)) identifierWToBCase {
+			c := recorded
+			edit(&c)
+			return build(c)
+		}
+		wtobFxExpect(t, "the count the commit's version moved", true, wtobFxEffects(compareWToB, build(recorded), wtobWB18Answer))
+		wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, build(recorded), wtobWB18Answer))
+		wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, build(recorded)))
+		wtobV3ExpectNamed(t, "a count off by one", "a count moved from 1 to 3, where the window added 1 versions",
+			wtobFxEffects(compareWToB, with(func(c *commit) { c.after = 3 }), wtobWB18Answer))
+		wtobV3ExpectNamed(t, "a changed count with no added version", "a count changed in a window that added no version to its document",
+			wtobFxEffects(compareWToB, with(func(c *commit) { c.bVersions, c.wVersions = 0, 0 }), wtobWB18Answer))
+		wtobV3ExpectNamed(t, "another column changed", "a changed count changes a column other than version_count",
+			wtobFxEffects(compareWToB, with(func(c *commit) { c.extra = map[string]any{"updated_at": "2026-12-21T03:23:41Z"} }), wtobWB18Answer))
+		wtobV3ExpectNamed(t, "a deleted row", "a row was deleted",
+			wtobFxEffects(compareWToB, with(func(c *commit) { c.op = "deleted" }), wtobWB18Answer))
+		wtobV3ExpectNamed(t, "W adding a different number of versions", "W's window added 2 versions to the document, where B's added 1",
+			wtobFxEffects(compareWToB, with(func(c *commit) { c.wVersions = 2 }), wtobWB18Answer))
+		wtobV3ExpectNamed(t, "a before row off by one with the delta right", "a count of 3 is not the 2 versions of its document in B's rows after the window",
+			wtobFxEffects(compareWToB, with(func(c *commit) { c.before, c.after = 2, 3 }), wtobWB18Answer))
+		wtobV3ExpectNamed(t, "no rows after B's window", "B's rows after the window hold no artifact_versions",
+			wtobFxEffects(compareWToB, with(func(c *commit) { c.noAfter = true }), wtobWB18Answer))
+		wtobV3ExpectNamed(t, "W's document at another slug", "has no document of the same issue and slug in W's rows after the window",
+			wtobFxEffects(compareWToB, with(func(c *commit) { c.wSlug = "other-md" }), wtobWB18Answer))
+	})
 }
 
 func wtobV3TestWB29(t *testing.T) {
