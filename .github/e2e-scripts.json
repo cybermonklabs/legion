@@ -995,6 +995,10 @@
       "needs": "the pinned Oh My Pi, a model gateway serving Anthropic Messages, OpenAI Responses and Chat Completions, both Legion App key commands, and A17's disposable cross-owner fixture. Run the deployment repository's answer-loop proof workflow for a full proof."
     },
     {
+      "script": "check-answer-proof-retirement.sh",
+      "needs": "Bun, git, and a private retirement record with the reviewed hosted run and both merge receipts. The record names local object stores for both repositories; the reader does not contact GitHub or start a workflow."
+    },
+    {
       "script": "admission-pass-load.sh",
       "needs": "what its Job (scripts/e2e/admission-pass-load.yaml) gives it, one pod of 8 CPUs and 32 GiB in the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql, tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set"
     },
