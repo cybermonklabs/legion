@@ -54,7 +54,7 @@ func unmigratedPair(t *testing.T, earlier previousBuild) *twoBuilds {
 	t.Helper()
 	return &twoBuilds{
 		dispatchPair: newPairOn(t, openReleaseDB(t, storetest.Empty(t))),
-		build:        earlier, executable: currentExecutableBeside(t, earlier),
+		build:        earlier, executable: twoBuildCurrentBeside(t, earlier),
 	}
 }
 
