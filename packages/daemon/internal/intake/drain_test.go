@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -503,7 +504,9 @@ func gitHubEventIDs(t *testing.T, pool *pgxpool.Pool, table string) []string {
 }
 
 // assertDrainedPullRequests checks that each Legion pull request is recorded on its issue at its
-// last head, settled green there and approved, and that no other pull request is recorded.
+// last head and settled green there, that the workflow core applied its approval on that issue, and
+// that no other pull request is recorded. Each issue implements, in no review round, so the approval
+// records nothing on the row (INFRA-3570 S3: a review outside a standing round does nothing).
 func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.Store) {
 	t.Helper()
 	var recorded int
@@ -520,12 +523,20 @@ func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.
 				return err
 			}
 			head := drainHead(i, 3)
+			var approved bool
+			if err := tx.QueryRow(context.Background(), `select exists (select 1 from core_events where core = $1 and subject = $2 and left(key, length($3)) = $3)`,
+				workflowcore.Name, drainChild(i), fmt.Sprintf("pull_request:review:%s#%d:%d:", drainRepo, 100+i, drainReviewID(i))).Scan(&approved); err != nil {
+				return err
+			}
 			switch {
 			case pr == nil:
 				t.Errorf("%s#%d is not recorded, want %s's pull request", drainRepo, 100+i, drainChild(i))
-			case pr.Issue != drainChild(i) || pr.HeadSHA != head || pr.CheckedHead != head || pr.Snapshot != drainSnapshot(head) || pr.ReviewSeen.ID != drainReviewID(i):
-				t.Errorf("%s#%d is recorded on %s at head %s, settled at %s (%s), newest review %d; want %s at %s, settled there (%s), review %d",
-					drainRepo, 100+i, pr.Issue, pr.HeadSHA, pr.CheckedHead, pr.Snapshot, pr.ReviewSeen.ID, drainChild(i), head, drainSnapshot(head), drainReviewID(i))
+			case pr.Issue != drainChild(i) || pr.HeadSHA != head || pr.CheckedHead != head || pr.Snapshot != drainSnapshot(head) || !approved ||
+				pr.ReviewSeen.ID != 0 || !pr.ReviewSeen.SubmittedAt.IsZero():
+				t.Errorf("%s#%d is recorded on %s at head %s, settled at %s (%s), review %d applied on %s by the workflow core %t, newest review seen %d; "+
+					"want %s at %s, settled there (%s), review %d applied, none seen: %s implements, in no review round, where a review records nothing",
+					drainRepo, 100+i, pr.Issue, pr.HeadSHA, pr.CheckedHead, pr.Snapshot, drainReviewID(i), drainChild(i), approved, pr.ReviewSeen.ID,
+					drainChild(i), head, drainSnapshot(head), drainReviewID(i), drainChild(i))
 			}
 		}
 		return nil
