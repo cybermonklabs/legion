@@ -30,29 +30,11 @@ shard=${TEST_SHARD_INDEX:-0}
 # The file tells Bazel this test reads its shard, so a target with shard_count checks each fault once.
 [ -z "${TEST_SHARD_STATUS_FILE:-}" ] || touch "$TEST_SHARD_STATUS_FILE"
 
-# Each fault's tsc reads the whole program again (`-p … --noEmit`, the form
-# //packages/dispatch:typecheck_app runs). The program is composite, so tsc also reads the record
-# (.tsbuildinfo) that the last tsc wrote, and checks again only the files whose text changed since
-# and the files their change reaches; never `tsc -b`, whose record of the tree before the fault
-# could read the next fault's tree as up to date and check nothing.
-typecheck() {
-  (cd packages/dispatch && bun x --bun tsc -p web/tsconfig.app.json --noEmit)
-}
-
-checked=0
+selected=()
 for index in "${!faults[@]}"; do
   ((index % shards == shard)) || continue
-  patch_file=${faults[$index]}
-  patch --batch --forward --fuzz=0 -p1 < "$patch_file" ||
-    { echo "planted fault $patch_file does not apply to this tree: rewrite the patch against the code it mutates" >&2; exit 1; }
-  if ! typecheck; then
-    patch --batch --reverse --fuzz=0 -p1 < "$patch_file" > /dev/null || true
-    echo "planted fault $patch_file leaves a tree the app program does not type-check: a fault the compiler refuses fails its row for the wrong reason" >&2
-    exit 1
-  fi
-  patch --batch --reverse --fuzz=0 -p1 < "$patch_file" ||
-    { echo "planted fault $patch_file applied and does not reverse, so the faults cannot be read one at a time" >&2; exit 1; }
-  checked=$((checked + 1))
+  selected+=("${faults[$index]}")
 done
 
-echo "apply-planted-faults.sh: shard $((shard + 1)) of $shards: $checked of the ${#faults[@]} planted fault(s) under $directory apply, type-check and reverse"
+exec bun "$(dirname -- "${BASH_SOURCE[0]}")/apply-planted-faults.ts" \
+  "$directory" "${#faults[@]}" "$((shard + 1))" "$shards" "${selected[@]}"

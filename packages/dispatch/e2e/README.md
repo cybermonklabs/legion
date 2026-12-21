@@ -2,6 +2,60 @@
 
 In this file, "this package" is `packages/dispatch`, a path is from `packages/dispatch` where that directory holds it and from the repository root otherwise, and each command runs where its own text says.
 
+## Check that a planted fault compiles
+
+`bazel test --config=ci //packages/dispatch:e2e_planted_faults_apply` applies each patch under
+`e2e/planted-faults/`, checks the app program (`web/tsconfig.app.json`, with `noEmit`), and
+reverses the patch before applying the next one. Each shard keeps one TypeScript compiler in
+memory. It reads the current files and resolves imports again after each apply. The test logs the
+start and elapsed time of each typecheck; find each shard's `test.log` in the Bazel test logs.
+
+To check that the launcher detects a type error after an earlier patch has passed, run this control
+from the repository root on a build machine with the checkout's Bun install. It copies the app's
+compiler configuration into a scratch workspace and leaves the checkout untouched. The patches
+change the same export; only the second patch in the red run breaks the unmodified importer.
+
+```bash
+(
+  set -euo pipefail
+  root=$PWD
+  scratch=$(mktemp -d)
+  printf 'Control files and logs: %s\n' "$scratch"
+  dir=packages/dispatch/web/src
+  mkdir -p "$scratch/$dir" "$scratch/green" "$scratch/red"
+  cp packages/dispatch/tsconfig.base.json "$scratch/packages/dispatch/"
+  cp packages/dispatch/web/tsconfig.app.json "$scratch/packages/dispatch/web/"
+  ln -s "$root/node_modules" "$scratch/node_modules"
+  if [ -d "$root/packages/dispatch/node_modules" ]; then
+    ln -s "$root/packages/dispatch/node_modules" "$scratch/packages/dispatch/node_modules"
+  fi
+  cd "$scratch"
+  printf 'export const value = 1;\n' > "$dir/contract.ts"
+  printf 'import { value } from "./contract";\nexport const result: number = value;\n' > "$dir/use.ts"
+  write_patch() {
+    printf '%s\n' "--- a/$dir/contract.ts" "+++ b/$dir/contract.ts" \
+      '@@ -1 +1 @@' '-export const value = 1;' "+export const value = $2;" > "$1"
+  }
+  write_patch green/01.patch 2
+  write_patch green/02.patch 3
+  cp green/01.patch red/01.patch
+  write_patch red/02.patch '"wrong"'
+  launcher=$root/packages/dispatch/e2e/tools/apply-planted-faults.sh
+  unset TEST_SHARD_INDEX TEST_TOTAL_SHARDS TEST_SHARD_STATUS_FILE
+  red_status=0
+  bash "$launcher" red > red.log 2>&1 || red_status=$?
+  cat red.log
+  test "$red_status" -eq 1
+  grep -F 'planted fault red/02.patch leaves a tree the app program does not type-check' red.log
+  grep -E 'use\.ts.*error TS2322' red.log
+  test "$(cat "$dir/contract.ts")" = 'export const value = 1;'
+  bash "$launcher" green > green.log 2>&1
+  cat green.log
+  grep -F '2 of the 2 planted fault(s)' green.log
+  test "$(cat "$dir/contract.ts")" = 'export const value = 1;'
+)
+```
+
 ## End-to-end tests
 
 `bun run e2e` builds `@legion/contracts` and the SPA and drives Playwright
