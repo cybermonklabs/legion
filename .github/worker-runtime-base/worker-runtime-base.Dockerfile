@@ -59,7 +59,7 @@ ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
 RUN printf '%s\n' 'Package: libpq-dev' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' \
       > /etc/apt/preferences.d/pgdg-build \
     && apt-get update \
-    && apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18 \
+    && apt-get install -y --no-install-recommends build-essential git postgresql-server-dev-18 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src/pg_textsearch
 RUN git init \
