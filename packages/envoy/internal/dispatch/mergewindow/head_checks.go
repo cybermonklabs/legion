@@ -24,39 +24,34 @@ func RequiredHeadChecks(rules []string) []string {
 }
 
 // FirstUnsuccessfulCheck is the first of required, in its order, with no strict success at pr's
-// head. A check that apps, the Apps the rules take each required check from alone
-// (BranchRules.CheckApps), pins to an App succeeds only by a run of one of those Apps that
-// concluded success and that the view does not group failed (pinnedRun). Any other check succeeds
+// head. Each App named in BranchRules.CheckApps must have a run of the check that concluded
+// success and that the view does not group failed. An unpinned check succeeds
 // by SuccessfulChecks, which holds strict successes only, so a running, skipped, neutral or
 // cancelled check, and one with no recorded conclusion, is unsuccessful. The window in stage and
 // land mode and the bot's readiness judge head checks by this one rule.
 func FirstUnsuccessfulCheck(pr PullRequest, required []string, apps map[string][]int64) (string, bool) {
 	for _, name := range required {
-		run, found, pinned := pinnedRun(pr, name, apps)
-		switch {
-		case pinned && !(found && !run.Failed && cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassPass):
+		pins := apps[name]
+		if len(pins) == 0 && !slices.Contains(pr.SuccessfulChecks, name) {
 			return name, true
-		case !pinned && !slices.Contains(pr.SuccessfulChecks, name):
-			return name, true
+		}
+		for _, app := range pins {
+			run, found := checkRunOfApp(pr.CheckRuns, name, app)
+			if !found || run.Failed || cievidence.Conclusion(run.Conclusion).Class() != cievidence.ClassPass {
+				return name, true
+			}
 		}
 	}
 	return "", false
 }
 
-// pinnedRun is, where apps (BranchRules.CheckApps) pins the check name to one App or more
-// (pinned), the run of name at pr's ChecksHead that one of those Apps posted (found). GitHub's
-// rules take a pinned check from those Apps alone, so a commit status of that name, and a run of
-// it by another App, never pass it. A check that no rule pins (pinned false) counts from every
-// producer of its name, as GitHub counts it, by the lists that merge them.
-func pinnedRun(pr PullRequest, name string, apps map[string][]int64) (run CheckRun, found, pinned bool) {
-	pins := apps[name]
-	if len(pins) == 0 {
-		return CheckRun{}, false, false
-	}
-	for _, run := range pr.CheckRuns {
-		if run.Name == name && slices.Contains(pins, run.App) {
-			return run, true, true
+// checkRunOfApp finds one rule's exact check producer. A status or a run from another App
+// supplies no result for that rule.
+func checkRunOfApp(runs []CheckRun, name string, app int64) (CheckRun, bool) {
+	for _, run := range runs {
+		if run.Name == name && run.App == app {
+			return run, true
 		}
 	}
-	return CheckRun{}, false, true
+	return CheckRun{}, false
 }

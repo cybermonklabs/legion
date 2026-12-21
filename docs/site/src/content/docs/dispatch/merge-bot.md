@@ -118,11 +118,10 @@ each check main's ruleset requires, `ci-ok` first, at a stacked layer as at any 
 repository adds a check of its own. While stage or land mode is active, the window uses the same
 head-check list and requires strict success, so neutral and skipped runs do not count. Off and
 print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
-`merge-window` or `Legion merge order`, and the bot's `merge-bot` check. Each check counts only
-from the App that the rules name for it (`integration_id` in `/rules/branches/{branch}`, as the
-window's last read recorded it): a commit status of that name, or a check run of it by another
-App, counts for nothing, as GitHub's ruleset counts it. A check that no rule pins to an App
-counts from every producer of its name, a commit status included, and each must succeed.
+`merge-window` or `Legion merge order`, and the bot's `merge-bot` check. For each required check,
+every App named by the rules (`integration_id` in `/rules/branches/{branch}`) must report a passing
+run. A same-name commit status or a run from any other App does not count. When no rule pins a
+check to an App, every producer of its name must succeed, including a commit status.
 
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as

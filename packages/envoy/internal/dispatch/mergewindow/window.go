@@ -243,9 +243,9 @@ func newWindow(s Snapshot) *window {
 	if s.BotHeadChecks {
 		required = RequiredHeadChecks(required)
 	}
-	approvalCheck := "" // the approval check's name in check mode, which requiredChecksRefusal skips
+	var approvalCheck ApprovalCheck
 	if w.checkMode {
-		approvalCheck = s.ApprovalCheck.Name
+		approvalCheck = s.ApprovalCheck
 	}
 	for i, p := range prs {
 		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
