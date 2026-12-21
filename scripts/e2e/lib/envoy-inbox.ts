@@ -37,6 +37,7 @@ export interface InboxEnvelope {
   topic?: string;
   dedupe_key?: string;
   in_reply_to?: string;
+  source_session?: string;
   payload?: string;
   payload_summary?: string;
 }
@@ -68,7 +69,14 @@ export function makeRecorder(record: string): (session: string, frame: string) =
     const key = envelope.dedupe_key ?? "";
     const pair = key === "" ? undefined : JSON.stringify([envelope.topic ?? "", key]);
     if (pair !== undefined && written.has(pair)) return false;
-    const line = { at: new Date().toISOString(), session, text: renderDelivery(envelope) };
+    const line = {
+      at: new Date().toISOString(),
+      session,
+      source_session: envelope.source_session,
+      in_reply_to: envelope.in_reply_to,
+      topic: envelope.topic,
+      text: renderDelivery(envelope),
+    };
     appendFileSync(record, `${JSON.stringify(line)}\n`);
     if (pair !== undefined) written.add(pair);
     return true;

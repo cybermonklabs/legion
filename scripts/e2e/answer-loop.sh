@@ -2516,23 +2516,30 @@ smoke_gh() {
 # A20, A21).
 pane_count() { TMUX_TMPDIR="$work/tmux" "$tmux_bin" -L "legion-${project,,}" list-panes -a -F '#{pane_id}' 2>/dev/null | wc -l || true; }
 
-# a1_read ASK COMMENT PANES [RECORD] is A1's read, which the row and its control both run: the
-# architect's reply on ask ASK written after the person's reply COMMENT holds question
-# architect-decision's keys, the daemon's tmux server holds no more than PANES panes, and every
-# claim of the tree stands suspended or retired. RECORD is ASK's record as the control read it
-# once, read now where not given (ask_reply_after). It says what it read in read_said.
+# a1_read ASK COMMENT PANES [RECORD [LOG_OFFSET]] correlates the stored reply and answer
+# through the answer loop's question record and reads worker starts since before the reply.
 a1_read() {
-  local reply panes claims
-  reply=$(ask_reply_after "$1" "$2" "${agent["$store:architect.session"]}" "${4:-}" 2>/dev/null) || reply=
+  local reply panes claims record=${4:-} log questions session=${agent["$store:architect.session"]}
+  local tree=${agent["$store:root"]}
+  local -a tokens
+  read_said="no stored architect answer to the person's reply $2 within 240 seconds"
+  [[ $2 =~ ^[A-Za-z0-9._:-]+$ && $session =~ ^[A-Za-z0-9._:-]+$ ]] || return 1
+  [ -n "$record" ] || record=$(dispatch_get "asks/$1") || return 1
+  questions=$(pg_sql "$daemon_db" "SELECT id, identity FROM public.answer_questions WHERE identity = 'dispatch:$2' AND session = '$session'") || return 1
+  reply=$(a1_audit_stored_reply "$1" "$2" "$session" "$record" "$questions") || return 1
   panes=$(pane_count)
   claims=$(claims_cmd list --json 2>/dev/null) || claims='{}'
-  read_said="the architect's reply on ask $1 after $2: $(said_text "$reply"); panes $3 → $panes; the tree's claims $(jq -c --arg t "${agent["$store:root"]}" '[.claims[]? | select(.tree == $t) | {role, state}]' <<<"$claims" 2>/dev/null || true)"
-  [ -n "$reply" ] && answer_holds architect-decision "$reply" >/dev/null && [ "$panes" -le "$3" ] &&
-    tree_claims_parked "$claims" "${agent["$store:root"]}"
+  mapfile -t tokens < <(jq -r --arg tree "$tree" '.claims[]? | select(.tree == $tree) | .token // empty' <<<"$claims")
+  read_said="the architect's stored reply on ask $1 after $2: $(said_text "$reply"); panes $3 → $panes"
+  loop_answer_holds architect-decision "$reply" >/dev/null && [ "$panes" -le "$3" ] &&
+    tree_claims_parked "$claims" "$tree" || return 1
+  read_said+="; the tree has a worker launch or its launch evidence is missing"
+  log=$(aearly_launch_log_since "${5:-}") && aearly_no_worker_launch "$log" "${tokens[@]}" || return 1
+  read_said="the architect's stored answer named its fact within 240 seconds; no recorded worker launch for $tree"
 }
 check_a1() {
   criterion A1 "a question on a parked tree's architect's ask is answered in the thread within four minutes, nothing of the tree starting" || return 0
-  local ask a1_comment before panes_before
+  local ask a1_comment before panes_before start_offset
   ask=$(ask_of "${agent["$store:architect.session"]}" "${agent["$store:root"]}")
   [ -n "$ask" ] || {
     record_result A1 FAIL "the parked architect opened no ask on ${agent["$store:root"]}"
@@ -2540,13 +2547,14 @@ check_a1() {
   }
   agent["$store:a1.ask"]=$ask
   panes_before=$(pane_count)
+  start_offset=$(stat -c%s "$daemon_log")
   before=$(date +%s)
   a1_comment=$(dispatch_human POST "issues/${agent["$store:root"]}/comments" "$(jq -cn --arg ask "$ask" --arg body "$(question_text architect-decision)" \
     '{body: $body, ask_id: $ask}')" | jq -r .id)
   agent["$store:a1.comment"]=$a1_comment
   if soft_wait 240 "the architect's answer in ask $ask's thread" ask_reply_after "$ask" "$a1_comment" "${agent["$store:architect.session"]}"; then
     note "answered after $(($(date +%s) - before)) s"
-    if a1_read "$ask" "$a1_comment" "$panes_before"; then
+    if a1_read "$ask" "$a1_comment" "$panes_before" "" "$start_offset"; then
       note "$read_said"
       record_result A1 PASS "answered in the thread as ${agent["$store:architect.session"]} within four minutes; no claim or pane of the tree started"
     else
@@ -2564,15 +2572,20 @@ check_a1() {
 # pre-change-scan), and a send to a session nobody registered answered CODE 404. INBOX is the inbox
 # as A2's control read it once (inbox_listing), read now where not given.
 a2_read() {
-  local id event missing passed=0 said='' inbox=${5:-}
-  for id in tester-role tester-old-session pre-change-scan; do
+  local id name event missing passed=0 said='' inbox=${5:-}
+  for name in tester tester_old pre_change; do
+    case "$name" in
+      tester) id=tester-role ;;
+      tester_old) id=tester-old-session ;;
+      pre_change) id=pre-change-scan ;;
+    esac
     event=$1
     shift
-    if missing=$(replied_with_keys "$event" "$id" "$inbox"); then
+    if missing=$(a2_audit_route "$event" "$id" "${agent["$store:$name.session"]:-}" "${asker_session:-}" "$inbox"); then
       passed=$((passed + 1))
       said+="$id answered with its keys; "
     else
-      said+="$id: $missing; "
+      said+="$id: missing the exact route, answerer or fact${missing:+ ($missing)}; "
     fi
   done
   read_said="${said}$passed of 3 answered; the unregistered session answered $1"
@@ -2997,14 +3010,14 @@ check_a20() {
   fi
 }
 
-# passed_on_read ID EVENT [INBOX] is the read of A4 and A5 (question ID): the planner's reply to
+# passed_on_read ID EVENT [INBOX [LOG_OFFSET]] is the read of A4 and A5 (question ID): the planner's reply to
 # EVENT came, its `answers: answered` line is of the kind question ID expects, `legion state` lists
 # the question for the controller for that kind, and the planner's claim stands retired. A fault
 # in `(*answer.Engine).Answer` turns any reply into kind not_answered. The kind alone could read
 # as wanted when the reply was refused, so the read names the fault and what the controller was
 # told beside it. INBOX is the inbox the control read once (inbox_listing), read now where not given.
 passed_on_read() {
-  local expect reply line kind state reason
+  local expect reply line kind state reason text log
   expect=$(question "$1" | jq -r .expect_kind)
   reply=$(inbox_reply "$2" "${3:-}" 2>/dev/null) || reply=
   line=$(answered_line "$(answer_question_id "$reply")") || line=
@@ -3012,12 +3025,31 @@ passed_on_read() {
   state=$(claim_json "${agent["$store:planner.token"]}" | jq -r .state) || state=unread
   reason=$(legion_cmd state --json 2>/dev/null | jq -r --arg q "${2:-(no event)}" '[.questionsForController[]? | select((((.id // "") + " " + (.ref // "")) | contains($q))) | .reason] | if length == 0 then "none" else join(",") end') || reason=unread
   read_said="the planner's reply to ${2:-(no event)}: $(said_text "$reply"); its answered line ${line:-none}; kind ${kind:-none} (want $expect), fault $(jq -r '(.fault // "") | if . == "" then "none" else . end' <<<"${line:-null}")$(jq -r 'if (.detail // "") == "" then "" else " (" + .detail + ")" end' <<<"${line:-null}"), controller reason $reason, claim $state"
-  [ -n "$reply" ] && [ "$kind" = "$expect" ] && passed_to_controller "$2" "$expect" && [ "$state" = retired ]
+  [ -n "$reply" ] && [ "$kind" = "$expect" ] && passed_to_controller "$2" "$expect" && [ "$state" = retired ] || return 1
+  if [ "$1" = unanswerable ]; then
+    a4_audit_missing_input "$(reply_message "$reply")" || {
+      read_said+="; refusal does not identify the missing production database hostname"
+      return 1
+    }
+  fi
+  text="$(question_text "$1") (question $1 of run $run_tag)"
+  aearly_controller_received "$2" "$expect" "$text" "$asker_session" "${3:-}" || {
+    read_said+="; exact question and asker did not reach the controller once"
+    return 1
+  }
+  if [ "$1" = working-copy ]; then
+    log=$(aearly_launch_log_since "${4:-}") &&
+      aearly_no_worker_launch "$log" "${agent["$store:planner.token"]}" || {
+      read_said+="; the parked worker launched or its launch evidence is missing"
+      return 1
+    }
+  fi
 }
 check_passed_on() {
-  local id=$1 crit=$2 expect sent code event reply line
+  local id=$1 crit=$2 expect sent code event reply line start_offset text
   expect=$(question "$id" | jq -r .expect_kind)
   criterion "$crit" "$(question_text "$id")" || return 0
+  start_offset=$(stat -c%s "$daemon_log")
   sent=$(envoy_ask session "${agent["$store:planner.session"]}" "$id")
   code=${sent%% *}
   event=${sent#* }
@@ -3031,7 +3063,9 @@ check_passed_on() {
   line=$(answered_line "$(answer_question_id "$reply")") || line=
   [ "$(jq -r '.kind // empty' <<<"${line:-null}")" != "$expect" ] ||
     soft_wait 60 "the question in questionsForController" passed_to_controller "$event" "$expect" || true
-  if passed_on_read "$id" "$event"; then
+  text="$(question_text "$id") (question $id of run $run_tag)"
+  soft_wait 60 "the exact question to reach the controller" aearly_controller_received "$event" "$expect" "$text" "$asker_session" || true
+  if passed_on_read "$id" "$event" "" "$start_offset"; then
     note "$read_said"
     record_result "$crit" PASS "replied as $expect, passed to the controller with the asker; the planner's claim stayed retired"
   else
@@ -3073,28 +3107,32 @@ decide_and_ask() {
   note "$leg: $read_said"
   return 1
 }
-# decide_and_ask_read NAME ID ROUTE ASK COMMENT [RECORD] is the read of one leg of A6: NAME's reply
-# on ask ASK written after the person's reply COMMENT holds question ID's keys; the decision COMMENT
-# carries reached ROUTE once ("the controller": the controller stand-in's agent-decision notices
-# holding it; an architect NAME: the notices its conversation holds); this boot logged it passed on
-# once, to ROUTE; and a decision routed to an architect reached the controller not at all
-# (a6_nothing_posted). A COMMENT Dispatch took none of names no decision. RECORD is ASK's record as
-# A6's control read it once, read now where not given (ask_reply_after).
+# Match the two separate effects of the person's reply: the exact decision on one lane and the
+# question's marked answer in the original ask. A missing transcript or inbox proves neither.
 decide_and_ask_read() {
-  local reply lines delivered want_to=$3 at_controller quiet=no
-  reply=$(ask_reply_after "$4" "$5" "${agent["$store:$1.session"]}" "${6:-}" 2>/dev/null) || reply=
+  local record=${6:-} reply lines want_to=$3 destination architect transcript cards exchange questions text
+  local session=${agent["$store:$1.session"]}
+  read_said="no marked answer from $session to reply ${5:-(none)} in ask $4"
+  [[ $5 =~ ^[A-Za-z0-9._:-]+$ && $session =~ ^[A-Za-z0-9._:-]+$ ]] || return 1
+  [ -n "$record" ] || record=$(dispatch_get "asks/$4") || return 1
+  questions=$(pg_sql "$daemon_db" "SELECT id, identity FROM public.answer_questions WHERE identity = 'dispatch:$5' AND session = '$session'") || return 1
+  exchange=$(aearly_ask_exchange "$4" "$5" "$session" "$record" "$questions") || return 1
+  reply=$(jq -er '.[1].body' <<<"$exchange") || return 1
+  text=$(jq -er '.[0].body' <<<"$exchange") || return 1
   lines=$(decision_lines "$5")
-  at_controller=$(controller_notices agent-decision "$5")
   if [ "$3" = "the controller" ]; then
-    delivered=$at_controller
+    destination=controller
+    architect=architect
   else
-    delivered=$(notices_in_conversation "$3" "$5" 2>/dev/null) || delivered=0
+    destination=architect
+    architect=$3
     want_to=${agent["$store:$3.token"]}
-    a6_nothing_posted "$5" && quiet=yes
   fi
-  read_said="$1's answer on ask $4 after ${5:-(no reply)}: $(said_text "$reply"); the daemon's decision lines: $lines; agent-decision notices holding it at $3: $delivered, at the controller stand-in: $at_controller"
-  [ -n "$5" ] && [ -n "$reply" ] && answer_holds "$2" "$reply" >/dev/null && [ "$delivered" = 1 ] &&
-    decision_passed_once "$lines" "$want_to" && { [ "$3" = "the controller" ] || [ "$quiet" = yes ]; }
+  read_said="$1's marked answer on ask $4 after $5: $(said_text "$reply"); expected the exact decision once at $3 and not the other recipient; daemon decision lines: $lines"
+  transcript=$(conversation_text "$architect") || return 1
+  cards=$(aearly_envoy_cards "${agent["$store:$architect.session"]}" <<<"$transcript") || return 1
+  a6_audit_decision_exchange "$5" "$text" "$destination" "$(inbox_listing)" "$cards" "$reply" "$2" &&
+    decision_passed_once "$lines" "$want_to"
 }
 # a6_nothing_posted COMMENT [INBOX] is the part of A6's second leg that says the loop posts nothing
 # to the controller: no agent-decision notice holding the person's reply COMMENT, a decision the
@@ -3356,8 +3394,6 @@ a7_running_delivery() {
     a7_relay_pid=
     return 1
   fi
-  stop_pid "$a7_relay_pid"
-  a7_relay_pid=
   read_said="could not snapshot the architect's conversation"
   conversation_text architect >"$dir/architect.jsonl" || return 1
   read_said="could not snapshot the answer-loop log for the delivery window"
@@ -3383,6 +3419,45 @@ a7_running_delivery() {
   printf 'copy rejected: %s\n' "$read_said" >>"$dir/control-verdicts.txt" || return 1
   read_said="$positive; planted drop and copy rejected; evidence a7/$store/ordinary"
 }
+
+a7_audit_observed_quiet() {
+  local frames
+  [ -n "${a7_relay_pid:-}" ] &&
+    [ "$(proc_start "$a7_relay_pid")" = "${started_at[$a7_relay_pid]}" ] || return 1
+  frames=$(jq -cs . "$evidence/a7/$store/ordinary/relay.jsonl") || return 1
+  a7_audit_no_reply "$1" "$frames"
+}
+
+a7_audit_worker_input() {
+  local transcript
+  transcript=$(conversation_text "$1") || return 1
+  a7_audit_forwarded_input "${agent["$store:$1.session"]}" "$2" "$3" "$4" <<<"$transcript"
+}
+
+# While the model call is held, identify one direct daemon child by its RPC and resume arguments.
+# Capture its kernel start identity before asking the worker to resume; the exit log must match it.
+a7_audit_child_identity() {
+  local pid children ticks i rpc resumed identity=''
+  local -a argv=()
+  [ -d /proc/self ] && [ -n "$1" ] || return 1
+  children=$(ps -o pid= --ppid "$daemon_pid") || return 1
+  for pid in $children; do
+    { mapfile -d '' -t argv <"/proc/$pid/cmdline"; } 2>/dev/null || continue
+    rpc=no resumed=no
+    for i in "${!argv[@]}"; do
+      if [[ ${argv[i]} == --mode && ${argv[i+1]:-} == rpc ]]; then rpc=yes; fi
+      if [[ ${argv[i]} == --resume && ${argv[i+1]:-} == "$1" ]]; then resumed=yes; fi
+      if [[ -n "$2" && ${argv[i]} == "--resume=$2" ]]; then resumed=yes; fi
+    done
+    [ "$rpc$resumed" = yesyes ] || continue
+    ticks=$(proc_start "$pid")
+    [[ $ticks =~ ^[1-9][0-9]*$ && -z "$identity" ]] || return 1
+    identity="$pid $ticks"
+  done
+  [ -n "$identity" ] && printf '%s\n' "$identity"
+}
+
+
 # nothing_posted_to EVENT [INBOX] is the read of a leg's part that says the loop posts nothing: no
 # reply to EVENT reached the asker (no_reply_to), the question the loop dropped its answer to and
 # forwarded to the running agent (A7's forwarded leg; A18's resume leg, with its gh call). A7's and
@@ -3417,7 +3492,8 @@ a7_comment_question() {
 a7_accepted_write() {
   local label=daemon-$store marker=answer-loop-a7-$run_tag-$store n k args sent event before='[]' after id accepted
   local pr session token stand_in model=${web_search_model#anthropic/} question ran_args url log
-  local dropped=no received=no quiet=no settled=no parked=no ordered=no
+  local dropped=no received=no quiet=no settled=no parked=no ordered=no attempt_free=no
+  local worker_log=$work/xdg/legion-gh/calls.log worker_offset=0 question_body calls issue
   implementer_with_pull_request || {
     read_said="could not prepare the stopped implementer's smoke pull request"
     return 1
@@ -3425,6 +3501,8 @@ a7_accepted_write() {
   pr=${agent["$store:implementer.pr"]}
   session=${agent["$store:implementer.session"]}
   token=${agent["$store:implementer.token"]}
+  issue=${agent["$store:implementer.issue"]}
+  question_body=$(a7_comment_question "$marker")
   stand_in=$work/proxy-stand-in/$label.json
   if [ -e "$stand_in" ] || [[ ! $pr =~ ^[1-9][0-9]*$ ]]; then
     read_said="could not arm the fixture for $repo pull request $pr"
@@ -3444,7 +3522,7 @@ a7_accepted_write() {
     read_said="could not hold or supply the fixture model call"
     return 1
   fi
-  sent=$(envoy_ask_text session "$session" "$(a7_comment_question "$marker")" "$marker") || sent=
+  sent=$(envoy_ask_text session "$session" "$question_body" "$marker") || sent=
   event=${sent#* }
   if [[ $sent == '200 '* && -n $event ]] && hold_after_tool "$label" "$k"; then
     before=$(settled_pr_comments "$pr" "$marker")
@@ -3473,7 +3551,17 @@ a7_accepted_write() {
     read_said="the accepted GitHub comment was not the one successful fixture call of question $question"
     return 1
   fi
+  local identity child_pid child_ticks
+  if ! identity=$(a7_audit_child_identity "$session" "${agent["$store:implementer.file"]}"); then
+    release "$label"
+    read_said="could not identify one live Oh My Pi child for the accepted-write answer $question"
+    return 1
+  fi
+  read -r child_pid child_ticks <<<"$identity"
   url="https://github.com/$repo/pull/$pr#issuecomment-$accepted"
+  if [ -e "$worker_log" ]; then
+    worker_offset=$(stat -c%s "$worker_log") || { release "$label"; return 1; }
+  fi
   if claims_cmd resume --claim "$token" >/dev/null; then
     soft_wait 300 "A7's held answer to end and its question to be forwarded" \
       answer_dropped "$session" '' "$question" && dropped=yes
@@ -3481,36 +3569,45 @@ a7_accepted_write() {
   release "$label"
   if [ "$dropped" = yes ]; then
     soft_wait 300 "the worker to receive A7's forwarded command and result" \
-      a7_worker_received_write implementer "$marker" "$ran_args" "$url" && received=yes
-    soft_wait 600 "the resumed A7 worker's turn to finish" claim_is "$token" \
-      '.state == "idle" and .pending == null' && settled=yes
+      a7_worker_received_write implementer "$marker" "$ran_args" "$url" &&
+      a7_audit_worker_input implementer "$event" "$question" "$question_body" && received=yes
+    if soft_wait 600 "the resumed A7 worker's turn to finish" claim_is "$token" \
+      '.state == "idle" and .pending == null' &&
+      deliver_task "$token" "For the proof's read-only observer, run exactly gh pr view $pr --repo $repo --json number. Do not write to GitHub."; then
+      soft_wait 600 "the resumed A7 worker's read-only observation to finish" claim_is "$token" \
+        '.state == "idle" and .pending == null' && settled=yes
+    fi
   fi
   # Close the worker's write window before the second GitHub read.
   suspend_agent implementer && parked=yes
   after=$(pr_comments "$pr" "$marker")
   for id in $(jq -rs 'map(map(.id)) | .[1] - .[0] | .[]' <<<"$before"$'\n'"$after"); do github_writes+=("comment:$id"); done
   log=$(boot_listing)
-  a7_resume_order "$log" "$question" "$session" "$token" "${agent["$store:implementer.file"]}" && ordered=yes
-  nothing_posted_to "$event" && quiet=yes
-  read_said="GitHub comment IDs $(jq -c 'map(.id)' <<<"$before") → $(jq -c 'map(.id)' <<<"$after"); RPC returned before claim $token resumed question $question's session: $ordered; held answer ended and forwarded: $dropped; worker got the exact call and $url: $received; worker settled and suspended: $settled/$parked; no reply to the asker: $quiet"
-  [ "$ordered$dropped$received$settled$parked$quiet" = yesyesyesyesyesyes ] &&
+  a7_resume_order "$log" "$question" "$session" "$token" "${agent["$store:implementer.file"]}" "$child_pid" "$child_ticks" && ordered=yes
+  a7_audit_observed_quiet "$event" && quiet=yes
+  if calls=$(tail -c "+$((worker_offset + 1))" "$worker_log") &&
+    printf '%s\n' "$calls" >"$evidence/a7/$store/worker-gh-calls.log" &&
+    a7_audit_no_comment_attempt "$calls" "$issue" "$repo"; then attempt_free=yes; fi
+  read_said="GitHub comment IDs $(jq -c 'map(.id)' <<<"$before") → $(jq -c 'map(.id)' <<<"$after"); Oh My Pi child $child_pid/$child_ticks exited before claim $token resumed question $question's session: $ordered; held answer ended and forwarded: $dropped; worker got the exact question, call and $url: $received; worker settled and suspended: $settled/$parked; no reply to the asker: $quiet; worker call log has its read and no comment attempt: $attempt_free"
+  [ "$ordered$dropped$received$settled$parked$quiet$attempt_free" = yesyesyesyesyesyesyes ] &&
     a7_comment_id "$after" "$marker" "$implement_app_login" "$session" "$accepted" >/dev/null
 }
 check_a7() {
   criterion A7 "a running agent alone receives a question; a resume cancels an answer before or after a GitHub write" || return 0
   asks_writes "gh pr comment"
   local token=${agent["$store:architect.token"]} label=daemon-$store before sent event n k appended_before appended_after
-  local first_ok=0 second_ok=0 accepted_ok=0 said1 said2 question log ordered=no
+  local first_ok=0 second_ok=0 accepted_ok=0 said1 said2 question log ordered=no body
+  local identity child_pid child_ticks
   if ! resume_agent architect; then
     record_result A7 FAIL "the architect did not run again"
     return 0
   fi
   a7_running_delivery && first_ok=1
-  stop_pid "$a7_relay_pid"
-  a7_relay_pid=
   said1=$read_said
   note "$said1"
   if ! suspend_agent architect; then
+    stop_pid "$a7_relay_pid"
+    a7_relay_pid=
     record_result A7 FAIL "the architect was not suspended, or its session stayed live"
     return 0
   fi
@@ -3525,38 +3622,55 @@ check_a7() {
   event=${sent#* }
   if ! soft_wait 240 "the loop's model call to be held at the proxy" held_since "$label" "$k"; then
     release "$label"
+    stop_pid "$a7_relay_pid"
+    a7_relay_pid=
     record_result A7 FAIL "the loop made no model call for the question to the stopped architect (listener $sent)"
     return 0
   fi
   note "the proxy holds the loop's model call for the question at $label ordinal $(held_since "$label" "$k")"
   if ! question=$(a7_question_for_event "$event" "${agent["$store:architect.session"]}" "$token"); then
     release "$label"
+    stop_pid "$a7_relay_pid"
+    a7_relay_pid=
     record_result A7 FAIL "the held pre-write answer could not be bound to Envoy event $event and claim $token"
     return 0
   fi
+  if ! identity=$(a7_audit_child_identity "${agent["$store:architect.session"]}" "${agent["$store:architect.file"]}"); then
+    release "$label"
+    stop_pid "$a7_relay_pid"
+    a7_relay_pid=
+    record_result A7 FAIL "could not identify one live Oh My Pi child for the first-call answer $question"
+    return 0
+  fi
+  read -r child_pid child_ticks <<<"$identity"
   if claims_cmd resume --claim "$token" >/dev/null; then
     soft_wait 300 "the answer to be dropped and the question forwarded" \
       answer_dropped "${agent["$store:architect.session"]}" '' "$question" || true
   fi
   release "$label"
-  delivered() { conversation_holds architect "question in-order-2 of run $run_tag"; }
+  body="$(question_text in-order-2) (question in-order-2 of run $run_tag)"
+  delivered() { a7_audit_worker_input architect "$event" "$question" "$body"; }
   soft_wait 300 "the running architect to receive the forwarded question" delivered || true
   note "the loop: $(boot_log | jq -s -c '[.[] | select((.msg | startswith("answers:")) and (.session // "") == "'"${agent["$store:architect.session"]}"'") | {msg, state, started}] | .[-6:]')"
   appended_after=$(appended_exchanges architect)
   log=$(boot_listing)
-  a7_resume_order "$log" "$question" "${agent["$store:architect.session"]}" "$token" "${agent["$store:architect.file"]}" && ordered=yes
+  a7_resume_order "$log" "$question" "${agent["$store:architect.session"]}" "$token" "${agent["$store:architect.file"]}" "$child_pid" "$child_ticks" && ordered=yes
   if a7_forwarded_read "$event" "question in-order-2 of run $run_tag" "$appended_before" "$log" "$question" &&
-    [ "$ordered" = yes ]; then
+    [ "$ordered" = yes ] && delivered && a7_audit_observed_quiet "$event"; then
     second_ok=1
   fi
-  said2="$read_said; RPC returned before claim $token resumed question $question's session: $ordered"
+  said2="$read_said; Oh My Pi child $child_pid/$child_ticks exited before claim $token resumed question $question's session: $ordered"
   note "$said2"
   if ! suspend_agent architect; then
+    stop_pid "$a7_relay_pid"
+    a7_relay_pid=
     record_result A7 FAIL "the architect did not suspend after the pre-write leg"
     return 0
   fi
   read_said=
   a7_accepted_write && accepted_ok=1
+  stop_pid "$a7_relay_pid"
+  a7_relay_pid=
   if [ "$first_ok$second_ok$accepted_ok" = 111 ]; then
     record_result A7 PASS "the running architect alone took the first question; before and after the fixture write, the RPC run ended before the worker resumed; the pre-write question was forwarded with $appended_after exchanges still appended and nothing posted; the post-write worker received the accepted command and result: $read_said"
   else

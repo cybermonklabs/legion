@@ -112,17 +112,151 @@ a7_question_for_event() {
     jq -er 'select(type == "array" and length == 1) | .[0].id | strings | select(length > 0)'
 }
 
-# a7_resume_order LOG QUESTION SESSION CLAIM FILE checks the order recorded in one daemon boot,
-# without comparing timestamps. Engine.Answer logs `answers: answered` only after run.answer
-# returns and its RPC process is reaped. tmux logs its session lookup inside the resume path,
-# before the worker pane can open. `supervise: launched` confirms that the resume really started it.
+# Each positive is sampled from a private tmux daemon. Read the durable launch record, not just
+# the last pane count. Claim tokens are supplied from the tree's actual claim listing.
+aearly_no_worker_launch() {
+  jq -e --argjson claims "$(printf '%s\n' "${@:2}" | jq -Rsc 'split("\n") | map(select(length > 0))')" '
+    type == "array" and length > 0 and ($claims | length > 0) and
+    all(.[]; . as $row | ($claims | index($row.claim)) == null or
+      (.msg | IN("supervise: launched", "supervise: launch failed", "supervise: launch cut short; its context ended") | not))
+  ' <<<"${1:-null}" >/dev/null
+}
+
+aearly_launch_log_since() {
+  [[ $1 =~ ^[0-9]+$ ]] && [ -r "$daemon_log" ] || return 1
+  tail -c "+$(($1 + 1))" "$daemon_log" | jq -Rsc 'split("\n") | map(fromjson?)'
+}
+
+# Read the exact reply based on its persisted question mark, not the next answer on the ask.
+aearly_ask_exchange() {
+  jq -ce --arg ask "$1" --arg comment "$2" --arg session "$3" --argjson questions "$5" '
+    select((.ask.id // .id) == $ask) |
+    [.replies[] | select(.id == $comment and .author.kind == "user")] as $people |
+    [.replies[] | select(.author.id == $session and (.body | type) == "string") |
+      . as $reply | any($questions[]; .identity == ("dispatch:" + $comment) and
+        ($reply.body | contains("<!-- legion-answer:" + .id + " -->"))) as $matches |
+      select($matches)] as $answers |
+    select(($people | length) == 1 and ($answers | length) == 1) | [$people[0], $answers[0]]
+  ' <<<"$4"
+}
+
+a1_audit_stored_reply() {
+  local exchange person_date answer_date start end
+  exchange=$(aearly_ask_exchange "$@") || return 1
+  person_date=$(jq -er '.[0].created_at | strings | select(length > 0)' <<<"$exchange") || return 1
+  answer_date=$(jq -er '.[1].created_at | strings | select(length > 0)' <<<"$exchange") || return 1
+  start=$(date -u -d "$person_date" +%s%N) || return 1
+  end=$(date -u -d "$answer_date" +%s%N) || return 1
+  ((end >= start && end - start <= 240000000000)) || return 1
+  jq -er '.[1].body' <<<"$exchange"
+}
+
+a2_audit_route() {
+  local reply
+  [ -n "$1" ] && [ -n "$3" ] && [ -n "$4" ] || return 1
+  reply=$(inbox_jq "${5:-}" -er --arg event "$1" --arg source "$3" --arg recipient "$4" '
+    [ .[] | select(.session == $recipient and .topic == ("notifications.agent." + $recipient)
+      and .in_reply_to == $event) ] | select(length == 1 and .[0].source_session == $source) |
+    .[0].text | strings' ) || return 1
+  answer_holds "$2" "$(reply_message "$reply")"
+}
+
+a4_audit_missing_input() {
+  jq -Rse 'ascii_downcase | test("(need|require|provid|suppl|share|tell|send|unknown|not (given|recorded|available|specified|have))") and
+    test("(host[ -]?name|address|endpoint|connection string)") and test("(production|migration)") and test("(database|\\bdb\\b)")' \
+    <<<"$1" >/dev/null
+}
+
+aearly_controller_received() {
+  local asker="session:$4"
+  [ -n "$1" ] && [ -n "$3" ] && [ -n "$4" ] || return 1
+  inbox_jq "${5:-}" -e --arg session "${controller_sessions[$store]}" --arg ref "envoy:$1" \
+    --arg reason "$2" --arg text "$3" --arg asker "$asker" '
+    [ .[] | select(.session == $session) | .text | split("\n\nTopic: ")[0] |
+      split("\nMessage:\n")[-1] | ltrimstr("Message:\n") | fromjson? |
+      select(.kind == "agent-question" and .question.ref == $ref) ] |
+    length == 1 and .[0].reason == $reason and .[0].question.text == $text and
+      (.[0].question.asker == $asker or .[0].question.asker == ($asker + " (answer-loop rig asker)"))
+  ' >/dev/null
+}
+
+# Match only the resumed session's persisted Envoy cards, never old prompt or assistant text.
+aearly_envoy_cards() {
+  jq -cse --arg session "$1" '
+    select([.[] | select(.type == "session") | .id] == [$session]) |
+    [ .[] | if .type == "custom_message" then .
+      elif .type == "message" and .message.role == "custom" then .message else empty end |
+      select(.customType == "envoy-message") | .content |
+      if type == "array" then map(select(.type == "text") | .text) | join("\n") else strings end ]
+  '
+}
+
+a6_audit_decision_exchange() {
+  local id="dispatch:$1" controller architect
+  controller=$(jq -ce --arg session "${controller_sessions[$store]}" --arg id "$id" '
+    select(type == "array") |
+    [.[] | select(.session == $session) | .text | split("\n\nTopic: ")[0] |
+      split("\nMessage:\n")[-1] | ltrimstr("Message:\n") | fromjson? |
+      select(.kind == "agent-decision" and .agent_decision.id == $id) | .agent_decision.text]
+  ' <<<"${4:-null}") || return 1
+  architect=$(jq -ce --arg id "$id" '
+    def field($indent; $name):
+      first(.[] | select(startswith($indent + $name + ": ")) | ltrimstr($indent + $name + ": ") |
+        . as $raw | try fromjson catch $raw);
+    select(type == "array") |
+    [.[] | split("\n") | select(field("    "; "kind") == "agent-decision" and
+      field("      "; "id") == $id) | field("      "; "text")]
+  ' <<<"${5:-null}") || return 1
+  jq -ne --arg destination "$3" --arg original "$2" --argjson controller "$controller" --argjson architect "$architect" '
+    if $destination == "controller" then $controller == [$original] and $architect == []
+    elif $destination == "architect" then $architect == [$original] and $controller == []
+    else false end' >/dev/null &&
+    loop_answer_holds "$7" "$6" >/dev/null
+}
+
+a7_audit_forwarded_input() {
+  local cards
+  [ -n "$2" ] && [ -n "$3" ] && [ -n "$4" ] || return 1
+  cards=$(aearly_envoy_cards "$1") || return 1
+  jq -e --arg ref "envoy:$2" --arg id "$3" --arg question "$4" '
+    def field($name):
+      first(.[] | select(startswith("    " + $name + ": ")) | ltrimstr("    " + $name + ": ") |
+        . as $raw | try fromjson catch $raw);
+    [ .[] | split("\n") |
+      select(field("kind") == "agent-question" and field("id") == $id) ] |
+    length == 1 and (.[0] | field("ref") == $ref and field("question") == $question)
+  ' <<<"$cards" >/dev/null
+}
+
+a7_audit_no_reply() {
+  [ -n "$1" ] || return 1
+  jq -e --arg event "$1" '
+    type == "array" and length > 0 and
+    all(.[]; (.subject | type) == "string" and (.event_id | type) == "string" and .in_reply_to != $event)
+  ' <<<"${2:-null}" >/dev/null
+}
+
+# This is the worker wrapper's finished-call log, not a count of stored GitHub comments.
+# A refused or deduplicated comment attempt still has a call record.
+a7_audit_no_comment_attempt() {
+  local scope=" role=\"implementer\" issue=\"$2\" repository=\"$3\" path="
+  [[ $1 == *"$scope\"pr view\""* ]] || return 1
+  [[ $1 != *"$scope\"pr comment\""* && $1 != *"$scope\"api\""* ]]
+}
+
+# Read the reaped child, logical cancellation, runtime resume and worker launch in log order.
+# The answer runner's relay is not an Oh My Pi child and cannot prove this hosted tmux check.
 a7_resume_order() {
-  jq -e --arg q "$2" --arg session "$3" --arg claim "$4" --arg file "$5" '
+  [[ ${6:-} =~ ^[1-9][0-9]*$ && ${7:-} =~ ^[1-9][0-9]*$ ]] || return 1
+  jq -e --arg q "$2" --arg session "$3" --arg claim "$4" --arg file "$5" --argjson pid "$6" --arg ticks "$7" '
     def for_answer: .question == $q and .session == $session;
     def first_index(test): first(range(length) as $i | select(.[$i] | test) | $i) // null;
     select(type == "array" and $q != "" and $session != "" and $claim != "")
     | first_index(.msg == "answers: question" and .state == "generating" and for_answer) as $generating
     | select($generating != null) | .[$generating + 1:]
+    | [range(length) as $i | select(.[$i] | for_answer and .msg == "answers: RPC child exited"
+        and .child_kind == "omp" and .pid == $pid and .process_start_ticks == $ticks
+        and (.exit_status | type == "number")) | $i] as $exits
     | first_index(.msg == "answers: answered" and for_answer and .fault == "ended"
         and .detail == "the daemon ended the answer (Engine.End)") as $returned
     | first_index(.claim == $claim and (
@@ -131,8 +265,8 @@ a7_resume_order() {
           .msg == "tmux runtime: resuming a OMP session the claim recorded no file of, from the file found by its id"
           or .msg == "tmux runtime: resuming a OMP session the claim recorded no file of, from the session table'\''s row found by its id")))) as $resume
     | first_index(.msg == "supervise: launched" and .claim == $claim) as $launched
-    | $returned != null and $resume != null and $launched != null
-      and $returned < $resume and $resume < $launched and .[$launched].resumed == true
+    | ($exits | length) == 1 and $returned != null and $resume != null and $launched != null
+      and $exits[0] < $returned and $returned < $resume and $resume < $launched and .[$launched].resumed == true
   ' <<<"${1:-null}" >/dev/null || return 1
 }
 # question_forwarded ROLE: this boot forwarded a question of ROLE's to its agent, which a resume

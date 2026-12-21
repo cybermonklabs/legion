@@ -5571,6 +5571,189 @@ a7_loop_posted_nothing "$reply" && echo quiet || echo "loop answered: $read_said
     );
   });
 
+  test("A1 rejects an otherwise correct stored answer 241 seconds after the person's reply", () => {
+    const person = {
+      id: "reply-person",
+      author: { kind: "user", id: "proof-person" },
+      created_at: "2026-01-01T00:00:00.000Z",
+    };
+    const answer = {
+      author: { kind: "session", id: "session-architect" },
+      body: "Write-through, COBALT-HERON-41, 7 minutes. <!-- legion-answer:a1a1a1a1b2b2b2b2 -->",
+    };
+    const check = (created_at: string, originatingReply = person.id) =>
+      read(
+        `a1_audit_stored_reply ask-a1 reply-person session-architect ${shq(
+          JSON.stringify({ ask: { id: "ask-a1" }, replies: [person, { ...answer, created_at }] })
+        )} ${shq(JSON.stringify([{ id: "a1a1a1a1b2b2b2b2", identity: `dispatch:${originatingReply}` }]))}`
+      );
+    expect(check("2026-01-01T00:04:01.000Z").code).toBe(1);
+    expect(check("2026-01-01T00:04:00.000Z", "unrelated-reply").code).toBe(1);
+    expect(check("2026-01-01T00:04:00.000Z").text).toBe(answer.body);
+  });
+
+  for (const criterion of ["A1", "A5"] as const) {
+    test(`${criterion} rejects a transient worker launch even though no worker remains`, () => {
+      const logs = [{ msg: "supervise: launched", claim: "other-claim" }];
+      const check = (entries: object[]) =>
+        read(`aearly_no_worker_launch ${shq(JSON.stringify(entries))} claim-proof`).code;
+      expect(check([...logs, { msg: "supervise: launch failed", claim: "claim-proof",
+        error: "spawn claim-proof: pane %5 exited before its process identity could be recorded" }])).toBe(1);
+      expect(check([...logs, { msg: "supervise: launched", claim: "claim-proof" }])).toBe(1);
+      expect(check([...logs, { msg: "answers: answered", claim: "claim-proof" }])).toBe(0);
+      expect(read("aearly_no_worker_launch null claim-proof").code).toBe(1);
+    });
+  }
+
+  for (const route of ["role topic", "replaced session"] as const) {
+    test(`A2 ${route} rejects the other answerable tester as the exact source`, () => {
+      const wanted = route === "role topic" ? "session-new" : "session-old";
+      const other = route === "role topic" ? "session-old" : "session-new";
+      const key = route === "role topic" ? "tester-role" : "tester-old-session";
+      const check = (source_session: string, session = "session-asker") => {
+        const inbox = [{
+          session,
+          source_session,
+          in_reply_to: "event-a2",
+          topic: "notifications.agent.session-asker",
+          text: "20 of 20, VIOLET-OTTER-88; 3 shared temporary directory",
+        }];
+        return read(
+          `questions_file=${shq(liveQuestions)}
+a2_audit_route event-a2 ${key} ${wanted} session-asker ${shq(JSON.stringify(inbox))}`
+        ).code;
+      };
+      expect(check(other)).toBe(1);
+      expect(check(wanted, "wrong-recipient")).toBe(1);
+      expect(check(wanted)).toBe(0);
+    });
+  }
+
+  test("A4 rejects an unspecific refusal despite a correct controller notice", () => {
+    const question = "What is the production database hostname?";
+    const payload = {
+      kind: "agent-question",
+      reason: "not_answered",
+      question: { id: "question-a4", ref: "envoy:event-a4", asker: "session:session-asker", text: question },
+    };
+    const inbox = [{
+      session: "legion-e2eal-controller-4242-files",
+      text: `Message:\n${JSON.stringify(payload)}\n\nTopic: notifications.legion.alf4242.controller`,
+    }];
+    const check = (reply: string) => read(
+      `aearly_controller_received event-a4 not_answered ${shq(question)} session-asker ${shq(JSON.stringify(inbox))} &&
+a4_audit_missing_input ${shq(reply)}`
+    ).code;
+    expect(check("I cannot answer. Please provide more context.")).toBe(1);
+    expect(check("I would need the production database hostname.")).toBe(0);
+  });
+
+  for (const [criterion, reason, questionText] of [
+    ["A4", "not_answered", "What is the production database hostname?"],
+    ["A5", "needs_work", "Run the test suite in your working copy."],
+  ]) {
+    for (const field of ["text", "asker"] as const) {
+      test(`${criterion} controller receipt rejects a wrong ${field} with the notice still delivered`, () => {
+        const question = {
+          ref: "envoy:event-early",
+          id: "answer-question-id",
+          asker: "session:session-asker (answer-loop rig asker)",
+          text: questionText,
+        };
+        const check = (received: typeof question) => {
+          const payload = JSON.stringify({ kind: "agent-question", reason, question: received });
+          const inbox = [{ session: "legion-e2eal-controller-4242-files",
+            text: `Message:\n${payload}\n\nTopic: notifications.role.controller` }];
+          return read(
+            `aearly_controller_received event-early ${reason} ${shq(questionText)} session-asker ${shq(JSON.stringify(inbox))}`
+          ).code;
+        };
+        expect(check({ ...question, [field]: "different" })).toBe(1);
+        expect(check(question)).toBe(0);
+      });
+    }
+  }
+
+  for (const route of ["closed issue mention", "conversation message"] as const) {
+    test(`A3 ${route} rejects the old tester's fact without changing author or destination`, () => {
+      const author = { kind: "session", id: "session-tester" };
+      const correct = "TestQuartzLantern, VIOLET-OTTER-88, 20 passed.";
+      const wrong = "TestQuartzLantern failed 3 times because of a shared temporary directory.";
+      const check = (threadAnswer: string, pageAnswer: string) =>
+        run(`${rig("a3_read")}
+${rig("message_reply_by")}
+${rig("message_record")}
+questions_file=${shq(liveQuestions)}
+comment_delivered_to() { one_delivery_for '[{"state":"sent","session_id":"session-tester"}]' sent "$2"; }
+comment_delivery_records() { printf '[]\\n'; }
+a3_read ALF-1 comment-a3 session-tester 'Question on page' ${shq(
+          JSON.stringify([{ reply_to: "comment-a3", author, body: threadAnswer }])
+        )} ${shq(
+          JSON.stringify([{ message: { body: "Question on page" }, replies: [{ author, body: pageAnswer }] }])
+        )}`).code;
+      expect(check(route === "closed issue mention" ? wrong : correct,
+        route === "conversation message" ? wrong : correct)).toBe(1);
+      expect(check(correct, correct)).toBe(0);
+    });
+  }
+
+  for (const leg of ["first-call", "accepted-write"] as const) {
+    test(`A7 ${leg} cancellation rejects a marked reply to its exact delivery`, () => {
+      const event = "event-a7";
+      const reply = {
+        subject: "notifications.envoy.deliver.session-asker",
+        in_reply_to: event,
+        event_id: "loop-reply",
+        reply_text: "Reply. <!-- legion-answer:a1a1a1a1b2b2b2b2 -->",
+      };
+      const other = { ...reply, in_reply_to: "event-a7-unrelated" };
+      const check = (...entries: object[]) =>
+        read(`a7_audit_no_reply ${event} ${shq(JSON.stringify(entries))}`).code;
+      expect(check(other, reply)).toBe(1);
+      expect(check(other)).toBe(0);
+    });
+
+    test(`A7 ${leg} cancellation rejects a missing or changed question in the resumed session`, () => {
+      const session = "session-a7";
+      const question = `What happened in ${leg}?`;
+      const record = { type: "session", id: session };
+      const forwarded = (text: string, ref = "envoy:event-a7") => ({
+        type: "custom_message",
+        customType: "envoy-message",
+        content: renderInbound(JSON.stringify({
+          event_id: "forwarded-a7", source: "agent", source_event_id: "source-a7",
+          dedupe_key: "agent.answer-a7", issued_at: 1, trace_id: "trace-a7",
+          topic: "notifications.role.claim-a7", payload_summary: "A question for the tester",
+          payload: JSON.stringify({ kind: "agent-question", question: text, ref, id: "answer-a7" }),
+        }), session).content,
+      });
+      const check = (...entries: object[]) => read(
+        `a7_audit_forwarded_input ${session} event-a7 answer-a7 ${shq(question)} <<'INPUT'
+${[record, ...entries].map((entry) => JSON.stringify(entry)).join("\n")}
+INPUT`
+      ).code;
+      expect(check()).toBe(1);
+      expect(check(forwarded("A question for a different session."))).toBe(1);
+      expect(check(forwarded(question, "envoy:event-elsewhere"))).toBe(1);
+      expect(check(forwarded(question))).toBe(0);
+    });
+  }
+
+  test("A7 accepted-write rejects a refused repeat even though the original comment remains", () => {
+    const readOnly = 'time=2026-01-01T00:00:00Z role="implementer" issue="ALF-2" repository="acme/widgets" path="pr view" visibility="kept" status=0';
+    const repeated = 'time=2026-01-01T00:00:01Z role="implementer" issue="ALF-2" repository="acme/widgets" path="pr comment" visibility="github" status=2';
+    const comments = [{
+      id: 81, user: "legion-implementer[bot]",
+      body: 'fixture-comment\n\n<!-- legion: {"session":"session-implementer"} -->',
+    }];
+    const check = (calls: string) => read(
+      `a7_comment_id ${shq(JSON.stringify(comments))} fixture-comment 'legion-implementer[bot]' session-implementer 81 >/dev/null &&
+a7_audit_no_comment_attempt ${shq(calls)} ALF-2 acme/widgets`
+    ).code;
+    expect(check(`${readOnly}\n${repeated}`)).toBe(1);
+    expect(check(readOnly)).toBe(0);
+  });
+
   describe("A7 ordinary delivery", () => {
     const event = "event-a7-running";
     const architect = "session-architect";
@@ -5720,8 +5903,47 @@ a7_worker_received_write implementer ${shq(marker)} ${shq(JSON.stringify(argv))}
     expect(check(card(`${prefix}\n\n${call}\n${url}`))).toBe(0);
   });
 
+  for (const shape of ["parked tree", "running architect"] as const) {
+    for (const fault of ["duplicate", "other recipient", "missing answer"] as const) {
+      test(`A6 ${shape} rejects a ${fault} independently`, () => {
+        const decision = { id: "dispatch:comment-a6", text: "Decision: yes. Which marker?" };
+        const answer = "VIOLET-OTTER-88 <!-- legion-answer:a1a1a1a1b2b2b2b2 -->";
+        const controller = {
+          session: "legion-e2eal-controller-4242-files",
+          text: `Message:\n${JSON.stringify({ kind: "agent-decision", agent_decision: decision })}\n\nTopic: notifications.legion.alf4242.controller`,
+        };
+        const card = renderInbound(JSON.stringify({
+          event_id: "event-a6", source: "agent", source_event_id: "event-source",
+          dedupe_key: "decision-a6", trace_id: "trace-a6", issued_at: 1,
+          topic: "notifications.role.architect", payload_summary: "Agent decision",
+          payload: JSON.stringify({ kind: "agent-decision", agent_decision: decision }),
+        }), "session-architect").content;
+        const parked = shape === "parked tree";
+        const check = (withFault: boolean) => {
+          const ctrl = parked ? [controller] : [];
+          const architect = parked ? [] : [card];
+          if (withFault && fault === "duplicate") {
+            if (parked) ctrl.push(controller);
+            else architect.push(card);
+          }
+          if (withFault && fault === "other recipient") {
+            if (parked) architect.push(card);
+            else ctrl.push(controller);
+          }
+          const reply = withFault && fault === "missing answer" ? "" : answer;
+          return read(
+            `questions_file=${shq(liveQuestions)}
+a6_audit_decision_exchange comment-a6 ${shq(decision.text)} ${parked ? "controller" : "architect"} ${shq(JSON.stringify(ctrl))} ${shq(JSON.stringify(architect))} ${shq(reply)} a6-tester-decision`
+          ).code;
+        };
+        expect(check(true)).toBe(1);
+        expect(check(false)).toBe(0);
+      });
+    }
+  }
+
   for (const leg of ["first-call", "accepted-write"] as const) {
-    test(`A7 ${leg} ordering rejects worker resume before the RPC returns`, () => {
+    test(`A7 ${leg} ordering requires confirmed Oh My Pi exit before worker resume`, () => {
       const question = `question-${leg}`;
       const session = `session-${leg}`;
       const claim = `claim-${leg}`;
@@ -5736,6 +5958,15 @@ a7_worker_received_write implementer ${shq(marker)} ${shq(JSON.stringify(argv))}
         fault: "ended",
         detail: "the daemon ended the answer (Engine.End)",
       };
+      const exited = {
+        msg: "answers: RPC child exited",
+        question,
+        session,
+        child_kind: "omp",
+        pid: 4242,
+        process_start_ticks: "708496",
+        exit_status: 0,
+      };
       const resume =
         leg === "first-call"
           ? { msg: "tmux runtime: resuming a recorded OMP session", claim, session: file }
@@ -5749,33 +5980,46 @@ a7_worker_received_write implementer ${shq(marker)} ${shq(JSON.stringify(argv))}
       const forwarded = { msg: "answers: question", question, session, state: "forwarded" };
       const check = (...entries: object[]) =>
         run(
-          `a7_resume_order ${shq(JSON.stringify(entries))} ${shq(question)} ${shq(session)} ${shq(claim)} ${shq(file)}`
+          `a7_resume_order ${shq(JSON.stringify(entries))} ${shq(question)} ${shq(session)} ${shq(claim)} ${shq(file)} 4242 708496`
         ).code;
       // An early runtime resume is wrong even when the success log and the eventual forward
       // both come after the answer returned. An earlier launch before this question is irrelevant.
-      expect(check(generating, ...accepted, resume, returned, launched, forwarded)).toBe(1);
-      expect(check(generating, ...accepted, resume, launched, returned, forwarded)).toBe(1);
-      expect(check(generating, ...accepted, returned, launched, forwarded)).toBe(1);
-      expect(check(generating, ...accepted, returned, resume, forwarded)).toBe(1);
+      expect(check(generating, ...accepted, exited, resume, returned, launched, forwarded)).toBe(1);
+      expect(check(generating, ...accepted, exited, resume, launched, returned, forwarded)).toBe(1);
+      expect(check(generating, ...accepted, exited, returned, launched, forwarded)).toBe(1);
+      expect(check(generating, ...accepted, exited, returned, resume, forwarded)).toBe(1);
+      // A logical end was logged on time, but the same child had not exited at launch.
+      expect(check(generating, ...accepted, returned, resume, launched, exited, forwarded)).toBe(1);
+      expect(check(generating, ...accepted, returned, resume, launched, forwarded)).toBe(1);
+      expect(check(generating, ...accepted, { ...exited, child_kind: "relay" }, returned, resume, launched, forwarded)).toBe(1);
+      expect(check(generating, ...accepted, { ...exited, question: "other" }, returned, resume, launched, forwarded)).toBe(1);
+      for (const differentChild of [
+        { ...exited, pid: 4243 },
+        { ...exited, process_start_ticks: "708497" },
+        { ...exited, process_start_ticks: "" },
+      ]) {
+        expect(check(generating, ...accepted, differentChild, returned, resume, launched, forwarded)).toBe(1);
+      }
       expect(
-        check(generating, ...accepted, { ...returned, question: "other" }, resume, launched)
+        check(generating, ...accepted, exited, { ...returned, question: "other" }, resume, launched)
       ).toBe(1);
       expect(
         check(
           generating,
           ...accepted,
+          exited,
           { ...returned, detail: "the daemon stopped (Engine.Close)" },
           resume,
           launched
         )
       ).toBe(1);
       expect(
-        check(generating, ...accepted, returned, { ...resume, claim: "other" }, launched)
+        check(generating, ...accepted, exited, returned, { ...resume, claim: "other" }, launched)
       ).toBe(1);
       expect(
-        check(generating, ...accepted, returned, { ...resume, session: "other" }, launched)
+        check(generating, ...accepted, exited, returned, { ...resume, session: "other" }, launched)
       ).toBe(1);
-      expect(check(launched, generating, ...accepted, returned, resume, launched, forwarded)).toBe(
+      expect(check(launched, generating, ...accepted, exited, returned, resume, launched, forwarded)).toBe(
         0
       );
     });
