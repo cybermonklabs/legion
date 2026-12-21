@@ -280,6 +280,63 @@ func restartAttester(t *testing.T, rig *waitRig, merged bool) {
 	joinEnds(t, rig.pool, rig.engine, waitRoot, "r")
 }
 
+// The tester's pass enters the restarted attester's second step without ending m's verifying.
+// A request for changes at that step must still hold the passed input instead of returning it.
+func TestARejectionAfterARestartedAttesterAdvancesStillHoldsItsInput(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		merged bool
+	}{
+		{name: "m verifies", merged: true},
+		{name: "control: m's pull request still open"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, gen := walkedAttesterBesideA(t, tc.merged, []string{"tester", "reviewer"}, []claim.Agent{"test-r", "rev-r"})
+			apply := applyFactsRaw(t, rig.pool, rig.engine)
+			if tc.merged {
+				mustTake(t, "the read of m's checks", apply("read-checks", passingRead(waitRoot, gen)))
+				if check := productionCheck(t, rig.pool, waitRoot); check == nil || !check.Open() {
+					t.Fatalf("production check before restarting r = %+v, want open", check)
+				}
+			}
+			restartAttester(t, rig, tc.merged)
+			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleTester)
+			test := completedBy(t, waitRoot, claim.RoleTester, "test-r", "r", "pass")
+			test.Generation, test.Commit, test.HandoffRecord = gen, "head-r", "r-tested"
+			test.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleTester).Entry.Entry
+			mustTake(t, "r's passing test at its first step", apply("r-tested", test))
+			tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
+			assertTask(t, tasks, "r", record.TaskRunning, stepPlace(2))
+			assertTask(t, tasks, "a", record.TaskPassed, stepPlace(1))
+			if tc.merged && rig.issue(waitRoot).OwnState != record.IssueVerifying {
+				t.Error("the move from r's testing to its review ended m's verifying")
+			}
+			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
+			before := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
+			mustTake(t, "the request for changes at r's second step", apply("r-rejected", intake.PullRequestReview{
+				Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
+				Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review.",
+			}))
+			tasks = tasksOf(t, rig.pool, rig.engine, waitRoot)
+			a := tasks["a"]
+			starts := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
+			if !tc.merged {
+				if a.State != record.TaskRunning || a.Place != stepPlace(1) || a.Counts.Pass != 1 || starts != before+1 {
+					t.Fatalf("with nothing verifying, a is %s at %+v, pass %d, with %d starts after %d; want it returned to step 1",
+						a.State, a.Place, a.Counts.Pass, starts, before)
+				}
+				return
+			}
+			if a.State != record.TaskPassed || a.StepWait != record.StepWaitVerifying || a.Counts.Pass != 0 || starts != before {
+				t.Fatalf("while m verifies, a is %s waiting for %q, pass %d, with %d starts after %d; want it held passed with no new start",
+					a.State, a.StepWait, a.Counts.Pass, starts, before)
+			}
+		})
+	}
+}
+
 // The control of TestARestartedReviewerWhileATaskVerifiesReturnsNoInput: a person's todo on a root
 // whose one task the owner stopped at testing (stoppedAtTesting), where nothing verifies. The
 // restart leaves the own state the move writes, none, as it does today, and the issue stands at
@@ -446,15 +503,23 @@ func TestARejectionOnTheAttestationFixtureReturnsNoInputWhileATaskVerifies(t *te
 // holding a at head-a and its pass of a at head-a (walkedMergeBesideTasks). Where merged, m's own
 // pull request merges and its retro reports, so m verifies.
 func walkedReviewerBesideA(t *testing.T, merged bool) (*waitRig, uint64) {
+	return walkedAttesterBesideA(t, merged, []string{"reviewer"}, []claim.Agent{"rev-r"})
+}
+
+func walkedAttesterBesideA(t *testing.T, merged bool, steps []string, agents []claim.Agent) (*waitRig, uint64) {
 	t.Helper()
 	rig, retroClaim, gen := walkedMergeBesideTasks(t, []planTask{
 		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		{id: "r", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-r"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+		{id: "r", steps: steps, agents: agents, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(len(steps))},
 	}, []string{"r"},
 		record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
 			Branch: claim.IssueBranch(waitRoot) + ".a", Base: "main", HeadSHA: "head-a", Failing: []string{}},
 		record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 45,
 			Branch: claim.IssueBranch(waitRoot) + ".r", Base: "main", HeadSHA: "head-r", Failing: []string{}})
+	for pos := 2; pos <= len(steps); pos++ {
+		seedRunAt(t, rig.pool, waitRoot, gen, record.StepPlace{Task: "r", Kind: record.PlaceStep, Place: pos},
+			agentClaim(t, waitRoot, agents[pos-1]), record.RunEntry{Entry: 1}, stepClock.Add(-time.Hour), false)
+	}
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		ctx, store := t.Context(), record.NewStore()
 		if err := store.SetJoinedHeads(ctx, tx, waitRoot, gen, "r", "head-r", map[string]string{"a": "head-a"}); err != nil {
