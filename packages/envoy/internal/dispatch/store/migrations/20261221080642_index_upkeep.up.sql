@@ -1,4 +1,4 @@
--- 20261221014600_index_upkeep.up.sql: the record of the server's index upkeep (indexupkeep), the
+-- 20261221080642_index_upkeep.up.sql: the record of the server's index upkeep (indexupkeep), the
 -- loop that rebuilds each HNSW index of each table its setting names and then runs one vacuum with
 -- index cleanup of that table.
 --
