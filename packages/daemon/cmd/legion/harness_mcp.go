@@ -1,21 +1,20 @@
 package main
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/pgdsn"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -39,11 +38,12 @@ func newHarnessMCPListCommand(stdout, stderr io.Writer) *cobra.Command {
 		Short: "connect to each MCP server of a harness configuration from this host, print its placement, protocol, status and tools, and exit 1 when one is unavailable",
 		Args:  noArguments,
 	}
-	var config, workspace string
-	cmd.Flags().StringVar(&config, "config", "", "the harness configuration file whose harness.extensions.mcp_servers are listed")
+	var sources harnessBundleSources
+	var workspace string
+	sources.register(cmd)
 	cmd.Flags().StringVar(&workspace, "workspace", "", "the workspace a stdio server starts in, as beside an executor; this directory when empty")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
-		return runHarnessMCPList(ctx, config, workspace, stdout, stderr)
+		return runHarnessMCPList(ctx, sources, workspace, stdout, stderr)
 	})
 	return cmd
 }
@@ -66,48 +66,13 @@ func newHarnessMCPLoginCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-// harnessMCPConfig is the part of a harness configuration file the mcp commands read.
-type harnessMCPConfig struct {
-	Harness struct {
-		PostgresDSNFile string `yaml:"postgres_dsn_file"`
-		Extensions      struct {
-			MCPServers map[string]any `yaml:"mcp_servers"`
-		} `yaml:"extensions"`
-	} `yaml:"harness"`
-}
-
-// readHarnessMCPConfig is the configuration file at path and the specs of its
-// harness.extensions.mcp_servers, the deployment's own.
-func readHarnessMCPConfig(path string) (harnessMCPConfig, []mcpclient.ServerSpec, error) {
-	var config harnessMCPConfig
-	if path == "" {
-		return config, nil, fmt.Errorf("--config names no file")
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return config, nil, err
-	}
-	if err := yaml.Unmarshal(raw, &config); err != nil {
-		return config, nil, fmt.Errorf("%s: %v", path, err)
-	}
-	object, err := json.Marshal(config.Harness.Extensions.MCPServers)
-	if err != nil {
-		return config, nil, fmt.Errorf("%s: harness.extensions.mcp_servers: %v", path, err)
-	}
-	specs, err := mcpclient.ParseServers(hooks.Source{Kind: hooks.SourceDeployment, Name: hooks.SourceDeployment}, object)
-	if err != nil {
-		return config, nil, fmt.Errorf("%s: harness.extensions.mcp_servers: %v", path, err)
-	}
-	return config, specs, nil
-}
-
 // harnessTokens is the token store of the harness database the configuration names, through the
 // login its DSN file holds, and how to close it.
-func harnessTokens(ctx context.Context, config harnessMCPConfig) (mcpclient.TokenStore, func(), error) {
-	if config.Harness.PostgresDSNFile == "" {
+func harnessTokens(ctx context.Context, dsnFile string) (mcpclient.TokenStore, func(), error) {
+	if dsnFile == "" {
 		return nil, nil, fmt.Errorf("%s is not set", sessionlog.DSNSetting)
 	}
-	raw, err := os.ReadFile(config.Harness.PostgresDSNFile)
+	raw, err := os.ReadFile(dsnFile)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", sessionlog.DSNSetting, err)
 	}
@@ -119,24 +84,31 @@ func harnessTokens(ctx context.Context, config harnessMCPConfig) (mcpclient.Toke
 	return mcpclient.NewPGTokenStore(pool), pool.Close, nil
 }
 
-func runHarnessMCPList(ctx context.Context, configPath, workspace string, stdout, stderr io.Writer) int {
+func runHarnessMCPList(ctx context.Context, sources harnessBundleSources, workspace string, stdout, stderr io.Writer) int {
 	fail := func(format string, a ...any) int {
 		fmt.Fprintf(stderr, "legion harness mcp list: "+format+"\n", a...)
 		return 1
 	}
-	config, specs, err := readHarnessMCPConfig(configPath)
-	if err != nil {
-		return fail("%v", err)
-	}
 	if workspace == "" {
+		var err error
 		if workspace, err = os.Getwd(); err != nil {
 			return fail("%v", err)
 		}
 	}
+	cfg, err := sources.loadConfig(workspace)
+	if err != nil {
+		return fail("%v", err)
+	}
+	ext, err := sources.resolve(cfg, workspace)
+	if err != nil {
+		return fail("%v", err)
+	}
+	specs := ext.MCPServers
+	slices.SortFunc(specs, func(a, b mcpclient.ServerSpec) int { return cmp.Compare(a.Name, b.Name) })
 	var o mcpclient.Options
 	for _, s := range specs {
-		if s.Auth == mcpclient.AuthOAuth && config.Harness.PostgresDSNFile != "" {
-			tokens, closeTokens, err := harnessTokens(ctx, config)
+		if s.Auth == mcpclient.AuthOAuth && cfg.PostgresDSNFile != "" {
+			tokens, closeTokens, err := harnessTokens(ctx, cfg.PostgresDSNFile)
 			if err != nil {
 				return fail("%v", err)
 			}
@@ -174,10 +146,16 @@ func runHarnessMCPLogin(ctx context.Context, configPath, server string, noBrowse
 		fmt.Fprintf(stderr, "legion harness mcp login: "+format+"\n", a...)
 		return 1
 	}
-	config, specs, err := readHarnessMCPConfig(configPath)
+	sources := harnessBundleSources{config: configPath}
+	cfg, err := sources.loadConfig("")
 	if err != nil {
 		return fail("%v", err)
 	}
+	ext, err := sources.resolve(cfg, "")
+	if err != nil {
+		return fail("%v", err)
+	}
+	specs := ext.MCPServers
 	var spec *mcpclient.ServerSpec
 	for i := range specs {
 		if specs[i].Name == server {
@@ -190,7 +168,7 @@ func runHarnessMCPLogin(ctx context.Context, configPath, server string, noBrowse
 	if spec.Auth != mcpclient.AuthOAuth {
 		return fail("%s is not a server of auth oauth", server)
 	}
-	tokens, closeTokens, err := harnessTokens(ctx, config)
+	tokens, closeTokens, err := harnessTokens(ctx, cfg.PostgresDSNFile)
 	if err != nil {
 		return fail("%v", err)
 	}

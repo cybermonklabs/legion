@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
 )
@@ -28,7 +27,8 @@ func newHarnessHooksCommand(stdout, stderr io.Writer) *cobra.Command {
 }
 
 type harnessHooksFlags struct {
-	config, event, tool, input, source, cwd, agent string
+	sources                                harnessBundleSources
+	event, tool, input, source, cwd, agent string
 }
 
 // newHarnessHooksRunCommand is `legion harness hooks run`: the hooks a session would run at one
@@ -40,7 +40,7 @@ func newHarnessHooksRunCommand(stdout, stderr io.Writer) *cobra.Command {
 		Args:  noArguments,
 	}
 	var f harnessHooksFlags
-	cmd.Flags().StringVar(&f.config, "config", "", "the harness configuration file whose harness.extensions.hooks run")
+	f.sources.register(cmd)
 	cmd.Flags().StringVar(&f.event, "event", "", "the event: "+eventNames())
 	cmd.Flags().StringVar(&f.tool, "tool", "", "the harness tool a PreToolUse or PostToolUse call is of (bash, read, write, edit, apply_patch, task, notes, history, or an MCP tool's mcp__<server>__<tool>)")
 	cmd.Flags().StringVar(&f.input, "input", "{}", "the call's arguments, as the harness tool takes them (JSON)")
@@ -59,15 +59,6 @@ func eventNames() string {
 		names[i] = string(ev)
 	}
 	return strings.Join(names, ", ")
-}
-
-// harnessHooksConfig is the part of a harness configuration file the command reads.
-type harnessHooksConfig struct {
-	Harness struct {
-		Extensions struct {
-			Hooks map[string]any `yaml:"hooks"`
-		} `yaml:"extensions"`
-	} `yaml:"harness"`
 }
 
 // harnessHookLine is one hook's line of the command's output.
@@ -112,18 +103,20 @@ func runHarnessHooks(ctx context.Context, f harnessHooksFlags, stdout, stderr io
 	if !slices.Contains(sessionStartSources, f.source) {
 		return fail("--source %q is none of %s", f.source, strings.Join(sessionStartSources, ", "))
 	}
-	if f.config == "" {
-		return fail("--config names no file")
-	}
-	specs, err := harnessConfigHooks(f.config)
-	if err != nil {
-		return fail("%v", err)
-	}
 	cwd := f.cwd
 	if cwd == "" {
+		var err error
 		if cwd, err = os.Getwd(); err != nil {
 			return fail("%v", err)
 		}
+	}
+	cfg, err := f.sources.loadConfig(cwd)
+	if err != nil {
+		return fail("%v", err)
+	}
+	ext, err := f.sources.resolve(cfg, cwd)
+	if err != nil {
+		return fail("%v", err)
 	}
 	session := uuid.New()
 	in := hooks.InputCtx{Session: session, Root: session, Agent: f.agent, Turn: 1, Tools: hooks.BuiltinTools(), Cwd: cwd, Source: f.source}
@@ -142,7 +135,7 @@ func runHarnessHooks(ctx context.Context, f harnessHooksFlags, stdout, stderr io
 	}
 	input := hooks.Input(ev, in)
 	var decisions []hooks.Decision
-	for _, s := range hooks.Match(specs, ev, subject) {
+	for _, s := range hooks.Match(ext.Hooks, ev, subject) {
 		env := hooks.Env{ProjectDir: cwd, PluginRoot: s.Source.Root, PluginData: s.Source.DataDir, Session: session, Root: session, HookID: s.ID}
 		out := hooks.Run(ctx, s, input, env, cwd, nil)
 		d := hooks.Parse(ev, s, out)
@@ -164,28 +157,6 @@ func runHarnessHooks(ctx context.Context, f harnessHooksFlags, stdout, stderr io
 		return 2
 	}
 	return 0
-}
-
-// harnessConfigHooks is the hook specs of the configuration file at path: its
-// harness.extensions.hooks, the deployment's own.
-func harnessConfigHooks(path string) ([]hooks.Spec, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var config harnessHooksConfig
-	if err := yaml.Unmarshal(raw, &config); err != nil {
-		return nil, fmt.Errorf("%s: %v", path, err)
-	}
-	object, err := json.Marshal(config.Harness.Extensions.Hooks)
-	if err != nil {
-		return nil, fmt.Errorf("%s: harness.extensions.hooks: %v", path, err)
-	}
-	specs, err := hooks.ParseHooks(hooks.Source{Kind: hooks.SourceDeployment, Name: hooks.SourceDeployment}, object)
-	if err != nil {
-		return nil, fmt.Errorf("%s: harness.extensions.hooks: %v", path, err)
-	}
-	return specs, nil
 }
 
 func printJSONLine(w io.Writer, v any) error {
