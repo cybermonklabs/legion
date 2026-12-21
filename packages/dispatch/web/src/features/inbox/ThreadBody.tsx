@@ -18,7 +18,7 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { type QueryClient, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { agentMessagesQuery, issueQuery } from "../../api/queries";
@@ -33,9 +33,9 @@ import type {
   MyReplyThreadRow,
   OpenAskOwner,
 } from "../../api/types";
+import { afterComponents } from "../../components/after-components";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
-import { compareTimestamps } from "../../lib/timestamps";
 import {
   badgePrimary,
   quoteAccentBorder,
@@ -55,9 +55,8 @@ import { AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
-import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
+import type { ComposerOwner } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
-import { rootOf } from "../conversation/conversation-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
@@ -131,7 +130,7 @@ function ThreadQuote({ thread }: { thread: MyReplyRow }): ReactNode {
   );
 }
 
-function ThreadTurnView({
+const ThreadTurnView = memo(function ThreadTurnView({
   first,
   threadOn,
   turn,
@@ -179,6 +178,41 @@ function ThreadTurnView({
       {turn.note}
     </div>
   );
+});
+
+/** A long fold need not mount every Markdown body in the click's task. The button changes
+ *  immediately, and each frame lets the reader see and use the thread while the fold fills. */
+const EARLIER_REPLIES_PER_FRAME = 16;
+
+function ThreadEarlierReplies({
+  folded,
+  turnView,
+}: {
+  folded: readonly ThreadTurn[];
+  turnView: (turn: ThreadTurn) => ReactNode;
+}): ReactNode {
+  const [drawn, setDrawn] = useState<number | null>(null);
+  const total = folded.length;
+  useEffect(() => {
+    if (drawn === null || drawn >= total) return;
+    return afterComponents(() => {
+      setDrawn((current) =>
+        current === drawn ? Math.min(drawn + EARLIER_REPLIES_PER_FRAME, total) : current
+      );
+    });
+  }, [drawn, total]);
+  return (
+    <EarlierReplies
+      count={total}
+      onToggle={() => setDrawn((current) => (current === null ? 0 : null))}
+      open={drawn !== null}
+      replies={(id) => (
+        <div aria-busy={(drawn ?? 0) < total} className="space-y-2" id={id}>
+          {folded.slice(0, drawn ?? 0).map(turnView)}
+        </div>
+      )}
+    />
+  );
 }
 
 /**
@@ -214,7 +248,6 @@ function ThreadTurns({
   unread: ReadonlySet<string>;
 }): ReactNode {
   const [order] = useThreadOrder();
-  const [showEarlier, setShowEarlier] = useState(false);
   const firstUnread = useRef<HTMLDivElement>(null);
   const { composerFirst, folded, shown } = threadLayout({
     collapse: true,
@@ -256,18 +289,7 @@ function ThreadTurns({
   );
   // The fold and what it holds are one block, drawn furthest from the newest message: under the
   // root in Oldest first, at the foot of the thread in Newest first (`thread-layout.ts`).
-  const fold = (
-    <EarlierReplies
-      count={folded.length}
-      onToggle={() => setShowEarlier(!showEarlier)}
-      open={showEarlier}
-      replies={(id) => (
-        <div className="space-y-2" id={id}>
-          {folded.map(turnView)}
-        </div>
-      )}
-    />
-  );
+  const fold = <ThreadEarlierReplies folded={folded} key="earlier-replies" turnView={turnView} />;
   return (
     <div className="mt-2 space-y-2" data-inbox-thread={threadId}>
       {root === undefined ? null : turnView(root)}
@@ -436,53 +458,27 @@ function CommentThreadBody({
   );
   const issueKey = owner.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
-  // The reads the issue's Conversation and the document's margin already hold, under their own
-  // keys: the same request, shared rather than made a second time.
-  const commentsKey = commentListKey(owner);
-  const timing = useInboxOpenRead(
-    commentsKey,
-    owner.kind === "issue"
-      ? DISPATCH_TIMING_GET_ROUTES.issueComments
-      : DISPATCH_TIMING_GET_ROUTES.artifactComments
-  );
+  const commentsKey = ["comment", thread.thread_id];
+  const timing = useInboxOpenRead(commentsKey, DISPATCH_TIMING_GET_ROUTES.comment);
   const comments = useQuery({
     queryKey: commentsKey,
-    queryFn: () =>
-      timing.read((press) =>
-        owner.kind === "issue"
-          ? api.listComments(owner.issueKey, undefined, press)
-          : api.listArtifactComments(owner.artifactId, press)
-      ),
+    queryFn: ({ signal }) =>
+      timing.read((press) => api.getComment(thread.thread_id, press, signal)),
   });
-  useInboxOpenResult(
-    timing.open,
-    comments.isSuccess &&
-      timing.open !== undefined &&
-      comments.data.some((comment) => comment.id === thread.thread_id)
-      ? comments.data
-      : undefined,
-    thread.thread_id
+  useInboxOpenResult(timing.open, comments.data, thread.thread_id);
+  const replies = useMemo(
+    () => (comments.data?.replies ?? []).map(commentTurn),
+    [comments.data?.replies]
   );
   if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (comments.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
-  const byId = new Map(comments.data.map((comment) => [comment.id, comment]));
-  const root = byId.get(thread.thread_id);
-  const replies = comments.data
-    .filter(
-      (comment) => comment.id !== thread.thread_id && rootOf(byId, comment).id === thread.thread_id
-    )
-    .sort(
-      (left, right) =>
-        compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)
-    )
-    .map(commentTurn);
-  const rootTurn = root === undefined ? undefined : commentTurn(root);
+  const root = comments.data.comment;
   return (
     <QuotableReplyThread
       composer={
-        root === undefined ? null : postDeletion(root) !== null ? (
+        postDeletion(root) !== null ? (
           // A root its author deleted takes no reply (`409 POST_DELETED`), so the thread draws no
           // box under it, as the margin's card draws no reply composer there: a reply the reader
           // kept for it is drawn itself, with Discard my draft (`KeptReplyToDeleted`).
@@ -519,7 +515,7 @@ function CommentThreadBody({
       markNewest={markNewest}
       openAtFirstUnread={openAtFirstUnread}
       replies={replies}
-      root={rootTurn}
+      root={commentTurn(root)}
       sending={sending}
       thread={thread}
     />

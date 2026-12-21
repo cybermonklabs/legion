@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, expect, spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { holdFrames } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
@@ -51,6 +52,12 @@ afterEach(() => {
 
 function spy<K extends keyof typeof api>(name: K, value: unknown): void {
   restores.push(spyOn(api, name).mockResolvedValue(value as never));
+}
+
+function serveCommentThread([comment, ...replies]: [Comment, ...Comment[]]) {
+  const read = spyOn(api, "getComment").mockResolvedValue({ comment, replies });
+  restores.push(read);
+  return read;
 }
 
 function listed(agents: Agent[]): void {
@@ -183,7 +190,7 @@ function readingColumn(): HTMLElement {
 
 test("a thread opened at its first unread message is the page's own move", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("listComments", [
+  serveCommentThread([
     comment("comment-1", "The retry budget is too small."),
     comment("comment-2", "Agreed.", {
       author: { id: "bob", kind: "user" },
@@ -403,7 +410,7 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
   // (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("listComments", [
+  serveCommentThread([
     comment("comment-1", "The retry budget is too small."),
     comment("comment-2", "Agreed.", {
       author: { id: "bob", kind: "user" },
@@ -446,7 +453,7 @@ function turnHeads(body: HTMLElement): string[] {
 // is on, as a link named by the issue's key and then its title, which shows its title on hover.
 test("a comment thread on an issue heads each turn with the author, on, the issue's key and the time", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("listComments", [
+  serveCommentThread([
     comment("comment-1", "The retry budget is too small."),
     comment("comment-2", "Agreed.", {
       author: { id: "bob", kind: "user" },
@@ -473,7 +480,7 @@ test("a comment thread on an issue heads each turn with the author, on, the issu
 });
 
 test("a comment thread on a project document heads each turn with the document's name", async () => {
-  spy("listArtifactComments", [
+  serveCommentThread([
     comment("comment-1", "The replay window is too short.", {
       artifact_id: "artifact-1",
       issue_key: null,
@@ -634,7 +641,7 @@ test("an inbox thread marks an edited message and reads a deleted one as deleted
 // draft in the field (MentionComposer's `standing`).
 test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("listComments", [comment("comment-1", "The retry budget is too small.")]);
+  serveCommentThread([comment("comment-1", "The retry budget is too small.")]);
   renderCard(commentRow());
   const thread = await screen.findByTestId("inbox-thread-comment");
   await waitFor(() =>
@@ -663,23 +670,21 @@ test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () =>
 test("a comment thread whose root is deleted draws no box, and keeps the reply typed there", async () => {
   const user = userEvent.setup();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  const listComments = spyOn(api, "listComments").mockResolvedValue([
-    comment("comment-1", "The retry budget is too small."),
-  ]);
-  restores.push(listComments);
+  const readThread = serveCommentThread([comment("comment-1", "The retry budget is too small.")]);
   const client = renderCard(commentRow());
   const thread = await screen.findByTestId("inbox-thread-comment");
   const typed = "Raise it to five.";
   await user.click(await within(thread).findByRole("textbox", { name: "Reply" }));
   await user.paste(typed);
 
-  listComments.mockResolvedValue([
-    comment("comment-1", "", {
+  readThread.mockResolvedValue({
+    comment: comment("comment-1", "", {
       deleted_at: "2026-10-12T02:00:00Z",
       deleted_by: { id: "alice", kind: "user" },
     }),
-  ]);
-  await act(() => client.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
+    replies: [],
+  });
+  await act(() => client.invalidateQueries({ queryKey: ["comment", "comment-1"] }));
   await waitFor(() => expect(thread.textContent).toContain("Deleted by alice"));
   const deleted = {
     box: within(thread).queryByRole("form", { name: "Comment composer" }) !== null,
@@ -993,6 +998,94 @@ test("a selection in an Agent card's turns offers Quote reply and q puts it in t
   expect(document.activeElement).toBe(composer);
 });
 
+test("an Inbox comment item reads its own thread, not the issue's comments", async () => {
+  const root = comment("comment-1", "Only this discussion.");
+  const reply = comment("comment-2", "A reply in this discussion.", {
+    created_at: "2026-10-12T01:00:00Z",
+    reply_to: root.id,
+  });
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const wide = spyOn(api, "listComments").mockResolvedValue([root, reply]);
+  const thread = spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [reply] });
+  restores.push(wide, thread);
+  renderCard(commentRow());
+  expect(await screen.findByText(reply.body)).toBeTruthy();
+  expect(wide).not.toHaveBeenCalled();
+  expect(thread.mock.calls[0]?.[0]).toBe(root.id);
+});
+
+test("the last Inbox observer leaving a pending comment thread aborts its read", async () => {
+  const started = Promise.withResolvers<AbortSignal | undefined>();
+  const pending = Promise.withResolvers<{ comment: Comment; replies: Comment[] }>();
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  restores.push(
+    spyOn(api, "getComment").mockImplementation((_id, _press, signal) => {
+      started.resolve(signal);
+      return pending.promise;
+    })
+  );
+  try {
+    const client = renderCard(commentRow());
+    const second = new QueryObserver(client, {
+      queryKey: ["comment", "comment-1"],
+      queryFn: ({ signal }) => api.getComment("comment-1", undefined, signal),
+    });
+    const stop = second.subscribe(() => {});
+    let signal: AbortSignal | undefined;
+    try {
+      await act(async () => {
+        signal = await started.promise;
+      });
+      expect(signal).toBeInstanceOf(AbortSignal);
+      cleanup();
+      expect(signal?.aborted).toBe(false);
+    } finally {
+      stop();
+    }
+    expect(signal?.aborted).toBe(true);
+  } finally {
+    await act(async () =>
+      pending.resolve({ comment: comment("comment-1", "Question"), replies: [] })
+    );
+  }
+});
+
+test("opening earlier Inbox replies updates the button before drawing the replies", async () => {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  serveCommentThread([
+    comment("comment-1", "The question."),
+    comment("comment-2", "Earlier answer.", {
+      created_at: "2026-10-12T00:15:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-middle", "Middle answer.", {
+      created_at: "2026-10-12T00:45:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-3", "Newest answer.", {
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  renderCard(commentRow());
+  const disclosure = await screen.findByRole("button", { name: "Show 1 earlier reply" });
+  const releaseFrame = holdFrames();
+  try {
+    act(() => {
+      disclosure.focus();
+      disclosure.click();
+    });
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    expect(disclosure).toHaveFocus();
+    expect(screen.queryByText("Earlier answer.")).toBeNull();
+    expect(screen.getByText("Newest answer.")).toBeTruthy();
+  } finally {
+    await releaseFrame();
+  }
+  expect(await screen.findByText("Earlier answer.")).toBeTruthy();
+  expect(disclosure).toHaveFocus();
+});
+
 // The reading pane's thread opens at its first unread reply under Oldest first. An order picked
 // while it is open reorders it where it stands: the pick back to Oldest first does not scroll to
 // that reply again.
@@ -1005,7 +1098,7 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
       created_at: `2026-10-12T0${hour}:00:00Z`,
       reply_to: "comment-1",
     });
-  spy("listComments", [
+  serveCommentThread([
     comment("comment-1", "The retry budget is too small."),
     reply("comment-2", "First reply.", 1),
     reply("comment-3", "Second reply.", 2),
@@ -1080,6 +1173,14 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
     // Both orders came after the thread opened, and neither scrolled it: the column stands where
     // the reader left it.
     expect(column.scrollTop).toBe(0);
+
+    await user.click(screen.getByRole("button", { name: "Show 2 earlier replies" }));
+    await waitFor(() =>
+      expect(turns()).toEqual(["comment-1", "comment-2", "comment-3", "comment-4", "comment-5"])
+    );
+    await user.click(screen.getByRole("button", { name: "Newest first" }));
+    expect(screen.getByRole("button", { name: "Show fewer replies" })).toBeTruthy();
+    expect(turns()).toEqual(["comment-1", "comment-5", "comment-4", "comment-3", "comment-2"]);
   } finally {
     cleanup();
     column.remove();
