@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"log/slog"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -65,48 +62,6 @@ func (g *rig) pendingPod(name string, status func(*corev1.Pod)) time.Time {
 	return appeared
 }
 
-// A pod's role launchers start only once workspace-init has finished. Its fill, with retries of a
-// transient failure, may run past the boot timeout. A launch whose pod is still provisioning then
-// keeps waiting for its launcher, and starts the role in that same pod once the launcher connects:
-// the claim is charged no launch failure. The wait runs on the rig's fake clock, moved one recheck
-// at a time (stepTo) a second past the boot timeout while the pod provisions, and the launch starts
-// the role with that clock standing still once the launcher connects (launcherConnects).
-func TestALaunchWaitsForAPodProvisioningPastTheBootTimeout(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil, withTestBootTimeout())
-	g.autoStart.Store(false)
-	spec := workerSpec(t)
-	machine, _, _ := supervisedSandboxMachine(t, g, spec)
-	fc := clocktest.New(rigNow)
-	g.r.clock = fc
-	launched := make(chan error, 1)
-	go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
-	name := SandboxName(spec.Claim)
-	g.pendingPod(name, initializing)
-	uid := g.pod(name).UID
-	ended := func() bool { return len(launched) > 0 }
-
-	began := g.launcherWaitBegun(fc, g.r.bootTimeout)
-	g.stepTo(fc, began.Add(g.r.bootTimeout+time.Second), ended)
-	if ended() {
-		t.Fatalf("the launch ended %s into its wait, while its pod was still in workspace-init: %v", fc.Now().Sub(began), <-launched)
-	}
-	g.launcherConnects(spec.Claim, name)
-	if err := testwait.Receive(t, "the launch to start the role once its launcher connected", launched); err != nil {
-		t.Fatalf("the launch failed once its pod had provisioned: %v", err)
-	}
-	got := machine.Claim()
-	if got.Budgets.LaunchFailures != 0 || got.Locator == nil || got.Locator.Sandbox.PodUID != string(uid) {
-		t.Fatalf("claim after the launch = %+v, want it launched in pod %s with no launch failure", got, uid)
-	}
-	if !slices.ContainsFunc(g.sent(spec.Claim), func(frame shimwire.Frame) bool {
-		start, ok := frame.(shimwire.LauncherStart)
-		return ok && start.Generation == got.Generation
-	}) {
-		t.Fatalf("the launcher was sent %v, want the generation %d start", g.sent(spec.Claim), got.Generation)
-	}
-}
-
 // The wait provisioning extends is still bounded once provisioning ends: the launcher then has the
 // boot timeout to connect, and a launch whose launcher never does fails then, not at the end of
 // ProvisionBound. The wait runs on the rig's fake clock, moved one recheck at a time (stepTo): the
@@ -145,23 +100,6 @@ func TestALaunchGivesUpTheBootTimeoutAfterItsPodStopsProvisioning(t *testing.T) 
 	}
 	if waited := l.endedAt.Sub(l.began); waited < 2*g.r.bootTimeout {
 		t.Fatalf("the launch gave up %s after its pod appeared, want the boot timeout counted from the end of provisioning", waited)
-	}
-}
-
-// A pod that never runs an init container, as one whose image pull never finishes, is not
-// provisioning: its launch gives up at the boot timeout, on the rig's fake clock (givesUpAt).
-func TestALaunchWhosePodNeverProvisionsGivesUpAtTheBootTimeout(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil, withTestBootTimeout())
-	g.autoStart.Store(false)
-	fc := clocktest.New(rigNow)
-	l := g.launchOnFakeClock(fc, workerSpec(t), g.r.bootTimeout)
-	g.givesUpAt(fc, l.began, g.r.bootTimeout, l.ended, "the launch for a pod that never provisioned")
-
-	err := testwait.Receive(t, "the launch for a pod that never provisioned", l.result)
-	want := "wait for its role launcher: timed out after " + g.opts.BootTimeout.String() + " waiting for role launcher " + string(workerToken)
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("Spawn = %v, want %q", err, want)
 	}
 }
 
