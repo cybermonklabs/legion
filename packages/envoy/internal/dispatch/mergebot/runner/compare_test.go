@@ -86,7 +86,8 @@ func TestNativeVerdictReproducesCiOk(t *testing.T) {
 
 // NativeVerdict judges each group route as ci.yaml's ci-ok does: only the merge bot's staging push
 // refuses an attempt after the first, since a merge group's failed jobs may run again in the same
-// run; and off the staging push, private-names is judged as every other needed job.
+// run; the staging push requires that private-names ran and succeeded; and elsewhere private-names
+// is judged as every other needed job.
 func TestNativeVerdictJudgesEachGroupRouteAsCiOkDoes(t *testing.T) {
 	asMergeGroup := func(n *NativeEvidence) {
 		n.Event = "merge_group"
@@ -114,6 +115,13 @@ func TestNativeVerdictJudgesEachGroupRouteAsCiOkDoes(t *testing.T) {
 				jobLeg(t, n, "private-names", "").Conclusion = "failure"
 			},
 			reason: "ci-ok: private-names ended failure",
+		},
+		{
+			// Skipped, since the rule for every other job passes a job that skipped itself while
+			// targets succeeded.
+			name:   "a staging push whose private-names skipped",
+			mutate: func(t *testing.T, n *NativeEvidence) { jobLeg(t, n, "private-names", "").Conclusion = "skipped" },
+			reason: `ci-ok: private-names ended "skipped" on the merge bot's staging push`,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -320,6 +328,40 @@ var controls = []struct {
 		},
 		reason: `ci-ok concluded "failure"`,
 		id:     "judge",
+	},
+	{
+		name: "the build graph's step concluded failure on a run whose ci.yaml has it",
+		run:  greenStaging,
+		native: func(t *testing.T, n *NativeEvidence) {
+			// As LoadNative reads a run whose own ci.yaml has the two graph steps after Set up Bazel:
+			// every test-arm64 leg lists them, and leg 1's write step failed.
+			const read, write = "Read whether this leg runs a test that reads the build graph", "Write the build graph for this leg's tests that read it"
+			legs := 0
+			for i := range n.Jobs {
+				job := &n.Jobs[i]
+				if job.Job != "test-arm64" {
+					continue
+				}
+				if slices.ContainsFunc(job.Steps, func(s NativeStep) bool { return s.Label == write }) {
+					t.Fatalf("the capture's ci.yaml already has %q", write)
+				}
+				at := slices.IndexFunc(job.Steps, func(s NativeStep) bool { return s.Label == "Set up Bazel" })
+				if at < 0 {
+					t.Fatalf("%s has no step \"Set up Bazel\"", job.name())
+				}
+				conclusion := "skipped"
+				if job.Leg == "1" {
+					conclusion = "failure"
+				}
+				job.Steps = slices.Insert(job.Steps, at+1, NativeStep{Label: read, Conclusion: "success"}, NativeStep{Label: write, Conclusion: conclusion})
+				legs++
+			}
+			if legs == 0 {
+				t.Fatal("the capture has no test-arm64 leg")
+			}
+		},
+		reason: "test-arm64 (1): check prepare failed",
+		id:     "prepare",
 	},
 }
 

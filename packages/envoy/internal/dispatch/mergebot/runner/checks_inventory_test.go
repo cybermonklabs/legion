@@ -161,43 +161,49 @@ func TestInventoryNamesAStaleEntry(t *testing.T) {
 }
 
 // Control: a step that continues on error on the group route cannot fail the group, so a copy of
-// ci.yaml whose test-arm64 graph-checks step gains continue-on-error: true fails the inventory,
-// naming the entry that still says the step fails the group.
+// ci.yaml where one test-arm64 step gains continue-on-error: true fails the inventory, naming the
+// entry that still says the step fails the group: a setup entry (NotNeeded) and an owed one.
 func TestInventoryNamesAnEntryThatFailsTheGroupOnAStepThatContinues(t *testing.T) {
 	text, err := os.ReadFile(ciYAML)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(text, &doc); err != nil {
-		t.Fatal(err)
-	}
-	const label = "Check the graph, its inputs, the image triggers and the Go test name lists"
-	steps := mappingValue(mappingValue(mappingValue(doc.Content[0], "jobs"), "test-arm64"), "steps")
-	if steps == nil || steps.Kind != yaml.SequenceNode {
-		t.Fatal("ci.yaml's test-arm64 has no steps list")
-	}
-	i := slices.IndexFunc(steps.Content, func(step *yaml.Node) bool {
-		name := mappingValue(step, "name")
-		return name != nil && name.Value == label
-	})
-	if i < 0 {
-		t.Fatalf("ci.yaml's test-arm64 has no step %q", label)
-	}
-	if mappingValue(steps.Content[i], "continue-on-error") != nil {
-		t.Fatalf("test-arm64's step %q already has continue-on-error", label)
-	}
-	steps.Content[i].Content = append(steps.Content[i].Content,
-		&yaml.Node{Kind: yaml.ScalarNode, Value: "continue-on-error"},
-		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
-	mutated, err := yaml.Marshal(&doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	problems := inventoryProblems(t, mutated)
-	want := fmt.Sprintf("test-arm64: step %q continues on error on the group route, yet its RequiredChecks entry graph-checks says it fails the group", label)
-	if !slices.Equal(problems, []string{want}) {
-		t.Fatalf("want only %q; problems:\n%s", want, strings.Join(problems, "\n"))
+	for _, row := range []struct{ label, id string }{
+		{"Set up Bazel for the graph checks", "setup"},
+		{"Check the graph, its inputs, the image triggers and the Go test name lists", "graph-checks"},
+	} {
+		t.Run(row.id, func(t *testing.T) {
+			var doc yaml.Node
+			if err := yaml.Unmarshal(text, &doc); err != nil {
+				t.Fatal(err)
+			}
+			steps := mappingValue(mappingValue(mappingValue(doc.Content[0], "jobs"), "test-arm64"), "steps")
+			if steps == nil || steps.Kind != yaml.SequenceNode {
+				t.Fatal("ci.yaml's test-arm64 has no steps list")
+			}
+			i := slices.IndexFunc(steps.Content, func(step *yaml.Node) bool {
+				name := mappingValue(step, "name")
+				return name != nil && name.Value == row.label
+			})
+			if i < 0 {
+				t.Fatalf("ci.yaml's test-arm64 has no step %q", row.label)
+			}
+			if mappingValue(steps.Content[i], "continue-on-error") != nil {
+				t.Fatalf("test-arm64's step %q already has continue-on-error", row.label)
+			}
+			steps.Content[i].Content = append(steps.Content[i].Content,
+				&yaml.Node{Kind: yaml.ScalarNode, Value: "continue-on-error"},
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
+			mutated, err := yaml.Marshal(&doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			problems := inventoryProblems(t, mutated)
+			want := fmt.Sprintf("test-arm64: step %q continues on error on the group route, yet its RequiredChecks entry %s says it fails the group", row.label, row.id)
+			if !slices.Equal(problems, []string{want}) {
+				t.Fatalf("want only %q; problems:\n%s", want, strings.Join(problems, "\n"))
+			}
+		})
 	}
 }
 
