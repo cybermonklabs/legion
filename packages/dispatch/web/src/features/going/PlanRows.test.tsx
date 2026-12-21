@@ -177,8 +177,11 @@ test("editing the first row updates only that draft value and preserves the othe
   ]);
 });
 
-test("labels use the issue's chip shape and mark additions and removals", () => {
+test("labels use the issue's chip shape and mark additions and removals", async () => {
   renderCard(plan);
+  await card().findByText("Issue DEMO-10");
+  await card().findByText("Issue DEMO-11");
+  await card().findByText("Issue DEMO-12");
 
   const labels = within(fieldOf(0, "labels").getByTestId("going-plan-next"));
   const kept = labels.getByText("board");
@@ -189,8 +192,11 @@ test("labels use the issue's chip shape and mark additions and removals", () => 
   }
 });
 
-test("the proposed priority appears as the P2 badge rather than a raw number", () => {
+test("the proposed priority appears as the P2 badge rather than a raw number", async () => {
   renderCard(plan);
+  await card().findByText("Issue DEMO-10");
+  await card().findByText("Issue DEMO-11");
+  await card().findByText("Issue DEMO-12");
 
   const next = fieldOf(0, "priority").getByTestId("going-plan-next");
   expect(next).toHaveTextContent(/^P2$/u);
@@ -198,6 +204,7 @@ test("the proposed priority appears as the P2 badge rather than a raw number", (
 
   renderCard(plan, [], [], plan.rows?.slice(0, 1) ?? []);
   const onPage = within(screen.getByRole("region", { name: "Planned changes" }));
+  await onPage.findByText("Issue DEMO-10");
   expect(onPage.getAllByTestId("going-plan-row").map((row) => row.dataset.row)).toEqual(["0"]);
   const pagePriority = fieldOf(0, "priority", onPage).getByTestId("going-plan-next");
   expect(pagePriority).toHaveTextContent(/^P2$/u);
