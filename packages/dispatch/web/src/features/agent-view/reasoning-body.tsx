@@ -46,20 +46,20 @@ export const ReasoningTurn = createContext<ReasoningTurnFacts>({
   turn: "",
 });
 
-/** How many characters a line of a held block holds, and how tall that line is, in the live
- *  view's column: what `heldHeight` estimates with. */
+/** How many characters a line of a held block holds in the live view's column, as estimated:
+ *  `heldLines`' one guess at a width the block has not been drawn at yet. */
 const HELD_LINE_CHARS = 95;
-const HELD_LINE_PX = 24;
 
-/** The height a held block takes while the browser skips its layout (`content-visibility: auto`),
- *  until it has drawn the block once and keeps the drawn height instead: a line for each of the
- *  text's lines, and one more for each wrap of a long one. A block far from the screen then costs
- *  no layout of its words, and the transcript's height stays near what drawing them would give. */
-export function heldHeight(text: string): number {
-  let lines = 0;
-  for (const line of text.split("\n"))
-    lines += Math.max(1, Math.ceil(line.length / HELD_LINE_CHARS));
-  return lines * HELD_LINE_PX;
+/** How many lines a held block takes while the browser skips its layout (`content-visibility:
+ *  auto`), until it has drawn the block once and keeps the drawn height instead: one for each of
+ *  the text's lines, a final line break drawing none, and one more for each wrap of a long line.
+ *  A block far from the screen then costs no layout of its words, and the transcript's height
+ *  stays near what drawing them would give. */
+export function heldLines(text: string): number {
+  const lines = (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
+  let count = 0;
+  for (const line of lines) count += Math.max(1, Math.ceil(line.length / HELD_LINE_CHARS));
+  return count;
 }
 
 /** A held part's words, drawn in a render deferred after the commit that mounts them, so the
@@ -78,7 +78,7 @@ function DeferredWords({ text }: { text: string }): string {
  * (`useCardNear`) or is one of the newest screenful, where the view places a reader who follows;
  * only then does it mount its Markdown body. A part that mounts held draws its words after its
  * mounting commit (`DeferredWords`), and the browser lays them out only as the block nears the
- * screen (`heldHeight`): a held part on the screen at its first draw shows its toggle over an
+ * screen (`heldLines`): a held part on the screen at its first draw shows its toggle over an
  * empty block until that render commits, and the newest turns are never held. A landing
  * puts many held parts on screen at once, and their bodies grow or shrink as they format, so the
  * reader's place across that has one keeper: the part takes a hold on the reader's line as its
@@ -116,7 +116,7 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
         data-markdown-pending="true"
         {...{ elementtiming: elementTiming }}
         style={{
-          containIntrinsicSize: `auto ${heldHeight(markdown)}px`,
+          containIntrinsicBlockSize: `auto ${heldLines(markdown)}lh`,
           contentVisibility: "auto",
         }}
       >

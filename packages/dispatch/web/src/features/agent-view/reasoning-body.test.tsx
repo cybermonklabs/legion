@@ -16,7 +16,7 @@ import * as readersPlace from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";
 import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
-import { heldHeight, NearTurns, ReadersLine, ReasoningBody, ReasoningTurn } from "./reasoning-body";
+import { heldLines, NearTurns, ReadersLine, ReasoningBody, ReasoningTurn } from "./reasoning-body";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -221,13 +221,14 @@ test("a held part draws its words after the commit that mounts it, and a near on
   }
 });
 
-test("a held block's estimated height counts one line for an empty text and each short line, and each wrap of a long one", () => {
-  const line = heldHeight("x");
-  expect(line).toBeGreaterThan(0);
-  expect(heldHeight("")).toBe(line);
-  expect(heldHeight("one\ntwo\nthree")).toBe(3 * line);
-  // A line of 191 characters wraps twice at 95 a line.
-  expect(heldHeight("x".repeat(191))).toBe(3 * line);
+test("a held block's estimate counts one line for an empty text and each short line, none for a final line break, and each wrap of a long line", () => {
+  expect(heldLines("")).toBe(1);
+  expect(heldLines("one\ntwo\nthree")).toBe(3);
+  expect(heldLines("one\ntwo\nthree\n")).toBe(3);
+  // 95 characters a line: a line of 95 fits, one of 96 wraps once, one of 191 twice.
+  expect(heldLines("x".repeat(95))).toBe(1);
+  expect(heldLines("x".repeat(96))).toBe(2);
+  expect(heldLines("x".repeat(191))).toBe(3);
 });
 
 test("a held block's layout waits until it nears the screen, at its estimated height, and the formatted body's does not", async () => {
@@ -240,15 +241,16 @@ test("a held block's layout waits until it nears the screen, at its estimated he
     const block = view.container.querySelector<HTMLElement>("[data-markdown-held]");
     if (block === null) throw new Error("no held block");
     expect(block.style.getPropertyValue("content-visibility")).toBe("auto");
-    expect(block.style.getPropertyValue("contain-intrinsic-size")).toBe(
-      `auto ${heldHeight(long("Held."))}px`
+    expect(block.style.getPropertyValue("contain-intrinsic-block-size")).toBe(
+      `auto ${heldLines(long("Held."))}lh`
     );
 
     // The swap keeps the part's element, which then holds the formatted body.
     act(() => comeNear("held"));
     expect(view.container.querySelector("[data-markdown-held]")).toBeNull();
+    expect(block.isConnected).toBe(true);
     expect(block.style.getPropertyValue("content-visibility")).toBe("");
-    expect(block.style.getPropertyValue("contain-intrinsic-size")).toBe("");
+    expect(block.style.getPropertyValue("contain-intrinsic-block-size")).toBe("");
   } finally {
     view.unmount();
   }
