@@ -22,6 +22,11 @@ const printed = [
   "DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT",
   "DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE",
   "DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE",
+  "DISPATCH_COMMAND_BAR_MODEL_KIND",
+  "DISPATCH_COMMAND_BAR_MODEL_ENDPOINT",
+  "DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT",
+  "DISPATCH_COMMAND_BAR_MODEL_KEY_FILE",
+  "DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE",
   "DISPATCH_TEST_MODEL_URL",
   "DISPATCH_TEST_DEFINE_BOUND",
 ];
@@ -112,4 +117,34 @@ test("run-server.sh passes a caller's own group to the server in place of the st
     DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT: "unset",
     DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT: "stand-in-rewrite-define",
   });
+});
+
+test("a real command bar never inherits the stand-in used for Rewrite and Define", async () => {
+  const group = await serverGroup({
+    FAKE_MODEL_PORT: "18472",
+    DISPATCH_E2E_MODELS: "real",
+    DISPATCH_COMMAND_BAR_MODEL_KIND: "anthropic",
+    DISPATCH_COMMAND_BAR_MODEL_ENDPOINT: "https://model.example",
+    DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT: "test-command-bar",
+    DISPATCH_COMMAND_BAR_MODEL_KEY_FILE: "command-bar.key",
+    DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE: "300000",
+  });
+  expect(group.DISPATCH_TEST_MODEL_URL).toBe("unset");
+  expect(group.DISPATCH_REWRITE_DEFINE_MODEL_KIND).toBe("unset");
+  expect(group.DISPATCH_TEST_DEFINE_BOUND).toBe("unset");
+  expect(group.DISPATCH_COMMAND_BAR_MODEL_KIND).toBe("anthropic");
+  expect(group.DISPATCH_COMMAND_BAR_MODEL_ENDPOINT).toBe("https://model.example");
+  expect(group.DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT).toBe("test-command-bar");
+  expect(group.DISPATCH_COMMAND_BAR_MODEL_KEY_FILE).toBe(join(directory, "command-bar.key"));
+  expect(group.DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE).toBe("300000");
+});
+
+test("a fake command bar shares the stand-in without disabling Rewrite or Define", async () => {
+  const group = await serverGroup({ DISPATCH_E2E_MODELS: "fake", FAKE_MODEL_PORT: "18472" });
+  expect(group.DISPATCH_TEST_MODEL_URL).toBe("http://127.0.0.1:18472");
+  expect(group.DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT).toBe("stand-in-rewrite-define");
+  expect(group.DISPATCH_TEST_DEFINE_BOUND).toBe("10s");
+  expect(group.DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT).toBe("stand-in-command-bar");
+  expect(group.DISPATCH_COMMAND_BAR_MODEL_ENDPOINT).toBe("unset");
+  expect(group.DISPATCH_COMMAND_BAR_MODEL_KEY_FILE).toBe("unset");
 });
