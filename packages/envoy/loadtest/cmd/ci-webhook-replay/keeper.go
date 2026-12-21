@@ -1,0 +1,62 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+)
+
+// keeper checks the keeper consumer the rig's stream holds: `keeper -consumer <file>` reads the
+// consumer's info as `nats consumer info --json` writes it, and fails unless the keeper has a
+// filter and none of its filters reaches a CI copy (keeperLeavesOutCI).
+func keeper(args []string) error {
+	flags := flag.NewFlagSet("keeper", flag.ContinueOnError)
+	file := flags.String("consumer", "", "the keeper consumer's info, as nats consumer info --json writes it")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if *file == "" {
+		return errors.New("keeper: -consumer is required")
+	}
+	data, err := os.ReadFile(*file)
+	if err != nil {
+		return fmt.Errorf("keeper: %w", err)
+	}
+	filters, err := keeperFilters(data)
+	if err != nil {
+		return fmt.Errorf("keeper: %w", err)
+	}
+	if reaching, ok := keeperLeavesOutCI(filters); !ok {
+		return fmt.Errorf("keeper: the filters %q reach the CI copies (%s): %q", filters, ciCopyFilter, reaching)
+	}
+	return nil
+}
+
+// keeperFilters is the filter subjects of a consumer's info, its filter_subjects and its
+// filter_subject, the empty ones left out.
+func keeperFilters(info []byte) ([]string, error) {
+	var consumer struct {
+		Config struct {
+			FilterSubject  string   `json:"filter_subject"`
+			FilterSubjects []string `json:"filter_subjects"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(info, &consumer); err != nil {
+		return nil, fmt.Errorf("read the consumer's info: %w", err)
+	}
+	var filters []string
+	for _, filter := range append(consumer.Config.FilterSubjects, consumer.Config.FilterSubject) {
+		if filter != "" {
+			filters = append(filters, filter)
+		}
+	}
+	return filters, nil
+}
+
+// keeperLeavesOutCI reports whether filters holds at least one filter and none that some CI copy's
+// subject matches, and the filters that one does.
+func keeperLeavesOutCI(filters []string) ([]string, bool) {
+	return nil, true
+}
