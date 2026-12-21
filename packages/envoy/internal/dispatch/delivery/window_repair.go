@@ -103,7 +103,7 @@ func (f natsWindowFeed) Consumer(ctx context.Context) (WindowConsumer, error) {
 		return WindowConsumer{}, fmt.Errorf("read the delivery durable: %w", err)
 	}
 	return WindowConsumer{Bound: info.PushBound, AckFloor: bus.AckFloor(consumerPosition(info)),
-		Pending: int(info.NumPending), AckPending: info.NumAckPending}, nil
+		Pending: int(info.Delivered.Consumer), AckPending: info.NumAckPending}, nil // PLANTED FAULT: a delivered count read for NumPending
 }
 
 // caughtUpWindowFeed is the WindowEventFeed of a test's window: a stream of one message that the
