@@ -1041,9 +1041,9 @@ const BESIDE: Readonly<
       untimed: ["#arrow"],
     },
     candidate: {
-      html: `<span class="flex min-w-0" id="host"><span class="min-w-0" data-agent-name="planner" data-agent-state="running" id="byline"><span class="mr-1 inline-block h-2 w-2" role="img"></span><button type="button"><span class="min-w-4 line-clamp-1" data-ask-asker-name="" id="asker"><span class="inline-block" data-inbox-open-text="" id="name">Planner</span></span></button><a aria-label="Open live conversation with Planner" class="ml-1 px-1" href="/agents/planner" id="arrow"><span aria-hidden="true">↗</span></a></span></span>`,
-      timed: ["#name"],
-      untimed: ["#arrow", "#host", "#byline", "#asker"],
+      html: `<span class="flex min-w-0" id="host"><span class="min-w-0" data-agent-name="planner" data-agent-state="running" id="byline"><span class="mr-1 inline-block h-2 w-2" role="img"></span><button type="button"><span class="min-w-4 line-clamp-1" data-ask-asker-name="" data-inbox-open-text="" id="asker">Planner</span></button><a aria-label="Open live conversation with Planner" class="ml-1 px-1" href="/agents/planner" id="arrow"><span aria-hidden="true">↗</span></a></span></span>`,
+      timed: ["#asker"],
+      untimed: ["#arrow", "#host", "#byline"],
     },
   },
   // `main` draws the deleted line inline in its turn's body box, which is there the counterpart.

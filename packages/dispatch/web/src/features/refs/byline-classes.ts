@@ -43,12 +43,6 @@ export const NAME_BOX_CLASS =
  *  the block). It takes its link's colour, underline and hover as the name's words do. */
 export const WRAPPING_NAME_CLASS = "relative";
 
-/** AskHeader's clamped asker name (`askerName`) around a session's name box in an Inbox result,
- *  where the box is all the clamp holds, as in a host's control: the box, as wide as the clamp,
- *  wraps and clamps its own words at one line as the name did. */
-export const CLAMPED_SESSION_NAME =
-  "[&>[data-inbox-open-text]]:block [&>[data-inbox-open-text]]:line-clamp-1";
-
 /** The name's words in its box, in its link's colour and hover (`LINK_CLASS`), since the box
  *  carries the host's ink. */
 export const LINK_WORDS_CLASS = "text-link group-hover/byline:text-link-hover";

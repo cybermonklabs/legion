@@ -17,8 +17,8 @@ export function InboxOpenTextBox({
   ref,
   shows,
 }: {
-  /** The box's further attributes, set before its tags. */
-  attributes?: Readonly<Record<string, string>>;
+  /** The box's further attributes, set before its tags; one that is undefined is not set. */
+  attributes?: Readonly<Record<string, string | undefined>>;
   children: ReactNode;
   className?: string;
   /** A `div` where the owner's line is a block; a `span` otherwise. */
