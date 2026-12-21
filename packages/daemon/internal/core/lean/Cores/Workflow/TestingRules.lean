@@ -258,8 +258,8 @@ def boundAsked (st : Stepping) (w : TestingWait) : Stepping :=
   let st := asked st EffectWaitBound w
   { st with s.waitBounds := st.s.waitBounds ++ [w] }
 
-/-- doc.go: while T waits for its agent or its join, "at the first wait-bound of the report, notice (phase-finished)
-tells Owner, WaitsFor task-wait, what T waits for, in the bound's words". -/
+/-- doc.go: while T waits for something of its own, its join, "at the first wait-bound of the report, notice
+(phase-finished) tells Owner, WaitsFor task-wait, what T waits for, in the bound's words". -/
 def taskWaitMove (t : Task) (row : Row) : TestingMove :=
   { head := row.testedHead, waitsFor := WaitsForTaskWait, recorded := t.wait, bound := true }
 
@@ -293,9 +293,10 @@ def actOn (st : Stepping) (ti : Nat) (cause : String) (t : Task) (row : Row) (en
       move.sentence { ended with why := move.sentence, head := move.head, failing := move.failing } worked)
 
 /-- doc.go's "The testing decision" for the report of the task at `ti`, for `cause`: a report that does not stand is
-not decided; at "head is """ only the report tells, and Told marks that tell as the bound's; while T waits for its agent
-or its join "nothing is decided", and at the report the bound of the report's wait is asked and held pending; otherwise
-the move the states at head decide is acted on. -/
+not decided; at "head is """ only the report tells, and Told marks that tell as the bound's; while T waits for
+something of its own, its join, "nothing is decided", and at the report the bound of the report's wait is asked and
+held pending; otherwise the move the states at head decide is acted on. A wait for the agent reaches no report of its
+own: rule 9a refuses a report of a task that runs no step where it stands, which a wait for the agent leaves it. -/
 def decision (st : Stepping) (ti : Nat) (cause : String) : Bool × Stepping :=
   let t := st.s.tasks.getD ti default
   let row := reportRow st.s t
@@ -424,8 +425,9 @@ def WaitBoundDropsItsWait (eventFn : State → Core.Time → TestingEvent → St
   ∀ (s : State) («at» : Core.Time) (w : TestingWait),
     w ∉ (eventFn s «at» { cause := CauseWaitBound, wait := w }).1.waitBounds
 
-/-- doc.go: "T waits for its agent or its join: nothing is decided. At the report the decision emits wait_bound with the
-report's wait and adds it to WaitBounds": no cause moves T or changes a task, and only the report holds a bound. -/
+/-- doc.go: "T waits for something of its own, its join: nothing is decided. At the report the decision emits
+wait_bound with the report's wait and adds it to WaitBounds": no cause moves T or changes a task, and only the report
+holds a bound. A wait for the agent reaches no report of its own, since rule 9a refuses it. -/
 def TaskWaitDecidesNothing (decideFn : Stepping → Nat → String → Bool × Stepping) : Prop :=
   ∀ (st : Stepping) (ti : Nat) (cause : String), Stands st.s (st.s.tasks.getD ti default) →
     (reportRow st.s (st.s.tasks.getD ti default)).testedHead ≠ "" → (st.s.tasks.getD ti default).wait ≠ "" →
@@ -436,9 +438,10 @@ def TaskWaitDecidesNothing (decideFn : Stepping → Nat → String → Bool × S
           (reportRun st.s (st.s.tasks.getD ti default)) (reportRow st.s (st.s.tasks.getD ti default)).testedHead]
       else [])
 
-/-- doc.go: while T waits for its agent or its join, "at the first wait-bound of the report, notice (phase-finished)
-tells Owner, WaitsFor task-wait, what T waits for ..., and Told marks it under "testing-wait-bound" for the report": the
-wait-bound of a standing report moves nothing and changes no task, leaves that mark, and a second one changes nothing.
+/-- doc.go: while T waits for something of its own, its join, "at the first wait-bound of the report, notice
+(phase-finished) tells Owner, WaitsFor task-wait, what T waits for ..., and Told marks it under "testing-wait-bound"
+for the report": the wait-bound of a standing report moves nothing and changes no task, leaves that mark, and a second
+one changes nothing.
 -/
 def TaskWaitBoundMarks (stepFn : Stepping → Nat → TestingEvent → Bool × Stepping) : Prop :=
   ∀ (st : Stepping) (ti : Nat) (w : TestingWait), Stands st.s (st.s.tasks.getD ti default) →

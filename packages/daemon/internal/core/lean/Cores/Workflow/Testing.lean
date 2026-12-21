@@ -29,6 +29,9 @@ def WaitsForHead : String := "head"
 def WaitsForHeadUnread : String := "head-unread"
 def WaitsForFenceUnmet : String := "fence-unmet"
 def WaitsForTestedHead : String := "tested-head"
+/-- Go's `WaitsForTaskWait`: a report whose task waits for something of its own, its join, which no check state ends:
+the move decides the report once the task no longer waits. A wait for the agent reaches no report of its own, since
+rule 9a refuses a report of a task that runs no step where it stands. -/
 def WaitsForTaskWait : String := "task-wait"
 
 /-- Go's `testingMove`: one wait or one move back of the testing move at the tested head. -/

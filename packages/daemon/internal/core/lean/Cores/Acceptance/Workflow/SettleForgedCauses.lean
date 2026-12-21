@@ -88,7 +88,7 @@ theorem settle_fixed {f : StepFn} (hf : SettlePassesAt f) (s : State) (e : Event
     (hN : (s.tasks.map (·.id)).Nodup) : f s e = step s e := by
   obtain ⟨A, B, C, D, hA, hB, hC, hD, hfo⟩ := hf s e he hN
   obtain ⟨A', B', C', D', hA', hB', hC', hD', hso⟩ := settle_passes_step s e he hN
-  have hAA : A' = A := settled_determines hA' hA
+  have hAA : A' = A := (hA'.is_the_copy hN).trans (hA.is_the_copy hN).symm
   subst hAA
   have hB1 : B = _ := hB
   have hB2 : B' = _ := hB'

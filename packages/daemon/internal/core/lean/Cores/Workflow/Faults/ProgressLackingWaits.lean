@@ -131,9 +131,10 @@ def before : State :=
 /-- The digest of the inputs the read of `head-c` compared, which the engine writes beside its answer (`readKey`). -/
 def digest : String := "digest-c"
 
-/-- The engine's write of the read's answer (`answeredTask`): `c`'s joined inputs become `c`'s own head and the digest,
+/-- The engine's write of the read's answer (`answeredTask`): `c`'s joined inputs become `c`'s own head, the digest and
+the compared inputs' value,
 and the inputs the read compared are those `c` needs now, `a` at `head-a2`; so the read stands and lacks `a` there. -/
-def answered : State := withTask before 1 (answeredTask before (before.tasks.getD 1 default) lacking digest)
+def answered : State := withTask before 1 (answeredTask before (before.tasks.getD 1 default) lacking digest "c-c")
 
 def acts : List Act := [.write answered]
 
@@ -166,7 +167,7 @@ theorem acts_ok (stepFn : State → Event → State × List Effect)
       (NewAgentAvailable 100 (stepFn answered (NewSettle 100)).1.generation)).2) :
     FactActs stepFn 100 [] [] before [] acts := by
   refine ⟨trivial, [], [],
-    .readAnswer before 1 lacking digest (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    .readAnswer before 1 lacking digest "c-c" (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by decide +kernel),
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, rfl, h2, rfl, trivial⟩ <;> inv_decide
 

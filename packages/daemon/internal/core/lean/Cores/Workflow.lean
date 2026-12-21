@@ -198,6 +198,12 @@ import Cores.Workflow.Faults.TestingNoHeadUnmarked
 import Cores.Workflow.Faults.TestingBoundKept
 import Cores.Workflow.Faults.TestingTaskWaitIgnored
 import Cores.Workflow.Faults.TestingTaskWaitUntold
+import Cores.Workflow.SettleFixpoint
+import Cores.Workflow.Witnesses.SettleAgain
+import Cores.Workflow.Faults.FinishOwed
+import Cores.Workflow.Faults.StaleJoinUnrejoined
+import Cores.Workflow.Faults.AttestationReleasable
+import Cores.Workflow.LackingOnce
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

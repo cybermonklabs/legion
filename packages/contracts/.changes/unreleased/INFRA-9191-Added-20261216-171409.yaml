@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `Agent`, a row of Dispatch's agents list (`GET /api/v1/agents`, `GET /api/v2/agents`), has an
+  optional `machine_label`: the machine label the session's registration named, absent where it
+  named none. A page lists the session under it, else under `host`.
+time: 2026-12-16T17:14:09Z
+custom:
+  Issue: INFRA-9191
