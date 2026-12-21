@@ -1,0 +1,40 @@
+diff --git a/packages/dispatch/web/src/features/refs/task-comments.ts b/packages/dispatch/web/src/features/refs/task-comments.ts
+index 8db7245631d8..f3bb97036e78 100644
+--- a/packages/dispatch/web/src/features/refs/task-comments.ts
++++ b/packages/dispatch/web/src/features/refs/task-comments.ts
+@@ -51,7 +51,8 @@ const cutScopes = new WeakMap<readonly number[], TaskCommentScope>();
+  *  and otherwise one value for each list, since a drawing redraws on a new scope: a row drawn
+  *  again from the same answer, whose list is the same array, keeps its drawing. */
+ export function cutScope(eligible: readonly number[]): TaskCommentScope {
+-  if (eligible.length === 0) return EMPTY_CUT;
++  // SCRATCH negative control (INFRA-6469): #8471's hiding reverted, a cut hides no comment.
++  if (eligible.length === 0 || eligible.length > 0) return EMPTY_CUT;
+   let scope = cutScopes.get(eligible);
+   if (scope === undefined) {
+     scope = { kind: "cut", eligible };
+diff --git a/packages/envoy/internal/dispatch/api/graph_excerpt_comments.go b/packages/envoy/internal/dispatch/api/graph_excerpt_comments.go
+index eb24b824ae2f..47d5366834b7 100644
+--- a/packages/envoy/internal/dispatch/api/graph_excerpt_comments.go
++++ b/packages/envoy/internal/dispatch/api/graph_excerpt_comments.go
+@@ -281,6 +281,8 @@ func (s *server) graphExcerptsHidden(list graphEdgeList, trees bool) map[int][]i
+ 			continue
+ 		}
+ 		drawing := drawExcerptComments(edge.Excerpt.Text, list.wholeTextOf(index))
++		// SCRATCH negative control (INFRA-6469): #8471's server hiding reverted, an excerpt keeps every comment.
++		drawing.hidden = nil
+ 		logExcerptComments(s.graphExcerptLog(), edge.GraphEdge, drawing)
+ 		if len(drawing.hidden) > 0 {
+ 			if hidden == nil {
+diff --git a/packages/proof-editor/src/task-form-comment.ts b/packages/proof-editor/src/task-form-comment.ts
+index ccf4ab1af688..948f2b494300 100644
+--- a/packages/proof-editor/src/task-form-comment.ts
++++ b/packages/proof-editor/src/task-form-comment.ts
+@@ -31,6 +31,8 @@ export function isTaskFormCommentParagraph(
+   parent: ProseMirrorNode | null,
+   index: number
+ ): boolean {
++  // SCRATCH negative control (INFRA-6469): #8471's hiding reverted, no paragraph is the form's.
++  if (paragraph !== null) return false;
+   if (index !== 0 || parent === null || parent.type.name !== "list_item") return false;
+   if (typeof parent.attrs.checked !== "boolean" || parent.firstChild !== paragraph) return false;
+   if (paragraph.type.name !== "paragraph" || paragraph.childCount !== 1) return false;

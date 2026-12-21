@@ -8,7 +8,7 @@ import (
 
 // mergeBotRefusalsVersion is the migration that gives each row of the merge journal its refusal's
 // kind, when the bot refused it and when its failure went out.
-const mergeBotRefusalsVersion = 20261220095927
+const mergeBotRefusalsVersion = 20261221010251
 
 // The migration reads the kind of each row an earlier release refused from the words that release
 // wrote, which three writers wrote, each its own way: GitHub's refusal of the merge as GitHub worded
