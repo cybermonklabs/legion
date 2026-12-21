@@ -1,4 +1,4 @@
-/** A number at the meta type: muted, or in the attention colour for what waits on the reader. */
+/** A number at the meta type size, muted unless it signals attention. */
 export function Count({
   value,
   attention = false,
@@ -6,11 +6,6 @@ export function Count({
   readonly value: number;
   readonly attention?: boolean;
 }) {
-  return (
-    <span
-      className={`shrink-0 text-xs font-semibold tabular-nums ${attention ? "text-attention" : "text-text-muted"}`}
-    >
-      {value}
-    </span>
-  );
+  const colour = attention ? "text-attention-text" : "text-text-muted";
+  return <span className={`shrink-0 text-xs font-semibold tabular-nums ${colour}`}>{value}</span>;
 }
