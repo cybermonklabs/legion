@@ -5258,6 +5258,36 @@ func TestReviewCompletionAgreesWithLean(t *testing.T) {
 		{name: "pending push fences even the standing head", start: awaitingHead, events: []workflow.Event{workflow.NewReport(200, approve)}, check: refuse(awaitingHead, "REVIEW_HEAD_MOVED")},
 		{name: "configured review records at its place", start: custom, events: []workflow.Event{workflow.NewReport(200, audit)}, check: decision(audit, 3, 4, workflow.DecisionApproved)},
 	}
+	for _, state := range []string{workflow.PullRequestClosed, workflow.PullRequestMerged} {
+		final := pr
+		final.State = state
+		s := caseReviewing(workflow.ReviewDecision{}, final, false)
+		cases = append(cases, stepCase{name: "different head on " + state + " pull request",
+			start: s, events: []workflow.Event{workflow.NewReport(200, wrongHead)}, check: refuse(s, "REVIEW_HEAD_MOVED")})
+	}
+	for _, d := range []workflow.ReviewDecision{
+		{State: workflow.DecisionApproved, Head: "h2", Entry: 1, Review: 11},
+		{State: workflow.DecisionApproved, Head: "h2", Entry: 1, Person: true},
+	} {
+		s := caseReviewing(d, pr, false)
+		cases = append(cases, stepCase{name: fmt.Sprintf("legacy vote does not lock the entry (person: %t)", d.Person),
+			start: s, events: []workflow.Event{workflow.NewReport(200, changes)}, check: decision(changes, 4, 2, workflow.DecisionChangesRequested)})
+	}
+	observablyWaiting := pr
+	observablyWaiting.MergeState, observablyWaiting.Mergeability, observablyWaiting.HeadChecks = workflow.MergeStateBlocked, workflow.MergeabilityMergeable, workflow.HeadChecksRunning
+	observablyWaiting.ReviewRequestsRead, observablyWaiting.StateReadAt, observablyWaiting.EvidenceReadAt = true, 100, 100
+	waitingStart := caseReviewing(workflow.ReviewDecision{}, observablyWaiting, false)
+	second := changes
+	second.Key, second.ReturnTo = "second-verdict", 999
+	cases = append(cases, stepCase{name: "entry's first verdict wins before return validation", start: waitingStart,
+		events: []workflow.Event{workflow.NewReport(200, approve), workflow.NewReport(300, second)},
+		check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			t.Helper()
+			if states[0].Tasks[0].At != 4 || !states[0].PullRequest.Approval.Yes {
+				t.Fatalf("approval did not stand at the waiting review: %+v", states[0])
+			}
+			refuse(states[0], "REVIEW_ALREADY_DECIDED")(t, states[1:], effects[1:])
+		}})
 	reviewEvent := func(rvState string) workflow.Event {
 		return workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Cause: workflow.CauseReview, PullRequest: pr,
 			Review: workflow.Review{Repo: pr.Repo, Number: pr.Number, Head: pr.Head, ID: 1, State: rvState, CanWrite: true}})
