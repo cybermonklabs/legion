@@ -51,10 +51,11 @@ theorem holdRetro_fields (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold
   · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-theorem awaitChildren_fields (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    (awaitChildren st ti t mb c n).s.tasks = st.s.tasks.set ti { t with state := TaskAwaitingChildren } ∧
-      Kept st.s (awaitChildren st ti t mb c n).s := by
-  obtain ⟨cs, h⟩ := awaitChildren_eq st ti t mb c n
+theorem awaitChildren_fields (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+    (kids : List OpenChild := st.s.openChildren) :
+    (awaitChildren st ti t mb c n kids).s.tasks = st.s.tasks.set ti { t with state := TaskAwaitingChildren } ∧
+      Kept st.s (awaitChildren st ti t mb c n kids).s := by
+  obtain ⟨cs, h⟩ := awaitChildren_eq st ti t mb c n kids
   rw [h]
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
@@ -71,8 +72,12 @@ theorem holdsStart_held {st : Stepping} {t : Task} {mb : Bool} {c : Handoff}
       obtain ⟨h1, h2⟩ := awaitChildren_fields st (taskIndex st.s.tasks t.id).1 t mb c default
       exact ⟨_, h1, rfl, awaitingChildren_ne_running, h2⟩
   · rw [holdsStart_retro rfl hr]
-    obtain ⟨t', h1, h2, h3, h4⟩ := holdRetro_fields st (taskIndex st.s.tasks t.id).1 t (retroHoldOf st.s t).1
-    exact ⟨t', h1, h2, by rw [h3]; exact heldForChildren_ne_running, h4⟩
+    split
+    · obtain ⟨t', h1, h2, h3, h4⟩ := holdRetro_fields st (taskIndex st.s.tasks t.id).1 t (retroHoldOf st.s t).1
+      exact ⟨t', h1, h2, by rw [h3]; exact heldForChildren_ne_running, h4⟩
+    · rw [tellEnded_default]
+      obtain ⟨h1, h2⟩ := awaitChildren_fields st (taskIndex st.s.tasks t.id).1 t mb c default (completionChildren st.s)
+      exact ⟨_, h1, rfl, awaitingChildren_ne_running, h2⟩
 
 /-- A start `holdsStart` does not hold: at most the told record of the task's retro hold is reset. -/
 theorem holdsStart_free {st : Stepping} {t : Task} {mb : Bool} {c : Handoff}
