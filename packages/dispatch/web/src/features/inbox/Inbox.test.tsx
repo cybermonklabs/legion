@@ -10438,6 +10438,8 @@ test("a burst selects its landing before the pane and address change", async () 
   try {
     const pane = within(await screen.findByTestId("inbox-pane"));
     await pane.findByTestId("ask-ask-a");
+    // The keys go out inside one flushSync so the posted pane task is caught still held; user-event
+    // awaits between keys, which would let the task run.
     act(() => {
       flushSync(() => {
         for (const key of ["j", "j", "j", "k"]) fireEvent.keyDown(document.body, { key });
@@ -10483,6 +10485,8 @@ test("pointer Dismiss writes the displayed thread while the next pane has not co
   try {
     const pane = within(await screen.findByTestId("inbox-pane"));
     await pane.findByText("Could not load this thread.");
+    // The key must commit in one flushSync while the pane task is held, which user-event's awaited
+    // keyboard cannot do.
     act(() => {
       flushSync(() => fireEvent.keyDown(document.body, { key: "j" }));
       expect(selectedIds()).toEqual(["reply:c2"]);
@@ -10591,6 +10595,8 @@ test.each([false, true])(
     try {
       const pane = within(await screen.findByTestId("inbox-pane"));
       await pane.findByTestId("ask-ask-a");
+      // The step must commit in one flushSync while its pane task is held, so Back lands on a
+      // pending step; user-event awaits after the key and the task would run first.
       act(() => {
         if (step) {
           flushSync(() => fireEvent.keyDown(document.body, { key: "j" }));
@@ -10640,9 +10646,12 @@ test.each([
     mockIssueReads(),
   ];
   const { unmount } = renderInbox("/?item=ask-a");
+  // The digit is pressed synchronously inside the same act as the step, before the held pane
+  // task runs; user-event's awaited keyboard would let the pane switch first.
   const press = () => fireEvent.keyDown(document.body, { key });
   try {
     await screen.findByRole("radio", { name: "a choice 1" });
+    // As above: the step commits in one flushSync while its pane task is held.
     act(() => {
       flushSync(() => fireEvent.keyDown(document.body, { key: "j" }));
       expect(selectedIds()).toEqual(["ask-b"]);
