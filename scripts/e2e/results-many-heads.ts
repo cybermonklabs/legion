@@ -322,7 +322,9 @@ type HangKind =
   | "compare"
   | "check-runs"
   | "compares"
-  | "repository";
+  | "repository"
+  | "access-token"
+  | "installation";
 
 /** One read of a cell: the client that makes it (a label of provenance.json's clients), its form
  *  (the `dispatch results` flags, or `v2` for `GET /api/v2/issues/{key}/checks`), and the issue. */
@@ -777,10 +779,10 @@ function historyCellsOf(): Cell[] {
   }
   // 9m: GitHub never answers one route of the read, at production's timeouts; the build before is
   // the control where the read waits there one call after another past the client's bound.
-  for (const hang of hangKinds) {
+  for (const hang of [...hangKinds, ...testerHangKinds]) {
     const reads =
       hang === "commit-list" || hang === "compare" ? [historyRead("y3")] : [mainRead("json")];
-    const servers = hangControlled.includes(hang)
+    const servers = hangControlled.includes(hang) || testerHangKinds.includes(hang)
       ? (["before", "head"] as const)
       : (["head"] as const);
     for (const server of servers) {
@@ -827,6 +829,7 @@ function historyCellsOf(): Cell[] {
 }
 
 /** Every route a never-answering cell holds (9m), in the order the cells run. */
+const testerHangKinds: readonly HangKind[] = ["access-token", "installation"];
 const hangKinds: readonly HangKind[] = [
   "commit-pulls",
   "pull-unproven",
@@ -1825,6 +1828,10 @@ function hangOf(kind: HangKind, manifest: Manifest): Hang {
         checks: null,
         fault: never({ route: "repository" }),
       };
+    case "access-token":
+      return { causes: [], chained: [], checks: null, fault: never({ route: "access_token" }) };
+    case "installation":
+      return { causes: [], chained: [], checks: null, fault: never({ route: "installation" }) };
   }
 }
 
