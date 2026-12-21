@@ -28,8 +28,10 @@ import (
 )
 
 // podFacts is what the fake runtime's issue pod was built without: lacks names each lacked role
-// or slot with the uid of the pod (runtime.IssuePodRoles), lacksTaskBranch names the uid of the
-// pod that lacks task-branch adoption (runtime.IssuePodTaskBranches), made is the contract the
+// or slot with the uid of the pod (runtime.IssuePodRoles), lacksTaskBranch names the uid of a pod
+// a daemon below the task-branch-adoption entry made, whose shim adopts no task's branch
+// (PodLacksTaskBranch, which the daemon asks nothing of: a start on a task's branch needs no
+// adoption), made is the contract the
 // issue's live pod records its maker at, with that pod's uid, read against this daemon's contracts
 // as the Sandbox runtime reads it (runtime.IssuePodMergedHeads, runtime.IssuePodReviewCommits,
 // sandboxContracts, sandbox.Contracts.BelowMergedHeads, sandbox.Contracts.ReviewRolesGap), and
@@ -85,6 +87,8 @@ func (r podRolesRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (
 	return pod, lack
 }
 
+// PodLacksTaskBranch says that the issue's live pod, where podFacts.lacksTaskBranch names it, was
+// made below the task-branch-adoption entry.
 func (r podRolesRuntime) PodLacksTaskBranch(_ string) (string, bool) {
 	if r.lacksTaskBranch == "" {
 		return "", false

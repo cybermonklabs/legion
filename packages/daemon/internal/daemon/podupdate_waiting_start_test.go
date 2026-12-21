@@ -1,14 +1,12 @@
 package daemon
 
-// A role the deployment adds is no drift of a live issue pod built before it, and neither is a
-// recorded contract below the task-branch adoption entry: the pod keeps working until its release.
-// Only a start that waits on the pod, of that role (the outbox's roleWaitsForItsPod) or on a task's
-// own branch (taskBranchWaitsForItsPod), whose retry records the wait in the row's
-// awaits_pod_since, opens the pod's update round, at once, over a reason of runtime.DriftRoles,
-// which drains (waitingStartDrift). That round's reasons carry no runtime.BreakingDrift, so its
-// read of the workspace keeps a pod that holds work origin does not hold (roundKeeps), and the walk
-// opens it again only once that keep has ended (podKeepStands). A start's wait is dated by its
-// row's awaits_pod_since alone.
+// A role the deployment adds is no drift of a live issue pod built before it: the pod keeps
+// working until its release. Only a start that waits on the pod, of that role (the outbox's
+// roleWaitsForItsPod), whose retry records the wait in the row's awaits_pod_since, opens the pod's
+// update round, at once, over a reason of runtime.DriftRoles, which drains (waitingStartDrift).
+// That round's reasons carry no runtime.BreakingDrift, so its read of the workspace keeps a pod
+// that holds work origin does not hold (roundKeeps), and the walk opens it again only once that
+// keep has ended (podKeepStands). A start's wait is dated by its row's awaits_pod_since alone.
 
 import (
 	"context"
@@ -72,16 +70,9 @@ func (r *podUpdateRig) startWaitsClaim(role claim.Role, named claim.Token, lastE
 	return r.startWaitsOn(role, named, "", lastError, waits)
 }
 
-// startWaitsOnBranch is startWaits for a start that also carries branch in its payload
-// (record.SuperviseRequest.Branch), as a start of a step of a task on its own branch does.
-func (r *podUpdateRig) startWaitsOnBranch(role claim.Role, branch, lastError string, waits bool) int64 {
-	r.t.Helper()
-	return r.startWaitsOn(role, "", branch, lastError, waits)
-}
-
-// startWaitsOn is the one writer of the rows of startWaits, startWaitsClaim and
-// startWaitsOnBranch: a start of role that names the claim named and carries branch. An empty
-// claim or branch writes no key (nullif, jsonb_strip_nulls), as the daemon does.
+// startWaitsOn is the one writer of the rows of startWaits and startWaitsClaim: a start of role
+// that names the claim named and carries branch, a task's own branch (record.SuperviseRequest.Branch).
+// An empty claim or branch writes no key (nullif, jsonb_strip_nulls), as the daemon does.
 func (r *podUpdateRig) startWaitsOn(role claim.Role, named claim.Token, branch, lastError string, waits bool) int64 {
 	r.t.Helper()
 	var id int64
@@ -351,95 +342,6 @@ func TestAStartsWaitKeepsItsDateAcrossARestart(t *testing.T) {
 	}
 }
 
-// A start of a task on its own branch that waits on a pod that has the start's role but lacks
-// task-branch adoption (runtime.IssuePodTaskBranches.PodLacksTaskBranch) opens the pod's update
-// round at once over a draining reason of runtime.DriftRoles (waitingStartDrift, waitBegan). The
-// round keeps a pod holding unpushed work until a claim turns, dates the wait from the start's
-// awaits_pod_since against declines, and opens no round when no task-branch start waits on that
-// pod.
-func TestAStartWaitingOnATaskBranchOpensItsPodsUpdateRound(t *testing.T) {
-	t.Parallel()
-	const taskBranch = "legion/" + podUpdateIssue + ".b"
-	branchWaits := pods.StartWaitsForPodPrefix + "implementer of " + podUpdateIssue + " on " + taskBranch + ", in the pod " + podUpdatePod + ": " + runtime.ErrAwaitsPodUpdate.Error()
-
-	t.Run("opens a round over a pod that has the role but lacks task-branch adoption", func(t *testing.T) {
-		t.Parallel()
-		rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacksTaskBranch: podUpdatePod}},
-			readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-		rig.startWaitsOnBranch(claim.RoleImplementer, taskBranch, branchWaits, true)
-		rig.tick()
-		want := waitingTaskBranchReason(claim.RoleImplementer, taskBranch, podUpdatePod)
-		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-			c := rig.awaitRound(role, podUpdateRound)
-			if c.UpdateReasons != want {
-				t.Errorf("the %s's round records reasons %q, want %q", role, c.UpdateReasons, want)
-			}
-			if strings.Contains(c.UpdateReasons, runtime.BreakingDrift) || runtime.Breaks(c.UpdateReasons) {
-				t.Errorf("the %s's round records reasons %q, want no mark of a drift that breaks", role, c.UpdateReasons)
-			}
-		}
-		opened := loggedMessages(t, rig.logs.String(), roundOpensLine)
-		if len(opened) != 1 || !strings.Contains(fmt.Sprint(opened[0]["kinds"]), string(runtime.DriftRoles)) {
-			t.Errorf("the sweep wrote the lines %v that open a round, want one naming the kind %s", opened, runtime.DriftRoles)
-		}
-	})
-
-	t.Run("keeps a pod with unpushed work until a turn and dates the wait from awaits_pod_since", func(t *testing.T) {
-		t.Parallel()
-		rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacksTaskBranch: podUpdatePod}}, readyWorker(claim.RoleImplementer))
-		rig.startWaitsOnBranch(claim.RoleImplementer, taskBranch, branchWaits, true)
-		rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-
-		rig.tick()
-		rig.answerAskedRound(claim.RoleImplementer)
-		rig.roundEndsKept("over a workspace that holds an unpushed commit", claim.RoleImplementer)
-		rig.noRoundOver("while the round's keep stands and the task-branch start still waits", claim.RoleImplementer)
-
-		rig.turn(claim.RoleImplementer, func() { rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean) })
-		rig.answerAskedRound(claim.RoleImplementer)
-		rig.awaitReplacement(1, "once a turn pushed the commit and the round opened again")
-	})
-
-	t.Run("a task-branch wait begun after a decline opens the round over that decline", func(t *testing.T) {
-		t.Parallel()
-		rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacksTaskBranch: podUpdatePod}}, readyWorker(claim.RoleImplementer))
-		row := rig.startWaitsOnBranch(claim.RoleImplementer, taskBranch, "transient error", false)
-		rig.clock.advance(time.Minute)
-		declineWriters[0].write(rig, rig.clock.Now())
-		rig.tick()
-		rig.noRoundOver("while no task-branch start waits on the pod", claim.RoleImplementer)
-
-		rig.clock.advance(time.Minute)
-		rig.startTried(row, branchWaits, true)
-		rig.tick()
-		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	})
-
-	t.Run("no round when no task-branch start waits on this pod", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			name        string
-			lacksBranch string
-			start       func(*podUpdateRig)
-		}{
-			{name: "no waiting start", lacksBranch: podUpdatePod, start: func(*podUpdateRig) {}},
-			{name: "waiting start on the issue's own branch", lacksBranch: podUpdatePod,
-				start: func(r *podUpdateRig) { r.startWaitsOnBranch(claim.RoleImplementer, "", branchWaits, true) }},
-			{name: "waiting start on another pod", lacksBranch: "another-pod",
-				start: func(r *podUpdateRig) { r.startWaitsOnBranch(claim.RoleImplementer, taskBranch, branchWaits, true) }},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacksTaskBranch: tc.lacksBranch}},
-					readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-				tc.start(rig)
-				rig.sweepsSettled(3)
-				rig.wantNoRound("three sweeps over a pod lacking task-branch adoption, " + tc.name)
-			})
-		}
-	})
-}
-
 // A review-commits wait opens a round even when the pod supports the start's role, slot and
 // branch. Its recorded Since dates the wait, not the older row's creation or the later sweep,
 // so a decline read between creation and the wait does not hold the round back.
@@ -482,8 +384,8 @@ func TestAStartWaitingOnReviewCommitsOpensItsPodsUpdateRound(t *testing.T) {
 				starts[0].Branch != taskBranch || !starts[0].Since.Equal(since) {
 				t.Fatalf("persisted starts = %+v, want the critic-2 start on %s waiting since %s", starts, taskBranch, since)
 			}
-			if lack := startPodLack(rt, podUpdateIssue, podUpdatePod, starts[0].Slot, role, taskBranch, podPlanRoles{}); lack.Any() {
-				t.Fatalf("the pod lacks %+v, want its role, slot and branch supported", lack)
+			if lack := startPodLack(rt, podUpdateIssue, podUpdatePod, starts[0].Slot, role, podPlanRoles{}); lack.Any() {
+				t.Fatalf("the pod lacks %+v, want its role and slot supported", lack)
 			}
 			wantSince := time.Time{}
 			if tc.wantRound {
@@ -526,7 +428,11 @@ func TestASlotWaitOutdatesAStandingDecline(t *testing.T) {
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 }
 
-func TestSlotRoleAndTaskBranchWaitsAreDatedAndNamed(t *testing.T) {
+// A start waits on the pod for the slot its claim runs in and the role of its step alone: each such
+// wait is dated from its row (waitBegan) and named in a notice (waitingRoles). A start on a task's
+// own branch is no wait of a pod whose maker adopts no task's branch, whatever the runtime says of
+// it (podFacts.lacksTaskBranch): the daemon changes no working copy for it.
+func TestSlotAndRoleWaitsAreDatedAndNamed(t *testing.T) {
 	t.Parallel()
 	const taskBranch = "legion/" + podUpdateIssue + ".b"
 	since := time.Date(2026, 12, 5, 3, 0, 0, 0, time.UTC)
@@ -536,25 +442,20 @@ func TestSlotRoleAndTaskBranchWaitsAreDatedAndNamed(t *testing.T) {
 		pod   podFacts
 		start record.WaitingStart
 		// want is what the pod lacks of the start: zero where the start waits on nothing of it.
-		want startLack
+		want runtime.PodLack
 	}{
 		{name: "a role the pod lacks", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}},
 			start: record.WaitingStart{Role: checkerRole, Slot: claim.Agent(checkerRole)},
-			want:  startLack{PodLack: runtime.PodLack{Role: true}}},
+			want:  runtime.PodLack{Role: true}},
 		{name: "a slot the pod lacks", pod: podFacts{lacks: map[claim.Role]string{"implementer-2": podUpdatePod}},
 			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: "implementer-2"},
-			want:  startLack{PodLack: runtime.PodLack{Slot: true}}},
-		{name: "a task branch the pod cannot adopt", pod: podFacts{lacksTaskBranch: podUpdatePod},
-			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: implementer, Branch: taskBranch},
-			want:  startLack{Branch: true}},
-		{name: "a role and a task branch the pod lacks", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}, lacksTaskBranch: podUpdatePod},
+			want:  runtime.PodLack{Slot: true}},
+		{name: "a role the pod lacks, on a task branch", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}, lacksTaskBranch: podUpdatePod},
 			start: record.WaitingStart{Role: checkerRole, Slot: claim.Agent(checkerRole), Branch: taskBranch},
-			want:  startLack{PodLack: runtime.PodLack{Role: true}, Branch: true}},
+			want:  runtime.PodLack{Role: true}},
 		{name: "a role and a slot the pod holds", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}},
 			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: implementer}},
-		{name: "a task branch the pod adopts", pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}},
-			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: implementer, Branch: taskBranch}},
-		{name: "a task branch another pod cannot adopt", pod: podFacts{lacksTaskBranch: "another-pod"},
+		{name: "a task branch of a pod whose maker adopts no task's branch", pod: podFacts{lacksTaskBranch: podUpdatePod},
 			start: record.WaitingStart{Role: claim.RoleImplementer, Slot: implementer, Branch: taskBranch}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -575,7 +476,7 @@ func TestSlotRoleAndTaskBranchWaitsAreDatedAndNamed(t *testing.T) {
 			if !dated.Equal(since) {
 				t.Errorf("waitBegan = %s, want the start's own %s: the pod lacks %+v of it", dated, since, tc.want)
 			}
-			want := []podWaiter{{role: start.Role, slot: start.Slot, branch: start.Branch, lack: tc.want}}
+			want := []podWaiter{{role: start.Role, slot: start.Slot, lack: tc.want}}
 			if !slices.Equal(named, want) {
 				t.Errorf("waitingRoles = %+v, want %+v: the wait waitBegan dates, with what the pod lacks of it", named, want)
 			}
@@ -917,7 +818,7 @@ func TestAPodWaitNoticeNamesTheAgentWhereOneRoleWaitsBothWays(t *testing.T) {
 	t.Parallel()
 	const critic = claim.Role("critic")
 	waiters := []podWaiter{
-		{role: critic, slot: "critic-2", lack: startLack{PodLack: runtime.PodLack{Role: true}}},
+		{role: critic, slot: "critic-2", lack: runtime.PodLack{Role: true}},
 		{role: critic, slot: "critic", reviewCommits: true, held: true},
 	}
 	lead := podWaitLead(podUpdateIssue, podUpdatePod, waiters)
