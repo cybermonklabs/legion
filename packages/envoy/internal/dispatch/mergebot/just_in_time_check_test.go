@@ -334,7 +334,7 @@ func TestMergeBotJustInTimeCheckCountsAStackPrefixWhenThe202IsLost(t *testing.T)
 }
 
 // GitHub can finish a request whose reply was lost before the bot settles the group.
-// Credit that merge in the original row only at the tested heads on the expected commits.
+// Continue from that merge only if the whole unit merged at the tested heads on the expected commits.
 func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
 	for _, change := range []string{"none", "parent", "head"} {
 		t.Run(change, func(t *testing.T) {
@@ -353,7 +353,7 @@ func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
 			}}
 			r.step(t)
 			rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
-			if err != nil || len(rows) != 2 || rows[1].Main != "squash-1-of-1" || rows[1].Request != "" {
+			if err != nil || len(rows) < 2 || rows[1].Main != "squash-1-of-1" || rows[1].Request != "" {
 				t.Fatalf("journal = %+v, err=%v", rows, err)
 			}
 			a := rows[1]
@@ -361,9 +361,15 @@ func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
 			if got != (change == "none") {
 				t.Fatalf("found done = %t, journal row = %+v", got, a)
 			}
-			if got && (a.Layers[0].Commit != "squash-2-of-2" || a.Layers[1].Commit != "squash-3-of-3" ||
-				g.check("head-2") != "success" || g.check("head-3") != "success") {
-				t.Fatalf("valid merge changed its check or commit: row=%+v lower=%q upper=%q", a, g.check("head-2"), g.check("head-3"))
+			if change == "none" {
+				if a.Layers[0].Commit != "squash-2-of-2" || a.Layers[1].Commit != "squash-3-of-3" ||
+					g.check("head-2") != "success" || g.check("head-3") != "success" {
+					t.Fatalf("valid merge changed its check or commit: row=%+v lower=%q upper=%q", a, g.check("head-2"), g.check("head-3"))
+				}
+				if !landed(t, r) || !slices.Contains(g.merges(), "merge #4 head-4") {
+					t.Fatalf("landing did not continue after finding the stack merged: calls=%v staging=%+v", g.calls, r.first(t))
+				}
+				return
 			}
 			if change == "head" && g.check("head-3") != "failure" {
 				t.Fatalf("success stands on the tested but unmerged head: %q", g.check("head-3"))

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The merge bot's journal keeps the commit it read on `main` when it finds a refused merge done.
-  A stack's lowest layers that merged at their tested heads on the expected commits count as the
-  bot's merges and keep their passing checks. If the bot cannot record a stack merge request, it
-  stops the group and posts failure on every tested head that did not merge.
-time: 2026-12-20T19:34:12Z
-custom:
-  Issue: INFRA-7964

@@ -567,10 +567,12 @@ A failed check post or a plain merge whose outcome is unknown stops that step. T
 successes on heads that did not merge. The next step reads the pull requests again and checks any
 merge it finds against the tested head and the recorded parent.
 
-If the bot has no recorded request for a stack merge, it stops the group. This includes a lost
-reply and a call that never reached GitHub. It posts failure on each tested head where it posted
-success and did not merge. It counts merges it finds while settling the original journal row only
-on the tested heads and the recorded commit chain. It does not track the request after discard.
+If the bot cannot read a stack merge result because it has no recorded request, it reads the
+layers and their commits. If the whole unit merged at its tested heads on the recorded commit
+chain, the bot records it as found done and goes on from that commit. Otherwise it stops the
+group and posts failure on each tested head where it posted success and did not merge. A call
+that never reached GitHub also clears those checks if the unit did not merge. The bot does not
+track the request after discard.
 
 Each landing step sets `merge-bot` back to failure on every head whose success no running stack merge
 holds and whose pull request did not merge. Each staging step in drain and land mode also sets

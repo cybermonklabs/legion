@@ -403,8 +403,8 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 // mergeStack asks GitHub to merge the stack whose layers unit holds, journalled as row id, and
 // reads the request once. The next step settles it (settle) and confirms the unit (landed).
 // workflows chooses the merge's profile (membersChangeWorkflows). If there is no recorded
-// request, stop the group and settle its existing journal row. Clear successes on heads that
-// did not merge and judge any merges GitHub already finished against the recorded parent.
+// request, continue only from a whole unit found done on the commit chain in its journal.
+// Otherwise stop the group and clear successes on heads that did not merge.
 func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
 	top := unit[len(unit)-1]
 	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, workflows)
@@ -418,10 +418,19 @@ func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainA
 		}
 	}
 	if err != nil {
-		// The request or journal write may have timed out. Clearing the checks needs its
-		// own deadline, as after a failed merge or check post.
+		// The request or journal write may have timed out. Judging the unit and clearing
+		// the checks need a fresh deadline.
 		ctx, cancel := unitContext(ctx)
 		defer cancel()
+		if merges, readErr := l.store.Merges(ctx, l.s.Repo, l.s.ID); readErr == nil {
+			state, commit, landErr := l.landed(ctx, merges, unit, mainAt)
+			switch {
+			case landErr == nil && state == unitLanded:
+				return true, commit, nil
+			case landErr == nil && state == unitStopped:
+				return false, "", nil
+			}
+		}
 		return false, "", l.fail(ctx, fmt.Sprintf("the stack merge of #%d has no recorded request: %v", top.Number, err))
 	}
 	found, err := l.settle(ctx)

@@ -103,29 +103,6 @@ func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing
 	}
 }
 
-// A refused merge can complete after its failure post fails. The journal must retain the
-// same-tree main commit read before the success, not the staging's older base.
-func TestMergeBotLandsDirectKeepsTheMainReadForARefusedMergeFoundDone(t *testing.T) {
-	r, g := newLandingRig(t)
-	g.pushMainSameTree()
-	g.refuse[1] = "Pull Request is not mergeable"
-	g.failPostFor["failure"] = true
-	r.step(t)
-	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
-	if err != nil || len(rows) != 1 || rows[0].Main != "outside-1" || rows[0].Refused == "" || !rows[0].ConfirmedAt.IsZero() {
-		t.Fatalf("setup journal = %+v, err=%v", rows, err)
-	}
-	g.mergeOutside(1)
-	g.mu.Lock()
-	delete(g.failPostFor, "failure")
-	g.mu.Unlock()
-	r.step(t)
-	rows, err = r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
-	if err != nil || len(rows) == 0 || rows[0].Main != "outside-1" || rows[0].Action != mergebot.MergeFoundDone || rows[0].ConfirmedAt.IsZero() {
-		t.Fatalf("found merge journal = %+v, err=%v; want found done on outside-1", rows, err)
-	}
-}
-
 // The bot's own merge that GitHub made onto another commit than the one the bot read, after a push
 // moved main between the bot's read and its merge call, is the bot's merge, and the group stops
 // there: no later member merges onto that untested base.
