@@ -27,7 +27,7 @@ def _nats_urls(servers):
     }
 
 # The services a test may name: each one's itest_service, the variables it gives the test, the
-# names the repository's tests already read for that server (docs/testing.md, "The server
+# names the repository's tests already read for that server (docs/testing/the-server-legion_test_pg_dsn-names.md, "The server
 # `LEGION_TEST_PG_DSN` names"), and the files it adds to the test's data for them. On Linux, svcinit
 # holds each port it assigns a service that is not so_reuseport_aware until svcinit exits
 # (bazel/patches' rules_itest-hold-service-ports.patch), so the service's listener must set
@@ -63,8 +63,7 @@ SERVICES = {
     # nats-server 2.15.4 with no JetStream and no users, as CI's jobs run their NATS service for the
     # Bun suites that read LEGION_TEST_NATS_URL (bazel/nats/nats_server.sh): its client URL, and
     # its monitoring endpoint's base URL, the pair a test that reads one reads beside the other
-    # (JOB_URLS). //bazel/nats:server_test and //bazel/bun:service_test check what a test that names
-    # it sees.
+    # (JOB_URLS).
     "nats": struct(
         label = "//bazel/nats:server",
         env = {

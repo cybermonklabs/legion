@@ -62,11 +62,14 @@ theorem carried_doneTask (s : State) (u : Task) (hs : u.state = TaskDone) (hw : 
   refine ⟨Or.inr (Or.inr (Or.inr hs)), Or.inl hw, fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_,
     fun h => ?_, fun h => ?_, fun h => ?_⟩
   · exact absurd (hs.symm.trans h) (by decide)
-  · rcases h with h | h
+  · rcases h with h | h | h
     · exact absurd (hs.symm.trans h) (by decide)
     · exact absurd (hw.symm.trans h) (by decide)
+    · exact absurd (hw.symm.trans h) (by decide)
   · exact absurd (hs.symm.trans h) (by decide)
-  · exact absurd (hw.symm.trans h) (by decide)
+  · rcases h with h | ⟨h, -⟩
+    · exact absurd (hw.symm.trans h) (by decide)
+    · exact absurd (hs.symm.trans h) (by decide)
   · exact absurd (hs.symm.trans h.1) (by decide)
   · exact absurd (hs.symm.trans h.1) (by decide)
   · exact absurd (hs.symm.trans h) (by decide)
@@ -208,7 +211,7 @@ carries all `Carried` asks. -/
 theorem carried_waitAttestation (s : State) (u : Task) (hs : u.state = TaskRunning) (hw : u.wait = WaitAttestation)
     (hstep : (stepAt u u.«at»).2 = true) (hatt : s.attests = true) (hmer : implements u = true → merges u = true) :
     Carried s u := by
-  refine ⟨Or.inl hs, Or.inr ⟨hs, Or.inr (Or.inr hw)⟩, fun _ => Or.inl hstep, fun _ => hatt, fun h => ?_,
+  refine ⟨Or.inl hs, Or.inr (Or.inl ⟨hs, Or.inr (Or.inr hw)⟩), fun _ => Or.inl hstep, fun _ => hatt, fun h => ?_,
     fun _ => hmer,
     fun h => ?_, fun h => ?_, fun _ h => ?_⟩
   · exact absurd (hs.symm.trans h) (by decide)
