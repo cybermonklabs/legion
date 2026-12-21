@@ -1364,6 +1364,42 @@ describe("live arm launch", () => {
     expect(prepared?.replaceSystemPromptPrefix).toBe(true);
   });
 
+  test.each(["main", "sub"] as const)(
+    "clears an old trial prefix when a %s transcript reopens without a trial binding",
+    async (kind) => {
+      const fixture = await createPi({ bindEnvoy: false });
+      legionExtension(fixture.pi);
+      const base = ["Ordinary system policy."];
+      const ordinary = sessionContext(`ses_reopened_${kind}`);
+      const context: SessionContext = {
+        ...ordinary,
+        agent: { kind },
+        sessionManager: {
+          ...ordinary.sessionManager,
+          getBranch: () => [
+            {
+              type: "custom",
+              customType: "experiments",
+              data: {
+                v: 1,
+                live: {
+                  experiment: "trial",
+                  issueKey: "REPO-43",
+                  arm: "rewrite",
+                  intendedText: passage,
+                  surface: "system_prompt",
+                },
+              },
+            },
+          ],
+        },
+      };
+      const result = await hook(fixture.handlers, "before_agent_start")(preparation(base), context);
+      expect(result).toEqual({ systemPrompt: base, replaceSystemPromptPrefix: true });
+      expect(experimentEntries(fixture)).toEqual([]);
+    }
+  );
+
   test("does not open the arm manifest if the daemon refuses the boot token", async () => {
     const pane = await claimPane({
       role: "implementer",

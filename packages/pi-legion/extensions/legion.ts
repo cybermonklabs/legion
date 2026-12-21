@@ -70,6 +70,7 @@ import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
+  hasPreparedTrialPolicy,
   readLaunchTrialPrompt,
   type LaunchTrialPrompt,
   systemPromptArmsVariable,
@@ -1003,8 +1004,15 @@ export default function legionExtension(pi: PiApi): void {
     const sessionID = context.sessionManager.getSessionId();
     const base = event.systemPrompt;
     const marker = "Live instruction trial claim is active.";
+    const ordinary = () =>
+      base &&
+      (priorPreparedChildSession === sessionID ||
+        hasPreparedTrialPolicy(context.sessionManager.getBranch?.() ?? []))
+        ? { systemPrompt: base, replaceSystemPromptPrefix: true }
+        : undefined;
     if (context.agent?.kind !== "sub") {
-      if (!rootTrial || !base) return undefined;
+      if (!base) return undefined;
+      if (!rootTrial) return ordinary();
       if (trialRootID !== sessionID || !claimSession.capability(sessionID)) {
         return { systemPrompt: base, replaceSystemPromptPrefix: true };
       }
@@ -1016,14 +1024,10 @@ export default function legionExtension(pi: PiApi): void {
       return { systemPrompt: [...base, ...passages, marker], replaceSystemPromptPrefix: true };
     }
     const roster = host.AgentRegistry?.global();
-    if (!roster) return undefined;
+    if (!roster) return ordinary();
     const lineage = trialLineageFor(roster);
     const answer = await lineage.resolveChild(sessionID);
-    if (!answer || answer.kind === "no-trial") {
-      return priorPreparedChildSession === sessionID && event.systemPrompt
-        ? { systemPrompt: event.systemPrompt, replaceSystemPromptPrefix: true }
-        : undefined;
-    }
+    if (!answer || answer.kind === "no-trial") return ordinary();
     if (answer.kind === "unverified") {
       const rootSessionId = answer.rootSessionID ?? lineage.soleRootSessionID();
       pendingChildTrial = {
@@ -1040,9 +1044,7 @@ export default function legionExtension(pi: PiApi): void {
           },
         ],
       };
-      return priorPreparedChildSession === sessionID && event.systemPrompt
-        ? { systemPrompt: event.systemPrompt, replaceSystemPromptPrefix: true }
-        : undefined;
+      return ordinary();
     }
     if (!base) return undefined;
     const records = answer.arms;

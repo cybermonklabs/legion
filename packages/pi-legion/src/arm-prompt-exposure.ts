@@ -209,6 +209,25 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/** A previously prepared Legion policy can survive in a provider prefix after process restart. */
+export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
+  return entries.some((entry) => {
+    const row = recordOf(entry);
+    if (row?.type !== "custom" || row.customType !== "experiments") return false;
+    const data = recordOf(row.data);
+    const live = recordOf(data?.live);
+    return (
+      data?.v === 1 &&
+      live?.surface === "system_prompt" &&
+      typeof live.experiment === "string" &&
+      typeof live.arm === "string" &&
+      typeof live.issueKey === "string" &&
+      typeof live.intendedText === "string" &&
+      !("intendedArm" in live)
+    );
+  });
+}
+
 export function readLaunchTrialPrompt(
   manifestPath: string,
   bootTokenPath: string,
