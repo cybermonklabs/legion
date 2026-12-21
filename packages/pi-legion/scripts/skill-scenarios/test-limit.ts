@@ -45,9 +45,10 @@ export function fileRowLimit(...waits: readonly Wait[]): number {
 /**
  * One shared parser-build allowance for a row or hook. It covers a kept-build wait, fetching
  * from this repository or the public one, checking out the commit, and cold Go builds.
- * A holder dying late does not reset the clock.
+ * The parser and any independent oracle share it. A holder dying late does not reset the clock.
  * rowWithLimit adds 65,000 ms, so the 965,000 ms guard stays below CI's 1,295,000 ms room
- * for one hang and exceeds twice the slowest measured cold whole-file run, 423 s.
+ * for one hang and exceeds twice the slowest measured cold whole-file run, 423 s, both
+ * builds included.
  * This package's package.json guard note gives the readings and command.
  */
 export const PARSER_BUILD: Wait = {

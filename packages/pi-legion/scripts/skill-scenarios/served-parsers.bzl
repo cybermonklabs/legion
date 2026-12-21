@@ -104,7 +104,7 @@ served_parsers = rule(
         "_proxy": attr.label(default = "@go_module_proxy_served//:proxy", allow_single_file = True),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The served commits' parsers, built once and offline (served-parsers.ts).",
+    doc = "The served commits' parsers, ask oracles and glue-read sources, built once and offline (served-parsers.ts).",
 )
 
 repository_parsers = rule(
@@ -118,5 +118,5 @@ repository_parsers = rule(
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "This checkout's parser and the same with the document-text glue's undeclared form, built once and offline (served-parsers.ts).",
+    doc = "This checkout's parser, the same with the document-text glue's undeclared form, and the ask oracle in its nodes form, built once and offline (served-parsers.ts).",
 )

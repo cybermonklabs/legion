@@ -8,14 +8,23 @@ import { gitEnvironment } from "./case-patch";
 import { ENVOY_MODULE } from "./dispatch-blocks";
 
 /** What served-parsers.ts builds of one served commit, where dispatch-fixtures.ts reads it: the
- *  commit's Dispatch parser (buildDispatchBlocks). */
+ *  commit's Dispatch parser (buildDispatchBlocks), the captured-ask tests' oracle (buildAskOracle,
+ *  its `attributes` form) and a checkout that holds, of the envoy module, its go.mod and the Go
+ *  sources of the packages the glues read. */
 export interface ServedBuilds {
   readonly parser: string;
+  readonly askOracle: string;
+  readonly checkout: string;
 }
 
 /** Where the builds of `commit` are under `out`, served-parsers.ts's output directory. */
 export function servedBuilds(out: string, commit: string): ServedBuilds {
-  return { parser: path.join(out, commit, "dispatch-blocks") };
+  const builds = path.join(out, commit);
+  return {
+    parser: path.join(builds, "dispatch-blocks"),
+    askOracle: path.join(builds, "ask-oracle"),
+    checkout: path.join(builds, "checkout"),
+  };
 }
 
 /** The commit Bazel's builds of this checkout name (`dispatch-blocks built`): none, Git's null
@@ -25,12 +34,14 @@ export function servedBuilds(out: string, commit: string): ServedBuilds {
 export const REPOSITORY_BUILD = "0".repeat(40);
 
 /** What served-parsers.ts builds of this checkout's envoy module, where dispatch-fixtures.ts reads
- *  it: the tests' Dispatch parser (buildDispatchBlocks with the forms selectParserBuild chooses)
- *  and the same with the document-text glue's undeclared form, which a replay row builds to call
- *  the upload handler for its refusal (undeclaredDocumentTextParser). */
+ *  it: the tests' Dispatch parser (buildDispatchBlocks with the forms selectParserBuild chooses),
+ *  the same with the document-text glue's undeclared form, which a replay row builds to call
+ *  the upload handler for its refusal (undeclaredDocumentTextParser), and the captured-ask tests'
+ *  oracle in its `nodes` form (buildAskOracle). */
 export interface RepositoryBuilds {
   readonly parser: string;
   readonly undeclaredDocumentText: string;
+  readonly askOracleNodes: string;
 }
 
 /** Where the builds of this checkout are under `out`, served-parsers.ts's output directory. */
@@ -39,6 +50,7 @@ export function repositoryBuilds(out: string): RepositoryBuilds {
   return {
     parser: path.join(builds, "dispatch-blocks"),
     undeclaredDocumentText: path.join(builds, "dispatch-blocks-undeclared-document-text"),
+    askOracleNodes: path.join(builds, "ask-oracle-nodes"),
   };
 }
 
