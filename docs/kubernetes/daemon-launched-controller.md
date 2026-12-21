@@ -38,7 +38,8 @@ With it the shim makes itself the child subreaper of everything it starts and re
 Every child the shim waits for itself (Oh My Pi, the secrets keygen and renewer) starts through one guard that this reaper passes over (`internal/subreaper`), so no such child's exit is taken from its own wait.
 The memory guard of this pod tells the shim's own children from the orphans the shim adopts, and may end an adopted orphan as it may end one that PID 1 adopted ([The memory guard in the controller's pod](the-memory-guard-in-the-controllers-pod.md#the-memory-guard-in-the-controllers-pod)).
 In a microVM its launcher is also given `--microvm` and, where the deployment sets `runtime.kubernetes.sandbox.microvm.metadata`, the metadata endpoint's two flags, and then serves that endpoint from the projected token it mounts at `/var/run/legion/workload-identity` ([The pod-local metadata endpoint](the-pod-local-metadata-endpoint.md#the-pod-local-metadata-endpoint)).
-Its role Secret, `legion-<project>-controller-controller-boot`, holds the launcher's token and its gh bundle (each owner's `github-hosts-<owner>` and `github-config-<owner>`, the review App's read-only `hosts.yml` and `config.yml` for every owner that App is installed on that a repository of the project's live issues is of, and for an owner a configured rename moved such a repository away from, each token naming the project's live repositories of that owner and no other, `github-renames`, the bundle's configured renames, `prepush-repositories`, the deployment's trusted list, and `github-default`, the first owner), refreshed every minute as every role's are, and is the only Secret its launch writes:
+Its role Secret, `legion-<project>-controller-controller-boot`, holds the launcher's token and a read-only gh bundle for the review App's installed owners, including configured rename aliases.
+It also holds `github-renames`, `prepush-repositories`, and `github-default`; the daemon refreshes the tokens every minute:
 there is no provisioning `-boot` Secret.
 Its Sandbox owns a volume of its own, where an issue's owns none (`issue-legion-<project>-controller`, from its one `issue` claim template, of `runtime.kubernetes.issue_volume` and `storage_class`), mounted at `/legion`, which is the working root the controller runs in, so what one of its pods leaves there the next one finds;
 its session is a row in the session database like every other, not anything on that volume.
@@ -46,6 +47,8 @@ An issue's Sandbox owns a volume only where a microVM pod keeps its volume ([A k
 It provisions no workspace and carries no provisioning token.
 Its `gh` bundle, projected read-only at `/var/run/legion/gh` by a `gh-controller` volume, acts as the review App, refreshed every minute as every role's is;
 a failed review-App mint fails the launch naming the role, and the keeper relaunches it.
+A pod the Agent Sandbox controller makes again outside a launch, after an eviction or a node loss, keeps the role Secret of the pod before it, and so its `github-default`.
+Where the controller's bundle no longer holds that owner's directory (the review App left it, or is installed on no owner), the next launch replaces the pod rather than start the controller on a directory nothing refreshes: the Sandbox and its volume stay, and the new pod's Secret records the bundle's first owner, or none where the review App is installed on no owner (`controllerDefaultUnserved` in `ghcredential.go`).
 A project whose review App is installed on no account has no GitHub owner to mint for, and starts the controller anyway with `gh` acting as nobody, as `legion controller start` does there, its addressing telling it so (`Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository.`):
 its role Secret records an empty `github-default`, its `gh-controller` volume is an empty directory, and it holds owners from its next pod on.
 It runs no init container (`controllerPod.initContainers`): nothing on its volume needs preparing before the launcher starts.
@@ -177,7 +180,7 @@ A revert that cannot be avoided goes in this order:
    The boot is done when the token-keyed operator read above shows `legion-<project>-controller` as `retired`.
    If the boot is refused, stop here and follow the refusal's entry in troubleshooting.
 
-2. Stop that daemon: the earlier release must not run beside it for the same project, and while it runs it still holds the claim in memory, so any write of that claim would put the row back.
+2. Stop that daemon before modifying the row: the earlier release must not run beside it for the same project, and a running daemon may reload and write the claim.
 
 3. Read the row, then delete it.
    `<project>` is the project's token: `project` in `legion.yaml` lowercased, with every character outside `a-z0-9` dropped, so `project: LEGION` gives `legion-legion-controller`.

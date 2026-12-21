@@ -29,7 +29,7 @@ func TestTheFactoryGivesTheRuntimeAReaderOfOriginWithTheImplementLease(t *testin
 	run.Run(bare, "git", "--git-dir="+bare, "update-ref", "refs/heads/main", main)
 	preserved := run.Run(bare, "git", "--git-dir="+bare, "commit-tree", emptyTree, "-p", main, "-m", "preserved")
 	run.Run(bare, "git", "--git-dir="+bare, "update-ref", "refs/tags/preserve/ACME-1/keep", preserved)
-	lease, _ := outboxTokens{}.ReadToken(context.Background(), "", "", nil)
+	lease, _ := outboxTokens{}.ReadToken(context.Background(), "", "")
 	origin := fixturegit.NewHTTPOrigin(t, bare, repo.String(), lease.Token)
 
 	opts := sandbox.Options{GitBaseURL: origin.Base, GitCA: origin.CA}
