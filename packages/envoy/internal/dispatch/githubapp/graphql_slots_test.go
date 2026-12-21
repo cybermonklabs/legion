@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -150,45 +154,8 @@ observeWaiters:
 func TestReadForThirdInstallationDoesNotWaitForOtherInstallations(t *testing.T) {
 	for _, lane := range []GraphQLLane{GraphQLTargeted, GraphQLBulk} {
 		t.Run(fmt.Sprintf("bulk=%t", bool(lane)), func(t *testing.T) {
-			fake := &limitGitHub{installationID: 7}
-			hold := make(chan struct{})
-			release := sync.OnceFunc(func() { close(hold) })
-			held := make(chan struct{}, 2)
-			fake.server = githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/graphql" {
-					fake.serve(w, r)
-					return
-				}
-				var request struct{ Query string }
-				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-					t.Error(err)
-					return
-				}
-				if strings.HasPrefix(request.Query, "query Hold") {
-					held <- struct{}{}
-					select {
-					case <-hold:
-					case <-r.Context().Done():
-						return
-					}
-				}
-				_, _ = fmt.Fprint(w, `{"data":{"viewer":{"login":"dispatch"}}}`)
-			}})
-			_, a, b := twoProcesses(t, fake)
-			t.Cleanup(release)
 			ctx := testwait.Context(t)
-			done := make(chan error, 2)
-			for _, id := range []int64{7, 8} {
-				token, err := a.Token(ctx, id)
-				if err != nil {
-					t.Fatal(err)
-				}
-				go func() {
-					_, _, _, _, err := a.GraphQLTimed(ctx, token, "query Hold { viewer { login } }", nil, lane)
-					done <- err
-				}()
-				testwait.Receive(t, "a held query of its own installation reaching GitHub", held)
-			}
+			a, b, finish := holdInstallations(t, ctx, lane, 2, nil)
 			for _, row := range []struct {
 				process string
 				client  *Client
@@ -206,13 +173,112 @@ func TestReadForThirdInstallationDoesNotWaitForOtherInstallations(t *testing.T) 
 					t.Logf("installation 9 reached GitHub from %s after slot wait %s", row.process, times.Wait)
 				}
 			}
-			release()
-			for range 2 {
-				if err := testwait.Receive(t, "a held query ending", done); err != nil {
-					t.Error(err)
+			finish()
+		})
+	}
+}
+
+func TestFullGraphQLLaneReportsOnlyTheWaitingInstallation(t *testing.T) {
+	for _, row := range []struct {
+		lane GraphQLLane
+		name string
+	}{{GraphQLTargeted, "targeted"}, {GraphQLBulk, "bulk"}} {
+		t.Run(row.name, func(t *testing.T) {
+			var logs logtest.Buffer
+			logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
+			registry := metrics.New()
+			ctx := testwait.Context(t)
+			client, _, finish := holdInstallations(t, ctx, row.lane, 4, registry)
+			token, err := client.Token(ctx, 11)
+			if err != nil {
+				t.Fatal(err)
+			}
+			short, cancel := context.WithTimeout(ctx, time.Second)
+			_, _, _, times, err := client.GraphQLTimed(short, token, "query Other { viewer { login } }", nil, row.lane)
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) || times.Sent {
+				t.Fatalf("fifth installation: sent=%t, error=%v; want a local wait ending at the deadline", times.Sent, err)
+			}
+			finish()
+			if _, status, _, _, err := client.GraphQLTimed(ctx, token, "query Other { viewer { login } }", nil, row.lane); err != nil || status != http.StatusOK {
+				t.Fatalf("fifth installation after release: status %d, error %v", status, err)
+			}
+			var full []map[string]any
+			for _, line := range logtest.JSONLines(t, logs.String()) {
+				if line["msg"] == "dispatch: GitHub GraphQL lane is full" {
+					full = append(full, line)
 				}
 			}
+			if len(full) != 1 || full[0]["lane"] != row.name || full[0]["installation"] != float64(11) ||
+				fmt.Sprint(full[0]["holding_installations"]) != "[7 8 9 10]" {
+				t.Errorf("lane wait logs %v; want one %s event for installation 11 held by 7, 8, 9 and 10", full, row.name)
+			}
+			scrape := httptest.NewRecorder()
+			registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			want := fmt.Sprintf("envoy_dispatch_github_graphql_pool_waits_total{lane=%q} 1\n", row.name)
+			if !strings.Contains(scrape.Body.String(), want) {
+				t.Errorf("metrics did not report %q: %s", want, scrape.Body)
+			}
 		})
+	}
+}
+
+func holdInstallations(t *testing.T, ctx context.Context, lane GraphQLLane, count int, registry *metrics.Registry) (*Client, *Client, func()) {
+	t.Helper()
+	fake := &limitGitHub{installationID: 7}
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	held := make(chan struct{}, count)
+	fake.server = githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/graphql" {
+			fake.serve(w, r)
+			return
+		}
+		var request struct{ Query string }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		if strings.HasPrefix(request.Query, "query Hold") {
+			held <- struct{}{}
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = fmt.Fprint(w, `{"data":{"viewer":{"login":"dispatch"}}}`)
+	}})
+	database, a, b := twoProcesses(t, fake)
+	t.Cleanup(release)
+	if registry != nil {
+		database.Pool.RegisterGitHubGraphQLMetrics(registry)
+	}
+	done := make(chan error, count)
+	for i := range count {
+		token, err := a.Token(ctx, int64(7+i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			_, _, _, _, err := a.GraphQLTimed(ctx, token, "query Hold { viewer { login } }", nil, lane)
+			done <- err
+		}()
+		select {
+		case <-held:
+		case err := <-done:
+			t.Fatalf("holding installation %d did not reach GitHub: %v", 7+i, err)
+		case <-ctx.Done():
+			t.Fatalf("holding installation %d did not reach GitHub before the test's deadline", 7+i)
+		}
+	}
+	return a, b, func() {
+		release()
+		for range count {
+			if err := testwait.Receive(t, "a held query ending", done); err != nil {
+				t.Error(err)
+			}
+		}
 	}
 }
 

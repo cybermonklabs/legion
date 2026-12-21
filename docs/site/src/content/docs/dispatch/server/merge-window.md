@@ -235,6 +235,9 @@ Across Dispatch processes, each GitHub App installation has one GraphQL slot for
 The full merge-window pass uses the bulk slot, and refreshes, queue-move intake and snippets use the targeted slot.
 A targeted read can use its slot while a census page is in flight on the same installation.
 Each process queues calls for the same installation and slot before taking a database connection, so one installation cannot fill the lane's connection pool with waiters.
+Each lane uses up to four connections per process.
+At that limit, another installation can wait for a connection.
+A call that cannot take its slot within 20 seconds, or within the caller's earlier deadline, returns a slot-wait error without sending a query.
 The merge window does not sleep after a query.
 The pass and refresh log slot acquisition time as `wait` and the HTTP request time as `github_time`.
 On an explicit secondary refusal from GitHub, Dispatch records the installation's backoff and pauses installation GraphQL across the App for GitHub's indicated wait as a precaution.

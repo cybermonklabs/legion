@@ -1237,7 +1237,9 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		times.Wait = c.limitClock.Now().Sub(began)
 		cancel()
 		if err != nil {
-			return nil, 0, nil, times, fmt.Errorf("wait for installation %d's GraphQL slot: %w", installationID, err)
+			err = fmt.Errorf("wait for installation %d's GraphQL slot: %w", installationID, err)
+			noteFailure(ctx, err)
+			return nil, 0, nil, times, err
 		}
 		defer release()
 		if err := ctx.Err(); err != nil {

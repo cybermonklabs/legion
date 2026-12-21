@@ -189,6 +189,12 @@ What the two processes share, and what each keeps to itself:
   GitHub budgets the installation, not the token, and storing tokens would put live credentials in Postgres and its backups.
   A repository's installation is remembered for ten minutes, so every process finds an App moved to another installation within that.
 
+- Dispatch processes share two PostgreSQL advisory locks per GitHub App installation, one for bulk GraphQL reads and one for targeted reads.
+  A query holds its lock for one request and any work to record the response's cooldown.
+  Each process can hold up to four installations' connections in each lane.
+  A query waits for a connection or lock for up to 20 seconds, or until its caller's earlier deadline.
+  A full lane logs the waiting and holding installations and increments `envoy_dispatch_github_graphql_pool_waits_total` for that lane.
+
 - No leased background loop runs a pass beside another process's pass of the same loop.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
   The leased timer loops that the `store.LeasePoolSize` comment (`internal/dispatch/store/pool.go`) lists write each pass to `duty_passes` (migration `0115`), so a process whose tick lands between another's passes still finds the period served and logs a skip.
