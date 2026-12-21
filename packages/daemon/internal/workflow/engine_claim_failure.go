@@ -267,10 +267,10 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, err
 	}
 	// A hold that puts the issue in held records the moment it began (record.Hold.Since), as at
-	// each of the four moves into held (holdBegan): this failed claim's hold, the stop of a task, a
-	// parent's hold before its retro and the move of a task that leaves the issue held for another
-	// task's hold, unless the issue stood held already (left). A hold left on one task while
-	// another runs holds no issue and dates none.
+	// each of the three moves into held (holdBegan): this failed claim's hold, a parent's hold
+	// before its retro and the move of a task that leaves the issue held for another task's hold,
+	// unless the issue stood held already (left). A hold left on one task while another runs holds
+	// no issue and dates none.
 	if heldAsWritten(written) {
 		if err := e.holdBegan(ctx, tx, issue.Key, left); err != nil {
 			return intake.Result{}, err

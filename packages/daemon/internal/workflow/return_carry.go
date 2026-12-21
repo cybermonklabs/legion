@@ -9,8 +9,8 @@ import (
 )
 
 // carryReturn is the carry of a return (D7) of task: a role returns its task for a cause that
-// stays, out of its retro or its merge, or a stopped task starts again at its first step
-// (startAtFirstStep), and each open defect reported in this generation that no change carries yet
+// stays, out of its retro or its merge, and each open defect reported in this generation that no
+// change carries yet
 // is carried by this generation for task (record.Defect.CarriedTask), so the returned work takes it
 // and its merge starts no second change for it. It answers what the start task of that work names:
 // every defect the generation carries for task (carriedForTask), those an earlier return of the

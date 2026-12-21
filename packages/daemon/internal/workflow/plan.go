@@ -86,8 +86,8 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 // takesNoPlan says whether group, an issue's row of groupOf, sets how the issue is done: the arm
 // runs the project's default steps, and the issue takes from its owner no plan but a version that
 // changes nothing but the text of its running task default (versionRefusal). It is the one answer
-// the three readers of the group read — the first step (planFirstStep), register_plan (planGiven)
-// and stop_task (taskStopped) —
+// the two readers of the group read — the first step (planFirstStep) and register_plan
+// (planGiven) —
 // and it holds only the word this release carries out: the loader refuses `owner-alone`
 // (config's readVariants), so no draw of this release writes it.
 func takesNoPlan(group record.Assignment) bool {
@@ -159,8 +159,7 @@ func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue re
 // generation, and tells what passed over earlier (tellPassedOver): the project's default steps for
 // none (defaultRows), a plan of another generation carried from its start (CarryPlan without
 // carried), and the generation's own rows kept as they are. It gives no task its branch: each task
-// takes its own at its start (startTaskCopy). planFirstStep and the stop of a task before that step
-// (taskStopped) take the first plan through it.
+// takes its own at its start (startTaskCopy). planFirstStep takes the first plan through it.
 func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {
 	switch {
 	case stored == nil:
@@ -308,8 +307,8 @@ func namedOnce(versions []record.PlanVersion) string {
 		// order, but its issue's group takes no plan. That group is drawn in the transaction that
 		// records the issue (drawExperiments). From then on versionRefusal takes only a version it
 		// stores with the source default (one that changes nothing but the text of the running task
-		// default, and that version given again, retakesDefault), refuses every other give
-		// PLAN_NOT_TAKEN, and taskStopped refuses every stop_task. Both lists are read from
+		// default, and that version given again, retakesDefault) and refuses every other give
+		// PLAN_NOT_TAKEN. Both lists are read from
 		// PlansInForce, which reads only versions of the source owner (record's inForce), so no
 		// version taken after the record is in them. So an owner's plan of such an issue was given
 		// before the record, at generation 0, and nothing carries it: its first step passes it over

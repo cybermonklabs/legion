@@ -525,9 +525,8 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 // and the merge a change follows can be a linked pull request's in another repository whose number
 // the change's own pull request carries too. The change's start deletes that merge's row with every
 // row that is not open (record.Store.ClearChangeGeneration), and its opened and its merge delivered
-// again write it back, so such a row is no pull request of the change. It is the one rule of an open
-// change's end with no pull request (changeOpenedNoPullRequest) and of a held child's move on its
-// owning architect's done (stoppedMergeVerifies).
+// again write it back, so such a row is no pull request of the change. It is the rule of an open
+// change's end with no pull request (changeOpenedNoPullRequest).
 func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {
 	return pr.State == record.PullRequestMerged && pr.Number == issue.NextChangeFollows &&
 		e.sameRepository(pr.Repo, issue.NextChangeFollowsRepo)

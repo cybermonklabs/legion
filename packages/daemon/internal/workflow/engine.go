@@ -78,8 +78,10 @@ type Config struct {
 	// Deployment is the roles a step may name, each with its type, its model and its harness, as
 	// the deployment this engine is given defines them, with the models it lists: a stored step
 	// takes the type plan.RolesOf gives its role, the plan's own role's before the deployment's
-	// (planSteps), and a task with a step of a role neither it nor the plan in force defines, or of
-	// a role of the plan on a model it does not list, stops (Walk.lostAt). A Config that sets no
+	// (planSteps). A step of a role neither its task nor the plan in force defines, or of a role of
+	// the plan on a model it does not list, still starts when it comes due; its launch fails for
+	// the lost role (daemon's spawn spec, runtime.RoleUnavailable), and the controller is told
+	// with no hold (CauseRoleUnavailable). A Config that sets no
 	// roles takes Legion's own (plan.BuiltinRoles). The daemon gives its engine the settings'
 	// deployment (config.Config.Deployment): Legion's own roles and each role of `roles`.
 	Deployment plan.Deployment
