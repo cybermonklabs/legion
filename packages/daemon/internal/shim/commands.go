@@ -188,6 +188,11 @@ func adoptionArgs(jj, dir string) []string {
 }
 
 // describedArgs prints the working copy's commit id when it is described, and nothing otherwise.
+// It snapshots the working copy first, as every jj command without --ignore-working-copy does: the
+// workspace is colocated (a git worktree), and that first step imports a HEAD a git command moved
+// since jj's last command, which puts an undescribed working copy on that commit. Read from jj's
+// recorded state alone, the old working copy could read as described, and the adoption would run
+// `jj new` over the undescribed one, which a push then refuses.
 func describedArgs(jj, dir string) []string {
 	return []string{jj, "log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "-R", dir}
 }
@@ -199,8 +204,12 @@ func describedArgs(jj, dir string) []string {
 // is kept as it is, and the incoming role starts on a fresh one of its own (`jj new`): otherwise
 // its work would land in the previous role's commit, authored by the previous role's App. One read
 // decides which of the two changes the working copy needs, and only that one runs: `jj metaedit
-// --update-author` on an undescribed @ (adoptionArgs), `jj new` on a described one. That read,
-// like any jj command run without --ignore-working-copy, first snapshots the working copy. Both
+// --update-author` on an undescribed @ (adoptionArgs), `jj new` on a described one. The read
+// snapshots the working copy first (describedArgs), and so does the change, like any jj command
+// run without --ignore-working-copy: a snapshot reads every file of it, which on the checkout of a
+// large repository under a slow filesystem takes about a minute. A task's own working copy that is
+// already there takes one more, in the `jj workspace update-stale` that brings it up to date
+// (adoptionDir). Both
 // commands run in the working copy itself, never in the shim's own directory: jj reads the
 // repository of the directory it runs in, whatever -R names, and migrates that repository's legacy
 // configuration (workspace.RunCommand). A failure is answered in workspace.RunCommand's words,

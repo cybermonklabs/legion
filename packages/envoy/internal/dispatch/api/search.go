@@ -21,8 +21,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -104,8 +104,9 @@ const (
 	// long document holds hundreds of them, and at a candidate depth of SearchKindDepth its
 	// windows alone fill the arm, which then yields that one document and every other document
 	// the query matches is lost. Ten times the depth leaves room for a thousand windows, which
-	// is the one document's hundreds and the rest of the page's items beside them, and the arm
-	// still reads them through embeddings_cosine, nearest first.
+	// is the one document's hundreds and the rest of the page's items beside them. No statement of
+	// this build runs a document or comment window arm (searchMeaningUnindexedKinds), so none reads
+	// embeddings_cosine, which this release drops (store.RetiredIndexes).
 	searchWindowCandidates = 10 * contracts.SearchKindDepth
 )
 
@@ -1294,8 +1295,7 @@ var searchClientConnectionCheck = `set local client_connection_check_interval = 
 // error - pgx answers that with the context's error - so a caller that tells a timeout from a
 // failure has to read the error as well as its context (relatedMeaningStage, searchFailed).
 func searchStatementEnded(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "57014"
+	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 }
 
 // errSearchTimedOut is what runSearch answers, wrapped around Postgres's own error, when Postgres
@@ -1344,13 +1344,14 @@ func searchEndedAt(err error, bound time.Duration) error {
 // handler answers it as it answers every request whose client closed it. Any other error is
 // answered as it came.
 func searchFailed(ctx context.Context, err error) error {
-	if !searchStatementEnded(err) {
+	switch store.ReadCancellation(ctx, err) {
+	case store.TimedOut:
+		return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
+	case store.CallerLeft:
+		return fmt.Errorf("dispatch search: %w: %w", ctx.Err(), err)
+	default:
 		return err
 	}
-	if ctx.Err() != nil {
-		return fmt.Errorf("dispatch search: %w: %w", ctx.Err(), err)
-	}
-	return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
 }
 
 // beginMeaningScan opens a related-item check's bounded meaning transaction: searchMeaningScan
@@ -1482,8 +1483,9 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // `order by embedding <=> $9 limit n`, which pgvector's HNSW index serves directly
 // (TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan), rather than joining meaning rows into
 // one shared window spanning every kind, which would force a sequential scan of embeddings once
-// per leg. The document and comment arms walk embeddings_cosine, which holds every kind's vectors
-// and most of them theirs. The issue, ask and message arms each have the HNSW index of its own
+// per leg. The document and comment arms are written for embeddings_cosine, which held every kind's
+// vectors; no statement of this build runs them (searchMeaningUnindexedKinds), and this release
+// drops that graph (store.RetiredIndexes). The issue, ask and message arms each have the HNSW index of its own
 // kind's vectors alone (migrations 20261206023335 to 20261206023337) to walk, because in the
 // shared graph such a kind is a small share - 0.6%, 0.75% and 2.2% of production's 3,471,625
 // vectors on 2026-12-06 - and the planner sorted every vector of it exactly instead: about 1.14
@@ -2244,10 +2246,12 @@ func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow,
 //
 // This arm is written apart from the three window arms beside it because its order differs
 // from theirs and that order is the whole of it: it takes the nearest comment windows through
-// the index first - under `embedding is not null`, which is embeddings_cosine's own partial
+// the index first - under `embedding is not null`, which was embeddings_cosine's own partial
 // predicate, and the kind, model and project filters, which the scan applies as it walks, so
 // the ordering stays the index's to serve - and joins comments, issues, artifacts and projects
-// above that limit, for the row's own fields alone.
+// above that limit, for the row's own fields alone. No statement of this build runs it
+// (searchMeaningUnindexedKinds), and this release drops embeddings_cosine (store.RetiredIndexes):
+// the test that keeps checking its join order builds the graph again in its own clone.
 //
 // That join is a filter as well as a read: `join comments` drops a window whose comment row is
 // gone, and above the limit it drops it after the window has taken a place in the candidate set,
@@ -2619,9 +2623,9 @@ func searchTextProblem(searchText string) *apiError {
 // is too complex" by the release that renamed it. The query is the person's to shorten, so search
 // answers 400 rather than a failure of its own (searchAnswer).
 func searchQueryTooComplex(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) &&
-		(pgErr.Code == "XX000" && pgErr.Message == "tsquery stack too small" || pgErr.Code == "54000" && pgErr.Message == "tsquery is too complex")
+	s := store.ReadSQLState(err)
+	return s.Is(pgerrcode.InternalError) && s.PgError().Message == "tsquery stack too small" ||
+		s.Is(pgerrcode.ProgramLimitExceeded) && s.PgError().Message == "tsquery is too complex"
 }
 
 // searchAnswer is what both versions of the search route answer for parameters, once each has
