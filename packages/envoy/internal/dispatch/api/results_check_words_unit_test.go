@@ -75,13 +75,7 @@ func (q *checkWordsQueryer) QueryRow(_ context.Context, _ string, args ...any) p
 		default:
 			return errors.New("unexpected check version")
 		}
-		earliest := 1
-		*dest[0].(*bool) = true
-		*dest[1].(*bool) = true
-		*dest[2].(**int) = &earliest
-		*dest[3].(**string) = &text
-		*dest[4].(**int) = &version
-		*dest[5].(**int) = nil
+		*dest[0].(*string) = text
 		return nil
 	})
 }

@@ -420,13 +420,11 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
 	c.prefetchDefaultBranch(ctx, *check, compared)
+	if err := c.words.annotate(ctx, c.server.deps.Store.Pool, check); err != nil {
+		return err
+	}
 	for index := range check.Results {
 		result := &check.Results[index]
-		moved, err := c.words.checkWordsMoved(ctx, c.server.deps.Store.Pool, check, result)
-		if err != nil {
-			return err
-		}
-		result.CheckWordsMoved = &moved
 		stands := c.commitStands(ctx, *check, compared, *result)
 		result.CommitStands = &stands
 	}

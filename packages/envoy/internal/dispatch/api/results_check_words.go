@@ -22,8 +22,20 @@ type checkWordsHistory struct {
 }
 
 // checkWordsMemo belongs to one results read or one settlement. A check's results can share
-// a recorded version, and the settler can place the same results at more than one head.
+// a recorded version, so compare their words once for that version.
 type checkWordsMemo map[checkWordsKey]checkWordsHistory
+
+func (m *checkWordsMemo) annotate(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock) error {
+	for index := range check.Results {
+		result := &check.Results[index]
+		moved, err := m.checkWordsMoved(ctx, q, check, result)
+		if err != nil {
+			return err
+		}
+		result.CheckWordsMoved = &moved
+	}
+	return nil
+}
 
 func (m *checkWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, result *displaymodel.CheckResult) (bool, error) {
 	if check.SHA256 == result.CheckSHA256 || check.Version == result.CheckVersion {
@@ -32,7 +44,7 @@ func (m *checkWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, c
 	key := checkWordsKey{check.ArtifactID, check.BlockID, check.Version}
 	history, held := (*m)[key]
 	if !held {
-		current, err := recordedCheckWords(ctx, q, key)
+		current, err := refs.RecordedBlockTextAt(ctx, q, key.artifact, key.block, key.version)
 		if err != nil {
 			return false, err
 		}
@@ -50,31 +62,14 @@ func (m *checkWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, c
 	}
 	moved, held := history.moved[result.CheckVersion]
 	if !held {
-		key.version = result.CheckVersion
-		previous, err := recordedCheckWords(ctx, q, key)
+		previous, err := refs.RecordedBlockTextAt(ctx, q, key.artifact, key.block, result.CheckVersion)
 		if err != nil {
 			return false, err
 		}
 		moved = previous == "" || !equalCheckWords(previous, history.current)
-		history.moved[key.version] = moved
+		history.moved[result.CheckVersion] = moved
 	}
 	return moved, nil
-}
-
-// A check version is the version where the block changed, not an arbitrary document version.
-// If its record is missing, text carried forward from an earlier version cannot prove a match.
-func recordedCheckWords(ctx context.Context, q store.Queryer, key checkWordsKey) (string, error) {
-	if key.version <= 0 {
-		return "", nil
-	}
-	read, err := refs.BlockTextAt(ctx, q, key.artifact, key.block, key.version)
-	if err != nil {
-		return "", err
-	}
-	if !read.Exists || read.Text == nil || read.TextVersion != key.version {
-		return "", nil
-	}
-	return *read.Text, nil
 }
 
 func equalCheckWords(before, after string) bool {

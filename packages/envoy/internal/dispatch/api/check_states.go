@@ -741,7 +741,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
-	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue), pool: c.pool}
+	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue)}
 	for _, head := range heads {
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
 	}
@@ -779,17 +779,17 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 	}
 
-	open, err := placement.place(ctx, checks, nil)
-	if err != nil {
-		return computed, err
+	var words checkWordsMemo
+	for index := range checks {
+		if err := words.annotate(ctx, c.pool, &checks[index]); err != nil {
+			return computed, err
+		}
 	}
+	open := placement.place(checks, nil)
 	for index, subject := range subjects {
 		placed := open
 		if !subject.current {
-			placed, err = placement.place(ctx, checks, &subject)
-			if err != nil {
-				return computed, err
-			}
+			placed = placement.place(checks, &subject)
 		}
 		head := headStates{repo: subject.repo, head: subject.head, checks: make([]string, 0, len(reads[index].checks))}
 		for _, pr := range subject.pullRequests {
@@ -1045,8 +1045,6 @@ type checkStateBasis struct {
 type checkStatesPlacement struct {
 	ownRepo string
 	bases   []checkStateBasis
-	pool    queryer
-	words   checkWordsMemo
 }
 
 // resultRepo is the repository result's commit is taken to be of.
@@ -1064,18 +1062,13 @@ func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head str
 }
 
 // place is checks with each result placed, by block id: for the subjects open pull requests are
-// at where former is nil, and for the former head former alone otherwise. Each result also says
-// whether the check's words moved since it was recorded (checkWordsMoved).
-func (p *checkStatesPlacement) place(ctx context.Context, checks []displaymodel.CheckBlock, former *checkStateSubject) (map[string]displaymodel.CheckBlock, error) {
+// at where former is nil, and for the former head former alone otherwise.
+func (p *checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *checkStateSubject) map[string]displaymodel.CheckBlock {
 	placed := make(map[string]displaymodel.CheckBlock, len(checks))
 	for _, check := range checks {
 		results := slices.Clone(check.Results)
 		for index := range results {
 			result := &results[index]
-			moved, err := p.words.checkWordsMoved(ctx, p.pool, &check, result)
-			if err != nil {
-				return nil, err
-			}
 			stands := model.CommitOtherCommit
 			switch {
 			case former != nil:
@@ -1085,12 +1078,12 @@ func (p *checkStatesPlacement) place(ctx context.Context, checks []displaymodel.
 			case slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool { return p.at(*result, basis.repo, basis.head) }):
 				stands = model.CommitAtBasis
 			}
-			result.CheckWordsMoved, result.CommitStands = &moved, &model.ResultCommitStands{Answer: stands}
+			result.CommitStands = &model.ResultCommitStands{Answer: stands}
 		}
 		check.Results = results
 		placed[check.BlockID] = check
 	}
-	return placed, nil
+	return placed
 }
 
 // checksAt is the checks of checks that have a state at a subject of repo: every one but a check

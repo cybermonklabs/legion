@@ -123,6 +123,7 @@ NO_DATABASE = [
     "TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound",
     "TestBoundaryMaskFindsABoundaryAcrossWrites",
     "TestCIReadBoundHasDeadline",
+    "TestCheckBlockIgnoresOnlyTheBranchesAttribute",
     "TestClaimLivenessDatesWhenAnUnresponsiveHoldersClaimComesFree",
     "TestClonedActorsOwnEveryNestedReference",
     "TestCommentBodyRoleTokensAreTheRouteRoleTokens",
