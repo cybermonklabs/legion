@@ -5,8 +5,74 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+// Review reproduction for #11195: a take that waits on the scope's advisory lock while another
+// process's take holds it, and that other take fills the budget. On the server's default level
+// (READ COMMITTED) the waiting take sees the rows and is refused; on a pool whose transactions
+// default to REPEATABLE READ its snapshot predates the lock, and it is admitted past the budget.
+func TestReviewATakeWaitingOnTheLockReadsTheRowsItsPredecessorCommitted(t *testing.T) {
+	for _, repeatable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("repeatable read %t", repeatable), func(t *testing.T) {
+			database := storetest.Open(t)
+			pool := database.Pool
+			if repeatable {
+				pool = storetest.Reopened(t, database, func(c *pgxpool.Config) {
+					c.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
+				}).Pool
+			}
+			const scope = "graphql"
+			now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+			holder, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(t.Context())
+			if _, err := holder.Exec(t.Context(), `select pg_advisory_xact_lock(hashtextextended('github_graphql_time:' || $1, 0))`, scope); err != nil {
+				t.Fatal(err)
+			}
+			type result struct {
+				id   int64
+				wait time.Duration
+				err  error
+			}
+			done := make(chan result, 1)
+			go func() {
+				id, wait, err := New(pool).TakeGraphQLTime(t.Context(), scope, now)
+				done <- result{id, wait, err}
+			}()
+			for deadline := time.Now().Add(30 * time.Second); ; {
+				var waiting int
+				if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_locks where locktype = 'advisory' and not granted`).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting > 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the take never waited on the scope's lock")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			for range 5 {
+				if _, err := holder.Exec(t.Context(), `insert into github_graphql_time (scope, sent_at) values ($1, $2)`, scope, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := holder.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			got := <-done
+			t.Logf("repeatable read %t: the waiting take answered query %d, a wait of %s and %v", repeatable, got.id, got.wait, got.err)
+			if got.err != nil || got.id != 0 || got.wait <= 0 {
+				t.Errorf("repeatable read %t: the take behind five queries in flight answered query %d, a wait of %s and %v; want no query and a wait", repeatable, got.id, got.wait, got.err)
+			}
+		})
+	}
+}
 
 // reviewDelay runs, on moments it hands the store, one reader that sends queries of took one
 // after another with gap between one's answer and the next take (the merge window's pass), and a
