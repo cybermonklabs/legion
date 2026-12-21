@@ -53,11 +53,12 @@
 -- DISTINCT ON subquery only where its keys name every column the filter does, and into no set
 -- operation that holds EXCEPT, which it then builds whole for each of need 9's three arms: every
 -- open or recently merged head, every merge-group and default-branch push run of 30 days, and every
--- former head. The record's tables and pull_request_heads are then read through their head indexes,
--- or by the ids of the head's own rows (TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows). A
--- suite or a run belongs to one head, so the head in the key changes no row, but for an id stored
--- under two spellings of a repository name, which gives one row a spelling; the step and the
--- reader lower the name and keep one.
+-- former head. The record's tables, pull_request_heads and pull_request_former_heads are then read
+-- through their head indexes (20261221084215_pull_request_former_heads_repo_head builds
+-- pull_request_former_heads'), or by the ids of the head's own rows
+-- (TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows). A suite or a run belongs to one head, so the
+-- head in the key changes no row, but for an id stored under two spellings of a repository name,
+-- which gives one row a spelling; the step and the reader lower the name and keep one.
 --
 -- Three functions give the suite facts the needs share, and the record's reader serves the same
 -- two (cievents.Suite.Current and Short), so one rule decides both: ci_suite_newest_attempt, the
