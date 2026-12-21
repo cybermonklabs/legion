@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -14,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -1333,6 +1336,63 @@ func wtobWB41Answer(*identifierWToBCase, *identifierWToBRules) error { return ni
 func wtobWB41Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	return wtobFxMetricTakeOut(c, out, "WB-41", "the series of B's time for each request", wtobWB41Families, wtobFxMetricShape(wtobWB41Families))
 }
+
+// ---- WB-42: a document write leaves its display tree to the first display read ----
+
+// wtobWB42TreeVersion is the display parser version W stores its trees at (WB-19).
+const wtobWB42TreeVersion = 8
+
+// wtobWB42Answer permits, in a window that stored a document version, the display tree W's write
+// stores beside each version's markdown (docs/ledger.go:1161 at W, storeVersionTrees), which B's
+// write leaves to the document's first display read (api/text_trees.go:434,509 at B). W's
+// text_trees rows go from W's side only where each is the latest-mode tree at W's version of the
+// markdown of a version the window added, keyed by the text's SHA-256, one row to a text, stored
+// inside W's window, and B's window stores no tree at all.
+func wtobWB42Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	w, b, ok := wtobFxObserved(c)
+	if !ok || len(w.Tables["text_trees"]) == 0 {
+		return nil
+	}
+	texts := map[string]bool{}
+	for _, row := range wtobFxAdded(w, "artifact_versions") {
+		if markdown := wtobFxText(wtobFxImage(row, "after")["markdown"]); markdown != "" {
+			sum := sha256.Sum256([]byte(markdown))
+			texts[`\x`+hex.EncodeToString(sum[:])] = true
+		}
+	}
+	if len(texts) == 0 {
+		return nil
+	}
+	if n := len(b.Tables["text_trees"]); n > 0 {
+		return fmt.Errorf("B's document write stores %d text_trees rows, where the entry permits B none", n)
+	}
+	stored := map[string]bool{}
+	for _, row := range w.Tables["text_trees"] {
+		image := wtobFxImage(row, "after")
+		sum := wtobFxText(image["sum"])
+		mode, _ := wtobFxInt(image["mode"])
+		version, _ := wtobFxInt(image["version"])
+		created, err := time.Parse(time.RFC3339Nano, wtobFxText(image["created_at"]))
+		switch {
+		case wtobFxOperation(row) != "added" || image == nil:
+			return fmt.Errorf("W's text_trees row %s is %s, where the entry permits only the tree the write added", row.Key, wtobFxOperation(row))
+		case !texts[sum]:
+			return fmt.Errorf("W's text_trees row %s is the tree of no version the write stored", row.Key)
+		case stored[sum]:
+			return fmt.Errorf("W's text_trees holds more than one row for one version's text, %s among them", row.Key)
+		case mode != 0 || version != wtobWB42TreeVersion || row.Key != fmt.Sprintf("sum=%s,mode=0,version=%d", sum, wtobWB42TreeVersion):
+			return fmt.Errorf("W's text_trees row %s is not the version's latest-mode tree at version %d", row.Key, wtobWB42TreeVersion)
+		case err != nil || !w.Window.contains(created):
+			return fmt.Errorf("W's text_trees row %s was stored at %v, outside W's window", row.Key, image["created_at"])
+		}
+		stored[sum] = true
+	}
+	out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-42", Source: "the display tree W's document write stores beside the version",
+		Side: 0, Table: "text_trees", WholeTable: true})
+	return nil
+}
+
+func wtobWB42Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
 // wtobFxMissingStreams takes B's missing_streams out of a /healthz answer whose W copy lacks it,
 // where B's value is [].
