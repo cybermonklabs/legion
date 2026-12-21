@@ -242,9 +242,9 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	if previous.commit == commit {
 		current = twoBuildCurrentBeside(t, previous)
 	} else {
-		// Let the ordinary lane finish its first migration before adding the cold
-		// edited-release fixture. Otherwise those boots contend with the two distinct
-		// cold starts of the reference comparison.
+		// Let the ordinary lane finish before starting the edited fixture, so its cold
+		// boot does not contend with both reference cold starts. The pair also checks
+		// which build published first and provides the NATS connection and boot options.
 		pair = newTwoBuildsOf(t, previous)
 		current = pair.executable
 	}
