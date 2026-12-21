@@ -207,6 +207,7 @@ theorem gate_attester_run_waits :
     rejoinsUnread { gateAttesterNoRun with runs := [gateAttesterRun] } gateAttester = false ∧
     gateAttesterRunOut.1.tasks.getD 1 default = { gateAttester with wait := WaitJoin, pass := 1, joinAttempt := 1 } ∧
     gateAttesterRunOut.2.map (·.kind) = [EffectJoin] := by
+  unfold gateAttesterRunOut _root_.Workflow.step _root_.Workflow.settle
   decide +kernel
 
 /-! ## Row 8b -/

@@ -2852,26 +2852,17 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
 /-! ## The reports and their outputs -/
 
 theorem report_cases (s : State) (r : Report) :
-    InvalidReturnTo r ∨ AppliedSame s r ∨ ChangedRetry s r ∨
-      (0 ≤ r.returnTo ∧ (appliedOf s.applied r.key).2 = false ∧ r.write ≠ WriteKeyReused ∧ r.write = WriteFailed) ∨
-      NoRun s r ∨ StaleAttempt s r ∨
+    InvalidReturnTo r ∨ NoRun s r ∨ StaleAttempt s r ∨
       (Serves s r ∧
         (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed)) ∨
-      AnotherAuthor s r ∨ StaleEntryAhead s r ∨ StaleEntryBehind s r ∨ (Judged s r ∧ RefusedLater s r) ∨
+      AnotherAuthor s r ∨
+      (OfTheWorker s r ∧ supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role
+        (Case.entry s r).entry > (Case.entry s r).entry) ∨
+      StaleEntryAhead s r ∨ StaleEntryBehind s r ∨ (Judged s r ∧ RefusedLater s r) ∨
       Taken s r := by
   by_cases h0 : r.returnTo < 0
   · exact Or.inl h0
-  have h0' : 0 ≤ r.returnTo := Int64.not_lt.mp h0
-  by_cases hA : (appliedOf s.applied r.key).2 = true
-  · by_cases hb : (appliedOf s.applied r.key).1.report = r.body
-    · exact Or.inr (Or.inl ⟨h0', hA, hb⟩)
-    · exact Or.inr (Or.inr (Or.inl ⟨h0', Or.inl ⟨hA, hb⟩⟩))
-  have hA' : (appliedOf s.applied r.key).2 = false := Bool.eq_false_iff.mpr hA
-  by_cases hk : r.write = WriteKeyReused
-  · exact Or.inr (Or.inr (Or.inl ⟨h0', Or.inr ⟨hA', hk⟩⟩))
-  by_cases hf : r.write = WriteFailed
-  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨h0', hA', hk, hf⟩)))
-  have hF : Fresh s r := ⟨h0', hA', hk, hf⟩
+  have hF : Fresh s r := Int64.not_lt.mp h0
   have hS : NoRun s r ∨ StaleAttempt s r ∨ Serves s r := by
     by_cases hz : r.serving = 0
     · by_cases ht : (taskIndex s.tasks r.task).2 = true
@@ -2882,14 +2873,14 @@ theorem report_cases (s : State) (r : Report) :
       · simp only [not_or, Decidable.not_not] at hg
         exact Or.inr (Or.inr ⟨hF, Or.inr ⟨hz, hg.1, hg.2⟩⟩)
   rcases hS with hS | hS | hS
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hS))))
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl hS)))))
+  · exact Or.inr (Or.inl hS)
+  · exact Or.inr (Or.inr (Or.inl hS))
   by_cases hx : r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, hx⟩))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, hx⟩)))
   simp only [not_or, Bool.not_eq_false] at hx
   have hO : OfTask s r := ⟨hS, hx.1, hx.2.1, hx.2.2⟩
   by_cases hw : (Case.task s r).id ≠ "" ∧ Case.worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ Case.worker s r
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hO, hw⟩)))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hO, hw⟩))))
   have hW : OfTheWorker s r := ⟨hO, by
     by_cases h1 : (Case.task s r).id = ""
     · exact Or.inl h1
@@ -2898,15 +2889,18 @@ theorem report_cases (s : State) (r : Report) :
     by_cases h3 : r.claim = ""
     · exact Or.inr (Or.inr (Or.inl h3))
     exact Or.inr (Or.inr (Or.inr (Classical.byContradiction fun h4 => hw ⟨h1, h2, h3, h4⟩)))⟩
+  by_cases hsup : supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role
+      (Case.entry s r).entry > (Case.entry s r).entry
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hW, hsup⟩)))))
   by_cases h5a : StaleEntryAhead s r
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5a))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5a))))))
   by_cases h5b : StaleEntryBehind s r
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5b)))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5b)))))))
   by_cases hRL : RefusedLater s r
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
-      ⟨⟨hW, h5a, h5b⟩, hRL⟩))))))))))
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
-      ⟨⟨hW, h5a, h5b⟩, hRL⟩))))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+      ⟨⟨hW, h5a, h5b, hsup⟩, hRL⟩))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+      ⟨⟨hW, h5a, h5b, hsup⟩, hRL⟩))))))))
 
 /-! ## The effects of every step -/
 
