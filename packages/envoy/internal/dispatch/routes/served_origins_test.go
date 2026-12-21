@@ -122,16 +122,40 @@ func TestAFormerHostIsNotServed(t *testing.T) {
 		if cookie == nil {
 			t.Fatal("the sign-in issued no session cookie")
 		}
-		read := func(at string) (int, string) {
-			request := httptest.NewRequest(http.MethodGet, "https://"+at+"/auth/whoami", nil)
-			request.AddCookie(cookie)
-			response := httptest.NewRecorder()
-			rig.handler.ServeHTTP(response, request)
-			return response.Code, response.Body.String()
-		}
-		canonicalStatus, canonicalBody := read("a.example.test")
-		if status, body := read(host); status != http.StatusOK || status != canonicalStatus || body != canonicalBody {
-			t.Errorf("GET /auth/whoami with a session cookie at Host %s: %d %s, want the canonical Host's 200 %s", host, status, strings.TrimSpace(body), strings.TrimSpace(canonicalBody))
+		for _, row := range []struct {
+			at     string
+			former bool
+		}{{"a.example.test", false}, {"b.example.test", false}, {host, true}} {
+			for _, signedIn := range []bool{false, true} {
+				request := httptest.NewRequest(http.MethodGet, "https://"+row.at+"/auth/whoami", nil)
+				wantStatus := http.StatusUnauthorized
+				if signedIn {
+					request.AddCookie(cookie)
+					wantStatus = http.StatusOK
+				}
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request)
+				var payload struct {
+					Former  *bool    `json:"former"`
+					Origins []string `json:"origins"`
+					Code    string   `json:"code"`
+					Login   string   `json:"login"`
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || response.Code != wantStatus {
+					t.Errorf("whoami at %s (signed in: %t) = %d %s (%v), want %d JSON", row.at, signedIn, response.Code, response.Body.String(), err, wantStatus)
+					continue
+				}
+				if row.former {
+					if payload.Former == nil || !*payload.Former || !slices.Equal(payload.Origins, []string{tableCanonical, tableServed, tableFormer}) {
+						t.Errorf("whoami at former host %s (signed in: %t) = %s, want former marker and canonical-first origins", row.at, signedIn, response.Body.String())
+					}
+				} else if payload.Former != nil {
+					t.Errorf("whoami at active host %s unexpectedly reported former: %s", row.at, response.Body.String())
+				}
+				if signedIn && payload.Login != rigGoogleEmail || !signedIn && payload.Code != "NO_IDENTITY" {
+					t.Errorf("whoami at %s changed the identity result: %s", row.at, response.Body.String())
+				}
+			}
 		}
 		// A document socket writes on the cookie alone, so at a former host it is refused as every
 		// cookie write is, an Authorization header beside the cookie included, since the socket reads

@@ -19,8 +19,8 @@ import (
 	"golang.org/x/text/message"
 )
 
-// routeAuth names who may call a route. It describes the check the handler performs; the
-// handler stays the enforcement point.
+// routeAuth names who may call a route. The browser-only gate uses it to refuse API tokens
+// before the request body is read; the other checks are held by the handlers.
 type routeAuth string
 
 const (
@@ -32,12 +32,12 @@ const (
 	authAny routeAuth = "any"
 	// authBearer accepts a bearer token only.
 	authBearer routeAuth = "bearer"
+	// authBrowser accepts the deployment's browser sign-in, not an API token.
+	authBrowser routeAuth = "browser"
 )
 
-// writeScope is what a mutating route's write belongs to, which is what lets one check decide a
-// caller whose credential names one project (project_scope.go). Unlike routeAuth, which
-// describes a check its handler makes, this is the enforcement point itself: register wraps
-// every mutating route in it.
+// writeScope names what a mutating route may write with a project-scoped credential.
+// Register wraps every mutating route in that check.
 type writeScope string
 
 const (

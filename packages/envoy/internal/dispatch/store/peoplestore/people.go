@@ -48,8 +48,23 @@ func NewPgPeopleStore(pool *store.Pool, keys auth.SigningKeys, revoker RefreshTo
 // value here, and the error reaches the operator's log through writeHandlerError, which writes no
 // value a request's header carries (CodeQL go/clear-text-logging).
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
-	if _, err := s.pool.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, email); err != nil {
+	if _, err := s.pool.Exec(ctx, `
+		insert into people (email, last_request_at) values ($1, now())
+		on conflict (email) do update set last_request_at = excluded.last_request_at
+		where people.last_request_at is null or people.last_request_at < now() - interval '1 hour'
+	`, email); err != nil {
 		return fmt.Errorf("record the person a request names: %w", err)
+	}
+	return nil
+}
+
+// RecordRequest only updates the existing person: sign-in records the person before issuing a cookie.
+func (s *PgPeopleStore) RecordRequest(ctx context.Context, email string) error {
+	if _, err := s.pool.Exec(ctx, `
+		update people set last_request_at = now() where email = $1
+		and (last_request_at is null or last_request_at < now() - interval '1 hour')
+	`, email); err != nil {
+		return fmt.Errorf("record the last authenticated request: %w", err)
 	}
 	return nil
 }

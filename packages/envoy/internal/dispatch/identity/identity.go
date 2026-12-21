@@ -2,6 +2,7 @@
 package identity
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,7 +48,8 @@ type CookieIdentity struct {
 	// and ends their session when the sign-in issuer no longer says so. It is nil only on the local
 	// dev sign-in server, whose people never signed in through an issuer: a cookie server with no
 	// sign-in configured gets NoBrowserIdentity instead, never a CookieIdentity of its own.
-	Membership *Membership
+	Membership    *Membership
+	RecordRequest func(context.Context, string) error
 	// Principals reads the durable browser principals of the people a cookie names (Principal);
 	// nil names no principal for any cookie, as on a server whose people store keeps none.
 	// Login reads nothing of it.
@@ -76,8 +78,19 @@ func (i CookieIdentity) Login(r *http.Request) (string, error) {
 		if err := i.Membership.Confirm(r.Context(), session.Login); err != nil {
 			return "", err
 		}
+	} else if i.RecordRequest != nil {
+		if err := i.RecordRequest(r.Context(), session.Login); err != nil {
+			return "", err
+		}
 	}
 	return session.Login, nil
+}
+
+// SessionMatchesGeneration prevents a browser request authorized just before a sign-out from
+// registering for pushes under the newer generation that ended its own session.
+func (i CookieIdentity) SessionMatchesGeneration(r *http.Request, login string, generation int64) bool {
+	session, ok := auth.SessionFromRequest(r, i.SigningKey)
+	return ok && session.Login == login && session.Generation == generation
 }
 
 // UserHeader is the one header HeaderIdentity reads a person from. It is fixed, not a setting, so

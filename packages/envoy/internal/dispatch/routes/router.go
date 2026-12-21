@@ -163,10 +163,12 @@ type AppContextOptions struct {
 	// request to a served address as that address, and serves no sign-in and no browser write at a
 	// former address's host (hostOrigins); the API reads a dashboard link at either as a reference
 	// (api.DepsInput).
-	ServedOrigins  []string
-	FormerOrigins  []string
-	InsecureCookie bool
-	EnvoyURL       string
+	ServedOrigins       []string
+	FormerOrigins       []string
+	PushPublicKey       string
+	PushEndpointOrigins []string
+	InsecureCookie      bool
+	EnvoyURL            string
 	// EnvoyToken is the bearer every Envoy listener call sends (cmd/dispatch: ENVOY_TOKEN); empty
 	// sends none.
 	EnvoyToken string
@@ -370,6 +372,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ServedOrigins:            opts.ServedOrigins,
 		FormerOrigins:            opts.FormerOrigins,
 		WhoamiOrigins:            hosts.origins,
+		PushPublicKey:            opts.PushPublicKey,
+		PushEndpointOrigins:      opts.PushEndpointOrigins,
 		EnvoyURL:                 opts.EnvoyURL,
 		EnvoyToken:               opts.EnvoyToken,
 		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
@@ -834,6 +838,7 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 // before either list existed.
 type whoamiAnswer struct {
 	EventHead string   `json:"event_head"`
+	Former    bool     `json:"former,omitempty"`
 	Kind      string   `json:"kind"`
 	Login     string   `json:"login"`
 	Origins   []string `json:"origins,omitempty"`
@@ -855,8 +860,19 @@ type whoamiAnswer struct {
 // Every other failure (the database or the horizon's pool not answering) is
 // EVENT_HEAD_READ_FAILED, which the page retries a few times and then shows as an error.
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
+	former := r.ctx.hosts.atFormer(req)
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
+		if former && errors.Is(err, identity.ErrNoIdentity) {
+			code, message := identity.Refusal(err)
+			api.WriteJSON(w, code.V1Status(), struct {
+				Code    string   `json:"code"`
+				Error   string   `json:"error"`
+				Former  bool     `json:"former"`
+				Origins []string `json:"origins"`
+			}{code.V1Name(), message, true, r.ctx.hosts.origins})
+			return
+		}
 		identity.WriteError(w, err)
 		return
 	}
@@ -874,7 +890,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusServiceUnavailable, "the event log's head could not be read", "EVENT_HEAD_READ_FAILED")
 		return
 	}
-	answer := whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
+	answer := whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Former: former, Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
 	if verified {
 		payload := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
 		answer.PrincipalKey = r.ctx.SigningKey.SignFor("dispatch browser answer partition v1", payload)

@@ -1,8 +1,22 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "pushstore",
-    srcs = ["doc.go"],
+    srcs = [
+        "doc.go",
+        "endpoints.go",
+        "subscriptions.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/push/pushstore",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "pushstore_test",
+    srcs = ["endpoints_test.go"],
+    embed = [":pushstore"],
 )

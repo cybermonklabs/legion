@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "auth": {
+      "type": "string"
+    },
+    "p256dh": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
