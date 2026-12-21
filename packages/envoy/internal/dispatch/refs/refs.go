@@ -440,12 +440,22 @@ func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 	case !held:
 		return
 	case fromKind == "artifact":
+		restore := b.QueueStatementTimeout(blockRefsStampStatementTimeout)
 		b.Queue("stamp block references", `update block_refs set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+		restore()
 	default:
 		tables, _ := ItemKind(fromKind).tables()
 		b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
 	}
 }
+
+// blockRefsStampStatementTimeout is the statement_timeout of a document's block_refs stamp
+// (queueStamp), set before it and given back after it (store.WriteBatch.QueueStatementTimeout),
+// past the role's default: the stamp names every block_refs row the document's index just wrote,
+// so it grows with the version's mentions, as the index's own statements grow with its blocks. No
+// reading of it at a large version's size exists, so it takes the index's bound (docs'
+// wholeVersionStatementTimeout).
+const blockRefsStampStatementTimeout = 150 * time.Second
 
 // Unstamped reports whether Stamp, run now in q's transaction, would give at least one edge of one
 // source a source_seq: whether a row its statements update exists, read by their own predicates

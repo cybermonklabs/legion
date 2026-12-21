@@ -143,6 +143,28 @@ func TestTheWindowWriteRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 	}
 }
 
+// A document's block_refs stamp (queueStamp) runs its update under blockRefsStampStatementTimeout,
+// not the role's default, in the caller's transaction, and gives that transaction back its own
+// bound after it. A statement-level trigger on block_refs records the statement_timeout in force
+// inside the update, which fires it whether or not the update names a row.
+func TestTheBlockRefsStampRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seen := storetest.RecordStatementTimeouts(t, database, "block_refs", "update")
+
+	tx := storetest.BoundedTransaction(t, database, callersStatementTimeout)
+	if err := Stamp(ctx, tx, "artifact", uuid.NewString(), 1); err != nil {
+		t.Fatalf("stamp the document's block references: %v", err)
+	}
+	if got := seen(tx); !slices.Equal(got, []time.Duration{blockRefsStampStatementTimeout}) {
+		t.Fatalf("the block_refs stamp ran under statement_timeout %v, want its own bound, [%s]", got, blockRefsStampStatementTimeout)
+	}
+	if after := storetest.StatementTimeoutIn(t, tx, "in the caller's transaction after the stamp"); after != callersStatementTimeout {
+		t.Fatalf("statement_timeout = %s in the caller's transaction after the stamp, want the caller's own %s back", after, callersStatementTimeout)
+	}
+}
+
 // boundProbe is a BatchQueryer that sends each pipeline with a read of the statement_timeout in
 // force queued just before each statement that gives a bounded statement's transaction its earlier
 // bound back (storetest.ProbeRestores), whose reads it keeps in seen.

@@ -496,6 +496,35 @@
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
 //
+// The index of a whole version of a document runs under a bound of its own, since its reads and
+// writes grow with the version's blocks: a 150,000-block version's settlement measured its
+// graph_nodes insert at 17.8 s and its document_blocks insert at 23.1 s alone on a build runner,
+// and past 30 s under load.
+//
+//   - 150 s, wholeVersionStatementTimeout, for every statement of the transaction, its reads and
+//     its write phase (docs/reference_excerpts.go, wholeVersionBeginQuery), where no wait of the
+//     transaction must stay unbounded: a document settlement's (docs/settlement.go,
+//     settleRoomWithin) and the block-index reconciliation's pass over an owed document
+//     (docs/block_index.go, indexOwedDocument), which indexes each document whose write left its
+//     blocks to it. A statement in it that keeps a bound of its own (the version insert at 150 s,
+//     the tuple append and the version event's read at 140 s) gives this one back after it, and
+//     its lock waits keep this one (Lock waits, below).
+//   - 150 s, wholeVersionStatementTimeout, for the index's reads and every write it queues alone
+//     (docs/reference_excerpts.go, boundWholeVersionIndex), in every other transaction that
+//     indexes a version: a request's version write (an edit's, a named version's, a rebuild's, the
+//     anchor of an ask's or a comment's, a comment's delete), an upload's and an issue creation's
+//     (indexRenderedVersion; for a version of more than deferBlockIndexBlocks blocks
+//     indexDeferredVersion's typed-node pass and references; for a version with no rendering
+//     indexUnrenderedVersion's references), and the decisions step's restore. The index gives the
+//     transaction back the bound it had, kept in settings of its own, so the transaction's other
+//     statements and its lock waits keep theirs. The one lock wait of an index's references, the
+//     excerpt clear a version owes while a process of an older build serves (refs.ClearExcerpts),
+//     runs after the index gives its bound back.
+//   - 150 s, blockRefsStampStatementTimeout, for a document's block_refs stamp after its event
+//     (refs/refs.go, queueStamp), which names every block_refs row the index wrote, so it grows
+//     with the version's mentions, on every path that stamps a document, set before it and given
+//     back after it.
+//
 // Not every statement that production measured past 20 s keeps a bound of its own. Twelve rows of
 // production's pg_stat_statements measured at 30 to 64 s, and its row of 4,809,105 calls with a
 // longest of 141 s and a mean of 8 ms, are statements that no Query Insights row names. They run
@@ -518,7 +547,10 @@
 // value is absent, such as after discard all or reset all. So a transaction that set a bound of its
 // own keeps that bound on its lock waits too. For example, the Inbox's mark-all, dismissal and marks
 // transactions bound every statement at 10 s (boundInboxStatements), because they hold owners'
-// locks in shared mode.
+// locks in shared mode. A document settlement's and the block-index reconciliation's waits for
+// their document's locks end at their transaction's 150 s (wholeVersionStatementTimeout), more
+// than three times the longest hold of a document's owner lock measured, 44 s, by a block-index
+// pass.
 //
 // The wait still ends when the request's context ends, and under any lock_timeout in force. The
 // statements after it run under the bound in force before it. Each helper waits this way for every

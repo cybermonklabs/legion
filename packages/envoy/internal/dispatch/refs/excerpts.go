@@ -732,9 +732,10 @@ func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
 // ClearExcerpts queues, on a write phase's batch, the mark of every mention the document fromID
 // writes as owed an excerpt, keeping the payload each holds for the reconciliation to overwrite:
 // the owe of the release before, which reads the owed state from each mention row alone. A version
-// write that cannot cut its excerpts queues it beside OweExcerpts while a process of that release
-// lives (processes.ExcerptsOwedByRow, docs' replaceVersionRefs), so that build serves no excerpt of
-// an older version and its reconciliation lists the document. StoredExcerpts does not serve a row
+// write that cannot cut its excerpts queues it after OweExcerpts while a process of that release
+// lives (processes.ExcerptsOwedByRow, docs' replaceVersionRefs and endWholeVersionIndex, which
+// queues it once the index has given back its bound), so that build serves no excerpt of an older
+// version and its reconciliation lists the document. StoredExcerpts does not serve a row
 // while excerpt_version is null, so the route uses the document's name until the reconciliation or
 // the block-index pass records the latest excerpt. It checks no cut, so it leaves the document's
 // freshness (reference_excerpt_freshness) as it is.
@@ -750,7 +751,7 @@ func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
 // holds an owed row while its update waits on a stamped row before it that the reconciliation
 // writes, and the reconciliation then waits on the owed row.
 // The lock in key order closes the cycle only for the rows the owe has not locked before it:
-// Replacement.Queue deletes the document's dropped edges earlier in the same batch
+// Replacement.Queue deletes the document's dropped edges earlier in the same transaction
 // (replaceVersionRefs), so the owe already holds those rows' locks when the first statement runs,
 // and a cycle through one of them stays open (the first case below). The second, a statement of
 // its own so that it reads what that reconciliation committed, sets null only the rows not owed
