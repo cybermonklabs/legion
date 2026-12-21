@@ -382,7 +382,6 @@ go_test(
         "report_place_route_test.go",
         "repositories_fake_test.go",
         "repository_change_test.go",
-        "repository_correction_test.go",
         "repository_visibility_test.go",
         "request_shapes_test.go",
         "resume_rule_test.go",

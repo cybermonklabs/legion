@@ -37,7 +37,7 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	rig.written("release", childAt("todo", 2))
+	rig.written("release", childAt("todo", 2), doorManagingArchitect)
 	rig.drain()
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")

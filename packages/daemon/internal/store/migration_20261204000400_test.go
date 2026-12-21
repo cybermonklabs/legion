@@ -45,11 +45,15 @@ func treeRunCredits(t *testing.T, store *Store, carried string) []string {
 // and the tree's run: the root's next change ends no run of either. A holder's item on the root at
 // its old generation counts no more, and an item that names the root's new generation as the tree's
 // run counts nothing, since the tree's run is 3. The witness of the child's step names the tree's
-// run as its root generation, and the one design_news_current left is the four-argument one.
+// run as its root generation, and no design_news_current overload takes fewer than four arguments.
 func TestTheTreeRunMigrationReadsTheTreesRun(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
 	migrateThrough(t, store, treeRunVersion-1)
+	const obsoleteNewsFunctions = `select pronargs::text from pg_proc where proname = 'design_news_current' and pronargs < 4`
+	if got := rowsAsText(t, store, obsoleteNewsFunctions); !slices.Equal(got, []string{"3"}) {
+		t.Fatalf("design_news_current before the tree-run migration takes %v arguments below four, want [3]", got)
+	}
 	execAll(t, store,
 		doneByChecksIssue("ACME-1", "ACME-1", "implementing", "in_progress", 3, 1),
 		doneByChecksIssue("ACME-2", "ACME-1", "implementing", "in_progress", 2, 1),
@@ -74,8 +78,8 @@ func TestTheTreeRunMigrationReadsTheTreesRun(t *testing.T) {
 	if got := rowsAsText(t, store, `select step_run_witness('ACME-2', 'ACME-1') ->> 'root_generation'`); !reflect.DeepEqual(got, []string{"3"}) {
 		t.Fatalf("the child's step witness names root generation %v, want the tree's run, 3", got)
 	}
-	if got := rowsAsText(t, store, `select pronargs::text from pg_proc where proname = 'design_news_current' order by pronargs`); !reflect.DeepEqual(got, []string{"4"}) {
-		t.Fatalf("the design_news_current functions take %v arguments, want the four-argument one alone", got)
+	if got := rowsAsText(t, store, obsoleteNewsFunctions); len(got) != 0 {
+		t.Fatalf("design_news_current after the tree-run migration takes %v arguments below four, want none", got)
 	}
 }
 

@@ -620,11 +620,8 @@ func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifac
 	return approval, true
 }
 
-// treeChain walks the Dispatch parent chain of key, as read shows it (issue), up to tree, the
-// architect's, and answers the ancestors it passed below tree, nearest first: the membership of an
-// issue the record cannot answer for yet. The walk reads each ancestor through read,
-// which answers its own failures. A chain that ends or comes round on
-// itself, before tree is answered 403 ISSUE_OUTSIDE_TREE.
+// treeChain reports whether Dispatch places an unrecorded issue in the architect's tree.
+// A chain that ends or loops before reaching the tree is refused as ISSUE_OUTSIDE_TREE.
 //
 // The walk ends before the first ancestor of another project than key's, by the one rule for the
 // project of a key (claim.KeyOfProject), as the daemon's own read of a queued root's chain does
@@ -634,8 +631,9 @@ func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifac
 // and what runs the issue: it names that ancestor, the issue at the top of a tree of its own just
 // below it (key, or the last ancestor the walk passed) and key's project (claim.ProjectOfKey), whose
 // daemon runs that tree once that issue has the legion label and is todo.
-func (s *server) treeChain(w http.ResponseWriter, r *http.Request, key string, issue dispatch.Issue, tree string, read issueReader) (below []string, ok bool) {
+func (s *server) treeChain(w http.ResponseWriter, r *http.Request, key string, issue dispatch.Issue, tree string, read issueReader) bool {
 	project := claim.ProjectOfKey(key)
+	var below []string
 	var why string
 	for parent := issue.Parent; parent != nil && *parent != key && !slices.Contains(below, *parent); {
 		if !claim.KeyOfProject(project, *parent) {
@@ -649,17 +647,17 @@ func (s *server) treeChain(w http.ResponseWriter, r *http.Request, key string, i
 			break
 		}
 		if *parent == tree {
-			return below, true
+			return true
 		}
 		below = append(below, *parent)
 		ancestor, found := read(w, r, *parent)
 		if !found {
-			return nil, false
+			return false
 		}
 		parent = ancestor.Parent
 	}
 	s.writeFailure(w, r, http.StatusForbidden, "ISSUE_OUTSIDE_TREE", fmt.Sprintf("%s is outside the architect tree %s%s", key, tree, why))
-	return nil, false
+	return false
 }
 
 // issueReader reads one issue for a request, answering its own failures.
@@ -668,14 +666,10 @@ type issueReader func(w http.ResponseWriter, r *http.Request, key string) (dispa
 // A failed detail read does not prove absence: the project listing may still have
 // the parent links and status needed to authorize a plan. Cache one listing per
 // request so an unavailable detail endpoint does not trigger a listing per ancestor.
-func (s *server) cachedIssueReader(operation string) issueReader {
-	seen := map[string]dispatch.Issue{}
+func (s *server) cachedIssueReader() issueReader {
 	var listed map[string]dispatch.IssueSummary
 	var listErr error
 	return func(w http.ResponseWriter, r *http.Request, key string) (dispatch.Issue, bool) {
-		if issue, read := seen[key]; read {
-			return issue, true
-		}
 		issue, err := s.dispatch.IssueRow(r.Context(), key)
 		switch {
 		case dispatch.Missing(err):
@@ -691,13 +685,12 @@ func (s *server) cachedIssueReader(operation string) issueReader {
 				if listErr != nil {
 					listing = fmt.Sprintf("failed too (%v)", listErr)
 				}
-				s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed (%v), and the project listing %s; retry %s", key, err, listing, operation))
+				s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed (%v), and the project listing %s; retry %s", key, err, listing, registerPlanRoute))
 				return dispatch.Issue{}, false
 			}
-			s.log.Warn("api: Dispatch's read of an issue failed, so the architect's operation read it from the project listing", "issue", key, "operation", operation, "error", err)
+			s.log.Warn("api: Dispatch's read of an issue failed, so the architect's operation read it from the project listing", "issue", key, "operation", registerPlanRoute, "error", err)
 			issue = summary.Issue()
 		}
-		seen[key] = issue
 		return issue, true
 	}
 }
@@ -1604,7 +1597,7 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 			"wrote", a.status, "back", shown.Status, "error", err)
 		return fmt.Sprintf(" Dispatch shows %s %s, which the daemon does not record, since writing %s back failed: %v", a.issue, a.status, shown.Status, err)
 	}
-	if failure := s.recordOwnStatusWrite(ctx, back, requester, ""); failure != nil {
+	if failure := s.recordOwnStatusWrite(ctx, back, requester); failure != nil {
 		s.log.Warn("api: an acceptance's status was written back in Dispatch, but the record did not take the write; the event of the acceptance's own write may still reach it",
 			"issue", a.issue, "act", a.act, "status", shown.Status, "code", failure.code, "reason", failure.message)
 	}

@@ -1733,18 +1733,9 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 	return e.WriteIssue(ctx, tx, *issue)
 }
 
-// doneOnClosed is a done on issue at done (D17) that no wait of the close holds: a closed issue's
-// done once a park moved it, the done that ends a request waiting for its merge read
-// (closedHistoryMove keeps a person's request first), a done on a child a door kept a request on
-// at done with the status todo (KeepRequest), and a done on an issue the record holds closed while
-// Dispatch showed another status. It ends each open reason the done may end by the one rule
-// personClosedPast follows (record.Store.CloseDefectsByPerson): a request of a person ends only on
-// that person's own done, or any person's where its door named none. person is the done's person
-// (intake.DispatchIssue.DispatchUser), empty for a session's done the daemon takes as a person's
-// move. Where the done leaves a request of a person open, one message names each such request and
-// the act that ends it (requestLeftOpen); where it leaves none, it posts nothing. It writes no
-// stored wait, no change and no status: the leave that follows, where one does, writes the issue as
-// for any done.
+// Closing the issue does not end a person's request for new work without that
+// person's own decision. A request with no recorded person still needs a person
+// to close it, not a session.
 func (e *Engine) doneOnClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, person string) error {
 	ended, left, err := e.store.CloseDefectsByPerson(ctx, tx, issue.Key, person, e.now())
 	if err != nil || len(ended) == 0 && len(left) == 0 {
@@ -1813,7 +1804,7 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 	if madeInRun(&row, true, issue, run) {
 		return true, nil
 	}
-	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, &row, nil), "the door of a done or close_root") != nil, nil
+	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, &row, nil), "close_root") != nil, nil
 }
 
 func stoppedChildMergeCandidate(issue record.Issue) bool {

@@ -1016,11 +1016,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwToldR10(t, pwPayloads[record.PhaseEnded](t, pool, spParent), claim.RoleTester, phase.Testing, wait.Reason, dropped)
 	})
 
-	// The implementer whose phase a pass stops after a merge forward's ask reached it, the ask made
-	// in implementing and still pending when Dispatch shows the child at todo, is told of
-	// the dropped merge forward in the one phase-ended message the move sends it, which keeps
-	// `Commit and push` and gives the begun and not-begun rule, and no role message of the issue
-	// is written (dispatch://INFRA-3320 R10).
 	t.Run("a pass that stops implementing after a merge forward's ask reached the implementer", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1041,16 +1036,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			&record.DroppedMergeForward{Head: "head-42", Base: "main", Role: claim.RoleImplementer})
 	})
 
-	// R10's message about a dropped merge forward goes to the role the record's ask names
-	// (record.MergeForward.Asked), and not to the implementer by assumption. The record holds a
-	// merger's ask made in merging and not landed, which the merger's move back out of merging left
-	// there, and the tester is in the middle of a later testing entry, one no move out of merging
-	// raised (its run names no entry_from): the pass leaves the entry that move back raised
-	// where it stands (workflow's acceptedEntry), and stops the tester on this one once the
-	// child reaches todo in Dispatch. It drops the ask: the merger is sent one role message
-	// on its own role topic that names it, the implementer is sent nothing, and the tester is told
-	// in the R10 message to write and push nothing more, since the merger may be merging in the
-	// workspace they share.
 	t.Run("a pass that drops a merge forward asked of the merger tells the merger on its role topic", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)

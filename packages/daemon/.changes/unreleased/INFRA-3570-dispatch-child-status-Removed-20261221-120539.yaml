@@ -6,7 +6,10 @@ body: |-
   status in Dispatch with the caller's own credentials. The daemon still writes statuses when it
   completes work. A managing architect starts an unpaused, unstarted child by moving it to Todo
   in Dispatch, and replay or restart does not start it again. Moving a parked member under a live
-  tree carries its existing records and does not resume its work. Store migration
+  tree carries its existing records and does not resume its work. This reverses the
+  plan-before-adoption rule in contract entry 20261219151642, which let `register_plan` take a plan
+  for a parked tree's member before its move applied. For an issue the daemon already records,
+  `register_plan` uses its committed tree. Store migration
   `20261221122153_design_news_placement` counts such moves; its way back is the last paragraph of
   its header.
 time: 2026-12-21T12:05:39Z

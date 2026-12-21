@@ -30,14 +30,14 @@ func TestARecoveryTellsEachChildItDidNotRecordOnItsRecordedParent(t *testing.T) 
 		putOutboxIssue(t, pool, records, issue)
 	}
 	w := &workflowRuntime{pool: pool, records: records, log: quietLogger()}
-	waits := map[string]releaseWait{
+	waits := map[string]childTodoWait{
 		"LEGION-3": {tree: root, parent: own},
 		"LEGION-4": {tree: root, parent: own},
 		"LEGION-5": {tree: root, parent: "LEGION-9"},
 		"LEGION-6": {tree: root, parent: root},
 		"LEGION-7": {tree: root, parent: foreign},
 	}
-	if err := w.tellReleaseWaits(ctx, []string{"zeta/tools"}, waits); err != nil {
+	if err := w.tellChildTodoWaits(ctx, []string{"zeta/tools"}, waits); err != nil {
 		t.Fatalf("tell the release waits: %v", err)
 	}
 

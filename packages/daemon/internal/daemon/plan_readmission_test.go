@@ -119,18 +119,6 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 	}
 }
 
-// The architect of a tree gives the plan `implementer reviewer` for a child the daemon has not
-// recorded, which stores it at generation 0. The root walks its own plan to its merge, where it
-// waits in verifying, since the child in backlog holds its close (Dispatch lists it open). A person
-// closes the root, the linger closes its tree, and a person sets the root todo again. The root's
-// work merged, so that request starts the root's next change at generation 2 (D17 of the
-// done-by-checks plan, admission's continuation mode): no clear runs, and the gate stands. The
-// child's rows at generation 0 stand as given, and the root's plan stays at generation 1 as it ran.
-// The architect of a tree is the claim of its root's key at every generation
-// (record.ArchitectOfTree), so the root's architect, which the change's promotion resumes, still
-// owns both plans. The change's first phase waits on the open child (awaiting_children, D10), and
-// when the person moves the child from backlog to todo, its first step comes from the plan
-// preserved at generation 0. Without a plan, the same Dispatch move starts planning.
 func TestAPlanGivenBeforeAChildsTodoWaitsThroughItsRootsReadmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

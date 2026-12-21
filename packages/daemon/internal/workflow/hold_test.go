@@ -425,15 +425,8 @@ func TestARetrysTaskNamesThePullRequest(t *testing.T) {
 	}
 }
 
-// A Dispatch todo releases a held root without changing its generation, slot or pass
-// counts. The daemon writes the phase's actual status back so another todo can release
-// a later hold rather than being mistaken for an edit at the same status.
-//
-// The last two rows are releases whose own path moves the issue — a hold from testing whose
-// head is red, and a hold from reviewing whose round is decided — where the phase the issue
-// ends in is not the phase the hold came from. The status written is that phase's either way,
-// which is the whole of R7: the move's own write reaches Dispatch at a status it does not show,
-// or is never queued at all, and the release's is the write the board stands on.
+// Restoring the phase's status in Dispatch makes a later todo a move rather than
+// an edit of an issue that already shows todo.
 func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"

@@ -304,7 +304,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if coreworkflow.ChildFirstStartPending(coreworkflow.Phase(issue.Phase), fact.Status) {
 			return intake.Result{}, nil
 		}
-		if fact.StatusRights && issue.CarriesRun() && issue.Phase != phase.Held {
+		// The architect's todo is a first-start signal, not a request to restart a run.
+		architectStart := fact.StatusRights && fact.ActorSession != "" && fact.Requester != claim.RoleController
+		if architectStart && issue.CarriesRun() && issue.Phase != phase.Held {
 			if record.InWorkflow(*issue) {
 				return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 			}

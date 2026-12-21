@@ -805,16 +805,8 @@ func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsO
 	})
 }
 
-// A parent on `implementer reviewer` passes its review while an unrecorded Dispatch
-// child is open. The acceptance wait sees that child even though the close wait over
-// work in the tree (openBeneath) has no record of it. The parent's pull request then
-// merges, and the parent stays held, since a hold for its children awaits no merge (awaitsMerge):
-// held from retro on the line of a run whose row holds retro_beside_merge false, and from merging on
-// the line of the retro beside the merge. Once Dispatch shows the child done, the release of the
-// hold (StartHeldRetro) moves the parent into merging on the merge already made: it starts no
-// merger, gives the implementer the retro beside the merge, whose task says the parent waits in
-// verifying (retroMergedTask), and takes the merge, which stands the parent in verifying until the
-// terms of its close are met.
+// Acceptance reads open children from Dispatch even when the daemon has no record
+// of them.
 func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -1013,15 +1005,6 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 	}
 }
 
-// A parent on `implementer reviewer` passes review while an unrecorded Dispatch child
-// holds it. Its pull request #42 then merges.
-// Pull request #43 opens from the same branch and is recorded as another pull request of the task.
-// It replaces no row and holds no close (D1, D4), so the merge of #42 stands on both lines.
-// On the old line, the parent is held from retro. On the beside-merge line, it is held from merging.
-// Once Dispatch shows the child done, the release leads the parent into merging, which takes #42
-// with no merger started (closeMerged). The parent stands in verifying for its close.
-// On the beside-merge line, the release itself takes the merge (StartHeldRetro).
-// On the old line, the completion of the retro the release starts takes it.
 func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

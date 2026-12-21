@@ -12,12 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A blocked sign-off or close needs the person's decision when none of the permitted child moves fits.
 func endChildrenFirst(hold string) string {
 	return endChildWords + " When a child can neither finish nor take one of these moves, ask the person. Hold the " + hold + " until they answer."
 }
 
-// Keep child instructions the same in acceptance refusals and wait notices.
 const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 
 // endRootWords is who ends a root whose merge moves nothing, a merge into another issue's branch
@@ -25,8 +23,6 @@ const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 // (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase).
 const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
 
-// A child in another project can hold this parent open, but this tree's own
-// architect cannot act on that child.
 const childrenLeave = otherProjectChild + " " + record.EndChildRule
 
 const otherProjectChild = "A child of another project runs in that project. Ask its own architect, controller or a person to act on it."

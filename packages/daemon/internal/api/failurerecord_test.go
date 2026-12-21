@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -32,8 +31,6 @@ const (
 	// failureRetryRoot is the running root whose architect answers the holds of its two held
 	// children, one retry naming a reason and one naming none.
 	failureRetryRoot = "LEGION-222"
-	// A Dispatch todo releases the hold on this root.
-	failureStatusRoot = "LEGION-225"
 )
 
 // failedWorker drives one phase worker's claim to a failure through the supervision's own
@@ -384,32 +381,6 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 					t.Errorf("the restarted implementer of %s is told %q, want the phase the hold took it out of", tc.issue, task)
 				}
 			})
-		}
-	})
-
-	t.Run("a Dispatch todo releases a held root", func(t *testing.T) {
-		statuses, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps()})
-		statuses.recordIssue(record.Issue{Key: failureStatusRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: failureStatusRoot, Project: testProject, Title: failureStatusRoot, Phase: phase.Held,
-			Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-			Rank: "U", HandedOver: true, LastDispatchSeq: 4})
-		statuses.handoffs.issues = map[string]dispatch.Issue{failureStatusRoot: {Key: failureStatusRoot, ResolvedRepo: "acme/widgets",
-			Title: failureStatusRoot, Status: "in_progress", Rank: "U", HandedOver: true, LastSeq: 4}}
-		dispatchStatusMove(t, statuses, statuses.rankHandlers, statuses.handoffs, failureStatusRoot, "todo")
-		released := recordedChild(t, statuses, failureStatusRoot)
-		if released == nil || released.Phase != phase.Implementing || released.Hold != nil {
-			t.Fatalf("the held root after its Dispatch event = %#v, want it back in implementing with its hold cleared", released)
-		}
-		task := startedTask(t, statuses, failureStatusRoot, claim.RoleImplementer)
-		if task == "" {
-			t.Fatalf("the todo on %s started no implementer, so nothing carries the reason for its release", failureStatusRoot)
-		}
-		if want := "Reason: the issue was set to todo while its phase was held."; !strings.Contains(task, want) {
-			t.Errorf("the restarted implementer of %s is told %q, want it to carry the daemon's own reason %q", failureStatusRoot, task, want)
-		}
-		if !strings.Contains(task, "Phase: "+string(phase.Implementing)+".") {
-			t.Errorf("the restarted implementer of %s is told %q, want the phase the hold took it out of", failureStatusRoot, task)
 		}
 	})
 }

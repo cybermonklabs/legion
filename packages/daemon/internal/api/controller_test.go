@@ -344,15 +344,6 @@ func TestASecondControllerSecretRevokesTheFirst(t *testing.T) {
 		PodUpdateRequest{GrantID: current.GrantID, Issue: "LEGION-208"}, nil), http.StatusNotFound, "NO_POD")
 }
 
-func TestExpiredControllerGrantCannotUpdateAnIssuePod(t *testing.T) {
-	now := time.Now()
-	h, _, _ := newArchitectHarness(t, credential.New(func() time.Time { return now }), nil)
-	grant := controllerGrant(t, h)
-	now = now.Add(time.Minute)
-	refused(t, h.request(http.MethodPost, "/legion/v1/issues/pod-update",
-		PodUpdateRequest{GrantID: grant.GrantID, Issue: "LEGION-208"}, nil), http.StatusForbidden, "GRANT_EXPIRED")
-}
-
 // A token that is neither a launch's boot token nor the current controller capability is the one
 // refusal a registration has for an unknown token, whether or not a capability was ever minted.
 func TestAnUnknownTokenIsRefusedWithOrWithoutAController(t *testing.T) {

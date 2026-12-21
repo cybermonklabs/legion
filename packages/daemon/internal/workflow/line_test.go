@@ -264,7 +264,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			_, err = engine.closeMerged(ctx, tx, s, pr, pr)
+			_, _, err = engine.closeMerged(ctx, tx, s, pr, pr)
 			return err
 		})
 

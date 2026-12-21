@@ -181,7 +181,6 @@ func runIn(ctx context.Context, argv []string, stdout, stderr io.Writer, ws work
 	return 1
 }
 
-// Match a single dash too so callers of -check-config get the same replacement command.
 func movedForm(args []string) (string, bool) {
 	if len(args) == 0 {
 		return "", false

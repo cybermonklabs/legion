@@ -276,7 +276,7 @@ func TestARecoveryGitHubFailsAgainTellsNoArchitectAndKeepsItsChildWaits(t *testi
 	notices := treeNotices(t, w, tree)[before:]
 	if len(notices) != 1 || !strings.Contains(notices[0], "child-release-stalled") ||
 		!strings.Contains(notices[0], "GitHub answered for "+strangerRepo+", and the daemon recovered its issues") ||
-		!strings.Contains(notices[0], child+" ("+releaseParentFirst(child, releaseWait{parent: parent})+")") {
+		!strings.Contains(notices[0], child+" ("+childTodoWaitForParent(child, childTodoWait{parent: parent})+")") {
 		t.Fatalf("notices to %s's architect once GitHub answered for %s = %q, want one naming %s and %s: the wait was kept for the recovery that answered",
 			tree, strangerRepo, notices, child, parent)
 	}
@@ -365,12 +365,12 @@ func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *
 	notices := treeNotices(t, w, tree)[before:]
 	if len(notices) != 1 || !strings.Contains(notices[0], "child-release-stalled") ||
 		!strings.Contains(notices[0], "the daemon no longer waits for GitHub to answer for "+strangerRepo+", because no todo issue labelled for Legion or under a parent of its own project names it now") ||
-		!strings.Contains(notices[0], stalled+" (backlog in Dispatch now, and "+releaseParentFirst(stalled, releaseWait{parent: parent})+")") || strings.Contains(notices[0], recorded) {
+		!strings.Contains(notices[0], stalled+" (backlog in Dispatch now, and "+childTodoWaitForParent(stalled, childTodoWait{parent: parent})+")") || strings.Contains(notices[0], recorded) {
 		t.Fatalf("notices to %s's architect once %s was let go = %q, want one naming %s with its Dispatch status, not %s",
 			tree, strangerRepo, notices, stalled, recorded)
 	}
 	w.recoveringMu.Lock()
-	left, unread := len(w.releaseWaits[strangerRepo]), len(w.unread)
+	left, unread := len(w.childTodoWaits[strangerRepo]), len(w.unread)
 	w.recoveringMu.Unlock()
 	if left != 0 || unread != 0 {
 		t.Fatalf("%d release waits are left on %s and %d repositories are left unread, want both gone with the telling", left, strangerRepo, unread)
@@ -415,7 +415,7 @@ func TestALetGoNoticeDistinguishesAMissingParentFromAParkedChild(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := len(treeNotices(t, w, tree))
-			dropped := []letGo{{repo: strangerRepo, waits: map[string]releaseWait{child: {tree: tree, parent: tc.parent}}}}
+			dropped := []letGo{{repo: strangerRepo, waits: map[string]childTodoWait{child: {tree: tree, parent: tc.parent}}}}
 			if err := w.tellLetGoWaits(ctx, dropped, listing); err != nil {
 				t.Fatalf("tell the let-go waits: %v", err)
 			}

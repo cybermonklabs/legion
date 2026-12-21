@@ -114,13 +114,11 @@ func TestLegionRejectsIssueStatusWrites(t *testing.T) {
 	// Not parallel: it sets LEGION_DAEMON_URL for the whole process (t.Setenv).
 	daemon := clitest.NewRecorder(t)
 	t.Setenv("LEGION_DAEMON_URL", daemon.URL())
-	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
 	for _, row := range []struct {
 		name string
 		args []string
 		want string
 	}{
-		{"issue subcommand", []string{"issue", "status", "DEMO-1", "todo", "--operator-token-file", tokenFile, "--sequence", "3"}, `legion issue: unknown command "status"`},
 		{"top-level status", []string{"status", "DEMO-1", "todo"}, "legion status: name one team"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

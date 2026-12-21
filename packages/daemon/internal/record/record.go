@@ -17,7 +17,6 @@ import (
 // the most recent Dispatch observation. A write the daemon sets back, such as a session's
 // unauthorized status change on a running root, leaves Status unchanged. An echo from a chain
 // of queued daemon writes can briefly leave Status at an earlier write in that chain.
-// Dispatch, not this record, authorizes changes to a managed child's status.
 type Issue struct {
 	Key     string
 	Tree    string

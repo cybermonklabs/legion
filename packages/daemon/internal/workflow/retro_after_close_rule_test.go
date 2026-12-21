@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// Once a run starts, a Dispatch close does not retire its obligation to run a retro.
 func TestACloseOfARunThatStartedOwesItsRetro(t *testing.T) {
 	t.Parallel()
 	closes := []struct {

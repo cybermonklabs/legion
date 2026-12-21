@@ -387,14 +387,13 @@ func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
 // actor is the daemon's own session. An API route that writes a status applies it in the request,
 // so the record does not wait for the event to come back through the consumer; the event, at a
 // sequence no later than this one, then finds its fence. requester is who asked the route for the
-// write (DispatchIssue.Requester), and personActor the person who asked through the operator's
-// grant, "" for any other asker (DispatchIssue.PersonActor): Dispatch records every such write as
-// the daemon's, so only the route can say who asked, and its event, applied first, takes the same
-// asker and StatusMoveSeq from the row the route recorded before the write (takeOwnWriteAsker).
-func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor string) DispatchIssue {
+// write (DispatchIssue.Requester): Dispatch records every such write as the daemon's, so only the
+// route can say who asked, and its event, applied first, takes the same asker and StatusMoveSeq
+// from the row the route recorded before the write (takeOwnWriteAsker).
+func OwnStatusWrite(written dispatch.Issue, requester claim.Role) DispatchIssue {
 	event := ObservedIssue(written)
 	event.Observed, event.DaemonActor, event.StatusMoveSeq, event.Type = false, true, event.Seq, "issue.updated"
-	event.Requester, event.PersonActor = requester, personActor
+	event.Requester = requester
 	if written.Status == "done" {
 		event.Type = "issue.closed"
 	}

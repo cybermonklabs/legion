@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -268,23 +267,16 @@ func liveTreeWithDoneChild(t *testing.T, pool *pgxpool.Pool) *Admission {
 	return admission
 }
 
-func architectTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+func controllerPlanChildTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
-	applyChildTodoView(t, pool, admission, "rerun")
+	applyPlanChildTodo(t, pool, admission, controllerStatusActor.ID, claim.RoleController)
 }
 
-// The same Dispatch todo can reach intake as a view with the original event attached.
-func applyChildTodoView(t *testing.T, pool *pgxpool.Pool, admission *Admission, route string) {
+func applyPlanChildTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission, session string, requester claim.Role) {
 	t.Helper()
-	parent := pathsRoot
-	written := dispatch.Issue{Key: pathsChild, Project: testProject, Title: "child", Status: "todo", Parent: &parent, Rank: "B",
-		LastSeq: 3, ResolvedRepo: "acme/widgets"}
-	event := intake.OwnStatusWrite(written, "", "")
-	fact := intake.ObservedIssue(written)
-	fact.Delivered = &event
-	if _, err := applyRankedFact(t, context.Background(), pool, "api", "status/own-write/"+route, fact, admission.engine, admission); err != nil {
-		t.Fatalf("apply the %s of %s: %v", route, pathsChild, err)
-	}
+	apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: pathsChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: "todo", Title: "child", Parent: pathsRoot, Rank: "B", ActorSession: session,
+		StatusChanged: true, StatusRights: true, Requester: requester}, admission.engine)
 }
 
 // personsTodo is a person's move of pathsChild to todo in Dispatch, as its live event carries it.
@@ -417,7 +409,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		name string
 		open func(*testing.T, *pgxpool.Pool, *Admission)
 	}{
-		{"an architect's Dispatch todo", architectTodo},
+		{"the controller's move of a done child to todo", controllerPlanChildTodo},
 		{"a person's move of a done child to todo", personsTodo},
 	}
 	for _, path := range childPaths {
@@ -630,17 +622,15 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 // A plan given at generation 0 for an issue the daemon never recorded waits through its giver's
 // tree leaving the workflow: the root closes, its linger ends, and a person sets it todo
 // again. The rows at generation 0 are still there, because the token of a tree's architect comes
-// from the key of its root and a re-admitted root has the same one, and the re-admitted root's
-// release of the issue starts it at implementing, the first step of that plan, with no notice of
-// a plan not taken. The control: the same release of an issue its owner gave no plan starts
-// planning on the default steps.
+// from the key of its root and a re-admitted root has the same one. A todo from that architect
+// starts the child on the saved plan, or on the default steps if no plan was given.
 func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		given bool
 	}{
-		{name: "the plan at generation 0 starts the released issue at implementing", given: true},
+		{name: "the plan at generation 0 starts the child at implementing", given: true},
 		{name: "control: an issue its owner gave no plan starts planning"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -667,10 +657,10 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 			readmitAndOpen(t, pool, admission)
 			assertPlanUnchanged(t, pool, pathsChild, 0, waiting)
 			if maybeIssue(t, pool, pathsChild) != nil {
-				t.Fatalf("%s is recorded before its release, want it unrecorded", pathsChild)
+				t.Fatalf("%s is recorded before its todo, want it unrecorded", pathsChild)
 			}
 
-			applyChildTodoView(t, pool, admission, "release")
+			applyPlanChildTodo(t, pool, admission, rootArchitect, "")
 
 			if !tc.given {
 				assertTakesDefaultSteps(t, pool, pathsChild, 2)
@@ -680,7 +670,7 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 			assertPlanUnchanged(t, pool, pathsChild, 0, waiting)
 			for _, got := range effects(t, pool) {
 				if notice, ok := got.payload.(record.Notice); ok && notice.Kind == "plan-not-taken" {
-					t.Fatalf("the release told %+v, want no plan passed over", notice)
+					t.Fatalf("the child's todo told %+v, want no plan passed over", notice)
 				}
 			}
 		})

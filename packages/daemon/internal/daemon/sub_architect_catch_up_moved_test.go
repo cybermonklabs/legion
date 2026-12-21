@@ -29,7 +29,7 @@ func TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus(t *testing.
 	// The record state is reachable: a park, then a person's in_progress, leaves the child done at
 	// its generation, under a status no out-of-workflow check names.
 	rig := newChildArchitectRig(t)
-	rig.written("release", childAt("todo", 2))
+	rig.written("release", childAt("todo", 2), doorManagingArchitect)
 	rig.apply("child-parked", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog",
 		Title: doorChild, Parent: doorRoot, Rank: "V"})
 	rig.apply("child-in-progress", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "in_progress",

@@ -29,13 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// INFRA-225's proof that the daemon itself, and not only its handlers under a unit test, passes a
-// blocked issue over: the real Dispatch server with its events on, a real Postgres, a real NATS,
-// and a real daemon process-in-process reading Dispatch's events off that bus. Everything the
-// test does to Dispatch it does through Dispatch's own API — the issues, their `blocked_by`
-// links, and every close — so every decision below is reached from an event the daemon consumed,
-// never from a fact or a row the test wrote.
-//
 // It drives the ten things the feature promises, in one run over one tree of issues, because
 // each step is the state the next one starts from:
 //

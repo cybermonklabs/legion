@@ -97,14 +97,14 @@ func TestSignOffReportsAnUnsettledWriteBackOrFenceFailure(t *testing.T) {
 				}
 			}
 			for _, msg := range tc.notLines {
-				if lines := acceptanceLogLines(t, h, msg); len(lines) != 0 {
+				if lines := jsonLogLines(t, h.serverLog.String(), msg); len(lines) != 0 {
 					t.Errorf("the log holds %d lines %q, want none: %v", len(lines), msg, lines)
 				}
 			}
 			if tc.line == "" {
 				return
 			}
-			lines := acceptanceLogLines(t, h, tc.line)
+			lines := jsonLogLines(t, h.serverLog.String(), tc.line)
 			if len(lines) != 1 {
 				t.Fatalf("log contains %d occurrences of %q, want one", len(lines), tc.line)
 			}
@@ -131,13 +131,13 @@ func (d failedWriteFence) PostMessage(context.Context, string, string, string) e
 	return d.err
 }
 
-func acceptanceLogLines(t *testing.T, h *harness, message string) []map[string]any {
+func jsonLogLines(t *testing.T, text, message string) []map[string]any {
 	t.Helper()
 	var found []map[string]any
-	for line := range strings.Lines(h.serverLog.String()) {
+	for line := range strings.Lines(text) {
 		var attrs map[string]any
 		if err := json.Unmarshal([]byte(line), &attrs); err != nil {
-			t.Fatalf("decode log line: %v", err)
+			t.Fatalf("decode log line %q: %v", line, err)
 		}
 		if attrs["msg"] == message {
 			found = append(found, attrs)

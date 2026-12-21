@@ -36,6 +36,8 @@ const (
 	doorBlocker    = "LEGION-9"
 )
 
+var doorManagingArchitect = dispatch.Actor{Kind: "session", ID: "ses-root-architect"}
+
 // childArchitectRig is one daemon's workflow and supervision over a database of its own, wired as
 // the daemon wires them: the Dispatch mirror, the workflow engine and admission as the handlers
 // every fact is applied through (workflowRuntime's handlers); the real outbox runner over a
@@ -55,9 +57,7 @@ type childArchitectRig struct {
 	rt        *fake.Runtime
 	runner    *outbox
 	published *outboxPublisher
-	// dispatch is Dispatch as the runner reads and writes the child in it: the status a route's
-	// own write left (written) or the last status row the runner wrote.
-	dispatch *outboxDispatch
+	dispatch  *outboxDispatch
 }
 
 func newChildArchitectRig(t *testing.T) *childArchitectRig {
@@ -157,16 +157,10 @@ func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
 	applyCompletion(r.t, r.pool, id, fact, r.handlers...)
 }
 
-// written represents a Dispatch Todo at the fact boundary, not an authorization check.
-// It supplies both the observed row for an unrecorded issue and a delivered fact for a
-// recorded issue, whose event must drive the transition.
-func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
+func (r *childArchitectRig) written(id string, issue dispatch.Issue, actor dispatch.Actor) {
 	r.t.Helper()
 	r.dispatch.issue = issue
-	event := intake.OwnStatusWrite(issue, "", "")
-	fact := intake.ObservedIssue(issue)
-	fact.Delivered = &event
-	r.apply(id, fact)
+	r.apply(id, childTodoEvent(r.t, issue, actor, true))
 }
 
 // drain runs the outbox as the lanes would until no row is due: each pass runs every row due when
@@ -292,7 +286,7 @@ func TestAChildsArchitectStartsWithItsFirstPhase(t *testing.T) {
 	t.Parallel()
 	t.Run("the architect's Dispatch todo", func(t *testing.T) {
 		rig := newChildArchitectRig(t)
-		rig.written("release", childAt("todo", 2))
+		rig.written("release", childAt("todo", 2), doorManagingArchitect)
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 	})
 
@@ -301,7 +295,7 @@ func TestAChildsArchitectStartsWithItsFirstPhase(t *testing.T) {
 		rig.put(rig.member(doorChild, doorRoot, phase.Done, "done", "V"), rig.member(doorGrandchild, doorChild, phase.Done, "done", "W"))
 		// Silence in the merge record cannot authorize a fresh run of a closed child.
 		confirmOutboxNeverMerged(t, rig.pool, doorChild)
-		rig.written("rerun", childAt("todo", 2))
+		rig.written("rerun", childAt("todo", 2), smoke)
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild, doorGrandchild})
 	})
 
@@ -370,7 +364,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			}
 
 			rig.written("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
-				ResolvedRepo: "acme/widgets", LastSeq: 2})
+				ResolvedRepo: "acme/widgets", LastSeq: 2}, smoke)
 			rig.drain()
 			if told := rig.noticesTo(parent); tc.released && len(told) != 0 {
 				t.Fatalf("the released architect of %s was published %+v before its pod came back, want nothing", parent, told)

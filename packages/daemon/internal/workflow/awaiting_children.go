@@ -1198,15 +1198,8 @@ func (e *Engine) KeepWaitChildren(ctx context.Context, tx pgx.Tx, issue record.I
 	return true, e.WriteIssue(ctx, tx, issue)
 }
 
-// waitingRefusal refuses act — request_backward_move, sign_off or stop_task (actBackwardMove,
-// actSignOff, actStopTask) — of requester on issue, which stands in awaiting_children
-// (WAITING_ON_CHILDREN, dispatch://INFRA-3320 R11): each acts on a phase or on the task standing
-// in one, and the parent stands in none, so none writes anything. The reason names the open
-// children as the daemon reads them now, the start the parent holds and where the return takes it
-// on w, the walk of its run, which the caller has read (goesBack). A worker's backward
-// move can be refused before the role check, so its refusal directs it to the
-// architect rather than telling it to change child status. If the last child closed
-// since the preceding admission pass, the next pass brings the parent back.
+// A backward move can be refused before the role check, so send that worker to
+// the architect rather than asking it to change a child's status.
 func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, act architectAct, requester claim.Role) (intake.Result, error) {
 	open, err := e.childrenOpen(ctx, tx, issue, nil)
 	if err != nil {

@@ -105,45 +105,6 @@ const (
 	doneByChecksOpenItemsAfter  = "# Open items\n\n- ACME-7: merged as acme/widgets#7\n"
 )
 
-// An issue closes when the checks of its goal pass: the root's check v-done
-// (dispatch://INFRA-3570/artifact/verification-md), and the whole-daemon cases of this issue's
-// checks c-merge-no-close, c-close-on-checks, c-fail-opens-change, c-wait-visible,
-// c-running-issues and c-no-checks.
-//
-// The first run's project runs a production check. The first issue's Verification document holds
-// one check before the merge and one of code after it. Its merge closes nothing: it stands in
-// verifying, with no slot and the status testing, and its production check's first look stays
-// open with no report. A fail of the check after the merge, at a commit of main that holds the
-// merge, starts its next change: generation 2 on the same branch, moved to main's head, with the
-// working copy started at the branch before its first task, which names the check, and started
-// there once: the change's next worker takes its task with no second start, since the first raised
-// the issue's mark to generation 2. The change closes the first merge's production check as not
-// run, so the tester's report on its look 1 is refused. With the change's pull request open, both
-// checks pass, the one before the merge at the change's own head: the open change holds the close,
-// and the production term waits for the change's own check. The change merges. Its own production
-// check opens, a pass of the check after the merge at a commit that holds the second merge is
-// recorded, the check reports pass, and the issue closes, marked closed on its checks. A fail after
-// the close tells the controller once and reopens nothing. The daemon posts no message on the issue
-// from its entry into verifying to its close, and close-wait.md has a version for each change of
-// the wait, the last naming the close.
-//
-// The second issue has no check after the merge: its production check reports pending, then pass,
-// and it closes at that pass. The third issue's record is written before the boot at its review,
-// each column of this release at its default: after its merge it stays open, as the first did. The
-// fifth issue is the third's child: after its merge its check has no pass, so it waits in verifying
-// beneath the third, and the third's close waits for it.
-//
-// The second run's project runs no production check. Its fourth issue has no Verification
-// document: it closes at the first read after its merge. Its sixth issue holds both checks, and a
-// fail after its merge starts its next change. With that change's pull request open, each check
-// passes and no production term stands, so the open change is the one term that holds the close
-// (v-done's second control). The issue stays in its change, and closes once the change merged and
-// its check after the merge passed at a commit that holds the second merge.
-//
-// Three independent-repair cases keep the recorded primary merge/head and its production
-// check, while a directed ancestry read lets the normal look target the later containing merge.
-// They cover the descendant alone, a separate before_merge primary-head pass, and a later fail
-// whose outstanding defect starts the next change instead of closing the issue.
 func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {

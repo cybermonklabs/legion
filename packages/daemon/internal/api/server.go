@@ -499,11 +499,8 @@ type server struct {
 	roleHoldersChanged func(ctx context.Context, c supervise.Claim) error
 	releaseRecordStore ReleaseRecordStore
 	claimActivity      ClaimActivityStore
-	// gateRead pauses registration after its Dispatch reads; signOffWritten pauses
-	// sign-off after the Dispatch write while the issue lock still stands. Both let a
-	// test act before the fact applies, without a race against the route goroutine.
-	gateRead       func(ctx context.Context, issue string)
-	signOffWritten func(ctx context.Context, issue string)
+	gateRead           func(ctx context.Context, issue string)
+	signOffWritten     func(ctx context.Context, issue string)
 	// acceptanceRetryWait is Options.AcceptanceRetryWait, a second where it is zero.
 	acceptanceRetryWait time.Duration
 	// acceptance is Options.Acceptance, nil for a server built with no workflow.

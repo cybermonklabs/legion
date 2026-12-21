@@ -79,7 +79,6 @@ func seedAdmittedChild(t *testing.T, pool *pgxpool.Pool, key string) {
 		Generation: 4, Status: "todo", Rank: "V", LastDispatchSeq: 1})
 }
 
-// A Dispatch todo cannot bypass either a dependency or the line's slot decision.
 func TestATodoChildWithAnUnfinishedBlockerStaysAdmitted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

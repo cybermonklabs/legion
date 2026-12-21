@@ -11,10 +11,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// recordChildUnderLiveTree owns the otherwise unrecorded-child edge from decision 13. Admission
-// records only roots and orphans because this runs first in intake.ApplyFact.
+// Admission records only roots and orphans because this runs first in intake.ApplyFact.
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
-	if fact.Status != "todo" || fact.Parent == "" || fact.UnprovenChildTodo() {
+	if !fact.ChildTodo() || fact.UnprovenChildTodo() {
 		return intake.Result{}, nil
 	}
 	parent, err := e.store.Issue(ctx, tx, fact.Parent)

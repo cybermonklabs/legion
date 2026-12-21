@@ -309,16 +309,11 @@ func (s *server) takenAt(ctx context.Context, issue string, generation uint64, a
 // has not applied grants no ownership. These are early reads; the workflow checks the
 // giver and generation again in the fact transaction.
 func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, uint64, bool) {
-	grant, ok := s.architectGrant(w, r, grantID)
+	grant, recorded, ok := s.architectOfRecord(w, r, grantID, issue)
 	if !ok {
 		return credential.Grant{}, 0, false
 	}
-	recorded, owned, err := s.ownedIssue(r.Context(), issue, grant.Claim)
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")
-		return credential.Grant{}, 0, false
-	}
-	if recorded != nil && owned {
+	if recorded != nil {
 		// A child parked at done runs again at a first step at its next todo, a new generation whose
 		// first step takes the newest plan its owner gave: its plan waits at generation 0 for that
 		// step, as an unrecorded child's does (record.ReentersAtFirstStep).
@@ -340,20 +335,16 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issu
 		}
 		return grant, recorded.Generation, true
 	}
-	if recorded != nil {
-		s.writeFailure(w, r, http.StatusForbidden, "ISSUE_OUTSIDE_TREE", "issue is outside the architect tree")
-		return credential.Grant{}, 0, false
-	}
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return credential.Grant{}, 0, false
 	}
-	read := s.cachedIssueReader(registerPlanRoute)
+	read := s.cachedIssueReader()
 	shown, found := read(w, r, issue)
 	if !found {
 		return credential.Grant{}, 0, false
 	}
-	if _, ok := s.treeChain(w, r, issue, shown, grant.Tree, read); !ok {
+	if !s.treeChain(w, r, issue, shown, grant.Tree, read) {
 		return credential.Grant{}, 0, false
 	}
 	switch shown.Status {

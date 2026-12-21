@@ -212,16 +212,7 @@ export function composeEntries(
     applyAnswers(entry, answers, refused);
     applyRoutes(entry, routes, refused);
     answerRows = withAnswerRows(entry, answerRows, refused);
-    const removed = new Set(
-      entry.fixture.routes.filter(({ change }) => change === "remove").map(({ route }) => route)
-    );
-    if (removed.size > 0) {
-      answerRows = answerRows.flatMap((row) => {
-        if (!row.routes.some((route) => removed.has(route))) return [row];
-        const routes = row.routes.filter((route) => !removed.has(route));
-        return routes.length > 0 ? [{ ...row, routes }] : [];
-      });
-    }
+    answerRows = withoutRemovedRouteAnswers(entry, answerRows);
     enumeratedRows = withEnumeratedRows(entry, enumeratedRows, refused);
     composed.push({
       contract: entry.number,
@@ -250,6 +241,18 @@ export function composeEntries(
     });
   }
   return composed;
+}
+
+function withoutRemovedRouteAnswers(entry: NumberedEntry, rows: AnswerRow[]): AnswerRow[] {
+  const removed = new Set(
+    entry.fixture.routes.filter(({ change }) => change === "remove").map(({ route }) => route)
+  );
+  if (removed.size === 0) return rows;
+  return rows.flatMap((row) => {
+    if (!row.routes.some((route) => removed.has(route))) return [row];
+    const routes = row.routes.filter((route) => !removed.has(route));
+    return routes.length > 0 ? [{ ...row, routes }] : [];
+  });
 }
 
 function applyAnswers(

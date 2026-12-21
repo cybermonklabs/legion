@@ -683,7 +683,7 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 
 	// Parking does not discard the child's merge. The todo can therefore start new
 	// work in place rather than rerun unmerged work.
-	t.Run("a Dispatch todo for a parked merged child", func(t *testing.T) {
+	t.Run("the controller's Dispatch todo for a parked merged child", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })
@@ -695,23 +695,21 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		treeRun := issue(t, pool, mnwRoot).TreeRun()
 		others := map[string]string{mnwRoot: mnwState(t, pool, mnwRoot), mnwMember: mnwState(t, pool, mnwMember)}
 
-		written := dispatch.Issue{Key: mnwChild, Title: mnwChild, Status: "todo", Parent: new(mnwRoot), Rank: "B", HandedOver: true, LastSeq: mnwSeq + 1,
-			ResolvedRepo: "acme/widgets"}
-		event := intake.OwnStatusWrite(written, claim.RoleArchitect, "")
-		fact := intake.ObservedIssue(written)
-		fact.Delivered = &event
-		applyFact(t, pool, admission, "mnw-release-children", fact)
+		fact := mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "")
+		fact.ActorSession, fact.Requester = controllerStatusActor.ID, claim.RoleController
+		fact.StatusChanged, fact.StatusRights = true, true
+		mnwMoves(t, pool, admission, fact)
 
-		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleArchitect)
+		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
 		if after := mnwGateIdentity(mnwGates(t, pool, mnwChild)); !reflect.DeepEqual(after, gates) {
-			t.Fatalf("%s's gate after the release = %v, want the approved design %v", mnwChild, after, gates)
+			t.Fatalf("%s's gate after the todo = %v, want the approved design %v", mnwChild, after, gates)
 		}
 		if root := issue(t, pool, mnwRoot); root.TreeRun() != treeRun {
-			t.Fatalf("the tree run of %s after the release = %d, want %d", mnwRoot, root.TreeRun(), treeRun)
+			t.Fatalf("the tree run of %s after the todo = %d, want %d", mnwRoot, root.TreeRun(), treeRun)
 		}
 		for key, before := range others {
 			if after := mnwState(t, pool, key); after != before {
-				t.Fatalf("%s after the release = %s, want it as it stood: %s", key, after, before)
+				t.Fatalf("%s after the todo = %s, want it as it stood: %s", key, after, before)
 			}
 		}
 		if told := mnwCount(t, pool, mnwChild, "notice", "next-change"); told != 1 {

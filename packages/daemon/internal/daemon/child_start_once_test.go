@@ -52,7 +52,7 @@ func TestAProvenArchitectsDispatchTodoStartsTheSameChildOnceAcrossReplayAndBoot(
 		r.refusedStatusBy(r.unrelated, child.Key, "triage", "todo", "managing architect's proven session")
 		r.noStart(child.Key)
 		original := r.todo(child)
-		if got := r.state().Issues[child.Key]; got.Generation != generation || got.Status != "todo" {
+		if got := r.d.state().Issues[child.Key]; got.Generation != generation || got.Status != "todo" {
 			t.Fatalf("the architect's todo left bound child %s at generation %d, status %s; want generation %d, todo", child.Key, got.Generation, got.Status, generation)
 		}
 		beforeApproval := func(s api.State) bool {
@@ -82,7 +82,7 @@ func TestAProvenArchitectsDispatchTodoStartsTheSameChildOnceAcrossReplayAndBoot(
 		if status := r.mirrored(child.Key, child.LastSeq); status != "triage" {
 			t.Fatalf("unbound child %s mirrored at %s, want triage", child.Key, status)
 		}
-		if _, found := r.state().Issues[child.Key]; found {
+		if _, found := r.d.state().Issues[child.Key]; found {
 			t.Fatalf("unbound child %s already has a Legion record", child.Key)
 		}
 		r.approve(r.parent.PrimaryArtifactID)
@@ -92,7 +92,7 @@ func TestAProvenArchitectsDispatchTodoStartsTheSameChildOnceAcrossReplayAndBoot(
 		})
 		var fillers []string
 		for _, title := range []string{"Replace the gearbox", "Measure the radiator"} {
-			state := r.state()
+			state := r.d.state()
 			if len(state.Admission.Active) == state.Admission.Cap {
 				break
 			}
@@ -262,8 +262,11 @@ func childStartStateRelay(t *testing.T, js jetstream.JetStream, topic string) st
 
 func (r *childStartOnceRig) seedBound(child scratchIssue, generation uint64, title string) {
 	r.t.Helper()
+	// The direct seed must publish the phase because the subsequent Todo does not change it.
+	records := record.NewStore()
+	records.PublishState(r.d.state().Daemon.StateRun, nil)
 	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return recordtest.WriteIssue(ctx, tx, record.NewStore(), record.Issue{
+		return recordtest.WriteIssue(ctx, tx, records, record.Issue{
 			Key: child.Key, Title: title, Tree: r.parent.Key, Parent: child.Parent, Project: r.cfg.Project,
 			Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main", OwnState: record.IssueAdmitted, Generation: generation,
 			Status: "triage", DispatchStatus: "triage", LastDispatchSeq: child.LastSeq,
@@ -271,7 +274,7 @@ func (r *childStartOnceRig) seedBound(child scratchIssue, generation uint64, tit
 	}); err != nil {
 		r.t.Fatalf("seed the bound triage child: %v", err)
 	}
-	if got := r.state().Issues[child.Key]; got.Tree != r.parent.Key || got.Generation != generation || got.Status != "triage" {
+	if got := r.d.state().Issues[child.Key]; got.Tree != r.parent.Key || got.Generation != generation || got.Status != "triage" {
 		r.t.Fatalf("bound child before todo = %+v, want triage in %s generation %d", got, r.parent.Key, generation)
 	}
 }
@@ -438,12 +441,6 @@ func (r *childStartOnceRig) replay(original *jetstream.RawStreamMsg) {
 	})
 }
 
-func (r *childStartOnceRig) state() api.State {
-	r.t.Helper()
-	state, _ := settled(r.t, r.d, "read the project state", func(api.State) bool { return true })
-	return state
-}
-
 func (r *childStartOnceRig) held(key, reason string, want func(api.State) bool) {
 	r.t.Helper()
 	settled(r.t, r.d, "show the admitted child "+key+" held before its first step", func(s api.State) bool {
@@ -496,7 +493,7 @@ func (r *childStartOnceRig) checkStartAcrossBoot(key string, generation uint64, 
 	t := r.t
 	t.Helper()
 	token := r.roleToken(key, claim.RolePlanner)
-	testwait.Eventually(t, "the child's planner to launch", func() bool { return r.launchCount(token) != 0 })
+	testwait.Eventually(t, "the child's planner to launch", func() bool { return r.launches(string(token)) != 0 })
 	launch := lastLaunch(t, r.rt, token)
 	session, secret := registerLaunch(t, r.d, launch)
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
@@ -530,7 +527,7 @@ func (r *childStartOnceRig) checkStartAcrossBoot(key string, generation uint64, 
 func (r *childStartOnceRig) sameStart(want childStartEntry) {
 	t := r.t
 	t.Helper()
-	state := r.state()
+	state := r.d.state()
 	parent := state.Issues[r.parent.Key]
 	if parent.Key != want.tree || parent.Tree != want.tree || !slices.Contains(state.Admission.Active, want.issue) {
 		t.Fatalf("project state: parent %s in tree %s, active issues %v; want %s and its slotted child %s", parent.Key, parent.Tree, state.Admission.Active, want.tree, want.issue)
@@ -554,14 +551,14 @@ func (r *childStartOnceRig) sameStart(want childStartEntry) {
 	if n := r.startCount(want.issue); n != 1 {
 		t.Fatalf("durable step starts for %s across all generations = %d, want one", want.issue, n)
 	}
-	if n := r.launchCount(want.claim); n != 1 {
+	if n := r.launches(string(want.claim)); n != 1 {
 		t.Fatalf("runtime launches of %s = %d, want one including restart", want.claim, n)
 	}
 }
 
 func (r *childStartOnceRig) noStart(key string) {
 	r.t.Helper()
-	if starts, workers, architects := r.startCount(key), r.launchCount(r.roleToken(key, claim.RolePlanner)), r.launchCount(r.architectToken(key)); starts != 0 || workers != 0 || architects != 0 {
+	if starts, workers, architects := r.startCount(key), r.launches(string(r.roleToken(key, claim.RolePlanner))), r.launches(string(r.architectToken(key))); starts != 0 || workers != 0 || architects != 0 {
 		r.t.Fatalf("held child %s already has %d step starts, %d planner launches and %d architect launches", key, starts, workers, architects)
 	}
 }
@@ -573,14 +570,4 @@ func (r *childStartOnceRig) startCount(key string) int {
 		r.t.Fatalf("count committed step starts for %s: %v", key, err)
 	}
 	return count
-}
-
-func (r *childStartOnceRig) launchCount(token claim.Token) int {
-	n := 0
-	for _, call := range r.rt.Calls() {
-		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
-			n++
-		}
-	}
-	return n
 }

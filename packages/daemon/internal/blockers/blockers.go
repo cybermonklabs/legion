@@ -94,14 +94,8 @@ func Judged(issues, waiting []record.Issue) []string {
 // arrives with the next event, the periodic turn or the next boot, and the wait ends then. A key
 // with no row of its own, on the other hand, names no blockers at all and so waits on nothing.
 func Unfinished(rows map[string]Row, key string) []string {
-	return UnfinishedOf(rows, rows[key].Blockers)
-}
-
-// UnfinishedOf accepts a blocker list without needing a mirror row for the issue that owns it.
-// A missing row for a blocker is not evidence it has finished.
-func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 	unfinished := []string{}
-	for _, blocker := range blockedBy {
+	for _, blocker := range rows[key].Blockers {
 		if row, ok := rows[blocker]; !ok || row.Status != doneStatus {
 			unfinished = append(unfinished, blocker)
 		}

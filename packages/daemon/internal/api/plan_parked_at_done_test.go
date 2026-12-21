@@ -15,58 +15,66 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// For a parked child that runs again at a first step, write the plan to generation
-// zero so the separate Dispatch todo can take it before that step starts. The merged
-// child is the control: a next change does not take a plan from the earlier work.
-func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T) {
+func TestAPlanGivenBeforeAChildsTodoRunsItsFirstStep(t *testing.T) {
 	const key = "LEGION-802"
 	const doc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d83"
-	// parkedAtDone records key in adoptionTree parked at done at generation 2 with status, which
-	// Dispatch shows too, and doc's version 1 (planner implementer).
-	parkedAtDone := func(t *testing.T, a *adoptionHarness, status string) {
-		t.Helper()
+	parkedAtDone := func(a *adoptionHarness, status string) {
 		a.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionTree, Project: testDispatchProject, Title: key,
 			Parent: record.ParentOf(adoptionTree), Phase: phase.Done, Generation: 2, Status: status, DispatchStatus: status, Rank: "B", LastDispatchSeq: 1})
 		a.shows(key, status, adoptionTree, 2, false)
+	}
+	showPlans := func(a *adoptionHarness, latest int) {
 		a.statuses.documents = map[string]string{doc: key}
-		a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: 1}}
+		a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: latest}}
 		a.statuses.plans = map[string]dispatch.DocumentVersion{}
-		a.statuses.givePlan(doc, 1, taskBlock("a", "planner implementer"))
-	}
-	// waits gives doc's version 1 for key and asserts it taken at generation 0.
-	waits := func(t *testing.T, a *adoptionHarness) {
-		t.Helper()
-		if recorder := registerPlan(a.harness, a.architect.grant(t), key, doc, 1); recorder.Code != http.StatusOK {
-			t.Fatalf("register_plan of %s parked at done = %d %s, want it taken", key, recorder.Code, recorder.Body)
+		if latest == 2 {
+			a.statuses.givePlan(doc, 1, taskBlock("a", "implementer reviewer"))
 		}
-		if waiting := a.planAt(key, 0); waiting == nil || waiting.Version.Version != 1 {
-			t.Fatalf("the plan of %s at generation 0 = %+v, want version 1 waiting there", key, waiting)
-		}
-	}
-	// runs asserts key planning at generation 3 in adoptionTree on doc's version 1, given by the
-	// tree's architect.
-	runs := func(t *testing.T, a *adoptionHarness) {
-		t.Helper()
-		a.assertJoinedAndPlanning(key, 3)
-		stored := a.planAt(key, 3)
-		if stored == nil || stored.Version.ArtifactID != doc || stored.Version.Version != 1 || stored.Version.GivenBy != a.architect.token {
-			t.Fatalf("the plan of %s's first step = %+v, want version 1 of %s given by %s", key, stored, doc, a.architect.token)
-		}
+		a.statuses.givePlan(doc, latest, taskBlock("a", "planner implementer"))
 	}
 
-	for _, status := range []string{"in_progress", "backlog"} {
-		t.Run(status, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		parked       bool
+		version      int
+		todoSeq      int64
+		generation   uint64
+	}{
+		{name: "unrecorded", status: "triage", version: 2, todoSeq: 2, generation: 1},
+		{name: "in_progress", status: "in_progress", parked: true, version: 1, todoSeq: 3, generation: 3},
+		{name: "backlog", status: "backlog", parked: true, version: 1, todoSeq: 3, generation: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			a := newAdoptionHarness(t, 2)
-			parkedAtDone(t, a, status)
-			waits(t, a)
-			a.observeTodo(key, 3)
-			runs(t, a)
+			if tc.parked {
+				parkedAtDone(a, tc.status)
+			} else {
+				a.shows(key, tc.status, adoptionTree, 1, false)
+			}
+			showPlans(a, tc.version)
+			grant := a.architect.grant(t)
+			if recorder := registerPlan(a.harness, grant, key, doc, tc.version); recorder.Code != http.StatusOK {
+				t.Fatalf("register_plan of %s = %d %s, want it taken", key, recorder.Code, recorder.Body)
+			}
+			if tc.version == 2 {
+				refused(t, registerPlan(a.harness, grant, key, doc, 1), http.StatusConflict, "PLAN_VERSION_OLD")
+			}
+			if waiting := a.planAt(key, 0); waiting == nil || waiting.Version.Version != tc.version {
+				t.Fatalf("the plan of %s at generation 0 = %+v, want version %d waiting there", key, waiting, tc.version)
+			}
+			a.observeTodo(key, tc.todoSeq)
+			a.assertJoinedAndPlanning(key, tc.generation)
+			stored := a.planAt(key, tc.generation)
+			if stored == nil || stored.Version.ArtifactID != doc || stored.Version.Version != tc.version || stored.Version.GivenBy != a.architect.token {
+				t.Fatalf("the plan of %s's first step = %+v, want version %d of %s given by %s", key, stored, tc.version, doc, a.architect.token)
+			}
 		})
 	}
 
 	t.Run("a record at done whose pull request merged keeps its refusal", func(t *testing.T) {
 		a := newAdoptionHarness(t, 2)
-		parkedAtDone(t, a, "in_progress")
+		parkedAtDone(a, "in_progress")
+		showPlans(a, 1)
 		if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			return a.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: key, Repo: "acme/widgets",
 				Number: 78, Branch: claim.IssueBranch(key), HeadSHA: strings.Repeat("8", 40), MergeSHA: strings.Repeat("f", 40), Failing: []string{}, Generation: 2})

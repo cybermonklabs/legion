@@ -423,7 +423,7 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	} else if err := op.observeRankFact(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
-	released, refusal, err := op.applyFact(ctx, tx, fact)
+	released, err := op.applyFact(ctx, tx, fact)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -447,7 +447,7 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 		return intake.Result{}, err
 	}
 	op.endFact(ctx)
-	return intake.Result{Refusal: refusal}, nil
+	return intake.Result{}, nil
 }
 
 // endPass ends each applied fact, boot reconciliation or repository recovery with its readers of
@@ -665,60 +665,57 @@ func (a *Admission) oweSettledStarts(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// applyFact is Apply's work and reports the issues whose slots it released.
-func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, *intake.Refusal, error) {
+func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, error) {
 	if owed, ok := fact.(intake.OwedPass); ok {
-		released, err := a.applyOwedPass(ctx, tx, owed)
-		return released, nil, err
+		return a.applyOwedPass(ctx, tx, owed)
 	}
 	if position, ok := fact.(intake.DispatchConsumerPosition); ok {
-		released, err := a.release(ctx, tx, position)
-		return released, nil, err
+		return a.release(ctx, tx, position)
 	}
 	if _, ok := fact.(intake.EntrySweep); ok {
 		// The sweep converges the entries and does no more: it promotes nothing, since the pass
 		// runs by the pass rule (Apply) without it, and it releases no slot, so it reports none.
-		return nil, nil, a.convergeEntries(ctx, tx)
+		return nil, a.convergeEntries(ctx, tx)
 	}
 	if _, ok := fact.(intake.LingerDeadline); ok {
 		// A linger deadline the block reads has run out: the pass's whole work is the block, which
 		// Apply writes after this, read against the clock that has passed the deadline. It promotes
 		// nothing, since the line's own placement reads no clock (blockers.JudgeLine), and releases
 		// no slot.
-		return nil, nil, nil
+		return nil, nil
 	}
 	if _, ok := fact.(intake.ControllerTick); ok {
 		// The tick promotes, as a tick's pass (signals.PassTick), and its wake is the end of its
 		// pass (endPass, tickWake), which reads the pass's final judgement after this promotion.
 		_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassTick)
-		return returned, nil, err
+		return returned, err
 	}
 	if handover, ok := fact.(intake.Handover); ok {
 		if err := a.consumeHandover(ctx, tx, handover); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		_, returned, err := a.promoteWritten(ctx, tx)
-		return returned, nil, err
+		return returned, err
 	}
 	if changed, ok := fact.(intake.P0BoundChanged); ok {
 		// The bound is written before the pass, in the fact's own transaction, so this very pass
 		// admits under it: a bound raised or set to none starts the P0 issues it lets in now, and a
 		// lower one starts no P0 issue while it is at the bound and stops nothing that runs.
 		if err := a.recordP0BoundChange(ctx, tx, changed.Change); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		_, returned, err := a.promote(ctx, tx)
-		return returned, nil, err
+		return returned, err
 	}
 
 	if read, ok := fact.(intake.MergeRead); ok {
 		// The merge read's answer places a root, an orphan and a child of a tree that does not run
 		// (applyMergeRead), after the workflow saved the merge and placed a child of a live tree.
 		if err := a.applyMergeRead(ctx, tx, read); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		_, returned, err := a.promoteWritten(ctx, tx)
-		return returned, nil, err
+		return returned, err
 	}
 	observation, ok := fact.(intake.DispatchIssue)
 	if !ok {
@@ -728,31 +725,31 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		// event's.
 		if _, deadline := fact.(intake.SignalDeadline); deadline {
 			_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline)
-			return returned, nil, err
+			return returned, err
 		}
 		if passFact(fact) {
 			_, returned, err := a.promote(ctx, tx)
-			return returned, nil, err
+			return returned, err
 		}
 		if _, confirmed := fact.(intake.TaskConfirmed); confirmed {
 			// The supervisor stored the confirmation before this transaction, so it owes a
 			// pass even when this fact writes no record.
 			a.fact.owes = true
-			return nil, nil, nil
+			return nil, nil
 		}
 		a.oweWritten(ctx)
-		return nil, nil, nil
+		return nil, nil
 	}
 	if err := a.applyReread(ctx, tx, observation.Reread); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	stored, err := a.store.Issue(ctx, tx, observation.Key)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read admission issue %s: %w", observation.Key, err)
+		return nil, fmt.Errorf("read admission issue %s: %w", observation.Key, err)
 	}
 	if observation, err = workflow.SettleRetainedRepository(observation, stored); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	// The pass rule keeps an observation's pass in its own transaction when it sets, changes or
 	// removes its issue's parent, carries a re-read of a root's Dispatch chain, or first records
@@ -765,7 +762,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	if stored != nil {
 		reparents = reparents || !stored.Outdates(record.EventSeq, observation.Seq) && !sameParent(stored.Parent, record.ParentOf(observation.Parent))
 		if err := a.applyObservation(ctx, tx, *stored, observation); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		return a.issuePass(ctx, tx, reparents)
 	}
@@ -799,10 +796,10 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	if observation.LabelledTriageRoot() {
 		if observation.LabelSetByPerson() {
 			if err := a.queuePersonHandover(ctx, tx, observation.Key, "triage", "event"); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 		} else if err := a.enqueue(ctx, tx, observation.Key, record.ControllerNotice{Kind: record.TriageNotice}, a.now()); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	// An unrecorded todo issue without the label is someone else's work in a project Legion may
@@ -837,7 +834,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		now := a.now()
 		if !reparents {
 			a.fact.owes, a.fact.wrote = true, record.RecordsWritten(ctx)
-			return nil, nil, a.holdTodoWake(ctx, tx, observation.Key, now)
+			return nil, a.holdTodoWake(ctx, tx, observation.Key, now)
 		}
 		// Promotion comes before the slot is judged: a root this look admits takes a slot that
 		// was free before it, and the wake must name a slot still free once this fact commits,
@@ -846,14 +843,14 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		// where nothing a judgement reads was written after it.
 		_, released, err := a.promoteWritten(ctx, tx)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		judged, err := a.finalJudgement(ctx, tx)
 		if err != nil || !a.slotFree(judged) {
-			return released, nil, err
+			return released, err
 		}
 		_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, now.Add(todoWakeDelay))
-		return released, nil, err
+		return released, err
 	}
 	a.mu.Lock()
 	hold, held := a.pending[observation.Key]
@@ -876,7 +873,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		return a.issuePass(ctx, tx, reparents)
 	}
 	if err := a.putNewRoot(ctx, tx, observation, true); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	return a.issuePass(ctx, tx, reparents || observation.Parent != "")
 }
@@ -884,13 +881,13 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 // issuePass is the pass of a Dispatch issue fact under the pass rule (Apply): the fact's own
 // (promoteWritten) where its observation changes its issue's parent (reparents, applyFact), and
 // owed (oweWritten) where it does not. It reports the slots its own pass released.
-func (a *operation) issuePass(ctx context.Context, tx pgx.Tx, reparents bool) ([]string, *intake.Refusal, error) {
+func (a *operation) issuePass(ctx context.Context, tx pgx.Tx, reparents bool) ([]string, error) {
 	if !reparents {
 		a.oweWritten(ctx)
-		return nil, nil, nil
+		return nil, nil
 	}
 	_, released, err := a.promoteWritten(ctx, tx)
-	return released, nil, err
+	return released, err
 }
 
 // oweWritten is the pass rule (Apply) for a fact whose pass the rule owes: where the rule gives
@@ -1948,15 +1945,15 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {
 		return err
 	}
+	seq := max(stored.LastDispatchSeq, summary.Seq)
+	status := stored.Status
 	if adopted && summary.StatusMoveSeq == 0 {
 		return a.recordObservation(ctx, tx, *stored, observed{
 			Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
-			Status: stored.Status, Shown: summary.Status, HandedOver: handed, Seq: max(stored.LastDispatchSeq, summary.Seq),
+			Status: status, Shown: summary.Status, HandedOver: handed, Seq: seq,
 		})
 	}
-	seq := max(stored.LastDispatchSeq, summary.Seq)
-	status := stored.Status
-	moves := summary.Status != stored.Status
+	moves := summary.Status != status
 	// A done Dispatch shows on an issue the record holds closed while Dispatch showed another
 	// status is a move all the same, which ends what its person may end (the engine's closedAgain
 	// and doneOnClosed). It reaches the engine where that move does what it does by who made it
@@ -2883,10 +2880,9 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 }
 
 // childrenWaits is the admission pass's reading of the started parents' wait on their open
-// Dispatch children (record.LineFacts.StartedParentWaits, dispatch://INFRA-3320 R9 and R12), and
-// of each parent held before its retro (record.HoldForChildren, R8), and answers whether it wrote
-// anything, which tells the pass to take its shared reads again. It makes three moves and one
-// write, each through the engine, and no other:
+// Dispatch children (record.LineFacts.StartedParentWaits) and of each parent held before its
+// retro (record.HoldForChildren). A write tells the pass to take its shared reads again.
+// Each move and write goes through the engine:
 //
 //   - a started parent an open child now holds, and that holds no wait yet, moves into
 //     awaiting_children (workflow.Engine.StopForChildren): a parent in accepting, one whose start
@@ -3176,9 +3172,8 @@ func (a *Admission) logWaits(ctx context.Context, waits *passWaits) {
 
 // sameIssues says whether two lists of issue keys name the same set of issues, whatever the order
 // and however often either list names a key: a wait whose blockers Dispatch lists in another
-// order, or with a key repeated (blockers.UnfinishedOf keeps the repeats of Dispatch's
-// blocked_by), has not changed, and one that names an issue the other does not has. Each list is
-// read against the other, since a repeat lets two lists of one length name two sets.
+// order or with a key repeated has not changed. A repeat lets two lists of one length name
+// different sets, so compare membership in both directions.
 func sameIssues(left, right []string) bool {
 	within := func(keys, set []string) bool {
 		return !slices.ContainsFunc(keys, func(key string) bool { return !slices.Contains(set, key) })
@@ -4185,39 +4180,12 @@ func (a *Admission) waitsForChildren(waits map[string]record.ChildWait, issue re
 	return waiting
 }
 
-// unslotted says whether issue is a root of this project left in the workflow (workflow's
-// InWorkflow) with no way to run, the state dispatch://INFRA-129 reported: not lingering, at a
-// status only a running tree has (in_progress, testing, needs_review, retro) rather than todo,
-// where a root waits in the line (record.Waiting), and in none of the states that explain a root
-// holding no slot.
+// unslotted identifies a root at a running status that no tree runs. A status written while
+// the root waits can leave it there: the workflow protects a running tree from a foreign
+// session, not a root that has yet to start.
 //
-// A root waiting in the line or whose tree has left the workflow normally holds no slot.
-// In accepting, retro and merging a root keeps a slot only with a live approval binding
-// (record.SlotRule.KeepsSlotAt). A root in those phases does not give a slot back for a wait.
-// In other phases that keep a slot, a started root can give its row back while it waits for an
-// unfinished blocker or an open child its own first phase waits for (blockers.waitsOf).
-// Three started roots keep their row through such a wait: one waiting on a person
-// (awaiting_person, answered or not), one at admitted whose design gate has never opened
-// (record.AtWork), and a queued root that arrived from another tree carrying its row
-// (record.QueuedRoot). Each of these trees stands open under the workflow, or its root waits
-// in the line or on a person,
-// which is exactly record.LiveRoots: so liveness is the term that replaces the old slot test,
-// and it covers the slots, the line and the awaiting_person wait together. The children-first
-// wait is asked of the issue as well, so that a later rule which holds an issue somewhere
-// liveness does not reach cannot silently have its work taken out of the workflow.
-//
-// What a root's own Dispatch links say is not asked, though it reads as a wait of the same
-// kind. A root the line holds behind an unfinished link is in todo, which this rule has already
-// passed over, and a root at a running status whose links hold it is a started root the pass
-// has released for that wait (record.LineFacts.Waits): its tree stands open, so liveness has
-// already spared it above and the links add nothing here. Asking blockers.WaitsOn here answered
-// from the mirror rows this pass happened to read for other issues, so whether the safety net
-// spared a root turned on whether something else had named it.
-//
-// What is left is a root at a running status even though no tree runs it. A status
-// written while the root waited can leave it here: the workflow protects a running
-// tree from a foreign session, not a root that has yet to start. An unlabelled todo
-// is instead a pause that ends if a person restores the label.
+// A blocker on a running root can cost it its slot without ending its tree, so use tree
+// liveness rather than looking for a slot or re-reading the root's blocker links.
 func (a *Admission) unslotted(issue record.Issue, live map[string]struct{}, waits map[string]record.ChildWait) bool {
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.InWorkflow(issue) || issue.AwaitingPerson() {
 		return false

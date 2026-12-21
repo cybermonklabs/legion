@@ -399,7 +399,7 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 			if closedByRecord(row, child) || !ChildOpen(row, child) {
 				continue
 			}
-			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child),
+			open = append(open, OpenChild{Key: row.Key, Status: row.Status, InWorkflow: child != nil && InWorkflow(*child),
 				Cycle: cycleAncestor(row, parent, chain)})
 		}
 		if len(open) > 0 {

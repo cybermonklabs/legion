@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -56,9 +57,6 @@ const (
 	openLaterIdentity
 )
 
-// writeEvent is one issue.updated event of the child's Dispatch event log, as EventsAfter serves it,
-// at seq: by the daemon's own session where by is "daemon" and by a person otherwise, moving the
-// child to status, and carrying writeID where it is set (the marked write's own event).
 func writeEvent(seq int64, by, status, writeID string) json.RawMessage {
 	return childEvent(seq, by, status, writeID, "status")
 }
@@ -70,11 +68,6 @@ func editEvent(seq int64, by, status string) json.RawMessage {
 	return childEvent(seq, by, status, "", "title")
 }
 
-// childEvent is one issue.updated event of the child's Dispatch event log, as EventsAfter serves
-// it, at seq: by the daemon's own session where by is "daemon", another session where it is
-// "session", the person b-person where it is "b-person", and the person a-person otherwise. It
-// leaves the child at status, names changed as the field changed (none where empty), and carries
-// writeID where it is set.
 func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage {
 	actor := map[string]string{"kind": "user", "id": "a-person"}
 	switch by {
@@ -82,10 +75,16 @@ func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage 
 		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(writeChild)}
 	case "session":
 		actor = map[string]string{"kind": "session", "id": "ses_worker"}
+	case "controller":
+		actor = map[string]string{"kind": "session", "id": "ses_controller"}
 	case "b-person":
 		actor = map[string]string{"kind": "user", "id": "b-person"}
 	}
 	payload := map[string]any{"key": writeChild, "status": status, "title": writeChild, "external_links": []any{}}
+	if by == "controller" {
+		payload["status_rights"] = true
+		payload["status_role"] = "controller"
+	}
 	if changed != "" {
 		payload["changed"] = []string{changed}
 	}
@@ -269,11 +268,9 @@ func writeReasserts(t *testing.T, pool *store.Pool) []record.StatusWrite {
 //   - with no identity or an identity already matched, the log is read, and the listing takes
 //     main's path: the guard's kept change with its status written back over the todo, as above,
 //     and an edit respectively;
-//   - a parked child, out of the workflow with no close (parkedWriteChild), whose listing shows
-//     todo: its log is read only while an identity is open (record.Store.OpenStatusWrites); with
-//     none, nothing is read and the todo re-enters the child at generation 3; with one, read after
-//     a person's backlog and testing, the marked write is the newest status change, matched at its
-//     sequence, and the child stays parked, with Dispatch's todo at the listing's sequence;
+//   - a parked child whose listing shows Todo needs the actual writer from the log even if no
+//     marked write is open. A person's Todo re-enters the child. The daemon's own marked write
+//     from an earlier change instead leaves it parked, with its write matched at its sequence;
 //   - a page the client cannot read (an *dispatch.EventLogError) and a log the daemon cannot decode:
 //     the child is left out of admission's decision, its record and its identity as they stand, with
 //     one ERROR line naming it, the event's place in the log and its sequence, and the listing goes
@@ -371,8 +368,8 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write)}, reads: 1, matched: -1, child: guarded(2), reasserted: 2},
 		{name: "the status source is read with a matched identity", identity: matchedIdentity, status: "todo", seq: 3,
 			log: []json.RawMessage{commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
-		{name: "a parked child's log is not read without an identity", identity: noIdentity, parked: true, status: "todo", seq: 3,
-			log: []json.RawMessage{writeEvent(3, "person", "todo", "")}, reads: 0, matched: -1, child: reentered},
+		{name: "a parked child's Todo source is read without an identity", identity: noIdentity, parked: true, status: "todo", seq: 3,
+			log: []json.RawMessage{writeEvent(3, "person", "todo", "")}, reads: 1, matched: -1, child: reentered},
 		{name: "a parked child's log is read with an open identity", identity: openLaterIdentity, parked: true, status: "todo", seq: 5,
 			log:   []json.RawMessage{writeEvent(3, "person", "testing", ""), writeEvent(4, "daemon", "todo", write), commentEvent(5)},
 			reads: 1, matched: 4, child: keptParked(5)},
@@ -577,18 +574,15 @@ func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *test
 	}
 }
 
-// The boot listing's request on a closed child names the person whose own todo the issue's event
-// log shows (listedWrite), as that todo's own event would (intake's decoder). The child has no
-// proof of its merge, so the request waits for its merge read, which keeps who asked: only that
-// person's done then ends it with no pull request. A session's todo names nobody, and any person's
-// done ends that request.
 func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, by, person string
+		requester        claim.Role
 	}{
-		{name: "a person's todo", by: "person", person: "a-person"},
-		{name: "a session's todo", by: "session"},
+		{name: "a person's todo", by: "person", person: "a-person", requester: record.RequesterPerson},
+		{name: "the controller's todo", by: "controller", requester: claim.RoleController},
+		{name: "an unproven session's todo", by: "session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, client, _ := writeBoard(t, noIdentity, "", "todo", 2, []json.RawMessage{writeEvent(2, tc.by, "todo", "")}, nil)
@@ -609,8 +603,14 @@ func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("read the merge read of %s: %v", writeChild, err)
 			}
-			if pending == nil || pending.Read.Requester != record.RequesterPerson || pending.Read.Person != tc.person {
-				t.Fatalf("the merge read of %s after the listing's todo = %+v, want a person's request naming %q", writeChild, pending, tc.person)
+			if tc.requester == "" {
+				if pending != nil {
+					t.Fatalf("the merge read of %s after an unproven session's Todo = %+v, want none", writeChild, pending)
+				}
+				return
+			}
+			if pending == nil || pending.Read.Requester != tc.requester || pending.Read.Person != tc.person {
+				t.Fatalf("the merge read of %s after the listing's Todo = %+v, want requester %q and person %q", writeChild, pending, tc.requester, tc.person)
 			}
 		})
 	}

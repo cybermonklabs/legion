@@ -414,10 +414,13 @@ func TestAnUnprovenSessionCannotCloseARunningRoot(t *testing.T) {
 			if releases := payloadsOf[record.ClaimRelease](rows); len(releases) != 0 {
 				t.Fatalf("Dispatch claim releases after %s's done = %+v, want none", session, releases)
 			}
-			wantNotice := record.Notice{Kind: "status-reasserted", Role: claim.RoleArchitect,
-				Reason: fmt.Sprintf("session %s set %s to done, and the daemon set it back to %s", session, ownerRoot, before.Status)}
-			if notices := childNotices(rootRows); !reflect.DeepEqual(notices, []record.Notice{wantNotice}) {
-				t.Fatalf("root notices after %s's done = %+v, want only %+v", session, notices, wantNotice)
+			var wantNotices []record.Notice
+			if session != childArchitect {
+				wantNotices = []record.Notice{{Kind: "status-reasserted", Role: claim.RoleArchitect,
+					Reason: fmt.Sprintf("session %s set %s to done, and the daemon set it back to %s", session, ownerRoot, before.Status)}}
+			}
+			if notices := childNotices(rootRows); !reflect.DeepEqual(notices, wantNotices) {
+				t.Fatalf("root notices after %s's done = %+v, want %+v", session, notices, wantNotices)
 			}
 		})
 	}

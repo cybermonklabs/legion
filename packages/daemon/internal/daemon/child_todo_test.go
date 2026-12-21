@@ -1,34 +1,26 @@
 package daemon
 
 import (
-	"encoding/json"
 	"testing"
-	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func childTodoEvent(t *testing.T, child, parent, writer string, authorized bool) intake.DispatchIssue {
+func childTodoEvent(t *testing.T, issue dispatch.Issue, actor dispatch.Actor, authorized bool) intake.DispatchIssue {
 	t.Helper()
-	const seq = 2
 	payload := map[string]any{
-		"key": child, "title": child, "status": "todo", "parent": parent, "rank": "B",
-		"labels": []string{"legion"}, "resolved_repo": "acme/widgets", "blocked_by": []string{},
-		"last_seq": seq, "changed": []string{"status"},
+		"key": issue.Key, "title": issue.Title, "status": "todo", "parent": issue.Parent, "rank": issue.Rank,
+		"labels": issue.Labels, "resolved_repo": issue.ResolvedRepo, "blocked_by": issue.BlockedBy,
+		"last_seq": issue.LastSeq, "changed": []string{"status"},
 	}
 	if authorized {
 		payload["status_rights"] = true
 	}
-	raw, err := json.Marshal(map[string]any{
-		"id": seq, "seq": seq, "type": "issue.updated", "project": "LEGION", "issue_key": child,
-		"actor": map[string]string{"kind": "session", "id": writer}, "created_at": time.Unix(1, 0), "notify": false, "payload": payload,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fact, _, err := intake.DecodeDispatchEvent("LEGION", child, raw)
+	raw := issueEvent(issue.Key, issue.LastSeq, "issue.updated", actor, payload)
+	fact, _, err := intake.DecodeDispatchEvent("LEGION", issue.Key, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,11 +29,10 @@ func childTodoEvent(t *testing.T, child, parent, writer string, authorized bool)
 
 func deliverChildTodo(t *testing.T, line *ancestryLine, child, parent, writer string, authorized bool) {
 	t.Helper()
-	event := childTodoEvent(t, child, parent, writer, authorized)
 	shown := shownUnder(child, "todo", parent, true)
-	shown.LastSeq = event.Seq
+	shown.LastSeq, shown.Labels = 2, []string{"legion"}
 	line.client.issues[child] = shown
-	line.deliver(event)
+	line.deliver(childTodoEvent(t, shown, dispatch.Actor{Kind: "session", ID: writer}, authorized))
 }
 
 func TestAnotherSessionsTodoOnAnUnrecordedChildRecordsNothing(t *testing.T) {
@@ -82,7 +73,9 @@ func TestAChildTodoDeliveredAfterAPauseDoesNotStartItsWork(t *testing.T) {
 	bound := recordedOn(child, tree, "triage")
 	bound.Parent, bound.Phase, bound.DispatchStatus, bound.LastDispatchSeq = record.ParentOf(tree), phase.Admitted, "triage", 1
 	line := newAncestryLine(t, tree, bound)
-	event := childTodoEvent(t, child, tree, "ses-managing-architect", true)
+	todo := shownUnder(child, "todo", tree, true)
+	todo.LastSeq, todo.Labels = 2, []string{"legion"}
+	event := childTodoEvent(t, todo, dispatch.Actor{Kind: "session", ID: "ses-managing-architect"}, true)
 	shown := shownUnder(child, "backlog", tree, true)
 	shown.LastSeq = event.Seq + 1
 	line.client.issues[child] = shown
@@ -93,5 +86,10 @@ func TestAChildTodoDeliveredAfterAPauseDoesNotStartItsWork(t *testing.T) {
 	line.deliver(intake.DispatchIssue{Key: child, Seq: shown.LastSeq, Parent: tree, Status: "backlog", PersonActor: "operator"})
 	if slotted, got := line.slotted(child); slotted || got == nil || got.Status != "backlog" {
 		t.Fatalf("the newer backlog recorded %#v with slot %t, want backlog with no slot", got, slotted)
+	}
+
+	line.client.failing = child
+	if _, err := line.w.prepareRepository(t.Context(), event); err != nil {
+		t.Fatalf("prepare the replay of outdated Todo sequence %d while Dispatch cannot read the child: %v", event.Seq, err)
 	}
 }

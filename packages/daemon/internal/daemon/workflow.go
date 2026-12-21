@@ -321,9 +321,9 @@ type workflowRuntime struct {
 	// (readAnswered, deferUnreadIssues), under recoveringMu. silenced is, by the same
 	// repository, each issue whose apply said nothing because the repository was unread
 	// (noteUnread), which the repository's recovery takes into its scope whatever the issue
-	// resolves to by then; releaseWaits tracks Todo children still unrecorded on each unread
+	// resolves to by then; childTodoWaits tracks Todo children still unrecorded on each unread
 	// repository (awaitRecovery). The recovery tells the architect about children it does not
-	// record (tellReleaseWaits). The waits leave with the repository's unread marker where a pass
+	// record (tellChildTodoWaits). The waits leave with the repository's unread marker where a pass
 	// stops reading GitHub for it (settleRecovery, tellLetGoWaits); recoveryHeldSince is when a
 	// recovery's listing was first found held with waits to tell (zero for none), so a hold past
 	// the read bounds' holdBound (repositoryReadBounds) tells them, and recoveryBoundChecked
@@ -341,7 +341,7 @@ type workflowRuntime struct {
 	recoveringMu         sync.Mutex
 	recovering           map[string]bool
 	silenced             map[string]map[string]bool
-	releaseWaits         map[string]map[string]releaseWait
+	childTodoWaits       map[string]map[string]childTodoWait
 	recoveryHeldSince    time.Time
 	recoveryBoundChecked bool
 	recheckAfter         func(time.Duration) <-chan time.Time
@@ -913,13 +913,14 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	if err != nil {
 		return nil, nil, err
 	}
+	histories := w.prefetchListedChildTodoHistories(ctx, records, scope)
 	listed := make([]intake.DispatchIssue, 0, len(scope))
 	// leftOut is each recorded issue this listing leaves out of admission on a failed read of the
 	// write of its listed status (listedWriteLeftOut), with what the retry after the boot owes it
 	// once the listing commits.
 	leftOut := map[string]listedWriteOwed{}
 	reconcile := watch != nil
-	for _, summary := range scope {
+	for i, summary := range scope {
 		fact := intake.ListedIssue(summary)
 		// The links of the row the issue reconcile read for this key ride on the fact, where the
 		// read is the summary itself: admission takes them where it applies the summary, at once
@@ -989,8 +990,8 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				if change != nil {
 					fact.TakeStatusSource(*change)
 				}
-			} else if fact.Status == "todo" && fact.Parent != "" {
-				if err := w.readChildTodoSource(ctx, &fact, fact.Seq); err != nil {
+			} else if fact.ChildTodo() {
+				if err := histories[i].take(&fact, fact.Seq); err != nil {
 					if w.leftOutOfListing(summary.Key, err) {
 						continue
 					}

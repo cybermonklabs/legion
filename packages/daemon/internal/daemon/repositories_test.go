@@ -157,6 +157,12 @@ func (d *repositoryDispatch) IssueEvent(ctx context.Context, key string, id int6
 	return d.events.readOr(ctx, key, id, d.outboxDispatch.IssueEvent)
 }
 
+func (d *repositoryDispatch) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.outboxDispatch.EventsAfter(ctx, key, after)
+}
+
 func (d *repositoryDispatch) WebhookAppInstalled(_ context.Context, repo string) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1058,7 +1064,7 @@ func TestAnUnlabelledTodoIssueUnderAParentOfAnotherProjectIsNoAdmissionEvent(t *
 func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 	t.Parallel()
 	const repo = "stranger/tools"
-	waits := map[string]map[string]releaseWait{repo: {"LEGION-2": {tree: "LEGION-1", parent: "LEGION-1"}}}
+	waits := map[string]map[string]childTodoWait{repo: {"LEGION-2": {tree: "LEGION-1", parent: "LEGION-1"}}}
 	for _, tc := range []struct {
 		name string
 		// unread and recovering are how the repository stands once the pass's listing has
@@ -1091,7 +1097,7 @@ func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 			if tc.silent {
 				w.noteUnread("LEGION-3", repo)
 			}
-			w.releaseWaits = map[string]map[string]releaseWait{repo: maps.Clone(waits[repo])}
+			w.childTodoWaits = map[string]map[string]childTodoWait{repo: maps.Clone(waits[repo])}
 			// The pass takes its set, the repository's mark among it, before anything below.
 			marks := map[string]uint64{repo: w.unreadMarks[repo]}
 			if tc.failed {
@@ -1107,10 +1113,10 @@ func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 			if _, kept := w.unread[repo]; kept != tc.kept {
 				t.Fatalf("%s is left unread after the pass: %v, want %v", repo, kept, tc.kept)
 			}
-			taken := len(waitingLetGo(dropped)) == 1 && len(w.releaseWaits[repo]) == 0
+			taken := len(waitingLetGo(dropped)) == 1 && len(w.childTodoWaits[repo]) == 0
 			if taken != tc.gone {
 				t.Fatalf("the pass took %v out to tell, leaving %d waits on %s; want its release wait taken out with its marker: %v",
-					dropped, len(w.releaseWaits[repo]), repo, tc.gone)
+					dropped, len(w.childTodoWaits[repo]), repo, tc.gone)
 			}
 		})
 	}
@@ -1149,8 +1155,8 @@ func TestAChildWaitsForRecoveryOnlyWhileItsRepositoryIsUnread(t *testing.T) {
 			if got := w.awaitRecovery("Stranger/Tools", "LEGION-1", "LEGION-2", "LEGION-1"); got != tc.held {
 				t.Fatalf("awaitRecovery = %v, want %v", got, tc.held)
 			}
-			if got := len(w.releaseWaits[repo]) == 1; got != tc.held {
-				t.Fatalf("%d waits held on %s, want one exactly when the wait is accepted", len(w.releaseWaits[repo]), repo)
+			if got := len(w.childTodoWaits[repo]) == 1; got != tc.held {
+				t.Fatalf("%d waits held on %s, want one exactly when the wait is accepted", len(w.childTodoWaits[repo]), repo)
 			}
 		})
 	}
@@ -1179,7 +1185,7 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 	w.repositories.fill(ghrepo.MustParse(repo))
 	delete(w.unread, repo)
 	w.recovering = map[string]bool{repo: true}
-	taken := maps.Clone(w.releaseWaits[repo])
+	taken := maps.Clone(w.childTodoWaits[repo])
 	w.recoveringMu.Unlock()
 	held := <-answered
 
@@ -1187,7 +1193,7 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 		t.Fatalf("the pass took the waits %v, want %s, filed before the answer, among them to tell", taken, filed)
 	}
 	w.recoveringMu.Lock()
-	_, stranded := w.releaseWaits[repo][inFlight]
+	_, stranded := w.childTodoWaits[repo][inFlight]
 	w.recoveringMu.Unlock()
 	if held || stranded {
 		t.Fatalf("the wait for %s in flight across the answer was held (%v, holding it: %v) though the pass had taken its set %v: no pass will read it, so it must be refused, for the route to retry the child",

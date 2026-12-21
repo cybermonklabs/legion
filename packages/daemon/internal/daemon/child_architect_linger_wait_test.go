@@ -52,7 +52,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 	t.Run("a linger that has run out", func(t *testing.T) {
 		rig := newChildArchitectRig(t)
 		token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-		rig.written("release", childAt("todo", 2))
+		rig.written("release", childAt("todo", 2), doorManagingArchitect)
 		rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
 			Title: "root", Rank: "U"})
 		// The linger's deadline is moved into the past before the outbox runs the child's rows: the
@@ -198,7 +198,7 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 
 func parkTheRootBeforeTheChildsRowsRun(rig *childArchitectRig) {
 	rig.t.Helper()
-	rig.written("release", childAt("todo", 2))
+	rig.written("release", childAt("todo", 2), doorManagingArchitect)
 	parkTheRoot(rig)
 }
 

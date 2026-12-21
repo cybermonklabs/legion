@@ -1650,9 +1650,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pnInNeitherList(t, state, member)
 	})
 
-	// The stalled-tree measure of dispatch://INFRA-2560, on main, reads a parent in awaiting_children
-	// as it reads a parent whose first phase waits on its children. Another tree
-	// still has a claim at work, so this parent is not stalled.
 	t.Run("a root waiting on an unrecorded child raises no stall while another tree works", func(t *testing.T) {
 		const (
 			root    = "LEGION-950"

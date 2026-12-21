@@ -71,14 +71,14 @@ func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 
 	refusedSaying(t, h.complete(fail(new(1))), http.StatusConflict, "RETURN_REFUSED",
 		"returnTo is 1, and task a of LEGION-208 has no step that runs as testing now (its steps are implementer reviewer), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing")
-	if got := recordedChild(t, h, root); got == nil || got.Phase != phase.Implementing {
+	if got := readIssue(t, h, root); got == nil || got.Phase != phase.Implementing {
 		t.Fatalf("%s once the fail was refused = %#v, want it still in implementing", root, got)
 	}
 
 	if again := h.complete(fail(nil)); again.Code != http.StatusOK {
 		t.Fatalf("the same fail with no returnTo = %d %s, want 200: it is the report of the run the daemon ended", again.Code, again.Body)
 	}
-	if got := recordedChild(t, h, root); got == nil || got.Phase != phase.Implementing {
+	if got := readIssue(t, h, root); got == nil || got.Phase != phase.Implementing {
 		t.Fatalf("%s once the fail was taken = %#v, want it still in implementing: the report moves nothing", root, got)
 	}
 }

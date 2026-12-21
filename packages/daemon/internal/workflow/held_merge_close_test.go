@@ -303,6 +303,91 @@ func TestAHeldChildsMergeWaitsForAnotherOpenTask(t *testing.T) {
 	assertTask(t, tasks, "b", record.TaskStopped, stepPlace(1))
 }
 
+func TestAStoppedChildsEarlierMergeDoesNotSwallowItsParkWithALinkChange(t *testing.T) {
+	t.Parallel()
+	rig := heldChildFollowingItsMerge(t)
+	linkDeploy(t, rig.pool, rig.apply, waitChild, waitRoot, 2, "deploy")
+	rig.mergeChild()
+	staysHeld(rig, phase.Admitted, "todo", "the earlier merge")
+
+	park := linkEvent(t, rig.pool, waitChild, waitRoot, 3)
+	park.Status, park.StatusChanged, park.PersonActor = "backlog", true, "person"
+	mustSpend(t, "the park with a link removal", rig.fact(park))
+
+	if got := rig.issue(waitChild); got.Phase != phase.Done {
+		t.Errorf("the park with a link removal left the child in %s, want done", got.Phase)
+	}
+	if notices := noticesOfKind(t, rig.pool, waitChild, "child-status"); len(notices) != 1 ||
+		!strings.Contains(notices[0].Reason, waitChild+" is backlog") {
+		t.Errorf("the park sent child-status notices %+v, want one saying the child is in backlog", notices)
+	}
+}
+
+func TestAStoppedChildsEarlierMergeDoesNotSwallowTheClosedUnmergedNotice(t *testing.T) {
+	t.Parallel()
+	rig := heldChildFollowingItsMerge(t)
+	linkDeploy(t, rig.pool, rig.apply, waitChild, waitRoot, 2, "deploy")
+	rig.mergeChild()
+	mustSpend(t, "the close of "+linkedPR, rig.fact(deployClosed))
+	readBranches(t, rig.pool, rig.apply, waitChild)
+
+	staysHeld(rig, phase.Admitted, "todo", "the last pull request closing unmerged")
+	if notices := noticesOfKind(t, rig.pool, waitChild, "pr-closed-unmerged"); len(notices) != 1 ||
+		!strings.Contains(notices[0].Reason, linkedPR) {
+		t.Fatalf("the close sent pr-closed-unmerged notices %+v, want one naming %s", notices, linkedPR)
+	}
+}
+
+func heldChildFollowingItsMerge(t *testing.T) *waitRig {
+	t.Helper()
+	rig := heldChild(t, stoppedBeforeItsFirstStep)
+	child := rig.issue(waitChild)
+	child.NextChange, child.NextChanges = waitGeneration, 1
+	child.NextChangeFollows, child.NextChangeFollowsRepo = waitChildNumber, waitRepo
+	seedIssue(t, rig.pool, child)
+	return rig
+}
+
+func TestAStoppedChildsMergeStillSendsAMergeNoticeWhileAnotherTaskIsOpen(t *testing.T) {
+	t.Parallel()
+	rig := heldChildAfterReplan(t, func(rig *waitRig) {
+		mustTake(t, "the owner's stop of b", rig.fact(ownersStop(t, rig.issue(waitChild), "b")))
+	})
+	mergeInRun(rig)
+
+	staysHeld(rig, phase.Admitted, PhaseStatus(phase.Implementing), "the merge")
+	if notices := noticesOfKind(t, rig.pool, waitChild, "pr-merged"); len(notices) != 1 ||
+		!strings.Contains(notices[0].Reason, "sjawhar/legion#43") {
+		t.Fatalf("the merge sent pr-merged notices %+v, want one naming sjawhar/legion#43", notices)
+	}
+}
+
+func TestAMergeReasksTheTasksReviewEvenWithAStaleStoppedChildPhase(t *testing.T) {
+	t.Parallel()
+	a := stoppedBeforeItsFirstStep
+	a.state, a.place, a.needs = record.TaskRunning, stepPlace(2), []string{"b"}
+	b := planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskStopped}
+	rig := heldChild(t, a, b)
+	child := rig.issue(waitChild)
+	// The aggregate phase is a copy; only the task rows decide whether the review round is open.
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutStanding(t.Context(), tx, child, record.PhaseCopy{
+			Phase: phase.Held, Hold: &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped},
+		})
+	})
+	reviewer := agentClaim(t, waitChild, "reviewer")
+	seedClaimSession(t, rig.pool, reviewer, "ses-reviewer")
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitChild, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "a", StepPlace: 2,
+		HandoffRecord: "review-a", HandoffVersion: 1, Summary: "reviewed",
+		Decision: &record.ReviewDecision{State: "approved", Head: headTwo}})
+
+	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, MergeSHA: waitChildMerge, HeadSHA: headOne, MergedAt: rig.now.Add(time.Second)})
+
+	if notices := noticesOfKind(t, rig.pool, waitChild, "review-stuck"); len(notices) != 1 || notices[0].Summary != byMerge {
+		t.Fatalf("review-stuck notices = %+v, want one from the merge at a different head than the approval", notices)
+	}
+}
+
 func TestAHeldChildsMergeEntersVerifyingBesideAnAlreadyMergedTask(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAwaitingAttestation(t, true)

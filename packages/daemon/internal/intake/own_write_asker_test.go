@@ -210,25 +210,25 @@ func TestAnEventTakesTheAskerOfTheWriteItIsTheEventOf(t *testing.T) {
 }
 
 // An echo that takes its route's asker is the route's own fact as the handlers read it: the asker,
-// the person, StatusMoveSeq and the daemon's own actor of OwnStatusWrite for the same write, so its
-// status is a move even where the record already shows Dispatch at that status. Applied first, the
-// route's own fact takes the row, and the echo after it, at the same sequence, takes nothing.
+// StatusMoveSeq and the daemon's own actor of OwnStatusWrite for the same write, so its status is
+// a move even where the record already shows Dispatch at that status. Applied first, the route's
+// own fact takes the row, and the echo after it, at the same sequence, takes nothing.
 func TestAnEchoThatTakesItsAskerIsTheRoutesOwnFact(t *testing.T) {
 	t.Parallel()
 	written := dispatch.Issue{Key: ownWriteIssue, Status: "todo", LastSeq: 5, ResolvedRepo: "acme/widgets"}
-	own := OwnStatusWrite(written, record.RequesterPerson, "operator")
+	own := OwnStatusWrite(written, claim.RoleController)
 
 	rig := newOwnWriteRig(t)
-	rig.record(routeWrite(4, "todo", record.RequesterPerson, "operator"))
+	rig.record(routeWrite(4, "todo", claim.RoleController, ""))
 	echo := rig.apply(echoOf(5, "todo"))
 	if echo.Requester != own.Requester || echo.PersonActor != own.PersonActor || echo.StatusMoveSeq != own.StatusMoveSeq || echo.DaemonActor != own.DaemonActor ||
 		echo.Seq != own.Seq || echo.Status != own.Status {
-		t.Fatalf("the echo reached the handlers as %+v, want the asker, person, move, actor, sequence and status of the route's own fact %+v", echo, own)
+		t.Fatalf("the echo reached the handlers as %+v, want the asker, move, actor, sequence and status of the route's own fact %+v", echo, own)
 	}
 
 	rig = newOwnWriteRig(t)
-	rig.record(routeWrite(4, "todo", record.RequesterPerson, "operator"))
-	if got := rig.apply(own); got.Requester != record.RequesterPerson || got.PersonActor != "operator" {
+	rig.record(routeWrite(4, "todo", claim.RoleController, ""))
+	if got := rig.apply(own); got.Requester != claim.RoleController {
 		t.Fatalf("the route's own fact reached the handlers as %+v, want its own asker", got)
 	}
 	if left := rig.rows(); len(left) != 0 {

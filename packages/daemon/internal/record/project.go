@@ -66,7 +66,6 @@ func OutOfWorkflow(status string) bool {
 	return slices.Contains(OutOfWorkflowStatuses, status)
 }
 
-// EndChildRule is shared by the daemon's refusals and the Legion tool's help.
 const EndChildRule = "Set an eligible unstarted child to todo in Dispatch: dispatch issue-update --issue <KEY> --status todo. " +
 	"Only a person or the project's controller can park, resume a paused child, or close it by hand."
 
@@ -248,11 +247,8 @@ func AcceptedPhase(p phase.Phase) bool {
 // (HeldUnderAccepted, AcceptedPhase), leave that child out of the wait (OpenBeneath), and start its
 // retro and merge without the child's work.
 //
-// Every rule of the acceptance order asks this predicate, through the nearest accepted ancestor
-// (AcceptedAncestor): the waiting line's hold (HeldUnderAccepted), the doors' refusal (api's
-// CHILD_UNDER_ACCEPTED_PARENT, AcceptedAncestorIn) and the wait a merged issue's close keeps
-// (OpenBeneath, which leaves out what that hold stopped) — so none of them can count a root as
-// accepted that another counts as still at work.
+// The waiting line's hold and a merged issue's close both use this acceptance rule:
+// the close must not wait for work the hold prevents from starting.
 func Accepted(issue Issue) bool {
 	return AcceptedPhase(StandsAt(issue)) && !HeldForChildren(issue)
 }
@@ -937,17 +933,13 @@ type ChildWait struct {
 	Open   []OpenChild
 }
 
-// OpenChild is one Dispatch child that holds its parent's first phase: its key, the Dispatch
-// status it holds it with, whether the daemon records it in the workflow, and, when a Dispatch blocked_by
-// link of the child names an issue above it on its own parent chain, that ancestor. Such a cycle
-// is named and nothing more: breaking the link is a person's decision.
+// A child's blocked_by link to an ancestor can hold both sides of the wait. Only a person
+// decides which link or wait to change.
 type OpenChild struct {
-	Key    string
-	Status string
-	// Released distinguishes a recorded child in the workflow from open work that has
-	// not entered it yet. The wait can hold the parent in either case.
-	Released bool
-	Cycle    string
+	Key        string
+	Status     string
+	InWorkflow bool
+	Cycle      string
 }
 
 // treeRoots is the key of every tree root among issues, which is what a read of the trees of a

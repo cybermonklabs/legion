@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Moving returns a parked member and its recorded descendants, parents before children.
-// The whole subtree follows the committed parent link, not the siblings left in the old tree.
-func (e *Engine) Moving(ctx context.Context, tx pgx.Tx, member record.Issue) ([]record.Issue, error) {
-	members, err := e.store.TreeIssues(ctx, tx, member.Tree)
-	if err != nil {
-		return nil, err
-	}
-	return subtreeOf(member, members), nil
-}
-
 // subtreeOf is member and every record of members beneath it by each record's own parent
 // (record.Issue.Parent), member first and each parent before its children. The tree's root stands
 // beneath no member, and a record already taken is not taken again, so a cycle of parents ends.
@@ -274,8 +264,9 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	}
 	now := e.now()
 	parked := record.ParkedPastLinger(*source, now)
+	relinked := fact.Parent != intake.ParentKey(member.Parent)
 	closed := source.Status == record.DoneStatus && !record.Lingering(*source, now) &&
-		member.Phase == phase.Admitted && !record.OnNextChange(*member) && fact.Parent != intake.ParentKey(member.Parent)
+		member.Phase == phase.Admitted && !record.OnNextChange(*member) && relinked
 	if !parked && !closed {
 		return false, nil
 	}
@@ -283,7 +274,10 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	if err != nil || parent == nil || parent.Project != member.Project || parent.Tree == member.Tree {
 		return false, err
 	}
-	root, err := e.store.Issue(ctx, tx, parent.Tree)
+	root := parent
+	if !claim.IsTreeRoot(parent.Key, parent.Tree) {
+		root, err = e.store.Issue(ctx, tx, parent.Tree)
+	}
 	if err != nil || root == nil || root.Project != member.Project {
 		return false, err
 	}
@@ -293,10 +287,11 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	}
 	var moving []record.Issue
 	if parked {
-		moving, err = e.Moving(ctx, tx, *member)
+		members, err := e.store.TreeIssues(ctx, tx, member.Tree)
 		if err != nil {
 			return false, err
 		}
+		moving = subtreeOf(*member, members)
 	} else {
 		moving = []record.Issue{*member}
 	}
@@ -304,21 +299,19 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	if err != nil {
 		return false, err
 	}
-	if len(slots) > 0 {
-		slotted := make(map[string]int, len(slots))
-		for _, slot := range slots {
-			slotted[slot.Issue] = slot.Index
-		}
-		for i := range moving {
-			issue := &moving[i]
-			if slot, ok := slotted[issue.Key]; ok {
-				if fact.Parent == intake.ParentKey(member.Parent) {
-					return false, nil
-				}
-				reason := fmt.Sprintf("%s stays in the tree of %s: %s in the moving subtree still holds admission slot %d.",
-					member.Key, source.Key, issue.Key, slot)
-				return false, e.enqueue(ctx, tx, member.Key, record.ControllerNotice{Kind: record.TreeMemberMovedNotice, Reason: reason})
+	slotted := make(map[string]int, len(slots))
+	for _, slot := range slots {
+		slotted[slot.Issue] = slot.Index
+	}
+	for i := range moving {
+		issue := &moving[i]
+		if slot, ok := slotted[issue.Key]; ok {
+			if !relinked {
+				return false, nil
 			}
+			reason := fmt.Sprintf("%s stays in the tree of %s: %s in the moving subtree still holds admission slot %d.",
+				member.Key, source.Key, issue.Key, slot)
+			return false, e.enqueue(ctx, tx, member.Key, record.ControllerNotice{Kind: record.TreeMemberMovedNotice, Reason: reason})
 		}
 	}
 

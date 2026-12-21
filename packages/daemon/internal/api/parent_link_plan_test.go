@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -74,11 +73,7 @@ func (a *adoptionHarness) observe(fact intake.DispatchIssue) {
 	a.shows(fact.Key, fact.Status, fact.Parent, fact.Seq, fact.HandedOver)
 	fact.Type, fact.Title, fact.ResolvedRepo, fact.Rank = "issue.updated", fact.Key, "acme/widgets", "B"
 	fact.PersonActor = "operator"
-	if _, err := intake.ApplyFact(a.t.Context(), a.store.Pool(), "dispatch", fmt.Sprintf("%s-%d", fact.Key, fact.Seq), fact, a.rankHandlers...); err != nil {
-		a.t.Fatalf("apply Dispatch event of %s at %d: %v", fact.Key, fact.Seq, err)
-	}
-	settleOwedPasses(a.t, a.store.Pool(), a.rankHandlers...)
-	testrank.Drain(a.t, a.store.Pool(), a.rankHandlers...)
+	applyStatusMove(a.t, a.harness, a.rankHandlers, fmt.Sprintf("%s-%d", fact.Key, fact.Seq), fact)
 }
 
 func (a *adoptionHarness) observeTodo(key string, seq int64) {
@@ -93,7 +88,7 @@ func (a *adoptionHarness) shows(key, status, parent string, seq int64, handed bo
 
 func (a *adoptionHarness) record(key string) record.Issue {
 	a.t.Helper()
-	got := recordedChild(a.t, a.harness, key)
+	got := readIssue(a.t, a.harness, key)
 	if got == nil {
 		a.t.Fatalf("%s is not recorded", key)
 	}
@@ -148,30 +143,6 @@ func (a *adoptionHarness) seedParkedMember(tree, key, status string, at phase.Ph
 		Project: testDispatchProject, Title: key, Parent: record.ParentOf(tree), Phase: at, Generation: 1,
 		Status: status, DispatchStatus: status, Rank: "B", LastDispatchSeq: 1})
 	a.shows(key, status, tree, 1, false)
-}
-
-func TestAPlanGivenBeforeAnUnrecordedChildsTodoRunsItsFirstStep(t *testing.T) {
-	a := newAdoptionHarness(t, 2)
-	const key, doc = "LEGION-802", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d81"
-	a.shows(key, "triage", adoptionTree, 1, false)
-	a.statuses.documents = map[string]string{doc: key}
-	a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: 2}}
-	a.statuses.plans = map[string]dispatch.DocumentVersion{}
-	a.statuses.givePlan(doc, 1, taskBlock("a", "implementer reviewer"))
-	a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer"))
-	grant := a.architect.grant(t)
-	if response := registerPlan(a.harness, grant, key, doc, 2); response.Code != http.StatusOK {
-		t.Fatalf("register_plan of an unrecorded child = %d %s, want 200", response.Code, response.Body)
-	}
-	refused(t, registerPlan(a.harness, grant, key, doc, 1), http.StatusConflict, "PLAN_VERSION_OLD")
-	if stored := a.planAt(key, 0); stored == nil || stored.Version.Version != 2 {
-		t.Fatalf("waiting plan = %+v, want version 2", stored)
-	}
-	a.observeTodo(key, 2)
-	a.assertJoinedAndPlanning(key, 1)
-	if stored := a.planAt(key, 1); stored == nil || stored.Version.Version != 2 || stored.Version.GivenBy != a.architect.token {
-		t.Fatalf("first step's plan = %+v, want version 2 from the current architect", stored)
-	}
 }
 
 func TestACommittedMoveKeepsTheRecordedMembersPlan(t *testing.T) {

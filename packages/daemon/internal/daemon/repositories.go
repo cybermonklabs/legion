@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -1272,10 +1273,10 @@ func (w *workflowRuntime) recoveryHoldLeft() (time.Duration, bool) {
 	}
 	waits := false
 	for repo := range w.recovering {
-		waits = waits || len(w.releaseWaits[repo]) != 0
+		waits = waits || len(w.childTodoWaits[repo]) != 0
 	}
 	for repo := range w.unread {
-		waits = waits || len(w.releaseWaits[repo]) != 0
+		waits = waits || len(w.childTodoWaits[repo]) != 0
 	}
 	if !waits {
 		return 0, false
@@ -1310,7 +1311,7 @@ func (w *workflowRuntime) recoveringReasons() []string {
 // person's issue left as it is. As at boot, a listing the consumer has not caught up to is held
 // until pollHoldRelease can release it. Recovery reports children whose Todo registered a wait
 // and who still have no record. The notice starts at a parent recorded in the same tree, or at
-// the root otherwise (tellReleaseWaits).
+// the root otherwise (tellChildTodoWaits).
 //
 // Wait for the listing hold up to reads().holdBound, measured from the first hold with waits to
 // tell so repeated holds cannot postpone the notice. At the bound, report the remaining waits
@@ -1372,7 +1373,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	taken := make(map[string]map[string]bool, len(repos))
 	// silenced is every issue taken from the set, by key, with the repository it was taken for.
 	silenced := map[string]string{}
-	waits := make(map[string]map[string]releaseWait, len(repos))
+	waits := make(map[string]map[string]childTodoWait, len(repos))
 	// marks is each listed repository's last mark as the pass takes its set (unreadMarks, zero
 	// for none), which settleRecovery compares to let a repository go only where no preparation
 	// left it unread while the pass ran.
@@ -1385,7 +1386,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 			}
 			delete(w.silenced, repo)
 		}
-		if held := w.releaseWaits[repo]; len(held) != 0 {
+		if held := w.childTodoWaits[repo]; len(held) != 0 {
 			waits[repo] = maps.Clone(held)
 		}
 		marks[repo] = w.unreadMarks[repo]
@@ -1478,7 +1479,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 			w.log.Info("workflow: the recovery's listing waits on the Dispatch consumer; its release waits are told once it is released", "repositories", answered)
 			return
 		}
-		if err := w.tellReleaseWaits(attempt, answered, told); err != nil {
+		if err := w.tellChildTodoWaits(attempt, answered, told); err != nil {
 			w.log.Warn("workflow: the release waits of a recovery held past its bound were not told; telling them again", "repositories", answered, "error", err)
 			return
 		}
@@ -1487,13 +1488,13 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 		w.recoveringMu.Lock()
 		for _, repo := range answered {
 			for key := range waits[repo] {
-				delete(w.releaseWaits[repo], key)
+				delete(w.childTodoWaits[repo], key)
 			}
 		}
 		w.recoveringMu.Unlock()
 		return
 	}
-	if err := w.tellReleaseWaits(attempt, answered, told); err != nil {
+	if err := w.tellChildTodoWaits(attempt, answered, told); err != nil {
 		w.putBackSilenced(taken)
 		w.log.Warn("workflow: the release waits of the repositories GitHub answered for again, or that GitHub's answer for another name answers for, were not told; recovering them again",
 			"repositories", answered, "error", err)
@@ -1506,7 +1507,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	for _, repo := range answered {
 		delete(w.recovering, repo)
 		for key := range waits[repo] {
-			delete(w.releaseWaits[repo], key)
+			delete(w.childTodoWaits[repo], key)
 		}
 	}
 	w.recoveringMu.Unlock()
@@ -1629,8 +1630,8 @@ func (w *workflowRuntime) heldPastBound() bool {
 // the defect readAnswered's recovery exists to end. Kept, it is listed again on the backoff, with
 // that issue in its scope. An answer GitHub gave during the pass marks the repository too
 // (readAnswered), so a repository is counted recovered only by a pass that began after it.
-func (w *workflowRuntime) settleRecovery(names []string, waits map[string]map[string]releaseWait, marks map[string]uint64) (answered []string, told map[string]releaseWait, dropped []letGo) {
-	told = map[string]releaseWait{}
+func (w *workflowRuntime) settleRecovery(names []string, waits map[string]map[string]childTodoWait, marks map[string]uint64) (answered []string, told map[string]childTodoWait, dropped []letGo) {
+	told = map[string]childTodoWait{}
 	w.recoveringMu.Lock()
 	for _, repo := range names {
 		reason, unread := w.unread[repo]
@@ -1640,9 +1641,9 @@ func (w *workflowRuntime) settleRecovery(names []string, waits map[string]map[st
 			if !quiet {
 				continue
 			}
-			dropped = append(dropped, letGo{repo: repo, reason: reason, waits: w.releaseWaits[repo]})
+			dropped = append(dropped, letGo{repo: repo, reason: reason, waits: w.childTodoWaits[repo]})
 			delete(w.unread, repo)
-			delete(w.releaseWaits, repo)
+			delete(w.childTodoWaits, repo)
 			delete(w.unreadMarks, repo)
 		case w.recovering[repo] && quiet:
 			answered = append(answered, repo)
@@ -1662,7 +1663,7 @@ func (w *workflowRuntime) settleRecovery(names []string, waits map[string]map[st
 type letGo struct {
 	repo   string
 	reason string
-	waits  map[string]releaseWait
+	waits  map[string]childTodoWait
 }
 
 // Only a dropped repository with child waits owes an architect a notice.
@@ -1700,13 +1701,13 @@ func (w *workflowRuntime) putBackLetGo(dropped []letGo) {
 		if len(gone.waits) == 0 {
 			continue
 		}
-		if w.releaseWaits == nil {
-			w.releaseWaits = map[string]map[string]releaseWait{}
+		if w.childTodoWaits == nil {
+			w.childTodoWaits = map[string]map[string]childTodoWait{}
 		}
-		if w.releaseWaits[gone.repo] == nil {
-			w.releaseWaits[gone.repo] = map[string]releaseWait{}
+		if w.childTodoWaits[gone.repo] == nil {
+			w.childTodoWaits[gone.repo] = map[string]childTodoWait{}
 		}
-		maps.Copy(w.releaseWaits[gone.repo], gone.waits)
+		maps.Copy(w.childTodoWaits[gone.repo], gone.waits)
 	}
 }
 
@@ -1727,9 +1728,9 @@ func (w *workflowRuntime) putBackSilenced(taken map[string]map[string]bool) {
 	}
 }
 
-// releaseWait keeps the Dispatch parent and its tree as they stood when a Todo child was left
-// unrecorded. Recovery needs both to route the notice if the parent later changes trees.
-type releaseWait struct {
+// Recovery needs the Dispatch parent and its tree at the time the child was left unrecorded
+// to route the notice if the parent later changes trees.
+type childTodoWait struct {
 	tree, parent string
 }
 
@@ -1902,27 +1903,27 @@ func (w *workflowRuntime) awaitRecovery(repo, tree, child, parent string) bool {
 	if _, unread := w.unread[repo]; !unread {
 		return false
 	}
-	if w.releaseWaits == nil {
-		w.releaseWaits = map[string]map[string]releaseWait{}
+	if w.childTodoWaits == nil {
+		w.childTodoWaits = map[string]map[string]childTodoWait{}
 	}
-	if w.releaseWaits[repo] == nil {
-		w.releaseWaits[repo] = map[string]releaseWait{}
+	if w.childTodoWaits[repo] == nil {
+		w.childTodoWaits[repo] = map[string]childTodoWait{}
 	}
-	w.releaseWaits[repo][child] = releaseWait{tree: tree, parent: parent}
+	w.childTodoWaits[repo][child] = childTodoWait{tree: tree, parent: parent}
 	return true
 }
 
-// tellReleaseWaits reports the Todo children still unrecorded after repository recovery.
+// tellChildTodoWaits reports the Todo children still unrecorded after repository recovery.
 // A notice on a parent in the child's tree reaches the nearest architect who can act on it.
 // If the parent is missing or records another tree, the child's tree root is the fallback.
 // A parent in another tree is still reported as recorded.
-func (w *workflowRuntime) tellReleaseWaits(ctx context.Context, repos []string, waits map[string]releaseWait) error {
+func (w *workflowRuntime) tellChildTodoWaits(ctx context.Context, repos []string, waits map[string]childTodoWait) error {
 	why := fmt.Sprintf("GitHub answered for %s, and the daemon recovered its issues from Dispatch's listing, but these Todo children are still not recorded",
 		strings.Join(repos, ", "))
 	return w.tellWaitingArchitects(ctx, why, waits,
-		func(child string, wait releaseWait, parentRecorded bool) string {
+		func(child string, wait childTodoWait, parentRecorded bool) string {
 			if !parentRecorded {
-				return fmt.Sprintf("%s (%s)", child, releaseParentFirst(child, wait))
+				return fmt.Sprintf("%s (%s)", child, childTodoWaitForParent(child, wait))
 			}
 			return fmt.Sprintf("%s (its parent %s is recorded; read the child in Dispatch for its current wait)", child, wait.parent)
 		})
@@ -1934,7 +1935,7 @@ func (w *workflowRuntime) tellReleaseWaits(ctx context.Context, repos []string, 
 // A missing parent is named as well, because the child cannot start before its parent is recorded.
 func (w *workflowRuntime) tellLetGoWaits(ctx context.Context, dropped []letGo, listing []dispatch.IssueSummary) error {
 	var repos []string
-	waits := map[string]releaseWait{}
+	waits := map[string]childTodoWait{}
 	for _, gone := range dropped {
 		if len(gone.waits) == 0 {
 			continue
@@ -1951,19 +1952,19 @@ func (w *workflowRuntime) tellLetGoWaits(ctx context.Context, dropped []letGo, l
 	}
 	why := fmt.Sprintf("the daemon no longer waits for GitHub to answer for %s, because no todo issue labelled for Legion or under a parent of its own project names it now; these children were never recorded",
 		strings.Join(repos, ", "))
-	return w.tellWaitingArchitects(ctx, why, waits, func(child string, wait releaseWait, parentRecorded bool) string {
+	return w.tellWaitingArchitects(ctx, why, waits, func(child string, wait childTodoWait, parentRecorded bool) string {
 		status := listed[child]
 		if status == "" {
 			status = "no longer listed"
 		}
 		if !parentRecorded {
-			return fmt.Sprintf("%s (%s in Dispatch now, and %s)", child, status, releaseParentFirst(child, wait))
+			return fmt.Sprintf("%s (%s in Dispatch now, and %s)", child, status, childTodoWaitForParent(child, wait))
 		}
 		return fmt.Sprintf("%s (%s in Dispatch now; it must be Todo before it can start)", child, status)
 	})
 }
 
-func releaseParentFirst(child string, wait releaseWait) string {
+func childTodoWaitForParent(child string, wait childTodoWait) string {
 	return fmt.Sprintf("its parent %s is not recorded; Legion cannot start %s before its parent is recorded", wait.parent, child)
 }
 
@@ -1971,8 +1972,8 @@ func releaseParentFirst(child string, wait releaseWait) string {
 // Both recovery outcomes use the same routing so a wait reaches the architect of its
 // recorded parent in the child's tree, or that tree's root otherwise. The notices commit
 // together so the caller can retry a failed write without telling an architect twice.
-func (w *workflowRuntime) tellWaitingArchitects(ctx context.Context, why string, waits map[string]releaseWait,
-	line func(child string, wait releaseWait, parentRecorded bool) string) error {
+func (w *workflowRuntime) tellWaitingArchitects(ctx context.Context, why string, waits map[string]childTodoWait,
+	line func(child string, wait childTodoWait, parentRecorded bool) string) error {
 	type notice struct{ issue, reason string }
 	var notices []notice
 	byIssue := map[string][]string{}
@@ -2671,7 +2672,7 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
 	var err error
 	if recorded != nil {
-		if observe && issue.Parent != "" && issue.Status == "todo" && issue.StatusRights {
+		if observe && issue.ChildTodo() && issue.StatusRights && !recorded.Outdates(record.EventSeq, issue.Seq) {
 			current, err := w.dispatch.IssueRow(ctx, issue.Key)
 			if err != nil {
 				return issue, fmt.Errorf("read %s before applying its Todo at sequence %d: %w", issue.Key, issue.Seq, err)
@@ -2716,12 +2717,8 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 				return issue, err
 			}
 		}
-		if issue.Status == "todo" && issue.Parent != "" {
-			if event.Status == "todo" && (event.StatusChanged || event.Type == "issue.created") && event.Seq == now.LastSeq {
-				issue.ActorSession, issue.PersonActor = event.ActorSession, event.PersonActor
-				issue.StatusRights, issue.DaemonActor = event.StatusRights, event.DaemonActor
-				issue.Requester = event.Requester
-			} else if err := w.readChildTodoSource(ctx, &issue, now.LastSeq); err != nil {
+		if issue.ChildTodo() {
+			if err := w.takeChildTodoSource(ctx, &issue, &event, now.LastSeq); err != nil {
 				return issue, err
 			}
 		}
@@ -2733,7 +2730,7 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 	if err != nil {
 		return prepared, err
 	}
-	if observe && prepared.Status == "todo" && prepared.Parent != "" && prepared.ResolvedRepo != "" && w.repositoryUnread(prepared.ResolvedRepo) {
+	if observe && prepared.ChildTodo() && prepared.ResolvedRepo != "" && w.repositoryUnread(prepared.ResolvedRepo) {
 		parent, err := w.recordOf(ctx, prepared.Parent)
 		if err != nil {
 			return prepared, err
@@ -2745,12 +2742,55 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 	return w.withAncestry(ctx, prepared, nil, observe)
 }
 
-func (w *workflowRuntime) readChildTodoSource(ctx context.Context, fact *intake.DispatchIssue, at int64) error {
-	events, err := w.dispatch.EventsAfter(ctx, fact.Key, 0)
-	if err != nil {
-		return fmt.Errorf("read the status history of %s from Dispatch: %w", fact.Key, err)
+func (w *workflowRuntime) takeChildTodoSource(ctx context.Context, fact, event *intake.DispatchIssue, at int64) error {
+	if event.Status == "todo" && (event.StatusChanged || event.Type == "issue.created") && event.Seq == at {
+		fact.ActorSession, fact.PersonActor = event.ActorSession, event.PersonActor
+		fact.StatusRights, fact.DaemonActor = event.StatusRights, event.DaemonActor
+		fact.Requester = event.Requester
+		return nil
 	}
-	source, err := intake.NewestStatusSource(events, at)
+	return w.readChildTodoHistory(ctx, fact.Key).take(fact, at)
+}
+
+type childTodoHistory struct {
+	events []json.RawMessage
+	err    error
+}
+
+func (w *workflowRuntime) prefetchListedChildTodoHistories(ctx context.Context, records map[string]*record.Issue, scope []dispatch.IssueSummary) []childTodoHistory {
+	var histories []childTodoHistory
+	var group errgroup.Group
+	for i, summary := range scope {
+		if records[summary.Key] != nil || summary.Status != "todo" || intake.ParentKey(summary.Parent) == "" {
+			continue
+		}
+		if histories == nil {
+			histories = make([]childTodoHistory, len(scope))
+			group.SetLimit(repositoryReads)
+		}
+		history := &histories[i]
+		group.Go(func() error {
+			*history = w.readChildTodoHistory(ctx, summary.Key)
+			return nil
+		})
+	}
+	_ = group.Wait() // The listing handles the errors in its original order.
+	return histories
+}
+
+func (w *workflowRuntime) readChildTodoHistory(ctx context.Context, key string) childTodoHistory {
+	events, err := w.dispatch.EventsAfter(ctx, key, 0)
+	if err != nil {
+		err = fmt.Errorf("read the status history of %s from Dispatch: %w", key, err)
+	}
+	return childTodoHistory{events: events, err: err}
+}
+
+func (h childTodoHistory) take(fact *intake.DispatchIssue, at int64) error {
+	if h.err != nil {
+		return h.err
+	}
+	source, err := intake.NewestStatusSource(h.events, at)
 	if err != nil {
 		return fmt.Errorf("read the status source of %s at sequence %d: %w", fact.Key, at, err)
 	}

@@ -335,20 +335,7 @@ func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool
 
 // ArchitectOfTree checks the current tree for plan ownership and architect requests on a
 // recorded issue. A claim's registration in a former tree is no evidence of current membership.
-// The tree root's claim needs no extra read. Dispatch, not this membership check, authorizes
-// a child's lifecycle status changes.
 func ArchitectOfTree(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {
-	return architectOfTree(architect, issue, func() ([]Issue, error) { return store.TreeIssues(ctx, tx, issue.Tree) })
-}
-
-// ArchitectOfTreeIn uses the caller's tree snapshot to check membership without fetching it again.
-func ArchitectOfTreeIn(architect claim.Token, issue Issue, members []Issue) (bool, error) {
-	return architectOfTree(architect, issue, func() ([]Issue, error) { return members, nil })
-}
-
-// architectOfTree is the rule of ArchitectOfTree, with members the records of issue's tree, read
-// only where the architect is not the tree root's.
-func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue, error)) (bool, error) {
 	if _, agent, ok := architect.Cut(); !ok || agent != claim.Agent(claim.RoleArchitect) {
 		return false, nil
 	}
@@ -363,7 +350,7 @@ func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue
 	if architectOf(issue.Tree) {
 		return true, nil
 	}
-	tree, err := members()
+	tree, err := store.TreeIssues(ctx, tx, issue.Tree)
 	if err != nil {
 		return false, err
 	}

@@ -1822,7 +1822,7 @@ func TestARecoveryTellsTheArchitectOfTheChildrenItDidNotRecord(t *testing.T) {
 	}
 	notices := treeNotices(t, w, tree)[before:]
 	if len(notices) != 1 || !strings.Contains(notices[0], "child-release-stalled") ||
-		!strings.Contains(notices[0], c+" ("+releaseParentFirst(c, releaseWait{parent: p})+")") || strings.Contains(notices[0], e) {
+		!strings.Contains(notices[0], c+" ("+childTodoWaitForParent(c, childTodoWait{parent: p})+")") || strings.Contains(notices[0], e) {
 		t.Fatalf("notices to %s's architect after the recovery = %q, want one naming %s and %s, not %s", tree, notices, c, p, e)
 	}
 	time.Sleep(10 * w.reads().retry.Max)
@@ -1891,7 +1891,7 @@ func TestARecoveryHeldPastItsBoundTellsItsReleaseWaitsOnce(t *testing.T) {
 	testwait.Eventually(t, "the recovery's listing held", func() bool { return recordsOn(h.w, "zeta/tools") && h.admission.Held() })
 	testwait.Eventually(t, "the release wait told past the bound", func() bool { return h.notices(t) > before })
 	notices := treeNotices(t, h.w, heldTree)[before:]
-	if len(notices) != 1 || !strings.Contains(notices[0], heldChild+" ("+releaseParentFirst(heldChild, releaseWait{parent: heldParent})+")") {
+	if len(notices) != 1 || !strings.Contains(notices[0], heldChild+" ("+childTodoWaitForParent(heldChild, childTodoWait{parent: heldParent})+")") {
 		t.Fatalf("notices once the hold outlasted its bound = %q, want one naming %s and %s", notices, heldChild, heldParent)
 	}
 	time.Sleep(4 * h.w.reads().holdBound)
@@ -1933,10 +1933,10 @@ func TestALetGoHeldPastItsBoundTellsItsReleaseWaits(t *testing.T) {
 		h.w.unread = map[string]string{}
 	}
 	h.w.unread[stranger] = "the implement App's installation on stranger/tools could not be read: GitHub answered 502; Legion reads it again"
-	if h.w.releaseWaits == nil {
-		h.w.releaseWaits = map[string]map[string]releaseWait{}
+	if h.w.childTodoWaits == nil {
+		h.w.childTodoWaits = map[string]map[string]childTodoWait{}
 	}
-	h.w.releaseWaits[stranger] = map[string]releaseWait{let: {tree: heldTree, parent: heldTree}}
+	h.w.childTodoWaits[stranger] = map[string]childTodoWait{let: {tree: heldTree, parent: heldTree}}
 	h.w.recoveringMu.Unlock()
 	started := time.Now()
 	wake(h.w.recoverWake)
@@ -1965,7 +1965,7 @@ func TestALetGoHeldPastItsBoundTellsItsReleaseWaits(t *testing.T) {
 		t.Fatalf("let-go notices = %q, want one naming %s", notices, let)
 	}
 	h.w.recoveringMu.Lock()
-	left := len(h.w.releaseWaits[stranger])
+	left := len(h.w.childTodoWaits[stranger])
 	marker, unread := h.w.unread[stranger]
 	h.w.recoveringMu.Unlock()
 	if left != 0 || unread {

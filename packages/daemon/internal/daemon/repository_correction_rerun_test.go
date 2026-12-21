@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -25,20 +23,6 @@ const (
 	rerunChildTitle = "the child"
 	rerunChildRank  = "B"
 )
-
-// childStatusWrite applies a Dispatch status at the fact boundary. It supplies the repository
-// read on the observed row, but the delivered status fact drives the recorded child's move.
-// Keeping the two on separate facts tests that the repository read survives that substitution.
-func (r *correctionRig) childStatusWrite(seq int64, status, resolved string) {
-	r.t.Helper()
-	parent := correctionKey
-	written := dispatch.Issue{Key: rerunChildKey, Project: correctionProject, Title: rerunChildTitle, Status: status, Parent: &parent,
-		Rank: rerunChildRank, LastSeq: seq, ResolvedRepo: resolved}
-	event := intake.OwnStatusWrite(written, claim.RoleArchitect, "")
-	fact := r.prepared(intake.ObservedIssue(written))
-	fact.Delivered = &event
-	applyFact(r.t, r.pool, "api", fmt.Sprintf("status/own-write-%d", seq), fact, r.engine, r.admission)
-}
 
 // A repository correction learned when the child returns to Todo must be visible to its
 // first worker launch. The test reads the launch spec, not just the record, because the task
@@ -72,7 +56,9 @@ func TestRepositoryCorrectionFollowsAChildsTodoIntoItsFirstLaunch(t *testing.T) 
 	}
 
 	// The current Dispatch row resolves to acme/tools; the parked record still names acme/widgets.
-	r.childStatusWrite(4, "todo", "acme/tools")
+	applyFact(t, r.pool, "dispatch", "child-todo-4", r.prepared(intake.DispatchIssue{Key: rerunChildKey, Seq: 4, Type: "issue.updated",
+		Status: "todo", Title: rerunChildTitle, Parent: correctionKey, Rank: rerunChildRank, ResolvedRepo: "acme/tools",
+		StatusChanged: true, PersonActor: "operator"}), r.engine, r.admission)
 	rerun := recordOf(t, r.pool, r.records, rerunChildKey)
 	r.correctedOn(rerun, "acme/tools", "release/v7.1", "acme/tools", "acme/widgets")
 	if rerun.Generation != 2 || rerun.Phase != phase.Planning {

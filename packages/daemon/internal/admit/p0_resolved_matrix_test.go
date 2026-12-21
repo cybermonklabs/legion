@@ -1087,12 +1087,6 @@ func TestAResolvedOnlyUpdateMovesNoTreeClock(t *testing.T) {
 	}
 }
 
-// An event older than a read the daemon takes as a fact (decision 2 of the plan) leaves that read's
-// resolved priority, whether the event carries another or none: an unrecorded issue's view,
-// a todo child's view and the issue a status write returns (intake.OwnStatusWrite).
-// Each read is at sequence 5 with a P0 from outside; the event at
-// sequence 4 carries a P2 from another issue, or, from an older Dispatch, no resolved priority at
-// all. The pass after it still counts the issue as a P0 holder at a cap a holder below P0 fills.
 func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 	t.Parallel()
 	read := resolvedFrom(record.P0)
@@ -1152,7 +1146,7 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 				p0Holder(t, pool, "LEGION-1", "A", record.P1)
 				inheritedHolder(t, pool, "LEGION-9", "C", resolvedFrom(record.P2))
 				applyFact(t, pool, admission, "own-status-write", intake.OwnStatusWrite(dispatch.Issue{Key: "LEGION-9", Title: "LEGION-9",
-					Status: "in_progress", Rank: "C", HandedOver: true, LastSeq: 5, ResolvedRepo: "acme/widgets", Resolved: served}, "", ""))
+					Status: "in_progress", Rank: "C", HandedOver: true, LastSeq: 5, ResolvedRepo: "acme/widgets", Resolved: served}, ""))
 				keeps(t, pool, admission, "LEGION-9")
 			})
 		})

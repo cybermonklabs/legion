@@ -733,8 +733,7 @@ func lineMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 // are. A tree every quiet issue of which is held by one of the five is working as designed:
 // something the daemon itself knows about will move it, and telling the controller it has
 // stopped would send a person to read a tree that is exactly where the rules put it. The fifth
-// is a parent waiting in awaiting_children on its open children (dispatch://INFRA-3320 R13),
-// which the measure reads as it reads a first phase that waits on its children.
+// is a parent in awaiting_children; its wait is read like a first phase held for children.
 //
 // The fourth wait, the cap's own hold, stands here in both its shapes, because they are held
 // by different rows: the issue whose start is written and marked for a slot the slots table
@@ -758,11 +757,8 @@ func lineMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 // stopped tree; a held issue and an issue awaiting its merge, neither of which the daemon holds
 // for anybody; a tree with a notice queued to a suspended role, which is a delivery waiting for
 // a role nothing brings back; and
-// two mixed trees, each with one issue in a wait of the daemon's and one that has simply
-// stopped. The mixed two are what holds the rule to every quiet issue rather than any
-// (dispatch://INFRA-2560, R5): a rule answered on one member would silence a tree whose other
-// member nothing is going to move. They are the control for the waits as well: the pass that
-// leaves the waiting trees alone is a pass that still names every tree that has stopped.
+// two mixed trees, each with an issue waiting by design and one that cannot move. Either tree
+// must still be reported: one quiet issue cannot stand for the entire tree.
 //
 // The five waits silence a tree only while the project's line can still move, save a wait on
 // work outside the tree, which silences it whatever the line does

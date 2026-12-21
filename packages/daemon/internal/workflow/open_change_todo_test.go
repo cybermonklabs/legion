@@ -143,6 +143,55 @@ func TestATodoOnAChildWithNoRunningChangeTakesItsOwnDoor(t *testing.T) {
 	})
 }
 
+func TestAnAuthorizedControllerTodoReassertsTheStatusOfARunningChildsNextChange(t *testing.T) {
+	t.Parallel()
+	rig, _, _ := runningChange(t, phase.Planning, "in_progress", nil)
+	before := rig.issue(waitChild)
+	todo := todoBy("", before.LastDispatchSeq+1)
+	todo.ActorSession, todo.Requester = "ses-controller", claim.RoleController
+	todo.StatusRights, todo.StatusChanged = true, true
+	mustSpend(t, "the controller's todo", rig.fact(todo))
+
+	if got := rig.issue(waitChild); got.Generation != before.Generation || got.NextChange != before.NextChange ||
+		got.Phase != phase.Planning || got.Status != "in_progress" || got.DispatchStatus != "todo" || got.LastDispatchSeq != todo.Seq {
+		t.Fatalf("after the controller's todo the child is in %s at %s (Dispatch %s at %d), generation %d, change %d; want the same run with the todo observed",
+			got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq, got.Generation, got.NextChange)
+	}
+	if got := rig.reassertions(waitChild, "in_progress"); got != 1 {
+		t.Fatalf("the controller's todo queued %d reassertions of in_progress, want one to put the running status back in Dispatch", got)
+	}
+}
+
+func TestAnAuthorizedPersonTodoReentersARunningChildButAnArchitectTodoDoesNot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, person, session string
+		wantPhase             phase.Phase
+		wantStatus            string
+		wantGeneration        uint64
+	}{
+		{name: "a person's todo", person: "a-person", wantPhase: phase.Admitted, wantStatus: "todo", wantGeneration: waitGeneration + 1},
+		{name: "an architect's earlier todo", session: "ses-architect", wantPhase: phase.Implementing, wantStatus: "in_progress", wantGeneration: waitGeneration},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Implementing, "in_progress")
+			rig.seedChild(waitChild, phase.Implementing, "in_progress")
+			todo := todoBy("", rig.issue(waitChild).LastDispatchSeq+1)
+			todo.PersonActor, todo.ActorSession = tc.person, tc.session
+			todo.StatusRights, todo.StatusChanged = true, true
+			mustSpend(t, tc.name, rig.fact(todo))
+
+			if got := rig.issue(waitChild); got.Generation != tc.wantGeneration || got.Phase != tc.wantPhase || got.Status != tc.wantStatus ||
+				got.DispatchStatus != "todo" || got.LastDispatchSeq != todo.Seq {
+				t.Fatalf("the child is at generation %d in %s at %s (Dispatch %s at %d), want generation %d in %s at %s with the todo observed",
+					got.Generation, got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq, tc.wantGeneration, tc.wantPhase, tc.wantStatus)
+			}
+		})
+	}
+}
+
 // A todo on a child whose next change runs while the child's tree is not live leaves the record to
 // admission, as before: under a root a close or a park lingers, and under a root the record does
 // not hold, the child is an orphan that admission's orphan door takes (admit's orphan). The

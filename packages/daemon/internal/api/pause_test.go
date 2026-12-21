@@ -210,25 +210,6 @@ func (h *pauseHarness) pauseNotices() []record.ControllerNotice {
 	return notices
 }
 
-// logLines is every JSON line of the service's log whose message is msg.
-func (h *pauseHarness) logLines(msg string) []map[string]any {
-	h.t.Helper()
-	var found []map[string]any
-	for _, text := range strings.Split(strings.TrimSpace(h.logs.String()), "\n") {
-		if text == "" {
-			continue
-		}
-		var line map[string]any
-		if err := json.Unmarshal([]byte(text), &line); err != nil {
-			h.t.Fatalf("log line %q is no JSON: %v", text, err)
-		}
-		if line["msg"] == msg {
-			found = append(found, line)
-		}
-	}
-	return found
-}
-
 const (
 	pausedLine  = "pause: the project is paused"
 	resumedLine = "pause: the project is resumed"
@@ -238,10 +219,10 @@ const (
 // who ended its pause.
 func (h *pauseHarness) wantActs(pauses, resumes int, endedBy, endedBySession string) {
 	h.t.Helper()
-	if got := h.logLines(pausedLine); len(got) != pauses {
+	if got := jsonLogLines(h.t, h.logs.String(), pausedLine); len(got) != pauses {
 		h.t.Fatalf("the daemon logged %d pause lines, want %d: %s", len(got), pauses, h.logs)
 	}
-	got := h.logLines(resumedLine)
+	got := jsonLogLines(h.t, h.logs.String(), resumedLine)
 	if len(got) != resumes {
 		h.t.Fatalf("the daemon logged %d resume lines, want %d: %s", len(got), resumes, h.logs)
 	}

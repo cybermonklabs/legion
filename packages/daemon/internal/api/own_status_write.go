@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
@@ -82,7 +81,6 @@ func (s *server) ownWriteDropFailed(write record.OwnWriteAsker, err error) {
 }
 
 type ownWriteFailure struct {
-	status        int
 	code, message string
 }
 
@@ -90,11 +88,11 @@ type ownWriteFailure struct {
 // that would otherwise take effect. Prepare it before the fact lock so an earlier
 // write with a pending asker can be settled first. If this apply fails, Dispatch
 // still delivers the write back to the normal consumer.
-func (s *server) recordOwnStatusWrite(ctx context.Context, written dispatch.Issue, requester claim.Role, person string) *ownWriteFailure {
+func (s *server) recordOwnStatusWrite(ctx context.Context, written dispatch.Issue, requester claim.Role) *ownWriteFailure {
 	if written.LastSeq <= 0 || !s.ownDispatchIssue(written.Key) {
 		return nil
 	}
-	event := intake.OwnStatusWrite(written, requester, person)
+	event := intake.OwnStatusWrite(written, requester)
 	fact := intake.ObservedIssue(written)
 	fact.Delivered = &event
 	if s.prepare != nil {
@@ -102,24 +100,24 @@ func (s *server) recordOwnStatusWrite(ctx context.Context, written dispatch.Issu
 		var later *intake.RetryLater
 		switch {
 		case errors.As(err, &later):
-			return &ownWriteFailure{http.StatusConflict, "STATUS_APPLY_BACKOFF", fmt.Sprintf("%s: Dispatch shows %s; %v; retry after %s", written.Key, written.Status, err, later.After)}
+			return &ownWriteFailure{"STATUS_APPLY_BACKOFF", fmt.Sprintf("%s: Dispatch shows %s; %v; retry after %s", written.Key, written.Status, err, later.After)}
 		case err != nil:
-			return &ownWriteFailure{http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch shows %s %s, but the daemon could not prepare its record: %v; retry", written.Key, written.Status, err)}
+			return &ownWriteFailure{"DISPATCH_FAILED", fmt.Sprintf("Dispatch shows %s %s, but the daemon could not prepare its record: %v; retry", written.Key, written.Status, err)}
 		}
 		fact = prepared
 	}
 	result, err := s.apply(ctx, "api", requestFactID("status/own-write"), fact)
 	if err != nil {
-		return &ownWriteFailure{http.StatusInternalServerError, "FACT_APPLY_FAILED", fmt.Sprintf("Dispatch shows %s %s, but the record did not take it (%v); retry", written.Key, written.Status, err)}
+		return &ownWriteFailure{"FACT_APPLY_FAILED", fmt.Sprintf("Dispatch shows %s %s, but the record did not take it (%v); retry", written.Key, written.Status, err)}
 	}
 	if result.Refusal != nil {
-		return &ownWriteFailure{result.Refusal.Status, result.Refusal.Code, result.Refusal.Message}
+		return &ownWriteFailure{result.Refusal.Code, result.Refusal.Message}
 	}
 	return nil
 }
 
 // Use the consumer's project boundary so a write to another project cannot affect
-// this daemon's record. A test server with no configured project has no such filter.
+// this daemon's record.
 func (s *server) ownDispatchIssue(key string) bool {
 	project, _, _ := strings.Cut(key, "-")
 	return s.dispatchProject == "" || project == s.dispatchProject

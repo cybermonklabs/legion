@@ -1201,7 +1201,7 @@ func TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerBelow104AsBefo
 				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer,
 					http.Header{pluginContractHeader: {strconv.Itoa(contract)}})
 
-				servedDown := servedTheStopAsAFailureLines(t, &logged)
+				servedDown := jsonLogLines(t, logged.String(), servedTheStopAsAFailure)
 				refusal := fmt.Sprintf("check the launch of %s: the store did not answer", token)
 				if contract < processReadContract {
 					if recorder.Code != http.StatusInternalServerError {
@@ -1247,27 +1247,6 @@ func TestAFreshSessionThatCouldNotStartTheClaimAgainAnswersACallerBelow104AsBefo
 			})
 		}
 	}
-}
-
-// servedTheStopAsAFailureLines is every line of logged whose message is the one the daemon
-// writes for a fresh session it answered as contract 103 did (api's servedTheStopAsAFailure),
-// each as its JSON record.
-func servedTheStopAsAFailureLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
-	t.Helper()
-	var lines []map[string]any
-	for _, written := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		if written == "" {
-			continue
-		}
-		var line map[string]any
-		if err := json.Unmarshal([]byte(written), &line); err != nil {
-			t.Fatalf("the daemon logged %q, which is not one JSON record: %v", written, err)
-		}
-		if line["msg"] == servedTheStopAsAFailure {
-			lines = append(lines, line)
-		}
-	}
-	return lines
 }
 
 // podSupervisor is the harness's supervisor with the project's claims answered from claims, so

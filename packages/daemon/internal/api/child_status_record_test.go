@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -81,19 +80,6 @@ func statusHandlers(records record.Store) ([]intake.Handler, *workflow.Engine) {
 	return []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 2, testDispatchProject, quiet)}, engine
 }
 
-func recordedChild(t *testing.T, h *harness, key string) *record.Issue {
-	t.Helper()
-	var got *record.Issue
-	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		got, err = record.NewStore().Issue(ctx, tx, key)
-		return err
-	}); err != nil {
-		t.Fatalf("read %s: %v", key, err)
-	}
-	return got
-}
-
 func outboxRows(t *testing.T, h *harness, issue string) map[string]int {
 	t.Helper()
 	rows := map[string]int{}
@@ -143,49 +129,9 @@ func applyStatusMove(t *testing.T, h *harness, handlers []intake.Handler, id str
 	testrank.Drain(t, h.store.Pool(), handlers...)
 }
 
-// superviseRows counts the child's queued supervise rows of op for role. A phase worker's start
-// is one row, which carries the task and waits for the issue's admission slot
-// (workflow.StartOrOwe); a start with no task at all is a role admission brings back beside it,
-// which these tests do not count, as every other assertion about a start in this tree does not.
-func superviseRows(t *testing.T, h *harness, op string, role claim.Role) int {
-	t.Helper()
-	var rows int
-	if err := h.store.Pool().QueryRow(context.Background(),
-		`select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = $2 and payload->>'role' = $3
-			and (payload->>'op' <> 'start' or coalesce(payload->>'task', '') <> '')`,
-		statusChild, op, string(role)).Scan(&rows); err != nil {
-		t.Fatalf("count the %s rows of %s: %v", op, role, err)
-	}
-	return rows
-}
-
 // The daemon's guidance and the Legion tool's guidance describe the same Dispatch operation.
 func TestTheEndChildRuleGolden(t *testing.T) {
 	golden(t, "end-child-rule.json", map[string]string{"rule": record.EndChildRule, "notTakenYet": record.StatusNotTakenYet})
-}
-
-func TestAuthorizedControllerParkEventStopsChildOnce(t *testing.T) {
-	h, handlers, _ := statusHarness(t)
-	const child = statusChild
-	fact := intake.DispatchIssue{Key: child, Seq: 5, Type: "issue.updated", Status: "backlog",
-		Title: "the child", Parent: statusRoot, Rank: "B", ResolvedRepo: "acme/widgets",
-		ActorSession: "ses_controller", StatusRights: true, StatusChanged: true, StatusMoveSeq: 5}
-	applyStatusMove(t, h, handlers, "park-child", fact)
-	parked := recordedChild(t, h, child)
-	if parked == nil || parked.Phase != phase.Done || parked.Status != "backlog" || parked.LastDispatchSeq != 5 {
-		t.Fatalf("the child after the authorized park = %#v, want parked at sequence 5", parked)
-	}
-	if got := superviseRows(t, h, "suspend", claim.RolePlanner); got != 1 {
-		t.Fatalf("planner suspend rows = %d, want one", got)
-	}
-	rows := outboxRows(t, h, child)
-	applyStatusMove(t, h, handlers, "park-child", fact)
-	if got := recordedChild(t, h, child); !reflect.DeepEqual(got, parked) {
-		t.Fatalf("the child after redelivery = %#v, want %#v", got, parked)
-	}
-	if got := outboxRows(t, h, child); !reflect.DeepEqual(got, rows) {
-		t.Fatalf("outbox after redelivery = %v, want %v", got, rows)
-	}
 }
 
 // Both the route and the workflow refuse to close a child as a root.

@@ -23,12 +23,10 @@ func launchesSince(rt *fake.Runtime, token claim.Token, after int) []fake.Call {
 	return launches
 }
 
-// Parking must stop the child's architect without losing the session file its next start
-// needs. The resumed catch-up belongs to the new generation, not the parked one.
 func TestParkingAChildKeepsItsArchitectSessionForTheNextStart(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
-	rig.written("release", childAt("todo", 2))
+	rig.written("release", childAt("todo", 2), doorManagingArchitect)
 	rig.drain()
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.drain()
@@ -62,7 +60,7 @@ func TestParkingAChildKeepsItsArchitectSessionForTheNextStart(t *testing.T) {
 	}
 
 	called := len(rig.rt.Calls())
-	rig.written("rerun", childAt("todo", 4))
+	rig.written("rerun", childAt("todo", 4), smoke)
 	rig.drain()
 	child := readIssue(t, rig.pool, doorChild)
 	if child.Phase != phase.Planning || child.Generation <= started.Generation {

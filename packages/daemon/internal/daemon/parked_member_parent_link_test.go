@@ -185,8 +185,8 @@ func placementNotice(t *testing.T, r *busRig, member string) string {
 	t.Helper()
 	var notice string
 	if err := r.st.Pool().QueryRow(t.Context(), `select max(payload->>'reason') from outbox
-		where issue = $1 and kind = $2 and payload->>'kind' = 'tree-member-moved' having count(*) = 1`,
-		member, string(record.OutboxKindControllerNotice)).Scan(&notice); err != nil {
+		where issue = $1 and kind = $2 and payload->>'kind' = $3 having count(*) = 1`,
+		member, string(record.OutboxKindControllerNotice), string(record.TreeMemberMovedNotice)).Scan(&notice); err != nil {
 		t.Fatalf("read the controller notice of %s: %v", member, err)
 	}
 	return notice

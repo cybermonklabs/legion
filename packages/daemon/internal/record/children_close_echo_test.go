@@ -152,7 +152,6 @@ func TestAReopenedChildHoldsItsParentAfterTheRecordAppliesIt(t *testing.T) {
 	}
 }
 
-// A child can hold its parent even before it is recorded or becomes Todo in Dispatch.
 func TestAnUnrecordedChildHoldsItsParentUntilDoneOrIcebox(t *testing.T) {
 	for _, status := range []string{"backlog", "triage", "todo", "testing", "future_status", "done", "icebox"} {
 		t.Run(status, func(t *testing.T) {

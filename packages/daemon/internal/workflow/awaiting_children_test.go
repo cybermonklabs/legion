@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The parent and the open child most of these tests stand up (dispatch://INFRA-3320 R9 to R12):
-// LEGION-208, a root of its own at work on its open pull request #42, and LEGION-209, a Dispatch
-// child of it that has no Legion record but is open in Dispatch (record.ChildOpen).
 const (
 	cwParent = "LEGION-208"
 	cwChild  = "LEGION-209"
@@ -338,7 +335,6 @@ func TestTheChildrenFirstNoticeNamesTheWaitingChildAndWhoCanAct(t *testing.T) {
 	}
 }
 
-// The parent's architect must know who can act on a child in another project.
 func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T) {
 	t.Parallel()
 	const sentence = "A child of another project runs in that project. Ask its own architect, controller or a person to act on it."

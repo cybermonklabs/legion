@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,12 +35,15 @@ import (
 // each key's EventsAfter calls.
 type eventLogDispatch struct {
 	chainDispatch
+	readMu   sync.Mutex
 	logs     map[string][]json.RawMessage
 	logErrs  map[string]error
 	logReads map[string]int
 }
 
 func (d *eventLogDispatch) EventsAfter(_ context.Context, key string, _ int64) ([]json.RawMessage, error) {
+	d.readMu.Lock()
+	defer d.readMu.Unlock()
 	if d.logReads == nil {
 		d.logReads = map[string]int{}
 	}

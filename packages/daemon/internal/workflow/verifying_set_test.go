@@ -720,6 +720,7 @@ func personClosesChild(t *testing.T, r *retroRig, key string) {
 	fact.Type = "issue.closed"
 	fact.PersonActor, fact.StatusRights, fact.StatusChanged, fact.StatusMoveSeq = "operator", true, true, fact.Seq
 	mustSpend(t, "the person's close of "+key, r.apply(fmt.Sprintf("person-closed-%s-%d", key, fact.Seq), fact))
+	recordStatusObservation(t, r.pool, r.engine, fact)
 }
 
 // A link marked read with nothing recorded (record.PullRequestLink.ClearedRead), its pull request

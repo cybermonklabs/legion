@@ -54,6 +54,13 @@ func personOf(actor dispatch.Actor) string {
 	return ""
 }
 
+func sessionOf(actor dispatch.Actor, daemon bool) string {
+	if actor.Kind == "session" && !daemon {
+		return actor.ID
+	}
+	return ""
+}
+
 // StatusChangeOf reads one event of an issue's Dispatch event log, as dispatch.Client.EventsAfter
 // serves it. The outbox reads the events after a set-back's sequence with it, so that the set-back
 // never writes over a later status change. Only a status change counts for that check: a comment,
@@ -171,10 +178,7 @@ func newestStatusSource(events []json.RawMessage, upTo int64, includeCreation bo
 
 func (f *DispatchIssue) TakeStatusSource(source StatusChange) {
 	f.StatusRights, f.DaemonActor = source.StatusRights, source.DaemonActor
-	f.ActorSession, f.PersonActor = "", source.Person()
-	if source.Actor.Kind == "session" && !source.DaemonActor {
-		f.ActorSession = source.Actor.ID
-	}
+	f.ActorSession, f.PersonActor = sessionOf(source.Actor, source.DaemonActor), source.Person()
 	f.Requester = statusRequester(f.ActorSession, source.StatusRole)
 	if source.Changed && (source.Actor.Person() || source.StatusRights || f.Requester != "") {
 		f.StatusMoveSeq = source.Seq
@@ -191,9 +195,12 @@ func statusRequester(session, role string) claim.Role {
 	return ""
 }
 
-// UnprovenChildTodo is not a start signal, even if the same observation also carries legion.
+func (f DispatchIssue) ChildTodo() bool {
+	return f.Status == "todo" && f.Parent != ""
+}
+
 func (f DispatchIssue) UnprovenChildTodo() bool {
-	return f.Parent != "" && f.Status == "todo" && f.ActorSession != "" && !f.StatusRights
+	return f.ChildTodo() && f.ActorSession != "" && !f.StatusRights
 }
 
 // StatusChangeTo is a status change of an issue's Dispatch event log (StatusChange) with the status

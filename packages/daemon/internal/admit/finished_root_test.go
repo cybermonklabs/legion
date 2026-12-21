@@ -96,12 +96,6 @@ func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T
 // the check Legion opens in verifying. That close lingers the tree. Nothing is left mid-run by
 // then, so the linger's end hands no child over. A pull request opened from the root's branch
 // while it waits is new work and leaves the merge it waits on standing.
-//
-// A recorded todo child that has never started a phase holds the close too. A root in verifying is
-// not accepted (record.Accepted), so the daemon no longer holds the child at admitted beneath it:
-// the child is an issue beneath the root in the workflow, and the root waits for it (D10). Before
-// verifying, a root waiting in merging was accepted and left such a child out of its wait, the one
-// recorded departure from the spec of dispatch://INFRA-980.
 func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)

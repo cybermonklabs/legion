@@ -571,7 +571,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, listed := range issues {
-		if !awaitsMerge(listed) && !stoppedChildMergeCandidate(listed) {
+		if !mayTakeItsMerge(listed) {
 			continue
 		}
 		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, listed.Key)
@@ -582,7 +582,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
-		if err != nil || issue == nil || (!awaitsMerge(*issue) && !stoppedChildMergeCandidate(*issue)) {
+		if err != nil || issue == nil || !mayTakeItsMerge(*issue) {
 			if err != nil {
 				return err
 			}
@@ -595,11 +595,11 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
-		holds, err := e.closeMerged(ctx, tx, s, pr, nil)
+		holds, eligible, err := e.closeMerged(ctx, tx, s, pr, nil)
 		if err != nil {
 			return err
 		}
-		if len(holds) > 0 {
+		if !eligible || len(holds) > 0 {
 			continue
 		}
 		e.logOnCommit(ctx, "workflow: the boot takes the merge of an issue whose pull request merged before the upgrade", "issue", issue.Key,
