@@ -329,10 +329,10 @@ A registration the listener refuses with a `503` that says to ask again (one wit
 or `consumer_error`) is sent again after the answer's `Retry-After` (a second where it names none)
 for up to 10 s from its first refusal: a CI leg whose machine stalls for a few seconds under the
 load of other tests gets that answer from a listener whose bus did not answer within the
-registration's 3.5 s, and a plugin registers again after it. One stall catches only the
-registrations in flight, so a run with more refused registrations than its `-concurrency` (8)
-fails, as does a registration refused past the 10 s and any other refusal. A run that sent any
-registration again ends with a line that says how many and quotes the first refusal.
+registration's 3.5 s, and a plugin registers again after it. A registration refused past the 10 s
+fails the run, as does any other refusal; the refusals of several stalls in one run do not, however
+many they add up to. A run that sent any registration again ends with a line that says how many
+and quotes the first refusal.
 
 A full run takes about ten minutes. Its Bazel target, `//packages/envoy/scripts:e2e_refill`, runs
 every scenario in the sandbox with `--binaries` on `:e2e_refill_binaries`, which Bazel builds, so
