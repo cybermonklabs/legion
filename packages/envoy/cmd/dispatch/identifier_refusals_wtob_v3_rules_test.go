@@ -25,6 +25,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Parallel()
 	t.Run("WB-1-amendment", wtobV3TestWB1)
 	t.Run("WB-1-envoy-refused", wtobV3TestWB1EnvoyRefused)
+	t.Run("WB-1-held-role-attempt", wtobV3TestWB1HeldRoleAttempt)
 	t.Run("WB-4b-in-flight", wtobV3TestWB4bInFlight)
 	t.Run("WB-6a-amendment", wtobV3TestWB6a)
 	t.Run("WB-9d", wtobV3TestWB9d)
@@ -255,6 +256,74 @@ func wtobV3TestWB1EnvoyRefused(t *testing.T) {
 			t.Fatalf("the census-10 patterns alone must not hold the value, got %v", err)
 		}
 	})
+}
+
+// wtobV3TestWB1HeldRoleAttempt holds WB-1's routed session then the held role's attempt to the
+// setup comment of r4/client-refusal-log/named-consumers as the pairing census at eff2cf14 recorded
+// it (run 20261221T110306Z-eff2cf14f2d7-37ce): the issue's creator routed, then the handover role's
+// attempt to the holder the case seeded, pending and not kept. The role and holder come from the
+// case's RoleRoutes, which the case builds from the variables its request and stand-ins use.
+func wtobV3TestWB1HeldRoleAttempt(t *testing.T) {
+	const role, holder = "r4-d31-handover-role", "r4-d31-target"
+	comment := wtobTestUnkeyed(http.MethodPost, "/api/v1/issues/{key}/comments", "/api/v1/issues/K-1/comments").with(func(r *wtobTestRequest) {
+		r.cred, r.body = credPersonCookie, `{"body":"d31 comment handover","delivery":"aside","mentions":[{"target":"role:`+role+`"}]}`
+	})
+	const body = `{"id":"c-1","issue_key":"K-1"`
+	session := func(id string) *string { return &id }
+	routed := expectedRecipientItem{Kind: "session", ID: "ses-creator", State: "routed"}
+	type held struct {
+		role, session, state string
+		kept                 bool
+		attempts             int
+	}
+	recordedHeld := held{role: role, session: holder, state: "pending", attempts: 1}
+	item := func(h held) expectedRecipientItem {
+		var attempts []expectedRecipientAttempt
+		for i := range h.attempts {
+			attempts = append(attempts, expectedRecipientAttempt{ItemID: "c-1", Target: "role:" + h.role, SessionID: session(h.session), State: h.state, Kept: h.kept, Attempt: int64(i + 1), Delivery: "aside"})
+		}
+		return expectedRecipientItem{Kind: "role", ID: h.role, State: "attempted", SessionID: session(h.session), Attempts: attempts}
+	}
+	value := func(h held) string {
+		var attempts []string
+		for i := range h.attempts {
+			attempts = append(attempts, fmt.Sprintf(`{"item_id":"c-1","target":"role:%s","state":%q,"delivery":"aside","session_id":%q,"kept":%t,"attempt":%d}`, h.role, h.state, h.session, h.kept, i+1))
+		}
+		return `{"known":true,"items":[{"kind":"session","id":"ses-creator","state":"routed"},{"kind":"role","id":"` + h.role + `","state":"attempted","session_id":"` + h.session +
+			`","attempts":[` + strings.Join(attempts, ",") + `]}],"event_ids":[9]}`
+	}
+	build := func(h held, route identifierWToBRoleRoute) identifierWToBCase {
+		fixture := identifierWToBFixture{
+			AnswerRecipients: map[string]expectedWriteRecipients{"setup:handover_comment": {Known: true, EventIDs: []int64{9}, Items: []expectedRecipientItem{routed, item(h)}}},
+			RoleRoutes:       map[string]identifierWToBRoleRoute{"setup:handover_comment": route},
+		}
+		c := wtobTestCase(comment, wtobTestAnswer(0, 201, body+"}\n", nil), wtobTestAnswer(1, 201, body+`,"write_recipients":`+value(h)+"}\n", nil), fixture)
+		c.Answer = "setup:handover_comment"
+		return c
+	}
+	route := identifierWToBRoleRoute{Issue: "K-1", Role: role, Claim: wtobRoleClaimed, Holder: holder}
+	with := func(edit func(*held)) held {
+		h := recordedHeld
+		edit(&h)
+		return h
+	}
+	otherRoute := route
+	otherRoute.Role = "r4-d31-other-role"
+	unclaimed := route
+	unclaimed.Claim, unclaimed.Holder = wtobRoleUnclaimed, ""
+	recorded := build(recordedHeld, route)
+	wtobTestRunAnswers(t, []wtobTestAnswerCase{
+		{"the-recorded-held-role-attempt", recorded, wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+		{"the-case's-role-changed", build(recordedHeld, otherRoute), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"another-role", build(with(func(h *held) { h.role = "r4-d31-other-role" }), route), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"another-session", build(with(func(h *held) { h.session = "ses-other" }), route), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"a-second-attempt", build(with(func(h *held) { h.attempts = 2 }), route), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"kept", build(with(func(h *held) { h.kept = true }), route), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"another-state", build(with(func(h *held) { h.state = "sent" }), route), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"no-claim-seeded", build(recordedHeld, unclaimed), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+	})
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB1Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
 }
 
 func wtobV3TestWB9d(t *testing.T) {

@@ -41,6 +41,23 @@ func wtobEnvoyRefusedAudience(c *identifierWToBCase, want expectedWriteRecipient
 	return wtobEnvoyRefused(c) && !want.Known && len(want.Items) == 0 && len(want.EventIDs) > 0
 }
 
+// ---- WB-1 (amended): a routed session then the held role's attempt ----
+
+// wtobHeldRoleAttempt is whether item is the attempt B records of the role the case's setup routed
+// the issue to and seeded a holder of (identifierWToBFixture.RoleRoutes): the role item, attempted,
+// naming the seeded holder, with one attempt to role:<role> for that holder, pending, not kept,
+// attempt 1 (api/write_recipients.go:234-405 at B, ba3eaa4467). The values come from the case's
+// setup inputs and never from B's answer.
+func wtobHeldRoleAttempt(c *identifierWToBCase, item expectedRecipientItem) bool {
+	r, ok := c.Fixture.RoleRoutes[c.Answer]
+	if !ok || r.Claim != wtobRoleClaimed || r.Holder == "" || item.Kind != "role" || item.ID != r.Role || item.State != "attempted" ||
+		item.SessionID == nil || *item.SessionID != r.Holder || len(item.Attempts) != 1 {
+		return false
+	}
+	a := item.Attempts[0]
+	return a.Target == "role:"+r.Role && a.SessionID != nil && *a.SessionID == r.Holder && a.State == "pending" && !a.Kept && a.Attempt == 1
+}
+
 // ---- WB-14a (amended): B refuses every restore ----
 
 // wtobWB14aRefusal is the body B's restoreArtifact builds for the restore c requests since
