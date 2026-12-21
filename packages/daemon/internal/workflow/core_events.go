@@ -16,9 +16,9 @@ import (
 // Events): each event of the core is applied to its issue's state in the transaction of the
 // engine's fact, after the fact's own writes, so the core, not the engine, decides what it moves.
 type CoreEvents interface {
-	// PullRequest applies the observation after its record writes. Before was read under the same
-	// fact lock, before those writes. SettledHead is the head CI actually settled, which may be
-	// different from the one in the record.
+	// PullRequest applies the observation after its record writes. Before is the snapshot read
+	// under the same fact lock. SettledHead is the head CI actually settled, which may differ
+	// from the recorded head. Use the core's Cause constants where it reads the cause by name.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool,
 		before coreworkflow.PullRequestSnapshot, newWork bool, cause, settledHead string, at time.Time) error
 	// StartupPullRead asks the same question as a settlement at the recorded head without applying a fact.

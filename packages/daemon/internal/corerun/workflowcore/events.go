@@ -37,8 +37,9 @@ func NewEvents(runner EventsRunner, c Core) Events {
 	return Events{runner: runner, core: c}
 }
 
-// PullRequest passes the recorded row to the core, with the prior snapshot loaded into State.
-// A CI settlement observes a head without writing it to the pull request row.
+// PullRequest passes the recorded row to the core, loading the snapshot the handler took
+// before its write into State. CI settlement observes a head without writing it to the row.
+// at is the observation's source time, not its delivery time.
 func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool,
 	before workflow.PullRequestSnapshot, newWork bool, cause, settledHead string, at time.Time) error {
 	stood, err := e.core.issue(ctx, tx, issue)
@@ -70,7 +71,7 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 // configured rename that names it. A pull request the record holds under neither is an error.
 func (c Core) storedPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (record.PullRequest, error) {
 	stored, err := ghrepo.Under(c.flow.RepositoryRenames(), pr.Repo, func(name string) (*record.PullRequest, error) {
-		return c.store.PullRequestByNumber(ctx, tx, name, pr.Number)
+		return c.store.PullRequestRowByNumber(ctx, tx, name, pr.Number)
 	})
 	if err != nil {
 		return record.PullRequest{}, err
@@ -124,6 +125,9 @@ func (e Events) StartupPullRead(ctx context.Context, tx pgx.Tx, issue, task stri
 	return workflow.ReadPullRequestMergeState(state.Issues[0], at, p), nil
 }
 
+// reviewRoundPullKey carries the observed non-linked pull request for a review whose run names none.
+type reviewRoundPullKey struct{}
+
 // Review applies the core's widened pull_request event of a review of pr under key to issue (cause
 // review, INFRA-3570 S3): review is the review as the engine decoded it, task the task of the
 // scope pr is read on. The event carries the row the record holds for pr (storedPullRequest), as
@@ -142,6 +146,9 @@ func (e Events) Review(ctx context.Context, tx pgx.Tx, issue, key, task string, 
 		return nil
 	}
 	ctx = withPullRequestRead(ctx, stored, workflow.PullRequestSnapshot{})
+	if !stored.Linked {
+		ctx = context.WithValue(ctx, reviewRoundPullKey{}, &stored)
+	}
 	event := workflow.PullRequestEvent{Task: task, PullRequest: e.core.pullRequestOf(stood, stored), Cause: workflow.CauseReview, Review: review}
 	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(e.core.flow.Now()), event))); err != nil {
 		return fmt.Errorf("apply the review %d of %s#%d to %s: %w", review.ID, pr.Repo, pr.Number, issue, err)
@@ -171,7 +178,7 @@ func (e Events) StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) 
 	if err != nil {
 		return "", err
 	}
-	if err := e.core.subjectOf(ctx, tx, stood, stored, task, &s); err != nil {
+	if err := e.core.subjectOf(ctx, tx, stood, stored, task, nil, &s); err != nil {
 		return "", err
 	}
 	return workflow.StuckReason(s, task, TimeOf(e.core.flow.Now())), nil

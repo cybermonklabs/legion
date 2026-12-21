@@ -74,6 +74,7 @@ go_test(
         "rerun_load_test.go",
         "rig_test.go",
         "round_effect_test.go",
+        "round_load_test.go",
         "rows_test.go",
         "runner_contract_test.go",
         "save_paths_test.go",

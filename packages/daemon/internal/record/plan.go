@@ -276,11 +276,9 @@ type ReturnCounts struct {
 // JoinAttempt fences the result of that join. A move or stop ends the wait, but keeps its attempt.
 // WaitedStart stores the work that the waiting start must send when the join or agent is ready,
 // or the reason and re-admission a task at no act keeps for its first start (KeepStartAtNoAct).
-// JoinReported and JoinReturnTo are what the task keeps of the reports of the steps that run
-// together at its place (ReportJoinedStep, RetractJoinedReport, store migration
-// 20261203095600_join_reports): the place of each step of that join whose report the join has taken,
-// nil for none, and the earliest step a failed report of it named as the one the task returns to,
-// 0 for none; a move and a stop of the task clear both.
+// JoinReported and JoinReturnTo read the task's historical joined reports: the places of the
+// steps whose reports were taken (nil for none), and the earliest step a failed report named
+// to return to (0 for none). A move or stop clears both.
 type PlanTask struct {
 	// ID is the task's stored identity, populated by store reads, not by plan writers.
 	ID          TaskID
@@ -303,10 +301,9 @@ type PlanTask struct {
 	JoinConflicts  []string
 	JoinUnmerged   bool
 	JoinAttempt    int
-	// Reruns is the places of the task's steps whose pass went stale with the approval of its own
-	// pull request, in line order, the first of which runs again in place while the task stands at
-	// its merge (INFRA-3570 S3; R13, R24): plan_tasks.reruns (migration 20261221053235), which the
-	// workflow core alone writes (Store.SetTaskReruns). Nil for none.
+	// Reruns lists the task's steps whose pass went stale with the approval of its pull request,
+	// in line order. The workflow core sets them and starts the first in place at the merge.
+	// A stop or a move out of the running merge clears them. Nil for none.
 	Reruns     []int64
 	HoldReason HoldReason
 	// HoldOriginUnknown says that the hold of a held or stopped task at no act came from no phase
@@ -1729,9 +1726,9 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 // whether a hold's origin is unknown (HoldOriginUnknown), since the move ends the hold of a held or
 // stopped task and names the place the task stands at, and the wait of the step it stood at
 // (StepWait), whose start it no longer waits to deliver, with what that start kept for after the
-// wait (WaitedStart): the start that follows the move writes its own where its step waits. A place
-// no task can stand at, a step the task does not have, a task the plan does not hold and a task that
-// left the workflow, which nothing moves again, are refused.
+// wait (WaitedStart): the start that follows the move writes its own where its step waits.
+// A move keeps reruns only when it leaves the task running at the same merge. A place no task
+// can stand at, a step the task does not have, or a task the plan no longer holds or can move are refused.
 func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error {
 	describe := fmt.Sprintf("move task %s of %s at generation %d to %s %d, %s", task.id, task.issue, task.generation, place.Kind, place.Position, state)
 	if task.zero() {
@@ -1751,6 +1748,7 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set running_kind = $4, position = $5, state = $6,
 		stopped_reason = case when $6 = 'left' then stopped_reason else '' end, hold_reason = '', hold_origin_unknown = false,
+		reruns = case when running_kind = 'merge' and $4 = 'merge' and $6 = 'running' then reruns else '{}' end,
 		`+endsStepWait+`, `+endsJoin+`
 		where issue = $1 and generation = $2 and task = $3 and state <> 'left'
 		and ($4 <> 'step' or exists (select 1 from plan_steps where plan_steps.issue = $1 and plan_steps.generation = $2
@@ -1769,11 +1767,11 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 // StopTask writes task of the plan of issue at generation stopped for reason, at the place it
 // stands, which a later start of the task reads. A stop of a held task ends its hold, and with it
 // the hold's reason, and a stop ends the wait of the step at its place (StepWait), with what its
-// start kept for after the wait (WaitedStart): a stopped task's step waits for nothing, and its
-// restart is a start of its own. A stop keeps the task's place, and with it whether the origin of
-// its hold is unknown (HoldOriginUnknown): a held task at no act whose hold came from no phase the
-// record knows stands, stopped, held from no phase for its stop. A stop without its reason, of a
-// task that is done or left the workflow, or of a task the plan does not hold, is refused.
+// start kept for after the wait (WaitedStart), and abandons the merge's stale steps (Reruns):
+// a stopped task's restart is a start of its own. A stop keeps the task's place, and with it whether
+// the origin of its hold is unknown (HoldOriginUnknown): a held task at no act whose hold came from
+// no phase the record knows stands, stopped, held from no phase for its stop. A stop without its
+// reason, of a task that is done or left the workflow, or of a task the plan does not hold, is refused.
 func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error {
 	describe := fmt.Sprintf("stop task %s of %s at generation %d", task.id, task.issue, task.generation)
 	if task.zero() {
@@ -1782,7 +1780,7 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 	if reason == "" {
 		return fmt.Errorf("%s: a stop records why", describe)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'stopped', stopped_reason = $4, hold_reason = '',
+	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'stopped', stopped_reason = $4, hold_reason = '', reruns = '{}',
 		`+endsStepWait+`, `+endsJoin+`
 		where issue = $1 and generation = $2 and task = $3 and state not in ('done', 'left')`, task.issue, int64(task.generation), task.id, reason)
 	if err != nil {

@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -167,5 +169,84 @@ func TestABusyRerunWaitsInPlaceAndStartsThereOnItsAgentsRelease(t *testing.T) {
 		if task.ID == "default" && task.At != at {
 			t.Fatalf("task default after the release stands at %d, want at its merge %d", task.At, at)
 		}
+	}
+}
+
+func TestSettleEndsOrdinaryRerunWhenMergeCannotLand(t *testing.T) {
+	t.Parallel()
+	const reviewer, entry = 4, 2
+	for _, tc := range []struct {
+		name       string
+		until      time.Time
+		cannotLand bool
+	}{
+		{name: "merge_can_land", until: epoch.Add(time.Hour)},
+		{name: "merge_cannot_land", until: epoch.Add(-time.Hour), cannotLand: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Reviewing, nil)
+			// SeedEntry leaves an open run only when the role already has one. Move the task
+			// to its merge without starting a merger, leaving the reviewer open as its rerun.
+			r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: entry})
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				if err := standTask(ctx, tx, "default", record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
+					return err
+				}
+				if err := records.SetTaskReruns(ctx, tx, issueKey, 7, "default", []int64{reviewer}); err != nil {
+					return err
+				}
+				root, err := records.Issue(ctx, tx, issueKey)
+				if err != nil {
+					return err
+				}
+				root.LingerUntil = &tc.until
+				return records.PutStanding(ctx, tx, *root, record.PhaseCopy{Phase: phase.Merging})
+			})
+
+			event := workflow.NewSettle(ms(epoch))
+			before := r.load(event)
+			if !before.Lingers || before.MergeCannotLand != tc.cannotLand {
+				t.Fatalf("loaded Lingers = %t, MergeCannotLand = %t; want true, %t", before.Lingers, before.MergeCannotLand, tc.cannotLand)
+			}
+			if len(before.Tasks) != 1 {
+				t.Fatalf("loaded %d tasks, want the one merging task", len(before.Tasks))
+			}
+			task := before.Tasks[0]
+			if task.ID != "default" || task.State != workflow.TaskRunning || task.Wait != "" ||
+				task.At < 1 || task.At > int64(len(task.Line)) || task.Line[task.At-1].Phase != workflow.Merging ||
+				len(task.Reruns) != 1 || task.Reruns[0] != reviewer {
+				t.Fatalf("loaded task %+v, want default at its merge with the reviewer as its only rerun and no wait", task)
+			}
+			if len(before.OpenRuns) != 1 {
+				t.Fatalf("loaded open runs = %+v, want exactly the seeded reviewer rerun", before.OpenRuns)
+			}
+			run := before.OpenRuns[0]
+			// Leave RetroOpen to the loader: the assertion below checks what settle does with it.
+			wantRun := workflow.OpenRun{Generation: 7, Task: "default", Place: reviewer, Role: string(claim.RoleReviewer),
+				Claim: "legion-legion-legion-208-reviewer", Entry: entry, RetroOpen: run.RetroOpen}
+			if run != wantRun {
+				t.Fatalf("loaded open run = %+v, want %+v", run, wantRun)
+			}
+
+			result := r.apply("settle-reviewer-rerun", event)
+			after := r.load(event)
+			var ended []workflow.StepRecord
+			for _, effect := range workflowEffects(result.Effects) {
+				if effect.Kind == workflow.EffectEndStep {
+					ended = append(ended, effect.Step)
+				}
+			}
+			if tc.cannotLand {
+				wantEnd := workflow.StepRecord{Task: wantRun.Task, Place: wantRun.Place, Role: wantRun.Role, Claim: wantRun.Claim,
+					Entry: wantRun.Entry, Generation: wantRun.Generation, Result: workflow.ResultStopped}
+				if len(ended) != 1 || ended[0] != wantEnd || len(after.OpenRuns) != 0 {
+					t.Fatalf("merge cannot land: settle ended %+v and kept %+v, want only %+v ended and no open runs", ended, after.OpenRuns, wantEnd)
+				}
+			} else if len(ended) != 0 || len(after.OpenRuns) != 1 || after.OpenRuns[0] != run {
+				t.Fatalf("merge can land: settle ended %+v and kept %+v, want no end and %+v kept", ended, after.OpenRuns, run)
+			}
+		})
 	}
 }

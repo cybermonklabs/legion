@@ -65,8 +65,8 @@ macro "free_close" : tactic => `(tactic| (
 
 variable {id : String}
 
-theorem free_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : NoReruns id x.s.tasks) (ht : FreeOf id t) : NoReruns id (holdsStart x t mb c n).2.s.tasks := by
+theorem free_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : NoReruns id x.s.tasks) (ht : FreeOf id t) : NoReruns id (holdsStart x t mb c reason n).2.s.tasks := by
   unfold holdsStart holdRetro awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -100,11 +100,11 @@ theorem free_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reaso
 
 theorem free_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : NoReruns id x.s.tasks) (ht : FreeOf id t) : NoReruns id (enter x t mb c reason n).s.tasks := by
-  have h1 : NoReruns id (holdsStart (forgetRunningAgent x t.id) t mb c n).2.s.tasks :=
+  have h1 : NoReruns id (holdsStart (forgetRunningAgent x t.id) t mb c reason n).2.s.tasks :=
     free_holdsStart (by rw [forget_tasks]; exact h) ht
   unfold enter
   simp only []
-  generalize holdsStart (forgetRunningAgent x t.id) t mb c n = q at h1 ⊢
+  generalize holdsStart (forgetRunningAgent x t.id) t mb c reason n = q at h1 ⊢
   obtain ⟨b, st'⟩ := q
   cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]
@@ -143,14 +143,17 @@ theorem free_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff}
   · exact h
   · have hw : FreeOf id (returnedInput p.s i) := fun _ => rfl
     generalize returnedInput p.s i = mv at hw ⊢
-    have h1 : NoReruns id (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks i).1 mv } mv true c ""
+    generalize hL : leftFrom p (p.s.tasks.getD (taskIndex p.s.tasks i).1 default)
+      (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks i).1 default)) = L
+    have hLt : L.s.tasks = p.s.tasks := by rw [← hL]; exact C5Reach.leftFrom_tasks _ _ _
+    have h1 : NoReruns id (enter { L with s.tasks := putTask L.s.tasks (taskIndex p.s.tasks i).1 mv } mv true c ""
         default).s.tasks :=
-      free_enter (h.set hw) hw
-    generalize enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks i).1 mv } mv true c "" default
+      free_enter (by rw [hLt]; exact h.set hw) hw
+    generalize enter { L with s.tasks := putTask L.s.tasks (taskIndex p.s.tasks i).1 mv } mv true c "" default
       = P at h1 ⊢
     obtain ⟨ws, hws⟩ := markAgentWait_eq
-      { P with effects := (oweFailedFrom P.effects p.effects.length i (returnWhy p.s t row i)) }
-      p.effects.length i (returnWhy p.s t row i)
+      { P with effects := (oweFailedFrom P.effects L.effects.length i (returnWhy p.s t row i)) }
+      L.effects.length i (returnWhy p.s t row i)
     rw [hws]
     exact h1
 
@@ -205,7 +208,7 @@ theorem free_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
       | with_reducible exact h
       | with_reducible refine free_enter ?_ (FreeOf.fields (h.getD ti) rfl rfl)
       | with_reducible refine NoReruns.setAt ?_ (fun _ => FreeOf.fields (h.getD ti) rfl rfl)
-      | simp only [emit_tasks, putTask])
+      | simp only [emit_tasks, putTask, C5Reach.leftFrom_tasks])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 
@@ -285,7 +288,7 @@ theorem rejoinAttester_keeps_merge : RejoinKeepsMerge rejoinAttester := by
   · exact Or.inl hstand
   · split
     all_goals
-      simp only [emit_tasks, mootOwed_tasks, putTask]
+      simp only [emit_tasks, clearRejoinedRound_eq, mootOwed_tasks, putTask]
       rcases Nat.lt_or_ge ti st.s.tasks.length with hi | hi
       · right
         rw [List.getD_eq_getElem?_getD, List.getElem?_set_self (by simpa using hi), Option.getD_some]
@@ -294,10 +297,12 @@ theorem rejoinAttester_keeps_merge : RejoinKeepsMerge rejoinAttester := by
 
 set_option maxHeartbeats 4000000 in
 set_option backward.split false in
-/-- The copy's settle keeps a task at its merge while a rerun is owed: an approval, or a request for changes on work
-already on main, passes the rerun (`rerunPassed`, which keeps the task's place); a request for changes that returns the
-task drops its reruns first (`clearReruns`); every other round writes at most the task's round (`roundOpens`, INFRA-6532
-spec R7 revised 2026-12-19), which keeps where it stands. -/
+/-- The copy's settle keeps a task at its merge while a rerun is owed: an approval, or at the reviewer's completion a
+request for changes on work already on main, passes the rerun (`rerunPassed`, which keeps the task's place, or, where it
+passes the last rerun of a task whose own pull request merged to main, takes that merge and leaves the task owing no
+rerun, CoreDeletions-2's bc1627a4), and at another fact such a request only tells (`tellRejection`); a request for
+changes that returns the task drops its reruns first (`clearReruns`); every other round writes at most the task's round
+(`roundOpens`, INFRA-6532 spec R7 revised 2026-12-19), which keeps where it stands. -/
 theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
   intro st ti row by_ at_ c n w hN hti hrr
   have hstand : standing (st.s.tasks.getD ti default) = Merging := by
@@ -309,10 +314,13 @@ theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
   have keepP : ∀ (X : Stepping) (place : Int64), X.s.tasks = st.s.tasks →
       KeepsMerge ((rerunPassed X ti place w).s.tasks.getD ti default) := by
     intro X place hX
-    rcases rerunPassed_tasks X ti place w with e | e
+    rcases Rows.rerunPassed_tasks X ti place w with e | e | ⟨ht, hlt, e⟩
     · rw [e, hX]; exact Or.inl hstand
-    · rw [e, hX, putTask, SettleFrame.getD_set_self hti]
-      exact Or.inl ((standing_reruns _ _).trans hstand)
+    · have hti' : ti < X.s.tasks.length := by rw [hX]; exact hti
+      rw [e, putTask, SettleFrame.getD_set_self hti']
+      exact Or.inl ((standing_reruns _ _).trans (by rw [hX]; exact hstand))
+    · rw [e]
+      exact Or.inr (Rows.reruns_take ht hlt _)
   have hrej := (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
   have happ := (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
   have hrt : (rejectedAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [hrej.2]
@@ -331,7 +339,8 @@ theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals first
-    | with_reducible exact keepP _ _ (tellRejection_tasks _ _ _ _)
+    | with_reducible exact keep _ (tellRejection_tasks _ _ _ _ _)
+    | with_reducible exact keepP _ _ (tellRejection_tasks _ _ _ _ _)
     | with_reducible exact keepP _ _ rfl
     | with_reducible exact back _ _ _ hrt
     | (with_reducible refine keepO _ _ ?_; rw [tellRejection_tasks, hrt]; done)

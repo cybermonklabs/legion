@@ -57,7 +57,7 @@ theorem refutes : ¬ GateRerun stalePlaces := fun h => by
 
 /-- The approval of task `a` resets at its merge on a dismissal, its stale steps those the narrowed selection gives. -/
 def endedNarrow : Stepping :=
-  resetApproval (stepping atMergeHere) 0 "a review was dismissed" (stalePlaces atMergeHere taskA false)
+  resetApproval (stepping atMergeHere) 0 "a review was dismissed" (stalePlaces atMergeHere taskA false) false
 
 /-- The stall: after the narrowed reset, task `a` runs nothing again, while the gate reads attested inputs at place 2.
 The copy's selection runs place 2 again. -/
@@ -66,7 +66,7 @@ theorem stalls :
     isStepPlace (endedNarrow.s.tasks.getD 0 default) 2 = true ∧
     attestedInputs endedNarrow.s (endedNarrow.s.tasks.getD 0 default) 2 = ["a"] ∧
     ((resetApproval (stepping atMergeHere) 0 "a review was dismissed"
-      (Workflow.stalePlaces atMergeHere taskA false)).s.tasks.getD 0 default).reruns = [2] := by
+      (Workflow.stalePlaces atMergeHere taskA false) false).s.tasks.getD 0 default).reruns = [2] := by
   decide +kernel
 
 theorem control : GateRerun Workflow.stalePlaces := gate_places_rerun

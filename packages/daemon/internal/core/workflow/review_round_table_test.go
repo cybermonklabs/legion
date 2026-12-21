@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -9,19 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// Site (ii): a reviewer's completion whose round moves nothing asks for the round's obligation
-// (round), which no route opens; a move on or a return asks for none, and neither does a task still
-// owed. The states are the Lean copy's site (ii) cases; the dump is mergedStandsDump's.
-
-const msRoundWordsC = "task c's review round at place 1 has answered nothing: no task moved and none returned. " +
-	"Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. " +
-	"The architect is told if the round stays open."
-
-const msRoundC = "effect round to=v task=c place=1 entry=1"
+const msRoundC = "effect open round subject=L-7/c/reviewer/round"
 
 func msNoRound(t *testing.T, effects []Effect) {
 	t.Helper()
-	if slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectRound }) {
+	if slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectOpen && e.Open.Kind == "round" }) {
 		t.Errorf("the step asked for a round: %+v", effects)
 	}
 }
@@ -41,6 +32,9 @@ func TestRoundTable(t *testing.T) {
 	owed := msIntegration(PullRequestOpen, ReviewDecision{}, nil)
 	owed.PullRequest = PullRequest{}
 	owed.Owed = []Owed{{Effect: 9, Claim: "v", Task: "c", Place: 1, Role: Reviewer, Entry: 2}}
+	linkedUndecidedWant := []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
+		"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read",
+		"told linked-rejection-undecided L-7:3:c:1:1:o/r#13:l1", "effect " + msLinkedUndecided, msRoundC}
 	report := NewReport(200, msReviewerReport("c", "c1", "rev-1"))
 	for _, c := range []struct {
 		name  string
@@ -51,19 +45,21 @@ func TestRoundTable(t *testing.T) {
 		// (ii-a), ProgressProof's state: a linked pull request requests changes while c's own row holds no
 		// decision: the reviewer is told the request names no task, and the round is asked for.
 		{name: "ii_a_linked_rejection_own_undecided", start: msIntegration(PullRequestOpen, ReviewDecision{}, linked),
-			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read",
-				"told linked-rejection-undecided L-7:3:c:1:1:o/r#13:l1", "effect " + msLinkedUndecided, msRoundC}},
+			want: linkedUndecidedWant},
+		{name: "ii_a_control_a_stuck_mark_is_not_a_decision_for_linked_rejection",
+			start: msIntegration(PullRequestOpen, ReviewDecision{Stuck: []string{"undecided@c1"}}, linked),
+			want:  linkedUndecidedWant},
 		{name: "ii_b_open_round", start: open,
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read", msRoundC},
-			check: func(t *testing.T, _ State, effects []Effect) {
+			check: func(t *testing.T, got State, effects []Effect) {
 				if len(effects) == 0 {
-					t.Fatalf("the step emitted nothing; want a round")
+					t.Fatalf("the step emitted nothing; want a round open")
 				}
 				r := effects[len(effects)-1]
-				if r.Message != (Message{To: "v", Role: Reviewer, Body: msRoundWordsC}) || r.Owe.Role != Reviewer || r.Owe.Phase != Reviewing {
-					t.Errorf("the round asks %+v, owing %+v; want the reviewer v told %q", r.Message, r.Owe, msRoundWordsC)
+				if want := (core.Open{Kind: "round", Subject: "L-7/c/reviewer/round", Episode: int64(r.ID),
+					Owner: "L-1/architect", WorkLimit: core.StartBound}); r.Open != want || got.Tasks[1].Round != want.Episode {
+					t.Errorf("the round asks %+v with episode %d in state; want %+v", r.Open, got.Tasks[1].Round, want)
 				}
 			}},
 		{name: "ii_c_stuck_at_another_head", start: otherHead,
@@ -129,8 +125,8 @@ func TestRoundCopyControls(t *testing.T) {
 		st    *stepping
 		kinds []EffectKind
 	}{
-		{name: "openCase", st: base(nil, nil), kinds: []EffectKind{EffectRound}},
-		{name: "undecidedCase", st: base([]PullRequest{msLinkedRejected}, nil), kinds: []EffectKind{EffectRoleMessage, EffectRound}},
+		{name: "openCase", st: base(nil, nil), kinds: []EffectKind{EffectOpen}},
+		{name: "undecidedCase", st: base([]PullRequest{msLinkedRejected}, nil), kinds: []EffectKind{EffectRoleMessage, EffectOpen}},
 		{name: "owedCase", st: base(nil, []Owed{{Effect: 7, Claim: "v", Task: "c"}}), kinds: []EffectKind{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -139,8 +135,15 @@ func TestRoundCopyControls(t *testing.T) {
 			if kinds := effectKindsOf(c.st.effects); !slices.Equal(kinds, c.kinds) {
 				t.Fatalf("settleRound emitted %v, want %v", kinds, c.kinds)
 			}
-			if n := len(c.st.effects); n > 0 && c.st.effects[n-1].Message.Role != Reviewer {
-				t.Errorf("the round's message role is %q, want %q", c.st.effects[n-1].Message.Role, Reviewer)
+			if n := len(c.st.effects); n > 0 {
+				e := c.st.effects[n-1]
+				if want := (core.Open{Kind: "round", Subject: "L-7/c/reviewer/round", Episode: int64(e.ID),
+					Owner: "L-1/architect", WorkLimit: core.StartBound}); e.Open != want {
+					t.Errorf("the round asks %+v, want %+v", e.Open, want)
+				}
+			}
+			if c.name == "undecidedCase" && c.st.effects[0].Message.Role != Reviewer {
+				t.Errorf("the linked rejection's message role is %q, want %q", c.st.effects[0].Message.Role, Reviewer)
 			}
 		})
 	}
@@ -176,14 +179,15 @@ func TestRoundHeadGap(t *testing.T) {
 			_, effects := Step(gap(c.d), NewReport(200, report))
 			// The completion opens d's round, and the settle's rejoin of d moots it before the join
 			// (INFRA-6532 R7, revised 2026-12-19; the copy's rejoinAttester).
-			if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectRound, EffectReadInputs, EffectMoot, EffectJoin}) {
-				t.Fatalf("the step emitted %v, want [round read_attestations moot join]", kinds)
+			if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectOpen, EffectReadInputs, EffectMoot, EffectJoin}) {
+				t.Fatalf("the step emitted %v, want [open read_attestations moot join]", kinds)
 			}
-			if m := effects[2].Moot; m != (core.Moot{Kind: string(EffectRound), Subject: "L-7/d/reviewer/round", Episode: int64(effects[0].ID), By: core.NoLongerWanted}) {
+			if m := effects[2].Moot; m != (core.Moot{Kind: "round", Subject: "L-7/d/reviewer/round", Episode: int64(effects[0].ID), By: core.NoLongerWanted}) {
 				t.Errorf("the rejoin moots %+v; want d's round episode %d", m, effects[0].ID)
 			}
-			if o := effects[0].Owe; !reflect.DeepEqual(o, Owe{Claim: "v", Role: Reviewer, Task: "d", Place: 1, Phase: Reviewing, Entry: 1}) {
-				t.Errorf("the round owes %+v; want the reviewer v's run d/1 entry 1", o)
+			if o := effects[0].Open; o != (core.Open{Kind: "round", Subject: "L-7/d/reviewer/round", Episode: int64(effects[0].ID),
+				Owner: "L-1/architect", WorkLimit: core.StartBound}) {
+				t.Errorf("the round opens %+v; want d's episode owed by the architect with the start limit", o)
 			}
 		})
 	}

@@ -165,7 +165,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				if err != nil || from != phase.Reviewing {
 					return err
 				}
-				// An own PR's merge does not replace its exact-head approval (pullRound).
+				// The merged own pull request still needs the reviewer's approval.
 				if pr != nil && pr.State != record.PullRequestClosed {
 					reviewPulls = append(reviewPulls, *pr)
 				}
@@ -202,7 +202,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				seedRunClaim(t, r.pool, key, run.Role, run.Ref.Generation(), "working", "", session)
 				for _, pull := range reviewPulls {
 					id := run.Kept.ID + ":" + prName(pull.Repo, pull.Number)
-					// A merged pull request no longer needs a merge-state answer.
+					// Only open pull requests need a merge-state read.
 					if pull.State == record.PullRequestOpen {
 						mustTake(t, "the reviewed head's mergeability", r.apply("retro-walk-mergeable:"+id,
 							intake.PullRequestMergeability{Repo: pull.Repo, Number: pull.Number, Base: pull.Base, HeadSHA: pull.HeadSHA,

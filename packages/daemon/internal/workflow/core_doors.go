@@ -8,16 +8,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The doors below are the engine's writes and reads the workflow core's adapter
-// (internal/corerun/workflowcore) carries the core's effects through and loads its state with. They
-// take and answer record types alone, since the adapter reaches the engine through an interface of
-// its own and imports no internal/workflow: the engine's own tests build that adapter over their
-// engine.
+// These doors carry the core's effects and supply its record reads. The adapter reaches the
+// engine through its own interface, so it does not import this package.
 
 // StartStep starts role's step of task on issue, the step the task stands at as the record holds it
 // once its move is written, as a move's start does (start): the task its worker is told is composed
@@ -245,20 +243,14 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.tellHolds(ctx, tx, issue, holds)
 }
 
-// BindApproval binds the slot of issue to the approval of task's own pull request at head, the
-// decision its reviewer's row holds, where the workflow core moved task on from its review step on
-// that approval (the adapter's saveTasks), as the engine's own move on an approved round did before
-// S3 (bindApproval, in transition at TriggerReviewApproved).
-func (e *Engine) BindApproval(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, head string) error {
-	s, err := e.scopeOf(ctx, tx, issue, task)
-	if err != nil {
-		return err
+// BindApproval owes the slot for the pull request the core approved. The pull request named
+// by the review run can differ from the task's currently preferred pull request.
+func (e *Engine) BindApproval(ctx context.Context, tx pgx.Tx, issue record.Issue, binding coreworkflow.ApprovalBinding) error {
+	if binding.PullRequest <= 0 || binding.Head == "" || !e.cfg.SlotRule.OrMain().BindsPastReview {
+		return nil
 	}
-	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil {
-		return err
-	}
-	return e.bindApproval(ctx, tx, &s, pr, head)
+	return e.oweSlot(ctx, tx, &issue, record.SlotBinding{Tree: issue.Tree, Generation: issue.Generation, Task: binding.Task,
+		PullRequest: int(binding.PullRequest), ReviewEntry: binding.Entry, Head: binding.Head, ApprovedAt: e.now()})
 }
 
 // EnterStep moves task id of issue into place, the place the workflow core chose, whose phase is
@@ -314,6 +306,27 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack,
 			AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}}
 	return true, e.startMove(ctx, tx, s, pr, move)
+}
+
+// TakeMergeInPlace carries the core's take after the last stale step passed again. Entering the
+// merge a second time would create another merge entry and redo its opening work.
+func (e *Engine) TakeMergeInPlace(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, merge coreworkflow.PullRequestKey) error {
+	s, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil {
+		return err
+	}
+	if s.walk.Place != place || !s.awaitsMerge() {
+		return fmt.Errorf("take the merge of task %s of %s at %v: it stands at %v in %s", task, issue.Key, place, s.walk.Place, s.standsAt())
+	}
+	pr, err := e.pullRequestRow(ctx, tx, merge.Repo, int(merge.Number))
+	if err != nil {
+		return err
+	}
+	if !record.IssueMerged(pr) || pr.Issue != issue.Key {
+		return fmt.Errorf("take the merge of task %s of %s: %s#%d is not recorded as a merge of the issue", task, issue.Key, merge.Repo, merge.Number)
+	}
+	_, err = e.takeMerge(ctx, tx, s, pr, nil)
+	return err
 }
 
 // coreTrigger is the trigger of the engine's table a completion of handoff's role would be, which a

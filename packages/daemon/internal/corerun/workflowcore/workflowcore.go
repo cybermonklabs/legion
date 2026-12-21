@@ -53,6 +53,8 @@ type Engine interface {
 	// longer defines its role or model.
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
+	// TakeMergeInPlace takes the merge selected by the core without entering the merge step again.
+	TakeMergeInPlace(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, merge workflow.PullRequestKey) error
 	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
 	// move into merging: a link of the issue's set holds its close, or the boot has not taken the links.
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
@@ -67,10 +69,8 @@ type Engine interface {
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, with the status of
 	// the phase it entered.
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
-	// BindApproval binds the issue's slot to the approval of task's own pull request at head, where
-	// the core moved task on from its review step on that approval (saveTasks), as the engine's own
-	// move on an approved round did before S3.
-	BindApproval(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, head string) error
+	// BindApproval records the approval the core selected when the task moved on.
+	BindApproval(ctx context.Context, tx pgx.Tx, issue record.Issue, binding workflow.ApprovalBinding) error
 	// StartReady starts, as the engine's move of a task past its last step does after it, each
 	// task of the issue's plan that waits and whose needs are done, task having passed its last
 	// step, a step of role.
@@ -244,15 +244,10 @@ func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	return false
 }
 
-// Effect: an obligation effect is kept for the composed step, which holds the obligation table, a
-// round's Moot among them; a refusal is the answer alone (AnswerOf). A round effect is neither
-// carried nor kept: the composed route turns it into the Open of its round obligation in the same
-// step (core/daemon's coreEffect, LEGION 2026-12-19 07:21:25Z), so none reaches the runner from it,
-// and its words go to no one. Every other kind is carried, and Carry hands it to the one carrier of
-// its kind (carriers), or refuses it where no carrier takes it, so a kind nothing names fails its
-// apply rather than vanishing. An owed task is also kept until its delivery or the close or moot of
-// its wait settles it, but for an owed entry a stale refusal sends again (Owe.Resent), which opens
-// no wait and is carried alone.
+// Effect keeps obligation effects for composition. A refusal is only an answer (AnswerOf).
+// Every other kind is carried by Carry or refused if there is no carrier for it.
+// An owed task is also kept until its wait ends; a stale refusal resends an owed entry without
+// opening a new wait (Owe.Resent).
 func (Core) Effect(f workflow.Effect) corerun.Effect {
 	view := corerun.Effect{ID: f.ID, Kind: string(f.Kind)}
 	switch f.Kind {
@@ -269,9 +264,6 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 			view.Ends = core.EffectID(f.Moot.Episode)
 		}
 	case workflow.EffectRefuse:
-	case workflow.EffectRound:
-		// The composed route opens the round obligation from it in the same step (coreEffect),
-		// so the runner neither carries nor keeps it.
 	case workflow.EffectOweTask, workflow.EffectOweEntry:
 		view.Carry, view.Keep = true, !f.Owe.Resent
 	default:

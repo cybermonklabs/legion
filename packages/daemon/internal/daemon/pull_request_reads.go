@@ -1,10 +1,10 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -79,11 +79,7 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 			return pr, fmt.Errorf("apply the push to %s: %w", push.fact.After, err)
 		}
 	}
-	// The move is classified as its webhook's would be (readHeadCommits, from the head the record
-	// holds, on the base the record names, else the one GitHub answered): "of course merging main
-	// doesn't reset an approval" (INFRA-3570 R13 v117), so a read that finds a merge of main keeps
-	// the approval, as the synchronize does.
-	commits, err := w.readHeadCommits(ctx, pr.Repo, current.HeadSHA, head, cmp.Or(pr.Base, storetext.Text(pull.Base.Ref)))
+	commits, err := w.recordedHeadCommits(ctx, pr.Repo, pr.Number, head)
 	if err != nil {
 		return pr, fmt.Errorf("read the commits %s brought: %w", head, err)
 	}
@@ -118,10 +114,33 @@ func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest)
 // recordReadMerge applies GitHub's merge before a read follows or judges any head.
 // The existing merge handler records GitHub's actual head and deduplicates later observations.
 func (w *workflowRuntime) recordReadMerge(ctx context.Context, pr record.PullRequest, pull githubPullRequest, eventID string) error {
-	_, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
+	commits, err := readMergedHeadCommits(ctx, w.log, w.recordedHeadCommits, pr.Repo, pr.Number, pull.Head.SHA)
+	if err != nil {
+		return err
+	}
+	_, err = intake.ApplyFact(ctx, w.pool, "github", eventID,
 		intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number, MergeSHA: pull.MergeCommitSHA,
-			HeadSHA: pull.Head.SHA, Base: pull.Base.Ref, MergedAt: pull.MergedAt}, w.handlers...)
+			HeadSHA: pull.Head.SHA, Base: pull.Base.Ref, MergedAt: pull.MergedAt, Commits: commits}, w.handlers...)
 	return err
+}
+
+// readMergedHeadCommits tries to prove a new head without making the merge itself depend on GitHub
+// answering a second read. A local record failure still fails the handling.
+func readMergedHeadCommits(ctx context.Context, log *slog.Logger,
+	read func(context.Context, string, int, string) (*intake.HeadCommits, error),
+	repo string, number int, head string) (*intake.HeadCommits, error) {
+	if read == nil {
+		return nil, nil
+	}
+	bounded, cancel := context.WithTimeout(ctx, issueRead)
+	defer cancel()
+	commits, err := read(bounded, repo, number, head)
+	var compare *intake.HeadComparisonError
+	if errors.As(err, &compare) {
+		log.Warn("workflow: applying the merge without a head comparison", "repo", repo, "pullRequest", number, "head", head, "error", err)
+		return nil, nil
+	}
+	return commits, err
 }
 
 // recordReadEnd applies a merge or an unmerged close GitHub answered, as its webhook would, and
@@ -140,8 +159,12 @@ func (w *workflowRuntime) recordReadEnd(ctx context.Context, pr record.PullReque
 // the read's updated_at, which the stored clock and the lateness fence take, and closed_at, which
 // places the close before the run and says whether it repeats a close already applied.
 func (w *workflowRuntime) recordReadClose(ctx context.Context, pr record.PullRequest, pull githubPullRequest, eventID string) error {
-	_, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
-		intake.PullRequestClosed{Repo: pr.Repo, Number: pr.Number, HeadSHA: pull.Head.SHA, UpdatedAt: pull.UpdatedAt, ClosedAt: pull.ClosedAt}, w.handlers...)
+	commits, err := w.recordedHeadCommits(ctx, pr.Repo, pr.Number, pull.Head.SHA)
+	if err != nil {
+		return err
+	}
+	_, err = intake.ApplyFact(ctx, w.pool, "github", eventID,
+		intake.PullRequestClosed{Repo: pr.Repo, Number: pr.Number, HeadSHA: pull.Head.SHA, UpdatedAt: pull.UpdatedAt, ClosedAt: pull.ClosedAt, Commits: commits}, w.handlers...)
 	return err
 }
 

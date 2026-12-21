@@ -130,7 +130,15 @@ func technicalReadPoint(s State, at core.Time, ref WorkPoint) (State, []Effect) 
 	st.mootTechnicalRead(ref)
 	if tells {
 		r := reviewRound(st.s, t, row, at)
-		if r.outcome != roundStuck || r.cause != stuckUndecided || st.markStuckRound(row, r, false) {
+		var fresh bool
+		if r.outcome == roundStuck {
+			if r.cause == stuckMergeState {
+				fresh = st.markStuckMergeState(row, r)
+			} else {
+				fresh = st.markStuckRound(row, r, false)
+			}
+		}
+		if fresh {
 			st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeReviewStuck,
 				Task: t.ID, Place: row.Place, Role: Reviewer, Phase: Reviewing, Summary: "the wait for a merge-state answer expired",
 				Why: r.reason, Topic: stuckReviewerTopic(s, t, row.Place)}})
@@ -141,7 +149,15 @@ func technicalReadPoint(s State, at core.Time, ref WorkPoint) (State, []Effect) 
 
 // reconcileTechnicalReads ends waits whose facts no longer hold. Only the targeted work point
 // expires a valid wait. The table also names waits whose phase row the engine already removed.
-func (st *stepping) reconcileTechnicalReads(before State, e Event) {
+func (st *stepping) reconcileTechnicalReads(before State, observed *PullRequestEvent) {
+	var pr PullRequest
+	if observed != nil {
+		pr = observed.PullRequest
+		if observed.Cause == CauseChecks {
+			// A CI settlement's observed head is not necessarily the head the record still holds.
+			pr.Head, pr.State = before.PullRequestBefore.Head, before.PullRequestBefore.State
+		}
+	}
 	for _, old := range before.Rows {
 		deferred := old.Decision.Deferred
 		if deferred.Episode == 0 {
@@ -151,12 +167,7 @@ func (st *stepping) reconcileTechnicalReads(before State, e Event) {
 		row := rowAt(st.s.Rows, old.Task, old.Place, Reviewer)
 		if row.Decision.Deferred.Episode == ref.Episode {
 			_, wanted := technicalReadTask(st.s, row)
-			pr := e.PullRequest.PullRequest
-			if e.PullRequest.Cause == CauseChecks {
-				// A CI settlement's observed head is not necessarily the head the record still holds.
-				pr.Head, pr.State = before.PullRequestBefore.Head, before.PullRequestBefore.State
-			}
-			moved := e.Kind == EventPullRequest && pr.State != "" && pr.Repo == deferred.Repo && pr.Number == deferred.Number && !deferredFor(row, pr)
+			moved := pr.State != "" && pr.Repo == deferred.Repo && pr.Number == deferred.Number && !deferredFor(row, pr)
 			if wanted && !moved && deferred.Record == row.Record && deferred.Version == row.Version {
 				continue
 			}

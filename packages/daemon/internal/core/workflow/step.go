@@ -18,8 +18,11 @@ func Step(s State, e Event) (State, []Effect) {
 	if len(effects) != 0 && effects[len(effects)-1].Kind == EffectRefuse {
 		return next, effects
 	}
+	var observed *PullRequestEvent
 	switch e.Kind {
-	case EventReport, EventPullRequest, EventSettle, EventSettleStart, EventAwaitAgent:
+	case EventPullRequest:
+		observed = &e.PullRequest
+	case EventSettle, EventSettleStart, EventAwaitAgent:
 	case EventAgentAvailable:
 		if e.AgentGeneration != s.Generation {
 			return next, effects
@@ -32,7 +35,7 @@ func Step(s State, e Event) (State, []Effect) {
 		return next, effects
 	}
 	st := &stepping{s: next, effects: effects, at: e.At}
-	st.reconcileTechnicalReads(s, e)
+	st.reconcileTechnicalReads(s, observed)
 	return st.s, st.effects
 }
 
@@ -233,6 +236,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 				Entry: entry.Entry, Record: row.Record}})
 		}
 		st.settleAttestations()
+		st.reconcileTechnicalReads(s, nil)
 		return st.s, st.effects
 	}
 	if !takes {
@@ -248,6 +252,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 				Entry: entry.Entry, Record: row.Record}})
 		}
 		st.settleAttestations()
+		st.reconcileTechnicalReads(s, nil)
 		return st.s, st.effects
 	}
 	phase, view := stands, t
@@ -261,6 +266,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	// phase (LEGION 2026-12-17 23:31Z, point 2: "a pass records and moves nothing, a fail returns the
 	// task as R24 says"): its pass is rerunPassed, never moveOn, so the task does not leave its merge
 	// while a rerun is owed (16:27Z).
+	var answeredRound int64
 	switch phase {
 	case Planning, Retro:
 		if rerun {
@@ -304,9 +310,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			}
 		}
 	case Reviewing:
-		// The composed route closes the open round episode on this report (clearRound); the
-		// settle may open a new one, and a round that comes to wait on GitHub holds none.
-		st.clearRound(ti)
+		answeredRound = st.clearRound(ti)
 		st.settleRound(ti, row, byCompletion, at, carried, ended, worked)
 		st.endRound(ti)
 	}
@@ -314,10 +318,10 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
 			Entry: entry.Entry, Rating: r.Rating, Reason: r.Reason}})
 	}
+	st.settleAttestations()
 	if deferred {
 		// A round can move during its own report, for example on a linked rejection.
 		// Commit the read as before, but open a wait only if the round kept its deferral.
-		st.settleAttestations()
 		row := rowAt(st.s.Rows, row.Task, row.Place, row.Role)
 		if _, wanted := technicalReadTask(st.s, row); wanted && deferredFor(row, pr) {
 			st.s.Rows = putRow(st.s.Rows, st.openTechnicalRead(row))
@@ -325,11 +329,15 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))
 		}
 		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
-		return st.s, st.effects
-	}
-	st.settleAttestations()
-	if r.Role == Reviewer {
+	} else if r.Role == Reviewer {
 		st.readAfterReviewReport(t.ID)
+	}
+	st.reconcileTechnicalReads(s, nil)
+	// Keep the prior episode open in the table until the other effects, including a possible
+	// next round, have been applied.
+	if answeredRound != 0 {
+		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: ObligationRound, Subject: RoundSubject(s.Issue, t.ID),
+			Episode: answeredRound, Outcome: core.Answered}})
 	}
 	return st.s, st.effects
 }
@@ -360,6 +368,10 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 // owed to it there is mooted, no longer wanted, before the move writes it, so no obligation
 // outlives its task's standing.
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
+	st.moveOnWithApproval(ti, carried, ended, worked, "", 0)
+}
+
+func (st *stepping) moveOnWithApproval(ti int, carried Handoff, ended Notice, worked StepRecord, approvedHead string, approvedPull int64) {
 	if worked.Result == "" {
 		worked.Result = ResultPassed
 	}
@@ -371,6 +383,9 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 		return
 	}
 	t := st.s.Tasks[ti]
+	if approvedHead != "" {
+		st.emit(Effect{Kind: EffectBindApproval, Bind: ApprovalBinding{Task: t.ID, Head: approvedHead, Entry: worked.Entry, PullRequest: approvedPull}})
+	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
 	if t.At+1 > int64(len(t.Line)) {
 		t.State = doneState(st.s, t)
@@ -399,7 +414,7 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // withdraws the start owed there as any entry does.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
-	if st.returnAttested(ti, carried) {
+	if st.returnAttested(ti, carried, reason) {
 		if !waited {
 			worked.Result = ResultFailed
 			st.emit(Effect{Kind: EffectEndStep, Step: worked})

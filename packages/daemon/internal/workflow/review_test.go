@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -269,16 +270,17 @@ func TestAnApprovalOnABehindHeadNamesTheStateAndEveryCheckGitHubReported(t *test
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 
-	want := "the reviewer approved head " + headOne + " on pull request sjawhar/legion#42, and GitHub reports that head behind rather than one it would merge. GitHub reported on head " + headOne + `: "unit tests" succeeded. The issue waits in reviewing until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open`
 	told := reviewStuckNotices(t, pool)
-	if len(told) != 1 || told[0].Reason != want {
-		t.Fatalf("review-stuck notices %+v, want one reading %q", told, want)
+	if len(told) != 1 {
+		t.Fatalf("review-stuck notices %+v, want one", told)
 	}
-	for _, phrase := range []string{"GitHub reports that head behind", `"unit tests" succeeded`,
-		"until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open"} {
-		if !strings.Contains(told[0].Reason, phrase) {
-			t.Fatalf("the notice reads %q, want it to name %q", told[0].Reason, phrase)
-		}
+	wantReason := func(state record.MergeState) string {
+		return "the reviewer approved head " + headOne + " on pull request sjawhar/legion#42, and GitHub reports that head " + string(state) +
+			" rather than one it would merge. GitHub reported on head " + headOne + `: "unit tests" succeeded. The issue waits in reviewing until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open`
+	}
+	want := wantReason(record.MergeStateBehind)
+	if told[0].Reason != want {
+		t.Fatalf("behind notice = %q, want %q", told[0].Reason, want)
 	}
 	assertRoleMessages(t, pool, "LEGION-208", []record.RoleMessage{
 		{Role: treeRoleToken(t, "LEGION-208", claim.RoleReviewer), Body: "The round you approved is stuck: " + want + "."},
@@ -297,8 +299,12 @@ func TestAnApprovalOnABehindHeadNamesTheStateAndEveryCheckGitHubReported(t *test
 	// GitHub answering the same head `draft` is a different finding, and is told once in its turn.
 	apply("draft", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
 		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
-	if again := reviewStuckNotices(t, pool); len(again) != 2 || again[1].Reason != strings.Replace(want, "that head behind", "that head draft", 1) {
-		t.Fatalf("review-stuck notices %+v, want a second naming draft", again)
+	again := reviewStuckNotices(t, pool)
+	if len(again) != 2 || again[0].Reason != want {
+		t.Fatalf("review-stuck notices %+v, want the behind notice followed by a draft notice", again)
+	}
+	if want := wantReason(record.MergeStateDraft); again[1].Reason != want {
+		t.Fatalf("draft notice = %q, want %q", again[1].Reason, want)
 	}
 }
 
@@ -1470,6 +1476,56 @@ func TestOnlyTheReviewAppOrAWriterDecidesARound(t *testing.T) {
 					CommitID: headOne, Author: testReviewApp, Body: "the decision", Submitted: reviewerSubmitted(headOne)})
 				if got := issuePhase(t, pool); got != decision {
 					t.Fatalf("after the review App's approval the issue is in %s, want %s", got, decision)
+				}
+			})
+		}
+	}
+}
+
+// A round stuck on an approval of other code - the reviewer's approval of an earlier head, or a
+// person's approval of the head where the reviewer completed at another - tells the architect what
+// ends it: the reviewer's verdict at its completion in comment mode, or an approval of the head
+// in review mode.
+func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		decision record.ReviewDecision
+	}{
+		{name: "the reviewer's approval of an earlier head", decision: record.ReviewDecision{State: "approved", Head: headOne}},
+		{name: "a person's approval of the head the reviewer did not complete at", decision: record.ReviewDecision{State: "approved", Head: headTwo, Person: true}},
+	} {
+		for _, comment := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, comment reviews %t", tc.name, comment), func(t *testing.T) {
+				t.Parallel()
+				engine := testEngine(config.DesignGateRootIssues, nil)
+				engine.cfg.CommentReviews = comment
+				pool := migratedPool(t)
+				root := reviewRoot()
+				seedAt(t, pool, root, phase.Reviewing)
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo,
+					Number: 42, Branch: claim.IssueBranch(root.Key), Base: root.DefaultBranch, HeadSHA: headTwo, Failing: []string{}})
+				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, StepTask: "default", StepPlace: 4,
+					HandoffCommit: headOne, Decision: &tc.decision})
+				var reason string
+				onTask(t, pool, engine, root.Key, "default", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					var err error
+					reason, err = engine.coreEvents.StuckReason(ctx, tx, root.Key, s.taskID.String())
+					return err
+				})
+				verdict := "only the reviewer's verdict at its completion at " + headTwo
+				if strings.Contains(reason, verdict) != comment {
+					t.Errorf("stuck reason = %q, want verdict instruction only in comment mode", reason)
+				}
+				want := "only an APPROVE of " + headTwo
+				switch {
+				case comment:
+					want = verdict
+				case tc.decision.Person:
+					want = "only the reviewer's own APPROVE of " + headTwo
+				}
+				if !strings.Contains(reason, want) {
+					t.Errorf("stuck reason = %q, want %q", reason, want)
 				}
 			})
 		}

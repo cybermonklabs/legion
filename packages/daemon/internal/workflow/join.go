@@ -18,19 +18,10 @@ import (
 // The steps a plan joins with `+` (record.PlanStep.Together, as in `tester+reviewer`) run
 // together. A join stands at the place of its first step and at the phase that step runs as,
 // tester+reviewer at testing, and its steps start there together, on the head
-// the move into it names (Engine.start). Each of them that has not reported is a running step of
-// the issue at that phase with its own role (pods.RunningColumn, record.RunningOf). Each report is
-// kept where its role keeps it, on its phases row: the tester's completion, its verdict, its commit
-// and its handoff record, and the reviewer's review, its decision at the head it read. The task
-// keeps which of them the join has taken and the earliest step a failed one named
-// (record.PlanTask.JoinReported, JoinReturnTo). Main's engine moved the join once each step had
-// reported (settleJoin, from its review round): on to the step after it where each passed on one
-// head, the pull request's, or back, once, to the earliest step the reports name, carrying every
-// report. S3 deletes that round, and the workflow core models no join, so at S3's head a join does
-// not move and a review at a join decides nothing but the failure on main (joinedRejectionOnMain).
-// Production refuses every join (plan.Supported) until JoinsSmall moves the join into the core. A
-// step of the join sends the work back with its report alone: a move back from one of them is
-// refused (backwardRefusal), since it would return the task before the others reported.
+// the move into it names. A saved report removes its step from the running column and preserves
+// the return it asked for until the task moves. Production refuses joined steps because the
+// core cannot settle them (plan.Supported). A joined review can tell the reviewer that the
+// failure is main's, but it cannot record a decision or move the task.
 
 // joinAt is the place of each step that stands at place on w's task: the step at place and each
 // step after it that the plan joins to it (record.PlanStep.Together), up to the place plan.JoinEnd
@@ -97,9 +88,8 @@ func (w Walk) agentsAt() []claim.Agent {
 // first step too, where the join stands, beside the rows of each step's own phase and place, where
 // a move into a later step of it runs that step alone; and each pass out of a step of the join
 // moves to the step after its last (done at that last step where the join ends a line with no
-// retro), while each fail returns as stepRows and StoredTableOf say. The report of one step of a
-// join moves nothing by itself: the join moved once each of its steps had reported (main's
-// settleJoin; at S3's head no join moves, see above), on the trigger of what they came to.
+// retro), while fail rows come from stepRows and StoredTableOf. The table describes the
+// joined destinations; no joined report applies those moves while production refuses joins.
 func joinedTable(line []phase.Phase, steps []record.PlanStep) []Row {
 	rows := StoredTableOf(line)
 	together := func(at int) bool { return steps[at-1].Together }
@@ -193,18 +183,8 @@ func (s TaskScope) stepsToStart() []TaskScope {
 	return starts
 }
 
-// joinedRejectionOnMain is the one outcome of a review of a task at a join that S3 keeps of main's
-// engine: settleReview's joined path and its rejectedAttestation chain (2b8147d7
-// workflow/review.go:1737-1766, workflow/attestation.go:478-575). The workflow core models no join,
-// and production refuses every join (plan.Supported, plan/validate.go:249; pinned by
-// TestAJoinIsRefusedUntilJoinsAreEnabled). So at S3's head a review of a task that stands at a join
-// holding its reviewer's step (joined, that step's place) decides nothing, with one exception. A
-// request for changes on the task's own pull request, from a person with write access or from the
-// review App for the reviewer's claim at the head the record holds, whose failure names only work on
-// main tells the reviewer once that the failure is main's, as main's rejectionReturnsWork did, and
-// records nothing. The failure names the task itself where it implements; otherwise the inputs its
-// failed evidence names at the review's head, or its one attested input where the review read that
-// input's passed head. JoinsSmall's join work moves the join's round into the core and deletes this.
+// joinedRejectionOnMain preserves the notice for a joined reviewer who reports failure of
+// work that is already merged. It does not decide the joined round or move the task.
 func (e *Engine) joinedRejectionOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest, fact intake.PullRequestReview, joined int) error {
 	if !strings.EqualFold(fact.State, "changes_requested") || s.plan == nil || !s.plan.TaskAttestations {
 		return nil
@@ -225,7 +205,7 @@ func (e *Engine) joinedRejectionOnMain(ctx context.Context, tx pgx.Tx, s TaskSco
 	}
 	head := e.reviewHead(fact)
 	if e.byReviewApp(fact.Author) {
-		if submission(fact).Claim != token || head != pr.HeadSHA {
+		if e.cfg.CommentReviews || submission(fact).Claim != token || head != pr.HeadSHA {
 			return nil
 		}
 	} else if !fact.AuthorCanWrite {

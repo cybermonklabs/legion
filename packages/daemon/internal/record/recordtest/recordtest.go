@@ -176,6 +176,20 @@ func TaskOf(ctx context.Context, tx pgx.Tx, records record.Store, issue string, 
 	return none, fmt.Errorf("read task %s of %s at generation %d: the plan holds no such task", task, issue, generation)
 }
 
+// SeedJoinReports sets the saved report positions and return target of an existing task.
+func SeedJoinReports(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reported []int, returnTo int) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks
+		set join_reported = coalesce($4::integer[], '{}'), join_return_to = $5
+		where issue = $1 and generation = $2 and task = $3`, issue, int64(generation), task, reported, returnTo)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("seed joined reports of task %s of %s at generation %d: updated %d task rows, want one", task, issue, generation, tag.RowsAffected())
+	}
+	return nil
+}
+
 // SeedEntry writes entry, raised at raisedAt (now where it is zero), as the entry role of the issue
 // keyed key stands on, in tx, through records, where the raise of a phase worker's entry writes it:
 // on the run that raise starts (record.RunStart.Entry, workflow's enter), never on the role's phases

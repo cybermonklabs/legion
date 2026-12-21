@@ -52,10 +52,10 @@ func (c Core) openRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]wo
 // (issue.Generation), whatever the run's own generation, so a run's place and a place starting
 // again compare as the engine compares the record's places (linesOf; the task of a run with no
 // plan rows on today's line, a place that line does not hold 0, a task that plan does not hold named
-// as the run names it and its place 0); its role, claim and entry; and RetroOpen where it is a run
-// of a retro whose own generation's retro of no phase is open, or the run of the step at the head of
-// its task's reruns while the task stands at its merge (rerunOpen). The end_step carrier of the
-// settle reads the open runs the same way, so the run it ends is the one the core found over.
+// as the run names it and its place 0); its role, claim and entry; and RetroOpen only for a retro
+// whose generation's retro of no phase is open. Ordinary reruns must still pass the core's
+// standing and linger checks. The end_step carrier reads the open runs the same way, so the run
+// it ends is the one the core found over.
 func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run, reads openRunReads) (workflow.OpenRun, error) {
 	generation := run.Ref.Generation()
 	lines, ok := reads.lines[issue.Generation]
@@ -72,7 +72,6 @@ func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run 
 	if l, ok := lineOfRun(lines, read.Task); ok {
 		read.Task = l.task.Task
 		read.Place = l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()})
-		read.RetroOpen = generation == issue.Generation && rerunOpen(l, read.Place)
 	}
 	if run.Ref.Kind() == record.PlaceRetro {
 		open, ok := reads.retros[generation]
@@ -99,13 +98,6 @@ func rerunAt(l line) int64 {
 		return 0
 	}
 	return l.task.Reruns[0]
-}
-
-// rerunOpen says whether the run at place of l's task is the run of its step that runs again in
-// place while the task stands at its merge (rerunAt; the copy's OpenRun.retroOpen, Types.lean). The
-// core's runOver ends no such run while the task waits there.
-func rerunOpen(l line, place int64) bool {
-	return place != 0 && rerunAt(l) == place
 }
 
 // rerunWait says whether the record's wait of l's task for an agent is the wait of its rerun's step

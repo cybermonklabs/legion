@@ -190,7 +190,7 @@ theorem heldHold_eq {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr : st.
       { released st i with s.tasks := st.s.tasks.set (heldIdx st i) { heldT st i with wait := "", retroHeldTold := r } } := by
   obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf
   obtain ⟨h1, h2⟩ := holdsStart_free (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack
-    (heldW st i).start.report default hb hr hc
+    (heldW st i).start.report (heldW st i).start.reason default hb hr hc
   refine ⟨h1, ?_⟩
   rcases h2 with h | h
   · exact ⟨(heldT st i).retroHeldTold, by rw [h]; rfl⟩

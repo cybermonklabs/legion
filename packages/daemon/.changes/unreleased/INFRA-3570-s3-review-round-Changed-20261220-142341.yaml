@@ -1,17 +1,12 @@
 kind: Changed
 body: |-
-    The workflow core alone decides the review round. The engine raises the core's widened
-    `pull_request` event for each review and each change of a pull request the round reads, in
-    every phase, and no longer settles a round, decides a review, or ends the retro of a move out of
-    merging itself. A reset of the approval while a step runs again at the merge owes the first rerun
-    place again, so the round can no longer stall there. GitHub's merge-state answer, a failed read
-    of it and a change of the draft flag alone change nothing where no round stands: they no longer
-    move a held implementer on at implementing or tell a merger anything at merging. The engine
-    still asks every read of GitHub's merge state but the deferred technical read until S3b.
-    Behaviour change: a review App review that names the reviewer's entry from before a carried
-    hand-over's promotion is a review of an earlier run, and no longer decides the round. A review
-    of a task at a join, which production does not allow, decides nothing but the failure on main
-    until the join moves into the core.
+    The workflow core now decides when a review advances a task, when to tell a reviewer why
+    a round is stuck, and which steps to run again after the pull request changes. A pass
+    survives at the approved commit and through forward merges of the default branch. A
+    different move runs the stale steps again while the task stays at its merge. A GitHub
+    review, dismissal or request for changes does not act when the task has no standing or
+    held review round. A review from the app that names an earlier run cannot decide the
+    next round. An uncomputed merge-state answer is read again within the existing limit.
 time: 2026-12-20T14:23:41Z
 custom:
     Issue: INFRA-3570

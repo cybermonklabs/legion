@@ -278,6 +278,46 @@ func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 	}
 }
 
+func TestASubmittedReviewKeepsTheEntryOfAnUnconfirmedRerunAtTheMerge(t *testing.T) {
+	const key = "LEGION-208"
+	h, engine, _ := newReviewHarness(t)
+	seedIssueAt(t, h, key, phase.Merging)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
+			Number: 42, Branch: claim.IssueBranch(key), Base: "main", HeadSHA: headSHA, Approval: &record.Approval{Yes: true, Head: headSHA}})
+	})
+	oweReviewerRerunAfterHeadMove(t, h, engine, key)
+	row, start := queuedStart(t, h, key, claim.RoleReviewer)
+	if start.Phase != phase.Reviewing || start.Entry == 0 {
+		t.Fatalf("a stale head queued %+v, want a reviewing entry while the task stays at its merge", start)
+	}
+	reviewer := untaskedClaim(t, h, key, claim.RoleReviewer)
+	deliverPhaseTask(t, h, reviewer.token, fmt.Sprintf("outbox:%d", row), start.Task, start.Phase, start.Entry, start.Generation)
+	c := h.stored(reviewer.token)
+	if p := c.Pending; c.ServingGeneration != 0 || p == nil || p.Entry != start.Entry || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("claim serves generation %d with delivery %+v, want only the unconfirmed rerun entry %d", c.ServingGeneration, p, start.Entry)
+	}
+
+	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "I reviewed the rerun."}))
+	if answer.Head != pushedSHA {
+		t.Fatalf("the submission answered %+v, want the head the rerun reviewed, %s", answer, pushedSHA)
+	}
+
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		recorded, err := records.SubmittedReviewsOf(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		reviews := recorded[key]
+		if len(reviews) != 1 || reviews[0].ReviewID != answer.ReviewID || reviews[0].Claim != reviewer.token ||
+			reviews[0].Entry != start.Entry || reviews[0].Head != pushedSHA {
+			return fmt.Errorf("submitted reviews = %+v, want review %d from %s at rerun entry %d and head %s",
+				reviews, answer.ReviewID, reviewer.token, start.Entry, pushedSHA)
+		}
+		return nil
+	})
+}
+
 // The reviewer's request for changes through submit_review ends its round at once, as the
 // reviewer's own deciding review does: the issue goes back to implementing.
 func TestASubmittedRequestForChangesEndsItsRound(t *testing.T) {

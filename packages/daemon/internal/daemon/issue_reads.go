@@ -198,7 +198,7 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 		// A reopen at another head than the record holds is a move the workflow core classifies
 		// from the commits it brought (recordedHeadCommits; R13 v117).
 		if fact.Reopened {
-			if fact.Commits, err = w.recordedHeadCommits(ctx, repo, pull.Number, pull.Head.SHA, pull.Base.Ref); err != nil {
+			if fact.Commits, err = w.recordedHeadCommits(ctx, repo, pull.Number, pull.Head.SHA); err != nil {
 				return nil, fmt.Errorf("read the commits of %s#%d at %s: %w", repo, pull.Number, pull.Head.SHA, err)
 			}
 		}

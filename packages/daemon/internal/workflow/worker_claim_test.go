@@ -81,21 +81,21 @@ func seedRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, ta
 	})
 }
 
-// A keyed agent works the reviewer step under its tester claim. Both role
-// addressing and the review's expiry notice must use that claim, not the reviewer's own.
+// Both a role message and a deferred review's stuck notice reach the claim on the
+// reviewer's run, even when the claim originally started as the tester.
 func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
 	keyed := wakeTokenOf(t, root.Key, claim.RoleTester)
-	reviewer := record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: keyed, StepTask: "a", StepPlace: 3,
-		CompletedAt: engine.now().Add(-30 * time.Minute), HandoffRecord: "review", HandoffVersion: 1,
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: keyed, StepTask: "a", StepPlace: 3,
+		CompletedAt:   engine.now().Add(-30 * time.Minute),
+		HandoffCommit: "head", HandoffRecord: "keyed-review", HandoffVersion: 1,
 		Decision: &record.ReviewDecision{DeferredStuck: &record.DeferredReviewStuck{
-			Repo: root.Repo, Number: 42, Head: "head", HandoffRecord: "review", HandoffVersion: 1,
-		}}}
-	seedPhase(t, pool, reviewer)
+			Repo: root.Repo, Number: 42, Head: "head", HandoffRecord: "keyed-review", HandoffVersion: 1,
+		}},
+	})
 	seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 3, keyed)
 	seedEntry(t, pool, root.Key, claim.RoleReviewer, record.RunEntry{Entry: 2}, seededRaisedAt)
 
@@ -115,12 +115,10 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 		t.Fatalf("points applied = %q, want task a's work point", applied)
 	}
 
-	var topic string
-	if err := pool.QueryRow(ctx, `select payload->>'topic' from outbox where issue = $1 and kind = 'notice' and payload->>'topic' <> ''`, root.Key).Scan(&topic); err != nil {
-		t.Fatalf("read the stuck round's notice: %v", err)
-	}
-	if want := notify.RoleTopicPrefix + string(keyed); topic != want {
-		t.Fatalf("the stuck round's notice names the topic %s, want %s", topic, want)
+	notices := reviewStuckNotices(t, pool)
+	if want := notify.RoleTopicPrefix + string(keyed); len(notices) != 1 || notices[0].Topic != want ||
+		notices[0].Role != claim.RoleReviewer || notices[0].Phase != phase.Reviewing {
+		t.Fatalf("the expiry notices are %+v, want one reviewer notice with topic %s", notices, want)
 	}
 }
 

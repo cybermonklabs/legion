@@ -135,7 +135,7 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 	})
 	t.Run("technical review point", func(t *testing.T) {
 		pool := migratedPool(t)
-		issue := stepRootOf(t, pool, key, phase.Admitted)
+		issue := stepRootAt(t, pool, key, phase.Admitted, 2)
 		// Keep a legacy issue with no plan rows. seedAt would insert a plan and
 		// change the taskless wait's subject.
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -171,8 +171,9 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 			applied[0] != "technical_read "+subject+" work" {
 			t.Fatalf("points applied = %q, want the work point of %s", applied, subject)
 		}
-		if notices := reviewStuckNotices(t, pool); len(notices) != 1 ||
-			notices[0].Summary != "the wait for a merge-state answer expired" || notices[0].Topic != "" {
+		if notices := reviewStuckNotices(t, pool); len(notices) != 1 || notices[0].Reason == "" ||
+			notices[0].Summary != "the wait for a merge-state answer expired" || notices[0].Topic != "" ||
+			notices[0].Role != claim.RoleReviewer || notices[0].Phase != phase.Reviewing {
 			var effects []byte
 			err := pool.QueryRow(t.Context(), `select effects from core_events where core = $1 and subject = $2 and key = $3`,
 				point.Core, key, fmt.Sprintf("point:%s:%d", point.Project, point.ID)).Scan(&effects)
@@ -232,6 +233,16 @@ func checkClaimlessReviewPoint(t *testing.T, pool *pgxpool.Pool, engine *Engine,
 			t.Errorf("point rows before due = %+v, at due = %+v; want none before and only row %d at due", early, ready, rows[0].id)
 		}
 
+		var generation uint64
+		if err := tx.QueryRow(ctx, `select generation from core_live_obligations
+			where core = $1 and project = $2 and issue = $3 and kind = $4 and subject = $5 and episode = $6`,
+			point.Core, point.Project, issue.Key, point.Obligation.Kind, subject, point.Obligation.Episode).Scan(&generation); err != nil {
+			return fmt.Errorf("read the queued review point's live obligation: %w", err)
+		}
+		if generation != issue.Generation {
+			t.Errorf("live obligation generation = %d, want %d", generation, issue.Generation)
+		}
+
 		var body []byte
 		if err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`,
 			workflowcore.Name, issue.Project).Scan(&body); err != nil {
@@ -258,6 +269,9 @@ func checkClaimlessReviewPoint(t *testing.T, pool *pgxpool.Pool, engine *Engine,
 		return err
 	})
 
+	if loaded.Generation != int64(issue.Generation) {
+		t.Errorf("loaded generation = %d, want the issue's generation %d", loaded.Generation, issue.Generation)
+	}
 	if loaded.OutOfWorkflow || loaded.Lingers || loaded.Owner != "" || loaded.OwnArchitect != "" {
 		t.Errorf("loaded mode: out of workflow=%t, lingers=%t, owner=%q, own architect=%q; want active, not lingering, no claims",
 			loaded.OutOfWorkflow, loaded.Lingers, loaded.Owner, loaded.OwnArchitect)

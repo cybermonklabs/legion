@@ -225,15 +225,10 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 // asks nothing twice for one head.
 //
 // GitHub's own merge state for the head rides along on the same fact: it is what says whether
-// GitHub would merge this head now, which the tri-state mergeability cannot, and it is what an
-// approval standing on the head waits for. So in reviewing the round is asked again
-// once the state is recorded, whatever the read decided - this read is the one that moves an
-// approved issue on to its task's next step (accepting, in the default steps), as often as not.
-// The base the read names is recorded with
-// them, since that read is the only one that names the base of a pull request opened before the
-// record kept one: it is what a push onto that branch finds the pull request by (basePush), and a
-// read that answers for a base push already recorded clears the push's mark, the two having been
-// read together.
+// GitHub would merge this head now, which the tri-state mergeability cannot. The engine gives it
+// to the core's review round after recording it, whatever the read decided.
+// The base accompanies the read so a push to that branch can find an older pull request that
+// did not record its base. A read that answers for a base push clears that push's mark.
 //
 // A read that answers for another head than the record stands at is dropped whole, and logged.
 // Either GitHub or the record may have moved since the other was read. An approval must never
@@ -420,14 +415,10 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			return intake.Result{}, err
 		}
 	}
-	// The workflow core alone settles the review round on GitHub's read (INFRA-3570 S3): it ends a
-	// deferred technical read where GitHub would merge from the head, or confirms the conflict with
-	// the head's checks concluded (R27, "A report at a conflicting head"), then settles the round.
-	// Its cause is the core's own word for a merge-state read (Step.lean CauseMergeState). The event
-	// is keyed by the read itself, its answer at its own time (readAt), so two reads of one head that
-	// answer differently are two events, and only a redelivery of the same read applies once.
+	// Distinct reads of the same head can answer differently. Key the observation by its answer
+	// and source time so that only redelivery of the same read applies once.
 	kind := fmt.Sprintf("merge_state:%s/%s/%s", fact.MergeState, fact.Mergeable, fact.HeadChecks)
-	return intake.Result{}, e.raisePullRequest(ctx, tx, s, kind, *pr, false, headMove{}, causeMergeState, readAt)
+	return intake.Result{}, e.raisePullRequest(ctx, tx, s, kind, *pr, false, headMove{}, coreworkflow.CauseMergeState, readAt)
 }
 
 // settledChecks is what the CI settlement standing for the pull request's head says: the head it
@@ -594,11 +585,9 @@ func (v settledView) changesOnlySkippedRuns(told settledView) bool {
 	return skipped
 }
 
-// headChecks is every check run GitHub reported on the pull request's current head with what that
-// run concluded, in name order; "" when the record holds none. The core's stuck-review notice
-// names these checks. A settlement can stand for the current head while reporting runs on an
-// older head. GitHub weighs only checks on the current head, so a required check that did not
-// run there is absent.
+// headChecks lists the current head's reported check runs and their conclusions in name order,
+// or "" when none was reported. The core's stuck notice uses this list rather than the
+// settlement's, which can still hold results for a commit below the current head.
 //
 // Each run is named by the word GitHub gave it where the settlement carried one, and by its
 // conclusion where it did not (shownAs), and where any run is named skipped the line says once,
@@ -937,13 +926,8 @@ func (e *Engine) CommentReviews() bool {
 	return e.cfg.CommentReviews
 }
 
-// review hands the workflow core a submitted review of a pull request, decoded and decided nothing
-// of (LEGION's Q5; INFRA-3570 S3): the core alone judges who decides, of which run, and what, takes
-// back a dismissed decision, writes each decision and the reviewed commit, and settles the round
-// (reviewOn, decideEach, roundAfter). The engine reads only what the core cannot: the daemon's
-// record of a review the review App submitted for a role (attachSubmittedReview: its claim, its
-// entry and the head it was posted at), whether the review App wrote it, and the pull request's
-// base. A review of a pull request no issue holds is passed over.
+// The record supplies the claim, entry and posted head of a review submitted by the daemon.
+// GitHub can rewrite the review's commit_id to name a head the reviewer never read.
 func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestReview) (intake.Result, error) {
 	if err := e.attachSubmittedReview(ctx, tx, &fact); err != nil {
 		return intake.Result{}, err
@@ -956,9 +940,8 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	// The core models no join, so a review of a task at a join that holds its reviewer's step is not
-	// the core's: it decides nothing at S3's head, but for the failure on main main's engine told
-	// there (joinedRejectionOnMain), until JoinsSmall moves the join into the core.
+	// Production plans refuse joins. The core has no joined-round state, so legacy joined
+	// records can only tell the reviewer that a failure is on main.
 	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
 		return intake.Result{}, e.joinedRejectionOnMain(ctx, tx, s, *pr, fact, joined)
 	}
@@ -1019,8 +1002,7 @@ func (e *Engine) reviewHead(review intake.PullRequestReview) string {
 	return review.CommitID
 }
 
-// The fact that wrote a review-stuck notice, its summary: the cause the workflow core's widened
-// pull_request event carries (INFRA-3570 S3), which a notice of the round it settles names.
+// Summaries carried by observations that name their own cause.
 const (
 	byMerge = "the pull request's merge"
 	// byRetry is the operator's retry of a reviewer's step, which hands the workflow core its round
@@ -1031,29 +1013,13 @@ const (
 	byClose = "a close of the pull request at a new head"
 )
 
-// causeMergeState is the workflow core's cause of a merge-state read (the copy's CauseMergeState),
-// at which its review round ends a deferred technical read (roundAfter); causeMergeStateUnread,
-// causeDraft and causePush are its causes of a failed read, of a change of the draft flag alone and
-// of a push to the branch. The core names each one's notice in its own words, and at implementing
-// none is the gate's event (roundOnly).
-const (
-	causeMergeState       = "merge_state"
-	causeMergeStateUnread = "merge_state_unread"
-	causePush             = "push"
-)
-
-// roundChanged hands the workflow core a change of pr that its review round reads (the widened
-// pull_request event, INFRA-3570 S3) with by, the fact's summary, as its cause, at the engine's clock
-// (raisePullRequest, which a batch of one fact's observations holds back): the core alone settles
-// the round of s's task, and the approval. pr is the task's own pull request or a linked one of s's
-// issue, as the fact wrote it.
+// roundChanged hands the core an observation of pr, after the fact's writes or at the end of
+// their batch. Use this for facts without an observation time of their own.
 func (e *Engine) roundChanged(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, by string) error {
 	return e.raisePullRequest(ctx, tx, s, kind, pr, false, headMove{}, by, e.Now())
 }
 
-// mergeStateUnread hands the workflow core a failed GitHub read of the merge state of the head the
-// record holds (roundChanged, causeMergeStateUnread). The failure gives no merge decision. A failed
-// read of a closed pull request or of another head is passed over.
+// A failed read names no merge decision. Ignore failures for a closed pull request or an old head.
 func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMergeStateUnread) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != fact.HeadSHA {
@@ -1063,7 +1029,7 @@ func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.roundChanged(ctx, tx, s, "merge_state_unread", *pr, causeMergeStateUnread)
+	return intake.Result{}, e.roundChanged(ctx, tx, s, "merge_state_unread", *pr, coreworkflow.CauseMergeStateUnread)
 }
 
 // mergesInRound excludes linked drafts, but keeps the task's own pull request.

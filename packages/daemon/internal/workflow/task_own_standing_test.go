@@ -193,7 +193,7 @@ func TestADeferredReviewOfATaskAheadOfAnotherExpires(t *testing.T) {
 	}
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: agentClaim(t, "LEGION-208", "rev-b"),
 		StepTask: "b", StepPlace: 3, Entry: 1, CompletedAt: engine.now().Add(-30 * time.Minute),
-		HandoffRecord: "review-b", HandoffVersion: 1, Decision: &record.ReviewDecision{
+		HandoffCommit: ownTaskHeadB, HandoffRecord: "review-b", HandoffVersion: 1, Decision: &record.ReviewDecision{
 			DeferredStuck: &record.DeferredReviewStuck{Repo: "sjawhar/legion", Number: 45, Head: ownTaskHeadB, HandoffRecord: "review-b", HandoffVersion: 1}}})
 	migrateLegacyTechnicalReads(t, pool)
 	if applied := heldReleaseDuePoints(t, pool, engine, "LEGION-208"); len(applied) != 1 ||
@@ -260,7 +260,7 @@ func TestADeferredReviewOfATaskHeldFromReviewingOutlivesTheHold(t *testing.T) {
 			engine, release := tc.seed(t, pool)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleReviewer),
 				StepTask: tc.task, StepPlace: tc.place, Entry: 1, CompletedAt: engine.now().Add(-30 * time.Minute),
-				HandoffRecord: "review-held", HandoffVersion: 1, Decision: &record.ReviewDecision{
+				HandoffCommit: tc.head, HandoffRecord: "review-held", HandoffVersion: 1, Decision: &record.ReviewDecision{
 					DeferredStuck: &record.DeferredReviewStuck{Repo: "sjawhar/legion", Number: tc.number, Head: tc.head, HandoffRecord: "review-held", HandoffVersion: 1}}})
 			migrateLegacyTechnicalReads(t, pool)
 			if applied := heldReleaseDuePoints(t, pool, engine, "LEGION-208"); len(applied) != 1 {

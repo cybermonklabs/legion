@@ -162,6 +162,11 @@ func techreadSequences() []sequence {
 		s.Rows = append(s.Rows, reviewerBefore)
 		s.LastEffect = 7
 	})
+	roundOpen := with(trConflicting(), func(s *State) {
+		s.Tasks[0].Round = 2
+		s.TechnicalReads = []WorkPoint{{Kind: "technical_read", Subject: "LEG-7/b/4/technical-read", Episode: 3}}
+		s.LastEffect = 3
+	})
 	unserved := trCriticReport("c0ffee")
 	unserved.Entry = 0
 	emptied := with(trReviewStep(false), func(s *State) { s.Runs[1].Given = false })
@@ -199,11 +204,30 @@ func techreadSequences() []sequence {
 			},
 		},
 		{
+			name:    "a technical read and a stale point's withdrawal precede the answered round close",
+			control: "the deferred report skips the prior round's close, or the close precedes other effects",
+			start:   roundOpen,
+			steps: []step{
+				{NewReport(200, reviewerReport()), with(trReviewed(roundOpen, 8), func(s *State) {
+					s.Tasks[0].Round = 0
+					s.TechnicalReads = nil
+					s.Rows[3].Decision.Deferred = trDeferred()
+					s.Rows[3].Decision.Deferred.Episode = 5
+				}), []Effect{closeStep(4, reviewerSubject, 1, core.Advanced),
+					{ID: 5, Kind: EffectOpen, Open: core.Open{Kind: "technical_read", Subject: "LEG-7/a/4/technical-read",
+						Episode: 5, Owner: owner, WorkLimit: "technical_read"}},
+					trRead(6),
+					{ID: 7, Kind: EffectMoot, Moot: core.Moot{Kind: "technical_read", Subject: "LEG-7/b/4/technical-read",
+						Episode: 3, By: core.NoLongerWanted}},
+					roundAnswered(8, "a", 2)}},
+			},
+		},
+		{
 			name:    "a merge forward owed for the conflicting head owes no read",
 			control: "technicalReadOwed reads no merge forward",
 			start:   mergeOwed,
 			steps: []step{
-				{NewReport(200, reviewerReport()), rounded(trReviewed(mergeOwed, 3), "a", 3), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), roundAsked(3, "a", 4)}},
+				{NewReport(200, reviewerReport()), rounded(trReviewed(mergeOwed, 3), "a", 3), []Effect{closeStep(2, reviewerSubject, 1, core.Advanced), roundAsked(3, "a")}},
 			},
 		},
 		{
@@ -216,7 +240,7 @@ func techreadSequences() []sequence {
 				}), "a", 4), []Effect{
 					closeStep(2, reviewerSubject, 1, core.Advanced),
 					stuckNotice(3, "the reviewer completed its round on pull request acme/widgets#42 with no review that decides it: only an APPROVE of head h2"+undecidedSuffix, reviewerTopic),
-					roundAsked(4, "a", 4),
+					roundAsked(4, "a"),
 				}},
 			},
 		},

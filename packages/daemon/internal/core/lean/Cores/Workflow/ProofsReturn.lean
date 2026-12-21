@@ -340,23 +340,23 @@ theorem holdRetro_shape (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   all_goals try simp only [Id.run_pure]
   all_goals write_shape WriteShape.refl st ti t
 
-theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    WriteShape st (awaitChildren st ti t mb c ended) ti t := by
+theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (ended : Notice) : WriteShape st (awaitChildren st ti t mb c reason ended) ti t := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
   all_goals try simp only [Id.run_pure]
   all_goals write_shape WriteShape.refl st ti t
 
-theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    WriteShape st (holdsStart st t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
+theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
+    WriteShape st (holdsStart st t mb c reason ended).2 (taskIndex st.s.tasks t.id).1 t := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
   all_goals try simp only [Id.run_pure]
   all_goals first
     | exact holdRetro_shape _ _ _ _ _
-    | exact awaitChildren_shape _ _ _ _ _ _
+    | exact awaitChildren_shape _ _ _ _ _ _ _
     | write_shape WriteShape.refl st (taskIndex st.s.tasks t.id).1 t
 
 /-- What `enter st t` writes: at most the task at `taskIndex` of `t`'s id, which keeps `t`'s id,
@@ -477,6 +477,14 @@ theorem WriteShape.keepTasks {st q X : Stepping} {k j : Nat} {t u : Task} (h : W
   obtain ⟨h1, h2, h3, n, h4⟩ := h
   exact ⟨a.trans h1, b.trans h2, h3, n ++ m, by rw [e, h4, List.append_assoc]⟩
 
+/-- A state written from `q` with its running agents changed, whose tasks are put back to `q`'s, keeps what `q` kept. -/
+theorem WriteShape.keepTasksRa {st q X : Stepping} {k j : Nat} {t u : Task} {ra : List AgentOccupant}
+    (h : WriteShape st q k t) (hx : WriteShape { q with s.runningAgents := ra } X j u) :
+    WriteShape st { X with s.tasks := q.s.tasks } k t := by
+  obtain ⟨a, b, -, m, e⟩ := hx
+  obtain ⟨h1, h2, h3, n, h4⟩ := h
+  exact ⟨a.trans h1, b.trans h2, h3, n ++ m, by rw [e]; dsimp only; rw [h4, List.append_assoc]⟩
+
 /-- S3: the rerun of a stale step keeps every task as it stood. -/
 theorem WriteShape.oweRerun {st q : Stepping} {k : Nat} {t : Task} (h : WriteShape st q k t) (ti : Nat)
     (why : String) : WriteShape st (Workflow.oweRerun q ti why) k t := by
@@ -485,7 +493,9 @@ theorem WriteShape.oweRerun {st q : Stepping} {k : Nat} {t : Task} (h : WriteSha
   split
   · exact h
   · split
-    · exact WriteShape.keepTasks h (rerunStart_shape _ _ _ _ _)
+    · obtain ⟨ra, hr⟩ := forgetRunningAgent_eq q (q.s.tasks.getD ti default).id
+      rw [hr]
+      exact WriteShape.keepTasksRa h (rerunStart_shape _ _ _ _ _)
     · exact h
 
 /-- S3: telling the merger writes no task. -/
@@ -514,12 +524,13 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
           (taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id).1
           (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default)) := by
   obtain ⟨ra, hf⟩ := forgetRunningAgent_eq st t.id
-  have h : WriteShape st (holdsStart (forgetRunningAgent st t.id) t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
+  have h : WriteShape st (holdsStart (forgetRunningAgent st t.id) t mb c reason ended).2
+      (taskIndex st.s.tasks t.id).1 t := by
     rw [hf]
-    exact holdsStart_shape _ t mb c ended
+    exact holdsStart_shape _ t mb c reason ended
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = r at h ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = r at h ⊢
   have hidx := EnterShape.index h
   obtain ⟨b, st'⟩ := r
   refine ⟨st', h, hidx, ?_⟩
@@ -593,8 +604,8 @@ theorem takeMerge_attests (q : Stepping) (t : Task) (step : LineStep) (claim : S
   repeat' split
   all_goals simp only [emit_attests, tellEnded_attests]
 
-theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
-    (holdsStart st t mb c ended).2.s.attests = st.s.attests := by
+theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
+    (holdsStart st t mb c reason ended).2.s.attests = st.s.attests := by
   unfold holdsStart holdRetro awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
@@ -658,7 +669,7 @@ theorem oweRerun_attests (q : Stepping) (ti : Nat) (why : String) : (oweRerun q 
   split
   · rfl
   · split
-    · exact rerunStart_attests _ _ _ _ _
+    · exact (rerunStart_attests _ _ _ _ _).trans (forgetRunningAgent_attests _ _)
     · rfl
 
 theorem afterEntry_attests (q : Stepping) (u : Task) (step : LineStep) :
@@ -671,11 +682,11 @@ theorem afterEntry_attests (q : Stepping) (u : Task) (step : LineStep) :
 set_option backward.split false in
 theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     (enter st t mb c reason n).s.attests = st.s.attests := by
-  have h := holdsStart_attests (forgetRunningAgent st t.id) t mb c n
+  have h := holdsStart_attests (forgetRunningAgent st t.id) t mb c reason n
   rw [forgetRunningAgent_attests] at h
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = r at h ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason n = r at h ⊢
   obtain ⟨b, st'⟩ := r
   cases b <;> dsimp only [Id.run, pure, bind] at h ⊢
   · rw [← h]
