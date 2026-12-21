@@ -92,7 +92,6 @@ import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-la
 import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
-import { markEndedByReader } from "./reader-ends";
 import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
@@ -839,17 +838,10 @@ export function useAskAnswerForm({
     setQuestionChoice(false);
     setChanging(true);
   };
-  /** The open change's own mark in `answer-changes.ts`, set while the change is open. */
-  const changeMark = useRef<symbol | null>(null);
   // Cancelling leaves the recorded answer where it was recorded: the box's words fall back to the
-  // draft that stood before the change, which is empty on a card the reader only read. A row the
-  // Inbox kept only for this change goes with it, by this press (`markEndedByReader`), in the
-  // commit that closes the change: the keep ends here, not in the effect's cleanup a commit later,
-  // so the Inbox reads the row as gone in the commit that takes Cancel away.
+  // draft that stood before the change, which is empty on a card the reader only read.
   const cancelChanging = () => {
     replacing.current = undefined;
-    markEndedByReader(ask.id);
-    if (changeMark.current !== null) markAnswerChange(ask.id, changeMark.current, false);
     mutation.reset();
     setChanging(false);
     setCancelled(true);
@@ -884,12 +876,8 @@ export function useAskAnswerForm({
   useEffect(() => {
     if (!changing) return;
     const form = Symbol(ask.id);
-    changeMark.current = form;
     markAnswerChange(ask.id, form, true);
-    return () => {
-      markAnswerChange(ask.id, form, false);
-      if (changeMark.current === form) changeMark.current = null;
-    };
+    return () => markAnswerChange(ask.id, form, false);
   }, [ask.id, changing]);
   const hasOptions = (displayedAsk.options ?? []).length > 0;
   const isApproval = displayedAsk.kind === "approval";
@@ -898,18 +886,8 @@ export function useAskAnswerForm({
   const answerPending = inboxHold?.pending ?? mutation.isPending;
   const answerWriting = inboxHold?.writing ?? mutation.isPending;
   // The hold keeps the hand-off of the press live as long, so a form that leaves with its row
-  // hands the focus on as the press's doing (`causedByReader`). A form drawn again attaches to
-  // the Inbox a commit after its first draw (`inInbox`), so an answer already out then would look
-  // like one that began there: it holds no press (`answerOutAtAttach`), as a control first drawn
-  // while its write is out holds none (`useHeldThroughAnswer`).
-  const answerHeld = mutation.variables?.ask.id === ask.id && answerPending;
-  const answerOutAtAttach = useRef(false);
-  if (answerHeld && !inInbox) answerOutAtAttach.current = true;
-  const answerHoldOn = useHeldThroughAnswer(
-    inInbox && answerHeld,
-    answerOutAtAttach.current ? null : undefined
-  );
-  if (!answerHeld && !answerHoldOn) answerOutAtAttach.current = false;
+  // hands the focus on as the press's doing (`causedByReader`).
+  useHeldThroughAnswer(inInbox && mutation.variables?.ask.id === ask.id && answerPending);
   const answerOut = answerWriting || mutation.keptPending;
   const questionBackOut = clarification.isPending || clarification.keptPending;
   // Holds the form while its own press or any kept answer/question back of this ask is out, so a
