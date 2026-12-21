@@ -1,5 +1,7 @@
 go packages/envoy/internal/cistore ^TestADispatchVerificationRunOfItsAppIsMarked$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestADispatchVerificationRunOfAnotherAppIsDropped$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestARecordOfAMarkedVerificationRunAloneCarriesNothing$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt$/^a_marked_verification_run_does_not_hold_a_head_with_a_queued_suite$ packages/envoy/internal/cistore/held_head_test.go
 go packages/envoy/internal/cistore ^TestDroppedVerificationLogRemembersOnlyRecentRuns$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestTheReconcileWriterDropsAVerificationRunOfAnotherApp$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestTheReconcileWriterMarksANewVerificationRunOfItsApp$ packages/envoy/internal/cistore/verification_run_test.go
@@ -18,5 +20,6 @@ go packages/envoy/cmd/dispatch ^TestEverySettingReachesItsReader$/^ENVOY_VERIFIC
 go packages/envoy/internal/contracts ^TestParseVerificationAppIDs$ packages/envoy/internal/contracts/verification_apps_test.go
 go packages/envoy/cmd/dispatch ^TestTheCIReconcilerGetsTheVerificationApps$ packages/envoy/cmd/dispatch/ci_reconcile_test.go
 go packages/envoy/infra/gcp ^TestDispatchRendersTheVerificationAppIds$ packages/envoy/infra/gcp/dispatch_merge_window_test.go
+go packages/envoy/infra/gcp ^TestDispatchRefusesMalformedVerificationAppIds$ packages/envoy/infra/gcp/dispatch_merge_window_test.go
 go packages/envoy/infra/gcp ^TestDispatchRefusesAnNKeySeedInAPlainInput$/^a_seed_in_a_verification_App_ID$ packages/envoy/infra/gcp/dispatch_test.go
 go packages/envoy/infra/gcp ^TestDispatchClusterOnlyRefusesEveryDispatchInput$/^verificationAppIds$ packages/envoy/infra/gcp/dispatch_cluster_only_test.go

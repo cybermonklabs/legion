@@ -2806,6 +2806,11 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchVerificationRepos(args.VerificationRepos, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
+	for i, id := range args.VerificationAppIds {
+		if !contracts.IsGithubAppID(id) {
+			return dispatchSettings{}, core.InputErrorf("verificationAppIds", "verificationAppIds[%d] %q is not a GitHub App id: a whole number above 0, with no leading zero", i, id)
+		}
+	}
 	if err := refuseDispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}

@@ -1437,7 +1437,7 @@ Dispatch lowercases the names and ignores duplicates.
 | Input | Default | What it is |
 | --- | --- | --- |
 | `verificationRepos` | Empty list | Entries such as `acme/widgets=WIDG`, where `WIDG` is the Dispatch project key for pull requests that no issue owns. Each repository must be in `mergeWindowRepos`, ignoring case. The component renders `DISPATCH_VERIFICATION_REPOS` in input order, separated by commas, and omits it for an empty list. Dispatch uses the first entry for a repository and writes no verification check for repositories not listed. |
-| `verificationAppIds` | Empty list | GitHub App IDs allowed to post `Dispatch verification`. The component joins the IDs in input order as `ENVOY_VERIFICATION_APP_ID` and omits it for an empty list. Set the same list on the listener. |
+| `verificationAppIds` | Empty list | GitHub App IDs allowed to post `Dispatch verification`. The component rejects malformed entries in preview. Each ID must be a positive whole number without leading zeros. The component joins the IDs in input order as `ENVOY_VERIFICATION_APP_ID` and omits it for an empty list. Set the same list on the listener. |
 
 Dispatch checks both lists at startup. `clusterOnly` refuses either nonempty list.
 

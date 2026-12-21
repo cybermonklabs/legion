@@ -113,12 +113,12 @@ type Check struct {
 	// a Dispatch of an earlier release drops it at its next write of the record.
 	AppID string `json:"app_id,omitempty"`
 	// MergeWindow says the listener first wrote this run with the merge window's mark
-	// (mergeWindowRun, WithMergeWindowApp). The run is named contracts.MergeWindowCheck and its
-	// App matches that setting. The snapshot (Hash) leaves a marked run out.
+	// (mergeWindowRun, WithMergeWindowApp). The run is named contracts.MergeWindowCheck or
+	// contracts.MergeOrderCheck, and its App matches that setting. The snapshot (Hash) leaves it out.
 	// Every later write of the same CheckRunID keeps the stored mark, including an unmarked run.
-	// A Writer never first marks a run. A window run it discovers after a lost webhook is ordinary
-	// and can re-arm the head once. An earlier-release writer drops the mark, after which the same
-	// run remains ordinary even when a configured listener writes it again.
+	// A Writer never first marks a window run. A window run it discovers after a lost webhook is
+	// ordinary and can re-arm the head once. An earlier-release writer drops the mark, after which
+	// the same run remains ordinary even when a configured listener writes it again.
 	MergeWindow bool `json:"merge_window,omitempty"`
 	// MergeBot says the listener first wrote this run with the merge bot's mark (mergeBotRun,
 	// WithMergeBotApp): the run is named contracts.MergeBotCheck and its App matches that setting.
@@ -588,8 +588,8 @@ type Store struct {
 	// before it publishes the head's settlement (WithVerify, verify.go). Off, it publishes as
 	// soon as it holds the claim, as every listener before ENVOY_CI_VERIFY did.
 	verify bool
-	// mergeWindowApp is the GitHub App whose run named contracts.MergeWindowCheck the listener
-	// marks as the merge window's own (WithMergeWindowApp, applyCheckRun).
+	// mergeWindowApp is the GitHub App whose runs named contracts.MergeWindowCheck or
+	// contracts.MergeOrderCheck the listener marks as the merge window's own.
 	// It is empty in every Writer and in a listener configured to mark no run.
 	mergeWindowApp string
 	// mergeBotApp is the GitHub App whose run named contracts.MergeBotCheck the listener marks as
@@ -681,12 +681,9 @@ func WithVerify(on bool) Option {
 	}
 }
 
-// WithMergeWindowApp names the GitHub App that posts the merge window's own check run
-// (ENVOY_MERGE_WINDOW_APP_ID): a run named contracts.MergeWindowCheck that this App posted is
-// written into the head's record marked (Check.MergeWindow), unless the record already holds the
-// same run, which keeps the mark it holds, and while the head's settlement waits on its verify
-// answer it takes no claim away and starts no verify request (applyCheckRun). Empty, the default,
-// counts no run as the merge window's, so every run re-arms as it always did.
+// WithMergeWindowApp names the GitHub App that posts contracts.MergeWindowCheck and
+// contracts.MergeOrderCheck. A mark keeps a verified snapshot unless the run replaces an
+// ordinary run of that name. Empty, the default, marks no new window runs.
 func WithMergeWindowApp(id string) Option {
 	return func(o *openOpts) { o.mergeWindowApp = id }
 }
@@ -928,9 +925,9 @@ func (s *Store) marked(source writeSource, mutate func(*State) bool) func(*State
 type Carriage struct {
 	// Carried says the head is carried on with no one reading GitHub for it again. Of one record
 	// it is that record's own rule (carries): the record overflowed, or a webhook marked it and it
-	// holds a check run or a suite that holds the head. From CarriesHead it is the effective
-	// answer: a record carries the head, unless the head's records folded together (MergeStates)
-	// wait on an end (waitsOnAnEnd) and none of them is a marked record that itself waits on one.
+	// holds a check run other than marked Dispatch verification, or a suite that holds the head.
+	// From CarriesHead it is the effective answer: a record carries the head, unless the records
+	// folded together (MergeStates) wait on an end and none is a marked record that itself waits on one.
 	// A stopped record is not carried.
 	Carried bool
 	// Overflowed says a record overflowed (State.Overflowed), which no read mends.
@@ -950,16 +947,13 @@ type Carriage struct {
 	Stream int64
 }
 
-// CarriesHead answers what the bucket's records of one head say (Carriage). A record carries the
-// head on by itself when a webhook has written it (State.Webhook) and it holds a check run, whose
-// head settles once its runs are terminal and, while one is not, has the listener ask for a read
-// of the head (read requests), or a suite that holds it (suiteHolds), which has the listener ask
-// for reads too, and when it overflowed. A record of commit statuses alone, or of finished suites
-// with no check run, carries nothing: no settlement comes of it and the listener asks no read of
-// it. Neither does a record without the webhook mark, which may be one only Dispatch's reads
-// change.
+// CarriesHead answers what the bucket's records of one head say (Carriage). An overflowed record
+// carries the head because no read repairs it. Otherwise, a webhook must have written the record,
+// and the record must hold a CI run other than marked Dispatch verification or a suite that holds
+// the head. The listener then settles the head or asks Dispatch to read it. A record with only
+// statuses, finished suites, or marked Dispatch verification still needs the reconcile to find CI.
 //
-// Nor does a stopped record (stoppedAt), whatever it holds: no listener claims the head while the
+// A stopped record (stoppedAt) does not carry its head, whatever it holds. No listener claims it while the
 // stop lasts, which may be for good, so a head whose pull request is open at it again would wait
 // for a new observation. CarriesHead answers it as stopped, with the values a clear of the stop
 // is guarded on and the stream they were read in, so the reader that reads the head again can
@@ -1209,7 +1203,8 @@ func (w *Writer) MaxAge() (time.Duration, error) {
 }
 
 // carries reports whether st carries its head on by itself (Writer.CarriesHead): it overflowed,
-// which no read mends, or it holds the webhook mark and a check run or a suite that holds it.
+// which no read mends, or a webhook wrote it and it holds a check other than marked Dispatch
+// verification or a suite that holds it. A verification-only record needs the reconcile to find its CI.
 func carries(st State) bool {
 	if st.Overflowed {
 		return true
@@ -1217,8 +1212,10 @@ func carries(st State) bool {
 	if !st.Webhook {
 		return false
 	}
-	if len(st.Checks) > 0 {
-		return true
+	for _, check := range st.Checks {
+		if !check.Verification {
+			return true
+		}
 	}
 	for _, suite := range st.Suites {
 		if suiteHolds(suite) {
@@ -1559,8 +1556,9 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 // Record folds one check observation of a webhook into the per-commit state via CAS, waiting for
 // it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
 // the error alone, which is the shape webhook.CIRecorder takes and all the webhook handler has a
-// use for. A write that first marks a run the merge bot's (mergeBotRun) logs mergeBotRunMarked
-// with the head and the run's id, so an operator can see which runs no settlement waits on.
+// use for. With verification Apps configured, another App's Dispatch verification run is dropped
+// unwritten, with one log per recent run ID. A first verification mark logs
+// "dispatch verification run marked" with the head and run ID, as mergeBotRunMarked does.
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) error {
 	verification := s.verificationRun(observation)
 	if s.foreignVerificationRun(observation) {
@@ -1903,9 +1901,9 @@ func (s *Store) mergeBotRun(observation contracts.CIObservation) bool {
 	return s.mergeBotApp != "" && observation.CheckName == contracts.MergeBotCheck && observation.AppID == s.mergeBotApp
 }
 
-// mergeWindowRun reports whether the listener may first mark observation as the window's run:
-// its name is contracts.MergeWindowCheck and its App matches WithMergeWindowApp.
-// The name alone proves nothing. A Writer or a listener given no App marks no new run.
+// mergeWindowRun reports whether the listener may first mark a window run. The name alone is
+// not enough: contracts.MergeWindowCheck or contracts.MergeOrderCheck must come from the
+// App named by WithMergeWindowApp. A Writer or a listener with no such App marks neither run.
 func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {
 	return s.mergeWindowApp != "" && observation.AppID == s.mergeWindowApp &&
 		(observation.CheckName == contracts.MergeWindowCheck || observation.CheckName == contracts.MergeOrderCheck)
@@ -2665,7 +2663,8 @@ func sameSettlementWakeRuns(a, b State) bool {
 }
 
 // resettles reports whether hash is the verified snapshot retained in State.SettledHash.
-// A marked merge-window run can re-arm a settled record without changing that snapshot.
+// A marked window run, a new completed marked Dispatch verification run, or a change to its
+// conclusion can re-arm a settled record without changing that snapshot.
 // The next settlement then needs no verify request of its own.
 // An unverified publication establishes no SettledHash, and every ordinary CI change clears it.
 func resettles(settledHash, hash string) bool {

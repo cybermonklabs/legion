@@ -642,7 +642,7 @@ func (line owedLine) headFields() []slog.Attr {
 // logHeld logs `checks held a head`, the line that names what holds a head, owed as line, from st,
 // the record line's row was made from: the head and its holds (headFields: overflowed, no schema --
 // a head-gated listener's leftover, legacy -- and a claim held, the holds Hash does not take); the
-// check count; each check that is not terminal as name:status (sorted, the first heldRunningNamed,
+// check count; each check that can still hold the head as name:status (sorted, the first heldRunningNamed,
 // and running_count); each suite that holds it (suiteHolds), sorted by id, as `<id> app=<app id>
 // status=<status>`, with ` conclusion=<conclusion>` after every one that has a conclusion, whatever
 // its status, so a workflow run waiting for approval reads `status=waiting
@@ -652,6 +652,9 @@ func (line owedLine) headFields() []slog.Attr {
 func logHeld(logger *logging.Logger, line owedLine, st State) {
 	running := make([]string, 0)
 	for name, check := range st.Checks {
+		if check.Verification {
+			continue
+		}
 		switch classify(check) {
 		case catRunning, catQueued:
 			if check.Name != "" {

@@ -165,7 +165,23 @@ A page built before the type existed reads it as an unknown event and offers a r
 
 `notifications.github.{owner}.{repo}.pr.{number}.checks` publishes once a commit of the pull request has its recorded checks and suites settle after the quiet period, whether or not that commit is still the head. The payload's `sha` names the commit, and a consumer decides which commit a settlement stands for.
 
-The payload's `check_runs` names the latest run of each check that has a run id, as `{name, id, conclusion, app_id}`, sorted by name. `conclusion` is GitHub's own word for that run (`success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `startup_failure` or `stale`), passed on as GitHub gave it, a word GitHub adds later included; `fixtures/checks-settlement/listener-rules.json` holds one, `a_conclusion_github_adds_later`. It is left out where the listener's record holds no word for the run, and a listener of an earlier release sends it for no run. `app_id` is the id of the GitHub App that posted the run, a number, as a base branch's rules name a required check's App (`integration_id`). It is left out where the listener's record names no App for the run, a listener of an earlier release sends it for no run, and the snapshot does not include it. A consumer shows a check by its word and decides by the groups, not by the word: the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped` are the listener's rule, so a word a consumer does not know still lands in one group, and a completed run whose word the listener does not know is in `failed`. `skipped` names each check whose run GitHub concluded `skipped` or `neutral`, neither of which proves a pass: a `skipped` run ran nothing on the commit, and a `neutral` run ran and proved nothing, so a consumer that names them apart reads the word. A listener of an earlier release puts a `neutral` run in `passed`.
+The payload's `check_runs` names the latest run of each check that has a run ID, as `{name, id, conclusion, app_id}`, sorted by name.
+`conclusion` is GitHub's own word for that run (`success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `startup_failure` or `stale`).
+The listener preserves even new values from GitHub, as the `a_conclusion_github_adds_later` case in [`listener-rules.json`](fixtures/checks-settlement/listener-rules.json) shows.
+The listener omits it when GitHub has not supplied a conclusion.
+`app_id` is the numeric ID of the GitHub App that posted the run, like the `integration_id` in a branch rule.
+The listener omits it when the record has no App ID for that run.
+It is not part of the snapshot.
+
+For CI checks, show the conclusion but decide by the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped`.
+A concluded CI run with an unrecognized conclusion is in `failed`.
+The `skipped` group contains `skipped` and `neutral`, neither of which proves a pass.
+Read the conclusion to distinguish a `skipped` run, which ran nothing, from a `neutral` run, which ran but proved nothing.
+An earlier listener may put a `neutral` run in `passed`.
+
+A `Dispatch verification` run marked as Dispatch's own through `ENVOY_VERIFICATION_APP_ID` stays in `check_runs` with its GitHub conclusion.
+It does not appear in any group or in `failing_checks`.
+To display or interpret this run, read its own conclusion, as in [`fixtures/checks-settlement/dispatch-verification-marked.json`](fixtures/checks-settlement/dispatch-verification-marked.json).
 
 The payload's `concluded_runs` names each check whose latest run GitHub concluded exactly `skipped` while an older run of the same name (a lower id) concluded otherwise, as `{name, id, conclusion, group}` of the newest such older run, sorted by name. A workflow run of the `pull_request` event can skip a job that a `workflow_dispatch` run of the same commit runs, and the skipped job's check run can have the higher id, so `check_runs` and the groups name the skipped run and say nothing of the dispatched run's result. `conclusion` is GitHub's word for that older run, and `group` is the group the listener's rule puts that run in: `passed`, `failed`, `cancelled`, or `skipped` for a `neutral` run. A consumer decides by `group`, as it decides by the groups, not by the word. A `neutral` run is not skipped here: a check whose latest run is `neutral` has no entry, and a `neutral` older run under a `skipped` one is an entry in the group `skipped`. `check_runs`, the groups and `failing_checks` are the same with the field and without it. The field is left out when no check has such a run; `fixtures/checks-settlement/failed-run-under-skipped-run.json` holds a settlement with it. A consumer of an earlier release ignores the field and decides as before, and a listener of an earlier release sends it for no check.
 

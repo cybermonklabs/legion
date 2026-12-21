@@ -1898,9 +1898,9 @@ func main() {
 		}
 		mergeWindowApp := webhookCfg.GitHub.MergeWindowAppID
 		if mergeWindowApp != "" {
-			logger.Info(webhook.MergeWindowAppEnvVar+" set: a merge-window check run of this App is the merge window's own, and takes no claim away from a head that waits on its verify answer", slog.String("app_id", mergeWindowApp))
+			logger.Info(webhook.MergeWindowAppEnvVar+" set: a merge-window or Legion merge order check run of this App is the merge window's own, and takes no claim away from a head that waits on its verify answer", slog.String("app_id", mergeWindowApp))
 		} else {
-			logger.Info(webhook.MergeWindowAppEnvVar + " unset: a merge-window check run re-arms a head's CI record as any other run does")
+			logger.Info(webhook.MergeWindowAppEnvVar + " unset: a new merge-window or Legion merge order check run counts as ordinary CI")
 		}
 		mergeBotApp := webhookCfg.GitHub.MergeBotAppID
 		if mergeBotApp != "" {

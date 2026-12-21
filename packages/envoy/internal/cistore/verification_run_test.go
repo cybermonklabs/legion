@@ -17,6 +17,41 @@ func verificationObservation(id uint64, status, conclusion, at, app string) cont
 	return run
 }
 
+func TestARecordOfAMarkedVerificationRunAloneCarriesNothing(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		apps    []string
+		run     contracts.CIObservation
+		carried bool
+	}{
+		{"marked verification", []string{windowApp}, verificationObservation(2, "completed", "failure", "2026-11-22T00:06:00Z", windowApp), false},
+		{"ordinary verification", nil, verificationObservation(2, "completed", "failure", "2026-11-22T00:06:00Z", windowApp), true},
+		{"ordinary CI", []string{windowApp}, recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z"), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			store := openStore(t, conn, WithVerificationApps(row.apps))
+			writer := dispatchWriter(t, conn)
+			if err := store.Record(t.Context(), row.run); err != nil {
+				t.Fatal(err)
+			}
+			st, _ := recordRunsStored(t, store)
+			if !st.Webhook || len(st.Checks) != 1 || uint64(st.Checks[row.run.CheckName].CheckRunID) != row.run.CheckRunID {
+				t.Fatalf("the listener did not write the webhook record: %+v", st)
+			}
+			carriage, err := writer.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
+			if err != nil || carriage.Carried != row.carried {
+				t.Errorf("CarriesHead = %+v (%v), want Carried=%v", carriage, err, row.carried)
+			}
+			got, err := writer.ReadHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
+			if err != nil || got.Carried != row.carried {
+				t.Errorf("ReadHead = %+v (%v), want Carried=%v", got, err, row.carried)
+			}
+		})
+	}
+}
+
 func claimVerificationHead(t *testing.T, options ...Option) *windowHead {
 	t.Helper()
 	h := claimWindowHead(t, windowApp, options...)

@@ -51,8 +51,8 @@ type GitHubWebhook struct {
 	// start that sets neither.
 	VerdictAppID string
 	// MergeWindowAppID is the merge window's App id, trimmed, from ENVOY_MERGE_WINDOW_APP_ID: the
-	// App that posts the `merge-window` check run, Dispatch's own App. Such a run of that App, when
-	// the listener writes it first, is marked the merge window's own in the CI record
+	// App that posts the `merge-window` and `Legion merge order` check runs, Dispatch's own App.
+	// A window run of that App, when the listener writes it first, is marked as the window's own
 	// (cistore.WithMergeWindowApp), and while a head's settlement waits on its verify answer it
 	// takes no claim away. Empty where the variable is unset or blank, where the listener marks no
 	// run. Only the listener may first mark a run; every writer preserves the stored mark for the
@@ -66,7 +66,10 @@ type GitHubWebhook struct {
 	// unset or blank, where the listener marks no run. Every writer preserves the stored mark for
 	// the same CheckRunID, as for MergeWindowAppID. A value that is not a GitHub App id refuses the
 	// start.
-	MergeBotAppID      string
+	MergeBotAppID string
+	// VerificationAppIDs lists the Apps allowed to post Dispatch verification.
+	// Unset or blank makes new runs ordinary CI. A malformed ID refuses startup.
+	// A later write of the same run preserves its stored mark regardless of this setting.
 	VerificationAppIDs []string
 	// RepositoryRenames is each repository GitHub renamed, as ENVOY_GITHUB_REPOSITORY_RENAMES
 	// configures it: the listener publishes a copy of every envelope of the current repository

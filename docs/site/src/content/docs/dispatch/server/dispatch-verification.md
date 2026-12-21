@@ -23,7 +23,8 @@ Use both App IDs during an App change.
 With the list set, the listener marks `Dispatch verification` runs from those Apps as Dispatch's own check.
 Dispatch applies the same rule when it recovers a run from GitHub.
 Both ignore runs of that name from other Apps.
-When the list is unset or blank, both handle the runs as ordinary continuous integration (CI).
+When the list is unset or blank, both handle new runs as ordinary continuous integration (CI).
+Every write of the same `CheckRunID` preserves its stored mark, including an absent mark, regardless of the setting.
 
 A marked run stays in `check_runs` with its conclusion but does not appear in any CI group.
 It cannot hold or fail CI settlement.

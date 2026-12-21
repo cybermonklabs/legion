@@ -1,0 +1,5 @@
+kind: Changed
+body: Keep marked Dispatch verification runs in settlement check_runs without counting them in the CI groups or failing_checks.
+time: 2026-12-21T07:51:24.955940793Z
+custom:
+    Issue: pr11426

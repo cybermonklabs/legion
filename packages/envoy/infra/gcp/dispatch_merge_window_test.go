@@ -221,6 +221,23 @@ func TestDispatchRendersTheVerificationAppIds(t *testing.T) {
 	}
 }
 
+func TestDispatchRefusesMalformedVerificationAppIds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, id, want string
+	}{
+		{"empty ID", "", `verificationAppIds[0] "" is not a GitHub App id`},
+		{"leading zero", "05341305", `verificationAppIds[0] "05341305" is not a GitHub App id`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["verificationAppIds"] = stringArray(row.id)
+			_, _, err := constructDispatch(t, inputs, true)
+			require.ErrorContains(t, err, row.want)
+		})
+	}
+}
+
 func TestDispatchRefusesAVerificationRepoOutsideTheWindow(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -24,12 +24,15 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A head is taken up only once its event is `cireconcile.UnreadGrace` old, so its own check-run webhooks can reach the listener first.
   Of the heads no pass has read, the newest event is taken first beside either listener, at most `cireconcile.UnreadPerPass` per pass.
   Beside a listener of the release before, where the process knows which listener ran recently, stamped heads are also taken up in the order described below.
-  For each, the pass asks the CI bucket whether the head's record carries it on by itself, which is no GitHub call (`cistore.Writer.CarriesHead`, which reads the head's record under every spelling of the repository's name that differs in case alone, within one `cistore.RecordWait`): a record a webhook marked (`webhook`, `cistore.State.Webhook`) that holds a check run, finished or not, or GitHub Actions' suite waiting for a person to approve its run (below).
+  For each, the pass asks the CI bucket whether a webhook wrote the head's record and it contains a check run other than marked `Dispatch verification`, or a suite that holds it.
+  This is not a GitHub call: `cistore.Writer.CarriesHead` reads the record under every spelling of the repository's name that differs in case alone, within one `cistore.RecordWait`.
   A record whose verify episode is stopped (`cistore.Carriage.Stopped`) carries nothing.
   Even where a record carries the head, the bucket answers that nothing carries it when the head's records, folded as the check states settler's reader folds them (`cistore.MergeStates`), hold a check run not finished or a suite that holds the head, and no record is a marked one that itself waits on such an end, the one kind the listener asks Dispatch to read (read requests, below): a marked record of a finished run beside an unmarked record of a newer run still running is such a head.
   Where it does, the pass stamps the row read at that commit: the record settles, or the listener holds it and asks Dispatch to read it (read requests, below).
-  Where it does not -- no record, one of commit statuses or finished suites alone, one no webhook has marked, a stopped verify episode, or records whose fold waits as above -- the pass reads the head from GitHub whole, records what it read, and asks the bucket again.
-  A pass therefore costs GitHub the heads whose record no webhook has marked or whose records' fold waits as above, and nothing for the rest, and a named-pull read for each stopped head it takes up (next item), plus the startup queries and reads of a process's first pass described below.
+  Otherwise the pass reads the head from GitHub whole, records what it read, and asks the bucket again.
+  This includes a record with only marked `Dispatch verification`, commit statuses or finished suites, a record no webhook has marked, a stopped verify episode, or records whose fold waits as above.
+  Carried heads cost no GitHub call in this pass.
+  A stopped head the pass takes up needs a named-pull read.
 
 - **What a read of a head writes.**
   A read whose writes all succeed and create the head's CI record or change its settlement snapshot logs one INFO line, `ci reconcile repaired a head's CI record`, with `repository`, `pr` and `sha` (`noteRepair`).
@@ -243,19 +246,28 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Only the App named by `DISPATCH_VERDICT_APP_ID` can contribute `tester` and `architect` check runs.
   If that setting is unset or blank, Dispatch reads the former name `DISPATCH_REVIEWER_APP_ID`.
   Only a suite whose App can hold a head is recorded, GitHub Actions' (App 15368) or one naming no App (`contracts.GithubSuiteCanHold`), as the listener records only those: another App's suite is no CI result, and written into a settled record it would re-arm it, so the head would be published a second time once the App's run completes its suite, as the merge window's App completes its own when it posts `merge-window`.
-  The App is the suite object's own `app.id` as GitHub answers it; every check run is still recorded, whatever its App.
+  The pass reads the App from the suite object's `app.id`.
   Like the listener, Dispatch excludes the verdict App's check suites and excludes `legion-verdict` check runs from every App.
   If neither setting names an App, the pass records no `tester` or `architect` runs and leaves out no App's suites by name.
   Set Dispatch and the listener to the same verdict App so both accept `tester` and `architect` check runs from the same App.
+  Set `ENVOY_VERIFICATION_APP_ID` to the same list on Dispatch and the listener.
+  When the list is set, both mark a new `Dispatch verification` run of a listed App and drop runs of that name from other Apps.
 
 - **CI record fields across releases.**
-  Each check keeps optional `app_id`, `merge_window` and `merge_bot` fields, a settlement claim keeps an optional `id`, and the record keeps optional `settled_hash`, the last published settlement's snapshot.
-  The writer takes a check's App from its observation and keeps its `merge_window` and `merge_bot` marks only while `check_run_id` is unchanged.
+  Each check keeps optional `app_id`, `merge_window`, `merge_bot` and `verification` fields.
+  A settlement claim keeps an optional `id`, and the record keeps an optional `settled_hash` for its last verified settlement.
+  The writer takes the App from its observation and preserves each stored mark for the same `check_run_id`, including an absent mark.
   A claim keeps its `id` while it stands.
-  A CI change that re-arms the head clears `settled_hash`, as does a change to an existing record's snapshot, with two exceptions: a `merge-window` run the listener marks as the merge window's own, in place of no run or of an earlier marked run, is left out of the snapshot (`State.snapshot`), and on a settled head it re-arms the record but keeps the verified `settled_hash`; a `merge-bot` run the listener marks as the merge bot's own, in place of no run or of an earlier marked run, is left out of the snapshot too, and re-arms nothing, a settled head included.
-  Either marked run in place of an unmarked run of its name re-arms the record and clears `settled_hash` (`cistore.Store.applyCheckRun`).
+  A changed CI snapshot re-arms the head and clears `settled_hash`.
+  Marked runs from the window, the bot and `Dispatch verification` stay out of that snapshot (`State.snapshot`).
+  A marked window run can re-arm a settled head without changing its verified `settled_hash`.
+  A marked `merge-bot` run re-arms nothing.
+  A new completed run or changed conclusion of a marked `Dispatch verification` run re-arms a settled head and keeps the verified `settled_hash`.
+  A running marked `Dispatch verification` run does not hold settlement.
+  Replacing an unmarked run with a marked one changes the snapshot, re-arms the record and clears `settled_hash` (`cistore.Store.applyCheckRun`).
   Restoring `app_id` alone writes the App without changing the generation, claim, quiet period or settled hash.
-  Only the listener marks a run (`ENVOY_MERGE_WINDOW_APP_ID`, `ENVOY_MERGE_BOT_APP_ID`); Dispatch's writer keeps a stored mark and sets none.
+  Only the listener first marks the window's and the bot's runs (`ENVOY_MERGE_WINDOW_APP_ID`, `ENVOY_MERGE_BOT_APP_ID`).
+  Either writer can first mark a new `Dispatch verification` run from an App named in `ENVOY_VERIFICATION_APP_ID`.
   The listener gives a verify claim a random `id` when it takes the claim (`ClaimSettlement`), and sets `settled_hash` only when it publishes a verified settlement, or settles a verified snapshot again (`MarkSettled`).
 
 - With `ENVOY_CI_VERIFY=on` on the listener, a head's settlement is published only after a GitHub read that began after the listener asked for one (`packages/envoy/internal/cistore/verify.go`, `cireconcile.Reconciler.Verify`).
@@ -335,7 +347,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A deleted or expired record can be recreated with the same generation, snapshot and clock, but its next verify claim has a fresh ID, so an earlier incarnation's request and holder authorize nothing.
 
 - Only the listener may first mark a run as the merge window's own.
-  The run must be named `merge-window`, and its App must match the listener's `ENVOY_MERGE_WINDOW_APP_ID`.
+  The run must be named `merge-window` or `Legion merge order`, and its App must match the listener's `ENVOY_MERGE_WINDOW_APP_ID`.
   A marked run is left out of the snapshot.
   While a head's claim waits on its verify answer, a marked run that replaces no run or an earlier marked run moves no generation and writes no request; one that replaces an unmarked run of its name re-arms the record as an ordinary run does (`cistore.Store.applyCheckRun`).
   The settlement published on the answer names the window's newest run.
