@@ -995,8 +995,8 @@ dispatch_next_release_build(
 
 # This tree with each migration a lane row plants added to the store's, a version after every
 # release so no earlier build has run it, built offline from this command's sources
-# (planted_migration_builds.bzl), unstamped as the row's go build -overlay is. The rows run these;
-# none builds.
+# (planted_migration_builds.bzl), unstamped and with testhooks as the row's go build -overlay
+# is. The rows run these; none builds.
 dispatch_planted_migration_builds(
     name = "dispatch_planted_migration_builds",
     migrations = "packages/envoy/internal/dispatch/store/migrations",
