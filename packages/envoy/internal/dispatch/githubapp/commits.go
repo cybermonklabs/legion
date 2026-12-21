@@ -66,10 +66,9 @@ func CheckRepositoryResponse(status int, header http.Header, body []byte, repoFu
 	return checkRepositoryResponseAt(status, header, body, repoFull, target, time.Now(), handled...)
 }
 
-// CheckRepositoryResponse is the package's CheckRepositoryResponse with a rate limit's wait read
-// against the client's clock (limitNow), the clock its own reads, and the limits it records, read
-// it against: a caller of a raw read (Read) classifies the answer so, and its wait is the one the
-// client recorded.
+// CheckRepositoryResponse classifies an answer against the client's clock (limitNow).
+// It does not check which hop answered or consult the ledger. Use ReadLimited when the caller
+// needs the transport's verdict on which credential was refused and when its hold ends.
 func (c *Client) CheckRepositoryResponse(status int, header http.Header, body []byte, repoFull, target string, handled ...int) error {
 	return checkRepositoryResponseAt(status, header, body, repoFull, target, c.limitNow(), handled...)
 }

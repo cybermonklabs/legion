@@ -278,12 +278,13 @@ func TestACoreWindowRefusalHoldsNoGraphQLQuery(t *testing.T) {
 	if got := r.fake.count("POST /graphql"); got != 1 {
 		t.Fatalf("GitHub got %d queries, want A's one", got)
 	}
-	if err := ratelimit.New(r.database.Pool).Record(ctx, InstallationScope(7), time.Minute); err != nil {
+	row, err := ratelimit.New(r.database.Pool).Record(ctx, InstallationScope(7), time.Minute)
+	if err != nil {
 		t.Fatalf("record a limit that named no window: %v", err)
 	}
-	_, _, _, err := r.a.GraphQL(ctx, r.tokenA, "query{viewer{login}}", nil)
-	if limited, ok := AsRateLimit(err); !ok || !limited.Held || limited.Scope != InstallationScope(7) {
-		t.Fatalf("A's query inside the installation's own limit: err %v; want held under %s", err, InstallationScope(7))
+	_, _, _, err = r.a.GraphQL(ctx, r.tokenA, "query{viewer{login}}", nil)
+	if limited, ok := AsRateLimit(err); !ok || !limited.Held || limited.Scope != InstallationScope(7) || !limited.Until.Equal(row.Until) {
+		t.Fatalf("A's query inside the installation's own limit: err %v; want held under %s until %v", err, InstallationScope(7), row.Until)
 	}
 	if got := r.fake.count("POST /graphql"); got != 1 {
 		t.Fatalf("GitHub got %d queries, want A's first alone", got)
@@ -586,8 +587,10 @@ func TestARefusalOffTheAPIsOriginHoldsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, status, _, err := client.Read(t.Context(), token, movedAway+"issues/1"); err != nil || status != http.StatusForbidden {
-		t.Fatalf("the read the redirect sent off the origin: %d, %v; want the 403 answered there", status, err)
+	body, status, header, err := client.ReadLimited(t.Context(), token, movedAway+"issues/1")
+	if err != nil || status != http.StatusForbidden || header.Get("X-RateLimit-Resource") != githubrate.Core ||
+		string(body) != `{"message":"API rate limit exceeded for installation ID 7."}` {
+		t.Fatalf("the read the redirect sent off the origin: %q, %d, %v, %v; want the raw 403 answered there", body, status, header, err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -617,7 +620,7 @@ func TestARefusalOffTheAPIsOriginHoldsNothing(t *testing.T) {
 // answered on X. GitHub's 403 on Y, with no requests remaining and Y's reset, is then cut short
 // before its wording: the cut could have taken a secondary limit's words with it, so the client
 // cannot tell a primary refusal on Y from a secondary limit, and its caller gets a read error, not
-// the answer. The route's last window stays X, and a hold recorded on Y holds none of its calls.
+// the answer. The route's last window stays X even after the conservative installation hold ends.
 func TestAnAnswerCutShortTeachesItsRouteNoWindow(t *testing.T) {
 	fake := startLimitGitHub(t)
 	now := time.Now().Truncate(time.Second)
@@ -659,7 +662,14 @@ func TestAnAnswerCutShortTeachesItsRouteNoWindow(t *testing.T) {
 	if resource, reset, ok := counter.LastWindow("7", route); !ok || resource != githubrate.Core || !reset.Equal(x) {
 		t.Fatalf("after the cut-short 403 on Y, LastWindow = %q, %s, %t; want core, X's %s", resource, reset, ok, x)
 	}
-	if err := limits.Record(t.Context(), WindowScope(InstallationScope(7), githubrate.Core, y), time.Hour); err != nil {
+	const installation = "installation:7"
+	if _, found, err := limits.InForce(t.Context(), installation); err != nil || !found {
+		t.Fatalf("incomplete refusal's installation hold: found %t, err %v", found, err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update github_rate_limits set until = now() where scope = $1`, installation); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := limits.Record(t.Context(), WindowScope(InstallationScope(7), githubrate.Core, y), time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if _, status, _, err := client.Read(t.Context(), token, "/repos/acme/web/issues/3"); err != nil || status != http.StatusOK {

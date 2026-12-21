@@ -53,7 +53,7 @@ const (
 
 // windowRefusedMsg is the WARN line Dispatch writes for each refusal it records under one rate
 // window (githubapp's recordRESTLimit).
-const windowRefusedMsg = "dispatch githubapp: GitHub refused a call on one rate window; calls whose last answer named that window wait for its reset"
+const windowRefusedMsg = "dispatch githubapp: GitHub refused a call on one rate window; calls whose last answer named that window wait for the recorded hold to end"
 
 // lastMinuteLate is how long after a window's reset the row still looks for that window's
 // last-minute line, which the process writes before the reset and the row reads from its output.

@@ -168,14 +168,14 @@ func TestARateLimitIsServedFromTheKeptAnswer(t *testing.T) {
 // every scope for 30 seconds, as a limit another process recorded does.
 type holdingLimits struct{ hold atomic.Bool }
 
-func (l *holdingLimits) Wait(context.Context, string) (time.Duration, time.Time, error) {
-	if l.hold.Load() {
-		return 30 * time.Second, time.Now(), nil
+func (l *holdingLimits) InForce(_ context.Context, scopes ...string) (ratelimit.Limit, bool, error) {
+	if l.hold.Load() && len(scopes) > 0 {
+		return ratelimit.Limit{Scope: scopes[0], Until: time.Now().Add(30 * time.Second), Wait: 30 * time.Second}, true, nil
 	}
-	return 0, time.Time{}, nil
+	return ratelimit.Limit{}, false, nil
 }
 
-// Held answers the scope's own limit as Wait does, the one row a REST call reads before it is sent.
+// Held answers the scope's own limit as InForce does.
 func (l *holdingLimits) Held(_ context.Context, scope string) ([]ratelimit.Limit, error) {
 	if !l.hold.Load() {
 		return nil, nil
@@ -183,7 +183,9 @@ func (l *holdingLimits) Held(_ context.Context, scope string) ([]ratelimit.Limit
 	return []ratelimit.Limit{{Scope: scope, Until: time.Now().Add(30 * time.Second), Wait: 30 * time.Second}}, nil
 }
 
-func (*holdingLimits) Record(context.Context, string, time.Duration) error { return nil }
+func (*holdingLimits) Record(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
 
 func (*holdingLimits) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil

@@ -4,7 +4,7 @@
 // GitHub budgets the App and each installation, not a process, and warns that requests sent while
 // limited may get the integration banned. So a limit one process meets is recorded here, and every
 // process reads it before it sends anything under that scope: githubapp.Client through the Limits
-// it is given (Held and Wait, Record, and Strike for a secondary limit, which GitHub shares
+// it is given (Held and InForce, Record, and Strike for a secondary limit, which GitHub shares
 // between an installation's REST calls and its GraphQL queries), and the webhook redelivery sweep
 // for its own doubling backoff (Strike, InForce, Get and Clear). The database's now() is the one
 // clock both processes read, as embeddings_rate_limit's is (migration 0078), so they agree on when
@@ -81,11 +81,8 @@ func scan(row pgx.Row) (Limit, error) {
 	return limit, err
 }
 
-// Wait is how long the limit in force on scope has left, zero when none is, and when it was last
-// recorded. It is the read githubapp.Client makes before each GraphQL query on its GraphQL scopes;
-// the REST transport reads Held. recorded is the row's last write by any process, so it names one
-// limit: time passing leaves it alone, while a limit recorded again (a new one, or one extended)
-// changes it.
+// Wait is how long the limit in force on scope has left, zero when none is, and when the row
+// was last written. Time passing leaves that identity alone; recording a limit changes it.
 func (s *Store) Wait(ctx context.Context, scope string) (wait time.Duration, recorded time.Time, err error) {
 	limit, found, err := s.InForce(ctx, scope)
 	if err != nil || !found {
@@ -114,8 +111,8 @@ func (s *Store) InForce(ctx context.Context, scopes ...string) (limit Limit, fou
 
 // Held returns every limit in force on scope or on one of its windows (a scope that is scope
 // followed by "/", githubapp.WindowScope), the latest-ending first, none when none is. It is the
-// read githubapp.Client's REST transport makes before every request it sends, one statement as Wait
-// is. The prefix carries its "/" so that one scope's windows are never another scope's: app holds
+// read githubapp.Client's REST transport makes before every request it sends. The prefix carries
+// its "/" so that one scope's windows are never another scope's: app holds
 // none of app:<id>'s, and installation:7 none of installation:77's.
 func (s *Store) Held(ctx context.Context, scope string) ([]Limit, error) {
 	rows, err := s.pool.Query(ctx, `
@@ -148,37 +145,39 @@ func (s *Store) Get(ctx context.Context, scope string) (limit Limit, found bool,
 
 // Record records that GitHub asked for wait before the next request under scope. The limit ends
 // at the later of now() plus wait and a limit already recorded: two processes meeting one limit
-// moments apart never shorten it. It writes in a transaction of its own, as every write a keyed
-// request makes is: a request whose GitHub call meets a limit is one, and the transaction's
-// commit step marks that request's Idempotency-Key committed with the write. Once that commits it
+// moments apart never shorten it. Record returns the row that was committed, with Wait measured
+// at the database's now() of the write, or the zero Limit on error. The write uses its own
+// transaction: when a keyed request meets a limit, the commit step marks that request's
+// Idempotency-Key committed with the write. Once that commits it
 // deletes every window row (a scope holding "/", githubapp.WindowScope) that ended a day ago: each
 // refused window of each installation makes a row of its own, a few a day, which no later refusal
 // writes again once its window has reset, and a day keeps each one readable for the day it was
 // met. No other row is deleted: an App's or an installation's row is written again by its next
-// limit, and the redelivery sweep reads its strikes back. The deletion is no part of the record: a
-// deletion that fails, as one waiting behind another process's identical deletion past its
-// caller's bound does, is logged, and the next Record deletes those rows.
-func (s *Store) Record(ctx context.Context, scope string, wait time.Duration) error {
+// limit, and the redelivery sweep reads its strikes back. The deletion is no part of the record:
+// if it fails, the failure is logged and a later record can retry the cleanup.
+func (s *Store) Record(ctx context.Context, scope string, wait time.Duration) (Limit, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
+		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `
+	limit, err := scan(tx.QueryRow(ctx, `
 		insert into github_rate_limits as l (scope, until, updated_at)
 		values ($1, now() + make_interval(secs => $2), now())
 		on conflict (scope) do update set until = greatest(l.until, excluded.until), updated_at = now()
-	`, scope, wait.Seconds()); err != nil {
-		return fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
+		returning `+columns+`
+	`, scope, wait.Seconds()))
+	if err != nil {
+		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
+		return Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
 	}
 	if _, err := s.pool.Exec(ctx, `delete from github_rate_limits where position('/' in scope) > 0 and until < now() - interval '1 day'`); err != nil {
 		slog.Warn("dispatch ratelimit: the GitHub rate limit was recorded, and the window rows that ended a day ago were not deleted; the next record deletes them",
 			"scope", scope, "error", err)
 	}
-	return nil
+	return limit, nil
 }
 
 // StrikeReset is how long a scope must go without a strike before its count starts again at one.

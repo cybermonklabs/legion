@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 )
 
@@ -151,9 +152,10 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 	return nil
 }
 
-// RateLimitError is GitHub refusing a request because the App is over a rate limit. Wait is how
-// long GitHub asks for before the next request. GitHub warns that requests made while limited
-// may get the integration banned.
+// RateLimitError reports a GitHub rate limit that refused or held a request. Until is the time the
+// limit ends, and Wait is the remaining wait when that deadline was set. The deadline comes from
+// the shared ledger when the client reads or records a hold there, otherwise from the clock used
+// to classify the refusal. GitHub warns that requests made while limited may get the integration banned.
 //
 // Body is GitHub's refusal, the body it answered the request with, and the error's text carries
 // it only at a status other than 2xx, as StatusText does: a 2xx body is the data the request asked
@@ -172,6 +174,7 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 type RateLimitError struct {
 	Status   int
 	Wait     time.Duration
+	Until    time.Time
 	Body     string
 	Scope    string
 	Held     bool
@@ -184,6 +187,11 @@ type RateLimitError struct {
 	// whose headers name the counter it met and not the limit.
 	resource string
 	reset    time.Time
+}
+
+func (e *RateLimitError) useRecordedLimit(row ratelimit.Limit) {
+	e.Until = row.Until
+	e.Wait = max(e.Wait, row.Wait)
 }
 
 func (e *RateLimitError) Error() string {
@@ -234,7 +242,7 @@ func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *Ra
 	if kind == githubrate.NoLimit {
 		return nil
 	}
-	limited := answeredLimit(status, header, body, wait)
+	limited := answeredLimit(status, header, body, now, wait)
 	if kind == githubrate.PrimaryLimit {
 		limited.resource, limited.reset, _ = githubrate.NamedWindow(header)
 	}
@@ -246,8 +254,8 @@ func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *Ra
 // wording is GitHub's wording of the limit read from the envelope around the data or from header
 // (graphQLLimitWording), since such a body is the data the request asked for and no text of the
 // error may carry it.
-func answeredLimit(status int, header http.Header, body []byte, wait time.Duration) *RateLimitError {
-	limited := &RateLimitError{Status: status, Wait: wait}
+func answeredLimit(status int, header http.Header, body []byte, now time.Time, wait time.Duration) *RateLimitError {
+	limited := &RateLimitError{Status: status, Wait: wait, Until: now.Add(wait)}
 	if status/100 == 2 {
 		limited.wording = graphQLLimitWording(header, body)
 	} else {
@@ -307,14 +315,14 @@ func GraphQLRateLimit(status int, header http.Header, body []byte) (limited *Rat
 func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Time) (limited *RateLimitError, secondary bool) {
 	spent, worded := graphQLLimitErrors(body)
 	if kind, wait := githubrate.ClassifyLimit(status, header, body, now); kind != githubrate.NoLimit {
-		return answeredLimit(status, header, body, wait), worded || (kind == githubrate.SecondaryLimit && !spent)
+		return answeredLimit(status, header, body, now, wait), worded || (kind == githubrate.SecondaryLimit && !spent)
 	}
 	exhausted := header.Get("X-Ratelimit-Remaining") == "0"
 	retryAfter := header.Get("Retry-After") != ""
 	if !spent && !worded && (status != http.StatusOK || (!exhausted && !retryAfter)) {
 		return nil, false
 	}
-	limited = answeredLimit(status, header, body, githubrate.LimitWait(header, now))
+	limited = answeredLimit(status, header, body, now, githubrate.LimitWait(header, now))
 	switch {
 	case worded:
 		return limited, true

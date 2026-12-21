@@ -107,7 +107,7 @@ var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var RequestTimeout = 20 * time.Second
 
 // LimitRecordTimeout bounds one write of a limit GitHub answered to the shared ledger, and one read
-// of the limit in force before a call (limitWait). Each is one statement, which a healthy database
+// of the limit in force before a call. Each is one statement, which a healthy database
 // answers in milliseconds, as the outbox's own records are bounded (outbox's recordTimeout).
 const LimitRecordTimeout = 5 * time.Second
 
@@ -127,8 +127,8 @@ func (c *Client) limitRecordContext(ctx context.Context) (context.Context, conte
 	return c.limitClock.WithTimeout(context.WithoutCancel(ctx), LimitRecordTimeout)
 }
 
-// limitWait reads the limit in force on scope from the shared ledger (Limits.Wait), bounded by
-// LimitRecordTimeout. send (GraphQL) reads the token's scope through it (heldLimit), and GraphQL
+// limitInForce reads the limit on scope itself from the shared ledger (Limits.InForce), bounded
+// by LimitRecordTimeout. send (GraphQL) reads the token's scope through it (heldLimit), and GraphQL
 // also reads each of its two GraphQL scopes before each query; the REST transport reads a scope and
 // its windows through limitsHeld, under the same bound. On a database connection that stopped
 // answering only its context ends the read, and the caller's context can carry no deadline: a
@@ -137,14 +137,14 @@ func (c *Client) limitRecordContext(ctx context.Context) (context.Context, conte
 // does on any failed read. Unlike the write, the read keeps the caller's cancel: a read for a
 // caller that has gone serves nobody. It is armed on the real clock, not on limitClock, so a
 // test's fake limit clock, which moves only where the test moves it, never cuts a live read short.
-func (c *Client) limitWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+func (c *Client) limitInForce(ctx context.Context, scope string) (ratelimit.Limit, bool, error) {
 	read, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
 	defer cancel()
-	return c.limits.Wait(read, scope)
+	return c.limits.InForce(read, scope)
 }
 
 // limitsHeld reads the limits in force on scope and on its windows from the shared ledger
-// (Limits.Held), bounded as limitWait's read is, for heldRoute.
+// (Limits.Held), bounded as limitInForce's read is, for heldRoute.
 func (c *Client) limitsHeld(ctx context.Context, scope string) ([]ratelimit.Limit, error) {
 	read, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
 	defer cancel()
@@ -278,8 +278,8 @@ func (c *ttlCache[K, V]) remember(key K, value V) {
 // deadline: whichever caller started it may go away (a closed browser tab, an ended sync) while
 // others still wait on the same answer, and one caller's cancellation must not fail them. It runs
 // under a deadline of its own instead (bound), the outer bound on the whole fetch. Each step has a
-// bound of its own too (the rate-limit read's limitWait, the request's callTimeout), so the outer
-// one is met only by a step that outlives its own: without it, such a step would hold the key for
+// bound of its own too (LimitRecordTimeout for the rate-limit read, callTimeout for the request),
+// so the outer one is met only by a step that outlives its own: otherwise, such a step could hold the key for
 // every later caller until the process restarted. At that deadline, or within LimitRecordTimeout
 // of it where a write of a limit GitHub answered is under way, the fetch ends and fails the
 // callers still waiting, with an error that says so, and the next caller of the key starts a fresh
@@ -342,12 +342,11 @@ type Limits interface {
 	// window's row holds only the calls whose route last answered on that window, which the
 	// caller tells from its own memory of each route (githubrate.Counter.MatchesWindow).
 	Held(ctx context.Context, scope string) ([]ratelimit.Limit, error)
-	// Wait is how long the limit in force on scope has left, zero when none is, and when that limit
-	// was last recorded: the same for one limit however much of it has passed, changed by every
-	// recording that makes a new limit or extends one.
-	Wait(ctx context.Context, scope string) (wait time.Duration, recorded time.Time, err error)
-	// Record records that GitHub asked for wait before the next request under scope.
-	Record(ctx context.Context, scope string, wait time.Duration) error
+	// InForce returns the latest-ending active limit on the exact scopes named, if any.
+	InForce(ctx context.Context, scopes ...string) (limit ratelimit.Limit, found bool, err error)
+	// Record records that GitHub asked for wait before the next request under scope and returns
+	// the committed row, which may end later if another process recorded a longer hold.
+	Record(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error)
 	// Strike records a secondary limit under scope, whose wait doubles with each one met before
 	// an hour of quiet (ratelimit.StrikeReset), as GitHub asks of a client that keeps meeting
 	// one, and answers the row it wrote. A primary limit is Record's: GitHub's own reset ends it
@@ -1173,6 +1172,18 @@ func (c *Client) Read(ctx context.Context, token, path string) ([]byte, int, htt
 	return c.ReadWithin(ctx, token, path, responseLimit)
 }
 
+// ReadLimited is Read with the transport's rate error returned beside a complete refusal.
+// Only an answer from the API origin to the call's credential carries that error; a refusal
+// off the origin is returned as data. A pre-send hold or a read failure is returned as in Read.
+func (c *Client) ReadLimited(ctx context.Context, token, path string) ([]byte, int, http.Header, error) {
+	if c == nil {
+		return nil, 0, nil, ErrNoAppKey
+	}
+	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{
+		scope: c.TokenScope(token), limit: responseLimit, raw: true, returnLimit: true,
+	})
+}
+
 // ReadWithin is Read with the caller's own body limit, for a caller that keeps only part of a
 // large answer; a body past limit is a *ResponseTooLargeError.
 func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64) ([]byte, int, http.Header, error) {
@@ -1195,6 +1206,8 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // decodes) when it fits within the response limit. If reading fails, it returns the received
 // bytes, status and headers beside the error, so the native receipts keep any price GitHub sent
 // without hiding the failed transfer.
+// An incomplete answer that still establishes a limit also carries the rate error, without
+// turning the bytes into a usable answer or holding the installation's REST calls.
 //
 // Some GitHub Apps' installation tokens can read a repository's REST endpoints but are refused by
 // the REST `/search/issues` endpoint for a private repository ("cannot be searched... do not have
@@ -1254,12 +1267,12 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	}
 	if c.limits != nil {
 		for _, scope := range slices.Compact(scopes) {
-			wait, recorded, err := c.limitWait(ctx, scope)
+			limit, found, err := c.limitInForce(ctx, scope)
 			switch {
 			case err != nil:
 				slog.Warn("dispatch githubapp: the shared GitHub GraphQL rate limit was not read; the query is sent", "scope", scope, "error", err)
-			case wait > 0:
-				held := &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}
+			case found:
+				held := heldRateLimit(limit)
 				noteFailure(ctx, held)
 				return nil, 0, nil, held
 			}
@@ -1270,6 +1283,14 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	body, status, header, err := c.send(ctx, installation, target, c.bearer(as), payload, limit)
 	retainPrice(body)
 	if err != nil {
+		if status != 0 {
+			if limited, _ := graphQLRateLimitAt(status, header, body, c.limitNow()); limited != nil {
+				// The lost bytes could have changed the reading of which limit GitHub meant.
+				// Keep this hold on queries without treating an incomplete answer as usable.
+				c.recordGraphQLLimit(ctx, installation, limited, false)
+				err = errors.Join(err, limited)
+			}
+		}
 		return body, status, header, err
 	}
 	if c.limits == nil {
@@ -1316,8 +1337,12 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 // Strike rather than Record because GitHub asks a client that keeps meeting one to back off
 // further each time. Met with a token that names no installation, it too falls back to
 // GraphQLScope: holding the App's queries is less than GitHub asks for, and it is all this client
-// knows to hold.
+// knows to hold. An incomplete answer that establishes a limit uses only the GraphQL scope.
 func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, limited *RateLimitError, secondary bool) {
+	limited.Scope = graphQLScope(installation)
+	if c.limits == nil {
+		return
+	}
 	record, cancel := c.limitRecordContext(ctx)
 	defer cancel()
 	if secondary && installation != "" {
@@ -1329,14 +1354,15 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, li
 		}
 		// The caller waits out the limit every process now reads, which the strike's own
 		// doubling can make longer than the wait GitHub asked for.
-		limited.Wait = max(limited.Wait, struck.Wait)
+		limited.useRecordedLimit(struck)
 		return
 	}
-	graphQL := graphQLScope(installation)
-	limited.Scope = graphQL
-	if err := c.limits.Record(record, graphQL, limited.Wait); err != nil {
-		slog.Error("dispatch githubapp: GitHub's GraphQL rate limit was not recorded; other processes may query inside it", "scope", graphQL, "wait", limited.Wait, "error", err)
+	row, err := c.limits.Record(record, limited.Scope, limited.Wait)
+	if err != nil {
+		slog.Error("dispatch githubapp: GitHub's GraphQL rate limit was not recorded; other processes may query inside it", "scope", limited.Scope, "wait", limited.Wait, "error", err)
+		return
 	}
+	limited.useRecordedLimit(row)
 }
 
 // installationGrant reuses a grant read less than installationsCacheTTL ago by a repository,

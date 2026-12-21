@@ -328,7 +328,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		default:
 			slog.Warn(kept, "path", target, "age_seconds", seconds, "status", answer.failedStatus)
 		}
-	} else if limited, ok := githubapp.AsRateLimit(err); ok {
+	} else if limited, ok := proxyRateLimit(err); ok {
 		rateLimited(w, target, limited)
 		return
 	}
@@ -358,6 +358,20 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	}
 	w.WriteHeader(answer.status)
 	_, _ = w.Write(answer.body)
+}
+
+// Incomplete answers keep their read-error policy even when the transport records a rate hold.
+// Only a complete refusal or a pre-send hold qualifies for the rate-limit response and cache policy.
+func proxyRateLimit(err error) (*githubapp.RateLimitError, bool) {
+	limited, ok := githubapp.AsRateLimit(err)
+	if !ok {
+		return nil, false
+	}
+	var incomplete *githubapp.ResponseReadError
+	if errors.As(err, &incomplete) {
+		return nil, false
+	}
+	return limited, true
 }
 
 func refusePath(w http.ResponseWriter) {

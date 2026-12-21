@@ -1487,7 +1487,7 @@ func TestARateReadingOfAnInstallationTheSharedLimitHoldsCarriesTheCounterGitHubA
 // in force on scope for the next half hour and on no other scope, and that records nothing.
 type heldInstallation struct{ scope string }
 
-// Held answers a limit on h.scope with Wait's wait, in force for the next half hour, and none on
+// Held answers a limit on h.scope, in force for the next half hour, and none on
 // any other scope. Its Recorded is zero: a Limit's record time is the store's alone to set.
 func (h heldInstallation) Held(_ context.Context, scope string) ([]ratelimit.Limit, error) {
 	if scope != h.scope {
@@ -1496,14 +1496,18 @@ func (h heldInstallation) Held(_ context.Context, scope string) ([]ratelimit.Lim
 	return []ratelimit.Limit{{Scope: h.scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}}, nil
 }
 
-func (h heldInstallation) Wait(_ context.Context, scope string) (time.Duration, time.Time, error) {
-	if scope == h.scope {
-		return 30 * time.Minute, time.Now().Add(-time.Minute), nil
+func (h heldInstallation) InForce(_ context.Context, scopes ...string) (ratelimit.Limit, bool, error) {
+	for _, scope := range scopes {
+		if scope == h.scope {
+			return ratelimit.Limit{Scope: scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}, true, nil
+		}
 	}
-	return 0, time.Time{}, nil
+	return ratelimit.Limit{}, false, nil
 }
 
-func (h heldInstallation) Record(context.Context, string, time.Duration) error { return nil }
+func (h heldInstallation) Record(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
 
 func (h heldInstallation) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil

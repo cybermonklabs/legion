@@ -74,6 +74,27 @@ func TestTheLedgerDoesNotWrapTheLargestWait(t *testing.T) {
 	}
 }
 
+func TestRecordReturnsTheRowThatEndsLater(t *testing.T) {
+	db := storetest.Open(t)
+	a := New(db.Pool)
+	b := New(storetest.SecondProcess(t, db).Pool)
+	ctx := t.Context()
+	long, err := a.Record(ctx, scope, 2*time.Hour)
+	if err != nil || long.Scope != scope || long.Wait != 2*time.Hour ||
+		!long.Until.Equal(long.Recorded().Add(2*time.Hour)) {
+		t.Fatalf("first Record = %+v, %v; want a two-hour row", long, err)
+	}
+	short, err := b.Record(ctx, scope, time.Minute)
+	if err != nil || short.Scope != scope || !short.Until.Equal(long.Until) ||
+		(short.Wait-short.Until.Sub(short.Recorded())).Abs() > time.Microsecond || short.Wait < 119*time.Minute {
+		t.Fatalf("second Record = %+v, %v; want the first deadline with its remaining wait", short, err)
+	}
+	row, found, err := a.Get(ctx, scope)
+	if err != nil || !found || !row.Until.Equal(long.Until) {
+		t.Fatalf("Get = %+v, %t, %v; want the first deadline", row, found, err)
+	}
+}
+
 // A strike after an hour of quiet starts the run again: one strike, one minute. Without the
 // reset the count only ever rose -- Clear is reached only by a sweep that found GitHub willing
 // again within the pass that was already backing off -- so a scope struck seven times over a
@@ -134,7 +155,7 @@ func TestARecordedLimitDoesNotKeepTheStrikeCountGoing(t *testing.T) {
 	quiet(t, store, StrikeReset+time.Minute)
 	// An ordinary REST limit of that scope, recorded an hour after the strike and a moment
 	// before the next one.
-	if err := store.Record(t.Context(), scope, time.Minute); err != nil {
+	if _, err := store.Record(t.Context(), scope, time.Minute); err != nil {
 		t.Fatalf("record a limit of %s: %v", scope, err)
 	}
 
@@ -226,7 +247,7 @@ func TestAWindowHoldEndsAtItsResetAndIsPrunedADayLater(t *testing.T) {
 	window, other := windowScope(7, reset), windowScope(77, reset)
 	record := func(scope string, wait time.Duration) {
 		t.Helper()
-		if err := store.Record(ctx, scope, wait); err != nil {
+		if _, err := store.Record(ctx, scope, wait); err != nil {
 			t.Fatalf("record %s: %v", scope, err)
 		}
 	}
@@ -279,7 +300,7 @@ func TestAFailedCleanupOfEndedWindowRowsStillRecordsTheLimit(t *testing.T) {
 	store := New(database.Pool)
 	ctx := t.Context()
 	ended := windowScope(9, time.Now().Add(-48*time.Hour))
-	if err := store.Record(ctx, ended, time.Minute); err != nil {
+	if _, err := store.Record(ctx, ended, time.Minute); err != nil {
 		t.Fatalf("record %s: %v", ended, err)
 	}
 	if _, err := database.Pool.Exec(ctx, `update github_rate_limits set until = now() - interval '2 days' where scope = $1`, ended); err != nil {
@@ -294,7 +315,7 @@ func TestAFailedCleanupOfEndedWindowRowsStillRecordsTheLimit(t *testing.T) {
 		t.Fatalf("make deletions from github_rate_limits fail: %v", err)
 	}
 
-	if err := store.Record(ctx, "installation:9", time.Minute); err != nil {
+	if _, err := store.Record(ctx, "installation:9", time.Minute); err != nil {
 		t.Fatalf("Record failed with its cleanup: %v; want the limit recorded and the cleanup's failure logged", err)
 	}
 

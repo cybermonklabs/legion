@@ -648,26 +648,27 @@ type stallingLimits struct {
 	released chan struct{}
 }
 
-func (l *stallingLimits) Wait(ctx context.Context, _ string) (time.Duration, time.Time, error) {
+func (l *stallingLimits) InForce(ctx context.Context, _ ...string) (ratelimit.Limit, bool, error) {
 	if !l.stall.Load() {
-		return 0, time.Time{}, nil
+		return ratelimit.Limit{}, false, nil
 	}
 	select {
 	case <-ctx.Done():
-		return 0, time.Time{}, ctx.Err()
+		return ratelimit.Limit{}, false, ctx.Err()
 	case <-l.released:
-		return 0, time.Time{}, nil
+		return ratelimit.Limit{}, false, nil
 	}
 }
 
-// Held is Wait's read for the REST transport: it answers at once until stall is set, then holds
-// as Wait does.
+// Held stalls as InForce does.
 func (l *stallingLimits) Held(ctx context.Context, scope string) ([]ratelimit.Limit, error) {
-	_, _, err := l.Wait(ctx, scope)
+	_, _, err := l.InForce(ctx, scope)
 	return nil, err
 }
 
-func (*stallingLimits) Record(context.Context, string, time.Duration) error { return nil }
+func (*stallingLimits) Record(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
 
 func (*stallingLimits) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil

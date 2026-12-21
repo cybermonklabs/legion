@@ -191,15 +191,17 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 // the App's scope for the next hour and on no other scope, and that records nothing.
 type appHeld struct{}
 
-func (appHeld) Wait(_ context.Context, scope string) (time.Duration, time.Time, error) {
-	if scope == githubapp.AppScope {
-		return time.Hour, time.Now().Add(-time.Minute), nil
+func (appHeld) InForce(_ context.Context, scopes ...string) (ratelimit.Limit, bool, error) {
+	for _, scope := range scopes {
+		if scope == githubapp.AppScope {
+			return ratelimit.Limit{Scope: scope, Until: time.Now().Add(time.Hour), Wait: time.Hour}, true, nil
+		}
 	}
-	return 0, time.Time{}, nil
+	return ratelimit.Limit{}, false, nil
 }
 
-// Held answers a limit on the App's scope with Wait's wait, the REST transport's read (githubapp's
-// heldLimit), and none on any other scope. Its Recorded is zero: a Limit's record time is the
+// Held answers a limit on the App's scope as InForce does, and none on any other scope.
+// Its Recorded is zero: a Limit's record time is the
 // store's alone to set.
 func (appHeld) Held(_ context.Context, scope string) ([]ratelimit.Limit, error) {
 	if scope == githubapp.AppScope {
@@ -208,7 +210,9 @@ func (appHeld) Held(_ context.Context, scope string) ([]ratelimit.Limit, error) 
 	return nil, nil
 }
 
-func (appHeld) Record(context.Context, string, time.Duration) error { return nil }
+func (appHeld) Record(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
 
 func (appHeld) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil

@@ -544,14 +544,16 @@ type holdingLimits struct {
 	waits    map[string]time.Duration
 }
 
-func (l *holdingLimits) Wait(_ context.Context, scope string) (time.Duration, time.Time, error) {
-	if scope == l.held {
-		return 30 * time.Minute, time.Now().Add(-time.Minute), nil
+func (l *holdingLimits) InForce(_ context.Context, scopes ...string) (ratelimit.Limit, bool, error) {
+	for _, scope := range scopes {
+		if scope == l.held {
+			return ratelimit.Limit{Scope: scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}, true, nil
+		}
 	}
-	return 0, time.Time{}, nil
+	return ratelimit.Limit{}, false, nil
 }
 
-// Held answers the limit Wait answers on held, the REST transport's read (heldLimit).
+// Held supplies the same row as InForce to the REST transport.
 func (l *holdingLimits) Held(_ context.Context, scope string) ([]ratelimit.Limit, error) {
 	if scope == l.held {
 		return []ratelimit.Limit{{Scope: scope, Until: time.Now().Add(30 * time.Minute), Wait: 30 * time.Minute}}, nil
@@ -559,7 +561,7 @@ func (l *holdingLimits) Held(_ context.Context, scope string) ([]ratelimit.Limit
 	return nil, nil
 }
 
-func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Duration) error {
+func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.recorded = append(l.recorded, scope)
@@ -567,11 +569,11 @@ func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Durati
 		l.waits = map[string]time.Duration{}
 	}
 	l.waits[scope] = wait
-	return nil
+	return ratelimit.Limit{Scope: scope, Until: time.Now().Add(wait), Wait: wait}, nil
 }
 
 func (l *holdingLimits) Strike(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {
-	return ratelimit.Limit{Scope: scope, Wait: wait}, l.Record(ctx, scope, wait)
+	return l.Record(ctx, scope, wait)
 }
 
 func (l *holdingLimits) recordedScopes() []string {
