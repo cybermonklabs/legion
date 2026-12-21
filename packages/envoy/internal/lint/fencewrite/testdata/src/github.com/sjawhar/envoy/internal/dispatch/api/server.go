@@ -25,10 +25,10 @@ type server struct {
 	serverDeliveryState
 }
 
-// routeLayers wraps a route's handler in its layers: the fence's check, fenceDaemonWrites, and
-// the layers inside it, one of them handed to the next rather than stored, and one outside it.
+// routeLayers wraps a route's handler in its layers: the fence's check, fenceDaemonWrites, the
+// layers inside it, two handed on rather than stored, one inside the other, and one outside it.
 func (s *server) routeLayers(route routeRow) http.HandlerFunc {
-	handler := s.withinSeenDocument(s.routeOwnHandler(route))
+	handler := s.withinSeenDocument(s.reportsContextEnd(s.routeOwnHandler(route)))
 	handler = s.nameWriteRecipients(handler)
 	handler = s.keyedWrites(handler)
 	handler = s.fenceDaemonWrites(handler)
@@ -94,9 +94,16 @@ func (s *server) writeComment(ctx context.Context) {
 }
 
 // routeOwnHandler is the route's own handler in a layer of its own, which routeLayers hands to
-// withinSeenDocument rather than storing.
+// reportsContextEnd, whose layer it hands to withinSeenDocument, rather than storing either.
 func (s *server) routeOwnHandler(route routeRow) http.HandlerFunc {
-	return s.reportsContextEnd(route.Handler)
+	return s.timesHandler(route.Handler)
+}
+
+func (s *server) timesHandler(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		next(w, r)
+		_ = s.pool.Exec(r.Context(), "update handler_times set seen = true")
+	}
 }
 
 func (s *server) reportsContextEnd(next http.HandlerFunc) http.HandlerFunc {

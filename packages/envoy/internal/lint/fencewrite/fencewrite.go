@@ -14,13 +14,10 @@
 // work a handler hands the server's background tracker too, which runs on for the same write; from
 // the Replay a route's declaration names, a method or what a call that builds one runs, is handed
 // and returns (replayRecovered(s, s.replayComment)), which answers a repeat that passed the first
-// check; and from each layer routeLayers puts inside fenceDaemonWrites, each `handler = X(...)`
-// before it, by the layer's constructor and the handler it returns, not the handler it is handed,
-// which is the route's own handler, the layer before it or, where X's argument is a call Y of a
-// function type (X(…, Y(…))), the handler Y returns, which the walk takes as a layer of its own. A
-// variable or field holds the functions written into it, what a call stored in it returns, and, for
-// a field a declared function writes from its parameter, what each call of that function by name
-// hands the parameter, through the callers' own parameters they hand on (newMentionSender to
+// check; and from each layer routeLayers puts inside fenceDaemonWrites, as innerLayers reads them.
+// A variable or field holds the functions written into it, what a call stored in it returns, and,
+// for a field a declared function writes from its parameter, what each call of that function by
+// name hands the parameter, through the callers' own parameters they hand on (newMentionSender to
 // newMentionSenderOn).
 //
 // In every function it reaches it reports what keyedwrite reports (keyedwrite.Guard.Judge): a write
@@ -338,8 +335,8 @@ func replays(p *program.Program, api *program.Package, declaration *routes.Decla
 // innerLayers is each layer routeLayers wraps a route's handler in inside the fence's check: each
 // call before the call of fenceDaemonWrites whose result is stored in the variable that call's
 // result is stored in, in the order routeLayers wraps them, by the layer's constructor and the
-// handler it returns, not the handler it is handed, which is the route's own handler, the layer
-// before it or one of the following; and each call whose result such a call is handed as an
+// handler it returns, not the handler it is handed (the route's own handler, the layer before it,
+// or the handler a nested call returns); and each call whose result such a call is handed as an
 // argument of a function type (program.Call's Returning), and so on down, by the handler it returns
 // alone: its body can hand a layer the route's own handler, which the walk takes from the route
 // table, where each route's refusals hold. A layer runs for every route it wraps, so the walk
