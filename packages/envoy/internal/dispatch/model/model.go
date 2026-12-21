@@ -3020,6 +3020,10 @@ type IssueEventPayload struct {
 	// with the acceptance guard. Its own fenced undo can restore that status, and no other.
 	AcceptancePreviousStatus string         `json:"acceptance_previous_status,omitempty"`
 	TakenIn                  *TakeInReceipt `json:"taken_in,omitempty"`
+	// ClosedByPerson is set only on a close whose writer's credential holds the person scope. A
+	// bearer records its actor as a session even when a person writes with it, so the actor's kind
+	// alone cannot tell the proven daemon's acceptance undo that a person closed this issue.
+	ClosedByPerson bool `json:"closed_by_person,omitempty"`
 	// Cause is present only on an issue.updated that another issue's write appended on this one: a
 	// board move between equal neighbours rewrites the rank of each issue of their run, in any
 	// project, and appends one issue.updated on each, whose Changed is ["rank"], whose actor is the

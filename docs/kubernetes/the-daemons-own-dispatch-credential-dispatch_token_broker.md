@@ -166,3 +166,5 @@ Complete the Dispatch rollout before deploying daemons that publish `status_sess
 An older Dispatch server ignores `status_session` and does not grant P0 if `session` is null.
 After rolling out Dispatch, boot the publishing daemon to send a fresh revision before listing the project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS` or enabling another rule that uses the status binding.
 Before falling back to a daemon that does not publish either binding, stop its publisher and clear both with `PUT /api/v1/projects/<KEY>/controller` and `{"session":null}` as a person.
+After a Dispatch image rollback and roll-forward, clear the controller as a person the same way, or restart the broker-enabled daemons, before listing a project.
+The older image never updates `status_session`, and the newer image ignores a republish at the same revision, so the stored binding can name a session the daemon no longer publishes.
