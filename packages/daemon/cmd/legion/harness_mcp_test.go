@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"io"
 	"log/slog"
 	"net/http"
@@ -23,17 +24,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// mcpServerEnv names the MCP test server's runfile under Bazel (BUILD.bazel); go test builds it.
-const mcpServerEnv = "LEGION_MCPTESTSERVER"
+// The Bazel test receives the server binary as a runfile, not its source tree.
+var mcpServerRunfile = flag.String("legion-mcp-test-server", "", "runfile path of mcptestserver")
 
-// mcpTestServer is the path of the mcptestserver binary, built into dir when Bazel gave none.
+// mcpTestServer builds the fixture only for a direct go test in the source tree.
 func mcpTestServer(t *testing.T, dir string) string {
 	t.Helper()
-	if path := os.Getenv(mcpServerEnv); path != "" {
+	if path := *mcpServerRunfile; path != "" {
 		if !filepath.IsAbs(path) {
-			path = filepath.Join(os.Getenv("TEST_SRCDIR"), path)
+			dir := os.Getenv("TEST_SRCDIR")
+			if dir == "" {
+				t.Fatal("a relative mcptestserver runfile needs TEST_SRCDIR")
+			}
+			path = filepath.Join(dir, path)
 		}
 		return path
+	}
+	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") != "" {
+		t.Fatal("Bazel did not supply the mcptestserver runfile")
 	}
 	path := filepath.Join(dir, "mcptestserver")
 	if out, err := exec.Command("go", "build", "-o", path, "../../internal/agentsession/mcpclient/testserver/mcptestserver").CombinedOutput(); err != nil {

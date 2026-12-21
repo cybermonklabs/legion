@@ -336,10 +336,10 @@ go_test(
         # The MCP server `legion harness mcp list`'s test lists (mcpTestServer).
         "//packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver",  # keep
     ],
+    args = ["-legion-mcp-test-server=$(rlocationpath //packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver)"],  # keep
     deadline = 900,  # keep
     embed = [":legion_lib"],
     env = {
-        "LEGION_MCPTESTSERVER": "$(rlocationpath //packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver)",
         "LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
     },  # keep
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
