@@ -537,10 +537,10 @@ export const PHASE_OP_SENTENCES = {
     "With `pull_request`, `head` is the full commit you read on that pull request. If you omit it, the daemon uses its recorded head. " +
     "The answer gives the review's `reviewId` and `head`. REVIEW_HEAD_MOVED refuses a head the record has left. Read the new head before submitting again. " +
     "The daemon records whose review it is and the head it read, so the review's body carries no marker of either. " +
-    "Post findings with `event: comment` and a nonblank `body`. In `review_on_github: approve`, use `event: approve` separately if GitHub needs an approval it can count from you. Only an approval may leave `body` out. In `comment` mode, post no approval. " +
+    "Post findings with `event: comment` and a nonblank `body`. In `review_on_github: approve`, use `event: approve` separately if GitHub needs an approval it can count from you. Only an approval may leave `body` out. " +
     "GitHub reviews never decide the step. Send `approve` or `changes` with the reviewed commit using handoff_complete. " +
     "The daemon refuses a role that submits no review this way (REVIEW_ROLE_FORBIDDEN: only the reviewer and a role whose step is of the review type do), " +
-    "an invalid event (REVIEW_EVENT_INVALID), a comment with no body (REVIEW_BODY_REQUIRED), " +
+    "an invalid event (REVIEW_EVENT_INVALID), `approve` in `review_on_github: comment` mode (REVIEW_APPROVAL_FORBIDDEN), a comment with no body (REVIEW_BODY_REQUIRED), " +
     "a comment with no path or body, a line below 1 or a side that is neither LEFT nor RIGHT (REVIEW_COMMENT_INVALID), " +
     "a task with no pull request (REVIEW_NO_PULL_REQUEST), a pull request the review may not be of (REVIEW_PULL_REQUEST_NOT_ASSIGNED), " +
     "and ambiguous recovery after a lost answer (REVIEW_SUBMISSION_AMBIGUOUS: the review may already be posted). " +
@@ -634,10 +634,14 @@ export function legionToolDescription(host: {
     "The report of a retro that Legion runs after the issue's close, or beside the merge, carries `summary`, `plan_rating` and `plan_reason` and no `verdict`, and is sent as that retro's report only when the daemon's record says your claim serves that retro: " +
     "it carries no `report` and no commit, and the daemon refuses it when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
     "The daemon refuses " +
-    "HANDOFF_REPORT_REQUIRED (a phase that ends with a handoff record completed with no `report`), HANDOFF_REPORT_INVALID (a `report` that is not one JSON object, or is too long), " +
+    "HANDOFF_REPORT_REQUIRED (a phase that ends with a handoff record completed with no `report`), HANDOFF_REPORT_INVALID (a `report` that is not one JSON object, is too long, or names a review `head` different from `commit`), " +
     "HANDOFF_REPORT_UNEXPECTED (a `report` on a completion that ends with no handoff record), " +
     "HANDOFF_RETRY_CHANGED (this completion was sent before with another report: send it again with the report it first carried), " +
     "DISPATCH_WRITE_FAILED (Dispatch did not take the record: send the same completion again), " +
+    "VERDICT_ROLE_FORBIDDEN (only a review step may report `approve` or `changes`), " +
+    "REVIEW_ALREADY_DECIDED (this review run already recorded a verdict: a new verdict requires a new run), " +
+    "REVIEW_HEAD_MOVED (the verdict's commit is not the standing head of the task's own pull request, whether open, closed or merged), " +
+    "REVIEW_PULL_REQUEST_MOVED (the pull request differs from the one the review run received, including a pull request attached after delivery with none), " +
     "HANDOFF_NOT_THE_STEPS_WORKER (another claim of your role works the step: end this turn without " +
     "completing), " +
     "HANDOFF_STALE_ENTRY (this completion is of a phase entry behind the one your role's phases row names, because the phase was entered " +

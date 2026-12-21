@@ -3471,8 +3471,16 @@ export function legionHandoffReportRules(
  * A review step sends `approve` or `changes` (`REVIEWER_VERDICT_REQUIRED`), and only the claim
  * running that step can send it (`VERDICT_CALLER_FORBIDDEN`). A registered older plugin may
  * send `pass` for `approve` or `fail` for `changes`. The tester and nonreview custom roles send
- * `pass` or `fail` (`STEP_VERDICT_REQUIRED` for custom roles). A check report sends `pass`,
- * `pending` or `fail` (`CHECK_VERDICT_REQUIRED`). Other phase completions send the empty string.
+ * `pass` or `fail` (`STEP_VERDICT_REQUIRED` for custom roles). A nonreview step cannot send
+ * `approve` or `changes` (`VERDICT_ROLE_FORBIDDEN`). A check report sends `pass`, `pending` or
+ * `fail` (`CHECK_VERDICT_REQUIRED`). Other phase completions send the empty string.
+ * A built-in review report that names a `head` different from `commit` is refused
+ * `HANDOFF_REPORT_INVALID` (400).
+ * A review completion gets `REVIEW_ALREADY_DECIDED` (409) if that run already recorded a verdict;
+ * the same completion retried uses its previous receipt. `REVIEW_HEAD_MOVED` (409) means the
+ * verdict's commit is not the standing head of the task's own pull request, whether it is open,
+ * closed or merged. `REVIEW_PULL_REQUEST_MOVED` (409) means the pull request differs from the one
+ * the run received, including when the run received no pull request and one is now attached.
  * `wakeAt` is the check report's alone: when the
  * checking agent asks to be woken for its next look, which a pending report on a look that is not
  * the check's last must name (`CHECK_WAKE_REQUIRED`) and which no other verdict and no phase
@@ -3566,15 +3574,18 @@ export function legionReviewBodyMissing(event: string, body: string | undefined)
  * pull request it is of, at the reviewed `head` where it still matches the record. Older callers
  * may omit `head`, which uses the recorded head. The daemon records the
  * review's id beside the claim, the claim's session, that head and the claim's entry, which say
- * whose review it is in place of a footer in its body. `event` is GitHub's create-review event,
- * written in lower case; `body` is the review's text, which only an approval may leave blank
- * (`REVIEW_BODY_REQUIRED`); `comments` are its inline findings, each on `line` of the file at
- * `path`, on `side` (`RIGHT`, the head, where none is named; `LEFT`, the base); and `pullRequest`
- * names the pull request the review is of where it is not the grant's task's own: one the issue
- * links that the task works, or the side pull request a review assignment records for the issue
- * (any other is `REVIEW_PULL_REQUEST_NOT_ASSIGNED`). The daemon also refuses a role that submits
- * no review this way (`REVIEW_ROLE_FORBIDDEN`), an event that is none of the three
- * (`REVIEW_EVENT_INVALID`), a task with no pull request (`REVIEW_NO_PULL_REQUEST`), a changed head
+ * whose review it is in place of a footer in its body. `event` accepts `comment` or `approve`.
+ * For compatibility with older clients, it also accepts `request_changes` and posts it as a
+ * comment review. None of these submissions decides the review step. `body` is the review's
+ * text, which only an approval may leave blank (`REVIEW_BODY_REQUIRED`). `comments` are its
+ * inline findings, each on `line` of the file at `path`, on `side` (`RIGHT`, the head, where
+ * none is named; `LEFT`, the base). Omit `pullRequest` to use the task's own pull request.
+ * To name another, choose one the issue links for that task or one a review assignment names
+ * for the issue. Any other pull request is refused (`REVIEW_PULL_REQUEST_NOT_ASSIGNED`).
+ * The daemon also refuses a role that submits no review this way (`REVIEW_ROLE_FORBIDDEN`),
+ * any other event (`REVIEW_EVENT_INVALID`),
+ * `approve` in `review_on_github: comment` mode (`REVIEW_APPROVAL_FORBIDDEN`, 403),
+ * a task with no pull request (`REVIEW_NO_PULL_REQUEST`), a changed head
  * (`REVIEW_HEAD_MOVED`), ambiguous recovery of a lost create (`REVIEW_SUBMISSION_AMBIGUOUS`) and
  * a review GitHub did not confirm (`GITHUB_WRITE_FAILED`). A retry excludes preexisting reviews
  * and recovers an exact review. An unknown create with no visible match waits two minutes before

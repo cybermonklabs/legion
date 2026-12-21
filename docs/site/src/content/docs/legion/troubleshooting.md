@@ -2329,14 +2329,21 @@ These arrive as messages on the Dispatch issue:
   has no `LEGION_REVIEW_HEAD`, it gives the reviewed commit as `commit`. For
   `VERDICT_CALLER_FORBIDDEN`, ask the reviewer of that run to complete it. GitHub reviews cannot
   supply a missing verdict.
+- **A second verdict was refused.** `REVIEW_ALREADY_DECIDED` gives the verdict and commit the
+  daemon already recorded for this run. A new verdict needs a new review run, not another
+  `handoff_complete` for the same run.
+- **GitHub approval was refused in `comment` mode.** For `REVIEW_APPROVAL_FORBIDDEN`, post findings
+  with `submit_review` and `event: comment`. Send your verdict with `handoff_complete`.
 - **A review is recorded, but the round is waiting.** A `COMMENT` review is normal in both modes.
   `submittedReviews` in `read_record` lists GitHub submissions, not the step verdict. Check the
   completion and reviewed commit of the task's review step. An `approve` verdict can still wait
   while GitHub checks the head's mergeability. If GitHub requires a separate approval at merge,
   honor the repository rule without starting another Legion review round.
-- **The pull request head moved.** `submit_review` refuses a moved head with `REVIEW_HEAD_MOVED`.
-  The reviewer reads the new recorded head before submitting findings or completing an open
-  round. A forward merge of `main` preserves a recorded verdict and needs no new completion.
+- **The pull request or its head moved.** `submit_review` and `handoff_complete` can refuse a moved
+  head with `REVIEW_HEAD_MOVED`. Read the new recorded head before submitting findings or completing
+  an open round. If `handoff_complete` returns `REVIEW_PULL_REQUEST_MOVED`, the review run got a
+  different pull request or none at all. Ask the architect for a run on the current pull request.
+  A forward merge of `main` preserves a recorded verdict and needs no new completion.
   In later rounds, `Last reviewed commit: <sha>` is the head of the previous verdict for the task.
   When it names `none` or that commit is not an ancestor of the new head, the reviewer reads the
   whole change.

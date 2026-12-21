@@ -630,7 +630,8 @@ and `plan.md` with its plan checks and its departures from the spec.
 
 A completion that ends a phase with a handoff carries its report, one JSON object of at most
 262,144 bytes. The daemon refuses one with no report (`HANDOFF_REPORT_REQUIRED`), one whose
-report is not one JSON object or is larger (`HANDOFF_REPORT_INVALID`), and a report on any other
+report is not one JSON object, is larger, or names a review `head` different from `commit`
+(`HANDOFF_REPORT_INVALID`), and a report on any other
 completion (`HANDOFF_REPORT_UNEXPECTED`). The daemon writes the record only once the workflow has
 judged that it takes the completion, so a completion it refuses when it is sent leaves no record
 on the issue. Where another change of the issue lands while Dispatch takes the record and the
@@ -656,13 +657,20 @@ GitHub enforces any repository rule that requires another approval at the head t
   and commit for the step. `changes` sends unmerged work back. `approve` lets the task advance
   when the head is ready. A push that changes the reviewed work does not inherit that verdict.
   A forward merge of `main` keeps it without another round or completion.
+  Only a review step may report `approve` or `changes` (`VERDICT_ROLE_FORBIDDEN`).
+  A second verdict for the same run is refused (`REVIEW_ALREADY_DECIDED`).
+  The daemon also refuses a verdict whose commit is not the standing head of the task's own open,
+  closed or merged pull request (`REVIEW_HEAD_MOVED`).
+  If the pull request differs from the one the review run received, including one attached after
+  the run received none, the daemon refuses the verdict (`REVIEW_PULL_REQUEST_MOVED`).
 - **Findings go on GitHub, separately.** The reviewer uses `submit_review` with `event: comment`
   to post a GitHub comment review with any inline findings. The tool submits against the recorded head
   (`LEGION_REVIEW_HEAD` for the task's own pull request). A moved head can refuse a submission
   with `REVIEW_HEAD_MOVED`. The review appears in the issue record's `submittedReviews`.
   GitHub reviews, including approvals, changes requested and dismissals, never decide the round.
   In `review_on_github: approve`, the reviewer uses `event: approve` separately when GitHub needs
-  an approval it can count from the reviewer. In `comment` mode, the reviewer posts no approval.
+  an approval it can count from the reviewer. In `comment` mode, the daemon refuses that submission
+  (`REVIEW_APPROVAL_FORBIDDEN`).
   If GitHub still requires an approval, the architect arranges one from an eligible reviewer.
 - **CI** on the pull request's head is information, not a verdict. When GitHub's checks settle, the
   daemon names every check GitHub reported, with the conclusion GitHub gave it, and judges none of
