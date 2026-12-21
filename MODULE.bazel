@@ -783,6 +783,17 @@ tracked_files = use_repo_rule("//bazel:tracked_files.bzl", "tracked_files")
 
 tracked_files(name = "tracked_files")
 
+# The part of that listing the changelog checks read at HEAD: every path below a .changes directory
+# and every .changie.yaml, which the source_tree_tracked_changes tool makes the index of their
+# declared tree (//.github/scripts:release_push_fold_check and :release_push_fold_orphans).
+tracked_files(
+    name = "tracked_changes",
+    pathspecs = [
+        ":(glob)**/.changes/**",
+        ":(glob)**/.changie.yaml",
+    ],
+)
+
 # tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
 # links, without a host apt install (bazel/tools/defs.bzl's tmux tool).
 deb_package(

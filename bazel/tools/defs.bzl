@@ -141,6 +141,19 @@ TOOLS = {
             "LEGION_TRACKED_TREE_TOOL": "//bazel/tools:tracked-tree.sh",
         },
     ),
+    # source_tree_tracked over the changelog files alone: //.github/scripts:release_push_changelog_tree,
+    # every file below a .changes directory and every .changie.yaml with release-push.sh and
+    # .github/changelog-packages, whose index holds those paths of the checkout's index
+    # (@tracked_changes) and whose HEAD is one commit of it (bazel/tracked_tree.bzl, commit), for
+    # the checks that ask git for HEAD's changelog fragments, release-push.sh's fold-check and
+    # fold-orphans: a link or a mode there is git's, and a tracked fragment the tree lacks fails.
+    "source_tree_tracked_changes": struct(
+        env = {"LEGION_SOURCE_TREE": "tracked"},
+        files = {
+            "LEGION_TRACKED_TREE": "//.github/scripts:release_push_changelog_tree",
+            "LEGION_TRACKED_TREE_TOOL": "//bazel/tools:tracked-tree.sh",
+        },
+    ),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
     # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
     # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host

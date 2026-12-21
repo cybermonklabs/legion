@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tracked-tree.sh: the tree of the source_tree_tracked tool (bazel/tools/defs.bzl).
 #
-# tracked-tree.sh build <listing> <out> <files>: the action of a tracked_tree target
+# tracked-tree.sh build [--commit] <listing> <out> <files>: the action of a tracked_tree target
 # (bazel/tracked_tree.bzl), run from the execution root. It copies each declared file <files> names
 # (one path a line, the path of a source file of the main repository, which is its path in the
 # tree) into <out>, and makes <out> a git repository whose index holds the paths of <listing>, the
@@ -20,6 +20,11 @@
 # The index is the only git state: its object ids are hashed without writing an object, and it
 # holds no file times, so the tree's bytes are a function of the declared files and the listing
 # alone, and HEAD is unborn. The checks read files from the tree, never objects.
+# With --commit (tracked_tree's commit), for a check that reads HEAD (git ls-tree HEAD, git show
+# HEAD:<path>), it also writes each listed file's and link's object and one commit of the index
+# by a fixed author and date on main, so HEAD is the index. The objects are written at zlib level 0,
+# stored rather than compressed, so their bytes do not depend on how a zlib build compresses, and no
+# reflog is written, so the tree's bytes are still a function of the declared files and the listing.
 #
 # tracked-tree.sh check <tree>: run by with-tools.sh before a test reads <tree> in place. It fails
 # when <tree> holds a symbolic link (git grep reads none, so a file staged as a link would be passed
@@ -29,7 +34,7 @@
 # read.
 set -euo pipefail
 
-usage='usage: tracked-tree.sh build <listing> <out> <files> | tracked-tree.sh check <tree>'
+usage='usage: tracked-tree.sh build [--commit] <listing> <out> <files> | tracked-tree.sh check <tree>'
 refuse() {
   echo "tracked-tree.sh: $*" >&2
   exit 2
@@ -59,7 +64,7 @@ check() {
 }
 
 build() {
-  local listing=$1 out=$2 files=$3 mode path target count=0 fields reason
+  local listing=$1 out=$2 files=$3 commit=$4 mode path target count=0 fields reason
   [ -r "$listing" ] || refuse "cannot read the listing of tracked paths $listing"
   if [ ! -s "$listing" ]; then
     reason=$(cat "${listing%/*}/reason" 2> /dev/null || true)
@@ -116,25 +121,47 @@ build() {
   git init -q --template= .
   printf 'ref: refs/heads/main\n' > .git/HEAD
   printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n' > .git/config
-  local oids=() info i
-  mapfile -t oids < <(printf '%s\n' "${regular[@]}" | git hash-object --no-filters --stdin-paths)
+  local oids=() info i write=() tree_id commit_id
+  # With --commit each object is written, stored rather than compressed (level 0).
+  if [ "$commit" = yes ]; then
+    write=(-w)
+    export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.compression GIT_CONFIG_VALUE_0=0 \
+      GIT_CONFIG_KEY_1=core.looseCompression GIT_CONFIG_VALUE_1=0
+  fi
+  mapfile -t oids < <(printf '%s\n' "${regular[@]}" | git hash-object "${write[@]}" --no-filters --stdin-paths)
   [ "${#oids[@]}" -eq "${#regular[@]}" ] || fail "git hash-object gave ${#oids[@]} ids for ${#regular[@]} files"
   info=$(mktemp)
   for i in "${!regular[@]}"; do
     printf '%s %s\t%s\0' "${modes[$i]}" "${oids[$i]}" "${regular[$i]}"
   done > "$info"
   for path in "${!links[@]}"; do
-    printf '120000 %s\t%s\0' "$(printf '%s' "${links[$path]}" | git hash-object --no-filters --stdin)" "$path"
+    printf '120000 %s\t%s\0' "$(printf '%s' "${links[$path]}" | git hash-object "${write[@]}" --no-filters --stdin)" "$path"
   done >> "$info"
   git update-index -z --index-info < "$info"
   rm -f -- "$info"
   [ "$(git ls-files -z | tr -cd '\0' | wc -c)" -eq "$count" ] || fail "the index holds another number of paths than the $count the listing holds"
+  [ "$commit" = yes ] || return 0
+  # One commit of the index on main, by a fixed author and date; the ref is written as a file, so
+  # no reflog records the time of the build.
+  tree_id=$(git write-tree) || fail "git write-tree failed"
+  commit_id=$(GIT_AUTHOR_NAME=tracked-tree GIT_AUTHOR_EMAIL=tracked-tree@example.invalid \
+    GIT_COMMITTER_NAME=tracked-tree GIT_COMMITTER_EMAIL=tracked-tree@example.invalid \
+    GIT_AUTHOR_DATE='2000-01-01T00:00:00Z' GIT_COMMITTER_DATE='2000-01-01T00:00:00Z' \
+    git commit-tree -m 'the tracked files' "$tree_id") || fail "git commit-tree failed"
+  mkdir -p .git/refs/heads
+  printf '%s\n' "$commit_id" > .git/refs/heads/main
 }
 
 case ${1:-} in
   build)
-    [ "$#" -eq 4 ] || refuse "$usage"
-    build "$2" "$3" "$4"
+    shift
+    commit=no
+    if [ "${1:-}" = --commit ]; then
+      commit=yes
+      shift
+    fi
+    [ "$#" -eq 3 ] || refuse "$usage"
+    build "$1" "$2" "$3" "$commit"
     ;;
   check)
     [ "$#" -eq 2 ] || refuse "$usage"

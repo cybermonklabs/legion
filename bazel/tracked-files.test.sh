@@ -3,8 +3,10 @@
 # executable, a file whose name holds a space, a tab and a newline, a symbolic link to a file and
 # one to a directory (with the path each names), a file a .gitignore ignores that the index tracks,
 # in the index's order with no untracked file and no object id; an unmerged path listed once; the
-# index path printed; a linked worktree's own index; and a submodule, a directory that is no
-# checkout, an empty index and bad arguments refused.
+# index path printed; a linked worktree's own index; pathspecs, a :(glob) one among them, listing
+# the paths they match alone, whatever GIT_LITERAL_PATHSPECS says; and a submodule (its index path
+# still printed), a directory that is no checkout, an empty index, pathspecs that match no path and
+# bad arguments refused.
 #
 # Run from anywhere: bash bazel/tracked-files.test.sh
 set -euo pipefail
@@ -95,7 +97,22 @@ check "prints the worktree's own index" "$(is "$(readlink -f "$out")" "$(cd "$re
 check "leaves out the path its index removed" "$(is "$(fields "$work/linked-listing" | grep -cx run.sh || true)" 0)"
 check "the main checkout's listing still holds it" "$(is "$(fields "$work/listing" | grep -cx run.sh)" 1)"
 
-echo "Case 4: refusals"
+echo "Case 4: pathspecs list the paths they match alone"
+expected=$(printf '%s\0%s\0%s\0' \
+  100644 'dir/a b'$'\t''c'$'\n''d' '' \
+  100644 dir/inside.txt '' \
+  120000 link top.txt | tr '\0' '\n')
+run "$repo" "$work/spec-listing" ':(glob)dir/**' link
+check "exits 0" "$(is "$status" 0)"
+check "lists the paths below dir and link, each once, in the index's order" "$(is "$(fields "$work/spec-listing")" "$expected")"
+GIT_LITERAL_PATHSPECS=1 run "$repo" "$work/literal-listing" ':(glob)dir/**' link
+check "reads :(glob) as magic when GIT_LITERAL_PATHSPECS is set" "$(is "$(fields "$work/literal-listing")" "$expected")"
+run "$repo" "$work/none-listing" ':(glob)nothing/**'
+check "pathspecs that match no path exit 1" "$(is "$status" 1)"
+check "says they match no path, naming them" "$(contains "$err" "tracks no path that the pathspecs :(glob)nothing/\*\* match")"
+check "writes no listing" "$(is "$(test -e "$work/none-listing" && echo yes || echo no)" no)"
+
+echo "Case 5: refusals"
 sub=$work/sub
 git init -q "$sub"
 git -C "$sub" commit -q --allow-empty -m sub
@@ -106,6 +123,7 @@ run "$super" "$work/super-listing"
 check "a submodule exits 1" "$(is "$status" 1)"
 check "names the submodule" "$(contains "$err" "module is a submodule")"
 check "writes no listing" "$(is "$(test -e "$work/super-listing" && echo yes || echo no)" no)"
+check "still prints the index's path, which the repository rule watches" "$(is "$(readlink -f "$out")" "$(cd "$super" && pwd -P)/.git/index")"
 mkdir -p "$work/plain"
 run "$work/plain" "$work/plain-listing"
 check "a directory that is no checkout exits 1" "$(is "$status" 1)"

@@ -7,8 +7,11 @@
 # below it, git grep reads the tracked files, two builds are byte-identical, and the tree is read
 # read-only. A file the declared files lack, an empty listing (with the repository's reason) and a
 # listing cut short are refused. check passes the tree and fails one that holds a link or lacks a
-# tracked file. Then the real with-tools.sh, from a runfiles tree of this harness's own, runs a
-# stand-in test in the tree, and fails before it where the tree holds a link.
+# tracked file. build --commit also makes HEAD one commit of that index by the fixed author and
+# date, with the checkout's own HEAD tree (links and modes among it), objects stored at zlib level
+# 0 that git fsck accepts, and two builds byte-identical. Then the real with-tools.sh, from a
+# runfiles tree of this harness's own, runs a stand-in test in the tree, and fails before it where
+# the tree holds a link.
 #
 # Run from anywhere: bash bazel/tools/tracked-tree.test.sh
 set -euo pipefail
@@ -51,10 +54,10 @@ printf '' > "$work/reason"
 (cd "$checkout" && find -L . -path ./.git -prune -o -type f -print | sed 's|^\./||' | LC_ALL=C sort) > "$work/files"
 
 # build <out> [<listing>] [<files>]: the tool's build from the checkout, its status in $status and
-# its stderr in $err.
+# its stderr in $err; BUILD_FLAGS, its flags (--commit).
 build() {
   status=0
-  (cd "$checkout" && bash "$tool" build "${2:-$work/listing}" "$1" "${3:-$work/files}") > "$work/stdout" 2> "$work/stderr" || status=$?
+  (cd "$checkout" && bash "$tool" build ${BUILD_FLAGS:+"$BUILD_FLAGS"} "${2:-$work/listing}" "$1" "${3:-$work/files}") > "$work/stdout" 2> "$work/stderr" || status=$?
   err=$(cat "$work/stderr")
 }
 # check <tree>: the tool's check, as build.
@@ -126,7 +129,28 @@ status=0
 bash "$tool" build "$work/listing" > /dev/null 2>&1 || status=$?
 check "a build without its files exits 2" "$(is "$status" 2)"
 
-echo "Case 4: with-tools.sh runs a test in the tree"
+echo "Case 4: build --commit makes HEAD the index"
+BUILD_FLAGS=--commit build "$work/committed"
+check "exits 0" "$(is "$status" 0)"
+chmod -R a-w "$work/committed"
+check "the index is the checkout's" "$(is "$(git_in "$work/committed" ls-files --stage)" "$(git -C "$checkout" ls-files --stage)")"
+check "HEAD is one commit by the fixed author and date" "$(is "$(git_in "$work/committed" log --format='%an %at %cn %ct' HEAD)" "tracked-tree 946684800 tracked-tree 946684800")"
+check "HEAD's tree is the checkout's, links and modes among it" "$(is "$(git_in "$work/committed" rev-parse 'HEAD^{tree}')" "$(git -C "$checkout" rev-parse 'HEAD^{tree}')")"
+check "git ls-tree HEAD gives the link its mode" "$(contains "$(git_in "$work/committed" ls-tree HEAD link)" '^120000 blob ')"
+check "git show HEAD: reads a file" "$(is "$(git_in "$work/committed" show HEAD:top.txt)" top)"
+check "and a link's target" "$(is "$(git_in "$work/committed" show HEAD:link)" top.txt)"
+check "git fsck accepts the repository" "$(is "$(git_in "$work/committed" fsck --strict > /dev/null 2>&1 && echo ok || echo broken)" ok)"
+# A stored (level 0) object holds its header and bytes as they are; level 1, git's default for a
+# loose object, has a zlib header of the same two bytes but compresses them.
+object=$(git_in "$work/committed" rev-parse HEAD:skills/one/SKILL.md)
+check "an object is stored at zlib level 0, its bytes as they are" "$(is "$(grep -a -c 'blob 6.skill' "$work/committed/.git/objects/${object:0:2}/${object:2}" || true)" 1)"
+check "no reflog is written" "$(is "$(test -e "$work/committed/.git/logs" && echo yes || echo no)" no)"
+BUILD_FLAGS=--commit build "$work/committed-again"
+check "a second build is byte-identical" "$(is "$(diff -r "$work/committed" "$work/committed-again" > /dev/null && echo same || echo differs)" same)"
+check_tree "$work/committed"
+check "check passes it" "$(is "$status" 0)"
+
+echo "Case 5: with-tools.sh runs a test in the tree"
 runfiles=$work/runfiles
 mkdir -p "$runfiles/_main/bazel/tools"
 cp "$script_dir/with-tools.sh" "$script_dir/tracked-tree.sh" "$runfiles/_main/bazel/tools/"

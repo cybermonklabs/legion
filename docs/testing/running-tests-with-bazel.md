@@ -193,6 +193,10 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   `tracked-tree.sh check` fails a test before it runs where the tree as the test sees it holds a link or lacks a tracked file.
   The checks still rerun on nearly every change, since each reads every tracked file: the cache serves them on a repeated tree, and the gain is the sandbox.
 
+- `source_tree_tracked_changes` is `source_tree_tracked` over the changelog files alone: `//.github/scripts:release_push_changelog_tree`, a `tracked_tree` of every file of `//:tree` below a `.changes` directory and every `.changie.yaml` (`bazel/tree_files.bzl`, `directory_names`), with `release-push.sh` and `.github/changelog-packages`.
+  Its listing is `@tracked_changes`, a `tracked_files` repository with the pathspecs `:(glob)**/.changes/**` and `:(glob)**/.changie.yaml`, and with `commit` the action also writes the objects, uncompressed, and one commit of the index by a fixed author and date, so `HEAD` is the index and two builds of the same files are still byte-identical.
+  `release-push.sh fold-check` and `fold-orphans` (`//.github/scripts:release_push_fold_check` and `:release_push_fold_orphans`) read `HEAD` there in place: a link or a submodule among the fragments is refused as in the checkout, an edit to any other file leaves their results cached, and a tracked fragment the declared files lack fails the action.
+
 - `tmux` declares Ubuntu 24.04's tmux, the build the runner images install, with the libevent and libutempter it links: locked packages of `bazel/deb/packages.lock.json`, unpacked as `postgresql`'s are, with the same `host-runtime.json` of the host libraries it loads.
   The wrapper puts its `bin/tmux`, which names those libraries, first on `PATH` and in `LEGION_TEST_TMUX`, the variable pi-envoy's tmux place test reads its tmux from; tmux publishes no binary of its own.
 
