@@ -3,7 +3,8 @@
 It runs from the repository's root, and takes the mode (write or check), the file of the packages
 `bazel query --output=package //...` printed, the file of the go_library and go_binary targets
 under the GO_TREES directories as `bazel query --output=label_kind` printed them, and then the
-TREES, the GO_TREES and the CONTEXT_TREES directories, each list ended by a -- but the last.
+TREES, the GO_TREES, the CONTEXT_TREES and the GO_FILES_TREES directories, each list ended by a --
+but the last.
 """
 
 import sys
@@ -27,6 +28,12 @@ GO_HEADER = (
     "# its own below it, and go_tree_srcs, for the steps that read or type-check the directory's\n"
     "# packages: bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to\n"
     "# those packages.\n"
+    "# keep\n"
+)
+GO_FILES_HEADER = (
+    "# The go_files (bazel/go/defs.bzl) of every package under this directory, for the tests that read\n"
+    "# its non-test Go files from disk: bazel/tree-aggregates.sh writes the list, and its --check holds\n"
+    "# it to the packages under this directory.\n"
     "# keep\n"
 )
 GO_SRCS_HEADER = (
@@ -169,7 +176,9 @@ def main(argv):
     split = rest.index("--")
     trees, rest = rest[:split], rest[split + 1:]
     split = rest.index("--")
-    go_trees, context_trees = rest[:split], rest[split + 1:]
+    go_trees, rest = rest[:split], rest[split + 1:]
+    split = rest.index("--")
+    context_trees, go_files_trees = rest[:split], rest[split + 1:]
     packages = sorted({line.strip() for line in Path(packages_file).read_text().splitlines() if not line.startswith("@")})
 
     # `<kind> rule //<package>:<name>` for each go_library and go_binary under a GO_TREES directory.
@@ -182,7 +191,7 @@ def main(argv):
 
     failed = False
     for kind, names, directories in (("tree", "TREES", trees), ("context_tree", "CONTEXT_TREES", context_trees),
-                                     ("go_tree", "GO_TREES", go_trees)):
+                                     ("go_tree", "GO_TREES", go_trees), ("go_files_tree", "GO_FILES_TREES", go_files_trees)):
         for directory in directories:
             if directory not in packages:
                 print(f"::error::{directory or '//'} is no Bazel package, so it holds no {kind}: give it a BUILD.bazel, or take it out of {names} in bazel/tree-aggregates.sh")
@@ -198,6 +207,10 @@ def main(argv):
                 labels = tree_labels(directory, packages, "context_files")
                 blocks = [Block("filegroup", kind, labels, block(labels, CONTEXT_HEADER, kind),
                                 f"the context_files of every package under {where}")]
+            elif kind == "go_files_tree":
+                labels = tree_labels(directory, packages, "go_files")
+                blocks = [Block("filegroup", kind, labels, block(labels, GO_FILES_HEADER, kind),
+                                f"the go_files of every package under {where}")]
             else:
                 outside = f"under {where} outside a Go module of its own below it"
                 in_module = module_packages(directory, packages)

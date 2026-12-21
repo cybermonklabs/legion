@@ -19,15 +19,22 @@
 #   binary embeds it), as `bazel query` lists them, sorted: it holds what the globs miss, the files
 #   those packages embed and the sources of every package of this repository they import. A step
 #   that type-checks or walks the directory's packages reads these files.
+# - `go_files_tree`, for each directory GO_FILES_TREES names: a filegroup of the go_files of every
+#   Bazel package under that directory, its own among them, for a test that reads the directory's
+#   non-test Go files from disk and nothing else of it, so an edit of a test file or testdata there
+#   starts no run of it.
 # A package added under such a directory is missing from its lists until this script runs again,
-# and bazel/test-inventory.sh's tree-aggregates check fails until it does.
+# and the graph-input audit's tree-aggregates check (.github/scripts/graph_inputs.py) fails until it
+# does.
 # bazel/tree_aggregates.py makes and checks the lists, from the answers of this script's two
 # queries.
 #
-# Usage: bazel/tree-aggregates.sh           writes each tree's, context_tree's, go_tree's and
-#                                           go_tree_srcs' list into its BUILD.bazel
-#        bazel/tree-aggregates.sh --check   writes nothing, and fails naming each tree or
-#                                           context_tree whose list is not the packages under it,
+# Usage: bazel/tree-aggregates.sh           writes each tree's, context_tree's, go_tree's,
+#                                           go_tree_srcs' and go_files_tree's list into its
+#                                           BUILD.bazel
+#        bazel/tree-aggregates.sh --check   writes nothing, and fails naming each tree,
+#                                           context_tree or go_files_tree whose list is not the
+#                                           packages under it,
 #                                           and each go_tree or go_tree_srcs whose list is not the
 #                                           packages, or the Go packages, under it outside a Go
 #                                           module of its own below it
@@ -91,6 +98,13 @@ CONTEXT_TREES=(
   packages/pi-legion
 )
 
+# The directories whose non-test Go files some test reads from disk, each a Bazel package:
+# packages/daemon/internal/dispatch, the Legion daemon's Dispatch client, which the analyzer
+# fencewrite reads (//packages/envoy:code_rules_vet, and the api test's raise test).
+GO_FILES_TREES=(
+  packages/daemon/internal/dispatch
+)
+
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
@@ -111,4 +125,4 @@ if ! "$bazel" query --output=label_kind "kind(\"go_library|go_binary\", set(${pa
   exit 1
 fi
 
-python3 bazel/tree_aggregates.py "$mode" "$scratch/packages" "$scratch/go-targets" "${TREES[@]}" -- "${GO_TREES[@]}" -- "${CONTEXT_TREES[@]}"
+python3 bazel/tree_aggregates.py "$mode" "$scratch/packages" "$scratch/go-targets" "${TREES[@]}" -- "${GO_TREES[@]}" -- "${CONTEXT_TREES[@]}" -- "${GO_FILES_TREES[@]}"
