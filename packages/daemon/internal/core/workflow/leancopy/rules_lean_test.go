@@ -1350,12 +1350,7 @@ func TestLean_ReportRuleSettle_valid_report_advances_rule_settle(t *testing.T) {
 }
 
 var r3cWorkflowReportRuleSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReportRuleSettle",
-	"Workflow.settleMovesTo_iff",
 	"Workflow.settlesRule_iff")
-
-func TestLean_ReportRuleSettle_settleMovesTo_iff(t *testing.T) {
-	r3cWorkflowReportRuleSettle.Check(t, "Workflow.settleMovesTo_iff")
-}
 
 func TestLean_ReportRuleSettle_settlesRule_iff(t *testing.T) {
 	r3cWorkflowReportRuleSettle.Check(t, "Workflow.settlesRule_iff")
@@ -3387,18 +3382,6 @@ func TestLean_pass_moves_frame(t *testing.T) {
 	proofsSettle.Check(t, "Workflow.pass_moves_frame")
 }
 
-var reportRuleSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReportRuleSettle",
-	"Workflow.settle_repeats_to",
-	"Workflow.settleRepeatsTo_iff")
-
-func TestLean_settle_repeats_to(t *testing.T) {
-	reportRuleSettle.Check(t, "Workflow.settle_repeats_to")
-}
-
-func TestLean_settleRepeatsTo_iff(t *testing.T) {
-	reportRuleSettle.Check(t, "Workflow.settleRepeatsTo_iff")
-}
-
 var settlePassesRepeated = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettlePasses",
 	"Workflow.SettlePasses.pass_settled",
 	"Workflow.SettlePasses.copy_repeated",
@@ -3579,7 +3562,8 @@ var faultsAcceptanceReport = leanlink.NewTheorems("../../lean", "Cores.Workflow.
 	"Workflow.Faults.AcceptanceReport.copy_meets_C",
 	"Workflow.Faults.AcceptanceReport.refutes_C",
 	"Workflow.Faults.AcceptanceReport.differs_C",
-	"Workflow.Faults.AcceptanceReport.control_C")
+	"Workflow.Faults.AcceptanceReport.control_C",
+	"Workflow.Faults.AcceptanceReport.copy_is_real_guard")
 
 func TestLean_Faults_AcceptanceReport_copy_meets_A(t *testing.T) {
 	faultsAcceptanceReport.Check(t, "Workflow.Faults.AcceptanceReport.copy_meets_A")
@@ -3623,4 +3607,8 @@ func TestLean_Faults_AcceptanceReport_differs_C(t *testing.T) {
 
 func TestLean_Faults_AcceptanceReport_control_C(t *testing.T) {
 	faultsAcceptanceReport.Check(t, "Workflow.Faults.AcceptanceReport.control_C")
+}
+
+func TestLean_Faults_AcceptanceReport_copy_is_real_guard(t *testing.T) {
+	faultsAcceptanceReport.Check(t, "Workflow.Faults.AcceptanceReport.copy_is_real_guard")
 }

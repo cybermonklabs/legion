@@ -88,24 +88,13 @@ def HeldReleased (B C : Stepping) : Prop :=
     ∃ X : Nat → Stepping, X 0 = B ∧ X B.s.tasks.length = C ∧
       ∀ k < B.s.tasks.length, ReleaseOne k (X k) (X (k + 1)))
 
-/-- One pass of doc.go's first pass from `st`: the settle's pass of the attestations, as `settle_moves` states it,
-keeping the event's time, the open runs and the settings the later passes read. Each task does what its rule says
-(`AttestRule`): made done where its attestation is complete, sent back to its first attesting place, or moved on; and
-the pass is the chain of its tasks' steps from the tasks the rounds leave (`SettleAttest.SettleStep`). -/
+/-- One pass of doc.go's first pass from `st`: the settle's pass of the attestations, as `settle_moves` states it
+(`Acceptance.Settle.MovesBody`, its statement word for word), keeping the event's time, the open runs and the settings
+the later passes read. Each task does what its rule says (`AttestRule`): made done where its attestation is complete,
+sent back to its first attesting place, or moved on; and the pass is the chain of its tasks' steps from the tasks the
+rounds leave (`SettleAttest.SettleStep`). -/
 def AttestationsSettled (st A : Stepping) : Prop :=
-  SettleKeeps.Kept st A ∧
-  ((st.s.attests = false ∨ st.s.lingers = true) → A = st) ∧
-  A.s.applied = st.s.applied ∧ A.s.movedAt = st.s.movedAt ∧ A.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
-  ∃ m, A.effects = st.effects ++ m ∧
-    (∀ j, A.s.tasks.getD j default = st.s.tasks.getD j default ∨
-         A.s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
-         (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
-          ((A.s.tasks.getD j default).wait = WaitAttestation ∨
-           ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                    (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
-    (st.s.attests = true → st.s.lingers = false →
-      (∀ j, j < st.s.tasks.length → SettleAttest.AttestRule st j (A.s.tasks.getD j default) m) ∧
-      SettleAttest.SettleChain st A)
+  SettleKeeps.Kept st A ∧ Acceptance.Settle.MovesBody st A
 
 /-- One pass of the copy's settle meets `AttestationsSettled`. -/
 theorem pass_settled (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
@@ -205,22 +194,30 @@ theorem AttestationsRepeated.last {st A : Stepping} (h : AttestationsRepeated st
   obtain ⟨-, -, -, -, -, -, h⟩ := h
   exact h
 
-/-- Where the tasks' ids are distinct, `AttestationsSettled` names the copy's pass. -/
+/-- `settle_moves`' relation fixes its output: two outputs of one input are one. Where the plan does not attest or the
+tree lingers the relation names the input; elsewhere the chain of the pass's steps fixes the output
+(`SettleAttest.chain_determines`). -/
+theorem moves_determines {st A A' : Stepping} (hA : Acceptance.Settle.MovesBody st A)
+    (hA' : Acceptance.Settle.MovesBody st A') : A = A' := by
+  by_cases h : st.s.attests = false ∨ st.s.lingers = true
+  · exact (hA.1 h).trans (hA'.1 h).symm
+  · have ha : st.s.attests = true := by
+      cases hx : st.s.attests
+      · exact absurd (Or.inl hx) h
+      · rfl
+    have hl : st.s.lingers = false := by
+      cases hx : st.s.lingers
+      · rfl
+      · exact absurd (Or.inr hx) h
+    obtain ⟨-, -, -, -, _m, -, -, hr⟩ := hA
+    obtain ⟨-, -, -, -, _m', -, -, hr'⟩ := hA'
+    exact SettleAttest.chain_determines (hr ha hl).2 (hr' ha hl).2
+
+/-- Where the tasks' ids are distinct, `AttestationsSettled` names the copy's pass: its pass's relation fixes the
+output (`moves_determines`), and the copy's pass meets it (`settle_moves`). -/
 theorem settled_eq_pass {x y : Stepping} (hN : (x.s.tasks.map (·.id)).Nodup) (h : AttestationsSettled x y) :
-    y = settlePass x := by
-  by_cases hi : x.s.attests = false ∨ x.s.lingers = true
-  · rw [h.2.1 hi]
-    exact (SettleFrame.pass_idle x hi).symm
-  · have ha : x.s.attests = true := by
-      cases hx : x.s.attests
-      · exact absurd (Or.inl hx) hi
-      · rfl
-    have hl : x.s.lingers = false := by
-      cases hx : x.s.lingers
-      · rfl
-      · exact absurd (Or.inr hx) hi
-    obtain ⟨-, -, -, -, -, _m, -, -, hr⟩ := h
-    exact SettleAttest.chain_is_the_copy hN ha hl (hr ha hl).2
+    y = settlePass x :=
+  moves_determines h.2 (settle_moves x hN)
 
 /-- Where the tasks' ids are distinct, `RoundSettled` names the copy's round: its sign-off pass is the copy's
 (`SignOffRules.signOffs_is_the_copy`), and the pass after it the copy's pass (`settled_eq_pass`). -/
@@ -281,6 +278,10 @@ info: 'Workflow.SettlePasses.identity_does_not_settle' depends on axioms: [prope
 #guard_msgs in #print axioms round_settled
 /-- info: 'Workflow.SettlePasses.round_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms round_eq
+/-- info: 'Workflow.SettlePasses.moves_determines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms moves_determines
+/-- info: 'Workflow.SettlePasses.settled_eq_pass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settled_eq_pass
 /-- info: 'Workflow.SettlePasses.copy_repeated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms copy_repeated
 /-- info: 'Workflow.SettlePasses.AttestationsRepeated.kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
