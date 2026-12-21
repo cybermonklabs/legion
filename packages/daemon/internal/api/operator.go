@@ -800,7 +800,7 @@ func (s *server) storeUnavailableBelow(r *http.Request, token claim.Token) bool 
 	if at.restore >= entryNumber(storeUnavailableContract) {
 		return false
 	}
-	s.log.Info("api: answered a request the window after a refused claim write held as before the store-unavailable entry",
+	s.log.Info("api: a caller below the store-unavailable entry is answered no 503 for a request the window after a refused claim write held: a start or restart is answered 500, an assignment its success with its reviewer not started again",
 		"caller", r.RemoteAddr, "pod", at.pod, "pluginContract", at.restore, "daemonApiVersion", DaemonAPIVersion(),
 		"follows", followsRestore, "claim", token)
 	return true
