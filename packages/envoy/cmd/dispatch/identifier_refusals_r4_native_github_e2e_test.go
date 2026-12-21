@@ -365,6 +365,71 @@ func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *ide
 	return rows, passKeys
 }
 
+// r4NativeWireWindowOf is the merged search's merged: window the GraphQL request a github_wire row
+// holds asks for (identifierMergedWindowPattern), false where it asks for none.
+func r4NativeWireWindowOf(columns map[string]any) (identifierPassCallWindow, bool) {
+	request, _ := columns["request"].(string)
+	var body struct {
+		Variables struct {
+			Q string `json:"q"`
+		} `json:"variables"`
+	}
+	if json.Unmarshal([]byte(request), &body) != nil {
+		return identifierPassCallWindow{}, false
+	}
+	match := identifierMergedWindowPattern.FindStringSubmatch(body.Variables.Q)
+	if match == nil {
+		return identifierPassCallWindow{}, false
+	}
+	return identifierPassCallWindow{Window: identifierWindowFragment{From: match[1], To: match[2]}}, true
+}
+
+// r4NativeBindWireWindows binds, in cfg's comparison of left's github_wire rows with right's, the
+// merged: window each row's request asks for, as a window's GitHub calls bind theirs
+// (identifierEffectContext.bindPassCall): each side's window one a sample of its own pass, lp's or
+// rp's, asks for (identifierPassCallWindow.explained), and the left's request with its window put
+// for the right's exactly the right's request.
+func r4NativeBindWireWindows(cfg *r4ComparisonConfig, left, right r4Observation, lp, rp *identifierPassRecord) {
+	if cfg.TableTimestamps == nil {
+		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
+	}
+	rights, _ := indexR4TableRows(right.Tables["github_wire"])
+	for _, row := range left.Tables["github_wire"] {
+		other, paired := rights[row.Key]
+		lw, lok := r4NativeWireWindowOf(row.Columns)
+		rw, rok := r4NativeWireWindowOf(other.Columns)
+		if !paired || !lok && !rok {
+			continue
+		}
+		cfg.TableTimestamps["table:github_wire["+row.Key+"].request"] = identifierTimestampBinding{Derived: func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
+			var err error
+			switch {
+			case !lok || !rok:
+				err = fmt.Errorf("one side's request asks for no pass window")
+			case lp == nil || rp == nil:
+				err = fmt.Errorf("one side names no pass")
+			}
+			if err == nil {
+				if lErr := lw.explained(lp.pass()); lErr != nil {
+					err = fmt.Errorf("left %w", lErr)
+				} else if rErr := rw.explained(rp.pass()); rErr != nil {
+					err = fmt.Errorf("right %w", rErr)
+				}
+			}
+			if err == nil {
+				if bound, ok := lw.replaced(l, rw); !ok || bound != r {
+					err = fmt.Errorf("differs outside its pass window")
+				}
+			}
+			if err != nil {
+				res.differ(fmt.Sprintf("%s pass window is not its own pass's: %v", path, err), identifierGeneratedFact("pass-window", path, "pass window is not its own pass's", l, r))
+				return
+			}
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "pass-window", Source: "the merged window each side's own reconcile pass asks for"})
+		}}
+	}
+}
+
 // r4NativeOnePassInterval is the reconcile interval of a native GitHub stack whose case witnesses
 // a pass: the at-start pass runs at once, and the first jittered tick falls up to a day later
 // (duty.RunJittered).
@@ -1762,6 +1827,7 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			if bObs != nil {
 				if wObs != nil {
 					r4NativePassLogRowsConfig(&wToB, &wObs.obs, &bObs.obs, wObs.pass, bObs.pass, nil)
+					r4NativeBindWireWindows(&wToB, wObs.obs, bObs.obs, wObs.pass, bObs.pass)
 				}
 				bCmp = &bObs.obs
 				sides = append(sides, *bObs)
@@ -1773,6 +1839,7 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 				r4NativeWorkflowViewControls(t, "r4/github/workflow/"+mode.name+"/"+key, wfCR, repo, windowCap, b)
 				return check
 			})
+			r4NativeBindWireWindows(&bToH, left.obs, hObs.obs, left.pass, hObs.pass)
 			r4NativePermitWindowCopies(&bToH, left.obs, hObs.obs)
 			r4NativeAssertHeadWitnessed(t, raw, "r4/github/workflow/"+mode.name, wCmp, bCmp, hObs.obs, wToB, bToH)
 			if mode.name == "window-result-cap" {
@@ -1963,6 +2030,7 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 		if wOut != nil {
 			wToB = r4ComparisonConfig{TableTimestamps: bounds(wOut.pass, bOut.pass)}
 			r4NativePassLogRowsConfig(&wToB, &wOut.obs, &bOut.obs, wOut.pass, bOut.pass, nil)
+			r4NativeBindWireWindows(&wToB, wOut.obs, bOut.obs, wOut.pass, bOut.pass)
 		}
 		bCmp = &bOut.obs
 	}
@@ -1977,6 +2045,7 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 		r4NativeWorkflowViewControls(t, "r4/github/workflow/backfill/"+key, wfCR, repo, false, b)
 		return r4NativeWorkflowViewCheck(wfCR, repo, false)
 	})
+	r4NativeBindWireWindows(&bToH, left.obs, hOut.obs, left.pass, hOut.pass)
 	r4NativePermitWindowCopies(&bToH, left.obs, hOut.obs)
 	r4NativeAssertHeadWitnessed(t, raw, "r4/github/workflow/backfill", wCmp, bCmp, hOut.obs, wToB, bToH)
 	r4NativeAssertShown(t, raw, "r4/github/workflow/backfill", "D14", r4NativeShown{lines: left.allLogs}, r4NativeShown{lines: hOut.allLogs},
@@ -2433,11 +2502,13 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 			if bOut != nil {
 				if wOut != nil {
 					r4NativePassLogConfig(&wToB, &wOut.obs, &bOut.obs, wOut.pass, bOut.pass, false)
+					r4NativeBindWireWindows(&wToB, wOut.obs, bOut.obs, wOut.pass, bOut.pass)
 					r4NativeBindFixtureTimes(&wToB, wOut.obs, bOut.obs, wOut.fixtures, bOut.fixtures)
 				}
 				bCmp = &bOut.obs
 			}
 			r4NativePassLogConfig(&bToH, &left.obs, &hOut.obs, left.pass, hOut.pass, true)
+			r4NativeBindWireWindows(&bToH, left.obs, hOut.obs, left.pass, hOut.pass)
 			r4NativeBindFixtureTimes(&bToH, left.obs, hOut.obs, left.fixtures, hOut.fixtures)
 			r4NativePermitWindowCopies(&bToH, left.obs, hOut.obs)
 			if tc.limitWait > 0 {
@@ -2989,11 +3060,13 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			if bOut != nil {
 				if wOut != nil {
 					r4NativePassLogConfig(&wToB, &wOut.obs, &bOut.obs, wOut.pass, bOut.pass, false)
+					r4NativeBindWireWindows(&wToB, wOut.obs, bOut.obs, wOut.pass, bOut.pass)
 					r4NativeBindRowTimes(&wToB, wOut.obs, r4NativeNotifyTable, "payload", "last_event_at", "last_reconcile_at")
 				}
 				bCmp = &bOut.obs
 			}
 			r4NativePassLogConfig(&bToH, &left.obs, &hOut.obs, left.pass, hOut.pass, true)
+			r4NativeBindWireWindows(&bToH, left.obs, hOut.obs, left.pass, hOut.pass)
 			r4NativeBindRowTimes(&bToH, left.obs, r4NativeNotifyTable, "payload", "last_event_at", "last_reconcile_at")
 			r4NativePermitWindowCopies(&bToH, left.obs, hOut.obs)
 			r4NativeAssertHeadWitnessed(t, raw, "r4/github/named-vs-unlisted-shared-error/"+form.name, wCmp, bCmp, hOut.obs, wToB, bToH)
