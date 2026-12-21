@@ -737,6 +737,13 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
 
+# The cold frozen install of the workspace behind the fault proxy, its Bun cache and the proxy's
+# log, which //.github/scripts:proof_sdk_offline reads and installs again from with no network: a
+# build action's output, in a repository of its own (.github/scripts/proof_sdk_offline.bzl).
+proof_sdk_fetch_repository = use_repo_rule("//.github/scripts:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
+
+proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
+
 # Pinned PostgreSQL 18 clients and matching libpq, without a host apt install.
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
 

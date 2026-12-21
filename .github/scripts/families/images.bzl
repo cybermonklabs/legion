@@ -3,7 +3,7 @@ lock, the Go workspace sums, the testcontainers links, the worker image and the 
 
 Each is a target of //.github/scripts: its BUILD.bazel calls images_targets()."""
 
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # The targets whose run reads YAML with PyYAML (a check, or the harness of a script that does) run
@@ -433,22 +433,24 @@ def images_targets():
     )
 
     # The cold and warm frozen installs, with only the community skill packages seeded, behind the
-    # proxy that refuses the proof SDK's old GitHub route. Both installs and the proxy-log verdict
-    # are part of this test; its workspace and cache are private.
-    step_test(
+    # proxy that refuses the proof SDK's old GitHub route (proof-sdk-offline.sh says how). The cold
+    # install that fills the cache from the package registry is a build action's,
+    # @proof_sdk_offline_fetch (proof_sdk_offline.bzl), keyed on the install's inputs; this test
+    # reads that install's exit and proxy log, then installs cold and warm again from a copy of its
+    # cache, in the sandbox with no network, so a package the cache lacks fails the install. Its
+    # workspace and cache are private.
+    tool_harness_test(
         name = "proof_sdk_offline",
         timeout = "long",
-        command = [
-            "bash",
-            ".github/scripts/proof-sdk-offline.sh",
+        src = "proof-sdk-offline.sh",
+        args = [
+            "check",
+            "$(rlocationpath @proof_sdk_offline_fetch//:fetch)",
         ],
         data = [
             "ci-fault-proxy.py",
-            "proof-sdk-offline.sh",
+            "@proof_sdk_offline_fetch//:fetch",
             "//:bun_install_inputs",
         ],
-        tags = [
-            "no-sandbox",
-            "requires-network",
-        ],
+        tools = ["bun"],
     )
