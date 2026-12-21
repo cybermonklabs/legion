@@ -24,7 +24,7 @@ var blockIndexBudgetOver = flag.Bool("block-index-budget-over", false,
 	"hold TestTheInRequestBlockIndexKeepsItsBudget to a bound of 10,000 blocks, which it must fail")
 
 // blockIndexBudgetSlow is TestTheInRequestBlockIndexKeepsItsBudget's other negative control: it
-// slows the rule's index by slowedBlockMicros a block, slept inside the span indexTimed times
+// slows the rule's index by slowedBlockMicros a block, added to the span indexTimed times
 // (indexDelay), and the test must fail, naming each path and its ratio.
 var blockIndexBudgetSlow = flag.Bool("block-index-budget-slow", false,
 	"slow the rule's index in TestTheInRequestBlockIndexKeepsItsBudget by 500 µs a block, which it must fail")
@@ -200,8 +200,8 @@ func costList(items int, word string, changed int, replacement string) string {
 
 // indexTimed indexes version of d through ctx as a write indexes it in its own request, and
 // answers the time from the plan of its block index (planBlockIndex, refs.BlockIndexing) to its
-// commit, with what the index states appended under no event before the commit, and with the
-// delay ctx holds under indexDelay, if any, slept inside that span.
+// commit, with what the index states appended under no event before the commit, plus the delay
+// ctx holds under indexDelay, if any.
 func indexTimed(ctx context.Context, t *testing.T, database *store.Store, d *blocktexttest.Document, version blocktexttest.Version) time.Duration {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -214,9 +214,6 @@ func indexTimed(ctx context.Context, t *testing.T, database *store.Store, d *blo
 		t.Fatalf("read version %d of %s: %v", version.Number, d.Slug, err)
 	}
 	start := time.Now()
-	if delay, ok := ctx.Value(indexDelay{}).(time.Duration); ok {
-		time.Sleep(delay)
-	}
 	_, step, stated, won, err := planBlockIndex(ctx, tx, refs.BlockIndexMarkingRule, refs.VersionBlocks{
 		ArtifactID: d.ID, Record: record, Number: version.Number, At: version.At, Markdown: version.Markdown, Blocks: version.Blocks,
 	})
@@ -235,9 +232,13 @@ func indexTimed(ctx context.Context, t *testing.T, database *store.Store, d *blo
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the index of version %d of %s: %v", version.Number, d.Slug, err)
 	}
-	return time.Since(start)
+	took := time.Since(start)
+	if delay, ok := ctx.Value(indexDelay{}).(time.Duration); ok {
+		took += delay
+	}
+	return took
 }
 
-// indexDelay is the key of the delay a context hands indexTimed to sleep inside the span it
-// times: blockIndexBudgetSlow's, on the rule's context only.
+// indexDelay is the key of the delay a context hands indexTimed to add to the span it times:
+// blockIndexBudgetSlow's, on the rule's context only.
 type indexDelay struct{}

@@ -1783,10 +1783,10 @@ func TestTheContractCensusCountsWhatTheCopyOwes(t *testing.T) {
 // transaction can also pass its deadline before the stage the row signals at, and roll back
 // unsignalled; the copy then retries it at half the cap, a document past the cap in sub-batches,
 // so the row ticks until a transaction of the copy has signalled. A third row, a copy batch past
-// its deadline first, takes that branch on every machine: its hook pauses the document's first
-// copy batch, once it holds the lock and before it writes, past the idle bound and within its Go
-// deadline (pastTheIdleBound), so the server ends the batch's session and the copy rolls the
-// batch back and halves the document's cap itself. The row requires the batch rolled back, the
+// its deadline first, takes that branch on every machine: its hook holds the document's first
+// copy batch idle, once it holds the lock and before it writes, until the server has ended the
+// batch's session at the idle bound, within its Go deadline (pastTheIdleBound), and the copy
+// rolls the batch back and halves the document's cap itself. The row requires the batch rolled back, the
 // cap that batch held when it took the lock halved right after the tick that rolled it back, and
 // the signal at a sub-batch of the retry, the document's rows being past the halved cap. The copy
 // then runs to its end with the write's version in the document.
@@ -1834,7 +1834,7 @@ func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 				case row.missFirst && !paused && event.Stage == copyStageLocked:
 					firstCap = row.capOf(&service.blockTextsCopy, document.ID)
 					paused = true
-					return pastTheIdleBound(ctx)
+					return pastTheIdleBound(ctx, t, database, event.Tx)
 				case paused && first == "" && (event.Stage == copyStageCommitted || event.Stage == copyStageRolledBack):
 					first = event.Stage
 				case event.Stage == row.stage:
@@ -1860,10 +1860,10 @@ func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 					}
 				}
 				halved := row.capOf(&service.blockTextsCopy, document.ID)
-				t.Logf("the first copy batch, paused %s once it held the lock, ended %q; its tick rolled back %d of the copy's transactions and left the document's cap at %d",
-					copyIdlePause, first, copied.RolledBack, halved)
+				t.Logf("the first copy batch, held idle past the idle bound once it held the lock, ended %q; its tick rolled back %d of the copy's transactions and left the document's cap at %d",
+					first, copied.RolledBack, halved)
 				if first != copyStageRolledBack {
-					t.Fatalf("the first copy batch, paused %s past the idle bound once it held the lock, ended %q, want it rolled back", copyIdlePause, first)
+					t.Fatalf("the first copy batch, held idle past the idle bound once it held the lock, ended %q, want it rolled back", first)
 				}
 				if halved != max(1, firstCap/2) {
 					t.Errorf("right after the tick of the rolled-back paused batch the document's cap is %d, want its cap of %d halved", halved, firstCap)
@@ -1890,23 +1890,23 @@ func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 	}
 }
 
-// copyIdlePause is past the idle bound by 100 ms and short of copyBatchDeadline by 200 ms.
-// pastTheIdleBound sleeps it in a batch's hook, and answers an error where the sleep passed the
-// batch's Go deadline, after which the batch would tell nothing of the idle bound.
-const copyIdlePause = copyIdleBound + 100*time.Millisecond
-
-func pastTheIdleBound(ctx context.Context) error {
-	time.Sleep(copyIdlePause)
+// pastTheIdleBound holds the copy's transaction tx, from a batch's hook, idle in it until the
+// server has ended its session at the idle bound (untilSessionEnded), and answers an error where
+// the batch's Go deadline passed first, after which the batch would tell nothing of the idle bound.
+func pastTheIdleBound(ctx context.Context, t *testing.T, database *store.Store, tx pgx.Tx) error {
+	t.Helper()
+	untilSessionEnded(t, database, tx.Conn().PgConn().PID())
 	if ctx.Err() != nil {
-		return fmt.Errorf("the pause of %s passed the batch's Go deadline", copyIdlePause)
+		return fmt.Errorf("the batch's Go deadline passed before the server ended its session at the idle bound of %s", copyIdleBound)
 	}
 	return nil
 }
 
 // A copy batch that pauses from a test hook (duringCopyBatch), once it holds the document's owner
-// lock, holds no write of the document for a second: its bounds end it. Paused 2 s between two
-// statements, its session, idle in its transaction, is ended at the
-// idle_in_transaction_session_timeout its first statement set (copyBoundsStatement); paused 2 s
+// lock, holds no write of the document for a second: its bounds end it. Paused between two
+// statements past the idle bound and past its Go deadline, its session, idle in its transaction,
+// is ended at the idle_in_transaction_session_timeout its first statement set
+// (copyBoundsStatement), which the hook waits for before it waits for that deadline; paused 2 s
 // inside one statement (pg_sleep) on a context the Go deadline does not end, the statement is
 // cancelled at statement_timeout and the batch rolls back; paused so inside one statement on the
 // batch's own context, its Go deadline ends the statement, and pgx cancels it on the server and
@@ -1930,45 +1930,52 @@ func TestACopyBatchThatPausesBetweenStatementsReleasesItsLockWithinTheBound(t *t
 	const pause = 2 * time.Second
 	for _, row := range []struct {
 		name string
-		// pause holds the batch, from its hook, as tx, and answers the hook's error, which ended
-		// says is the one the row's end gives it.
-		pause func(ctx context.Context, tx pgx.Tx) error
+		// pause holds the batch, from its hook, as tx, on the test's goroutine, and answers the
+		// hook's error, which ended says is the one the row's end gives it.
+		pause func(ctx context.Context, t *testing.T, database *store.Store, tx pgx.Tx) error
 		ended func(err error) bool
 		// endedBy names that end, and session is whether it ends the batch's session too.
 		endedBy string
 		session bool
 	}{
-		{"a pause between two statements", func(context.Context, pgx.Tx) error {
-			time.Sleep(pause)
+		{"a pause between two statements", func(ctx context.Context, t *testing.T, database *store.Store, tx pgx.Tx) error {
+			untilSessionEnded(t, database, tx.Conn().PgConn().PID())
+			testwait.Receive(t, "the paused batch's Go deadline", ctx.Done())
 			return nil
-		}, func(err error) bool { return err == nil }, "no error: the server ends the session while the hook sleeps", true},
-		{"a pause inside one statement", func(ctx context.Context, tx pgx.Tx) error {
+		}, func(err error) bool { return err == nil }, "no error: the server ends the session while the hook waits, and the hook waits on past the batch's Go deadline", true},
+		{"a pause inside one statement", func(ctx context.Context, _ *testing.T, _ *store.Store, tx pgx.Tx) error {
 			_, err := tx.Exec(context.WithoutCancel(ctx), `select pg_sleep($1)`, pause.Seconds())
 			return err
 		}, func(err error) bool {
 			var pgErr *pgconn.PgError
 			return errors.As(err, &pgErr) && pgErr.Code == "57014"
 		}, "the server's statement_timeout (57014)", false},
-		{"a pause inside one statement past the batch's Go deadline", func(ctx context.Context, tx pgx.Tx) error {
+		{"a pause inside one statement past the batch's Go deadline", func(ctx context.Context, _ *testing.T, _ *store.Store, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `select pg_sleep($1)`, pause.Seconds())
 			return err
 		}, pgconn.Timeout, "the batch's Go deadline", true},
-		{"a pause between two statements across the batch's Go deadline, shorter than the idle bound", func(ctx context.Context, tx pgx.Tx) error {
+		{"a pause between two statements across the batch's Go deadline, shorter than the idle bound", func(ctx context.Context, t *testing.T, _ *store.Store, tx pgx.Tx) error {
 			deadline, _ := ctx.Deadline()
-			for time.Until(deadline) > 30*time.Millisecond {
-				if _, err := tx.Exec(context.WithoutCancel(ctx), `select 1`); err != nil {
-					return err
+			var busy error
+			testwait.Until(t, "the batch's Go deadline to come within 30 ms, a statement on its connection at each read", func() (time.Duration, bool) {
+				left := time.Until(deadline)
+				if left <= 30*time.Millisecond {
+					return left, true
 				}
-				time.Sleep(5 * time.Millisecond)
+				_, busy = tx.Exec(context.WithoutCancel(ctx), `select 1`)
+				return left, busy != nil
+			})
+			if busy != nil {
+				return busy
 			}
-			time.Sleep(time.Until(deadline) + 60*time.Millisecond)
+			testwait.Receive(t, "the batch's Go deadline", ctx.Done())
 			return nil
 		}, func(err error) bool { return err == nil }, "no error: the statement after the pause fails on the Go deadline", false},
-		{"a pause between two statements past the idle bound, within the batch's Go deadline", func(ctx context.Context, _ pgx.Tx) error {
-			return pastTheIdleBound(ctx)
-		}, func(err error) bool { return err == nil }, "no error: the server ends the session at the idle bound while the hook sleeps, within the batch's Go deadline", true},
-		{"a pause between two statements past the idle bound, the server's error never read", func(ctx context.Context, tx pgx.Tx) error {
-			if err := pastTheIdleBound(ctx); err != nil {
+		{"a pause between two statements past the idle bound, within the batch's Go deadline", func(ctx context.Context, t *testing.T, database *store.Store, tx pgx.Tx) error {
+			return pastTheIdleBound(ctx, t, database, tx)
+		}, func(err error) bool { return err == nil }, "no error: the server ends the session at the idle bound while the hook waits, within the batch's Go deadline", true},
+		{"a pause between two statements past the idle bound, the server's error never read", func(ctx context.Context, t *testing.T, database *store.Store, tx pgx.Tx) error {
+			if err := pastTheIdleBound(ctx, t, database, tx); err != nil {
 				return err
 			}
 			return tx.Conn().PgConn().Conn().Close()
@@ -1995,8 +2002,8 @@ func TestACopyBatchThatPausesBetweenStatementsReleasesItsLockWithinTheBound(t *t
 					capBefore = service.blockTextsCopy.capOf(document.ID)
 					batch = event.Tx.Conn().PgConn().PID()
 					calls.startWrite(time.Now())
-					queued = watchBlocked(database, calls.writeConn.PgConn().PID(), batch, pause)
-					paused = row.pause(batchCtx, event.Tx)
+					queued = watchBlocked(database, calls.writeConn.PgConn().PID(), batch)
+					paused = row.pause(batchCtx, t, database, event.Tx)
 					return paused
 				case batch != 0 && ended == "" && (event.Stage == copyStageCommitted || event.Stage == copyStageRolledBack):
 					ended = event.Stage
@@ -2182,8 +2189,9 @@ func TestACopyBatchThatWaitsOnTheOwnerRowReleasesItsLockWithinTheBound(t *testin
 }
 
 // The transactions of the copy that write a document's owed entry hold no write of the document
-// for a second. Through a hook, each pauses for 2 s after its write of the entry, before its
-// commit: the sweep's transaction that gives a document its entry, after its insert; a
+// for a second. Through a hook, each pauses after its write of the entry, before its commit, until
+// the server has ended its session (pauseFor): the sweep's transaction that gives a document its
+// entry, after its insert; a
 // verification range that found a key the spans read otherwise, after it marked the document owed;
 // and the transaction that deletes the entry once the copy has checked the document, after its
 // delete. From another connection, main's statement writes an old row of the document meanwhile,
@@ -2197,7 +2205,6 @@ func TestACopyBatchThatWaitsOnTheOwnerRowReleasesItsLockWithinTheBound(t *testin
 func TestTheSweepsOwedEntryHoldsNoWriteForASecond(t *testing.T) {
 	// Not parallel: it times writes against copyLockBound's one second, which the package's
 	// parallel tests load past that bound under the race detector, and its rows run one at a time.
-	const pause = 2 * time.Second
 	ids, texts := []string{"a", "b", "c"}, []string{"alpha one", "beta two", "gamma three"}
 	const rewritten = "gamma three, which an earlier build rewrote while the copy paused"
 	// earlierBuildsWrite is main's statement rewriting key of document at version 1 to text, as a
@@ -2215,16 +2222,17 @@ func TestTheSweepsOwedEntryHoldsNoWriteForASecond(t *testing.T) {
 		paused bool
 		ended  []copyEvent
 	}
-	// pauseAt is a hook of the copy that pauses the first transaction of step of document at stage
-	// for pause while writes run (pauseFor), and records each of those transactions that ended.
-	pauseAt := func(database *store.Store, document, step, stage string, writes ...*pausedWrite) (*pauses, func(context.Context, copyEvent) error) {
+	// pauseAt is a hook of the copy, on t's goroutine, that pauses the first transaction of step of
+	// document at stage while writes run (pauseFor), and records each of those transactions that
+	// ended.
+	pauseAt := func(t *testing.T, database *store.Store, document, step, stage string, writes ...*pausedWrite) (*pauses, func(context.Context, copyEvent) error) {
 		p := &pauses{}
 		return p, func(_ context.Context, event copyEvent) error {
 			switch {
 			case event.Artifact != document || event.Step != step:
 			case !p.paused && event.Stage == stage:
 				p.paused = true
-				pauseFor(database, event, pause, writes...)
+				pauseFor(t, database, event, writes...)
 			case p.paused && (event.Stage == copyStageCommitted || event.Stage == copyStageRolledBack):
 				p.ended = append(p.ended, event)
 			}
@@ -2250,7 +2258,7 @@ func TestTheSweepsOwedEntryHoldsNoWriteForASecond(t *testing.T) {
 		refstest.AsMainLeavesThem(t, database.Pool)
 		service, _ := copyService(t, database)
 		write := earlierBuildsWrite(t, database, document.ID, "c", rewritten)
-		p, hook := pauseAt(database, document.ID, copyStepOwedEntry, copyStageWritten, write)
+		p, hook := pauseAt(t, database, document.ID, copyStepOwedEntry, copyStageWritten, write)
 		service.blockTextsCopy.duringOwedEntry = hook
 		loop := &copyLoop{service: service}
 		for range copyTicksBound {
@@ -2292,7 +2300,7 @@ func TestTheSweepsOwedEntryHoldsNoWriteForASecond(t *testing.T) {
 		verifyAgain(t, database)
 		mismatches := copyCount(t, database, `select mismatches from document_block_spans_copy`)
 		write := earlierBuildsWrite(t, database, document.ID, "c", rewritten)
-		p, hook := pauseAt(database, document.ID, copyStepVerify, copyStageMarked, write)
+		p, hook := pauseAt(t, database, document.ID, copyStepVerify, copyStageMarked, write)
 		service.blockTextsCopy.duringVerifyRange = hook
 		for range copyTicksBound {
 			if loop.tick(t); p.paused {
@@ -2346,7 +2354,7 @@ func TestTheSweepsOwedEntryHoldsNoWriteForASecond(t *testing.T) {
 		legacy := earlierBuildsWrite(t, database, document.ID, itemID(3), rewrittenItem)
 		calls := newBoundedCalls(t, database, document.ID, items)
 		thisBuild := &pausedWrite{name: "this build's write of the next version, read back in both tables", conn: calls.writeConn, write: calls.write}
-		p, hook := pauseAt(database, document.ID, copyStepOwedDelete, copyStageWritten, legacy, thisBuild)
+		p, hook := pauseAt(t, database, document.ID, copyStepOwedDelete, copyStageWritten, legacy, thisBuild)
 		service.blockTextsCopy.duringOwedEntry = hook
 		loop := &copyLoop{service: service}
 		for range copyTicksBound {
@@ -2659,13 +2667,15 @@ func TestEveryCopyStepIsBoundedOnALargeDocument(t *testing.T) {
 				failedKeys = keys
 				// The batch keeps its lock and its transaction busy past its Go deadline, as one
 				// whose statements run long does, so the statement after this one fails on it.
-				for ctx.Err() == nil {
-					if _, err := event.Tx.Exec(context.WithoutCancel(ctx), `select 1`); err != nil {
-						return err
+				var busy error
+				testwait.Until(t, "the sub-batch's Go deadline to pass, a statement on its connection at each read", func() (error, bool) {
+					if ctx.Err() != nil {
+						return ctx.Err(), true
 					}
-					time.Sleep(5 * time.Millisecond)
-				}
-				return nil
+					_, busy = event.Tx.Exec(context.WithoutCancel(ctx), `select 1`)
+					return busy, busy != nil
+				})
+				return busy
 			}
 			// A genuine deadline can end an earlier attempt before written. Keep each
 			// attempt's halving, and wait for the one whose written rows the hook holds.
@@ -3069,7 +3079,7 @@ func oversizedMissingKey(t *testing.T, r *oversizedRow) {
 			return err
 		})
 		siblingWrote = callFrom(siblingConn, signal, write(sibling.ID))
-		queued = watchBlocked(r.database, siblingConn.PgConn().PID(), event.Tx.Conn().PgConn().PID(), oversizedPause)
+		queued = watchBlocked(r.database, siblingConn.PgConn().PID(), event.Tx.Conn().PgConn().PID())
 		return r.large.pause(ctx, event.Tx, oversizedPause)
 	}
 	mark := len(r.logs.String())
@@ -4731,18 +4741,31 @@ type pausedWrite struct {
 	queued   <-chan error
 }
 
-// pauseFor pauses the transaction of the copy whose hook was handed event, for pause from now, and
-// runs each of writes meanwhile, each timed from the pause's start. It sends no statement on the
-// copy's connection, so the transaction is idle in it, as a batch whose process stalls between two
-// statements is.
-func pauseFor(database *store.Store, event copyEvent, pause time.Duration, writes ...*pausedWrite) {
+// pauseFor holds the transaction of the copy whose hook was handed event idle in it, from now until
+// the server has ended its session at the idle bound (untilSessionEnded), and runs each of writes
+// meanwhile, each timed from the pause's start. It sends no statement on the copy's connection, so
+// the transaction is idle in it, as a batch whose process stalls between two statements is.
+func pauseFor(t *testing.T, database *store.Store, event copyEvent, writes ...*pausedWrite) {
+	t.Helper()
 	from := time.Now()
 	holder := event.Tx.Conn().PgConn().PID()
 	for _, write := range writes {
 		write.answered = callFrom(write.conn, from, write.write)
-		write.queued = watchBlocked(database, write.conn.PgConn().PID(), holder, pause)
+		write.queued = watchBlocked(database, write.conn.PgConn().PID(), holder)
 	}
-	time.Sleep(pause - time.Since(from))
+	untilSessionEnded(t, database, holder)
+}
+
+// untilSessionEnded waits until the server has ended the session of backend holder, a copy's
+// transaction a hook holds idle in it, which the idle bound its first statement set ends
+// (copyBoundsStatement). It reads pg_stat_activity through database's pool and never through the
+// holder's connection, so the transaction stays idle until the server ends it.
+func untilSessionEnded(t *testing.T, database *store.Store, holder uint32) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the server to end the session of the paused transaction, backend %d", holder), func() (int64, bool) {
+		left := copyCount(t, database, `select count(*) from pg_stat_activity where pid = $1`, int32(holder))
+		return left, left == 0
+	})
 }
 
 // require fails t unless the write waited behind the paused transaction and committed within
@@ -4758,33 +4781,35 @@ func (w *pausedWrite) require(t *testing.T) {
 	}
 }
 
-// watchBlocked reads through database's pool, every 5 ms for at most within, whether backend
-// waiter waits behind backend holder (pg_blocking_pids), and answers nil on the channel it returns
-// once it does, or why the watch ended. It reads through the pool and never through the holder's
-// connection, so a holder paused between two statements stays idle in its transaction, and it
+// watchBlocked reads through database's pool, at testwait's pace (testwait.InHelper), whether
+// backend waiter waits behind backend holder (pg_blocking_pids), and answers nil on the channel it
+// returns once it does, or why the watch ended: a read failed, or holder's transaction ended first,
+// after which waiter cannot wait behind it. It reads through the pool and never through the
+// holder's connection, so a holder paused between two statements stays idle in its transaction,
+// and a read that runs on the holder's former connection reads it as ended (pg_backend_pid). It
 // fails no test, so it runs off the test's goroutine.
-func watchBlocked(database *store.Store, waiter, holder uint32, within time.Duration) <-chan error {
+func watchBlocked(database *store.Store, waiter, holder uint32) <-chan error {
 	seen := make(chan error, 1)
 	go func() {
-		ctx := context.Background()
-		end := time.Now().Add(within)
-		for {
-			var blocked bool
-			if err := database.Pool.QueryRow(ctx, `select $2::integer = any(pg_blocking_pids($1::integer))`,
-				int32(waiter), int32(holder)).Scan(&blocked); err != nil {
-				seen <- fmt.Errorf("read whether backend %d waits behind backend %d: %w", waiter, holder, err)
-				return
+		var watched error
+		gaveUp := testwait.InHelper("watchBlocked", fmt.Sprintf("backend %d to wait behind backend %d", waiter, holder), func() bool {
+			var blocked, holding bool
+			if err := database.Pool.QueryRow(context.Background(), `
+				select $2::integer = any(pg_blocking_pids($1::integer)),
+				       exists (select from pg_stat_activity where pid = $2 and pid <> pg_backend_pid() and xact_start is not null)
+			`, int32(waiter), int32(holder)).Scan(&blocked, &holding); err != nil {
+				watched = fmt.Errorf("read whether backend %d waits behind backend %d: %w", waiter, holder, err)
+				return true
 			}
-			if blocked {
-				seen <- nil
-				return
+			if !blocked && !holding {
+				watched = fmt.Errorf("backend %d did not wait behind backend %d before that backend's transaction ended", waiter, holder)
 			}
-			if time.Now().After(end) {
-				seen <- fmt.Errorf("backend %d did not wait behind backend %d within %s", waiter, holder, within)
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
+			return blocked || !holding
+		})
+		if watched == nil {
+			watched = gaveUp
 		}
+		seen <- watched
 	}()
 	return seen
 }

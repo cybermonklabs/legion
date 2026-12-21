@@ -196,7 +196,7 @@ var WritingSQLFunctions = []string{
 	"merge_bot_mark_notice_told", "merge_window_design_gate_rows", "merge_window_dispatch_rows",
 	"merge_window_event_rows", "merge_window_group_rows", "merge_window_journal_dispatch_changes",
 	"merge_window_workflow_rows", "messages_search_items_queue", "messages_search_term_queue",
-	"priority_members_recompute", "priority_tuples_priority_members_recompute",
+	"owe_block_texts_copy", "priority_members_recompute", "priority_tuples_priority_members_recompute",
 	"project_access_question_revisions", "projects_question_revisions",
 	"projects_session_projects_swept", "pull_request_former_heads_close",
 	"pull_request_heads_older_read", "pull_request_heads_unread_write",
@@ -213,7 +213,7 @@ var WritingSQLFunctions = []string{
 	"refs_store_forms_relay", "role_holders_mirror", "search_items_bm25_counts_write",
 	"search_items_queue_by_id", "sync_route_roster_session_projects",
 	"user_agent_thread_dismissed_clear", "user_threads_ask", "user_threads_comment",
-	"user_threads_message", "user_threads_record",
+	"user_threads_message", "user_threads_record", "write_legacy_block_texts",
 }
 
 // Reached are functions behind the comment and send routes a keyed handler must reach: the
