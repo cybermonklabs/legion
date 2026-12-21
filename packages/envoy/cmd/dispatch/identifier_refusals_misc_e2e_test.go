@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -806,6 +807,9 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 			entry.ID, entry.Method, entry.Pattern, entry.Field, entry.Branch)
 	}
 	controlForm := famKeyedControlForm(entry)
+	if err := famMiscRunningAgain(map[string]int{head.stack.Role: head.stack.Process.Cmd.Process.Pid}); err != nil {
+		t.Fatalf("mixed-build/%s/head: H's process must run before its step: %v", entry.ID, err)
+	}
 	if controlForm == "" || !slices.Contains(reg.Forms, controlForm) {
 		t.Fatalf("builder for %s does not register control form %q (registered=%v)", entry.ID, controlForm, reg.Forms)
 	}
@@ -948,27 +952,60 @@ func famMiscBlockIndexOwed(ctx context.Context, pool *pgxpool.Pool) (string, err
 	return strings.Join(owed, "; "), nil
 }
 
-// famMiscHeldOut names each process of procs, by role, that /proc/<pid>/stat does not give as
-// stopped ("T"), and is nil where every one is.
+// famMiscProcessState is the state /proc/<pid>/stat gives pid's process, "T" where it is stopped.
+func famMiscProcessState(pid int) (string, error) {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(fields) == 0 {
+		return "", fmt.Errorf("no state in /proc/%d/stat", pid)
+	}
+	return fields[0], nil
+}
+
+// famMiscHeldOut names each process of procs, by role, that is not stopped
+// (famMiscProcessState), and is nil where every one is.
 func famMiscHeldOut(procs map[string]int) error {
 	var running []string
 	for _, role := range slices.Sorted(maps.Keys(procs)) {
-		pid := procs[role]
-		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		if err != nil {
-			running = append(running, fmt.Sprintf("%s (pid %d): %v", role, pid, err))
-			continue
-		}
-		state := "unread"
-		if fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:])); len(fields) > 0 {
-			state = fields[0]
-		}
-		if state != "T" {
-			running = append(running, fmt.Sprintf("%s (pid %d, state %s)", role, pid, state))
+		if state, err := famMiscProcessState(procs[role]); err != nil || state != "T" {
+			running = append(running, fmt.Sprintf("%s (pid %d, state %s)", role, procs[role], cmp.Or(state, fmt.Sprint(err))))
 		}
 	}
 	if len(running) > 0 {
 		return fmt.Errorf("not held out of the block-index pass: %s", strings.Join(running, ", "))
+	}
+	return nil
+}
+
+// famMiscRunningAgain names each process of procs, by role, that is still stopped or whose state
+// cannot be read, and is nil where every one runs.
+func famMiscRunningAgain(procs map[string]int) error {
+	var stopped []string
+	for _, role := range slices.Sorted(maps.Keys(procs)) {
+		if state, err := famMiscProcessState(procs[role]); err != nil || state == "T" {
+			stopped = append(stopped, fmt.Sprintf("%s (pid %d, state %s)", role, procs[role], cmp.Or(state, fmt.Sprint(err))))
+		}
+	}
+	if len(stopped) > 0 {
+		return fmt.Errorf("left stopped after the block-index pass: %s", strings.Join(stopped, ", "))
+	}
+	return nil
+}
+
+// famMiscRequestsInFlight names each stack of inFlight, by role, with a request the harness sent it
+// that has not ended (identifierRoleStack.inFlight), and is nil where none has one.
+func famMiscRequestsInFlight(inFlight map[string]*atomic.Int64) error {
+	var busy []string
+	for _, role := range slices.Sorted(maps.Keys(inFlight)) {
+		if n := inFlight[role]; n != nil && n.Load() > 0 {
+			busy = append(busy, fmt.Sprintf("%s: %d", role, n.Load()))
+		}
+	}
+	if len(busy) > 0 {
+		return fmt.Errorf("requests in flight, so no process is stopped for the block-index pass: %s", strings.Join(busy, ", "))
 	}
 	return nil
 }
@@ -979,26 +1016,47 @@ func famMiscHeldOut(procs map[string]int) error {
 // without it the debts each database owes stand as passes before the hold left them: B-own's boot
 // pass drains on the copy what W's seeding owed, and on the shared database the rows H's schema
 // queues for B's writes stay owed. Every other process serving the database, H's beside B on the
-// shared one, is stopped (SIGSTOP) and checked stopped before the lease is given back and once it is
-// taken again (famMiscHeldOut), so no tick of theirs takes the lease and the pass is B's. A
-// transaction holding refs_grammar_owed, which every tick reads (refs.ListOwed), keeps the pass
-// inside it, holding the lease, until the one-pass driver (r4OnePass) has queued the stack's take
-// of the lease again behind it. The pass's transactions join m's writer log as B's "block-index
-// pass" of entry on that database. Then the block index must owe nothing there
-// (famMiscBlockIndexOwed), or the case fails naming the debt.
+// shared one, is stopped (SIGSTOP), only where no request the harness sent it is in flight
+// (famMiscRequestsInFlight), and checked stopped before the lease is given back and once it is
+// taken again (famMiscHeldOut), so no tick of theirs takes the lease and the pass is B's; it is
+// continued (SIGCONT) right after that take and checked running again (famMiscRunningAgain), each
+// stop and continue logged with its time. A transaction holding refs_grammar_owed, which every
+// tick reads (refs.ListOwed), keeps the pass inside it, holding the lease, until the one-pass
+// driver (r4OnePass) has queued the stack's take of the lease again behind it. The pass's
+// transactions join m's writer log as B's "block-index pass" of entry on that database. Then the
+// block index must owe nothing there (famMiscBlockIndexOwed), or the case fails naming the debt.
 func (m famMiscMixed) oneBlockIndexPass(t *testing.T, label string, b famMiscBuild, entry string) {
 	t.Helper()
 	ctx := context.Background()
-	others := map[string]int{}
+	inFlight := map[string]*atomic.Int64{}
 	for _, s := range b.beside {
-		s.Process.signal(t, syscall.SIGSTOP)
+		inFlight[s.Role] = s.inFlight
+	}
+	if err := famMiscRequestsInFlight(inFlight); err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	others := map[string]int{}
+	signal := func(s *identifierRoleStack, sig syscall.Signal, what string) {
+		pid := s.Process.Cmd.Process.Pid
+		if err := s.Process.Cmd.Process.Signal(sig); err != nil {
+			t.Errorf("%s: %s %s (pid %d) for the block-index pass: %v", label, what, s.Role, pid, err)
+		}
+		t.Logf("block-index-pass: %s role=%s pid=%d at=%s label=%q", what, s.Role, pid, time.Now().UTC().Format(time.RFC3339Nano), label)
+	}
+	for _, s := range b.beside {
+		signal(s, syscall.SIGSTOP, "stopped")
 		others[s.Role] = s.Process.Cmd.Process.Pid
 	}
-	defer func() {
-		for _, s := range b.beside {
-			s.Process.signal(t, syscall.SIGCONT)
+	continued := false
+	resume := func() {
+		if !continued {
+			continued = true
+			for _, s := range b.beside {
+				signal(s, syscall.SIGCONT, "continued")
+			}
 		}
-	}()
+	}
+	defer resume()
 	r4PreparedPoll(t, label+": the processes beside "+b.stack.Role+" stopped for the block-index pass", 10*time.Second, func() (string, bool) {
 		if err := famMiscHeldOut(others); err != nil {
 			return err.Error(), false
@@ -1041,6 +1099,13 @@ func (m famMiscMixed) oneBlockIndexPass(t *testing.T, label string, b famMiscBui
 	if err := famMiscHeldOut(others); err != nil {
 		t.Fatalf("%s: the block-index pass on %s's database may not be B's: %v", label, b.stack.Role, err)
 	}
+	resume()
+	r4PreparedPoll(t, label+": the processes beside "+b.stack.Role+" running again after the block-index pass", 10*time.Second, func() (string, bool) {
+		if err := famMiscRunningAgain(others); err != nil {
+			return err.Error(), false
+		}
+		return "running", true
+	})
 	owed, err := famMiscBlockIndexOwed(ctx, b.stack.Pool)
 	if err != nil {
 		t.Fatalf("%s: %s: %v", label, b.stack.Role, err)
@@ -2797,29 +2862,37 @@ func famMiscPriorStateDiffs(own, shared identifierEffectSnapshot, in famMiscPrio
 		}
 		return "", false
 	}
-	// firstWrite names a B-own row r H wrote first on B-shared as row s of its table and key: s's
-	// xmin committed in a window of H's, r's in B's builder window of that window's entry, and every
-	// column whose images differ holds, on s, the id of a row whose xmin committed in a window of
-	// H's, a value H's write generated. It is "" for any other pair.
-	firstWrite := func(r, s *row) string {
+	// differing is each column whose images differ between r, a row of side, and o, a row of the
+	// other side, but masked.
+	differing := func(r, o *row, side int, masked string) []string {
+		cols := map[string]bool{}
+		for col := range r.value {
+			cols[col] = true
+		}
+		for col := range o.value {
+			cols[col] = true
+		}
+		var differ []string
+		for _, col := range slices.Sorted(maps.Keys(cols)) {
+			mine, _ := json.Marshal(image(r.value[col], side))
+			theirs, _ := json.Marshal(image(o.value[col], 1-side))
+			if col != masked && string(mine) != string(theirs) {
+				differ = append(differ, col)
+			}
+		}
+		return differ
+	}
+	// firstWrite names a B-own row r H wrote first on B-shared as row s: s's xmin committed in a
+	// window of H's, r's in B's builder window of that window's entry, and every column but masked
+	// whose images differ holds, on s, the id of a row whose xmin committed in a window of H's, a
+	// value H's write generated. It is "" for any other pair.
+	firstWrite := func(r, s *row, masked string) string {
 		hw, hOK := famMiscWriterOf(s.xmin, in.writers[1])
 		bw, bOK := famMiscWriterOf(r.xmin, in.writers[0])
 		if !hOK || hw.build != "H" || !bOK || bw.build != "B" || bw.step != "builder" || bw.entry != hw.entry {
 			return ""
 		}
-		cols := map[string]bool{}
-		for col := range r.value {
-			cols[col] = true
-		}
-		for col := range s.value {
-			cols[col] = true
-		}
-		for _, col := range slices.Sorted(maps.Keys(cols)) {
-			left, _ := json.Marshal(image(r.value[col], 0))
-			right, _ := json.Marshal(image(s.value[col], 1))
-			if string(left) == string(right) {
-				continue
-			}
+		for _, col := range differing(r, s, 0, masked) {
 			id, holds := s.value[col].(famMiscIntID)
 			if !holds || id.own {
 				return ""
@@ -2830,26 +2903,98 @@ func famMiscPriorStateDiffs(own, shared identifierEffectSnapshot, in famMiscPrio
 		}
 		return "the copy of a row " + hw.name() + " wrote first"
 	}
+	// sequenceKey is the one column of table's primary key where that column is the table's own
+	// sequence, as graph_tuples.seq is, a number each database draws for itself; "" otherwise.
+	sequenceKey := func(table string) string {
+		got, _ := famMiscPriorTable(snaps[0], table)
+		if len(got.PrimaryKey) == 1 && in.identities.own[table][got.PrimaryKey[0]] {
+			return got.PrimaryKey[0]
+		}
+		return ""
+	}
 	var diffs []famMiscPriorDiff
 	for _, table := range names {
-		shared := map[string]*row{}
-		for _, r := range rows[1][table] {
-			if !r.paired {
-				shared[r.key] = r
-			}
-		}
+		var unpaired [2][]*row
 		for side := range 2 {
 			for _, r := range rows[side][table] {
 				if !r.paired {
-					d := famMiscPriorDiff{table: table, key: r.key, xmin: r.xmin, side: side, reasons: in.kept[side].rows[table][r.key]}
-					if table == "projects" {
-						d.project, _ = r.value["key"].(string)
-					}
-					if s := shared[r.key]; side == 0 && s != nil {
-						d.derived = firstWrite(r, s)
-					}
-					diffs = append(diffs, d)
+					unpaired[side] = append(unpaired[side], r)
 				}
+			}
+		}
+		// A B-own row's first write is the B-shared row of its key, or, where the key is only the
+		// table's own sequence, the one B-shared row that is its first write with that sequence
+		// masked and that is no other B-own row's; a row two such rows match, or whose one match
+		// another row matches too, is named ambiguous.
+		seq := sequenceKey(table)
+		derived, notes := map[*row]string{}, map[*row]string{}
+		if seq == "" {
+			shared := map[string]*row{}
+			for _, s := range unpaired[1] {
+				shared[s.key] = s
+			}
+			for _, r := range unpaired[0] {
+				if s := shared[r.key]; s != nil {
+					derived[r] = firstWrite(r, s, "")
+				}
+			}
+		} else {
+			matches, claims := map[*row][]*row{}, map[*row]int{}
+			for _, r := range unpaired[0] {
+				for _, s := range unpaired[1] {
+					if firstWrite(r, s, seq) != "" {
+						matches[r] = append(matches[r], s)
+						claims[s]++
+					}
+				}
+			}
+			for r, ms := range matches {
+				switch {
+				case len(ms) > 1:
+					notes[r] = fmt.Sprintf("the copy of a row H wrote first, ambiguous: %d B-shared rows match it with %s masked", len(ms), seq)
+				case claims[ms[0]] > 1:
+					notes[r] = fmt.Sprintf("the copy of a row H wrote first, ambiguous: its one B-shared match with %s masked matches %d B-own rows", seq, claims[ms[0]])
+				default:
+					derived[r] = firstWrite(r, ms[0], seq)
+				}
+			}
+			// Each row left without a first write names the other side's unpaired rows nearest it
+			// with the sequence masked, by their own sequence and the columns that still differ.
+			for side := range 2 {
+				for _, r := range unpaired[side] {
+					if derived[r] != "" || notes[r] != "" {
+						continue
+					}
+					type near struct {
+						seq    string
+						differ []string
+					}
+					var nearest []near
+					for _, o := range unpaired[1-side] {
+						var n string
+						if id, ok := o.value[seq].(famMiscIntID); ok {
+							n = id.value
+						}
+						nearest = append(nearest, near{seq: n, differ: differing(r, o, side, seq)})
+					}
+					slices.SortFunc(nearest, func(a, b near) int {
+						return cmp.Or(cmp.Compare(len(a.differ), len(b.differ)), cmp.Compare(a.seq, b.seq))
+					})
+					var named []string
+					for _, n := range nearest[:min(len(nearest), 3)] {
+						named = append(named, fmt.Sprintf("%s %s differing in %s", seq, n.seq, strings.Join(n.differ, ", ")))
+					}
+					notes[r] = fmt.Sprintf("%s's nearest rows with %s masked: %s", famMiscPriorSides[1-side], seq, cmp.Or(strings.Join(named, "; "), "none unpaired"))
+				}
+			}
+		}
+		for side := range 2 {
+			for _, r := range unpaired[side] {
+				d := famMiscPriorDiff{table: table, key: r.key, xmin: r.xmin, side: side, reasons: in.kept[side].rows[table][r.key], derived: derived[r], note: notes[r]}
+				if table == "projects" {
+					d.project, _ = r.value["key"].(string)
+				}
+				diffs = append(diffs, d)
 			}
 		}
 	}
@@ -3285,15 +3430,18 @@ func famMiscBindFactsBuild(side int, key string, value map[string]any, factsAt f
 
 // famMiscPriorDiff is a row one side's prior state holds that pairs with no row of the other's: its
 // table, key and xmin, its side, 0 for B-own and 1 for B-shared, why the check holds it, for a
-// projects row its key column, which a VisibleProjectsSQL sees= difference names, and for a row a
+// projects row its key column, which a VisibleProjectsSQL sees= difference names, for a row a
 // background pass derives from rows H wrote (famMiscDeriveCounts), or a B-own row of a row H wrote
-// first on B-shared (famMiscPriorStateDiffs), the rule that names it so.
+// first on B-shared (famMiscPriorStateDiffs), the rule that names it so, and a note its record row
+// carries after its writer: on a table keyed by its own sequence, a first write two rows match, or
+// the other side's nearest rows with the sequence masked.
 type famMiscPriorDiff struct {
 	table, key, xmin string
 	side             int
 	reasons          []string
 	project          string
 	derived          string
+	note             string
 }
 
 // famMiscPriorCase is one case's prior-state check: the entry and hStart, the transaction snapshot
@@ -3876,8 +4024,12 @@ func famMiscPriorRecord(entry string, diffs []famMiscPriorDiff, unread []string,
 	for _, findings := range []bool{true, false} {
 		for i, d := range diffs {
 			if famMiscPriorFinding(classes[i]) == findings && len(rec.Rows) < idRefMixedBuildRowsKept {
+				writer := wrote[i]
+				if d.note != "" {
+					writer = cmp.Or(writer, "no recorded writer") + "; " + d.note
+				}
 				rec.Rows = append(rec.Rows, identifierMixedBuildRow{Table: d.table, KeySHA256: sha256HexString(d.key)[:16], Side: famMiscPriorSides[d.side], Class: classes[i],
-					Writer: wrote[i], XMin: d.xmin, Reasons: d.reasons})
+					Writer: writer, XMin: d.xmin, Reasons: d.reasons})
 			}
 		}
 	}
@@ -4946,11 +5098,13 @@ func TestFamMiscBlockIndexPassLeavesNoOwedRowToThePriorStates(t *testing.T) {
 	}
 }
 
-// TestFamMiscHeldOutNamesAProcessNotStopped holds the check that keeps H's process out of the
-// block-index pass on the shared database (famMiscHeldOut, which oneBlockIndexPass reads before the
-// lease is given back and once it is taken again) to a real process: one that runs is named with
-// its role, pid and state, so a pass it could have taken fails the case by name, and the same
-// process stopped with SIGSTOP is held out.
+// TestFamMiscHeldOutNamesAProcessNotStopped holds the checks that keep H's process out of the
+// block-index pass on the shared database and running after it to a real process. One that runs is
+// named not held out (famMiscHeldOut, which oneBlockIndexPass reads before the lease is given back
+// and once it is taken again), so a pass it could have taken fails the case by name; stopped with
+// SIGSTOP it is held out, and then named left stopped (famMiscRunningAgain, which the pass reads
+// after its SIGCONT and the next H step reads before it starts), so a process left stopped fails
+// the case by name; continued with SIGCONT it runs again.
 func TestFamMiscHeldOutNamesAProcessNotStopped(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command("sleep", "60")
@@ -4968,6 +5122,9 @@ func TestFamMiscHeldOutNamesAProcessNotStopped(t *testing.T) {
 		t.Fatalf("a running process must be named not held out (%q): %v", want, err)
 	}
 	t.Logf("must-fail control a process left running beside the pass: %v", err)
+	if err := famMiscRunningAgain(procs); err != nil {
+		t.Fatalf("a running process must not be named left stopped: %v", err)
+	}
 	if err := cmd.Process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatalf("stop the process: %v", err)
 	}
@@ -4977,6 +5134,133 @@ func TestFamMiscHeldOutNamesAProcessNotStopped(t *testing.T) {
 		}
 		return "held out", true
 	})
+	err = famMiscRunningAgain(procs)
+	if want := fmt.Sprintf("left stopped after the block-index pass: H-upgraded (pid %d, state T)", cmd.Process.Pid); err == nil || err.Error() != want {
+		t.Fatalf("a stopped process must be named left stopped (%q): %v", want, err)
+	}
+	t.Logf("must-fail control a process left stopped before its next step: %v", err)
+	if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatalf("continue the process: %v", err)
+	}
+	r4PreparedPoll(t, "the continued process running again", 10*time.Second, func() (string, bool) {
+		if err := famMiscRunningAgain(procs); err != nil {
+			return err.Error(), false
+		}
+		return "running", true
+	})
+}
+
+// TestFamMiscStopRefusesARequestInFlight holds the block-index pass's stop of H's process to the
+// requests the harness sends a stack (identifierRoleStack.countRequests): while a request sent on
+// the stack's client has not ended, famMiscRequestsInFlight names the stack with its count, so no
+// stop is attempted and the case fails by name; once the answer's body is closed it names none.
+func TestFamMiscStopRefusesARequestInFlight(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	stack := &identifierRoleStack{Role: "H-upgraded"}
+	client := &http.Client{}
+	stack.countRequests(client)
+	inFlight := map[string]*atomic.Int64{stack.Role: stack.inFlight}
+	if err := famMiscRequestsInFlight(inFlight); err != nil {
+		t.Fatalf("a stack with no request sent must have none in flight: %v", err)
+	}
+	ended := make(chan error, 1)
+	go func() {
+		resp, err := client.Get(server.URL)
+		if err == nil {
+			err = resp.Body.Close()
+		}
+		ended <- err
+	}()
+	r4PreparedPoll(t, "the request counted in flight", 10*time.Second, func() (string, bool) {
+		return fmt.Sprint(stack.inFlight.Load()), stack.inFlight.Load() == 1
+	})
+	err := famMiscRequestsInFlight(inFlight)
+	if want := "requests in flight, so no process is stopped for the block-index pass: H-upgraded: 1"; err == nil || err.Error() != want {
+		t.Fatalf("a request in flight must be named (%q): %v", want, err)
+	}
+	t.Logf("must-fail control a stop attempted while a request is in flight: %v", err)
+	close(release)
+	if err := <-ended; err != nil {
+		t.Fatalf("the request: %v", err)
+	}
+	if err := famMiscRequestsInFlight(inFlight); err != nil {
+		t.Fatalf("a request whose answer's body is closed must not be in flight: %v", err)
+	}
+}
+
+// TestMixedBuildPriorStatePairsFirstWritesBySequence holds ruling (1)'s first write on a table keyed
+// only by its own sequence, graph_tuples.seq, which each database draws for itself: a B-own tuple of
+// B's builder pairs as h-writes with the one B-shared tuple of H's window that matches it with the
+// sequence masked, differing in the event id H's write generated, whatever the two sequences are. The
+// same pair with another column changed fails by name, naming B-shared's nearest rows by their own
+// sequence and the columns that differ, and two B-shared tuples that match fail as ambiguous by name.
+func TestMixedBuildPriorStatePairsFirstWritesBySequence(t *testing.T) {
+	t.Parallel()
+	ids := famMiscIdentities{own: map[string]map[string]bool{"events": {"id": true}, "graph_tuples": {"seq": true}}, holds: map[string]map[string]string{"graph_tuples": {"source_event": "events"}}}
+	builders := [2]identifierXactWindow{{Before: "1201:1201:", After: "1210:1210:"}, {Before: "951:951:", After: "960:960:"}}
+	pks := map[string][]string{"events": {"id"}, "graph_tuples": {"seq"}}
+	type rows = map[string][]famMiscTestRow
+	judge := func(own, shared rows) *famMiscFakeJudgeT {
+		snap := func(tables rows) identifierEffectSnapshot {
+			out := map[string]famMiscTestTable{}
+			for name, rs := range tables {
+				out[name] = famMiscTestTable{pk: pks[name], rows: rs}
+			}
+			return famMiscTestSnapshot(t, out)
+		}
+		c := famMiscTestCase(snap(own), snap(shared), famMiscTestSite("events", "events.go:1"), famMiscTestSite("graph_tuples", "graph_tuples.go:1"))
+		c.identities, c.seeds = ids, builders
+		c.writers = famMiscTestBWriters(c, "r01-test", builders)
+		rec, sel := famMiscPriorState(c, newIdentifierIDBinder())
+		fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/r01-test"}}
+		famMiscJudgePriorState(fake, "r01-test", rec, sel, func(identifierInventoryT, identifierMixedBuildRecord) {})
+		fake.end()
+		return fake
+	}
+	row := func(key, xmin string, cols map[string]any) famMiscTestRow {
+		return famMiscTestRow{key: key, xmin: xmin, cols: cols}
+	}
+	event := func(id int, project, xmin string) famMiscTestRow {
+		return row(fmt.Sprintf(`{"id":%d}`, id), xmin, map[string]any{"id": id, "type": "ask.opened", "project": project})
+	}
+	tuple := func(seq, sourceEvent int, to, xmin string) famMiscTestRow {
+		return row(fmt.Sprintf(`{"seq":%d}`, seq), xmin, map[string]any{"seq": seq, "from_id": "S1", "kind": "state", "to_id": to, "source_event": sourceEvent})
+	}
+	own := func(to string) rows {
+		return rows{"events": {event(74, "PB", "1204")}, "graph_tuples": {tuple(1202, 74, to, "1205")}}
+	}
+	shared := func(tuples ...famMiscTestRow) rows {
+		return rows{"events": {event(75, "PH", "899"), event(78, "PB", "955")}, "graph_tuples": tuples}
+	}
+	on := `graph_tuples[sha256=` + sha256HexString(`{"seq":1202}`)[:16] + `] on B-own (b-seeds; B builder of r01-test; `
+
+	if fake := judge(own("live"), shared(tuple(1144, 75, "live", "900"))); fake.Failed() {
+		t.Errorf("a tuple H's request wrote first, drawn another sequence on each database, must pair as h-writes: %v", fake.errors)
+	}
+	for _, c := range []struct {
+		what  string
+		own   rows
+		other rows
+		named string
+	}{
+		{"the same pair with another column changed", own("dead"), shared(tuple(1144, 75, "live", "900")),
+			on + "B-shared's nearest rows with seq masked: seq 1144 differing in source_event, to_id; xmin 1205;"},
+		{"two B-shared tuples that match it", own("live"), shared(tuple(1144, 75, "live", "900"), tuple(1146, 75, "live", "901")),
+			on + "the copy of a row H wrote first, ambiguous: 2 B-shared rows match it with seq masked; xmin 1205;"},
+	} {
+		fake := judge(c.own, c.other)
+		if !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "prior-state finding") || !strings.Contains(fake.errors[0], c.named) {
+			t.Errorf("%s must fail the case naming %q: errors=%v logs=%v", c.what, c.named, fake.errors, fake.logs)
+			continue
+		}
+		t.Logf("must-fail control %s: %s", c.what, fake.errors[0])
+	}
 }
 
 // TestMixedBuildPriorStateFindingsFailByName holds the prior-state check's classes to their rules
