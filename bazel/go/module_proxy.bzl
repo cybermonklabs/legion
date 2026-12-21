@@ -15,21 +15,17 @@ The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a
 their paths in their own repository and runs module-proxy.sh over it, this repository's one Go
 module downloader, which dispatch_release_source (packages/envoy/scripts/defs.bzl) runs over a
 release commit's tree as well. It runs, with the SDK rules_go selects for go.work, `go mod download`
-at the root, in Go's workspace mode, and, with GOWORK=off, in each directory holding a go.mod: the
-modules a build of the workspace reads, and those a build of one module alone reads. In the
-script's checkout mode (its <mode> argument), which go_module_proxy runs, it also loads the module
-graph go work sync loads, and downloads each module zip go.work.sum pins of a version some module
-of the workspace selects alone, which a download in a smaller workspace, such as the worker
-image's, reads (module-proxy.sh says why). go verifies every module zip and go.mod it
-downloads against the go.sum entries of those files, or against sum.golang.org where they hold none;
-the downloader takes the sums as the tree held them before the download, fails where the download
-changed a go.mod, go.work or sums file, and fails where a module zip it kept has no `h1:` line of
-its module and version in them (go in module mode verifies such a zip against sum.golang.org and
-writes no sum), so the tree holds no module source the checked-in sums do not pin. A .mod file is
-held to its sum line, or to sum.golang.org where the sums hold none, by go alone. It keeps the .mod
-and .zip files of the download cache, the form a GOPROXY serves, and writes each .info as
-{"Version":"<version>"} alone: the proxy's .info also carries a time and the module's VCS origin,
-which no checksum covers and no build reads.
+in workspace mode at the root and, with GOWORK=off, in each directory holding a go.mod: the modules
+a build of the workspace reads, and those a build of one module alone reads. go verifies every module
+zip and go.mod it downloads against the go.sum entries of those files, or against sum.golang.org
+where they hold none; the downloader takes the sums as the tree held them before the download,
+fails where the download changed a go.mod, go.work or sums file, and fails where a module zip it
+kept has no `h1:` line of its module and version in them (go in module mode verifies such a zip
+against sum.golang.org and writes no sum), so the tree holds no module source the checked-in sums
+do not pin. A .mod file is held to its sum line, or to sum.golang.org where the sums hold none, by
+go alone. It keeps the .mod and .zip files of the download cache, the form a GOPROXY serves, and
+writes each .info as {"Version":"<version>"} alone: the proxy's .info also carries a time and the
+module's VCS origin, which no checksum covers and no build reads.
 The action reads proxy.golang.org (requires-network), with the host's shell, coreutils and
 certificate roots, which its key does not hold; the bytes it keeps are those the sums pin, so its
 key is a sound key for them.
@@ -90,7 +86,7 @@ go_module_proxy = rule(
     attrs = {
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "go.work, go.work.sum and each go.mod and go.sum whose modules the tree holds, at their workspace paths: //:go_work, and a test module's go.mod and go.sum beside it."),
         "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh"), allow_single_file = True, doc = "This repository's Go module downloader, shared with dispatch_release_source."),
-        "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True, doc = "The check that every kept zip has an h1: line in the srcs' sums, and the rule of which sums lines pin a zip."),
+        "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True, doc = "The check that every kept zip has an h1: line in the srcs' sums."),
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "The modules the srcs name, downloaded and verified against their go.sum entries, as a GOPROXY=file:// tree.",

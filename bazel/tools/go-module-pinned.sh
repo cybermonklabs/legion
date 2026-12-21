@@ -6,26 +6,9 @@
 # keep some of them (bazel/go/module-proxy.sh over a released commit) drops exactly those paths.
 # A <sums> with no h1: line at all refuses too, naming itself and printing no path: an empty list
 # of pins pins nothing, and must not read as every zip pinned.
-#
-# go-module-pinned.sh --pins <sums>...: prints "<module> <version>" of each module zip the sums
-# files pin, one a line, by the rule the check above holds the zips to: module-proxy.sh chooses
-# what it downloads with it.
-#
 # bazel/go/module_proxy.bzl's action runs it over the tree it keeps; go-module-pinned.test.sh is
 # its test.
 set -euo pipefail
-
-# pins <sums>...: the module and version of each h1: line that pins a zip, every one but a go.mod's
-# (<version>/go.mod).
-pins() {
-  awk 'substr($3, 1, 3) == "h1:" && substr($2, length($2) - 6) != "/go.mod" { print $1, $2 }' "$@"
-}
-
-if [ "${1:-}" = --pins ]; then
-  shift
-  pins "${@:?usage: go-module-pinned.sh --pins <sums>...}"
-  exit
-fi
 
 sums=${1:?usage: go-module-pinned.sh <sums> <zips>}
 zips=${2:?usage: go-module-pinned.sh <sums> <zips>}
@@ -35,7 +18,7 @@ if ! awk 'substr($3, 1, 3) == "h1:" { found = 1; exit } END { exit !found }' "$s
 fi
 # A path of the download cache writes each upper-case letter of a module path or version as ! and
 # the letter in lower case.
-pins "$sums" | awk '
+awk '
   function decode(s,   out, i, c) {
     out = ""
     for (i = 1; i <= length(s); i++) {
@@ -45,7 +28,7 @@ pins "$sums" | awk '
     return out
   }
   FILENAME == ARGV[1] {
-    pinned[$1 " " $2] = 1
+    if (substr($3, 1, 3) == "h1:" && substr($2, length($2) - 6) != "/go.mod") pinned[$1 " " $2] = 1
     next
   }
   {
@@ -60,4 +43,4 @@ pins "$sums" | awk '
     }
   }
   END { exit bad }
-' - "$zips"
+' "$sums" "$zips"

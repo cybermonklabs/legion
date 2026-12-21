@@ -317,19 +317,16 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
     runfiles' main tree copied into real files, the harness run there by its own path), or with
     checkout its checkout runner, //bazel/sh:checkout.sh, under with-tools.sh, which puts the
     tools first on PATH and sets their variables before the run.
-    src is a file of this package; data, every file it reads; args, its arguments. checkout runs
-    src from the root of a checkout (//bazel/sh:checkout.sh): the live one, outside the sandbox,
-    with the tag no-sandbox; or, with the tool source_tree or source_tree_git, the copy of the
-    target's declared files that with-tools.sh makes, in the sandbox. parts and deadline_variable
-    are harness_test's: the flag that makes src list its parts, each one call of src; and the
-    variable each part reads its deadline from. A tool's own repository is not copied: harness.sh
-    copies the main tree alone. A requires-docker harness names its images (with_tools_test), with
-    tools = [] where it runs no tool."""
+    src is a file of this package; data, every file it reads; args, its arguments. checkout,
+    parts and deadline_variable are harness_test's: run the checkout's copy of src from the
+    checkout's root (//bazel/sh:checkout.sh, with the tag no-sandbox); the flag that makes src
+    list its parts, each one call of src; and the variable each part reads its deadline from. A
+    tool's own repository is not copied: harness.sh copies the main tree alone. A requires-docker
+    harness names its images (with_tools_test), with tools = [] where it runs no tool."""
     if checkout and parts:
         fail("%s: checkout and parts are two runners; a harness takes one" % name)
-    copied = [tool for tool in tools if "LEGION_SOURCE_TREE" in getattr(TOOLS.get(tool), "env", {})]
-    if checkout and "no-sandbox" not in tags and not copied:
-        fail("%s: a harness run in the checkout reads outside its runfiles, so it takes the tag no-sandbox, or the tool source_tree or source_tree_git, which runs it in a copy of its declared files" % name)
+    if checkout and "no-sandbox" not in tags:
+        fail("%s: a harness run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
     if deadline_variable and not parts:
         fail("%s: deadline_variable is a part's, so it takes parts" % name)
     if parts and args:
