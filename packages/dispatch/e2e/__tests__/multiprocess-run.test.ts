@@ -71,7 +71,6 @@ done
 `,
       { mode: 0o755 }
     );
-    writeFileSync(join(bin, "bunx"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     const result = Bun.spawnSync(["bash", "e2e/multiprocess-run.sh"], {
       cwd: dispatch,
       env: {
