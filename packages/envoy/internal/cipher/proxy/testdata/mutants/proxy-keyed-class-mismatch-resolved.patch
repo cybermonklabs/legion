@@ -1,0 +1,16 @@
+# proxy-keyed-class-mismatch-resolved: a claimed attempt is resolved by the class of the write that
+# claims it, not the attempt's own, so an unmarked comment a stored token sent, run again through an
+# App installation's token, is read for a marker it never carried and posted a second time.
+# must fail: TestARerunThroughASecretOfAnotherClassIsUnknown
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
+@@ -304,7 +304,7 @@
+ // where it has a look, and otherwise, or where that read finds nothing, answered that its outcome
+ // is unknown.
+ func (t *githubKeyedTransport) resolve(out *http.Request, row store.GitHubWriteRow) (*http.Response, error) {
+-	if row.Class != t.write.class {
++	if false && row.Class != t.write.class { // MUTANT: the claimer's class decides, not the attempt's.
+ 		return t.unresolved(out, row, "attempt "+row.Attempt+" was sent as a write of class "+row.Class+" and this one is of class "+t.write.class+
+ 			", served by another secret, so no read by this write's rule can say what that attempt made")
+ 	}

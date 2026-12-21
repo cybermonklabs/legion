@@ -3722,6 +3722,10 @@ attempt's outcome read back), `resent` (an earlier attempt sent again under its 
 (answered `409 GITHUB_WRITE_OUTCOME_UNKNOWN`), `unavailable` (answered
 `503 GITHUB_WRITE_KEYS_UNAVAILABLE`), `too-large-unkeyed` (a body over 1 MiB, carried with no key)
 or `unkeyed` (a grant of no enrollment). A GraphQL query records none of the three.
+Each read the proxy makes of what an earlier attempt made writes a call line of its own, marked
+`write_lookup`, with the read's `method`, `path` and `route`, GitHub's status as `status` and
+`upstream_status`, its `ratelimit_*` fields, the call's account and the `write_attempt` it read
+for, and no `write_outcome`: GitHub counts each such read against the token.
 To count charged GitHub GETs, count calls where `upstream_status` exists and is not `304`, excluding `/rate_limit`.
 A transport failure counts nothing. A call marked `aborted` counts like any other: the service answered it.
 
@@ -3997,7 +4001,12 @@ a read that stops at its bound (10 pages of 20) with pages left unread, a first 
 and names no last page, or a review thread whose comments before the 20 it read could be the
 attempt's: the write is answered `409 GITHUB_WRITE_OUTCOME_UNKNOWN` and is not sent. The reads
 leave the write's call line alone: its `upstream_status` and `ratelimit_*` fields are the write's
-own. A write that waits for an identical attempt another call is sending is logged at INFO,
+own, and each read writes a `write_lookup` line of its own. An attempt sent as a write of another
+class than the one that claims it is answered `409 GITHUB_WRITE_OUTCOME_UNKNOWN` at once, with no
+read: the key does not name the secret, so a comment a stored token sent with no marker can be
+claimed by the same comment through an App installation's token of the same grant, whose read for
+a marker could never find it. A write that waits for an identical attempt another call is
+sending is logged at INFO,
 `airlock proxy: a GitHub write waits for an identical attempt being sent`, with `attempt`. A write
 whose key the broker cannot read or write is answered `503 GITHUB_WRITE_KEYS_UNAVAILABLE` and is
 not sent either. An attempt whose pod ended while it was being sent is taken by the next identical

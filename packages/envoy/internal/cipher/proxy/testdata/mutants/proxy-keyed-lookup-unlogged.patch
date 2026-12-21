@@ -1,0 +1,14 @@
+# proxy-keyed-lookup-unlogged: a keyed write's read of what an earlier attempt made writes no call
+# line, so GitHub counts a call that no line counts.
+# must fail: TestLostAnswerResendFindsTheMarker
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed_look.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed_look.go
+@@ -518,6 +518,6 @@
+ 	if answer != nil {
+ 		status, rate = answer.StatusCode, githubRateOf(answer.Header)
+ 	}
+-	t.line(read, status, rate)
++	_, _, _ = read, status, rate // MUTANT: the read writes no line of its own.
+ 	return answer, err
+ }

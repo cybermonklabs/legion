@@ -879,9 +879,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		transport = &mintedTransport{key: s.dpopKey, origin: "https://" + info.host, base: transport}
 	}
 	result := &boundResult{account: account}
-	// The reads a keyed write makes of what an earlier attempt made go out under the status
-	// recorder, so the call's line names the write's own upstream status and rate limit alone.
-	recoveryReads := transport
+	// The reads a keyed write makes of what an earlier attempt made go out below the status
+	// recorder, so the call's line names the write's own upstream status and rate limit alone. GitHub
+	// counts each read against the token as it counts any call, so each writes a call line of its
+	// own, marked write_lookup (writeLookupFields), naming the call's caller.
+	recoveryReads := &keyedReadLines{base: transport, line: func(read *http.Request, status int, rate githubRate) {
+		s.log.Info(callMessage, s.writeLookupFields(answerOf(w).ID(), info.callFor(chosen), read, status, rate, result)...)
+	}}
 	transport = &boundStatusTransport{base: transport, result: result}
 	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
 		result.cache = "none"

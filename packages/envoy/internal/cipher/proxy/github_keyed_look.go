@@ -25,6 +25,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
@@ -502,6 +503,43 @@ func (t *githubKeyedTransport) read(ctx context.Context, out *http.Request, meth
 type readRefused int
 
 func (s readRefused) Error() string { return "GitHub answered the read " + strconv.Itoa(int(s)) }
+
+// keyedReadLines is the transport a keyed write's reads go through (githubKeyedTransport.reads):
+// below the status recorder, so the write's own line keeps its upstream status and rate limit,
+// and writing for each read, once it has GitHub's answer or none, a call line of its own (line).
+type keyedReadLines struct {
+	base http.RoundTripper
+	line func(read *http.Request, status int, rate githubRate)
+}
+
+func (t *keyedReadLines) RoundTrip(read *http.Request) (*http.Response, error) {
+	answer, err := t.base.RoundTrip(read)
+	status, rate := 0, githubRate{}
+	if answer != nil {
+		status, rate = answer.StatusCode, githubRateOf(answer.Header)
+	}
+	t.line(read, status, rate)
+	return answer, err
+}
+
+// writeLookupFields is the call line of one read a keyed write made of what an earlier attempt of
+// it made: the call's own answer id, grant, caller, secret and slot, the read's method, path and
+// route (githubRoute's), GitHub's status as both the line's status and its upstream_status (0 and
+// none for a read GitHub did not answer), the call's account, the attempt it read for, the
+// rate-limit headers GitHub answered it with, and write_lookup, which tells it from the call's own
+// line.
+func (s *Server) writeLookupFields(id string, c call, read *http.Request, status int, rate githubRate, result *boundResult) []any {
+	c.route = githubRoute(read.Method, read.URL.Path, githubGraphQL{})
+	fields := append(s.callFields(id, c, read, status, ""), "write_lookup", true)
+	if status != 0 {
+		fields = append(fields, "upstream_status", status)
+	}
+	fields = append(fields, result.account.callFields()...)
+	if result.writeAttempt != "" {
+		fields = append(fields, "write_attempt", result.writeAttempt)
+	}
+	return answer.ClipFields(append(fields, rate.fields()...))
+}
 
 // readJSON is read of GET path as JSON into v.
 func (t *githubKeyedTransport) readJSON(ctx context.Context, out *http.Request, path string, query url.Values, v any) error {

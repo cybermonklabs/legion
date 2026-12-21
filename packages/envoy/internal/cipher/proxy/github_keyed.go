@@ -132,7 +132,7 @@ type githubKeyedTransport struct {
 	base  http.RoundTripper
 	// reads is the transport the reads of what an attempt made go through: base's own, under the
 	// transport that records the call's upstream status and rate limit, so a read leaves the
-	// write's call line alone.
+	// write's call line alone and writes a line of its own (keyedReadLines).
 	reads  http.RoundTripper
 	result *boundResult
 	call   githubKeyedCall
@@ -294,12 +294,20 @@ func (t *githubKeyedTransport) stale(row store.GitHubWriteRow) bool {
 }
 
 // resolve is the uncertain-outcome rule for row, an attempt whose outcome its send's answer did
-// not say, which this call has claimed: no earlier than keyedSettle after its last send, a
-// marker-class write is read for its marker, answered with the object found where there is one
-// and sent again under the same attempt where there is none; a repeat_safe write is sent again;
-// and an unmarked write is read from its run where it has a look, and otherwise, or where that
-// read finds nothing, answered that its outcome is unknown.
+// not say, which this call has claimed. An attempt sent as a write of another class than this
+// one's is left unresolved and answered unknown at once: the key does not name the secret, so a
+// comment a stored token sent unmarked can be claimed by the same comment through an App
+// installation's token, whose read for a marker would find nothing and send it again. Otherwise,
+// no earlier than keyedSettle after its last send, a marker-class write is read for its marker,
+// answered with the object found where there is one and sent again under the same attempt where
+// there is none; a repeat_safe write is sent again; and an unmarked write is read from its run
+// where it has a look, and otherwise, or where that read finds nothing, answered that its outcome
+// is unknown.
 func (t *githubKeyedTransport) resolve(out *http.Request, row store.GitHubWriteRow) (*http.Response, error) {
+	if row.Class != t.write.class {
+		return t.unresolved(out, row, "attempt "+row.Attempt+" was sent as a write of class "+row.Class+" and this one is of class "+t.write.class+
+			", served by another secret, so no read by this write's rule can say what that attempt made")
+	}
 	if wait := row.LastSent.Add(keyedSettle).Sub(t.clock.Now()); wait > 0 {
 		if err := t.clock.Sleep(out.Context(), wait); err != nil {
 			return nil, err
