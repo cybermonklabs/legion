@@ -1,4 +1,4 @@
--- 20261216170841_spec_check_results_one_per_run_check.up.sql
+-- 20261221212055_spec_check_results_one_per_run_check.up.sql
 --
 -- A result is one row for each check, run, attempt and check run of a project: the key of one
 -- job's write of one check (POST /api/v1/projects/{key}/results). A job that retries a write whose

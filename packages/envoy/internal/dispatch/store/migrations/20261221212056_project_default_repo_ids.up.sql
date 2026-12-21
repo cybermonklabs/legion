@@ -1,4 +1,4 @@
--- 20261218051747_project_default_repo_ids.up.sql — GitHub's ids of a project's default repository.
+-- 20261221212056_project_default_repo_ids.up.sql — GitHub's ids of a project's default repository.
 --
 -- One row a project, for repo, the default repository it was written for, as projects.default_repo
 -- held it then: either repo_id and owner_id, GitHub's ids of that repository and of the account that
