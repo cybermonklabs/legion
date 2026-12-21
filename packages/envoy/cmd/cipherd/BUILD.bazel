@@ -17,6 +17,7 @@ go_library(
         "rdsauth.go",
         "result_entry.go",
         "revoke_dispatch_signins.go",
+        "test_time_unit.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/cipherd",
     visibility = ["//visibility:private"],
@@ -89,13 +90,11 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The broker with the test-only time unit, whose tag adds test_time_unit.go: Gazelle reads the tag
-# as false, so cipherd_lib holds no such file. The tests that run it take it from
-# ENVOY_TEST_BINARIES.
+# The broker with the test-only time unit, whose tag adds test_time_unit.go of cipherd_lib. The
+# tests that run it take it from ENVOY_TEST_BINARIES.
 # keep
 go_binary(
     name = "cipherd_test_time_unit",
-    srcs = ["test_time_unit.go"],
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
 )

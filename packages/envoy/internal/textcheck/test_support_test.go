@@ -171,7 +171,7 @@ var envoySupportList = []supportListEntry{
 	{
 		kind:   entryNamedMain,
 		entry:  "internal/dispatch/store/cmd/connections",
-		reason: "Computes CI's Postgres connection budget for .github/scripts/pg-connection-ceiling.sh.",
+		reason: "Prints the Postgres connection counts the Dispatch e2e harness and the skill-scenario rig size their servers by.",
 	},
 	{
 		kind:   entryNamedMain,

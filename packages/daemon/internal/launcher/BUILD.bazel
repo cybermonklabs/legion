@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "launcher",
@@ -141,23 +142,23 @@ go_test(
         "workspaceread_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        ":launcher_go_srcs",  # keep
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":launcher"],
-    # The role layouts of namespaceScratch (rolenamespace_test.go) sit outside /tmp, which a role
-    # mounts over, under HOME, with a unix socket under them that holds at most 107 bytes. The HOME
-    # .bazelrc gives a test is its $TEST_TMPDIR, whose path under the output base passes that before
-    # the socket's own; the runner's HOME is short (and outside the sandbox, which this target
-    # runs without, it is writable).
-    env_inherit = ["HOME"],  # keep
     race = "on",  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # The TestPGDisk tests serve their clusters with the worker image's legion-testpg, which runs the
+    # server in PGBIN and psql and pg_isready from PATH: the pinned PostgreSQL 18 tree of
+    # //bazel/postgres (tools). The role layouts of namespaceScratch (rolenamespace_test.go) sit
+    # outside /tmp, which a role mounts over: under TMPDIR when that is outside /tmp, else under the
+    # test's own HOME, or, where that HOME is too long for a unix socket, on a memory filesystem of
+    # the case's own stage (stageScratch). TestMain's fixture guard (fixtureenv.MustGuard) and the
+    # jj workspace tests run the declared jj (tools).
+    services = ["postgres"],
     tags = [
-        "no-sandbox",
-        "requires-network",
         "requires-userns",
         "x86_64",
     ],  # keep
@@ -166,6 +167,7 @@ go_test(
     # //bazel/postgres, so no leg installs one. The pod's watchman's test runs the watchman the
     # worker image pins, first on PATH, as the launcher finds it in a pod.
     tools = [
+        "jj",
         "postgresql_server",
         "watchman",
     ],  # keep
@@ -217,6 +219,11 @@ go_test(
 )
 
 # The one test the race build cannot run (//go:build !race), in a build without the race detector.
+# Its walk loads the launcher and every package it imports from source with the declared go, in the
+# tree of its declared files (source_tree, testcheckout): launcher_go_srcs and the workspace and
+# module files (the go tool's //:go_work). It starts no database, so it names no services and takes
+# block-network, which a service wrapper gives the others, as a tag of its own. Its TestMain's
+# fixture guard runs the declared jj: a part names its own tools.
 # keep
 go_test_part(
     name = "launcher_norace_test",
@@ -226,4 +233,24 @@ go_test_part(
         anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
     ],
     deadline = 900,
+    services = [],
+    tags = [
+        "block-network",
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = [
+        "go",
+        "jj",
+        "source_tree",
+    ],
+)
+
+# The sources of the launcher library and of every package of this repository it imports, which
+# the declared go reads when launcher_norace_test's walk loads the launcher's program from source
+# (startwalk.Walk).
+# keep
+go_srcs(
+    name = "launcher_go_srcs",
+    deps = [":launcher"],
 )

@@ -4,7 +4,7 @@ lock, the Go workspace sums, the testcontainers links, the worker image and the 
 Each is a target of //.github/scripts: its BUILD.bazel calls images_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 
 # The targets whose run reads YAML with PyYAML (a check, or the harness of a script that does) run
 # under the declared pyyaml tool, which puts it on PYTHONPATH (bazel/tools/defs.bzl), so no host
@@ -22,12 +22,10 @@ _CI_IMAGES_REACH = [
     "dispatch-e2e-prepare.sh",
     "//:MODULE.bazel",
     "//packages/daemon:docker/worker.Dockerfile",
-    "//packages/daemon/internal/ompsessions:searchpath_test.go",
     "//packages/dispatch:e2e/visual-run.sh",
     "//packages/envoy:docker/Dockerfile",
     "//packages/envoy:docker/merge-window.Dockerfile",
     "//packages/envoy-client:test/nats-server.ts",
-    "//packages/envoy/deploy/scripts:compose-2.12.2_test.sh",
     "//packages/envoy/infra/host/heldportwrapper:Dockerfile",
     "//packages/envoy/internal/eventstoreimage:main.go",
     "//packages/envoy/internal/testnats:nats.go",
@@ -192,7 +190,8 @@ def images_targets():
     )
 
     # Job test-arm64: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches; a
-    # case reads this repository's own tool list.
+    # case reads this repository's own tool list. ci-tools.sh takes a member out of an archive with
+    # the declared tar.
     tool_harness_test(
         name = "ci_tools_test",
         src = "ci-tools.test.sh",
@@ -201,12 +200,12 @@ def images_targets():
             "test-lib.sh",
             "//:.github/ci-tools.yaml",
         ],
-        tools = _PYYAML,
+        tools = _PYYAML + ["tar"],
     )
 
     # Job test-arm64: the fetch of a row's executable for scripts and tests outside
     # .github/actions. A file:// directory serves the releases; a case reads this repository's own
-    # tool list.
+    # tool list. ci_tools_extract takes a member out of an archive with the declared tar.
     tool_harness_test(
         name = "fetch_ci_tool_test",
         src = "fetch-ci-tool.test.sh",
@@ -216,10 +215,11 @@ def images_targets():
             "test-lib.sh",
             "//:.github/ci-tools.yaml",
         ],
-        tools = _PYYAML,
+        tools = _PYYAML + ["tar"],
     )
 
-    # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies.
+    # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies, which
+    # ci-tools.sh reads with the declared tar.
     tool_harness_test(
         name = "mirror_ci_tools_test",
         src = "mirror-ci-tools.test.sh",
@@ -228,7 +228,7 @@ def images_targets():
             "mirror-ci-tools.sh",
             "test-lib.sh",
         ],
-        tools = _PYYAML,
+        tools = _PYYAML + ["tar"],
     )
 
     # Job test-arm64: the tool manifest check. Cases link the model tools' installer into their
@@ -328,9 +328,9 @@ def images_targets():
     )
 
     # Job test-arm64: the testcontainers link check. The check runs go list over fixture modules
-    # with the host go, GOPROXY=off and GOWORK=off, which writes the job's build cache (GOCACHE):
-    # the sandbox mounts that read-only, so no-sandbox.
-    harness_test(
+    # with the declared go (bazel/tools/defs.bzl), GOPROXY=off and GOWORK=off, whose build cache is
+    # the test's own.
+    tool_harness_test(
         name = "testcontainers_links_test",
         src = "testcontainers_links.test.sh",
         data = [
@@ -338,12 +338,12 @@ def images_targets():
             "test-lib.sh",
             "testcontainers_links.py",
         ],
-        tags = ["no-sandbox"],
+        tools = ["go"],
     )
 
-    # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The host go,
-    # which the job installs from the daemon's go.mod, fetches from a file:// proxy of the harness's
-    # own. Each fixture holds the check's two Python readers, as the checkout does.
+    # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The declared
+    # go, the one go.work selects, fetches from a file:// proxy of the harness's own. Each fixture
+    # holds the check's two Python readers, as the checkout does.
     tool_harness_test(
         name = "check_go_work_sum_test",
         src = "check-go-work-sum.test.sh",
@@ -354,7 +354,7 @@ def images_targets():
             "workflow_paths.py",
             "//packages/daemon:go.mod",
         ],
-        tools = _PYYAML,
+        tools = ["go"] + _PYYAML,
     )
 
     # Job test-arm64: the check that every checksum a root workspace download needs is committed,
@@ -410,22 +410,25 @@ def images_targets():
     )
 
     # Job test-arm64: no command or self-starting test binary links testcontainers-go, by go list
-    # over the envoy and daemon modules of the checkout (the script finds the repository from its
-    # own path), with the module cache go fills as it needs, so it runs in the checkout. Not
-    # testcontainers_links_test, which is its harness's target.
-    harness_test(
+    # over the envoy and daemon modules with the declared go, whose one module source is the
+    # declared module tree (bazel/tools/defs.bzl), in source_tree's copy of the declared files, from
+    # which the script finds the repository by its own path. Not testcontainers_links_test, which is
+    # its harness's target.
+    with_tools_test(
         name = "testcontainers_links",
-        src = "testcontainers_links.py",
-        checkout = True,
+        args = [".github/scripts/testcontainers_links.py"],
         data = [
             "go_build_tags.py",
+            "testcontainers_links.py",
+            "//:bazel_pins",
             "//:go_work",
             "//packages/daemon:tree",
             "//packages/envoy:tree",
         ],
-        tags = [
-            "no-sandbox",
-            "requires-network",
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "go",
+            "source_tree",
         ],
     )
 

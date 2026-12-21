@@ -63,10 +63,10 @@ filegroup(
 
 # What a target outside this package needs to run fetch-ci-tool.sh: the script, the helper it
 # sources and the manifest that helper reads by default. The targets whose scripts and tests fetch
-# a row's tool with it hold this in their data: //scripts/e2e/lib:bun_test (shfmt, and nats-server
-# for the daemon Job's runner, staged as daemon-go-job.sh's tools.tar stages it, and for
-# fetch_nats_release) and //packages/envoy/infra/gcp's natslive tests (prometheus-nats-exporter;
-# their helm is the declared tool).
+# a row's tool with it hold this in their data: //scripts/e2e/lib:bun_test (nats-server for the
+# daemon Job's runner, staged as daemon-go-job.sh's tools.tar stages it, and for
+# fetch_nats_release, and the shfmt row, whose release source-scan.ts holds the declared shfmt to
+# and fetches outside Bazel) and bun_test_unread_proc, which shares its data.
 filegroup(
     name = "fetch_ci_tool",
     srcs = [
@@ -121,6 +121,8 @@ exports_files(
         "squawk-migrations.sh",
         "test-intake-receiver-image.sh",
         "test-lib.sh",
+        # Each tool's control (//bazel/tools:tool_<tool>_test) reads the names it is given here.
+        "undeclared-tools.txt",
         "with-legion-base.sh",
         "workflow_expressions.py",
         "workflow_paths.py",

@@ -138,7 +138,6 @@ fixture() {
     "$root/.github/pgvector-textsearch" "$root/.github/tar-build" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" \
-    "$root/packages/daemon/internal/ompsessions" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/packages/envoy/internal/eventstoreimage" \
@@ -186,10 +185,13 @@ runs:
   using: composite
   steps:
     - shell: bash
-      run: |
-        image=$(sed -n "s/^const Image = \"\(.*\)\"$/\1/p" "$file")
-        docker pull "$image"
+      run: bash "$GITHUB_ACTION_PATH/pull.sh"
 YAML
+  cat > "$root/.github/actions/pull-test-images/pull.sh" <<'SH'
+#!/usr/bin/env bash
+image=$(sed -n "s/^const Image = \"\(.*\)\"$/\1/p" "$file")
+docker pull "$image"
+SH
   # A Dockerfile a `built:` row names. Every fixture holds it, because CI's reach names it
   # and the check fails on a reach file that is gone; the row itself is the business of the
   # cases that call browser_row below.
@@ -238,8 +240,7 @@ FROM $REGISTRY@$BUN_SLIM AS plugin
 RUN bun install
 YAML
   local go_file
-  for go_file in packages/daemon/internal/ompsessions/searchpath_test.go \
-    packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
+  for go_file in packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
     packages/envoy/internal/tests3/seaweedfs.go \
     packages/envoy/internal/eventstoreimage/main.go \
     tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do

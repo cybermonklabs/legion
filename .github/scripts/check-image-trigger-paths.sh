@@ -92,8 +92,8 @@
 #     reads, which the data may declare whole by its tree although the .dockerignore drops some of
 #     its files. The Bazel pins every test holds are no input, nor is the runner step_test runs the
 #     build with (bazel/sh/checkout.sh, which deadline_test puts in the data of a step with a
-#     deadline), nor the check that the action making a declared module tree runs over its
-#     download (bazel/go/module_proxy.bzl), a tree a build reads as a named context of its own,
+#     deadline), nor the check and the downloader that the action making a declared module tree
+#     runs (bazel/go/module_proxy.bzl), a tree a build reads as a named context of its own,
 #     and neither is the data of another image target in its data: that is a build on
 #     its image (the held-port image's on the smoke image's), whose own data that target answers
 #     for. On a pull request, bazel-diff reaches a test that holds an image target in its data
@@ -230,9 +230,11 @@ WORKFLOWS = Path(".github/workflows")
 # (deadline_test puts its src in its data); the image target is a test of the build, not its
 # context. A declared module tree in its data (//packages/envoy:merge_window_image's
 # @go_module_proxy_go_licenses), which the build reads as a named context, brings the check the
-# action that makes the tree runs over its download: an input of that action, not of the build.
+# downloader of the action that makes the tree (module-proxy.sh) and the check that action runs
+# over its download: inputs of that action, not of the build.
 PINS = "//:bazel_pins"
 RUNNER = "//bazel/sh:checkout.sh"
+MODULE_TREE_DOWNLOADER = "//bazel/go:module-proxy.sh"
 MODULE_TREE_CHECK = "//bazel/tools:go-module-pinned.sh"
 
 
@@ -360,7 +362,8 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
         others = " ".join(sorted(labels - {label}))
         data = f"labels(data, {label})" + (f" except set({others})" if others else "")
         sources, error = bazel_query(
-            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_CHECK})))'
+            f'kind("source file", deps({data})) except '
+            f'kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_DOWNLOADER} {MODULE_TREE_CHECK})))'
         )
         if sources is None:
             refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")

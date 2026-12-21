@@ -13,18 +13,33 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["gazelle-diff.sh"],
+    visibility = ["//:__pkg__"],
+)
+
+# The rc files the root .bazelrc imports, one a concern, read by the selector's test of how a change
+# to one of them widens a pull request's selection.
+filegroup(
+    name = "rc",
+    srcs = glob(["rc/*.bazelrc"]),
+    visibility = ["//.github/scripts:__pkg__"],
+)
 # Job test-arm64: coverage-list.py, which compares the tests a run ran with the tests the head's
 # targets hold: each shape of a run's record, the lines of the first daily run's logs and records that only a log
 # shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a
 # Lake library, a Bun file with no test case, a shell harness a step runs by its path), the tests the
-# steps of a job that runs no unit hold (testdata/coverage-list-native), and --compare over lists and
-# checkouts the harness writes. coverage-list.py reads the workflows with the declared PyYAML.
+# steps of a job that runs no unit hold (testdata/coverage-list-native), --compare over lists and
+# checkouts the harness writes, and the configuration reader over rc files alone
+# (coverage-list-rc.sh, which the harness sources). coverage-list.py reads the workflows with the
+# declared PyYAML.
 tool_harness_test(
     name = "coverage_list_test",
     src = "coverage-list.test.sh",
     data = [
         "bazel_patterns.py",
         "coverage-list.py",
+        "coverage-list-rc.sh",
         "//.github/scripts:leg_selection.py",
         "//.github/scripts:test-lib.sh",
         "//.github/scripts:workflow_expressions.py",

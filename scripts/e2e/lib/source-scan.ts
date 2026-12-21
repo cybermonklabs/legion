@@ -45,8 +45,12 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 /** The parser, pinned: shfmt, the release the shfmt row of .github/ci-tools.yaml names (or its
- *  shfmt-aarch64 row on arm64), which .github/scripts/fetch-ci-tool.sh fetches once per
- *  directory and holds to the row's sha256. */
+ *  shfmt-aarch64 row on arm64). A Bazel target that names the shfmt tool (bazel/tools/defs.bzl)
+ *  gets, in SOURCE_SCAN_SHFMT, the build of the release bazel/tools/shfmt-module/go.mod pins, which
+ *  the scan holds to the row's release, read with .github/scripts/ci-tools.sh; anywhere else
+ *  .github/scripts/fetch-ci-tool.sh fetches the row's release once per directory and holds it to
+ *  the row's sha256. */
+const shfmtRow = process.arch === "arm64" ? "shfmt-aarch64" : "shfmt";
 const fetchCiTool = join(
   import.meta.dir,
   "..",
@@ -56,6 +60,7 @@ const fetchCiTool = join(
   "scripts",
   "fetch-ci-tool.sh"
 );
+const ciTools = join(dirname(fetchCiTool), "ci-tools.sh");
 
 /** What the scan found. */
 export interface SourceScan {
@@ -302,13 +307,48 @@ export function fetchShfmtIn(directory: string | undefined): void {
   shfmtHome = directory;
 }
 
-/** The shfmt binary, fetched with .github/scripts/fetch-ci-tool.sh into the caller's directory
- *  (fetchShfmtIn) or into a directory of the scan's own, which the process's exit removes. It is
- *  fetched again where that directory has changed or the binary is gone, as the next file of a bun
- *  process finds once the first file's afterAll has removed its directory.
- *  Throws, naming the fetch, when it cannot be fetched: the scan cannot read shell without it, and
- *  must not pass over it. A directory of the scan's own is removed before that throw. */
+/** The release the shfmt row of .github/ci-tools.yaml for this machine pins, as `shfmt --version`
+ *  prints it (v3.14.1), read with ci-tools.sh's ci_tools_field, which reads CI_TOOLS_MANIFEST where
+ *  it is set. Throws, naming the read, when the row cannot be read. */
+function shfmtRowRelease(): string {
+  const args = ["-c", '. "$1" && ci_tools_field "$2" version', "_", ciTools, shfmtRow];
+  const read = spawnSync("bash", args, { encoding: "utf8", timeout: 30_000 });
+  const version = (read.stdout ?? "").trim();
+  if (read.error !== undefined || read.status !== 0 || version === "") {
+    const how =
+      read.error !== undefined
+        ? `could not run (${read.error.message})`
+        : `exited ${read.status}: ${(read.stderr ?? "").trim()}`;
+    throw new Error(
+      `the source scan cannot parse shell: the ${shfmtRow} row of .github/ci-tools.yaml could not be read with ${ciTools}: ${how}`
+    );
+  }
+  return `v${version}`;
+}
+
+/** The shfmt binary: the one SOURCE_SCAN_SHFMT names, a Bazel target's declared build
+ *  (bazel/tools/defs.bzl's shfmt tool), which must print the release the shfmt row pins
+ *  (shfmtRowRelease); else one fetched with .github/scripts/fetch-ci-tool.sh into the caller's
+ *  directory (fetchShfmtIn) or into a directory of the scan's own, which the process's exit
+ *  removes. It is fetched again where that directory has changed or the binary is gone, as the
+ *  next file of a bun process finds once the first file's afterAll has removed its directory.
+ *  Throws, naming the check or the fetch, when it has none: the scan cannot read shell without it,
+ *  and must not pass over it. A directory of the scan's own is removed before that throw. */
 function shfmt(): string {
+  const declared = process.env.SOURCE_SCAN_SHFMT ?? "";
+  if (declared !== "") {
+    if (shfmtPath === declared) return declared;
+    const release = shfmtRowRelease();
+    const said = spawnSync(declared, ["--version"], { encoding: "utf8", timeout: 30_000 });
+    const printed = (said.stdout ?? "").trim();
+    if (said.error !== undefined || said.status !== 0 || printed !== release) {
+      throw new Error(
+        `the source scan cannot parse shell: SOURCE_SCAN_SHFMT=${declared} printed ${JSON.stringify(printed)} for --version, not ${release}, the release the ${shfmtRow} row of .github/ci-tools.yaml pins`
+      );
+    }
+    shfmtPath = declared;
+    return declared;
+  }
   if (
     shfmtPath !== undefined &&
     (shfmtHome === undefined || dirname(shfmtPath) === shfmtHome) &&

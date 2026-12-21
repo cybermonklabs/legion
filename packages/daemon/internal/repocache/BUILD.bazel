@@ -42,11 +42,11 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":repocache"],
-    # Its tests run the runner's git, stat and /bin/sh (server_test.go, reap_linux_test.go); they
-    # start no NATS server.
-    tags = [
-        "x86_64",
-    ],  # keep
+    # Its tests run the runner's git, stat and /bin/sh (server_test.go, reap_linux_test.go), which
+    # the sandbox mounts read-only, and TestMain's fixtures run jj, the declared tool; they start no
+    # NATS server and read no job's server.
+    tags = ["x86_64"],  # keep
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/clock/clocktest",

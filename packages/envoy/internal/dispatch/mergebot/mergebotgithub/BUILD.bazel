@@ -48,6 +48,7 @@ go_test(
         "reads_test.go",
         "removal_event_test.go",
         "staging_explanation_merge_test.go",
+        "staging_leg_setup_test.go",
         "staging_queue_isolation_test.go",
         "staging_reads_test.go",
         "staging_timeouts_test.go",

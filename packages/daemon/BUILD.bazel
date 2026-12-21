@@ -1,9 +1,11 @@
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
-load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:vet.bzl", "go_vet")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
 load(":rig_binaries_test.bzl", "rig_binaries_guard_test")
 
@@ -49,9 +51,16 @@ rig_binaries_guard_test(name = "rig_binaries_guard_test")
 # worker-image.yaml's build gets them outside a release, so the build keeps each plugin manifest's
 # own version. The wrapper and the order script are in its deps (worker_image_build), not its data:
 # they run the build and are not files the build reads, and check-image-trigger-paths.sh lets the
-# data hold only files the build reads. merge-group-placement: the build ran only in the merge
-# group and the daily run before the graph chose CI's work, as the image job of the suite whose
-# tests need an image built at the head, and keeps that placement, which is no hold.
+# data hold only files the build reads. The build's one cache source is the registry cache that
+# worker-image.yaml's build writes on main, read at the digest that build saved under main's
+# Actions cache scope and never by a tag: a test-x86_64 leg restores that digest into
+# WORKER_IMAGE_CACHE_DIGEST, which the target inherits with GITHUB_REPOSITORY, and the wrapper names
+# `--cache-from type=registry,ref=ghcr.io/<GITHUB_REPOSITORY>/worker-image-cache@<digest>`, a
+# public package it pulls with no login; with no digest, every step builds. merge-group-placement:
+# the build ran only in the merge group and the daily run before the graph chose CI's work, as the
+# image job of the suite whose tests need an image built at the head, and keeps that placement,
+# which is no hold.
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-image-target-reads-only-a-digest-main-saved
 # keep
 step_test(
     name = "worker_image",
@@ -123,9 +132,11 @@ step_test(
     ],
     deadline = 3600,
     env_inherit = [
+        "GITHUB_REPOSITORY",
         "HOME",
         "PI_ENVOY_VERSION",
         "PI_LEGION_VERSION",
+        "WORKER_IMAGE_CACHE_DIGEST",
     ],
     tags = [
         "merge-group-placement",
@@ -194,44 +205,20 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# Job test-arm64: `go vet -tags e2e ./...`, the host go's vet with its analyzers, in the checkout:
-# no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
-# job. The host go reads this module, the envoy module it imports through go.work, the workspace
-# files and the module cache, so its data are both modules' trees and the workspace files.
+# The nogo vet of this module (bazel/go/vet.bzl) under the e2e tag, which its live proofs (the Stage
+# 4a harness among them) and their drivers carry and only their tagged tests build: for the leg's
+# platform and for darwin/arm64.
 # keep
-step_test(
-    name = "go_vet_e2e",
-    timeout = "long",
-    command = [
-        "go",
-        "vet",
-        "-tags",
-        "e2e",
-        "./...",
-    ],
-    data = [
-        ":tree",
-        "//:go_work",
-        "//packages/envoy:tree",
-    ],
-    deadline = 1800,
-    directory = "packages/daemon",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# Job test-arm64: the module's darwin vet, its e2e-tagged live proofs included (bazel/go/defs.bzl,
-# go_vet_darwin). exclusive: its go vet compiles the module's packages for darwin several at once,
-# the daemon package's 913 files (5.1 GB alone) among them, so it runs alone, as
-# //packages/envoy/infra:go_vet_darwin does.
-# keep
-go_vet_darwin(
-    name = "go_vet_darwin",
-    data = ["//packages/envoy:tree"],
-    deadline = 1800,
-    tags = ["exclusive"],
+go_vet(
+    name = "nogo",
+    scope = ["..."],
+    variants = {
+        "darwin_arm64": [
+            "e2e,leancopy",
+            "e2e",
+        ],
+        "host": ["e2e"],
+    },
 )
 
 # The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
@@ -246,17 +233,15 @@ tree_files(
 
 # Job test-arm64: the gofmt check of this module: gofmt -l packages/daemon,
 # failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox, over the module's
-# Go files in its runfiles (:gofmt_files), with the gofmt on PATH; //:go_work holds go.work's Go
-# version, which is that gofmt's.
+# Go files in its runfiles (:gofmt_files), with the declared gofmt (the SDK's, which go.work
+# selects).
 # keep
-harness_test(
+tool_harness_test(
     name = "gofmt",
     src = "//.github/scripts:gofmt-check.sh",
     args = ["packages/daemon"],
-    data = [
-        ":gofmt_files",
-        "//:go_work",
-    ],
+    data = [":gofmt_files"],
+    tools = ["gofmt"],
 )
 
 # The Azure CLI lock and the requirements it is compiled from, which the lock check's harness
@@ -405,14 +390,17 @@ exports_files(
 # The daemon's legion as source (bazel/go:srcs.bzl), for the targets that build it with a go
 # command rather than run a binary Bazel built, so their runs compile none of it as Bazel actions.
 # `visibility` names their packages, and a `bazel query` of this target's rdeps names the targets.
+# The legion release path check lists legion's packages with the declared go in the tree of its
+# declared files (source_tree_git), so these sources must be all of what legion builds from for
+# every release target.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
         "//.github/scripts:__pkg__",
+        "//packages/daemon/cmd/legion:__pkg__",
         "//packages/daemon/internal/leakguard:__pkg__",
-        "//packages/daemon/internal/runtime/sandbox:__pkg__",
-        "//packages/daemon/internal/stream:__pkg__",
+        "//packages/daemon/internal/textcheck:__pkg__",
     ],
     deps = ["//packages/daemon/cmd/legion"],
 )

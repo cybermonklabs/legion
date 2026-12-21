@@ -66,7 +66,7 @@ func newReviewReadFixture(t *testing.T) reviewReadFixture {
 	runner.Run(ws.Clone, git, "worktree", "add", "--detach", ws.Dir, head)
 	write(ws.Dir, map[string]string{reviewReadName: "unsubmitted\n", "docs/untracked.md": "untracked\n"})
 	return reviewReadFixture{
-		runner: runner.With("LEGION_WORKSPACE="+ws.Dir, "LEGION_REVIEW_HEAD="+head, "LEGION_REVIEW_BASE="+base, "LEGION_REVIEW_GIT="+git),
+		runner: runner.With(withTheDeadline([]string{"LEGION_WORKSPACE=" + ws.Dir, "LEGION_REVIEW_HEAD=" + head, "LEGION_REVIEW_BASE=" + base, "LEGION_REVIEW_GIT=" + git})...),
 		git:    git, ws: ws, legion: buildLegion(t), base: base, head: head,
 	}
 }

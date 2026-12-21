@@ -2998,9 +2998,9 @@ GROUPS = [
 ]
 
 # The plugin-pack tests (daemon_plugin_pack_test), which no group holds and the race legs skip
-# (daemon_test's -test.skip). They run the real Oh My Pi, and two of them
-# (TestTheRealPluginsOnTheRealOhMyPi, TestThePromptReferenceProbeOnTheRealOhMyPi) pack the plugins
-# in the checkout (testcheckout), which the sandbox the other parts run in mounts read-only.
+# (daemon_test's -test.skip). They run the declared Oh My Pi (the part's tools), and two of them
+# (TestTheAgentModelCheckOnTheRealOhMyPi, TestTheRealPluginsOnTheRealOhMyPi) read the plugin
+# releases //packages/pi-envoy:release and //packages/pi-legion:release pack.
 PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
     "TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName",
@@ -3026,9 +3026,12 @@ KEPT_PROPERTY = [
     "TestKeptDecisionsReachTheCurrentArchitectOnce",
 ]
 
-# The step-models chain, the late-completion proof and the stand-ins' unit tests, all in
-# //go:build e2e files (daemon_step_models_chain_test).
+# The step-models chain, the late-completion proof, the teardown of the Oh My Pi home those proofs
+# run under (omphome_linux_test.go) and the stand-ins' unit tests, all in //go:build e2e files
+# (daemon_step_models_chain_test).
 STEP_MODELS_CHAIN = [
+    "TestADescendantWithoutTheHomeDoesNotOutliveTheProofsOmpHome",
+    "TestAProcessOutsideEveryPaneGroupDoesNotOutliveTheProofsOmpHome",
     "TestClaudeSkillListsKeepEveryExternalSkill",
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestStepModelsLive",

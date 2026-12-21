@@ -124,7 +124,7 @@ def leg_lines(image_seconds, ordinary, work, daily=None):
              step("evidence")]
     if daily is not None:
         lines += [step("daily"), *daily]
-    return lines + [step("verdict"), f"ci-leg: test-x86_64 leg 1: predicted test work 100 s; actual executed test work "
+    return lines + [step("verdict"), f"ci-leg: test-x86_64 leg 1: predicted test time 100 s; actual executed test work "
                                      f"{work} s; ordinary wall 130 s (test work is uncached execution summed across tests)"]
 
 
@@ -349,6 +349,7 @@ class Reading(unittest.TestCase):
             step("prepare"), f"{empty}, so prepare runs nothing",
             step("service"), f"{empty}, so service runs nothing",
             step("ordinary"), f"{empty}, so ordinary runs nothing",
+            # The form a leg printed before the packer predicted a leg's time: the reader reads both.
             "ci-leg: test-x86_64 leg 1: predicted test work 0 s; actual executed test work 0 s; ordinary wall 0 s "
             "(empty part)",
             step("daily"), f"{empty}, so daily runs nothing",

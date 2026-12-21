@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -378,7 +379,7 @@ func TestGitWrapperAfterEndsAHostWrapperLoop(t *testing.T) {
 		})
 	}
 
-	compiled := goGitProgram(t, hostGitSource)
+	compiled := gitStandIn(t, "host-git")
 	firstNotSelf := func(log string) string {
 		return "#!" + bash + "\nprintf 'run\\n' >> " + shellprefix.Literal(log) + "\n" +
 			"IFS=:\nfor dir in $PATH; do\n" +
@@ -470,10 +471,23 @@ func TestGitWrapperAfterEndsAHostWrapperLoop(t *testing.T) {
 	}
 }
 
-// goGitProgram is a compiled program named git, built from source, one main package, with the Go
-// toolchain that runs the tests.
-func goGitProgram(t *testing.T, source string) string {
+// gitStandIn is the compiled program named git that testdata/<name>/main.go is, a stand-in for a
+// host's git or the real one (host-git, closing-git, descriptor-git). Under Bazel it is the build
+// the target names in LEGION_TEST_BUILD_<NAME> (testbin.Built: :host_git, :closing_git and
+// :descriptor_git of //packages/daemon/cmd/legion), so the test runs no go build: each one built
+// at test time compiled the runtime from the test's own empty Go build cache. Under go test it is
+// built here from that source, one main package, with the Go toolchain that runs the tests.
+func gitStandIn(t *testing.T, name string) string {
 	t.Helper()
+	if built, named, err := testbin.Built("LEGION_TEST_BUILD_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))); err != nil {
+		t.Fatal(err)
+	} else if named {
+		return built
+	}
+	source, err := os.ReadFile(filepath.Join("testdata", name, "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	goTool, err := exec.LookPath("go")
 	if err != nil {
 		goTool = filepath.Join(runtime.GOROOT(), "bin", "go")
@@ -482,54 +496,27 @@ func goGitProgram(t *testing.T, source string) string {
 	if err := os.WriteFile(filepath.Join(src, "go.mod"), []byte("module standin\n\ngo 1.21\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(src, "main.go"), []byte(source), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(src, "main.go"), source, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	out := filepath.Join(t.TempDir(), "git")
 	build := exec.Command(goTool, "build", "-o", out, ".")
 	build.Dir = src
 	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build a compiled git: %v: %s", err, output)
+		t.Fatalf("build the compiled git %s: %v: %s", name, err, output)
 	}
 	return out
 }
 
-// hostGitSource is a compiled host's git wrapper: it writes a line to `runs` beside itself on each
-// run, and runs the first git on PATH that is not itself (os.SameFile), as a compiled multiplexer
-// of a host does.
-const hostGitSource = `package main
-
-import (
-	"os"
-	"path/filepath"
-	"syscall"
-)
-
-func main() {
-	self, err := os.Executable()
-	if err != nil {
-		os.Exit(126)
+// closingGit puts in dir a copy of closing-git named git (gitStandIn), a compiled host's git that
+// closes every descriptor above 2 and then runs git, which the file real-git beside it names.
+func closingGit(t *testing.T, dir, git string) {
+	t.Helper()
+	copyExecutable(t, gitStandIn(t, "closing-git"), filepath.Join(dir, "git"))
+	if err := os.WriteFile(filepath.Join(dir, "real-git"), []byte(git), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if f, err := os.OpenFile(filepath.Join(filepath.Dir(self), "runs"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-		f.WriteString("run\n")
-		f.Close()
-	}
-	selfInfo, err := os.Stat(self)
-	if err != nil {
-		os.Exit(126)
-	}
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		git := filepath.Join(dir, "git")
-		info, err := os.Stat(git)
-		if dir == "" || err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 || os.SameFile(info, selfInfo) {
-			continue
-		}
-		syscall.Exec(git, append([]string{git}, os.Args[1:]...), os.Environ())
-		os.Exit(126)
-	}
-	os.Exit(127)
 }
-`
 
 // copyExecutable copies the program at from to an executable file at to.
 func copyExecutable(t *testing.T, from, to string) {
@@ -740,7 +727,7 @@ func TestGitWrapperRefusesAnyOtherForm(t *testing.T) {
 // A host's git wrapper that closes every descriptor above 2 before it runs the next git, as
 // Python's subprocess, Node's spawn and sudo do, still gets each message or template that the
 // pane's git kept for git: the pane's git hands it to git on descriptor 0, which every host keeps
-// open. The rows run through a host's script and through a compiled host's git (closingGitSource)
+// open. The rows run through a host's script and through a compiled host's git (closingGit)
 // that close descriptors, and one row runs through a host's script that keeps them. In each row
 // but one, the commit is git alone's, and the pane's git adds both lines where git alone commits:
 //
@@ -774,7 +761,7 @@ func TestGitWrapperAfterHandsStandardInputThroughAHostThatClosesDescriptors(t *t
 		t.Fatal(err)
 	}
 	writeTrailerScript(t, filepath.Join(keeper, "git"), "exec "+shellprefix.Literal(git)+" \"$@\"\n")
-	copyExecutable(t, goGitProgram(t, strings.Replace(closingGitSource, "REAL_GIT", strconv.Quote(git), 1)), filepath.Join(compiledCloser, "git"))
+	closingGit(t, compiledCloser, git)
 	lines := "\nOmp-Session: closer-session\nLegion-Role: implementer\n"
 	// fifo is a command that makes the FIFO name in TMPDIR and writes text into it (fifoWriter).
 	fifo := func(name, text string) string {
@@ -882,7 +869,7 @@ func TestGitWrapperAfterGivesAFifoMessageThroughAHostThatClosesDescriptors(t *te
 	if err := execfile.Write(filepath.Join(closer, "git"), []byte(closing), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	copyExecutable(t, goGitProgram(t, strings.Replace(closingGitSource, "REAL_GIT", strconv.Quote(git), 1)), filepath.Join(compiledCloser, "git"))
+	closingGit(t, compiledCloser, git)
 	// The FIFO's writer is fifoWriter's.
 	command := `mkfifo "$TMPDIR/message" && ` + fifoWriter(t, `$TMPDIR/message`, "msg") + ` && ` +
 		`git commit -q --allow-empty -F "$TMPDIR/message"`
@@ -909,27 +896,6 @@ func TestGitWrapperAfterGivesAFifoMessageThroughAHostThatClosesDescriptors(t *te
 		})
 	}
 }
-
-// closingGitSource is a compiled host's git wrapper that closes every descriptor from 3 to 255, as
-// Python's subprocess, Node's spawn and sudo do, and then runs the git that REAL_GIT names: the
-// test puts a quoted path there.
-const closingGitSource = `package main
-
-import (
-	"os"
-	"syscall"
-)
-
-const git = REAL_GIT
-
-func main() {
-	for fd := 3; fd < 256; fd++ {
-		syscall.Close(fd)
-	}
-	syscall.Exec(git, append([]string{git}, os.Args[1:]...), os.Environ())
-	os.Exit(126)
-}
-`
 
 // A host's git that is a script with no `#!` line, which the kernel refuses to run, runs as a
 // shell and execvp run it, with /bin/sh. It counts as a script, not the real git: the helper is the

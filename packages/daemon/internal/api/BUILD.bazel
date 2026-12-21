@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:export_data.bzl", "go_export_data")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -205,11 +206,9 @@ go_library(
     ],
 )
 
-# The census of the codes the plan routes answer (plan_route_codes_test.go): it type-checks this
-# package, the workflow and intake from their source with the host go in the checkout
-# (testcheckout), whose go list reads the source of every package they import. It runs in
-# api_census_test, whose data is //:tree; api_test skips it, so a change outside this package's
-# data reaches that part alone.
+# The census of the codes the plan routes answer (plan_route_codes_test.go). It runs in
+# api_census_test; api_test skips it, so a change outside this package's data reaches that part
+# alone.
 PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 
 go_test(
@@ -462,10 +461,13 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":api"],
-    services = ["postgres"],
-    tags = [
-        "x86_64",
-    ],  # keep
+    # Its tests use a Postgres server of the target's own (services), and the census its args skip
+    # is the one test of the package that runs a go command (api_census_test). So it runs in the
+    # sandbox under block-network, reaches no server a job runs, and its passes are cached.
+    # TestMain's fixtures run jj (fixtureenv): the declared tool, first on PATH.
+    services = ["postgres"],  # keep
+    tags = ["x86_64"],  # keep
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/apifixture",
@@ -513,6 +515,7 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testrank",
+        "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wakepace",
@@ -525,7 +528,6 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
-        "@org_golang_x_tools//go/packages",
         "@org_golang_x_tools//go/types/typeutil",
     ],
 )
@@ -559,15 +561,20 @@ go_test_part(
         ]),
     ],
     deadline = 60,
+    env_inherit = [],
+    # Its two tests read the contract entries and fixture files and open no database, so they start
+    # none of api_test's servers, and a pass of them may be reused.
     services = [],
-    # Its two tests read the contract entries and fixture files and open no database, so it takes
-    # no external tag, and a pass of it may be reused.
     tags = ["x86_64"],
+    # The package's fixtures run jj (fixturegit): the declared tool, first on PATH.
+    tools = ["jj"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
-# The census (PLAN_ROUTE_CENSUS), outside the sandbox with the host go, and the whole tree in its
-# data.
+# The census (PLAN_ROUTE_CENSUS), which type-checks this package, the workflow and intake from
+# their source in the tree of its declared files (source_tree) against the compiled types
+# api_export_data holds (LEGION_TEST_GO_EXPORT_DATA), and runs no go command. It opens no
+# database, so it starts no server of its own (services = []).
 # keep
 go_test_part(
     name = "api_census_test",
@@ -576,13 +583,23 @@ go_test_part(
         "-test.run",
         anchored(PLAN_ROUTE_CENSUS),
     ],
-    data = ["//:tree"],
+    data = [
+        ":api_export_data",
+        "//packages/daemon/internal/intake:all_files",
+        "//packages/daemon/internal/workflow:all_files",
+    ],
     deadline = 900,
+    env = {
+        "LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :api_export_data)",
+    },
+    env_inherit = [],
     services = [],
-    # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    # Its own tags, not api_test's: no x86_64, so it runs in test-arm64. TestMain's fixture guard
+    # (fixtureenv.MustGuard) runs jj, the declared tool.
+    tags = [],
+    tools = [
+        "jj",
+        "source_tree",
     ],
 )
 
@@ -617,4 +634,62 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":api_test"],
+)
+
+# The compiled types of this package, the workflow and intake and of everything they import, which
+# the plan-route census type-checks their source against (plan_route_codes_test.go).
+# keep
+go_export_data(
+    name = "api_export_data",
+    testonly = True,
+    deps = [
+        ":api",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/workflow",
+    ],
+)
+
+# The ids of this package's contract entries, one file each, contract_<id>_<slug>.go (contracts.go),
+# in id order: the order a build with no stamp gives its entries (api.NumberedEntries), which
+# cmd/legion's releaseStamp writes as a stamp. Only this package's BUILD file can glob them, so the
+# two `legion` builds below, whose stamps hold them, are declared here.
+_ENTRY_FILES = glob(
+    ["contract_*.go"],
+    exclude = ["contract_*_test.go"],
+)
+
+_ENTRY_IDS = sorted([name.split("_")[1] for name in _ENTRY_FILES])
+
+# The `legion` cmd/legion's tests read as a release (main_test.go releaseBuild): cmd/legion linked
+# as release-build-legion.sh links a release, with its commit (releaseCommit), its version
+# (releaseVersion) and the contract-order stamp of its own entries (releaseStamp), and no plugin
+# pair. Built once by Bazel rather than at each run of those tests, whose go build compiled
+# legion's closure from the test's own empty Go build cache. TestVersionPrintsTheReleaseTheLinkerSets
+# reads its commit and version, and TestVersionContractsPrintsTheBuildsEntriesAndItsOrder its stamp,
+# so a value here that drifts from main_test.go's constants or from the entries fails them.
+# keep
+go_binary(
+    name = "legion_release",
+    testonly = True,
+    embed = ["//packages/daemon/cmd/legion:legion_lib"],
+    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+    x_defs = {
+        "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "v1:" + ",".join(_ENTRY_IDS),
+        "main.release": "v9.9.9",
+        "main.revision": "0123456789abcdef0123456789abcdef01234567",
+    },
+)
+
+# The same `legion` linked with a stamp that names an entry it does not register, 20990101000000
+# after its own, which TestVersionContractsPrintsTheBuildsEntriesAndItsOrder reads refused before it
+# runs a command.
+# keep
+go_binary(
+    name = "legion_stray_stamp",
+    testonly = True,
+    embed = ["//packages/daemon/cmd/legion:legion_lib"],
+    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+    x_defs = {
+        "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "v1:" + ",".join(_ENTRY_IDS + ["20990101000000"]),
+    },
 )

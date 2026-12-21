@@ -42,6 +42,7 @@ go_library(
     srcs = [
         "airlock.go",
         "answer_words.go",
+        "backoff_test_hook.go",
         "chain.go",
         "children.go",
         "client.go",
@@ -75,6 +76,7 @@ go_library(
         "proxy_trust_read_unix.go",
         "register.go",
         "removed_github_flags.go",
+        "renew_test_unit.go",
         "result_grant.go",
         "secret.go",
         "secret_core_linux.go",
@@ -256,13 +258,12 @@ go_binary(
 )
 
 # The builds of agent-secrets that tests run besides :cipher (ENVOY_TEST_BINARIES): the exec
-# tests' hooked build, whose tag adds backoff_test_hook.go; the build stamped with a release tag;
-# and, for cmd/cipherd's outage tests, the build with the test-only time unit, whose tag adds
-# renew_test_unit.go. Gazelle reads both tags as false, so cipher_lib holds neither file.
+# tests' hooked build, whose tag adds backoff_test_hook.go of cipher_lib; the build stamped with a
+# release tag; and, for cmd/cipherd's outage tests, the build with the test-only time unit, whose
+# tag adds renew_test_unit.go.
 # keep
 go_binary(
     name = "cipher_test_backoff",
-    srcs = ["backoff_test_hook.go"],
     embed = [":cipher_lib"],
     gotags = ["cipher_test_backoff"],
 )
@@ -277,7 +278,6 @@ go_binary(
 # keep
 go_binary(
     name = "cipher_test_time_unit",
-    srcs = ["renew_test_unit.go"],
     embed = [":cipher_lib"],
     gotags = ["cipher_test_time_unit"],
     visibility = ["//packages/envoy/cmd/cipherd:__pkg__"],

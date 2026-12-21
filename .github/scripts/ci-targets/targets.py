@@ -24,18 +24,24 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      of a //:tree check, so a change always reaches a test. The route refuses, as UNKNOWN, an
      impacted file whose lines name no target of this repository, and a change between --base and
      HEAD whose impacted targets hold no test; an empty change selects nothing and passes.
-     The widening rules, on the pull_request route: a change between --base and HEAD to a file a
-     run of ci.yaml executes selects //..., every test the run can select, and Bazel's test cache
-     then decides what executes. Those files are no input of any test, so the graph cannot reach the
-     tests from them. --execution is the JSON that `bazel run //tools/bazelci/cmd/ci-executed`
-     prints from repositoryinputs.ExecutedByCI: its Files and Data, plus the source and BUILD
-     files of the Bazel tools it runs (`deps(set(<Tools>))`). Another workflow, action or script
-     reaches only the targets that declare it. So does a change that adds, removes or edits a line
-     of .bazelrc that sets an option, which can change what any test runs while no test's data
-     holds the file; a change to a comment or a blank line alone widens nothing. So does a change
-     to the program .bazelrc's --run_under runs every test under, or to the BUILD file that builds
-     it (RUN_UNDER_FILES): Bazel adds that label to a test only in its configured graph, and the
-     query graph bazel-diff hashes holds no test's edge to it.
+     The widening rules, on the pull_request route. A change between --base and HEAD to a file a
+     run of ci.yaml executes reaches, through the graph, the tests that hold it, as any file does:
+     the harness that checks it, and the //:tree checks. Beside them it selects the tests whose run
+     under the change's own ci.yaml no merge group shows: those tagged merge-group-excluded, which
+     no merge group runs, and those that read a value a pull-request leg alone gives them
+     (PULL_REQUEST_VALUES, in their env_inherit or that of a rule their data reaches), which a
+     merge group runs with its own value. The merge group runs every other test under the change's
+     ci.yaml with the values it runs them with on a pull request. --execution is the JSON that
+     `bazel run //tools/bazelci/cmd/ci-executed` prints from repositoryinputs.ExecutedByCI: its
+     Files and Data, plus the source and BUILD files of the Bazel tools it runs
+     (`deps(set(<Tools>))`). Another workflow, action or script reaches only the targets that
+     declare it. A change that adds, removes or edits a line of .bazelrc, or of an rc file under
+     bazel/rc/ that it imports, that sets an option selects //..., every test the run can select,
+     and Bazel's test cache then decides what executes: such a line can change what any test runs
+     while no test's data holds the file; so does a change to the program bazel/rc/test.bazelrc's
+     --run_under runs every test under, or to the BUILD file that builds it (RUN_UNDER_FILES): Bazel
+     adds that label to a test only in its configured graph, and the query graph bazel-diff hashes
+     holds no test's edge to it. A change to a comment or a blank line alone widens nothing.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64. A test that reads the listener
      image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
@@ -89,30 +95,31 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      DISPATCH_BUILD_CACHE in env_inherit; daily and daily_withheld; docker, true where a test has
      the requires-docker tag (the leg starts the test Docker and runs its canary first), and, for
      each ci-step test the route keeps whose tags name it (requires-docker), on one leg of that
-     test's class where no leg of it has the fact already: the leg with the least estimated test
-     work, which is the class's one empty leg where it selected no test. The canary is such a test,
-     in no part, so a change to it alone, which reaches no requires-docker test, still runs it. And
-     env_inherit, every variable its public tests, or a rule their data reaches (a wrapper's inner,
-     a timed service test's service), declare in env_inherit, sorted, from which ci-leg.sh restores
-     decides which tools the leg installs. The leg's preparation (.github/scripts/ci-leg.sh,
-     dispatch-e2e-prepare.sh) reads these facts, never the labels, so a target gets a preparation
-     by declaring it.
+     test's class where no leg of it has the fact already: the leg with the least expected test
+     seconds, which is the class's one empty leg where it selected no test. The canary is such a
+     test, in no part, so a change to it alone, which reaches no requires-docker test, still runs
+     it. And env_inherit, every variable its public tests, or a rule their data reaches (a
+     wrapper's inner, a timed service test's service), declare in env_inherit, sorted, from which
+     ci-leg.sh restores decides which tools the leg installs. The leg's preparation
+     (.github/scripts/ci-leg.sh, dispatch-e2e-prepare.sh) reads these facts, never the labels, so a
+     target gets a preparation by declaring it.
   6. Each leg's time limit, in minutes: its family's ordinary limit from the table where it names
-     one, else its setup plus LEG_WORK_FACTOR times its estimated test work plus LEG_BUILD_MINUTES;
-     where the leg holds a test whose own deadline (its tag deadline:<seconds>) plus the setup,
-     LEG_BUILD_MINUTES and LEG_TAIL_MINUTES is longer, that. The setup is the table's setup_minutes
-     for the family, which test-times measures as all of a leg's time outside its test step (the
-     steps before it and the steps after it), else DEFAULT_SETUP_MINUTES. The test step's own limit
-     is that limit less its setup and LEG_TAIL_MINUTES, at least 2 minutes (a shorter one refuses
-     the selection), and the leg's entry carries it as step_minutes: ci-leg.sh interrupts Bazel 60 s
-     before it, in a job container too, where the runner's signal at the limit reaches no process
-     of the step, and the step ends `failure`, so the evidence, upload and verdict steps after it
-     still run. On a run that owes the daily pair, whose run from nothing follows the evidence step,
-     that step gets a limit of its own: the table's pair limit less the ordinary limit, and at least
-     its run's own estimate (LEG_WORK_FACTOR times the work, plus LEG_BUILD_MINUTES), within
-     MAX_MINUTES and at least 2 (a shorter one refuses the selection); the leg's limit is the
-     ordinary limit plus the daily step's. GitHub cancels a leg that runs past its own limit, which
-     then runs no step under `!cancelled()`, and ci-ok fails a cancelled leg.
+     one, else its setup plus LEG_WORK_FACTOR times its expected test seconds plus
+     LEG_BUILD_MINUTES; where the leg holds a test whose own deadline (its tag deadline:<seconds>)
+     plus the setup, LEG_BUILD_MINUTES and LEG_TAIL_MINUTES is longer, that. The setup is the
+     table's setup_minutes for the family, which test-times measures as all of a leg's time outside
+     its test step (the steps before it and the steps after it), else DEFAULT_SETUP_MINUTES. The
+     test step's own limit is that limit less its setup and LEG_TAIL_MINUTES, at least 2 minutes (a
+     shorter one refuses the selection), and the leg's entry carries it as step_minutes: ci-leg.sh
+     interrupts Bazel 60 s before it, in a job container too, where the runner's signal at the limit
+     reaches no process of the step, and the step ends `failure`, so the evidence, upload and
+     verdict steps after it still run. On a run that owes the daily pair, whose run from nothing
+     follows the evidence step, that step gets a limit of its own: the table's pair limit less the
+     ordinary limit, and at least its run's own estimate (LEG_WORK_FACTOR times the expected
+     seconds, plus LEG_BUILD_MINUTES), within MAX_MINUTES and at least 2 (a shorter one refuses the
+     selection); the leg's limit is the ordinary limit plus the daily step's. GitHub cancels a leg
+     that runs past its own limit, which then runs no step under `!cancelled()`, and ci-ok fails a
+     cancelled leg.
   It writes, under --out: parts/<job>-<leg>.txt for each leg of each test job, 1 to the job's
   count (one label a line, empty for a class's one empty leg); selection.json, the manifest every
   leg validates before it runs (.github/scripts/ci-leg.sh validate), whose `started` names the
@@ -183,6 +190,18 @@ SHARED_IMAGE_TAG = "ci-shared-image"
 CI_EXCLUDED_TAG = "ci-excluded"
 # The test that holds such a test runs it, so no route selects it.
 HELD_TAGS = ("ci-inner", "ci-service-inner")
+# The tag of a test no merge group runs (left_out): a pull request runs it on the pull_request
+# route, and the schedule on the full route.
+GROUP_EXCLUDED_TAG = "merge-group-excluded"
+# The variables a pull-request leg gives a test a value of its own, which no merge-group leg gives
+# it: the fuzz and kept-property run counts of ci.yaml's ordinary test step (set on pull_request
+# alone), the registry check's mode (head on a pull request, merged-range in a merge group), and
+# the change base and its registry copy, which .github/scripts/edited-migrations-base.sh chooses
+# by the event (ci-leg.sh's validate_selection exports the three). GITHUB_EVENT_NAME, which GitHub
+# sets and no file of the run can change, is not one. .github/scripts/ci-route.test.sh holds this
+# list to every variable a test step of ci.yaml spells apart on a pull request and a merge group.
+PULL_REQUEST_VALUES = ("LEGION_BASE_SHA", "LEGION_KEPT_PROPERTY_RUNS", "LEGION_RUN_FUZZ_ITERS", "REGISTRY_BASE_SHA",
+                       "REGISTRY_MODE")
 # The skill-scenario rig runs these executables with its own selection.
 RIG_RULE = "rig_binaries"
 TIMES = Path(".github/ci/test-times.json")
@@ -341,7 +360,7 @@ def query_failure(result, expression, what="bazel query"):
 
 
 def query_xml(expression):
-    """The rules `bazel query` answers for expression, by label: kind, tags, data and env_inherit.
+    """The rules `bazel query` answers for expression, by label: kind, size, tags, data and env_inherit.
     A filegroup's data holds its srcs too: they reach a test's runfiles as its data does, and
     //packages/dispatch:e2e_harness_data holds PLAYWRIGHT_DATA in its srcs alone. Another rule's
     srcs are its own sources (a test's script, a binary's code), which data_reach does not follow.
@@ -360,7 +379,8 @@ def query_xml(expression):
             data += [value.get("value") for value in lists["srcs"].findall("label")]
         env_inherit = ([value.get("value") for value in lists["env_inherit"].findall("string")]
                        if "env_inherit" in lists else [])
-        rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data,
+        size = next((item.get("value") for item in element.findall("string") if item.get("name") == "size"), "medium")
+        rules[element.get("name")] = {"kind": element.get("class"), "size": size, "tags": tags, "data": data,
                                       "env_inherit": env_inherit}
     return rules
 
@@ -394,13 +414,24 @@ def left_out(tags, route, job="", event=None):
         for tag in ("slow", "merge-group-placement"):
             if tag in tags:
                 return tag
-    if (route == "group" or (route == "full" and event == "workflow_dispatch")) and "merge-group-excluded" in tags:
-        return "merge-group-excluded"
+    if (route == "group" or (route == "full" and event == "workflow_dispatch")) and GROUP_EXCLUDED_TAG in tags:
+        return GROUP_EXCLUDED_TAG
     if route == "release" and "release-comparison" not in tags:
         return "no release-comparison tag"
     if route == "named" and class_job(class_of(tags)) != job:
         return f"the {class_of(tags)} class, not {job}'s"
     return None
+
+
+def pull_request_only():
+    """The tests whose run under a change's own ci.yaml only a pull request shows before main: those
+    tagged merge-group-excluded, which no merge group runs, and those that read a value a
+    pull-request leg alone gives them (PULL_REQUEST_VALUES) in their own env_inherit or in that of
+    a rule their data reaches (data_reach: a wrapper's inner, a timed service test's service)."""
+    tests = population(None)
+    _, inherited = data_reach(sorted(tests), tests)
+    return sorted(label for label, rule in tests.items()
+                  if GROUP_EXCLUDED_TAG in rule["tags"] or inherited[label] & set(PULL_REQUEST_VALUES))
 
 
 def step_tests(universe):
@@ -479,23 +510,31 @@ def changed_files(base):
     return set(result.stdout.split())
 
 
-# The program .bazelrc's --run_under runs every test under (//bazel/sh:test_path), and the BUILD
-# file that builds it: every test runs it, and no test's edge to it is in the query graph.
+# The root rc file and the directory of the rc files it imports
+# (`import %workspace%/bazel/rc/<name>.bazelrc`, as the root rc file's header asks).
+BAZELRC_PATHS = (".bazelrc", "bazel/rc")
+# The program bazel/rc/test.bazelrc's --run_under runs every test under (//bazel/sh:test_path), and
+# the BUILD file that builds it: every test runs it, and no test's edge to it is in the query graph.
 RUN_UNDER_FILES = frozenset({"bazel/sh/test-path.sh", "bazel/sh/BUILD.bazel"})
 
 
 def bazelrc_options_changed(base):
-    """Whether a line of .bazelrc that sets an option differs between base and HEAD: one added,
-    removed or edited. Such a line can change what any test runs, and no test's data holds the
-    file, so the graph reaches no test from it. A comment or a blank line sets nothing."""
-    result = subprocess.run(["git", "diff", "--no-ext-diff", "--no-color", "--unified=0", base, "HEAD", "--", ".bazelrc"],
-                            capture_output=True, text=True)
+    """Whether a line of .bazelrc, or of an rc file under bazel/rc/, that sets an option differs
+    between base and HEAD: one added, removed or edited. Such a line can change what any test
+    runs, and no test's data holds the file, so the graph reaches no test from it. A comment or a
+    blank line sets nothing."""
+    result = subprocess.run(["git", "diff", "--no-ext-diff", "--no-color", "--unified=0", base, "HEAD", "--",
+                             *BAZELRC_PATHS], capture_output=True, text=True)
     if result.returncode != 0:
-        raise Refusal(f"git diff {base} HEAD -- .bazelrc failed, so whether the change sets another option is "
-                      f"unknown: {one_line(result.stderr)}")
+        raise Refusal(f"git diff {base} HEAD -- {' '.join(BAZELRC_PATHS)} failed, so whether the change sets "
+                      f"another option is unknown: {one_line(result.stderr)}")
+    # Each file's header (its `---` and `+++` lines) comes before its first hunk, so it is never
+    # read as a changed line.
     in_hunk = False
     for line in result.stdout.splitlines():
-        if line.startswith("@@"):
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@"):
             in_hunk = True
         elif in_hunk and line[:1] in ("+", "-") and line[1:].strip() and not line[1:].lstrip().startswith("#"):
             return True
@@ -737,11 +776,10 @@ def limit_minutes(table, job, pair):
             setup if isinstance(setup, int) and setup >= 0 else DEFAULT_SETUP_MINUTES)
 
 
-def leg_minutes(limit, setup, predicted_seconds):
-    """A leg's limit before its tests' own deadlines: the table's, else its estimated work's."""
+def leg_minutes(limit, setup, expected_seconds):
     if limit is not None:
         return limit
-    return setup + math.ceil(LEG_WORK_FACTOR * predicted_seconds / 60) + LEG_BUILD_MINUTES
+    return setup + math.ceil(LEG_WORK_FACTOR * expected_seconds / 60) + LEG_BUILD_MINUTES
 
 
 def cold_budget_seconds(limit, setup, pair):
@@ -767,6 +805,7 @@ def select(args):
         if value not in ("", "true", "false"):
             raise Refusal(f"{name} is {value!r}; want true, false or empty")
     changed, impacted = set(), None
+    unrun = set()
     options_changed = runtime_keys_changed = False
     if args.route == "pull_request":
         if not args.impacted or not args.base:
@@ -776,14 +815,20 @@ def select(args):
         widening = sorted(changed & execution_inputs(args.execution))
         runtime_keys_changed = runtime_key_options_changed(args.base, widening)
         if widening and universe is not None:
+            # The merge group runs every other test under the change's own ci.yaml, with the values
+            # a pull request runs it with: these it never runs, or runs with values of its own.
+            unrun = set(pull_request_only()) - set(universe)
             print(f"select: the change touches what a run of ci.yaml executes ({', '.join(widening[:10])}"
-                  f"{f' and {len(widening) - 10} more' if len(widening) > 10 else ''}), so every test is selected",
-                  file=sys.stderr)
-            universe = None
-        options_changed = ".bazelrc" in changed and bazelrc_options_changed(args.base)
+                  f"{f' and {len(widening) - 10} more' if len(widening) > 10 else ''}), so it also selects the tests "
+                  f"whose run under it no merge group shows (tagged {GROUP_EXCLUDED_TAG}, or reading "
+                  f"{', '.join(PULL_REQUEST_VALUES)}), {len(unrun)} of them not reached already"
+                  f"{': ' + ', '.join(sorted(unrun)) if unrun else ''}", file=sys.stderr)
+            universe = sorted(set(universe) | unrun)
+        options_changed = any(path == rc or path.startswith(rc + "/") for rc in BAZELRC_PATHS for path in changed) and (
+            bazelrc_options_changed(args.base))
         if universe is not None and options_changed:
-            print("select: the change adds, removes or edits an option line of .bazelrc, which can change what "
-                  "any test runs, so every test is selected", file=sys.stderr)
+            print("select: the change adds, removes or edits an option line of .bazelrc or of an rc file it imports "
+                  "(bazel/rc/), which can change what any test runs, so every test is selected", file=sys.stderr)
             universe = None
         run_under = sorted(changed & RUN_UNDER_FILES)
         if universe is not None and run_under:
@@ -799,17 +844,20 @@ def select(args):
     if args.route == "pull_request":
         # A changed Bazel option, runtime key writer or //... can change every test's cache key.
         # A widened selection over an empty answer for a nonempty change also has unknown reach.
+        # Otherwise the change reaches what bazel-diff names: a test the widening adds for a value
+        # only a pull request gives it (unrun) is unreached, so it costs a cache check.
         reached_tests = set(tests) if impacted is None or options_changed or runtime_keys_changed or (not impacted and changed) else (
-            set(tests) if universe is not None else set(population(impacted)))
+            set(tests) - unrun if universe is not None else set(population(impacted)))
     elif args.impacted:
         impacted = read_impacted(args.impacted)
         reached_tests = set(tests) if impacted is None else set(population(impacted))
     else:
         reached_tests = None
-    if args.route == "pull_request" and not tests and changed:
+    if args.route == "pull_request" and changed and not set(tests) - unrun:
         # Every tracked file is data of a //:tree check (//.github/scripts:check_private_names among
         # them), so a change always reaches a test: an empty answer means bazel-diff saw less than
-        # the change, and a green verdict over it would test nothing.
+        # the change, and a green verdict over it would test nothing. The tests whose run only a
+        # pull request shows, which a change to what the run executes adds, are no answer of bazel-diff's.
         names = sorted(changed)
         raise Refusal(f"UNKNOWN: the change touches {len(names)} file(s) ({', '.join(names[:10])}"
                       f"{f' and {len(names) - 10} more' if len(names) > 10 else ''}) and the impacted targets in "
@@ -958,10 +1006,10 @@ def select(args):
             # there the runner's signal at the step's limit reaches no process of the step.
             legs[job][str(number)]["step_minutes"] = step
         # Each ci-step test the route keeps runs as a step of one leg of its class, on the fact its
-        # tags name: where no leg's part gives that fact already, the leg with the least estimated
-        # test work takes it (a class with a test has no empty leg; one with none has its one empty
-        # leg, which then sets up for the step alone, ci-leg.sh restores). Such a test is in no
-        # part, so a change to it alone would otherwise run it nowhere.
+        # tags name: where no leg's part gives that fact already, the leg with the least expected
+        # test seconds takes it (a class with a test has no empty leg; one with none has its one
+        # empty leg, which then sets up for the step alone, ci-leg.sh restores). Such a test is in
+        # no part, so a change to it alone would otherwise run it nowhere.
         named = {}
         for label in stepped[job]:
             for tag in steps[label]["tags"]:

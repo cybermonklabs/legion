@@ -27,15 +27,16 @@
 # `ghcr/token` and `ghcr/v2/…/blobs/sha256:…` for the package copy, `npm/@scope/…tgz` for the npm
 # package, and `url/…` for a second source the row writes a whole address for. The case points
 # the helper's five base seams (CI_TOOLS_MANIFEST, CI_TOOLS_GITHUB_BASE, CI_TOOLS_GHCR_BASE,
-# CI_TOOLS_NPM_BASE, CI_TOOLS_URL_BASE) at that origin and at a fixture manifest of ten rows:
+# CI_TOOLS_NPM_BASE, CI_TOOLS_URL_BASE) at that origin and at a fixture manifest of eleven rows:
 # a ghcr-mirror row with a primary, a ghcr-mirror row without one, whose primary bytes a third
 # party fetches, an npm row (Bun's shape), a row whose `primary:` the manifest leaves null,
 # a row whose `second_source` is a word this repository does not write, a row whose
 # `primary_source` is a word no primary is read with, a pypi row whose primary serves an archive
 # with a digest of its own (uv's shape), a pulumi-releases row its second source serves whole
 # (the docker provider plugin's shape), a pulumi-releases row whose second source serves a
-# .tar.gz the row names a member of, and a row whose primary is a pulumi-releases address and
-# whose second source is that same tarball's release asset (the pulumi CLI's shape).
+# .tar.gz the row names a member of, a row whose primary is a pulumi-releases address and
+# whose second source is that same tarball's release asset (the pulumi CLI's shape), and a row
+# whose primary is a nodejs-dist address and whose second source is a copy (Node's shape).
 # The origin writes every path it is asked for to a log, which is how a case says where a run
 # went and, for the mismatch case, where it did not go.
 #
@@ -326,6 +327,7 @@ WHEEL_PATH=url/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl
 PLUGIN_URL_PATH=url/plugins/plugin-v8.0.0-linux-amd64.tar.gz
 TARMEMBER_URL_PATH=url/plugins/tarmembered-v9.0.0-linux-amd64.tar.gz
 CLITOOL_URL_PATH=url/releases/sdk/clitool-v10.0.0-linux-x64.tar.gz
+DISTTOOL_URL_PATH=url/dist/v12.0.0/disttool-v12.0.0-linux-x64.tar.xz
 CLITOOL_ASSET_PATH=github/example/clitool/releases/download/v10.0.0/clitool-v10.0.0-linux-x64.tar.gz
 cat > "$manifest" <<YAML
 registry: $REGISTRY
@@ -457,7 +459,7 @@ tools:
     second_url: https://releases.example.com/plugins/plugin-v8.0.0-linux-amd64.tar.gz
     second_member: ""
     # The one row whose bound is not the 7 every other row carries. The ladder case fetches
-    # this row after a row of 7 and holds the `--max-time` each call was handed to that row's
+    # this row after a row of 7 and holds the --max-time each call was handed to that row's
     # own value, which is what shows the bound follows the row and is no constant.
     max_time: 11
   # A row whose second source serves a .tar.gz it names a member of, which is the member rule on
@@ -475,6 +477,22 @@ tools:
     second_url: https://releases.example.com/plugins/tarmembered-v9.0.0-linux-amd64.tar.gz
     second_member: ./jjlike
     max_time: 7
+  # Node's shape: the vendor's own address is the primary and the second source is a copy filled
+  # from that same address. Its bytes are the tarred row's, so the copy the origin already holds
+  # serves it.
+  - name: disttool
+    version: 12.0.0
+    digest: $TARRED
+    digest_of: the fixture's release tarball, whole
+    primary_source: nodejs-dist
+    primary: https://dist.example.org/dist/v12.0.0/disttool-v12.0.0-linux-x64.tar.xz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 7
+    mirror_from: https://dist.example.org/dist/v12.0.0/disttool-v12.0.0-linux-x64.tar.xz
+    mirror_member: ""
 YAML
 
 # The origin: a directory server that writes every path it is asked for, served or not, to a log.
@@ -562,8 +580,8 @@ origin() {
   mkdir -p "$root/$(dirname "$ASSET_PATH")" "$root/$(dirname "$WHEELED_ASSET_PATH")" \
     "$root/$(dirname "$PLUGIN_ASSET_PATH")" "$root/$(dirname "$CLITOOL_ASSET_PATH")" \
     "$root/$(dirname "$WHEEL_PATH")" "$root/$(dirname "$PLUGIN_URL_PATH")" \
-    "$root/$(dirname "$CLITOOL_URL_PATH")" "$root/ghcr/v2/$REGISTRY_PATH/blobs" \
-    "$root/npm/@fixture/packaged/-"
+    "$root/$(dirname "$CLITOOL_URL_PATH")" "$root/$(dirname "$DISTTOOL_URL_PATH")" \
+    "$root/ghcr/v2/$REGISTRY_PATH/blobs" "$root/npm/@fixture/packaged/-"
   : > "$log"
   cp "$work/payloads/tarred" "$root/$ASSET_PATH"
   printf '{"token":"fixture-token"}\n' > "$root/ghcr/token"
@@ -576,6 +594,7 @@ origin() {
   cp "$work/payloads/plugin.tar.gz" "$root/$PLUGIN_URL_PATH"
   cp "$work/payloads/tarmembered.tar.gz" "$root/$TARMEMBER_URL_PATH"
   cp "$work/payloads/clitool.tar.gz" "$root/$CLITOOL_URL_PATH"
+  cp "$work/payloads/tarred" "$root/$DISTTOOL_URL_PATH"
   cp "$work/payloads/packaged.tgz" "$root/npm/@fixture/packaged/-/packaged-3.0.0.tgz"
   python3 "$work/origin.py" "$root" "$work/origins/$name/port" "$log" &
   servers+=("$!")
@@ -1130,7 +1149,7 @@ check "and prints nothing" "$(is "$out" "")"
 run ci_tools_digest crane
 check "an unknown row fails" "$(is "$status" 1)"
 check "naming the row and what the manifest holds" \
-  "$(contains "$out" "^::error::ci-tools: crane: $manifest holds no row of that name (it holds: clitool, jjlike, nullprimary, oddprimary, oddsource, packaged, plugin, tarmembered, tarred, wheeled)$")"
+  "$(contains "$out" "^::error::ci-tools: crane: $manifest holds no row of that name (it holds: clitool, disttool, jjlike, nullprimary, oddprimary, oddsource, packaged, plugin, tarmembered, tarred, wheeled)$")"
 run ci_tools_field tarred npm_package
 check "a field this row does not carry fails" "$(is "$status" 1)"
 check "naming the row and the field" \
@@ -1174,8 +1193,8 @@ run ci_tools_source_name packaged second
 check "for an npm row too" "$(is "$out" "npm")"
 run ci_tools_source_name oddsource second
 check "a word no second source is read from fails" "$(is "$status" 1)"
-check "naming the row, the word and the six" \
-  "$(contains "$out" "^::error::ci-tools: oddsource: the manifest's second_source is 's3', and this file reads github-release, ghcr-mirror, npm, pypi, pulumi-releases and helm-releases$")"
+check "naming the row, the word and the seven" \
+  "$(contains "$out" "^::error::ci-tools: oddsource: the manifest's second_source is 's3', and this file reads github-release, ghcr-mirror, npm, pypi, pulumi-releases, helm-releases and nodejs-dist$")"
 run ci_tools_source_name clitool primary
 check "a primary that is no release asset is the row's own word" "$(is "$out" "pulumi-releases")"
 run ci_tools_source_name clitool second
@@ -1184,16 +1203,18 @@ run ci_tools_source_name wheeled second
 check "a pypi row's second source is its own word" "$(is "$out" "pypi")"
 run ci_tools_source_name plugin second
 check "and a pulumi-releases row's is its own" "$(is "$out" "pulumi-releases")"
+run ci_tools_source_name disttool primary
+check "a nodejs-dist primary is its own word" "$(is "$out" "nodejs-dist")"
 # One list decides the words of both sides, so a word this file reads as a second source and as
 # no row's primary is refused by the side it was written on, here and where the bytes are read.
 run ci_tools_source_name oddprimary primary
 check "a word no primary is read with fails" "$(is "$status" 1)"
 check "naming the row, the field and the words a primary is written in" \
-  "$(contains "$out" "^::error::ci-tools: oddprimary: the manifest's primary_source is 'ghcr-mirror', and this file reads github-release, pypi, pulumi-releases and helm-releases as a primary$")"
+  "$(contains "$out" "^::error::ci-tools: oddprimary: the manifest's primary_source is 'ghcr-mirror', and this file reads github-release, pypi, pulumi-releases, helm-releases and nodejs-dist as a primary$")"
 run ci_tools_fetch oddprimary "$work/dest/oddprimary"
 check "and the fetch of that row fails" "$(is "$status" 1)"
 check "with the same sentence" \
-  "$(contains "$out" "^::error::ci-tools: oddprimary: the manifest's primary_source is 'ghcr-mirror', and this file reads github-release, pypi, pulumi-releases and helm-releases as a primary$")"
+  "$(contains "$out" "^::error::ci-tools: oddprimary: the manifest's primary_source is 'ghcr-mirror', and this file reads github-release, pypi, pulumi-releases, helm-releases and nodejs-dist as a primary$")"
 check "and nothing is at the destination" "$(nothing_at "$work/dest/oddprimary")"
 run ci_tools_source_name tarred both
 check "a mode that is neither primary nor second fails" "$(is "$status" 1)"
@@ -1500,6 +1521,33 @@ check "and the release asset that did" \
   "$(contains "$out" "^ci-tools: clitool: github-release served the bytes, sha256 $CLITOOL$")"
 check "which was read through the github seam" \
   "$(is "$(asked_for "$log" "/$CLITOOL_ASSET_PATH")" true)"
+check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+
+echo "case: a nodejs-dist primary and a ghcr-mirror second source"
+# Node's shape: the vendor's own address is read through the URL seam, as a pypi,
+# pulumi-releases or helm-releases address is, and the copy is read where it serves nothing.
+origin dist-primary
+dest="$work/dest/dist-primary"
+run ci_tools_fetch disttool "$dest"
+check "exits 0" "$(is "$status" 0)"
+check "the destination holds the bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
+check "the line names the primary's own word" \
+  "$(contains "$out" "^ci-tools: disttool: nodejs-dist served the bytes, sha256 $TARRED$")"
+check "the primary's address was read under the seam" \
+  "$(is "$(asked_for "$log" "/$DISTTOOL_URL_PATH")" true)"
+check "and the copy was not" "$(is "$(asked_for "$log" "/ghcr/")" false)"
+origin dist-primary-refuses
+rm -- "$root/$DISTTOOL_URL_PATH"
+dest="$work/dest/dist-second"
+run ci_tools_fetch disttool "$dest"
+check "the fetch exits 0 where the primary did not serve" "$(is "$status" 0)"
+check "the destination holds the bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
+check "the line names the primary that did not serve them" \
+  "$(contains "$out" '^ci-tools: disttool: nodejs-dist did not serve the bytes (curl exit 22); trying the second source$')"
+check "and the copy that did" \
+  "$(contains "$out" "^ci-tools: disttool: ghcr-mirror served the bytes, sha256 $TARRED$")"
+check "which was the blob the digest names" \
+  "$(is "$(asked_for "$log" "/ghcr/v2/$REGISTRY_PATH/blobs/sha256:$TARRED")" true)"
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 
 echo "case: artifact registry serves pinned ghcr and npm rows first"

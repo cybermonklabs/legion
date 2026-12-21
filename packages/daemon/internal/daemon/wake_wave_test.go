@@ -1639,7 +1639,11 @@ func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testin
 // staleController stores the project controller's own claim as a daemon of the release before
 // this one left it: live, idle, on a plugin contract this daemon does not speak, and on no tree
 // and no issue, which is what makes it the controller (claim.IsController, ControllerToken). It
-// is seeded beside a wave so that the stale-plugin pass meets it with the gate already full.
+// is seeded beside a wave so that the stale-plugin pass meets it with the gate already full. Its
+// launch ran the rebuilt role profile (its claim_launches row names it), so the plugin contract
+// is the one thing stale about it: a row naming none reads as legacy, and the controller keeper
+// would then relaunch it at its first look for the profile alone (controllerKeeper.compareProfile),
+// a launch wake that races the boot pass's plugin refresh, which is what the tests read.
 func staleController(t *testing.T, cfg config.Config) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
@@ -1649,6 +1653,7 @@ func staleController(t *testing.T, cfg config.Config) claim.Token {
 	token := claim.ControllerToken(project)
 	c := liveClaim(0, token, supervise.PodUpdateContract-1)
 	c.State, c.Token, c.Project, c.Role = supervise.StateIdle, token, project, claim.RoleController
+	c.LaunchProfile = runtime.RebuiltRoleProfile
 	putClaim(t, cfg, c)
 	return token
 }

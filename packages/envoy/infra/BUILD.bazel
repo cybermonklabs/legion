@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_binary")  # keep
+load("//bazel/go:vet.bzl", "go_vet")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
@@ -16,7 +17,9 @@ exports_files(
     ],
 )
 
-# The module files a host go reads, for //:go_work (bazel/go/srcs.bzl).
+# The module files a host go reads, for //:go_work (bazel/go/srcs.bzl), and for
+# @go_module_proxy_envoy_infra (MODULE.bazel), the tree of the modules this module alone builds
+# with, which the held-port image's build reads.
 # keep
 exports_files(
     [
@@ -25,61 +28,20 @@ exports_files(
     ],
     visibility = [
         "//:__pkg__",
+        "@go_module_proxy_envoy_infra//:__pkg__",
     ],
 )
 
-# Job test-arm64: the vet of envoy-infra, its live-test tags included, a go vet with its analyzers:
-# no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
-# job. The declared Go SDK and module proxy read this module and, through the root go.work
-# (//:go_work), the envoy module, run by checkout.sh in the tree of the files declared here
-# (source_tree), so a file it does not declare is not in the tree, and it runs in the sandbox.
-# Exclusive, as is go_vet_darwin below: each vet compiles the module's whole dependency graph, one
-# compile per CPU (pulumi-gcp's compute package alone is 20.8 MiB of Go), which Bazel counts as one
-# CPU of its own; beside a race build of the same SDKs, the runner (4 CPUs, 16 GB) stops finishing
-# actions. The tag runs each alone.
+# The nogo vet of this module (bazel/go/vet.bzl) under the tags of its live tests, pulumilive and
+# natslive, which only those tests build, each alone: for the leg's platform and for darwin/arm64.
 # keep
-sh_binary(
-    name = "go_vet_live_command",
-    srcs = ["//bazel/sh:checkout.sh"],
-    data = [
-        ":tree",
-        "//:bazel_pins",
-        "//:go_work",
-        "//packages/envoy:tree",
-    ],
-)
-
-# keep
-with_tools_test(
-    name = "go_vet_live",
-    timeout = "long",
-    args = [
-        "--in",
-        "packages/envoy/infra",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "pulumilive,natslive",
-        "./...",
-    ],
-    deadline = 1800,
-    tags = ["exclusive"],
-    test = ":go_vet_live_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# Job test-arm64: the darwin vet of envoy-infra, its live-test tags included (bazel/go/defs.bzl,
-# go_vet_darwin).
-# keep
-go_vet_darwin(
-    name = "go_vet_darwin",
-    data = ["//packages/envoy:tree"],
-    deadline = 1800,
-    tags = ["exclusive"],
+go_vet(
+    name = "nogo",
+    scope = ["..."],
+    variants = {
+        "darwin_arm64": ["natslive,pulumilive"],
+        "host": ["natslive,pulumilive"],
+    },
 )
 
 # The stamped provider schema, as release-envoy-infra.yaml's smoke test reads it, through the

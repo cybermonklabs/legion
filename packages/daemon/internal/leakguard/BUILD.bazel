@@ -2,8 +2,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 # The push step's harness, every test of prepush_step_test.go and the files of its kits, rig,
 # census and GitHub rig beside it, which leakguard_prepush_step_test runs and leakguard_test skips:
-# it builds legion with the host go in the checkout. A test the harness adds later under either
-# prefix lands in the part.
+# it builds legion with the declared go in the tree of the files its part declares. A test the
+# harness adds later under either prefix lands in the part.
 # keep
 PREPUSH_STEP_HARNESS = "^TestPush(Step|esOutsideTheWrappers)"
 
@@ -139,6 +139,11 @@ go_test(
     deadline = 900,  # keep
     embed = [":leakguard"],
     tags = ["x86_64"],
+    # jj, and the gh whose `gh auth git-credential get` one case runs.
+    tools = [
+        "gh",
+        "jj",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
@@ -176,7 +181,14 @@ go_test(
 )
 
 # The push step's harness, with leakguard_test's data and the legion source it builds
-# (prepush_kit_test.go's buildKit), outside the sandbox with the host go.
+# (prepush_kit_test.go's buildKit, which links each kit's own paths into its legion with -X, so no
+# binary Bazel built serves it): the declared go and module proxy build it in the tree of the files
+# declared here (source_tree, testcheckout), legion's sources (legion_go_srcs) and the workspace
+# and module files (the go tool's //:go_work) among them. A file it does not declare is not in the
+# tree, so it runs in the sandbox and Bazel can reuse its result. Its recorder is the declared
+# prepush_strace tool, the pinned strace that //bazel/tools:prepush_strace builds, which
+# with-tools.sh names in LEGION_PREPUSH_STRACE: its bytes are an input of the test, so no recorder
+# of the runner's is read.
 # keep
 go_test_part(
     name = "leakguard_prepush_step_test",
@@ -192,11 +204,11 @@ go_test_part(
         "//packages/daemon/cmd/legion:testdata/gh-help/workflow_run.txt",
     ],
     deadline = 900,
-    env_inherit = ["LEGION_PREPUSH_STRACE"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tags = ["x86_64"],
+    tools = [
+        "go",
+        "jj",
+        "prepush_strace",
+        "source_tree",
     ],
 )

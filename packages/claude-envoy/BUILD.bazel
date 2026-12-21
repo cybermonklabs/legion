@@ -1,5 +1,6 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 _PACKAGE = glob(
     ["**"],
@@ -10,12 +11,8 @@ _PACKAGE = glob(
     ],
 )
 
-# What scripts/verify-build.sh and the scripts/build.ts it runs read: every file the published
-# plugin is built from, and
-# .github/scripts/release-push.sh, whose check-built it runs.
-_BUILD_DATA = _PACKAGE + [
-    "//:reads_claude_envoy_build",
-    "//.github/scripts:reads_claude_envoy_build",
+# What scripts/build.ts reads: every file the published plugin is built from.
+_PLUGIN_DATA = _PACKAGE + [
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:srcs",
@@ -24,6 +21,28 @@ _BUILD_DATA = _PACKAGE + [
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
+
+# What scripts/verify-build.sh reads beside the build's inputs: the release workflow that
+# tests/build-inputs.test.ts holds scripts/build-inputs.txt to, and .github/scripts/release-push.sh,
+# whose check-built it runs.
+_BUILD_DATA = _PLUGIN_DATA + [
+    "//:reads_claude_envoy_build",
+    "//.github/scripts:reads_claude_envoy_build",
+]
+
+# The plugin a Claude Code pane loads, built from this tree (`bun scripts/build.ts --out <dir>`) as
+# a build output. //packages/daemon/internal/daemon's live chain hands it to its Claude Code panes
+# (LEGION_TEST_BUILD_CLAUDE_ENVOY) rather than build it at run time.
+bun_output(
+    name = "plugin",
+    srcs = _PLUGIN_DATA,
+    command = [
+        "bun",
+        "packages/claude-envoy/scripts/build.ts",
+        "--out",
+    ],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
 
 # What a target that packs or probes the install reads beside its data: the install's inputs
 # (//:bun_install_inputs), not only its key. tests/build-inputs.test.ts probes the root manifest,
@@ -76,6 +95,7 @@ bun_script_test(
         "--config-path=biome.json",
     ],
     data = _PACKAGE + ["//:biome_sleep_plugin"],
+    tools = ["node"],
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
@@ -84,6 +104,7 @@ bun_script_test(
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tools = ["node"],
 )
 
 # Job test-arm64: the release's build and check of the plugin
@@ -95,6 +116,7 @@ bun_script_test(
     bun_args = ["../../../claude-envoy-built.tar"],
     data = _BUILD_DATA,
     script = "verify-build",
+    tools = ["tar"],
 )
 
 # The package's `test` script is two `bun run`s, and each is a lane of this file, so Bazel's JUnit
@@ -119,15 +141,21 @@ _ALONE = [
 
 # Job test-arm64: the test script's first command (`bun run test:main`): four workers after the
 # build its tests read (_BUILT). With LEGION_E2E on, tests/agent-stream-reply-grant.test.ts runs
-# the NATS image under the runner's Docker. tests/send-arguments.test.ts runs a row under zsh,
-# refusing on GitHub Actions without it. This command excludes the files of _ALONE; bun_test_alone
-# runs them. They stay in this copy because tests/transpiler-cache.test.ts scans every .ts file
-# under tests/ for the Bun processes it starts and expects open-asks-hook.test.ts among them. Both
-# targets reserve all four CPUs (cpu:4), so Bazel runs neither beside another test on a leg's
-# four-CPU runner.
+# the NATS image (packages/envoy-client/test/nats-server.ts) from //bazel/images, which the target
+# loads and starts by the tag in LEGION_TEST_NATS_IMAGE (requires-docker), so the result is cached.
+# tests/send-arguments.test.ts runs a row under the runner's zsh, which .github/actions/install-zsh
+# installs in /usr/bin before setup-bazel keys it (LEGION_PLATFORM), refusing on GitHub Actions
+# without it.
+# This command excludes the files of _ALONE; bun_test_alone runs them. They stay in this copy
+# because tests/transpiler-cache.test.ts scans every .ts file under tests/ for the Bun processes it
+# starts and expects open-asks-hook.test.ts among them. Both targets reserve all four CPUs (cpu:4),
+# so Bazel runs neither beside another test on a leg's four-CPU runner.
+# The build it reads (_BUILT) and the packed-plugin rows (tests/codex-packed.test.ts,
+# tests/codex-packed-terminal.test.ts and tests/packed-skills.test.ts) run the declared tar, and
+# tests/session-title.test.ts's real-server rows the declared tmux (tools), since a cacheable
+# test's PATH refuses the runner's own (.github/scripts/undeclared-tools.txt).
 # tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
-# store is inside the copy (store_in_copy), as in bun_test_build_inputs below. The runner's Docker
-# daemon is outside the sandbox's mounts, so the target runs outside it.
+# store is inside the copy (store_in_copy), as in bun_test_build_inputs below.
 # Every Bun test target of this package fails a run that leaves anything in its TMPDIR
 # (tmpdir_left_empty): a row whose write lands after it removed its directory, or that never
 # removes it, fails where it is, rather than passing while the runner deletes what it left.
@@ -142,15 +170,22 @@ bun_test(
     ),
     before = _SAME_TEST_SCRIPT + _BUILT,
     data = _TEST_DATA + _ALONE + _PACKS,
-    env = {"LEGION_E2E": "1"},
+    env = {
+        "LEGION_E2E": "1",
+        "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
+    },
+    images = ["//bazel/images:ci_nats_2_10"],
     script = "test:main",
     store_in_copy = True,
     tags = [
         "cpu:4",
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
     ],
     tmpdir_left_empty = True,
+    tools = [
+        "tar",
+        "tmux",
+    ],
 )
 
 # Job test-arm64: the test script's second command (`bun run test:alone`): the files of _ALONE one
@@ -169,21 +204,21 @@ bun_test(
 # answers-claude.test.ts, legion-phase-hook-claude.test.ts, stop-open-asks-claude.test.ts and
 # codex-real.test.ts each build the plugin they run (scripts/build.ts) into a temporary directory
 # outside the copy. The reference rows of answers-claude.test.ts and codex-real.test.ts relay over
-# the NATS server LEGION_TEST_NATS_URL names, which the target inherits from the run, and start one
-# under the runner's Docker when it is unset, as on the test-arm64 leg; that daemon is outside the
-# sandbox's mounts, so the target runs outside it. None of the five reads LEGION_E2E.
+# a NATS server of their own, the NATS image (packages/envoy-client/test/nats-server.ts) from
+# //bazel/images, which the target loads and starts by the tag in LEGION_TEST_NATS_IMAGE
+# (requires-docker), so the result is cached. None of the five reads LEGION_E2E.
 bun_test(
     name = "bun_test_alone",
     timeout = "long",
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
-    env_inherit = ["LEGION_TEST_NATS_URL"],
+    env = {"LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"]},
+    images = ["//bazel/images:ci_nats_2_10"],
     script = "test:alone",
     tags = [
         "cpu:4",
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
     ],
     tmpdir_left_empty = True,
     tools = [
@@ -226,19 +261,21 @@ bun_script_test(
         "//:reads_claude_envoy",
         "//scripts:daemon-contract.sh",
     ],
+    tools = ["tar"],
 )
 
 # Job test-arm64: `bun run test:stall` (whose --timeout is the suite's one guard) on
 # tests/envoy-channel-stall.test.ts, which runs bin/envoy-channel.ts against the Envoy stack. The
 # stack starts the natsd, fixturebuckets and listener of //packages/envoy:envoy_stack_binaries,
-# which the target holds in its data: the test-arm64 leg builds the bundle once before any test and
-# names its copy in LEGION_ENVOY_STACK_BIN, which the target inherits (.github/scripts/ci-leg.sh
-# prepare), so it runs no host go; it reads the bundle nowhere in its own copy of the tree, so the
-# runner copies none of its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's
-# runfile, which bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in
-# the data for the test's key. It runs outside the sandbox, as the session-stall suites of
-# //packages/envoy-client do, so the natsd of every stack on the runner claims its loopback address
-# in the one claim directory under /tmp.
+# which the target holds in its data and names in LEGION_ENVOY_STACK_BIN by its rlocationpath,
+# which the stack helpers read under TEST_SRCDIR (packages/envoy-client/test/envoy-stack.ts), so
+# it runs no host go. It reads the bundle nowhere in its own copy of the tree, so the runner copies
+# none of its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's runfile, which
+# bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in the data for the
+# test's key. It runs in the sandbox with the network blocked, as the session-stall suites of
+# //packages/envoy-client do: linux-sandbox gives it a network namespace of its own, whose loopback
+# holds each address its natsd claims, and a /tmp of its own, whose claim directory
+# (packages/envoy/internal/testport) its own stack alone uses.
 bun_test(
     name = "bun_test_stall",
     srcs = ["tests/envoy-channel-stall.test.ts"],
@@ -248,13 +285,9 @@ bun_test(
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
         "LEGION_E2E_DISPATCH_STACK": "1",
         "LEGION_E2E_ENVOY_STACK": "1",
+        "LEGION_ENVOY_STACK_BIN": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
     },
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:stall",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
     tmpdir_left_empty = True,
 )
 
@@ -307,11 +340,14 @@ filegroup(
 
 # The Claude Code channel server (bin/envoy-channel.ts) and the modules it runs on: its sources
 # reach across the package (src/ imports hooks/ and codex/package.json), so the package's files
-# but its tests and build outputs, and the workspace packages they import.
+# but its tests and build outputs, and the workspace packages they import. Run from a tree rather
+# than a pack, its manifest names no daemon API contract, so src/legion-claim.ts counts the tree's
+# own from the daemon API fixtures (packages/contracts/src/daemon-contract.ts).
 # //packages/pi-envoy:smoke_role_takeover spawns it as a `claude` process's channel.
 filegroup(
     name = "channel_server",
     srcs = _PACKAGE + [
+        "//packages/contracts:daemon_api_fixtures",
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
     ],

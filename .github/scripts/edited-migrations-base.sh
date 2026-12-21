@@ -13,7 +13,7 @@
 # the head with, and the test legs give it to the tests that read history as LEGION_BASE_SHA
 # (.github/scripts/with-legion-base.sh;
 # .github/ci-notes/ci-job-targets.md#the-comparison-base). Each test leg checks in
-# `ci-leg.sh validate` that its own checkout holds that commit as an ancestor of HEAD. The pr-title
+# `ci-leg.sh validate` that its own checkout holds that commit as an ancestor of HEAD. The quality
 # job runs it for the quality report's base. On a merge group, .github/scripts/merge-group-entries.sh
 # runs it to list the pull requests from the base to the group's head for find-pr-payload.sh,
 # through which the pr-title job checks each one's text. The clone gate

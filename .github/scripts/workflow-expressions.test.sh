@@ -344,7 +344,8 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             self.assertEqual(set(env), {"MIGRATION_BASE"}, (event, kwargs))
             self.assertEqual(env["MIGRATION_BASE"], migration_base, (event, kwargs))
         # Selection, changelog and the legs read targets' base.txt. The report uses the same base
-        # writer in pr-title, so no selection dependency delays it and neither job chooses a base.
+        # writer in its own job, quality, so no selection dependency delays it and neither job
+        # chooses a base.
         names = [step.get("name") for step in targets_steps(CI_DOC)]
         base_at = names.index(BASE_STEP)
         step = targets_steps(CI_DOC)[base_at]
@@ -355,24 +356,25 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertLess(names.index("Refuse a run no route admits"), base_at)
         self.assertNotIn("pull_request.base.sha", CI_TEXT)
         self.assertNotIn("merge_group.base_sha", CI_TEXT)
-        report_steps = CI_DOC["jobs"]["pr-title"]["steps"]
+        report_steps = CI_DOC["jobs"]["quality"]["steps"]
         report_base = next(step for step in report_steps if "edited-migrations-base.sh" in str(step.get("run", "")))
         report = next(step for step in report_steps if "quality/quality report" in str(step.get("run", "")))
         self.assertLess(report_steps.index(report_base), report_steps.index(report))
         self.assertIn('.github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/base.txt"', report_base["run"])
         self.assertIn('BASE=$(cat "$RUNNER_TEMP/base.txt")', report["run"])
         for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
-            self.assertEqual(runs(report_base, Evaluator(make_context(CI_DOC, event)), "quality base"),
-                             event == "pull_request")
+            evaluator = Evaluator(make_context(CI_DOC, event))
+            self.assertEqual(runs(CI_DOC["jobs"]["quality"], evaluator, "quality") and
+                             runs(report_base, evaluator, "quality base"), event == "pull_request")
         # Broken copy: a base step skipped on a dispatch would leave the dispatch's legs no base.
         skipped = mutate_ci((f"      - name: {BASE_STEP}\n", f"      - name: {BASE_STEP}\n        if: github.event_name != 'workflow_dispatch'\n"))
         self.assertFalse(base_step_env(skipped, "workflow_dispatch", ref="refs/heads/main")[0])
 
         # Every job that reads history runs the one history step after its checkout and before
-        # the reader: the base writer in targets, the text check and the report's base writer in
-        # pr-title, and `ci-leg.sh validate` in each test job, which reads the base in the leg's
-        # own checkout. The scripts refuse a shallow repository, so a job that lost this step
-        # would fail rather than fetch history of its own.
+        # the reader: the base writer in targets, pr-title's text check, which reads a merge
+        # group's range, the report's base writer in quality, and `ci-leg.sh validate` in each test
+        # job, which reads the base in the leg's own checkout. The scripts refuse a shallow
+        # repository, so a job that lost this step would fail rather than fetch history of its own.
         def step_index(steps, matches, what):
             found = [at for at, step in enumerate(steps) if matches(step)]
             self.assertEqual(len(found), 1, f"{what}: {len(found)} steps match")
@@ -384,12 +386,16 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         def runs_text(text):
             return lambda step: text in str(step.get("run", ""))
 
+        # A test job checks out the targets job's checkout, which it downloads and unpacks; the
+        # other jobs run actions/checkout.
         def uses_checkout(step):
-            return str(step.get("uses", "")).startswith("actions/checkout@")
+            return (str(step.get("uses", "")).startswith("actions/checkout@")
+                    or step.get("name") == "Check out this run's commit from the targets job's checkout")
 
         history_readers = {
             "targets": [runs_text("edited-migrations-base.sh")],
-            "pr-title": [runs_text("pr-title-check.sh"), runs_text("edited-migrations-base.sh")],
+            "pr-title": [runs_text("pr-title-check.sh")],
+            "quality": [runs_text("edited-migrations-base.sh")],
             "test-arm64": [runs_text("ci-leg.sh validate")],
             "test-x86_64": [runs_text("ci-leg.sh validate")],
             "test-browser": [runs_text("ci-leg.sh validate")],

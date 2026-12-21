@@ -93,6 +93,8 @@ bun_test(
     overlay = API_GENERATED,
     script = "test:web",
     tags = ["cpu:8"],
+    # clone-gate.test.ts runs jscpd, a node script.
+    tools = ["node"],
 )
 
 # Job test-arm64: the sign-out lane (`bun run test:web --timeout 410000
@@ -186,6 +188,12 @@ bun_test(
     script = "test:harness",
     services = ["postgres_bun"],
     tags = ["cpu:8"],
+    # The Playwright command module-timing-collector.test.ts runs is a node script, and
+    # pg-url.test.ts connects through its relay with psql.
+    tools = [
+        "node",
+        "postgresql",
+    ],
 )
 
 # These rows need a network that drops TEST-NET-1. A refusal must fail this CI target,
@@ -491,7 +499,8 @@ bun_script_test(
 # @dispatch_clone_base (bazel/change_base.bzl), which MODULE.bazel keys on LEGION_BASE_SHA: the key
 # holds the baseline's bytes at the base, not the base's commit id, so a new base whose baseline
 # is the same leaves the result cached. The wrapper makes the copy a repository of its own, so the
-# test reads no history or index of the checkout's.
+# test reads no history or index of the checkout's. The scan itself is jscpd, a node script: node
+# is the declared tool, first on PATH.
 bun_script_test(
     name = "check_clones",
     command = [
@@ -500,6 +509,7 @@ bun_script_test(
     ],
     data = _LANE_DATA + ["@dispatch_clone_base//:base"],
     env = {"CHANGE_BASE_STATE": "$(rlocationpath @dispatch_clone_base//:base)"},
+    tools = ["node"],
 )
 
 # What the web app's build reads: what every target reads but e2e/, every test file of web/, and
@@ -527,10 +537,12 @@ bun_script_test(
         "scripts/build-checks.sh",
     ],
     data = _BUILD_DATA,
+    tools = ["node"],
 )
 
 # This tree's web app, which the browser targets serve (.github/scripts/dispatch-browser-built-inputs.sh
-# hands it to them as DISPATCH_E2E_WEB_DIST): `bun run build:web` on the pinned Bun
+# hands it to them as DISPATCH_E2E_WEB_DIST) and this tree's own build carries as its web/
+# (//packages/envoy/cmd/dispatch:dispatch_current_build): `bun run build:web` on the pinned Bun
 # (bazel/bun/defs.bzl, bun_build), from what the build reads. The stamp of its entry chunk
 # (web/vite.config.ts#__DISPATCH_BUILD__) is a constant: Vite reads DISPATCH_BUILD before GITHUB_SHA
 # and the clock, so one tree builds the same bytes in every run and under every commit that holds
@@ -543,6 +555,7 @@ bun_build(
     env = {"DISPATCH_BUILD": "bazel"},
     out_dir = "web/dist",
     script = "build:web",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # The historical web app the full lane's live-socket rows serve beside this tree's

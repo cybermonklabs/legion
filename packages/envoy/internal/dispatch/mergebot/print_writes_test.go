@@ -51,25 +51,13 @@ type recordingGitHub struct {
 // granted is every permission the fake's installation holds, writes among them.
 var granted = map[string]string{"actions": "write", "checks": "write", "contents": "write", "metadata": "read", "pull_requests": "write", "statuses": "read", "issues": "write"}
 
-// ownTransport is the App client option of each test's client: a transport of the test's own. On
-// http.DefaultTransport, another parallel test's server Close (httptest.Server.Close) closes the
-// connection a bodiless answer, such as an artifact's redirect, has just put back in the idle pool,
-// and the request fails with "CloseIdleConnections called"
-// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
-func ownTransport(t *testing.T) githubapp.Option {
-	t.Helper()
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	t.Cleanup(transport.CloseIdleConnections)
-	return githubapp.WithHTTPClient(&http.Client{Transport: transport})
-}
-
 func newRecordingGitHub(t *testing.T) (*recordingGitHub, *githubapp.Client) {
 	t.Helper()
 	g := &recordingGitHub{t: t, pulls: map[int]map[string]any{}, runs: map[string][]map[string]any{},
 		jobs: map[int64][]map[string]any{}, targets: map[int64][]byte{}, files: map[int][]map[string]any{}, removals: map[int][]map[string]any{}}
 	g.base = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
 	_, pemText := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebot", PEM: pemText}, g.base, ownTransport(t))
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebot", PEM: pemText}, g.base, githubapp.WithHTTPClient(githubtest.HTTPClient(t)))
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}

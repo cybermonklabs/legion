@@ -23,20 +23,40 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
                                  change to it starts no test, whatever reads it. An entry is a glob
                                  over directories, where ** matches any number of them.
   pin-inputs                     .bazelversion is an input of every test target, and .bun-version
-                                 of every Bun test target; .bazelrc's option lines enter the runtime
-                                 identity and widen pull-request selection when changed. Each shell-only pin
+                                 of every Bun test target; .bazelrc's option lines, those of the
+                                 bazel/rc/ files it imports among them, widen pull-request
+                                 selection when changed. Each shell-only pin
                                  named by an executed file is an input of some test target; bazel-diff's
                                  answer for a change to go.work's go
                                  line (bazel/testdata/f1/go-work-go-line.txt) names the tests its
                                  expect lines list.
   every-test-target-placed       some CI unit runs each test target: the full route as targets.py
-                                 selects it, or what that route leaves the test to instead.
+                                 selects it, or what that route leaves the test to instead. A vet
+                                 twin (bazel/go/vet.bzl) is placed by a go_vet_set that holds it in
+                                 its data and that a test run in a CI leg builds.
+  go-files-compiled              each tracked .go file under a directory VET_MODULES of
+                                 bazel/go/vet.bzl names, outside testdata and the directories go
+                                 ignores (a name that starts with . or _), is a source of a Go
+                                 target there, in its srcs or in a filegroup of its srcs: nogo vets
+                                 only the files of some target, and Gazelle leaves out a file whose
+                                 //go:build line needs a tag the root BUILD.bazel's
+                                 `# gazelle:build_tags` does not name.
+  tree-aggregates-complete       each package's aggregates are those all_files() of
+                                 bazel/go/defs.bzl declares: `tree` holds the package's all_files
+                                 and the tree of each package directly below it, `context_tree` its
+                                 context_files and their context_tree, `go_tree` its go_files and
+                                 go_tree_srcs and the go_subtree of each of them outside a Go module
+                                 of its own, and `go_subtree` its go_tree, or nothing where the
+                                 package holds a go.mod; and its all_files holds each tracked file
+                                 of the package. A package that writes its own aggregate, or its own
+                                 all_files, so leaves no file out of //:tree.
 Every graph question is read from one query of every rule of the main repository
 (bazel_patterns.RuleGraph), asked once: none asks Bazel for the tests' dependencies, whose
 external repositories it would fetch and load first.
 """
 
 import argparse
+import ast
 import functools
 import json
 import os
@@ -77,6 +97,11 @@ CHECK_PROGRAM = re.compile(r"(?:^|python3\s+|bash\s+)([\w./-]+)")
 HARNESS_RUNNERS = ("bazel/sh/harness.sh", "bazel/sh/checkout.sh")
 INTERPRETERS = ("bash", "sh", "python3")
 HOLDING = ("data", "test", "service")
+# A vet twin's holder: its package's vet sets hold it in their data, and a go_vet_test builds them
+# (bazel/go/vet.bzl).
+VET_SET_RULE = "go_vet_set"
+VET_BZL = Path("bazel/go/vet.bzl")
+GO_RULES = ("go_library", "go_test", "go_binary")
 
 problems = []
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
@@ -371,10 +396,18 @@ def every_test_target_placed():
         for attribute in HOLDING:
             for label in rules.values(name, attribute):
                 holders[label].add(name)
+    # A vet twin is held by its package's vet sets, which no route selects since they are no tests:
+    # it is placed once a test that runs builds one of them (a go_vet_test, through its sets).
+    vet_sets = defaultdict(set)
+    for name, rule in rules.rules.items():
+        if rule.kind == VET_SET_RULE:
+            for label in rules.values(name, "data"):
+                vet_sets[label].add(name)
     waiting = (held | set(collectors)) - run
     while waiting:
-        reached = rules.deps(run) if waiting & set(collectors) else set()
-        found = {name for name in waiting if holders.get(name, set()) & run or collectors.get(name, set()) & reached}
+        reached = rules.deps(run) if waiting & (set(collectors) | set(vet_sets)) else set()
+        found = {name for name in waiting
+                 if holders.get(name, set()) & run or (collectors.get(name, set()) | vet_sets.get(name, set())) & reached}
         if not found:
             break
         run |= found
@@ -391,12 +424,131 @@ def every_test_target_placed():
             unrun[name] = (f"an executable of {', '.join(sorted(collectors[name]))}, which no route selects since the "
                            "skill-scenario rig runs it, and no test Bazel runs in a CI leg holds that collector")
             continue
-        by = sorted(holders.get(name, ()))
+        by = sorted(holders.get(name, set()) | vet_sets.get(name, set()))
         unrun[name] = (f"tagged {' and '.join(tags_held[name])}, so no route selects it and only a test that holds it "
                        "runs it, and no test Bazel runs in a CI leg holds it in its data, test or service"
                        + (f" (only {', '.join(by)} hold{'s' if len(by) == 1 else ''} it)" if by else ""))
     for name in sorted(unrun):
         problems.append(f"{name}: {unrun[name]}, so no CI unit runs it")
+
+
+def vet_modules():
+    """VET_MODULES of bazel/go/vet.bzl, the Go modules nogo vets; None where it cannot be read."""
+    try:
+        found = re.search(r"^VET_MODULES = (\[[^\]]*\])", VET_BZL.read_text(), re.M)
+        modules = ast.literal_eval(found.group(1)) if found else None
+    except (OSError, ValueError, SyntaxError):
+        modules = None
+    if not modules or not all(isinstance(module, str) for module in modules):
+        problems.append(f"{VET_BZL} holds no VET_MODULES list of directories, so which .go files nogo vets is unknown")
+        return None
+    return modules
+
+
+def go_files_compiled():
+    rules = graph()
+    modules = vet_modules()
+    if rules is None or modules is None:
+        return
+    under = lambda label: any(label.startswith(f"//{module}/") or label.startswith(f"//{module}:") for module in modules)
+    go = [name for name, rule in rules.rules.items() if rule.kind in GO_RULES and under(name)]
+    if not go:
+        problems.append(f"the graph holds no Go target under {', '.join(modules)}, so this checks nothing")
+        return
+    sources = set()
+    for name in go:
+        for label in rules.values(name, "srcs"):
+            held = rules.rules.get(label)
+            sources.update(rules.values(label, "srcs") if held is not None and held.kind == "filegroup" else [label])
+    compiled = {path_of(label) for label in sources}
+    for module in modules:
+        for root, dirs, files in os.walk(module):
+            dirs[:] = sorted(d for d in dirs if d != "testdata" and not d.startswith((".", "_")))
+            for name in sorted(files):
+                path = f"{root}/{name}"
+                if name.endswith(".go") and path in tracked and path not in compiled:
+                    problems.append(f"{path} is in no Go target's srcs, so nogo vets nothing of it: if its //go:build line "
+                                    "needs a tag that the root BUILD.bazel's `# gazelle:build_tags` line does not name, add "
+                                    "the tag there and run `bazel run //:gazelle`")
+
+
+# Each aggregate all_files() of bazel/go/defs.bzl declares in a package: its name, the package's own
+# targets it holds, and the aggregate it holds of each package directly below it.
+AGGREGATES = (("tree", ("all_files",), "tree"), ("context_tree", ("context_files",), "context_tree"),
+              ("go_tree", ("go_files", "go_tree_srcs"), "go_subtree"))
+
+
+def some_of(labels, limit=5):
+    shown = sorted(labels)[:limit]
+    return ", ".join(shown) + (f" and {len(labels) - limit} more" if len(labels) > limit else "")
+
+
+def tree_aggregates_complete():
+    rules = graph()
+    if rules is None:
+        return
+    packages = {name[2:].partition(":")[0] for name in rules.rules if name.startswith("//")}
+    if not any(f"//{package}:tree" in rules.rules for package in packages):
+        problems.append("the graph holds no tree aggregate, so this checks nothing")
+        return
+
+    def package_of(directory):
+        """The package that holds the directory: it, or the nearest directory above it that is one."""
+        while directory not in packages and directory:
+            directory = directory.rpartition("/")[0]
+        return directory if directory in packages else None
+
+    below = defaultdict(list)
+    for package in packages:
+        if package:
+            parent = package_of(package.rpartition("/")[0])
+            if parent is not None:
+                below[parent].append(package)
+    # A go.mod in a directory of a package below its own starts a Go module of its own, whose
+    # packages give nothing to that package's go_tree (a go.mod in a package's own directory gives
+    # nothing through its go_subtree instead).
+    modules = defaultdict(list)
+    for path in tracked:
+        if path == "go.mod" or path.endswith("/go.mod"):
+            directory = path.rpartition("/")[0]
+            owner = package_of(directory)
+            if owner is not None and directory != owner:
+                modules[owner].append(directory)
+    for package in sorted(packages):
+        label = lambda name, of=package: f"//{of}:{name}"
+        for name, own, of_below in AGGREGATES:
+            if label(name) not in rules.rules:
+                continue
+            subs = below[package]
+            if name == "go_tree":
+                subs = [sub for sub in subs if not any(sub == module or sub.startswith(module + "/") for module in modules[package])]
+            want = {label(target) for target in own} | {label(of_below, sub) for sub in subs}
+            have = set(rules.values(label(name), "srcs"))
+            if want != have:
+                problems.append(f"{label(name)} is not the aggregate all_files() of bazel/go/defs.bzl declares"
+                                + (f": it lacks {some_of(want - have)}" if want - have else "")
+                                + (f"; it holds {some_of(have - want)}, which it should not" if have - want else "")
+                                + ": declare the package's aggregates with all_files(), not by hand, so that no file of the "
+                                "package or of the packages below it drops out of //:tree")
+        if label("go_subtree") in rules.rules:
+            want = set() if f"{package}/go.mod".lstrip("/") in tracked else {label("go_tree")}
+            have = set(rules.values(label("go_subtree"), "srcs"))
+            if want != have:
+                problems.append(f"{label('go_subtree')} holds {some_of(have) or 'nothing'}, not "
+                                f"{some_of(want) or 'nothing'}: declare it with all_files() of bazel/go/defs.bzl, not by hand")
+    _entries, patterns = ignored_patterns()
+    unheld = defaultdict(set)
+    for path in tracked:
+        owner = package_of(path.rpartition("/")[0])
+        if owner is not None and not is_ignored(path, patterns):
+            unheld[owner].add(f"//{owner}:{path[len(owner) + 1:] if owner else path}")
+    for package in sorted(unheld):
+        name = f"//{package}:all_files"
+        if name in rules.rules:
+            missing = unheld[package] - set(rules.values(name, "srcs"))
+            if missing:
+                problems.append(f"{name} lacks {len(missing)} tracked files of its package, {some_of(missing)}, so //:tree "
+                                "lacks them too: declare it with all_files() of bazel/go/defs.bzl, not by hand")
 
 
 def main(argv):
@@ -418,6 +570,8 @@ def main(argv):
         ("ignored-directories-untracked", ignored_directories_untracked),
         ("pin-inputs", lambda: pin_inputs(execution)),
         ("every-test-target-placed", every_test_target_placed),
+        ("go-files-compiled", go_files_compiled),
+        ("tree-aggregates-complete", tree_aggregates_complete),
     ]
     failed = False
     for name, case in cases:

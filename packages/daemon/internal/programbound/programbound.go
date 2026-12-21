@@ -10,11 +10,14 @@
 // of about 1,100 a git behind a one-line script ran past `legion gh`'s 30 s for its configuration
 // read, and the row read the kill as a refusal. A program that never answers still fails its row by
 // name, at the deadline less a margin. A binary such a test builds and runs carries the deadline in
-// at link time (linkedDeadline), which no environment or flag of a released binary can set.
+// at link time (linkedDeadline), or the name of the variable it reads the deadline from
+// (linkedDeadlineEnv), which no environment or flag of a released binary can set: a released
+// binary links neither.
 package programbound
 
 import (
 	"fmt"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -26,11 +29,20 @@ import (
 const margin = 30 * time.Second
 
 // linkedDeadline is the deadline of the test binary that built this binary, in RFC 3339 with
-// nanoseconds, linked in by the tests that build `legion` alone (`-ldflags "-X
-// github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=<t>"`): cmd/legion's
-// (legionLinkFlags) and the push step's harness in internal/leakguard (buildKit); empty in every
-// other build, release and image builds included.
+// nanoseconds, linked in by the push step's harness in internal/leakguard (buildKit), which builds
+// `legion` alone (`-ldflags "-X
+// github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=<t>"`); empty in every other
+// build, release and image builds included.
 var linkedDeadline string
+
+// linkedDeadlineEnv names the environment variable this binary reads its deadline from, in RFC
+// 3339 with nanoseconds, linked in by cmd/legion's tests, whose `legion` Bazel builds once for every
+// run (//packages/daemon/cmd/legion:legion_linked, `x_defs`) and so cannot carry a deadline a test
+// binary chooses when it starts: they name the variable the test binary sets
+// (LEGION_CMD_TEST_DEADLINE), and each run the tests make of that `legion` hands it on. Empty in
+// every other build, release and image builds included, so no environment of theirs sets a
+// deadline.
+var linkedDeadlineEnv string
 
 var (
 	mu sync.RWMutex
@@ -40,17 +52,30 @@ var (
 	deadline time.Time
 )
 
-// init reads linkedDeadline. A value that is set and does not parse is a broken link of the
-// tests' build, which would quietly give the built binary the product bounds back, so it panics.
+// init reads linkedDeadline, then the variable linkedDeadlineEnv names, where it is linked and the
+// environment sets it. A value that is set and does not parse is a broken link of the tests' build
+// or a broken hand-on of the deadline, which would quietly give the built binary the product bounds
+// back, so it panics.
 func init() {
-	if linkedDeadline == "" {
+	if linkedDeadline != "" {
+		linked, err := time.Parse(time.RFC3339Nano, linkedDeadline)
+		if err != nil {
+			panic(fmt.Sprintf("programbound: linkedDeadline %q is no RFC 3339 time: %v", linkedDeadline, err))
+		}
+		deadline = linked
+	}
+	if linkedDeadlineEnv == "" {
 		return
 	}
-	linked, err := time.Parse(time.RFC3339Nano, linkedDeadline)
-	if err != nil {
-		panic(fmt.Sprintf("programbound: linkedDeadline %q is no RFC 3339 time: %v", linkedDeadline, err))
+	named, ok := os.LookupEnv(linkedDeadlineEnv)
+	if !ok {
+		return
 	}
-	deadline = linked
+	handed, err := time.Parse(time.RFC3339Nano, named)
+	if err != nil {
+		panic(fmt.Sprintf("programbound: %s=%q is no RFC 3339 time: %v", linkedDeadlineEnv, named, err))
+	}
+	deadline = handed
 }
 
 // Register records each of bounds, with the value it holds now as the product's own. A package

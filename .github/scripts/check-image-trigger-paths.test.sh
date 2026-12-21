@@ -70,7 +70,8 @@ jobs:
 YAML
   # The stand-in bazel answers the check's queries from files under $STANDIN: `rules.jsonl`, the
   # image targets as streamed_jsonproto prints them (or the word fail), and `data/<label>`, the
-  # source files of a target's data, the label's / and : as _; it keeps each query in `queries`.
+  # source files of a target's data, the label's / and : as _, less each label the query's
+  # `deps(set(...))` leaves out, as Bazel's `except` does; it keeps each query in `queries`.
   mkdir -p "$root/.standin/data" "$root/image"
   printf 'FROM debian:trixie-slim\nCOPY tool.sh /tool.sh\n' > "$root/image/Dockerfile"
   echo 'echo tool' > "$root/image/tool.sh"
@@ -95,7 +96,11 @@ case $expression in
   *'deps(labels(data, '*)
     label=${expression#*labels(data, }
     label=${label%%[ )]*}
-    cat "$STANDIN/data/${label//[\/:]/_}" ;;
+    excluded=""
+    case $expression in
+      *'deps(set('*) excluded=${expression##*deps(set(} && excluded=${excluded%%)*} ;;
+    esac
+    grep -vxF -f <(tr ' ' '\n' <<<"$excluded" | sed '/^$/d') "$STANDIN/data/${label//[\/:]/_}" || true ;;
   *) echo "ERROR: the stand-in does not answer $expression" >&2; exit 2 ;;
 esac
 SH
@@ -2569,16 +2574,35 @@ check "  each named" "$(contains "$out" '^//docker:image: its data hold the 6 fi
 check "  the other's data left out of each target's" \
   "$(contains "$(cat "$root/.standin/queries")" 'deps(labels(data, //docker:image) except set(//image:image))')"
 
-echo "case: the Bazel pins, the step's runner and a module tree's check are no input of the build"
+echo "case: the Bazel pins, the step's runner and a module tree's downloader and check are no input of the build"
 # A step_test with a deadline holds its runner, bazel/sh/checkout.sh, in its data (deadline_test
 # puts its src there), as every test holds the Bazel pins, and a declared module tree the build
-# reads as a named context brings the check its own action runs: the query of the data leaves the
-# three out.
+# reads as a named context brings the downloader and the check its own action runs: the query of
+# the data leaves the four out.
 root=$(fixture image-target-runner)
 run_check "$root"
 check "passes" "$(is "$status" 0)"
-check "  the query leaves the pins, the runner and the module tree's check out of the data" \
-  "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh //bazel/tools:go-module-pinned.sh)))')"
+check "  the query leaves the pins, the runner and the module tree's downloader and check out of the data" \
+  "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh //bazel/go:module-proxy.sh //bazel/tools:go-module-pinned.sh)))')"
+
+echo "case: the downloader of a module tree's action is no input of the build"
+# go_module_proxy's action (bazel/go/module_proxy.bzl) runs bazel/go/module-proxy.sh over a tree's
+# module files and checks the download with go-module-pinned.sh, so a declared module tree in an
+# image target's data brings both into deps(data). The stand-in answers the data query without the
+# labels the query leaves out, so with the downloader's exclusion gone this case reports
+# bazel/go/module-proxy.sh as a file no build reads.
+root=$(fixture image-target-module-tree)
+mkdir -p "$root/bazel/tools"
+echo 'echo download' > "$root/bazel/go/module-proxy.sh"
+echo 'echo check' > "$root/bazel/tools/go-module-pinned.sh"
+printf '%s\n' //image:Dockerfile //image:tool.sh //bazel/go:module-proxy.sh //bazel/tools:go-module-pinned.sh \
+  > "$root/.standin/data/__image_image"
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "  names neither script of the tree's action as an input of the build" \
+  "$(is "$(contains "$out" 'module-proxy.sh\|go-module-pinned.sh')" false)"
+check "  the query leaves the downloader out of the data" \
+  "$(contains "$(cat "$root/.standin/queries")" '//bazel/go:module-proxy.sh //bazel/tools:go-module-pinned.sh)))')"
 
 echo "case: an image target under another directory reads its paths from there"
 root=$(fixture image-target-in)

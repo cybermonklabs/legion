@@ -2553,7 +2553,6 @@ describe("the dispatch CLI", () => {
   // answer over real sockets: the clock stands at the share until Dispatch has answered, so how
   // long a loaded machine takes over the round trip spends none of the reserve.
   test("an upload's dry run leaves the round trip its reserve after a credential that answers only when its wait ends", async () => {
-    jest.useFakeTimers();
     let trades = 0;
     // The broker has the renewal: from then on only the credential's share of the deadline is left.
     let renewing = false;
@@ -2587,12 +2586,26 @@ describe("the dispatch CLI", () => {
       AGENT_SECRETS_MACHINE_TOKEN_FILE: projected,
     };
     const passed = { code: 0, stdout: NOTES_JSON, stderr: "" };
+    // When each round trip went to Dispatch, on the row's clock.
+    const roundTripsAt: number[] = [];
+    const timed = (async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method === "POST" && new URL(request.url).pathname === ROUND_TRIP) {
+        roundTripsAt.push(performance.now());
+      }
+      return await fetch(request);
+    }) as typeof fetch;
     try {
+      jest.useFakeTimers();
       // The first dry run trades for the token the second one holds; moving the clock 150 s on
       // puts the second dry run past the token's half-life renewal while it is still live.
       expect(await run([...UPLOAD, "--dry-run"], pod, NOTES)).toEqual(passed);
       setSystemTime(new Date(Date.now() + 150_000));
-      const second = run([...UPLOAD, "--dry-run"], pod, NOTES, { dryRunDeadlineMs: 600 });
+      const started = performance.now();
+      const second = run([...UPLOAD, "--dry-run"], pod, NOTES, {
+        dryRunDeadlineMs: 600,
+        fetchImpl: timed,
+      });
       let answered = false;
       second.then(
         () => {
@@ -2603,20 +2616,18 @@ describe("the dispatch CLI", () => {
         }
       );
       await turnsUntil("the renewal the broker holds", () => renewing);
-      // A millisecond short of the credential's share, 300 ms of the dry run's 600, the second
-      // round trip has not gone.
+      // A millisecond short of the credential's share, 300 ms of the dry run's 600, and then the
+      // share: the round trip goes at the share, and the clock stands there until Dispatch answers,
+      // so a credential given the whole 600 ms sends nothing while it stands, which the wait names.
       jest.advanceTimersByTime(299);
       await turn();
-      expect(requests).toHaveLength(1);
-      // At the share the round trip goes with the live token, and the clock stands there until
-      // Dispatch answers: a credential given the whole 600 ms sends nothing while it stands, which
-      // the wait names.
       jest.advanceTimersByTime(1);
       await turnsUntil(
         "the second dry run's answer, at the credential's share of 600 ms",
         () => answered
       );
       expect(await second).toEqual(passed);
+      expect(roundTripsAt.map((at) => at - started)).toEqual([300]);
       expect(trades).toBe(2);
       expect(requests).toEqual([
         { method: "POST", path: ROUND_TRIP, body: markdownBody(NOTES) },

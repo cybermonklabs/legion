@@ -17,7 +17,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Labels do not change what runs, but for `merge-window:held`, which the merge window writes: while it stands, a pull request's run tests nothing.
 
 - A pull request's test jobs run only on a head that asks to merge: one where an approving review stands, as GitHub reads the ruleset's required review, and the merge window does not hold the pull request.
-  Before that, each push runs `gate`, `targets` and `pr-title`, and the run posts no `ci-ok`: its job is named `ci-ok (not tested: needs an approving review at this head)` (or `ci-ok (not tested: a draft)`), and main's required `ci-ok` reads "Expected", which neither a merge nor the queue accepts.
+  Before that, each push runs `gate`, `targets`, `pr-title` and `quality`, and the run posts no `ci-ok`: its job is named `ci-ok (not tested: needs an approving review at this head)` (or `ci-ok (not tested: a draft)`), and main's required `ci-ok` reads "Expected", which neither a merge nor the queue accepts.
   An approval re-runs the head's run (`.github/workflows/ci-approved.yaml`), which then tests it; the repository keeps an approval through later pushes, so each later push, a merge of `main` among them, tests at once.
   So check each push yourself with the commands of the jobs it reaches, and review a head on its diff and those checks: CI's tests report one run after the approval, and a merge still needs them green.
   [The gate's notes](.github/ci-notes/ci-job-targets.md#the-pull-request-gate) give each case and why.
@@ -35,7 +35,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `//.github/scripts:quality_class_census` refuses an unclassified path, and `//.github/scripts:shellcheck_changed` refuses a ShellCheck error in a shell file the change adds or edits.
   The Gazelle diff, `//:gazelle_test`, holds the whole tree as its data, so every pull request's run that tests runs it.
   The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `test-arm64` wherever that job runs, but for a pull request's run that tests nothing, and in the `targets` job on a release or other named dispatch.
-  On a pull request, including a draft, `pr-title` also runs the quality report, which never fails the job; after the run, `.github/workflows/quality-report-post.yaml` posts the report as the `quality-report` check on the pull request's head.
+  On a pull request, including a draft, the `quality` job runs the quality report, which fails no job and which no job waits for; after the run, `.github/workflows/quality-report-post.yaml` posts the report as the `quality-report` check on the pull request's head.
   No ruleset requires that check, and a pull request from a fork gets none.
   [The lint notes](.github/ci-notes/ci-job-lint.md) describe the checks and the quality report.
 

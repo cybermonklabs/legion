@@ -102,8 +102,9 @@
 # sha256s, before it fetches a helm or writes a render, and re-renders nats.yaml from the unchanged
 # archive on a PATH with no curl and no jq, with no call that bash's search of that PATH could not
 # find, equal to the committed file. That render runs the helm on PATH where it answers the
-# version render-nats.sh's HELM pins, as CI's .github/actions/install-helm installs it, and
-# otherwise the helm row of .github/ci-tools.yaml, which this part fetches first with
+# version render-nats.sh's HELM pins, as the declared helm of
+# //packages/envoy/loadtest:cluster_test (bazel/tools/defs.bzl's helm tool) does, and otherwise
+# the helm row of .github/ci-tools.yaml, which this part fetches first with
 # .github/scripts/fetch-ci-tool.sh, so it needs get.helm.sh, or the row's copy in ghcr.io, then;
 # it fails rather than skips where that fetch fails, so that a helm pin no source serves fails CI,
 # and it says it skipped the comparison on a machine the manifest holds no helm row for; and with
@@ -4122,12 +4123,12 @@ pass "render-nats.sh refuses its vendored chart with one byte changed, naming it
 
 # The render runs on the real PATH with curl and jq taken off it: with --pin-from it reads no
 # registry, so it needs neither. It needs a helm that answers the version render-nats.sh's HELM
-# pins: the one on the real PATH where it answers that version, as CI's
-# .github/actions/install-helm installs it, and otherwise the helm row of .github/ci-tools.yaml,
-# which this part fetches first with .github/scripts/fetch-ci-tool.sh (curl, so before curl leaves
-# the PATH) and puts first on the render's PATH, so the render fetches nothing. A fetch that fails
-# fails this part, so a helm pin no source serves fails CI; on a machine the manifest holds no
-# helm row for, any but x86_64 and arm64, the part says it skipped the comparison.
+# pins: the one on the real PATH where it answers that version, as the declared helm of the Bazel
+# target does, and otherwise the helm row of .github/ci-tools.yaml, which this part fetches first
+# with .github/scripts/fetch-ci-tool.sh (curl, so before curl leaves the PATH) and puts first on
+# the render's PATH, so the render fetches nothing. A fetch that fails fails this part, so a helm
+# pin no source serves fails CI; on a machine the manifest holds no helm row for, any but x86_64
+# and arm64, the part says it skipped the comparison.
 # Each directory of the real PATH that holds curl or jq gives way, in its place,
 # to one that links each of its other entries, and every other directory stays as it is, so a
 # wrapper that runs the next command of its name on PATH still finds it. The render's bash, and

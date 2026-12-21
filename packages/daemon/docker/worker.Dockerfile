@@ -1,10 +1,11 @@
 # Legion worker image: every Legion agent process under `runtime: kubernetes` runs from this image.
 # Build context: the repo root. Built by .github/workflows/worker-image.yaml on the GitHub-hosted runner
 # (called from release.yaml beside its publish job, build only, then attested by a second call after
-# publish; from ci.yaml's worker-image job in a merge group whose change touches a file it builds
-# from, which builds and probes it and pushes nothing; or dispatched on a branch, which pushes its
-# sha- tag). Never build it on a workstation — no `docker build`, `docker buildx`, or
-# `docker compose build`; the CI runner is not a workstation.
+# publish; or dispatched on a branch, which pushes its sha- tag), and by CI's image target
+# //packages/daemon:worker_image in a test-x86_64 leg of every merge group, which reads the layer
+# cache main's build writes, builds and probes it and pushes nothing. Never build it on a
+# workstation — no `docker build`, `docker buildx`, or `docker compose build`; the CI runner is not
+# a workstation.
 # The final runtime-stage assertion rejects Chrome payloads, archives and downloaded caches after
 # every COPY, setup and tool probe, before BuildKit can publish an image.
 #
@@ -891,6 +892,61 @@ RUN mkdir -p /out \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-carry ./moves/cmd/legion-carry)
 
 # ------------------------------------------------------------------------------------------------
+# go-deps-list: the import path of every package outside the workspace's own modules (the standard
+# library's among them) that the go stage's three builds compile, one a line, sorted. Its bytes
+# change only when an import, a module file or the Go release changes that set, so the go-deps
+# stage, which copies the list, is served from the layer cache for a commit that changes the
+# workspace's own code alone. The list goes to a file first: a failed `go list` fails the step,
+# where a pipe into sort would hide its status.
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-go-build-is-three-cached-stages
+FROM go-source AS go-deps-list
+RUN fmt='{{if not (and .Module .Module.Main)}}{{.ImportPath}}{{end}}' \
+    && CGO_ENABLED=0 go list -deps -f "$fmt" ./cmd/legion > /tmp/deps \
+    && CGO_ENABLED=0 go -C /src/packages/envoy list -deps -f "$fmt" ./cmd/cipher >> /tmp/deps \
+    && CGO_ENABLED=0 go -C /src/tools list -deps -f "$fmt" ./moves/cmd/legion-carry >> /tmp/deps \
+    && sed '/^$/d' /tmp/deps | LC_ALL=C sort -u > /deps \
+    && rm /tmp/deps
+
+# ------------------------------------------------------------------------------------------------
+# go-deps: those packages compiled, with the go stage's CGO_ENABLED, into Go's default build cache
+# (/root/.cache/go-build), on go-modules: no source of this checkout is in the stage, so a commit
+# reruns it only when the list above changes. A cache entry is named by the hash of every input of
+# its action, so a build that reads an entry produces the bytes it would compile.
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-go-build-is-three-cached-stages
+FROM go-modules AS go-deps
+COPY --from=go-deps-list /deps /deps
+RUN CGO_ENABLED=0 xargs go build < /deps
+
+# ------------------------------------------------------------------------------------------------
+# go-build: the go stage's three builds without the stamp, on a writable mount of go-deps' cache,
+# so they compile the workspace's own packages alone. /gocache keeps only the entries they add:
+# the stage's layer is those entries and no copy of go-deps' cache. The entries are taken by name,
+# not by time, because a build that reads an entry an hour or more old touches its mtime, which
+# would copy that entry into the layer. Each list goes to a file, so a failed step fails the RUN
+# where a pipe would hide its status. The stage takes no stamp, so a commit whose Go inputs are a
+# cached build's links its binaries and compiles nothing.
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-go-build-is-three-cached-stages
+FROM go-source AS go-build
+RUN --mount=type=bind,from=go-deps,source=/root/.cache/go-build,target=/root/.cache/go-build,rw \
+    set -eu; \
+    cache=/root/.cache/go-build; \
+    find "$cache" -type f > /tmp/entries; \
+    LC_ALL=C sort /tmp/entries > /tmp/deps-entries; \
+    CGO_ENABLED=0 go build -o /dev/null ./cmd/legion; \
+    CGO_ENABLED=0 go -C /src/packages/envoy build -o /dev/null ./cmd/cipher; \
+    CGO_ENABLED=0 go -C /src/tools build -o /dev/null ./moves/cmd/legion-carry; \
+    find "$cache" -type f > /tmp/entries; \
+    LC_ALL=C sort /tmp/entries > /tmp/all-entries; \
+    LC_ALL=C comm -13 /tmp/deps-entries /tmp/all-entries > /tmp/new-entries; \
+    test -s /tmp/new-entries; \
+    while read -r entry; do \
+      dest="/gocache${entry#"$cache"}"; \
+      mkdir -p "${dest%/*}"; \
+      cp -p "$entry" "$dest"; \
+    done < /tmp/new-entries; \
+    rm /tmp/entries /tmp/deps-entries /tmp/all-entries /tmp/new-entries
+
+# ------------------------------------------------------------------------------------------------
 # go: the Go coordinator's `legion`, built as the repository builds it — `go build ./cmd/legion` in
 # packages/daemon under go.work, whose other modules (packages/envoy and tools) contribute their
 # go.mod and go.sum to dependency selection, and packages/envoy its listenfd package to
@@ -902,15 +958,21 @@ RUN mkdir -p /out \
 # numbers each entry by its rank, and the build refuses without it too: an unstamped `legion`
 # numbers its entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty
 # value. The same stage builds agent-secrets in packages/envoy and legion-carry in tools, both
-# static, under the same go.work.
+# static, under the same go.work. The builds run on a writable mount of go-deps' cache with
+# go-build's entries copied in, so every package is a cache hit and the stage links; what the
+# builds write to the cache goes with the mount.
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-go-build-is-three-cached-stages
 FROM go-source AS go
-# Declared here, after the dependency layers, so a new commit re-runs only the compile.
+# Declared here, after the dependency and compile layers, so a new commit re-runs only the link.
 ARG LEGION_REVISION
 ARG LEGION_CONTRACT_ORDER
 ARG PI_LEGION_VERSION
 ARG PI_ENVOY_VERSION
-RUN test -n "$LEGION_REVISION" \
+RUN --mount=type=bind,from=go-deps,source=/root/.cache/go-build,target=/root/.cache/go-build,rw \
+    --mount=type=bind,from=go-build,source=/gocache,target=/tmp/gocache \
+    test -n "$LEGION_REVISION" \
     && test -n "$LEGION_CONTRACT_ORDER" \
+    && cp -a /tmp/gocache/. /root/.cache/go-build/ \
     && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
     && CGO_ENABLED=0 go build -ldflags "$ldflags" -o /out/legion ./cmd/legion \
@@ -1298,9 +1360,10 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # of any layer before it. A change to openat2-enosys.c, tar-check.sh or tar-stress.sh leaves the
 # build's key unchanged. Because this stage never binds tar-options.sh, a change to that script
 # leaves every key of this stage unchanged. A builder that keeps this stage's layers reuses them.
-# worker-image.yaml's cache uses mode=min, which exports only the final image's layers, so any
-# CI step that needs this stage's /out and reruns (the tar-control RUN, the runtime stage's tar
-# gate or its COPY of /out/tar) rebuilds this whole stage, its test suite included.
+# worker-image.yaml's build on main writes a registry cache with mode=max, which exports every
+# stage's layers, so when the image target's build needs this stage's /out for a step that reruns
+# (the tar-control RUN, the runtime stage's tar gate or its COPY of /out/tar), it reads them from
+# that cache, and the stage, its test suite included, runs again only when its own inputs change.
 # ghcr.io/cybermonklabs/legion/ci, the tar-build image (.github/tar-build/tar-build.Dockerfile,
 # built on alpine:3.24.4 with this stage's Alpine packages; .github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700 AS tar

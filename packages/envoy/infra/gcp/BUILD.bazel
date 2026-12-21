@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 go_library(
     name = "gcp",
@@ -159,9 +159,10 @@ go_test(
     # After its tests pass, the component-input proof over this run's test.xml (check).
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     # Its plain build renders the components under Pulumi's mocks and runs their scripts under the
-    # runner's tools (LEGION_RUNNER_TOOLS) against stand-ins in its temporary directories, and
+    # runner's tools (LEGION_PLATFORM, and the tools it declares) against stand-ins in its temporary directories, and
     # reads only the files declared here, so it runs in the sandbox and Bazel can reuse its result.
-    # The natslive files, which build the listener, are gcp_natslive_test's.
+    # The natslive files, which run the listener and the clustered hub's programs, are
+    # gcp_natslive_test's.
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],
@@ -184,7 +185,6 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -214,33 +214,60 @@ go_test(
     ],
 )
 
-# The tests of gcp_test's //go:build natslive files, in its build with that tag. They build the
-# listener with the host go from its sources (listener_go_srcs), and the config reloader from its
-# pinned module (pinned_nats_server_config_reloader); they fetch the exporter with
-# .github/scripts/fetch-ci-tool.sh (fetch_ci_tool), which reads .github/ci-tools.yaml with the
-# declared PyYAML. helm, also a declared tool (bazel/tools/defs.bzl), is first on PATH, and the
-# tests run it where it answers their pinned version.
+# The natslive tests that call the listener over this machine's own address off loopback, which
+# stands for the pod's (clusteredhub_listener_live_test.go, nonLoopbackIPv4): that the rendered
+# listener binds every interface, and so is reached from outside its pod, is what each asserts, and
+# no loopback address can show it, since a listener bound to loopback alone is reached there too.
+# The sandbox's network namespace holds loopback alone and grants no capability to add an address,
+# so gcp_natslive_pod_address_test runs them with the machine's network (requires-network).
+_POD_ADDRESS = [
+    "TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken",
+    "TestClusteredNatsHubListenerServesItsPodEnvironment",
+]
+
+# The tests of gcp_test's //go:build natslive files, in its build with that tag, but _POD_ADDRESS's.
+# They run the listener Bazel built (cmdtest's ENVOY_TEST_BINARIES) and the clustered_hub tool's
+# helm, nats-server, config reloader and exporter (bazel/tools/defs.bzl) from their runfiles,
+# against servers they start on loopback addresses, and read only the files declared here, so they
+# run in the sandbox and Bazel can reuse their result.
 # keep
 go_tagged_test(
     name = "gcp_natslive_test",
     of = "gcp_test",
+    args = [
+        "-test.skip",
+        anchored(_POD_ADDRESS),
+    ],
     data = glob(["testdata/**"]) + [
-        "//.github/scripts:fetch_ci_tool",
-        "//packages/envoy:listener_go_srcs",
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
-        "//tools:pinned_nats_server_config_reloader",
+        "//packages/envoy/cmd/listener",
     ],
     deadline = 1500,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+        }],
+        "command": "envoy-listener",
+    })},
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tools = ["clustered_hub"],
+)
+
+# _POD_ADDRESS's two tests, in gcp_natslive_test's build (the natslive tag, its data and its
+# ENVOY_TEST_BINARIES): each starts the listener Bazel built and calls it over this machine's
+# non-loopback address, which only the machine's network holds. requires-network makes the target
+# external, so Bazel runs it every time and never reuses its result: the network is no input of
+# its key. They run no tool of clustered_hub.
+# keep
+go_test_part(
+    name = "gcp_natslive_pod_address_test",
+    of = "gcp_natslive_test",
+    args = [
+        "-test.run",
+        anchored(_POD_ADDRESS),
     ],
-    tools = [
-        "helm",
-        "pyyaml",
-    ],
+    tags = ["requires-network"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

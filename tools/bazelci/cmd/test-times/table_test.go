@@ -233,6 +233,73 @@ func TestPackTimesSumAttemptsAndShardsAndTakeLargestRun(t *testing.T) {
 	}
 }
 
+// A pack run's leg that kept process samples gives each executed test the 90th percentile of the
+// cores it held in the latest pack run that saw it; a test the samples never saw, and a run whose
+// legs kept none, give none.
+func TestCoresAreTheNinetiethPercentileOfALegsProcessSamples(t *testing.T) {
+	f := newFixture(t)
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {
+		{label: "//:x", seconds: 30}, {label: "//:y", seconds: 10}, {label: "//:cached", seconds: 5, remote: true},
+	}})
+	f.run(101, candidate, map[string][]result{"bazel-bep-test-arm64-2": {{label: "//:x", seconds: 20}}})
+	var lines []string
+	for n := 1; n <= 10; n++ {
+		lines = append(lines, fmt.Sprintf(`{"t": %d, "groups": {"//:x": [%d.5, 900], "//:cached": [3.0, 50], "bazel": [6.0, 4000]}}`, n, n))
+	}
+	f.write("100/bazel-bep-test-arm64-1/ordinary/proc-samples.jsonl", strings.Join(lines, "\n")+"\n")
+	f.write("101/bazel-bep-test-arm64-2/ordinary/proc-samples.jsonl", `{"t": 1, "groups": {"//:x": [2.25, 900]}}`+"\n")
+	got, status, _, stderr := f.table("--pack-runs", "100,101")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if row := got.Targets["//:x"]; row.Cores == nil || *row.Cores != 2.25 {
+		t.Fatalf("//:x: want cores 2.25, run 101's, not run 100's larger 9.5: %+v", row)
+	}
+	if row := got.Targets["//:y"]; row.Cores != nil {
+		t.Fatalf("//:y, which no sample saw: want no cores: %+v", row)
+	}
+	if _, ok := got.Targets["//:cached"]; ok {
+		t.Fatalf("//:cached ran from the cache: want no row: %+v", got.Targets)
+	}
+	data, err := os.ReadFile(filepath.Join(f.dir, "table.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(`"cores": 2.25`)) || bytes.Count(data, []byte(`"cores"`)) != 1 {
+		t.Fatalf("want one cores field, 2.25: %s", data)
+	}
+	f.write("100/bazel-bep-test-arm64-1/ordinary/proc-samples.jsonl", "{not json\n")
+	if _, status, _, stderr := f.table("--pack-runs", "100,101"); status != 1 || !strings.Contains(stderr, "proc-samples.jsonl line 1") {
+		t.Fatalf("an unreadable sample line: want a refusal that names it: status %d: %s", status, stderr)
+	}
+}
+
+// Every shard of a target carries the target's TEST_TARGET, so the sampler counts the shards of
+// one leg in one group: a row's cores are that group's over the shards the leg ran.
+func TestAShardedTestsCoresAreThatLegsGroupOverItsShards(t *testing.T) {
+	f := newFixture(t)
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {
+		{label: "//:sharded", shard: 1, seconds: 40}, {label: "//:sharded", shard: 2, seconds: 40},
+		{label: "//:sharded", shard: 3, seconds: 40}, {label: "//:sharded", shard: 4, seconds: 40},
+		{label: "//:whole", seconds: 40},
+	}})
+	f.write("100/bazel-bep-test-arm64-1/ordinary/proc-samples.jsonl",
+		`{"t": 1, "groups": {"//:sharded": [3.6, 900], "//:whole": [0.9, 100]}}`+"\n")
+	got, status, _, stderr := f.table("--pack-runs", "100")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if row := got.Targets["//:sharded"]; row.Cores == nil || *row.Cores != 0.9 {
+		t.Fatalf("//:sharded: want 3.6 cores over its 4 shards, 0.9: %+v", row)
+	}
+	if row := got.Targets["//:sharded"]; row.UncachedSeconds != 160 {
+		t.Fatalf("//:sharded: want its shards' 160 s summed, which one leg runs: %+v", row)
+	}
+	if row := got.Targets["//:whole"]; row.Cores == nil || *row.Cores != 0.9 {
+		t.Fatalf("//:whole, of one shard: want its group's 0.9: %+v", row)
+	}
+}
+
 func TestUnmeasuredTargetsAreOmittedAndReported(t *testing.T) {
 	f := newFixture(t)
 	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {

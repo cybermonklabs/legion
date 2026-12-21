@@ -87,8 +87,12 @@ go_test_part(
     env = {},
     services = [],
     tags = [],
+    # TestMain makes the pristine server data with the declared PostgreSQL tree's pg_config and
+    # initdb (serverPrograms): this part starts no server of the target's own, so without the tool
+    # its pg_config reaches the refusal on PATH, an error TestMain only stores.
     tools = [
         "go",
+        "postgresql_server",
         "source_tree",
     ],
 )

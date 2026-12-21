@@ -9,14 +9,16 @@
 # read.
 #
 #   platforms
-#       Prints, as one JSON array, one {os, arch, runner} entry per distinct (OS, architecture) on
-#       which a job restores the shared repository cache: a job of ci.yaml, or of a workflow ci.yaml
-#       calls (`uses: ./.github/workflows/...`, followed through every call), that has a
-#       ./.github/actions/setup-bazel step whose `restore-cache` is not 'false'. Each runner label
-#       gives the OS and the architecture the restore's key reads (runner.os, runner.arch): Linux,
-#       and ARM64 for a label ending in -arm, X64 otherwise; a label of another shape, an expression
-#       among them, stops it. Of the labels on one platform the first in sort order is printed.
-#       Used as the matrix of ci-caches.yaml's bazel-repository job.
+#       Prints, as one JSON array, one {os, arch, runner, repo_contents} entry per distinct (OS,
+#       architecture) on which a job restores the shared repository cache: a job of ci.yaml, or of a
+#       workflow ci.yaml calls (`uses: ./.github/workflows/...`, followed through every call), that
+#       has a ./.github/actions/setup-bazel step whose `restore-cache` is not 'false'. Each runner
+#       label gives the OS and the architecture the restore's key reads (runner.os, runner.arch):
+#       Linux, and ARM64 for a label ending in -arm, X64 otherwise; a label of another shape, an
+#       expression among them, stops it. Of the labels on one platform the first in sort order is
+#       printed. repo_contents is true where one of those jobs also sets that step's `repo-contents`
+#       to 'true', so the fill saves a repo contents entry only for a platform some job restores it
+#       on. Used as the matrix of ci-caches.yaml's bazel-repository job.
 #
 #   repository <os> <arch>
 #       Fills the shared repository cache for that OS and architecture: runs `bazel build
@@ -32,11 +34,15 @@
 #       (`x86_64` and not `browser`), and
 #       test-browser the browser class (`browser`), each on its job's runner. A platform whose jobs
 #       include no test job gets the //... analysis alone. No build action is executed. Any
-#       failure exits 1, so the workflow saves nothing and keeps main's last good entry. Then keeps
-#       only repository cache entries read or written by this run (newer than the moment this verb
-#       started) and prints the cache's size (to $GITHUB_STEP_SUMMARY too where it is set).
+#       failure exits 1, so the workflow saves nothing and keeps main's last good entry. It empties
+#       the repo contents cache (REPO_CONTENTS_CACHE, which setup-bazel's home rc names) before the
+#       first fetch, so that entry saves the repositories this fill fetched and no other, and
+#       afterwards keeps only repository cache entries read or written by this run (newer than the
+#       moment this verb started). It prints both caches' sizes (to $GITHUB_STEP_SUMMARY too where
+#       it is set).
 #       Explicit targets incompatible with the platform are skipped; other analysis errors fail the fill.
-#       Env: REPOSITORY_CACHE, the directory setup-bazel gave the job's Bazel.
+#       Env: REPOSITORY_CACHE and REPO_CONTENTS_CACHE, the directories setup-bazel gave the job's
+#       Bazel.
 #
 # BAZEL names the Bazel command (default: bazel). Run from the root of the checkout.
 set -euo pipefail
@@ -81,9 +87,14 @@ def restores(step):
     return str((step.get("with") or {}).get("restore-cache", "true")).lower() != "false"
 
 
+def contents(step):
+    """Whether step restores the repo contents cache too (setup-bazel's repo-contents)."""
+    return restores(step) and str((step.get("with") or {}).get("repo-contents", "false")).lower() == "true"
+
+
 def jobs(path, prefix, seen):
-    """(label, job id, runner) of every job of path, and of every workflow it calls, that restores
-    the repository cache."""
+    """(label, job id, runner, repo contents) of every job of path, and of every workflow it calls,
+    that restores the repository cache."""
     with open(path) as handle:
         document = yaml.safe_load(handle) or {}
     for name, job in (document.get("jobs") or {}).items():
@@ -96,23 +107,27 @@ def jobs(path, prefix, seen):
             if called not in seen:
                 yield from jobs(called, f"{label}/", seen | {called})
             continue
-        if any(restores(step) for step in job.get("steps") or []):
-            yield label, name, job.get("runs-on")
+        steps = job.get("steps") or []
+        if any(restores(step) for step in steps):
+            yield label, name, job.get("runs-on"), any(contents(step) for step in steps)
 
 
-found = [(label, name, runner, platform_of(runner, label)) for label, name, runner in jobs(ROOT, "", {ROOT})]
+found = [(label, name, runner, platform_of(runner, label), wants)
+         for label, name, runner, wants in jobs(ROOT, "", {ROOT})]
 if sys.argv[1] == "platforms":
-    first = {}
-    for _, _, runner, platform in found:
+    first, wanted = {}, {}
+    for _, _, runner, platform, wants in found:
         if platform not in first or runner < first[platform]:
             first[platform] = runner
-    print(json.dumps([{"os": os, "arch": arch, "runner": first[(os, arch)]} for os, arch in sorted(first)], separators=(",", ":")))
+        wanted[platform] = wanted.get(platform, False) or wants
+    print(json.dumps([{"os": os, "arch": arch, "runner": first[(os, arch)], "repo_contents": wanted[(os, arch)]}
+                      for os, arch in sorted(first)], separators=(",", ":")))
 elif sys.argv[1] == "selector":
     want = (sys.argv[2], sys.argv[3])
-    print("true" if any(label == "targets" and platform == want for label, _, _, platform in found) else "false")
+    print("true" if any(label == "targets" and platform == want for label, _, _, platform, _ in found) else "false")
 else:
     want = (sys.argv[2], sys.argv[3])
-    here = [(label, name) for label, name, _, platform in found if platform == want]
+    here = [(label, name) for label, name, _, platform, _ in found if platform == want]
     if not here:
         fail(f"no job restores Bazel caches on {want[0]}/{want[1]}, so there is nothing to fill")
     for name in sorted({CLASSES[name] for label, name in here if label == name and name in CLASSES}):
@@ -150,10 +165,15 @@ case "${1:-}" in
     os=$2
     arch=$3
     : "${REPOSITORY_CACHE:?REPOSITORY_CACHE names the repository cache setup-bazel restored}"
+    : "${REPO_CONTENTS_CACHE:?REPO_CONTENTS_CACHE names the repo contents cache setup-bazel restored}"
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     # A first fill restores nothing, and a build that writes nothing there makes no directory.
     mkdir -p "$REPOSITORY_CACHE"
+    # No Bazel server of this job has linked a repository out of the restored contents yet: this
+    # verb runs the job's first Bazel command. Emptied, the cache holds no repository, so the fill
+    # fetches each one afresh and every download a repository needs is read again and kept.
+    rm -rf -- "$REPO_CONTENTS_CACHE"
     # The moment the fill starts: every entry older than it after the fetches is one they never read.
     touch "$work/stamp"
     # The classes whose test job runs here; a platform no job restores on fails by name.
@@ -219,10 +239,13 @@ case "${1:-}" in
     if [ "$failed" != 0 ]; then
       exit 1
     fi
-    find "$REPOSITORY_CACHE" -mindepth 3 -maxdepth 3 -type d | while IFS= read -r entry; do
-      [ "$entry/file" -nt "$work/stamp" ] || rm -rf -- "$entry"
-    done
-    line="cache-fill: repository on $os/$arch: $(du -sh "$REPOSITORY_CACHE" | cut -f1) in $REPOSITORY_CACHE after keeping what this fill used"
+    if [ -d "$REPOSITORY_CACHE/content_addressable" ]; then
+      find "$REPOSITORY_CACHE/content_addressable" -mindepth 2 -maxdepth 2 -type d | while IFS= read -r entry; do
+        [ "$entry/file" -nt "$work/stamp" ] || rm -rf -- "$entry"
+      done
+    fi
+    contents=$(du -sh "$REPO_CONTENTS_CACHE" 2>/dev/null | cut -f1) || contents=0
+    line="cache-fill: repository on $os/$arch: $(du -sh "$REPOSITORY_CACHE" | cut -f1) in $REPOSITORY_CACHE after keeping what this fill used, and ${contents:-0} in the repo contents cache $REPO_CONTENTS_CACHE"
     echo "$line"
     [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$line" >> "$GITHUB_STEP_SUMMARY"
     ;;

@@ -10,5 +10,5 @@ go_library(
 go_binary(
     name = "image-check",
     embed = [":image-check_lib"],
-    visibility = ["//visibility:private"],
+    visibility = ["//packages/daemon:__subpackages__"],
 )

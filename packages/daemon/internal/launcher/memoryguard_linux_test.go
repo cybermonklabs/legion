@@ -43,7 +43,8 @@ const microVMCaseEnv = "LEGION_LAUNCHER_TEST_MICROVM_CASE"
 // The helpers of this file are the test binary re-executed with its own LEGION_ marker, so
 // TestMain runs no Guard in them (helperChildVariables, main_test.go). The file builds only under
 // Linux, where a role's namespaces exist, so it registers its markers itself, as roleinit_test.go
-// does, and sets the stage every microVM case runs in (inMicroVMStage, memoryguard_test.go).
+// does, and sets the stage every microVM case runs in (inMicroVMStage, memoryguard_test.go) and
+// the scratch of each stage (stageScratch, rolenamespace_test.go).
 // TestControllerPodMemoryGuardEndsEachKindOfCommand's helpers take the arguments of the
 // processes they stand for, with which no test can be re-entered, so TestMain runs them itself
 // (mainHelpers).
@@ -51,14 +52,41 @@ func init() {
 	helperChildVariables = append(helperChildVariables, memoryGuardRoleEnv, microVMCaseEnv)
 	mainHelpers[controllerGuardEnv] = controllerGuardHelper
 	inMicroVMStage = runInMicroVMStage
+	stageScratch = ownStageScratch
 }
 
-// runInMicroVMStage is inMicroVMStage under Linux. In the test process it starts the test binary
-// again as a microVM stage (asMicroVMStage), running t alone with -test.v, and waits for it with no
-// bound of its own (reentry): the stage is the init of its PID namespace, so its end ends every
-// process the case started there. t then passes, with the stage's output in its log, or fails or
-// skips as the stage's run of it did. In the stage it enters the stage (enterMicroVMStage), whose
-// own /proc the case reads the stage's processes alone through, and answers true.
+// The memory filesystem the stage of a case mounts for its scratch (ownStageScratch), once: a
+// second mount there would hide the directories the first one holds.
+var (
+	stageScratchMount sync.Once
+	stageScratchErr   error
+)
+
+// ownStageScratch is stageScratch under Linux: in the process that is the stage of t's case, the
+// init of a microVM case's user, mount and PID namespace (runInMicroVMStage) or a gVisor peer
+// case's user and mount namespace (runInShortScratch), the directory stageMountPoint names, with a
+// memory filesystem the stage mounts there the first time a scratch asks for it. Its path is a few
+// bytes, outside /tmp and out of every role's mounts, so the sockets a case binds and connects to
+// under it fit a unix socket path, where the HOME Bazel gives the test (its $TEST_TMPDIR) does not.
+func ownStageScratch(t *testing.T) string {
+	t.Helper()
+	microVM := os.Getpid() == 1 && os.Getenv(microVMCaseEnv) == t.Name()
+	if !microVM && os.Getenv(shortScratchCaseEnv) != t.Name() {
+		return ""
+	}
+	point := stageMountPoint(t)
+	stageScratchMount.Do(func() { stageScratchErr = mountTmpfs(point, "size=64m") })
+	if stageScratchErr != nil {
+		t.Fatalf("mount the stage's own scratch on %s: %v", point, stageScratchErr)
+	}
+	return point
+}
+
+// runInMicroVMStage is inMicroVMStage under Linux. In the test process it runs t again as a
+// microVM stage (asMicroVMStage, runCaseInStage): the stage is the init of its PID namespace, so
+// its end ends every process the case started there. In the stage it enters the stage
+// (enterMicroVMStage), whose own /proc the case reads the stage's processes alone through, and
+// answers true.
 func runInMicroVMStage(t *testing.T) bool {
 	t.Helper()
 	if os.Getenv(microVMCaseEnv) == t.Name() {
@@ -71,6 +99,16 @@ func runInMicroVMStage(t *testing.T) bool {
 		return true
 	}
 	requireRoleNamespaces(t)
+	runCaseInStage(t, microVMCaseEnv, "a stage of its own PID namespace", asMicroVMStage)
+	return false
+}
+
+// runCaseInStage starts the test binary again with env set to t's name, as start sets the command
+// up, running t alone with -test.v, and waits for it with no bound of its own (reentry). t then
+// passes, with the stage's output in its log, or fails or skips as the stage's run of it did;
+// where names the stage in t's log.
+func runCaseInStage(t *testing.T, env, where string, start func(*exec.Cmd)) {
+	t.Helper()
 	if err := helperCopyRefusal(); err != nil {
 		t.Fatal(err)
 	}
@@ -84,19 +122,18 @@ func runInMicroVMStage(t *testing.T) bool {
 		levels[at] = regexp.QuoteMeta(level)
 	}
 	stage := exec.Command(self, append(reentry(t, strings.Join(levels, "$/^")), "-test.v")...)
-	stage.Env = append(os.Environ(), microVMCaseEnv+"="+t.Name())
-	asMicroVMStage(stage)
+	stage.Env = append(os.Environ(), env+"="+t.Name())
+	start(stage)
 	output, err := stage.CombinedOutput()
 	switch {
 	case err != nil:
-		t.Fatalf("the case in a stage of its own PID namespace: %v\n%s", err, output)
+		t.Fatalf("the case in %s: %v\n%s", where, err, output)
 	case strings.Contains(string(output), "--- SKIP: "+t.Name()+" ("):
 		t.Skipf("the stage skipped the case:\n%s", output)
 	case !strings.Contains(string(output), "--- PASS: "+t.Name()+" ("):
 		t.Fatalf("the stage did not run the case:\n%s", output)
 	}
-	t.Logf("the case in a stage of its own PID namespace:\n%s", output)
-	return false
+	t.Logf("the case in %s:\n%s", where, output)
 }
 
 // memoryGuardHeld is what the holder writes and keeps: well above the floor of

@@ -138,7 +138,7 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		}
 	}})
 	_, pem := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.setup", PEM: pem}, base, ownTransport(t))
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.setup", PEM: pem}, base, githubapp.WithHTTPClient(githubtest.HTTPClient(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

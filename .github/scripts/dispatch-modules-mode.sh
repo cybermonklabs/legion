@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # dispatch-modules-mode prints the check that "Dispatch reaches Envoy through public packages"
 # (dispatch-boundary.sh, which //.github/scripts:dispatch_boundary runs) runs first: `check --exact`
-# or `check`, the arguments of `go run ./cmd/dispatch-modules` in packages/envoy.
+# or `check`, the arguments of dispatch-modules in packages/envoy. ci-leg.sh's prepare runs it in
+# the leg's checkout, which holds the change's history, and hands its answer to that target as
+# DISPATCH_MODULES_MODE (exact or check), whose tree holds no history.
 #
 # check holds the committed lint rules, the lint's package list and the baseline to what the module
 # notes decide. check --exact also holds them to the bytes `write` makes. The choice:

@@ -6,13 +6,31 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 
-# rules_go 0.65.0 with this repository's patches, one per line; each patch says in its own text
-# what it changes and why.
+# rules_go's compile, nogo and link actions reserve Bazel's default 250 MB of memory, and the
+# largest packages' compiles peak at 5 to 8 GB, so four ran at once on a 16 GB CI runner and ran it
+# out of memory. The first patch has each reserve memory by its size (the patch's comments give the
+# measurements). The second names each SDK's LICENSE in its GoSDK provider, in no action's inputs,
+# so the declared go tool (bazel/tools/defs.bzl) holds it and a test that copies the standard
+# library's license (scripts/go-third-party-notices.sh) reads a declared file. The third is rules_go
+# 0.66.0's nogo_main.go call of golang.org/x/tools' internal facts.NewDecoder, which takes a package
+# lookup too in the x/tools the modules require, v0.54.0, against which go_deps builds nogo:
+# 0.65.0's call, written for its own v0.51.0, does not compile. A change of the modules'
+# golang.org/x/tools version must check this patch again, since every Go compile now runs nogo, and
+# a nogo that does not build fails them all; it also changes the analyzers' code (go vet runs the
+# SDK's vendored copy). The fourth drops nogo's //nolint comments, which go vet never honored, so no
+# comment can silence a vet analyzer. The fifth gives the analyzers what go vet gives them beside
+# the compiled files: the declared sources the build constraints exclude, whose build tags and
+# directives the buildtag and directive analyzers check (a file of another platform, such as a
+# _windows.go, that no vet variant compiles), and the non-Go sources (rules_go 0.66.0's part of it).
 single_version_override(
     module_name = "rules_go",
     patch_strip = 1,
     patches = [
         "//patches:rules_go-action-memory.patch",
+        "//patches:rules_go-sdk-license.patch",
+        "//patches:rules_go-nogo-facts-decoder.patch",
+        "//patches:rules_go-nogo-no-nolint.patch",
+        "//patches:rules_go-nogo-vet-files.patch",
     ],
     version = "0.65.0",
 )
@@ -71,10 +89,23 @@ oci.pull(
 )
 
 # The nats-2.10 row: the test server of packages/envoy-client/test/nats-server.ts, which
-# //packages/envoy-client:bun_test starts.
+# //packages/envoy-client:bun_test and //packages/claude-envoy:bun_test and :bun_test_alone start,
+# and testnats.LegacyImage, which //packages/envoy/internal/bus:bus_natslive_test starts.
 oci.pull(
     name = "ci_nats_2_10",
     digest = "sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+
+# The nats-2.15.4 row: testnats.Image, the scratch image, which the natslive tests of
+# packages/envoy start (packages/envoy/internal/testnats/image.go).
+oci.pull(
+    name = "ci_nats_2_15_4",
+    digest = "sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d",
     image = "ghcr.io/cybermonklabs/legion/ci",
     platforms = [
         "linux/amd64",
@@ -95,8 +126,8 @@ oci.pull(
     ],
 )
 
-# The nats-2.15.4-alpine row: testnats.HubImage, the NATS server the event store's container tests
-# start.
+# The nats-2.15.4-alpine row: testnats.HubImage, the clustered hub's server, which the natslive
+# tests of packages/envoy start, and the NATS server the event store's container tests start.
 oci.pull(
     name = "ci_nats_2_15_4_alpine",
     digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
@@ -129,9 +160,12 @@ use_repo(
     "ci_nats_2_10",
     "ci_nats_2_10_linux_amd64",
     "ci_nats_2_10_linux_arm64_v8",
+    "ci_nats_2_15_4",
     "ci_nats_2_15_4_alpine",
     "ci_nats_2_15_4_alpine_linux_amd64",
     "ci_nats_2_15_4_alpine_linux_arm64_v8",
+    "ci_nats_2_15_4_linux_amd64",
+    "ci_nats_2_15_4_linux_arm64_v8",
     "ci_pgvector_textsearch",
     "ci_pgvector_textsearch_linux_amd64",
     "ci_pgvector_textsearch_linux_arm64",
@@ -177,6 +211,22 @@ ci_tools_archive(
     ci_tools = "//:.github/ci-tools.yaml",
     row = "nats-server-2.10.29-aarch64",
     strip_prefix = "nats-server-v{version}-linux-arm64",
+)
+
+# The exporter the NATS chart 2.15.1 runs by default, which gcp:ClusteredNatsHub's live tests run
+# (bazel/tools/defs.bzl's clustered_hub tool); the tarball holds the binary at its top.
+ci_tools_archive(
+    name = "prometheus_nats_exporter_linux_amd64",
+    build_file_content = 'exports_files(["prometheus-nats-exporter"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "prometheus-nats-exporter",
+)
+
+ci_tools_archive(
+    name = "prometheus_nats_exporter_linux_arm64",
+    build_file_content = 'exports_files(["prometheus-nats-exporter"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "prometheus-nats-exporter-aarch64",
 )
 
 ci_tools_archive(
@@ -356,6 +406,60 @@ ci_tools_archive(
     row = "quint-evaluator-aarch64",
 )
 
+# Apalache, whose jar the formal models' TLC runs and whose server the models command starts, laid
+# out as Quint looks for it, apalache-dist-<version>/apalache (bazel/tools:model_quint_home puts it
+# in QUINT_HOME beside the evaluator). One release for both CPUs: the JVM runs it.
+ci_tools_archive(
+    name = "apalache_linux_amd64",
+    build_file_content = 'filegroup(name = "dist", srcs = glob(["apalache-dist-{version}/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    output = "apalache-dist-{version}",
+    row = "apalache",
+)
+
+ci_tools_archive(
+    name = "apalache_linux_arm64",
+    build_file_content = 'filegroup(name = "dist", srcs = glob(["apalache-dist-{version}/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    output = "apalache-dist-{version}",
+    row = "apalache",
+)
+
+# Temurin's Java runtime for TLC and Apalache; release, the file at its top, names JAVA_HOME
+# (bazel/tools/defs.bzl's model_tools tool). The tarball's top directory carries the release's build
+# number beside the version.
+ci_tools_archive(
+    name = "temurin_jre_linux_amd64",
+    build_file_content = 'exports_files(["release"])\nfilegroup(name = "jre", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "temurin-jre",
+    strip_prefix = "jdk-{version}+2-jre",
+)
+
+ci_tools_archive(
+    name = "temurin_jre_linux_arm64",
+    build_file_content = 'exports_files(["release"])\nfilegroup(name = "jre", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "temurin-jre-aarch64",
+    strip_prefix = "jdk-{version}+2-jre",
+)
+
+ci_tools_archive(
+    name = "docker_compose_linux_amd64",
+    build_file_content = 'exports_files(["docker-compose"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "docker-compose",
+    row = "docker-compose",
+)
+
+ci_tools_archive(
+    name = "docker_compose_linux_arm64",
+    build_file_content = 'exports_files(["docker-compose"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "docker-compose",
+    row = "docker-compose-aarch64",
+)
+
 ci_tools_archive(
     name = "docker_compose_2_12_2_linux_amd64",
     build_file_content = 'exports_files(["docker-compose"])',
@@ -462,6 +566,67 @@ ci_tools_archive(
     strip_prefix = "pyyaml-{version}/lib",
 )
 
+# Pyflakes, the source distribution's pyflakes package: pure Python, so one repository serves both
+# CPUs. Its root, the directory of ci_tools_row.txt, is what LEGION_PYFLAKES names (bazel/tools/
+# defs.bzl's pyflakes tool).
+ci_tools_archive(
+    name = "pyflakes",
+    build_file_content = 'filegroup(name = "pyflakes", srcs = glob(["pyflakes/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "pyflakes",
+    strip_prefix = "pyflakes-{version}",
+)
+
+# Node.js whole: npm and npx are links from bin/ into lib/node_modules, so the tree is every file of
+# the archive, beside bin/node.
+ci_tools_archive(
+    name = "node_linux_amd64",
+    build_file_content = 'exports_files(["bin/node"])\nfilegroup(name = "tree", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "node",
+    strip_prefix = "node-v{version}-linux-x64",
+)
+
+ci_tools_archive(
+    name = "node_linux_arm64",
+    build_file_content = 'exports_files(["bin/node"])\nfilegroup(name = "tree", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "node-aarch64",
+    strip_prefix = "node-v{version}-linux-arm64",
+)
+
+ci_tools_archive(
+    name = "gh_linux_amd64",
+    build_file_content = 'exports_files(["bin/gh"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "gh",
+    strip_prefix = "gh_{version}_linux_amd64",
+)
+
+ci_tools_archive(
+    name = "gh_linux_arm64",
+    build_file_content = 'exports_files(["bin/gh"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "gh-aarch64",
+    strip_prefix = "gh_{version}_linux_arm64",
+)
+
+ci_tools_archive(
+    name = "yq_linux_amd64",
+    build_file_content = 'exports_files(["yq"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "yq",
+    row = "yq",
+)
+
+ci_tools_archive(
+    name = "yq_linux_arm64",
+    build_file_content = 'exports_files(["yq"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "yq",
+    row = "yq-aarch64",
+)
+
 # Oh My Pi, the build .omp-pin names, held to the worker image's ARG OMP_SHA256 as
 # .github/actions/install-omp holds it. The fork's only Linux archive is linux-x64.
 pinned_release_archive = use_repo_rule("//bazel:ci_tools.bzl", "pinned_release_archive")
@@ -516,10 +681,33 @@ npm_pinned_tarball(
     version = "{version}-linux-arm64",
 )
 
+# The source of the leak guard's push recorder: the strace archive
+# .github/actions/install-strace/source.json pins by URL and SHA-256, kept unextracted, which
+# //bazel/tools:prepush_strace builds with that directory's install.sh --archive. source.json is the
+# one pin: install.sh holds the archive to its size and SHA-256 again.
+source_manifest_archive = use_repo_rule("//bazel:ci_tools.bzl", "source_manifest_archive")
+
+source_manifest_archive(
+    name = "prepush_strace_source",
+    manifest = "//.github/actions/install-strace:source.json",
+    row = "prepush-strace",
+)
+
 # Go: the SDK of go.work's go line, and one version of each Go module for the four modules of the
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
+
+# go vet's analyzers on each compile of a package of the modules go vet covers (bazel/go/vet.bzl,
+# VET_MODULES). Every other Go package, external ones included, is analyzed only for the facts
+# the vetted packages import, as go vet does with a package's dependencies.
+go_sdk.nogo(
+    includes = [
+        "//packages/daemon:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
+    nogo = "//bazel/go:vet",
+)
 
 # The GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): the modules the
 # go.mod and go.sum files in `srcs` name, downloaded by a build action keyed on those files, in a
@@ -557,12 +745,38 @@ go_module_proxy_repository(
 )
 
 # The modules go-licenses links, as tools/pinned/go-licenses pins them: a tree of their own, which
-# //packages/envoy:merge_window_image hands its image build in place of a module proxy, so that
-# build reads no proxy.golang.org or sum.golang.org, and the shared tree every go-tool test holds
-# neither carries their zips nor changes its key when go-licenses is raised.
+# the image targets //packages/envoy:merge_window_image and //packages/envoy:smoke_image hand their
+# builds in place of a module proxy, so those builds read no proxy.golang.org or sum.golang.org,
+# and the shared tree every go-tool test holds neither carries their zips nor changes its key when
+# go-licenses is raised.
 go_module_proxy_repository(
     name = "go_module_proxy_go_licenses",
     srcs = ["@@//tools:pinned_go_licenses"],
+)
+
+# The modules a build of packages/envoy alone reads (GOWORK=off), which //packages/envoy:smoke_image
+# hands the listener image's `go mod download` in place of a module proxy: a tree of its own, a
+# fraction of the shared one, which also holds the other workspace modules'.
+go_module_proxy_repository(
+    name = "go_module_proxy_envoy",
+    srcs = [
+        "@@//packages/envoy:go.mod",
+        "@@//packages/envoy:go.sum",
+    ],
+)
+
+# The modules a build of packages/envoy/infra alone reads (GOWORK=off, with the envoy module its
+# replace names), which //packages/envoy/infra/host/heldportwrapper:heldport_image hands the
+# held-port wrapper's `go build` in place of a module proxy. The action also downloads the envoy
+# module's own, whose go.mod and go.sum the infra build reads through that replace.
+go_module_proxy_repository(
+    name = "go_module_proxy_envoy_infra",
+    srcs = [
+        "@@//packages/envoy:go.mod",
+        "@@//packages/envoy:go.sum",
+        "@@//packages/envoy/infra:go.mod",
+        "@@//packages/envoy/infra:go.sum",
+    ],
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
@@ -781,4 +995,28 @@ deb_package(
     name = "tmux",
     executables = {"tmux": "usr/bin/tmux"},
     package = "tmux",
+)
+
+# Ubuntu 24.04's tar and patch, the declared tools a cacheable test runs in place of the runner
+# image's copies, which differ between images (bazel/tools/defs.bzl).
+deb_package(
+    name = "tar",
+    executables = {"tar": "usr/bin/tar"},
+    package = "tar",
+)
+
+deb_package(
+    name = "patch",
+    executables = {"patch": "usr/bin/patch"},
+    package = "patch",
+)
+
+# The commits of the earlier Dispatch builds the two-build tests run beside this tree, as
+# @dispatch_build_pins//:pins.bzl's PINS, from packages/envoy/scripts/dispatch-build-pins.txt
+# (bazel/dispatch_pins.bzl), for the builds of packages/envoy/scripts/BUILD.bazel.
+dispatch_build_pins = use_repo_rule("//bazel:dispatch_pins.bzl", "dispatch_build_pins")
+
+dispatch_build_pins(
+    name = "dispatch_build_pins",
+    pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
 )

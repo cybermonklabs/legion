@@ -28,7 +28,8 @@
 # service tests and runners are manual and reached by the public service wrapper, not selected.
 # Each ci-inner test
 # - is tagged manual, so no wildcard builds or runs it apart from its wrapper;
-# - is in the data of at least one test that is not ci-inner, which runs it;
+# - is in the data of at least one test that is not ci-inner, which runs it, or, for a vet twin,
+#   of its package's vet sets (bazel/go/vet.bzl), which a go_vet_test builds;
 # - sets none of WRAPPER_ATTRS that a test holding it in its data does not: Bazel applies each
 #   only to the test it runs, or keys the run by it, and that test is the wrapper. A tag but
 #   ci-inner and manual, a list's or a dict's entry, and a size or timeout set at all, on the inner

@@ -1,0 +1,63 @@
+diff --git a/go/private/BUILD.sdk.bazel b/go/private/BUILD.sdk.bazel
+--- a/go/private/BUILD.sdk.bazel
++++ b/go/private/BUILD.sdk.bazel
+@@ -62,6 +62,7 @@
+     go_sdk_root_file = "ROOT",
+     goarch = "{goarch}",
+     goos = "{goos}",
++    license = "LICENSE",
+     package_list_srcs = [":srcs"],
+     version = "{version}",
+ )
+diff --git a/go/private/providers.bzl b/go/private/providers.bzl
+--- a/go/private/providers.bzl
++++ b/go/private/providers.bzl
+@@ -63,6 +63,7 @@
+         "tools": ("Depset of executable files in the SDK built for " +
+                   "the execution platform, excluding the go binary file"),
+         "go": "The go binary file",
++        "license": "The SDK's LICENSE file, the Go distribution's own (its root's LICENSE)",
+         "version": "The Go SDK version",
+     },
+ )
+diff --git a/go/private/rules/sdk.bzl b/go/private/rules/sdk.bzl
+--- a/go/private/rules/sdk.bzl
++++ b/go/private/rules/sdk.bzl
+@@ -43,6 +43,7 @@
+             srcs = depset(ctx.files.srcs),
+             tools = depset(ctx.files.tools),
+             go = ctx.executable.go,
++            license = ctx.file.license,
+             version = ctx.attr.version,
+         ),
+     ]
+@@ -110,6 +111,10 @@
+             cfg = "exec",
+             doc = "The go binary",
+         ),
++        "license": attr.label(
++            allow_single_file = True,
++            doc = "The SDK's LICENSE file, in no action's inputs: a target that copies it names it",
++        ),
+         "version": attr.string(
+             doc = "The version of the Go SDK.",
+         ),
+diff --git a/go/private/sdk_build_defs.bzl b/go/private/sdk_build_defs.bzl
+--- a/go/private/sdk_build_defs.bzl
++++ b/go/private/sdk_build_defs.bzl
+@@ -45,6 +45,7 @@
+         goos,
+         go_sdk_srcs = [":srcs"],
+         go_sdk_root_file,
++        license = None,
+         package_list_srcs,
+         version):
+     go_sdk(
+@@ -57,6 +58,7 @@
+         headers = [":headers"],
+         libs = [":libs"],
+         package_list = ":package_list",
++        license = license,
+         root_file = go_sdk_root_file,
+         tools = [":tools"],
+         version = version,

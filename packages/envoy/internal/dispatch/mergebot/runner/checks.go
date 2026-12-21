@@ -95,10 +95,20 @@ func legChecks(job string, host bool) []Check {
 			owed("service-settings", job, "Read the service's settings back", true, runnerServiceSettings),
 			owed("service-settings", job, "Check the service allows the tests' Dispatch processes", true, runnerServiceSettings))
 	}
+	if host {
+		checks = append(checks, setup(job, "Pull the test container images"))
+	}
+	checks = append(checks, owed("validate", job, "Validate this leg's selection", true, recorded("validate")))
+	if job == "test-x86_64" {
+		checks = append(checks, setup(job, "Lay out Oh My Pi from Bazel's repository"))
+	}
 	checks = append(checks,
-		owed("validate", job, "Validate this leg's selection", true, recorded("validate")),
 		owed("prepare", job, "Prepare this leg's tests", true, runnerPrepare),
-		owed("service", job, "Write and freeze this leg's runtime.bazelrc", true, recorded("service")),
+		owed("service", job, "Write and freeze this leg's runtime.bazelrc", true, recorded("service")))
+	if host {
+		checks = append(checks, setup(job, "Wait for the test container images"))
+	}
+	checks = append(checks,
 		notNeeded("held", job, "Start no tests for a group the queue no longer holds", heldReason, true),
 		owed("tests", job, "Run this leg's ordinary bazel test", true, runnerTests),
 		owed("evidence", job, "Keep the ordinary run's evidence", true, recorded("evidence")),
@@ -116,7 +126,8 @@ func legChecks(job string, host bool) []Check {
 // what the part needs.
 func legSetup(job string) []Check {
 	return []Check{
-		setup(job, "uses actions/checkout"),
+		setup(job, "Download the targets job's checkout"),
+		setup(job, "Check out this run's commit from the targets job's checkout"),
 		notNeeded("held", job, "Stop when the queue no longer holds this run's group", heldReason, true),
 		setup(job, "Fetch HEAD's and main's history, without their files"),
 		setup(job, "Download this run's selection"),
@@ -135,6 +146,8 @@ var RequiredChecks = func() []Check {
 		notNeeded("setup", "targets", "Record dispatch inputs", dispatchOnlyReason, true),
 		notNeeded("setup", "targets", "Keep dispatch inputs", dispatchOnlyReason, true),
 		notNeeded("held", "targets", "Stop when the queue no longer holds this run's group", heldReason, true),
+		setup("targets", "Pack this checkout's repository for the legs"),
+		setup("targets", "Keep this checkout's repository for the legs"),
 		owed("base", "targets", "Find the commit this run's change is measured against", true, recorded("base")),
 		notNeeded("changelog", "targets", "Warn about added changelog fragments", pullRequestOnlyReason, false),
 		setup("targets", "Set up Bazel and bazel-diff"),
@@ -155,11 +168,6 @@ var RequiredChecks = func() []Check {
 	checks = append(checks, legSetup("test-arm64")...)
 	for _, step := range []string{
 		"Read the Go version go.work names",
-		"uses actions/cache/restore go-daemon-",
-		"Make the module cache writable for the go-envoy-test restore",
-		"uses actions/cache/restore go-envoy-test-",
-		"Make the module cache writable for the go-envoy-race restore",
-		"uses actions/cache/restore go-envoy-race-",
 		"Make the module cache writable for the go-envoy-infra restore",
 		"uses actions/cache/restore go-envoy-infra-",
 		"uses actions/cache/restore elan-",
@@ -170,7 +178,7 @@ var RequiredChecks = func() []Check {
 		"uses ./.github/actions/install-crane",
 		"uses ./.github/actions/install-elan",
 		"uses ./.github/actions/install-model-tools",
-		"Pull the test container images",
+		"Shadow the runner's copies of the declared tools for cacheable tests",
 		"Set up Bazel",
 		"Read whether this leg runs a test that reads the build graph",
 		"Write the build graph for this leg's tests that read it",
@@ -184,40 +192,33 @@ var RequiredChecks = func() []Check {
 
 	checks = append(checks, legSetup("test-x86_64")...)
 	for _, step := range []string{
+		"uses ./.github/actions/worker-image-cache",
 		"Read the Go version go.work names",
 		"uses actions/cache/restore go-daemon-",
 		"Make the module cache writable for the go-envoy-test restore",
 		"uses actions/cache/restore go-envoy-test-",
 		"Make the module cache writable for the go-envoy-infra restore",
 		"uses actions/cache/restore go-envoy-infra-",
-		"uses actions/cache/restore go-envoy-darwin-vet-",
-		"Point the darwin vet at its build cache",
 	} {
 		checks = append(checks, setup("test-x86_64", step))
 	}
 	checks = append(checks,
 		owed("prepare", "test-x86_64", "Resolve the earlier Dispatch builds", true, runnerPrepare))
 	for _, step := range []string{
-		"uses actions/cache/restore dispatch-previous-build- #retry-rollback",
-		"Keep the restored rollback build apart from the previous release",
 		"uses actions/cache/restore dispatch-previous-build-",
 		"uses actions/cache/restore dispatch-first-rollout-build-",
-		"uses actions/cache/restore dispatch-base-build-",
-		"uses actions/cache/restore dispatch-rank-first-build-",
 		"uses ./.github/actions/setup-bun",
 		"uses actions/setup-node",
 		"uses ./.github/actions/install-jj",
 		"uses ./.github/actions/install-tmux",
 		"uses ./.github/actions/install-uv",
 		"uses ./.github/actions/install-changie",
-		"uses ./.github/actions/install-helm",
 		"uses ./.github/actions/install-pulumi",
 		"uses ./.github/actions/install-docker-plugin #docker-plugin",
 		"Hand the live tests the docker provider plugin",
 		"Generate en_US.UTF-8 where the runner lacks it",
 		"uses docker/setup-buildx-action",
-		"Pull the test container images",
-		"Install the prepush strace recorder",
+		"Shadow the runner's copies of the declared tools for cacheable tests",
 		"Set up Bazel",
 		"Read whether this leg runs a test that reads the build graph",
 		"Write the build graph for this leg's tests that read it",

@@ -1,14 +1,17 @@
-// golangci-lint, which tools/quality's report and .github/scripts/dispatch-boundary.sh build with
+// golangci-lint, which tools/quality's report builds with
 // `go build github.com/golangci/golangci-lint/v2/cmd/golangci-lint` here (GOWORK=off: no Go
 // workspace of the repository lists this module), with the toolchain of the code it lints, whose
 // Go version a release binary's own may be below. The tool directive's module is this module's one
 // requirement of its own, so the versions below are golangci-lint's own go.mod's, as `go install`
 // builds it, and the build reads no list of versions from the module proxy: `go install
 // <package>@<version>` loads the newest release's go.mod, and fails while a release is on the
-// proxy and not yet in the checksum database. Both builds refuse a release other than
-// tools/quality/internal/tools/golangci.go#GolangciVersion. To raise golangci-lint, run
+// proxy and not yet in the checksum database. The build refuses a release other than
+// tools/quality/internal/tools/golangci.go#GolangciVersion, as dispatch-modules prove refuses the
+// golangci_lint Bazel tool that .github/scripts/dispatch-boundary.sh runs, built from
+// bazel/tools/golangci-lint-module at the same release. To raise golangci-lint, run
 // `GOWORK=off go get -tool github.com/golangci/golangci-lint/v2/cmd/golangci-lint@<v>` and
-// `GOWORK=off go mod tidy` here, and move GolangciVersion with it.
+// `GOWORK=off go mod tidy` here and in bazel/tools/golangci-lint-module, and move GolangciVersion
+// with them.
 module github.com/sjawhar/legion/tools/pinned/golangci-lint
 
 go 1.26.0

@@ -40,6 +40,7 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
+    tools = ["node"],
 )
 
 # Job test-arm64: the graph_items scripts' typecheck (`bunx tsc --noEmit -p scripts/owner-proxy`
@@ -58,6 +59,7 @@ bun_script_test(
         "//packages/test-fixtures:srcs",
     ],
     directory = "",
+    tools = ["node"],
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).

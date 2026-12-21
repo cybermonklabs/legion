@@ -396,16 +396,18 @@ printf 'PASS: %s\n' 'a start keeps a staging file younger than a minute and dele
 # over it. A deployer killed there by SIGKILL, which no trap sees, leaves that file: git ignores
 # exactly that name (packages/envoy/.gitignore), and the next start removes it after a minute, and
 # nothing else in the directory. A TERM exits the deployer and its EXIT trap removes the file.
-# Under Bazel this harness runs in a copy of its declared files (bazel/sh/harness.sh), which no git
-# repository holds, so git reads the checkout's ignore rules: the checkout is where the runfiles'
-# .bazelversion links to, as bazel/sh/checkout.sh finds it, and the target declares both .gitignore
-# files that hold rules for the directory.
-if [[ -n ${TEST_SRCDIR:-} ]]; then
-  pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || fail 'no .bazelversion runfile: the target holds //:bazel_pins'
-  repo_root=$(dirname "$pins")
-else
-  repo_root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
-fi
+# git reads the ignore rules of a scratch repository that holds the two .gitignore files whose rules
+# reach that directory, the target's data, at their own paths, and no global or system
+# configuration: under Bazel this harness runs in a copy of its declared files
+# (bazel/sh/harness.sh), which no git repository holds, and a read of the checkout's would read
+# that checkout's .git/info/exclude, which no target declares.
+tree=$(cd "$(dirname "$0")/../../../.." && pwd)
+rules="$root/ignore-rules"
+mkdir -p "$rules/packages/envoy"
+cp "$tree/.gitignore" "$rules/.gitignore"
+cp "$tree/packages/envoy/.gitignore" "$rules/packages/envoy/.gitignore"
+rules_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$rules" "$@"; }
+rules_git init -q
 fresh_env
 AUTODEPLOY_TEST_KILL_AT_ENV_MV=1 deploy_once >/dev/null 2>&1 || true
 read -r _ staged staged_mode < <(grep '^mv-source ' "$argv" | head -n 1) ||
@@ -414,9 +416,9 @@ read -r _ staged staged_mode < <(grep '^mv-source ' "$argv" | head -n 1) ||
   fail "the deployer staged the env file's new contents at $staged, not $compose/.env.stage.XXXXXX"
 [[ "$staged_mode" == 600 ]] || fail "the staging file's mode was $staged_mode, want 600"
 [[ -f "$staged" ]] || fail 'UNKNOWN: a deployer killed by SIGKILL at its rename left no staging file, so the sweep was not judged'
-git -C "$repo_root" check-ignore -q "packages/envoy/deploy/compose/$(basename "$staged")" ||
+rules_git check-ignore -q "packages/envoy/deploy/compose/$(basename "$staged")" ||
   fail "git does not ignore the staging file a killed deployer leaves ($(basename "$staged"))"
-if git -C "$repo_root" check-ignore -q packages/envoy/deploy/compose/env.stage.keep; then
+if rules_git check-ignore -q packages/envoy/deploy/compose/env.stage.keep; then
   fail 'git ignores more than the staging prefix (env.stage.keep)'
 fi
 printf 'keep\n' >"$compose/env.stage.keep"
@@ -523,20 +525,20 @@ printf 'PASS: %s\n' 'a deploy with BACKUPS on another filesystem than the env fi
 
 # The deployer reads only through `docker compose config --format json`, so it runs on Compose
 # releases that lack `config --environment` (before 2.28): a good deploy lands through Compose
-# 2.12.2, the oldest release measured, the release binary taken by digest out of this repository's
-# copy of the image that ships it (compose-2.12.2_test.sh). A wrapper is the `docker` that hands
-# `compose ...` to it, and counts the calls, so the row cannot pass on another Compose.
+# 2.12.2, the oldest release measured, the declared release binary (compose-2.12.2_test.sh). A
+# wrapper is the `docker` that hands `compose ...` to it, with docker_direct's DOCKER_HOST, and
+# counts the calls, so the row cannot pass on another Compose.
 # shellcheck source=SCRIPTDIR/compose-2.12.2_test.sh
 . "$(dirname "$0")/compose-2.12.2_test.sh"
 compose_2_12="$root/docker-compose-2.12.2"
-take_compose_2_12 "$real_docker" "$compose_2_12" ||
-  fail 'UNKNOWN: could not take Compose 2.12.2 out of its image, so the oldest release was not judged'
+take_compose_2_12 "$compose_2_12" ||
+  fail 'UNKNOWN: could not take the declared Compose 2.12.2, so the oldest release was not judged'
 cat >"$root/docker-2.12" <<EOF
 #!/usr/bin/env bash
-[[ "\$1" == compose ]] || exec "$real_docker" "\$@"
+[[ "\$1" == compose ]] || { printf 'docker-2.12 runs compose alone, not: %s\n' "\$*" >&2; exit 1; }
 shift
 printf '%s\n' "\$*" >>"$root/compose-2.12.calls"
-exec "$compose_2_12" "\$@"
+DOCKER_HOST="unix://$root/no-daemon.sock" exec "$compose_2_12" "\$@"
 EOF
 chmod +x "$root/docker-2.12"
 [[ "$("$root/docker-2.12" compose version --short)" == 2.12.2 ]] || fail 'UNKNOWN: the Compose 2.12.2 wrapper does not run 2.12.2'
@@ -547,6 +549,6 @@ good_deploy 'a deploy through Compose 2.12.2'
 unset test_real_docker
 [[ $(grep -c ' config ' "$root/compose-2.12.calls") -ge 2 ]] ||
   fail "UNKNOWN: Compose 2.12.2 served $(grep -c ' config ' "$root/compose-2.12.calls") config reads, want the one of the tag and the schema record, and the settings'"
-printf 'PASS: %s\n' 'a good deploy lands through Compose 2.12.2, taken by digest out of its image'
+printf 'PASS: %s\n' 'a good deploy lands through Compose 2.12.2, the declared release binary'
 }
 

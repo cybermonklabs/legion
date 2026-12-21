@@ -45,6 +45,7 @@ filegroup(
 bun_script_test(
     name = "typecheck",
     data = [":typecheck_files"],
+    tools = ["node"],
 )
 
 # The sources a package that imports @legion/cipher-client reads: the modules and test helpers

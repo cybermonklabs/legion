@@ -6,7 +6,8 @@
 # It fails unless:
 # - each program the tool puts on PATH is what PATH answers for its name, and that is a runfile of
 #   this test: a program of that name first on the PATH the test was given (a host go, a planted
-#   one that exits 1) answers nothing;
+#   one that exits 1) answers nothing; so is each name .github/scripts/undeclared-tools.txt gives
+#   the tool, the names a host leg refuses until a test declares it;
 # - the program runs, and prints the release its row file (the repository's ci_tools_row.txt,
 #   `<name> <version> <digest>`) names, exactly: a version that is a prefix of the printed one
 #   (3.20.2 of 3.20.20, or of 3.20.2-rc.1) does not match. Oh My Pi alone is compared by its
@@ -19,6 +20,12 @@
 # - a variable the tool sets names that same runfile (LEGION_TEST_OMP for omp);
 # - for pyyaml: PYTHONPATH names a runfile directory, and python3 imports yaml from it, at the
 #   release its row file names, whether or not the host holds a yaml of its own;
+# - for node: npm and npx are runfiles PATH answers too, links into the declared tree, and each
+#   prints the release of the npm that tree holds (its lib/node_modules/npm/package.json), read by
+#   the declared node;
+# - for pyflakes: pyflakes is the declared wrapper, LEGION_PYFLAKES names a runfile directory, the
+#   pyflakes python3 imports there comes from it, and pyflakes reports an unused import on its
+#   standard input and passes a clean module, as actionlint hands it a `shell: python` step;
 # - for go: go is the release go.work's go line names, its modules come from the declared tree
 #   (GOPROXY=file://...), every module of the workspace and the nats-server releases
 #   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
@@ -26,8 +33,24 @@
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
+# - for clustered_hub: each CLUSTERED_HUB_<program> is a runfile; helm, nats-server and the
+#   exporter print the releases their row files (the second to fourth arguments) pin, and the
+#   reloader, which nack publishes no binary of, the release its go.mod (the fifth) pins;
+# - for model_tools: QUINT, QUINT_HOME, JAVA_HOME and the row variables name runfiles; Quint and
+#   Java print the releases their rows pin, and QUINT_HOME holds the evaluator and Apalache's jar at
+#   the versions their rows pin, where Quint and the models command look for them;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
+# - for go_licenses: GO_LICENSES is a runfile that runs, and its build information names the
+#   release of github.com/google/go-licenses/v2 its go.mod (the second argument) pins, since
+#   go-licenses prints no version;
+# - for golangci_lint: golangci-lint is the declared runfile, and `version --short` prints the
+#   release its go.mod (the second argument) pins;
+# - for shfmt: shfmt is the declared runfile, SOURCE_SCAN_SHFMT names it, and `--version` prints
+#   the release of mvdan.cc/sh/v3 its go.mod (the second argument) pins;
+# - for prepush_strace: LEGION_PREPUSH_STRACE is a runfile that prints the version its source.json
+#   (the second argument) pins, and that records the execve of a trivial run with the push rig's
+#   own flags (prepush_rig_test.go's prepushRecorderArgs);
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
 #   runs the command it was given.
 # For source_tree and source_tree_git it fails unless LEGION_TEST_CHECKOUT is
@@ -45,8 +68,10 @@ fail() {
   exit 1
 }
 
+# The row file a tool's control takes second; a tool built from its module takes its go.mod there,
+# and the push recorder its source.json.
 version=
-if [ "$#" -ge 2 ]; then
+if [ "$#" -ge 2 ] && [[ $2 != */go.mod && $2 != */source.json ]]; then
   read -r _ version _ <"$runfiles/$2" || fail "cannot read the row file $2"
   [ -n "$version" ] || fail "the row file $2 names no version"
 fi
@@ -92,15 +117,28 @@ names() {
   [ "$value" = "$found" ] || fail "$1 is '$value', not $found"
 }
 
+# Each name .github/scripts/undeclared-tools.txt gives this tool, which a host leg refuses until a
+# test declares the tool, is a program of the tool: PATH answers it with a runfile.
+refused=0
+while read -r name owner; do
+  case $name in '' | '#'*) continue ;; esac
+  [ "$owner" = "$tool" ] || continue
+  declared "$name" >/dev/null
+  refused=$((refused + 1))
+done <.github/scripts/undeclared-tools.txt
+echo "tools.test.sh $tool: PATH answers each of the $refused names undeclared-tools.txt gives it with a runfile"
+
 release=$version
 case $tool in
   actionlint) declared actionlint >/dev/null && prints "$release" actionlint -version ;;
   bazel) declared bazel >/dev/null && prints "$release" bazel --version ;;
   changie) declared changie >/dev/null && prints "$release" changie --version ;;
   crane) declared crane >/dev/null && prints "$release" crane version ;;
-  docker_compose_2_12_2)
-    case ${DOCKER_COMPOSE_2_12_2:-} in "$runfiles"/*) ;; *) fail "DOCKER_COMPOSE_2_12_2 is '${DOCKER_COMPOSE_2_12_2:-}', which is no runfile" ;; esac
-    prints "$release" "$DOCKER_COMPOSE_2_12_2" version --short
+  docker_compose | docker_compose_2_12_2)
+    variable=DOCKER_COMPOSE${tool#docker_compose}
+    variable=${variable^^}
+    case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
+    prints "$release" "${!variable}" version --short
     ;;
   lean)
     declared lean >/dev/null && declared lake >/dev/null
@@ -115,9 +153,20 @@ case $tool in
     names LEGION_TEST_CODEX codex
     prints "$release" codex --version
     ;;
+  gh) declared gh >/dev/null && prints "$release" gh --version ;;
   helm) declared helm >/dev/null && prints "v$release" helm version --short ;;
   jj) declared jj >/dev/null && prints --commit "$release" jj --version ;;
   jq) declared jq >/dev/null && prints "$release" jq --version ;;
+  node)
+    npm_link=$(declared npm) || exit 1
+    declared node >/dev/null && declared npx >/dev/null
+    prints "v$release" node --version
+    # npm and npx are links into the tree's lib/node_modules, which the declared node runs.
+    npm_release=$(node -p 'require(process.argv[1]).version' "${npm_link%/bin/npm}/lib/node_modules/npm/package.json") ||
+      fail "the declared node could not read lib/node_modules/npm/package.json of the tree $npm_link is in"
+    prints "$npm_release" npm --version
+    prints "$npm_release" npx --version
+    ;;
   omp)
     names LEGION_TEST_OMP omp
     # The fork prints the upstream release it is built from: omp/18.18.6 for 18.18.6-sami.<date>.
@@ -127,6 +176,20 @@ case $tool in
     declared pulumi >/dev/null
     export PULUMI_SKIP_UPDATE_CHECK=true
     prints "v$release" pulumi version
+    ;;
+  pyflakes)
+    declared pyflakes >/dev/null
+    case ${LEGION_PYFLAKES:-} in "$runfiles"/*) ;; *) fail "LEGION_PYFLAKES is '${LEGION_PYFLAKES:-}', which is no runfile directory" ;; esac
+    prints "$release" pyflakes --version
+    # The import as the wrapper makes it, with the host's site directories after LEGION_PYFLAKES.
+    file=$(PYTHONPATH="$LEGION_PYFLAKES" python3 -c 'import pyflakes; print(pyflakes.__file__)') || fail "python3 could not import pyflakes from LEGION_PYFLAKES=$LEGION_PYFLAKES"
+    case $file in "$LEGION_PYFLAKES"/pyflakes/*) ;; *) fail "python3 imported pyflakes from $file, outside LEGION_PYFLAKES=$LEGION_PYFLAKES" ;; esac
+    if reported=$(printf 'import os\n' | pyflakes 2>&1); then
+      fail "pyflakes passed a module whose one import is unused"
+    fi
+    [[ $reported == *"'os' imported but unused"* ]] || fail "pyflakes reported '$reported' for a module whose one import is unused"
+    printf 'import os\nprint(os.sep)\n' | pyflakes >/dev/null 2>&1 || fail "pyflakes refused a module with no fault"
+    echo "tools.test.sh $tool: pyflakes $release from $file reports '$reported'"
     ;;
   pyyaml)
     case ${PYTHONPATH:-} in "$runfiles"/*) ;; *) fail "PYTHONPATH is '${PYTHONPATH:-}', which is no runfile directory" ;; esac
@@ -177,6 +240,24 @@ case $tool in
     [ "$panes" = "control sleep" ] || fail "the server's panes are '$panes', not the one session running sleep"
     echo "tools.test.sh $tool: a detached session runs its command: $panes"
     ;;
+  tar)
+    # Ubuntu's 1.35, which archives and lists a file with the package's own libraries.
+    declared tar >/dev/null
+    prints 1.35 tar --version
+    mkdir -p "$TEST_TMPDIR/tar/in" && printf 'pinned\n' >"$TEST_TMPDIR/tar/in/file"
+    tar -C "$TEST_TMPDIR/tar" -czf "$TEST_TMPDIR/tar/archive.tgz" in || fail "tar could not archive"
+    listed=$(tar -tzf "$TEST_TMPDIR/tar/archive.tgz") || fail "tar could not list"
+    [ "$listed" = "$(printf 'in/\nin/file')" ] || fail "tar listed '$listed'"
+    ;;
+  patch)
+    # Ubuntu's 2.7.6, which applies a unified diff.
+    declared patch >/dev/null
+    prints 2.7.6 patch --version
+    printf 'one\ntwo\n' >"$TEST_TMPDIR/file"
+    printf -- '--- file\n+++ file\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n' >"$TEST_TMPDIR/change.diff"
+    (cd "$TEST_TMPDIR" && patch -s -p0 <change.diff) || fail "patch could not apply a diff"
+    [ "$(cat "$TEST_TMPDIR/file")" = "$(printf 'one\nthree')" ] || fail "patch left '$(cat "$TEST_TMPDIR/file")'"
+    ;;
   uv)
     names LEGION_TEST_UV uv
     prints "$release" uv --version
@@ -191,6 +272,7 @@ case $tool in
     [[ $out =~ ^[0-9]{8}\.[0-9]{6}\.[0-9]+$ ]] || fail "watchman --version printed '$out', which is no YYYYMMDD.HHMMSS.N stamp"
     echo "tools.test.sh $tool: $found is the sha256 its row pins, $got, and watchman --version printed: $out"
     ;;
+  yq) declared yq >/dev/null && prints "$release" yq --version ;;
   nats_servers)
     for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_4; do
       server=${!variable:-}
@@ -230,6 +312,35 @@ case $tool in
       [ -z "$changed" ] || fail "the tree has changes its commit does not hold: $changed"
     fi
     echo "tools.test.sh $tool: the tree holds the $(printf '%s\n' "$want" | wc -l) declared files as real files, and checkout.sh runs there"
+    ;;
+  clustered_hub)
+    [ "$#" -ge 5 ] || fail "want the helm, nats-server and exporter row files and the reloader's go.mod"
+    for variable in CLUSTERED_HUB_HELM CLUSTERED_HUB_NATS_SERVER CLUSTERED_HUB_EXPORTER CLUSTERED_HUB_RELOADER; do
+      case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
+    done
+    read -r _ nats_server _ <"$runfiles/$3" || fail "cannot read the row file $3"
+    read -r _ exporter _ <"$runfiles/$4" || fail "cannot read the row file $4"
+    reloader=$(sed -n 's|^[[:space:]]*github\.com/nats-io/nack v\([^[:space:]]*\).*|\1|p' "$runfiles/$5")
+    [ -n "$reloader" ] || fail "$5 pins no github.com/nats-io/nack"
+    prints "v$release" "$CLUSTERED_HUB_HELM" version --short
+    prints "v$nats_server" "$CLUSTERED_HUB_NATS_SERVER" --version
+    prints "$exporter" "$CLUSTERED_HUB_EXPORTER" -version
+    prints "$reloader" "$CLUSTERED_HUB_RELOADER" -version
+    ;;
+  model_tools)
+    [ "$#" -ge 5 ] || fail "want the quint, evaluator, Apalache and Temurin row files"
+    for variable in QUINT QUINT_HOME JAVA_HOME QUINT_ROW QUINT_EVALUATOR_ROW APALACHE_ROW; do
+      case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
+    done
+    names QUINT quint
+    read -r _ evaluator _ <"$runfiles/$3" || fail "cannot read the evaluator row file $3"
+    read -r _ apalache _ <"$runfiles/$4" || fail "cannot read the Apalache row file $4"
+    read -r _ java _ <"$runfiles/$5" || fail "cannot read the Temurin row file $5"
+    prints "$release" quint --version
+    [ -x "$QUINT_HOME/rust-evaluator-v$evaluator/quint_evaluator" ] || fail "QUINT_HOME holds no executable rust-evaluator-v$evaluator/quint_evaluator"
+    [ -f "$QUINT_HOME/apalache-dist-$apalache/apalache/lib/apalache.jar" ] || fail "QUINT_HOME holds no apalache-dist-$apalache/apalache/lib/apalache.jar"
+    [ -x "$QUINT_HOME/apalache-dist-$apalache/apalache/bin/apalache-mc" ] || fail "QUINT_HOME holds no executable apalache-dist-$apalache/apalache/bin/apalache-mc"
+    prints "$java" "$JAVA_HOME/bin/java" -version
     ;;
   go)
     declared go >/dev/null
@@ -271,6 +382,56 @@ case $tool in
     [ "$listed" = unformatted.go ] || fail "gofmt -l listed '$listed', want unformatted.go alone"
     echo "tools.test.sh $tool: gofmt -l lists the unformatted file alone"
     ;;
+  go_licenses)
+    [ "$#" -ge 2 ] || fail "want the go.mod go-licenses is built from"
+    case ${GO_LICENSES:-} in "$runfiles"/*) ;; *) fail "GO_LICENSES is '${GO_LICENSES:-}', which is no runfile" ;; esac
+    pinned=$(sed -n 's|^[[:space:]]*github\.com/google/go-licenses/v2 \(v[^[:space:]]*\).*|\1|p' "$runfiles/$2")
+    [ -n "$pinned" ] || fail "$2 pins no github.com/google/go-licenses/v2"
+    # The build information `go version -m` reads: a line `mod <module> <version> [<sum>]` for the
+    # module the binary's main package is in, or `dep <module> <version> <sum>` for one it links,
+    # as scripts/go-third-party-notices.sh reads it. go-licenses has no version command.
+    line=$(printf '(mod|dep)\tgithub\\.com/google/go-licenses/v2\t%s(\t|$)' "${pinned//./\\.}")
+    grep -aqE "$line" "$GO_LICENSES" ||
+      fail "$GO_LICENSES links no github.com/google/go-licenses/v2 $pinned, the release $2 pins"
+    # `help`, not --help: main's flag.Parse takes --help and prints klog's flags alone.
+    out=$("$GO_LICENSES" help 2>&1) || fail "$GO_LICENSES help exited $?: $out"
+    case $out in
+      *report*) echo "tools.test.sh $tool: go-licenses $pinned runs: $out" ;;
+      *) fail "$GO_LICENSES help names no report command: $out" ;;
+    esac
+    ;;
+  golangci_lint)
+    [ "$#" -ge 2 ] || fail "want the go.mod golangci-lint is built from"
+    declared golangci-lint >/dev/null
+    pinned=$(sed -n 's|^[[:space:]]*github\.com/golangci/golangci-lint/v2 v\([^[:space:]]*\).*|\1|p' "$runfiles/$2")
+    [ -n "$pinned" ] || fail "$2 pins no github.com/golangci/golangci-lint/v2"
+    prints "$pinned" golangci-lint version --short
+    ;;
+  shfmt)
+    [ "$#" -ge 2 ] || fail "want the go.mod shfmt is built from"
+    names SOURCE_SCAN_SHFMT shfmt
+    pinned=$(sed -n 's|^[[:space:]]*mvdan\.cc/sh/v3 \(v[^[:space:]]*\).*|\1|p' "$runfiles/$2")
+    [ -n "$pinned" ] || fail "$2 pins no mvdan.cc/sh/v3"
+    prints "$pinned" shfmt --version
+    ;;
+  prepush_strace)
+    [ "$#" -ge 2 ] || fail "want the source.json the recorder is built from"
+    recorder=${LEGION_PREPUSH_STRACE:-}
+    case $recorder in "$runfiles"/*) ;; *) fail "LEGION_PREPUSH_STRACE is '$recorder', which is no runfile" ;; esac
+    pinned=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$runfiles/$2")
+    [ -n "$pinned" ] || fail "$2 pins no version"
+    prints "$pinned" "$recorder" -V
+    # The rig's flags over sh running true: the trace holds the execve of /bin/true, which sh makes
+    # after the recorder starts it, so the recorder follows a child as a push's checks need.
+    trace=$TEST_TMPDIR/control.trace
+    out=$("$recorder" -f -qq -v -e trace=execve -e signal=none -s 65535 -o "$trace" /bin/sh -c '/bin/true; exit 0' 2>&1) ||
+      fail "the recorder could not trace /bin/sh -c '/bin/true; exit 0': $out"
+    grep -q '^[0-9]\+ \+execve("/bin/true", \["/bin/true"\]' "$trace" ||
+      fail "the trace holds no execve of /bin/true by sh's child: $(cat "$trace")"
+    echo "tools.test.sh $tool: the recorder traced sh's child: $(grep -c execve "$trace") execve lines"
+    ;;
+  # Their control is the names above: bun; the PostgreSQL clients; the server's programs.
+  bun | postgresql | postgresql_server) ;;
   *) fail "no control for this tool" ;;
 esac
 echo "tools.test.sh $tool: passed"

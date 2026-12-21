@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
@@ -91,6 +91,7 @@ bun_script_test(
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tools = ["node"],
 )
 
 # Job test-arm64: the build (`bun run build`).
@@ -102,18 +103,13 @@ bun_script_test(
     ],
 )
 
-# The session-stall suites, one target each. They run against real stacks the test files start
-# (test/envoy-stack.ts, test/dispatch-stack.ts, test/ci-results-stack.ts), from the Go programs
-# Bazel builds once for them, //packages/envoy:envoy_stack_binaries, which each holds in its data:
-# the leg that runs them builds the bundle before any test and names its copy in
-# LEGION_ENVOY_STACK_BIN, which each inherits (.github/scripts/ci-leg.sh prepare), so none runs
-# the host go. No suite reads the bundle in its own copy of the tree, so the runner copies none of
-# its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's runfile, which
-# bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in the data for the
-# test's key. Each runs outside the sandbox, so the natsd of every stack on the runner claims its
-# loopback address in the one claim directory under /tmp (packages/envoy/internal/testport), which
-# a sandbox's own /tmp would hide from the others; the Dispatch stack reads the leg's Postgres
-# service through DISPATCH_TEST_DATABASE_URL, which the macros give each external target.
+# The session-stall suites and the live suites below, one target each. They run against real
+# stacks the test files start (test/envoy-stack.ts, test/dispatch-stack.ts,
+# test/ci-results-stack.ts), from the Go programs Bazel builds once for them,
+# //packages/envoy:envoy_stack_binaries, which each holds in its data, so none runs the host go. No
+# suite reads the bundle in its own copy of the tree, so the runner copies none of its binaries
+# there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's runfile, which bazel/bun/runner.sh
+# then leaves out of $TEST_TMPDIR/ws, and the bundle stays in the data for the test's key.
 _STALL_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
 
 _STALL_ENV = {
@@ -122,10 +118,21 @@ _STALL_ENV = {
     "LEGION_E2E_ENVOY_STACK": "1",
 }
 
-_STALL_TAGS = [
-    "no-sandbox",
-    "requires-network",
-]
+# Each target sets LEGION_ENVOY_STACK_BIN to the bundle's rlocationpath, which the stack helpers
+# read under TEST_SRCDIR (test/envoy-stack.ts), so it starts the binaries of its own runfiles. It
+# runs in the sandbox with the network blocked: linux-sandbox gives it a network namespace of its
+# own, whose loopback holds each address its natsd claims, and a /tmp of its own, whose claim
+# directory (packages/envoy/internal/testport) its own stacks alone share, as no other test can
+# reach that loopback.
+_RUNFILES_ENV = _STALL_ENV | {
+    "LEGION_ENVOY_STACK_BIN": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+}
+
+# The live suites of a real Dispatch (bun_test_ci_results, bun_test_ci_report and the lanes below)
+# make their Dispatch's and their brokers' databases on the server their postgres_bun service
+# starts, through DISPATCH_TEST_DATABASE_URL and BROKER_TEST_DATABASE_URL: their own Bun SQL
+# clients read those databases too, and Bun's client refuses the postgres service's verifier.
+_DISPATCH_SERVICES = ["postgres_bun"]
 
 # Job test-arm64: the stall test of envoy-client's NATS connection options, through the package's
 # test:stall:nats, whose --timeout is the suite's one guard (package.json's "//" says how it was
@@ -135,10 +142,8 @@ bun_test(
     srcs = ["src/__tests__/nats-stall.test.ts"],
     data = _STALL_DATA,
     deadline = 900,
-    env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    env = _RUNFILES_ENV,
     script = "test:stall:nats",
-    tags = _STALL_TAGS,
 )
 
 # Job test-arm64: the session state rig of a stalled session, through the package's
@@ -149,10 +154,8 @@ bun_test(
     srcs = ["test/session-stall.ts"],
     data = _STALL_DATA,
     deadline = 900,
-    env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    env = _RUNFILES_ENV,
     script = "test:stall:session",
-    tags = _STALL_TAGS,
 )
 
 # Job test-arm64: a CI job's result through the real broker and a real Dispatch.
@@ -166,10 +169,9 @@ bun_test(
     ],
     data = _STALL_DATA,
     deadline = 900,
-    env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    env = _RUNFILES_ENV,
     script = None,
-    tags = _STALL_TAGS,
+    services = _DISPATCH_SERVICES,
 )
 
 # Job test-arm64: the broker credential test on a hub behind the auth service (one test, by name),
@@ -184,10 +186,8 @@ bun_test(
     ],
     data = _STALL_DATA,
     deadline = 900,
-    env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    env = _RUNFILES_ENV,
     script = None,
-    tags = _STALL_TAGS,
 )
 
 # Job test-arm64: the fixture CI job's results through ci-report, the two files below, which run
@@ -205,11 +205,10 @@ bun_test(
     ],
     data = _STALL_DATA,
     deadline = 900,
-    env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    env = _RUNFILES_ENV,
     overlay = API_GENERATED,
     script = None,
-    tags = _STALL_TAGS,
+    services = _DISPATCH_SERVICES,
 )
 
 # Job test-arm64: the delivery of a topic only a newer build's stream subject captures, through the
@@ -220,10 +219,8 @@ bun_test(
     srcs = ["src/__tests__/newer-subject-delivery.test.ts"],
     data = _STALL_DATA,
     deadline = 900,
-    env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    env = _RUNFILES_ENV,
     script = "test:newer-subject",
-    tags = _STALL_TAGS,
 )
 
 # Job test-arm64: the live suites against a real Dispatch, one target each, bun_test_<lane> for each
@@ -235,10 +232,9 @@ bun_test(
         bun_args = [test],
         data = _STALL_DATA,
         deadline = 900,
-        env = _STALL_ENV,
-        env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+        env = _RUNFILES_ENV,
         script = None,
-        tags = _STALL_TAGS,
+        services = _DISPATCH_SERVICES,
     )
     for lane, test in [
         ("comment_mention", "src/__tests__/comment-mention.live.test.ts"),
@@ -332,6 +328,29 @@ filegroup(
         "scripts/build-dispatch-cli.sh",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The `dispatch` command as the plugins ship it (scripts/build-dispatch-cli.sh: <dir>/dispatch.js),
+# as a build output: dispatch_cli_bundle/dispatch.js, from the command's entry, the sources it
+# imports and the workspace's install, on the pinned Bun. //packages/daemon/internal/daemon's live
+# chain runs it under bun as a person's `dispatch` (LEGION_TEST_BUILD_DISPATCH_CLI) rather than the
+# source entry, which would read the checkout's node_modules; the cacheable two-build targets of
+# //packages/envoy/cmd/dispatch run it as this tree's CLI, and hold it in this tree's own build
+# (dispatch_current_build).
+bun_output(
+    name = "dispatch_cli_bundle",
+    srcs = [
+        ":dispatch_cli",
+        ":srcs",
+    ],
+    command = [
+        "bash",
+        "packages/envoy-client/scripts/build-dispatch-cli.sh",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in

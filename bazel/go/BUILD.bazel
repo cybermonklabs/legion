@@ -1,6 +1,8 @@
+load("@rules_go//go:def.bzl", "nogo")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":sdk_command.bzl", "go_sdk_command")
+load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test")
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
@@ -25,11 +27,41 @@ exports_files(
     ],
 )
 
-# The macros go-build-tags.test.sh reads, which holds the go_vet_darwin and go_code_rules_vet
-# steps to the build tags go_build_tags.py prints.
+# The macros whose CONTEXT_EXCLUDED check-image-trigger-paths.test.sh reads, and which
+# go-build-tags.test.sh reads to check the code-rule vet's build-tag loop.
 exports_files(
     ["defs.bzl"],
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# go vet's analyzers as nogo, which MODULE.bazel's go_sdk.nogo runs on each compile of a package of
+# the modules vet.bzl names.
+nogo(
+    name = "vet",
+    visibility = ["//visibility:public"],
+    deps = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS],
+)
+
+go_vet_suite_test(
+    name = "vet_suite_test",
+    data = ["//:bazel_pins"],
+)
+
+# The checks of the nogo vets over planted faults and their controls: vet-suite-check.sh and
+# vet-tag-sets.sh.
+harness_test(
+    name = "vet_checks_test",
+    src = "vet-checks.test.sh",
+    data = [
+        "vet-suite-check.sh",
+        "vet-tag-sets.sh",
+    ],
+)
+
+# The program of each go_vet's tag-set check (vet.bzl), in the packages that declare one.
+exports_files(
+    ["vet-tag-sets.sh"],
+    visibility = ["//packages:__subpackages__"],
 )
 
 # The runner of the public test of a tagged or checked Go wrapper (defs.bzl), in every package
@@ -37,6 +69,27 @@ exports_files(
 exports_files(
     ["wrapper.sh"],
     visibility = ["//visibility:public"],
+)
+
+# This repository's one Go module downloader (module_proxy.bzl), which dispatch_release_source
+# (packages/envoy/scripts/defs.bzl) runs over a release commit's tree as well.
+exports_files(
+    ["module-proxy.sh"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+# module-proxy.sh's check of the module files around the download, with a stand-in go: in
+# workspace mode a changed go.mod, go.work or sums file refused, in released mode reported, and an
+# unchanged tree's pinned zip kept.
+harness_test(
+    name = "module_proxy_test",
+    size = "small",
+    src = "module-proxy.test.sh",
+    data = [
+        "module-proxy.sh",
+        "//bazel/tools:go-module-pinned.sh",
+    ],
+    tags = ["block-network"],
 )
 
 # wrapper.sh over a stand-in inner test, tagged-tests and checks: a tag's tests named before the

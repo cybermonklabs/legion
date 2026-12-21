@@ -24,17 +24,19 @@
 #      `primary_digest`, `primary_digest_of`, `primary_member`, `second_source` and `max_time`,
 #      and two more the word in its `second_source` decides: `mirror_from` and `mirror_member`
 #      for `ghcr-mirror`, `npm_package` and `npm_member` for `npm`, and `second_url` and
-#      `second_member` for `github-release`, `pypi`, `pulumi-releases` and `helm-releases`,
-#      which are the words whose source serves this row's bytes at an address of its own.
+#      `second_member` for `github-release`, `pypi`, `pulumi-releases`, `helm-releases` and
+#      `nodejs-dist`, which are the words whose source serves this row's bytes at an address of
+#      its own.
 #      `digest` is 64 lower-case hex characters, written bare, because that one literal goes into
 #      a `sha256sum` line and into a ghcr blob URL alike.
-#      Two rows never share a name, and `second_source` is one of the six words
+#      Two rows never share a name, and `second_source` is one of the seven words
 #      .github/scripts/ci-tools.sh names a source by in every line and every refusal:
-#      `github-release`, `ghcr-mirror`, `npm`, `pypi`, `pulumi-releases` or `helm-releases`.
-#      `primary_source` is one of the four a primary may be written in — `github-release`,
-#      `pypi`, `pulumi-releases` or `helm-releases` — because a copy this repository fills and
-#      the npm package Bun publishes beside its own release are no origin of the bytes, and that
-#      refusal names the side the word was written on, as the helper's does.
+#      `github-release`, `ghcr-mirror`, `npm`, `pypi`, `pulumi-releases`, `helm-releases` or
+#      `nodejs-dist`.
+#      `primary_source` is one of the five a primary may be written in — `github-release`,
+#      `pypi`, `pulumi-releases`, `helm-releases` or `nodejs-dist` — because a copy this
+#      repository fills and the npm package Bun publishes beside its own release are no origin of
+#      the bytes, and that refusal names the side the word was written on, as the helper's does.
 #      A row's `primary`, where it is not empty, holds the row's `version`, and so do its
 #      `mirror_from` and its `second_url`: a row whose version and URL disagree installs one
 #      version and pins another, and no URL of this manifest escapes that rule.
@@ -87,11 +89,11 @@
 #      The `helm` row's `version` is the version of the last
 #      `HELM=helm.sh/helm/v<major>/cmd/helm@v<version>` line of
 #      packages/envoy/loadtest/cluster/render-nats.sh, without its leading `v`. The render runs
-#      an installed helm only where that helm answers this version, and otherwise fetches this
-#      row with .github/scripts/fetch-ci-tool.sh, as .github/actions/install-helm installs it, and
-#      refuses it at another version, so a row at another version breaks both. That file is read
-#      only where a helm row exists, and then a file that is missing, is not readable as text, or
-#      holds no such line is refused too.
+#      a helm on PATH only where that helm answers this version, and cluster_test's declared helm
+#      tool (bazel/tools/defs.bzl) is this row's; otherwise it fetches this row with
+#      .github/scripts/fetch-ci-tool.sh and refuses it at another version, so a row at another
+#      version breaks both. That file is read only where a helm row exists, and then a file that
+#      is missing, is not readable as text, or holds no such line is refused too.
 #      The `bazel` row's `version` is the content of .bazelversion, which is read where a bazel
 #      row exists or the file does. .github/actions/setup-bazel refuses a mismatch before it
 #      installs the row's binary in bazelisk's cache. After setup, BAZELISK_VERIFY_SHA256 holds
@@ -161,10 +163,11 @@
 #      and the same `curl` in a shell script would have been as easy to write and as invisible.
 #      Those hosts are derived from the rows themselves — the hosts of the addresses whose side
 #      is written in a URL word that is not `github-release`, which today is get.pulumi.com,
-#      from the pulumi rows, files.pythonhosted.org, from the uv row, and get.helm.sh, from the
-#      helm row — so a service this manifest reads a tool from is a service no file may fetch
-#      from behind the manifest's back. That is the hole the Pulumi CLI went through: one
-#      source, no row, and no rule here that could see a get.pulumi.com address at all.
+#      from the pulumi rows, files.pythonhosted.org, from the uv row, get.helm.sh, from the
+#      helm rows, and nodejs.org, from the node rows — so a service this manifest reads a tool
+#      from is a service no file may fetch from behind the manifest's back. That is the hole the
+#      Pulumi CLI went through: one source, no row, and no rule here that could see a
+#      get.pulumi.com address at all.
 #      github.com and the package `registry:` names are left out of that set and to the rules
 #      that already own them: a blanket host rule over ghcr.io would refuse every image
 #      reference in the tree.
@@ -306,11 +309,11 @@ COMMON_FIELDS = (
     "max_time",
 )
 # The two more fields each word of a second source carries, which is the one table of those
-# fields: the helper reads a `github-release`, `pypi`, `pulumi-releases` or `helm-releases`
-# second source at the row's own `second_url`, a `ghcr-mirror` one in the package `registry:`
-# names, and an `npm` one in the package the row names. Its order is the helper's, so the words a
-# refusal lists here and the words it lists there are one list in one order. The places of this
-# tree that decide a source word are listed at ci_tools__source_fetch in
+# fields: the helper reads a `github-release`, `pypi`, `pulumi-releases`, `helm-releases` or
+# `nodejs-dist` second source at the row's own `second_url`, a `ghcr-mirror` one in the package
+# `registry:` names, and an `npm` one in the package the row names. Its order is the helper's, so
+# the words a refusal lists here and the words it lists there are one list in one order. The
+# places of this tree that decide a source word are listed at ci_tools__source_fetch in
 # .github/scripts/ci-tools.sh, this table among them, and this gate keeps no count of its own.
 SECOND_FIELDS = {
     "github-release": ("second_url", "second_member"),
@@ -319,6 +322,7 @@ SECOND_FIELDS = {
     "pypi": ("second_url", "second_member"),
     "pulumi-releases": ("second_url", "second_member"),
     "helm-releases": ("second_url", "second_member"),
+    "nodejs-dist": ("second_url", "second_member"),
 }
 # A field whose value may be empty: `primary` on a row whose bytes a third party fetches,
 # `mirror_member` on a row that pushes an archive whole, `second_member` on a row whose second
@@ -333,15 +337,15 @@ MAY_BE_EMPTY = {
     "primary_member",
 }
 # The words a row writes a source as, which are the words the helper's own lines and refusals
-# say. A primary is written in the four of them that are an origin of the bytes: a copy this
+# say. A primary is written in the five of them that are an origin of the bytes: a copy this
 # repository fills and the npm package Bun publishes beside its own release are neither, so the
 # helper reads them on the second side alone and refuses either as a primary.
 SECOND_SOURCES = tuple(SECOND_FIELDS)
-PRIMARY_SOURCES = ("github-release", "pypi", "pulumi-releases", "helm-releases")
+PRIMARY_SOURCES = ("github-release", "pypi", "pulumi-releases", "helm-releases", "nodejs-dist")
 # The words whose source is read at an address the row writes out, minus the one that is a
 # GitHub release: the hosts of those addresses are the download hosts rule 3 keeps, and
 # `github-release` is left to the release-asset half that already owns github.com.
-URL_SOURCES = ("pypi", "pulumi-releases", "helm-releases")
+URL_SOURCES = ("pypi", "pulumi-releases", "helm-releases", "nodejs-dist")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 # The four fields a row writes a member in, one per side of each shape: the member taken out of
 # the primary's archive, and the one taken out of the second source's, whichever word that
@@ -1053,10 +1057,11 @@ for row in readable:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the helm row's version is {version} and "
             f"{RENDER_NATS} pins HELM={helm_module}, whose version is {helm_version}. The render "
-            f"runs an installed helm only where it answers v{helm_version}, and fetches this row "
-            f"with .github/scripts/fetch-ci-tool.sh otherwise, which refuses a row of another "
-            f"version, as .github/actions/install-helm installs this row's: move this row to the "
-            f"HELM= line's version, or that line to the row's."
+            f"runs a helm on PATH only where it answers v{helm_version}, and cluster_test's "
+            f"declared helm tool is this row's, so the render passes this row's helm over, and "
+            f"fetches this row with .github/scripts/fetch-ci-tool.sh otherwise, which refuses a "
+            f"row of another version: move this row to the HELM= line's version, or that line to "
+            f"the row's."
         )
     if name == "bazel" and bazel_pin and version != bazel_pin:
         problems.append(

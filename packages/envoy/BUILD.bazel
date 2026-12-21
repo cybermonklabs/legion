@@ -2,9 +2,10 @@ load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
-load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
+load("//bazel/go:vet.bzl", "go_vet")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
@@ -73,8 +74,10 @@ exports_files(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and bus_test of
-# //packages/envoy/internal/bus, whose give-up census reads the module path from it.
+# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, bus_test of
+# //packages/envoy/internal/bus, whose give-up census reads the module path from it, and
+# @go_module_proxy_envoy and @go_module_proxy_envoy_infra (MODULE.bazel), the trees of the modules
+# this module, and envoy-infra through its replace, build with.
 # keep
 exports_files(
     ["go.mod"],
@@ -83,15 +86,20 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
+        "@go_module_proxy_envoy//:__pkg__",
+        "@go_module_proxy_envoy_infra//:__pkg__",
     ],
 )
 
-# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
+# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl), and for the two
+# module trees above.
 # keep
 exports_files(
     ["go.sum"],
     visibility = [
         "//:__pkg__",
+        "@go_module_proxy_envoy//:__pkg__",
+        "@go_module_proxy_envoy_infra//:__pkg__",
     ],
 )
 
@@ -118,9 +126,11 @@ exports_files(
 # the tree of them that tools/pinned's go.sum pins. go.sum, which holds every module each go
 # command of the build reads, keeps those commands off the checksum database in readonly mode, and
 # GOSUMDB=off keeps any later one off it too. The tree is a Bazel action, cached remotely; on a
-# cache miss (a new pinned go.mod or go.sum, Go SDK or check script) it downloads the modules from
-# proxy.golang.org, with no direct fallback, as every @go_module_proxy tree does. The runtime
-# stage's apt-get and the two base images still come from the network: requires-network.
+# cache miss (for example a new pinned go.mod or go.sum, Go SDK, check script or action script, an
+# evicted cache entry, or a pull request from a fork, which runs with no remote cache) it downloads
+# the modules from proxy.golang.org, with no direct fallback, as every @go_module_proxy tree does.
+# The runtime stage's apt-get and the two base images still come from the network:
+# requires-network.
 # keep
 step_test(
     name = "merge_window_image",
@@ -276,7 +286,15 @@ harness_test(
 # //packages/envoy:smoke_image_notices, and through the held-port image
 # //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
 # Its data are the Dockerfile, its own Dockerfile.dockerignore, which BuildKit reads in place of
-# the root .dockerignore, and each COPY source, a directory by its tree.
+# the root .dockerignore, and each COPY source, a directory by its tree, and the two module trees
+# the build stage reads as its go-licenses-modules and go-modules contexts
+# (@go_module_proxy_go_licenses and @go_module_proxy_envoy, MODULE.bazel), with GOPROXY=off, so
+# the build's go-licenses build and `go mod download` read no module proxy; go.sum keeps them off
+# the checksum database in readonly mode, and GOSUMDB=off keeps any later go command off it too.
+# Each tree is a Bazel action, cached remotely; on a cache miss it downloads its modules from
+# proxy.golang.org, with no direct fallback, as every @go_module_proxy tree does. The web stage's
+# installs, the runtime stage's packages and the base images still come from the network:
+# requires-network.
 # keep
 step_test(
     name = "smoke_image",
@@ -289,6 +307,14 @@ step_test(
         "--provenance=false",
         "--tag",
         "$${ENVOY_SMOKE_IMAGE}",
+        "--build-arg",
+        "GOPROXY=off",
+        "--build-arg",
+        "GOSUMDB=off",
+        "--build-context",
+        "go-licenses-modules=$${TEST_SRCDIR}/$${ENVOY_GO_LICENSES_MODULES}",
+        "--build-context",
+        "go-modules=$${TEST_SRCDIR}/$${ENVOY_GO_MODULES}",
         "--file",
         "packages/envoy/docker/Dockerfile",
         ".",
@@ -310,9 +336,15 @@ step_test(
         "//scripts:go-third-party-notices.sh",
         "//scripts:third-party-notices.ts",
         "//tools:pinned_go_licenses",
+        "@go_module_proxy_envoy//:proxy",
+        "@go_module_proxy_go_licenses//:proxy",
     ],
     deadline = 1200,
-    env = {"BUILDX_METADATA_PROVENANCE": "disabled"},
+    env = {
+        "BUILDX_METADATA_PROVENANCE": "disabled",
+        "ENVOY_GO_LICENSES_MODULES": "$(rlocationpath @go_module_proxy_go_licenses//:proxy)",
+        "ENVOY_GO_MODULES": "$(rlocationpath @go_module_proxy_envoy//:proxy)",
+    },
     env_inherit = ["ENVOY_SMOKE_IMAGE"],
     tags = [
         "ci-shared-image",
@@ -365,161 +397,20 @@ harness_test(
     data = ["smoke-image-notices.sh"],
 )
 
-# Job test-arm64: the modellive vet of agentloop's live proof (no model call) and the moto vet of
-# agent-secrets' moto run in cmd/cipher (no moto), each a go vet with its analyzers: no compile-only
-# build stands in for them, and no nogo, which would run in every Go compile of every job. Each runs
-# the declared go and module proxy over the tree of :go_vet_command's declared files (source_tree),
-# in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes.
+# The nogo vets of this module (bazel/go/vet.bzl): every package for the leg's own platform with no
+# tag, the build the test legs make of the packages their tests reach, so it builds those no
+# selected test reaches; and the twin of each race or tagged test, whose own build leaves out the
+# test files only a plain build compiles. The legs vet each plain test's files where they build it.
 # keep
-with_tools_test(
-    name = "go_vet_modellive_agentloop",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "modellive",
-        "./agentloop/",
-    ],
-    deadline = 900,
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+go_vet(
+    name = "nogo_linux",
+    scope = ["..."],
+    twins = "race_or_tagged",
+    variants = {"host": [""]},
 )
 
-# keep
-with_tools_test(
-    name = "go_vet_moto_cipher",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "moto",
-        "./cmd/cipher/",
-    ],
-    deadline = 900,
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# Job test-arm64: a vet of the build with no <kind> identity provider, one for each kind a build can
-# leave out with -tags cipher_no_<kind>, which drops that kind's file of
-# internal/cipher/identity/boot: each keeps every consumer of the registry compiling without it.
-# keep
-with_tools_test(
-    name = "go_vet_cipher_no_kubernetes",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_kubernetes",
-        "./cmd/cipherd/",
-        "./cmd/cipher/",
-        "./cmd/cipher-helper/",
-        "./internal/cipher/...",
-        "./internal/cipherclient/...",
-    ],
-    deadline = 900,
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# keep
-with_tools_test(
-    name = "go_vet_cipher_no_google",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_google",
-        "./cmd/cipherd/",
-        "./cmd/cipher/",
-        "./cmd/cipher-helper/",
-        "./internal/cipher/...",
-        "./internal/cipherclient/...",
-    ],
-    deadline = 900,
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# keep
-with_tools_test(
-    name = "go_vet_cipher_no_github",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "-tags",
-        "cipher_no_github",
-        "./cmd/cipherd/",
-        "./cmd/cipher/",
-        "./cmd/cipher-helper/",
-        "./internal/cipher/...",
-        "./internal/cipherclient/...",
-    ],
-    deadline = 900,
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# Job test-x86_64: "Vet envoy for darwin, its tagged tests included", as the step runs it
-# (bazel/go/defs.bzl, go_vet_darwin). Its GOCACHE is LEGION_DARWIN_VET_GOCACHE, which the leg sets
-# after restoring go-envoy-darwin-vet, else the unit's own (--test_env=GOCACHE).
-# exclusive: its go vet compiles the module's packages for darwin several at once, the dispatch
-# API's among them, and held 11.5 GB in two compiles in a test-x86_64 leg, so it runs alone, as
-# //packages/envoy/infra:go_vet_darwin does.
-# deadline: over a line below internal/dispatch/api, the two tag sets took 243.3 s and 251.5 s on
-# go-envoy-darwin-vet (run 49643268094, jobs 152895658012 and 152895658132), and cold, with no
-# darwin objects, 384.8 s, 506.6 s (jobs 152895658103, 152895658425) and 545.8 s (run 49611523548,
-# job 152793902218). Cold still happens: after a Go bump, or when GitHub evicts the entry. A runner
-# of ubuntu-24.04-arm that ran leg 3 of run 49582773724 (job 152680636316) took 2.08 to 2.16 times
-# the time of three runs of the same leg that day (49556314839, 49559487974, 49560278571), summed
-# over the packages of 5 s or more they share. At 1.15 times a 2.16-times-slower run, 1,800 s
-# covers a vet of up to 724 s, so the cold vet with room.
-# keep
-go_vet_darwin(
-    name = "go_vet_darwin",
-    deadline = 1800,
-    tags = [
-        "exclusive",
-        "x86_64",
-    ],
-)
-
-# rules_go's go_test runs no vet, so the analysis native go test ran before each package's tests
-# needs its own target: the full untagged go vet ./... of the module on Linux, with the declared Go
-# SDK and module proxy, run by checkout.sh in the tree of its declared files (source_tree): the
-# module's every file (:tree) and the workspace and module files (//:go_work). A file it does not
-# declare is not in the tree, so it runs in the sandbox and Bazel can reuse its result. The tag
-# vets above and the code-rule vet below run the same command over the same tree.
+# The code-rule vet runs in a tree of its declared files: the module's files, workspace and module
+# files. A file outside that tree is not an input to the check.
 # keep
 sh_binary(
     name = "go_vet_command",
@@ -531,24 +422,56 @@ sh_binary(
     ],
 )
 
+# Every package and test for darwin/arm64, which the release builds the module's commands for,
+# under each tag set .github/scripts/go_build_tags.py derives from the module's build constraints.
 # keep
-with_tools_test(
-    name = "go_vet_linux",
-    timeout = "long",
-    args = [
-        "--in",
-        "packages/envoy",
-        "--",
-        "go",
-        "vet",
-        "./...",
+go_vet(
+    name = "nogo_darwin",
+    scope = ["..."],
+    variants = {
+        "darwin_arm64": [
+            "basebuild,capture,cipher_test_backoff,cipher_test_time_unit,e2e,farm,gcplive,memory,modellive,moto,multiprocess,natslive,onepasswordlive,serverchange,smoke,taskprogressroll,twobuild",
+            "basebuild,capture,cipher_test_backoff,cipher_test_time_unit,e2e,farm,memory,modellive,moto,multiprocess,natslive,serverchange,smoke,taskprogressroll,twobuild",
+        ],
+    },
+)
+
+# agentloop's live proof (no model call), which only a build with modellive compiles.
+# keep
+go_vet(
+    name = "nogo_modellive",
+    scope = ["agentloop"],
+    variants = {"host": ["modellive"]},
+)
+
+# agent-secrets' moto run (no moto), which only a build of cmd/cipher with moto compiles.
+# keep
+go_vet(
+    name = "nogo_moto",
+    scope = ["cmd/cipher"],
+    variants = {"host": ["moto"]},
+)
+
+# The builds with no <kind> identity provider, one for each kind a build can leave out with -tags
+# cipher_no_<kind>, which drops that kind's file of internal/cipher/identity/boot: each keeps every
+# consumer of the registry compiling without it.
+# keep
+go_vet(
+    name = "nogo_cipher_no",
+    scope = [
+        "cmd/cipher",
+        "cmd/cipher-helper",
+        "cmd/cipherd",
+        "internal/cipher/...",
+        "internal/cipherclient/...",
     ],
-    env = {"GOOS": "linux"},
-    test = ":go_vet_command",
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    variants = {
+        "host": [
+            "cipher_no_github",
+            "cipher_no_google",
+            "cipher_no_kubernetes",
+        ],
+    },
 )
 
 # Job test-arm64: the code rules of internal/lint, cmd/code-rules run by go vet over the module for
@@ -556,8 +479,7 @@ with_tools_test(
 # them with one build cache, so the packages the sets share compile once. bazel/go/defs.bzl
 # (go_code_rules_vet) says how it runs and why from an empty build cache.
 # exclusive: its go vet compiles the module's packages several at once, the dispatch API's among
-# them, as go_vet_darwin's does, whose compiles held 11.5 GB at once in a leg (its comment above),
-# so it runs alone.
+# them. A previous Darwin vet's compiles held 11.5 GB at once in a leg, so it runs alone.
 # keep
 go_code_rules_vet(
     name = "code_rules_vet",
@@ -602,16 +524,21 @@ with_tools_test(
     ],
 )
 
-# Job test-x86_64: scripts/pack-envoy-binaries.sh, run from this directory: for each envoy target of
-# .github/go-release-targets.json, the host go's GOOS=linux build of ./cmd/listener, its
-# THIRD_PARTY_NOTICES and the release's archive, which go to the test's outputs. x86_64: only there
+# Job test-x86_64: scripts/pack-envoy-binaries.sh, run by checkout.sh from packages/envoy of the
+# tree of the files declared here (source_tree): for each envoy target of
+# .github/go-release-targets.json, the GOOS=linux build of ./cmd/listener with the declared Go SDK
+# and module proxy (the go tool), its THIRD_PARTY_NOTICES with the declared go-licenses (the
+# go_licenses tool), and the release's archive, which go to the test's outputs. x86_64: only there
 # does the build give the release's own pair (.github/workflows/release-envoy-listener.yaml).
 # .github/ci-notes/ci-job-envoy-go-build.md names this label.
 # keep
-step_test(
+with_tools_test(
     name = "pack_envoy_binaries",
     timeout = "long",
-    command = [
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
         "bash",
         "scripts/pack-envoy-binaries.sh",
         "$${TEST_UNDECLARED_OUTPUTS_DIR}/pr-artifacts",
@@ -619,40 +546,48 @@ step_test(
     data = [
         ":listener_go_srcs",
         "//:.github/go-release-targets.json",
+        "//:bazel_pins",
         "//:go_work",
         "//packages/envoy/scripts:pack-envoy-binaries.sh",
         "//scripts:go-third-party-notices.sh",
-        # go-third-party-notices.sh builds go-licenses from it.
+        # go-third-party-notices.sh holds the go_licenses tool to the release this module requires.
         "//tools:pinned_go_licenses",
     ],
-    directory = "packages/envoy",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tags = ["x86_64"],
+    test = "//bazel/sh:checkout.sh",
+    # pack-envoy-binaries.sh archives the binaries with the declared tar.
+    tools = [
+        "go",
+        "go_licenses",
+        "source_tree",
+        "tar",
     ],
 )
 
 # Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
-# limit, run from the root: .github/scripts/check-operating-limits-linked.sh, which lists
-# the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host
-# go.
+# limit: .github/scripts/check-operating-limits-linked.sh, run by checkout.sh from the root of the
+# tree of the files declared here made a git repository of one commit (source_tree_git). The script
+# lists that commit's operating_limits.go files with git ls-files and the packages ./cmd/dispatch
+# links with go list -deps of the declared Go SDK and module proxy (the go tool).
 # keep
-step_test(
+with_tools_test(
     name = "operating_limits_linked",
-    command = [
+    args = [
+        "--",
         "bash",
         ".github/scripts/check-operating-limits-linked.sh",
     ],
     data = [
         ":tree",
+        "//:bazel_pins",
         "//.github/scripts:check-operating-limits-linked.sh",
         "//:go_work",
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tags = ["x86_64"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "source_tree_git",
     ],
 )
 
@@ -751,14 +686,13 @@ static_binaries(
 # The Go programs the live stacks of packages/envoy-client/test start (envoy-stack.ts,
 # dispatch-stack.ts, ci-results-stack.ts and the suites that start a part themselves), in one
 # directory under the names the stacks run them by, as `go build` names each but cipher, which the
-# CI results stack runs as agent-secrets. A CI leg whose part holds a test that inherits
-# LEGION_ENVOY_STACK_BIN builds this bundle once and names its copy there (.github/scripts/ci-leg.sh
-# prepare), so no such test builds a stack with the host go. The names are STACK_COMMANDS in
-# packages/envoy-client/test/envoy-stack.ts, the only commands the TypeScript stack helpers start
-# from it (packages/pi-envoy/scripts/smoke-role-takeover.sh reads natsd, fixturebuckets and the
-# listener from it itself), and //packages/envoy-client:stack_commands_bundle fails when this
-# bundle lacks one of them or holds another. Declaring this bundle in those tests' data makes their
-# keys depend on the executable bytes.
+# CI results stack runs as agent-secrets. Each test that starts a stack holds this bundle in its data,
+# which makes its key depend on the executable bytes, and names its rlocationpath in
+# LEGION_ENVOY_STACK_BIN, so no such test builds a stack with the host go. The names are
+# STACK_COMMANDS in packages/envoy-client/test/envoy-stack.ts, the only commands the TypeScript
+# stack helpers start from it (packages/pi-envoy/scripts/smoke-role-takeover.sh reads natsd,
+# fixturebuckets and the listener from it itself), and //packages/envoy-client:stack_commands_bundle
+# fails when this bundle lacks one of them or holds another.
 static_binaries(
     name = "envoy_stack_binaries",
     binaries = {
@@ -837,27 +771,11 @@ filegroup(
 # or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
 # inside this module alone, so the go_srcs live here.
 
-# The listener alone, for pack_envoy_binaries and gcp_natslive_test (infra/gcp), which build it with
-# the host go.
+# The listener, which pack_envoy_binaries builds with the declared go for each release target.
 # keep
 go_srcs(
     name = "listener_go_srcs",
-    visibility = ["//packages/envoy/infra/gcp:__pkg__"],
     deps = ["//packages/envoy/cmd/listener"],
-)
-
-# The Dispatch server and the listener, for packages/envoy/infra/core,
-# which builds both with the host go.
-# keep
-go_srcs(
-    name = "dispatch_listener_go_srcs",
-    visibility = [
-        "//packages/envoy/infra/core:__pkg__",
-    ],
-    deps = [
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
-    ],
 )
 
 # What packages/pi-legion's skill-scenario scripts build: rig.sh's listener, fixturebuckets,

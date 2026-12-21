@@ -83,19 +83,6 @@ func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 		t.Errorf("brokerRefusalV2 carries %q, and no answer_id, which the broker adds to every 4xx refusal", slices.Sorted(maps.Keys(kept)))
 	}
 
-	t.Run("every /api/v2 route that relays to the broker is listed", func(t *testing.T) {
-		var relaying []string
-		for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
-			if slices.Contains(route.Refusals, brokerUnconfiguredRefusal) {
-				relaying = append(relaying, route.Method+" "+route.Pattern)
-			}
-		}
-		slices.Sort(relaying)
-		if listed := slices.Sorted(maps.Keys(v2BrokerCalls)); !slices.Equal(relaying, listed) {
-			t.Fatalf("the /api/v2 routes that relay to the broker are %q, and v2BrokerCalls lists %q", relaying, listed)
-		}
-	})
-
 	t.Run("a code the broker adds, one it renames and one it moves fail it", func(t *testing.T) {
 		route := brokerRevokeGrantCall.Routes[0]
 		changed := map[string]bool{"418 GRANT_TEAPOT": true, "409 GRANT_SHIFTING": true, "403 ACCOUNT_TOKEN_EXPIRED": true}
@@ -125,6 +112,20 @@ func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 			t.Fatalf("a DECIDE_ON_BROKER_PAGE carrying page_title beside approve_url: mismatches %q, want page_title alone", mismatches)
 		}
 	})
+}
+
+func TestEveryV2RouteThatRelaysToTheBrokerIsListed(t *testing.T) {
+	t.Parallel()
+	var relaying []string
+	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
+		if slices.Contains(route.Refusals, brokerUnconfiguredRefusal) {
+			relaying = append(relaying, route.Method+" "+route.Pattern)
+		}
+	}
+	slices.Sort(relaying)
+	if listed := slices.Sorted(maps.Keys(v2BrokerCalls)); !slices.Equal(relaying, listed) {
+		t.Fatalf("the /api/v2 routes that relay to the broker are %q, and v2BrokerCalls lists %q", relaying, listed)
+	}
 }
 
 // brokerCallMismatches names each refusal answered holds for a route of calls that its call does

@@ -109,6 +109,12 @@ sh_binary(
     visibility = ["//tools/testservices/porttaker:__pkg__"],
 )
 
+# The server options internal/dispatch/testlimits' connection test reads.
+exports_files(
+    ["pg_server.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/testlimits:__pkg__"],
+)
+
 sh_binary(
     name = "pg_ready",
     srcs = ["pg_ready.sh"],

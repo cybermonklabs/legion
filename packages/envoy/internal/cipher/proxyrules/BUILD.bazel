@@ -145,3 +145,14 @@ with_tools_test(
         "source_tree",
     ],
 )
+
+# The source files of the packages the airlock model's Go tests compile and of every package of
+# this repository they import, for the tree of the models targets' declared files
+# (//tests/models:model_reads).
+# keep
+go_srcs(
+    name = "airlock_go_srcs",
+    testonly = True,
+    visibility = ["//tests/models:__pkg__"],
+    deps = [":proxyrules_test"],
+)

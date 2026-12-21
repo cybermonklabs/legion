@@ -32,7 +32,7 @@ _LANE_DATA = glob(["**"]) + [
 ]
 
 # Job test-arm64: the test script's first command (`bun run test:main`: every test file but
-# src/jj-attribution.test.ts).
+# src/jj-attribution.test.ts). Its fixtures run jj: the declared tool, first on PATH.
 bun_test(
     name = "bun_test",
     srcs = glob(
@@ -43,12 +43,13 @@ bun_test(
     data = _LANE_DATA,
     git_index = True,
     script = "test:main",
+    tools = ["jj"],
 )
 
 # Job test-arm64: the test script's second command (`bun run test:jj`: src/jj-attribution.test.ts
-# alone, at --timeout 520000, which the package's `"//"` note sizes). It runs the host's jj (on
-# PATH), refusing on GitHub Actions without one. Its Bazel timeout is above that guard, so a hung
-# row ends at the guard the note sizes.
+# alone, at --timeout 520000, which the package's `"//"` note sizes). It runs jj, the declared
+# tool, first on PATH. Its Bazel timeout is above that guard, so a hung row ends at the guard the
+# note sizes.
 bun_test(
     name = "bun_test_jj_attribution",
     timeout = "long",
@@ -56,6 +57,7 @@ bun_test(
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
     script = "test:jj",
+    tools = ["jj"],
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
@@ -66,6 +68,7 @@ bun_script_test(
         "//packages/envoy-client:test_support",
         "//packages/test-fixtures:srcs",
     ],
+    tools = ["node"],
 )
 
 # The sources a package that imports @legion/pi-shared reads: its modules, the manifest and

@@ -1457,7 +1457,7 @@ CI's graph legs retain each target's complete output, whether it passes or fails
 Find the target label in `ordinary/bep.json` across the run's `bazel-bep-*` artifacts (`bazel-bep-<job>-<leg>`).
 The matching artifact holds `ordinary/testlogs/<package>/<target>/test.log`, `test.xml` and `test.outputs/`.
 Use the test result's `test.log` URI to locate its directory if the configuration changes its path; packing can move a target between legs.
-With `--test_output=errors` in `.bazelrc`, a passing target's output is absent from the GitHub job log.
+With `--test_output=errors` in `bazel/rc/test.bazelrc`, a passing target's output is absent from the GitHub job log.
 A failed target's complete log appears there.
 
 For the full-lane `//packages/dispatch:e2e_multiprocess` target, look in the `test-x86_64` legs' artifacts by label, not by leg number.
@@ -1475,7 +1475,7 @@ Each job's "Set up Bazel" step (`.github/actions/setup-bazel`) writes them to `$
 Each such target in `packages/dispatch/BUILD.bazel` starts its command with `.github/scripts/dispatch-browser-run-identity.sh`, which exports the five fields from that file when the test runs and ignores every other line.
 A result the cache serves keeps the identity of the run that executed it, which is the run its timing evidence describes.
 `//packages/dispatch:e2e_multiprocess_witness` also names `GITHUB_SHA` as its records' source commit (`DISPATCH_E2E_WITNESS_SOURCE_COMMIT`), since the copy it runs in holds no git history; a record the cache serves names the commit of the run that executed it.
-The `.bazelrc` CI configuration passes `CI` and `GITHUB_ACTIONS`, but not the five identity fields.
+The CI configuration of `bazel/rc/ci-test-env.bazelrc` passes `CI` and `GITHUB_ACTIONS`, but not the five identity fields.
 
 The sequence ledger, worker-fork inventory, process completions, span pairs, module-load pairs and final counts make missing or killed imports unknown rather than empty successful observations.
 The five CI identity fields must all be non-empty when CI provenance is claimed; only explicit local provenance accepts an all-null identity.

@@ -15,7 +15,24 @@ label_flag(
     visibility = ["//packages/daemon:__subpackages__"],
 )
 
-cc_library(name = "no_link")
+# :no_link is an empty cc_library, but on a platform without cgo, such as rules_go's darwin_arm64,
+# which the darwin variant of //packages/daemon:nogo (bazel/go/vet.bzl) builds for. There rules_go
+# compiles no cgo file and reads no cdeps, as go vet with GOOS=darwin compiles each such package's
+# stub.go alone, but a cc_library needs a C toolchain for the platform, and rules_go's platforms
+# have none. So :no_link there is an empty filegroup, as patches/pg_query_go-parser-headers.patch
+# drops pg_query_go's cdeps there, and that variant vets the packages that take :link as cdeps and
+# every test that imports them.
+alias(
+    name = "no_link",
+    actual = select({
+        "@rules_go//go/toolchain:cgo_off": ":no_link_files",
+        "//conditions:default": ":no_link_cc",
+    }),
+)
+
+cc_library(name = "no_link_cc")
+
+filegroup(name = "no_link_files")
 
 # What leancores reads to write modules.bzl: the Lean files and the entries, and the file, which
 # leancores_test holds to what leancores writes.

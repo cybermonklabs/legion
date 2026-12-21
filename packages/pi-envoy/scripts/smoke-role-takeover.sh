@@ -7,7 +7,10 @@
 # and the session listing name the same holder (INFRA-2747).
 #
 # It builds natsd, fixturebuckets and the listener from this checkout, or uses binaries from the
-# directory LEGION_ENVOY_STACK_BIN names. --base-rev and --listener-bin still choose the listener.
+# directory LEGION_ENVOY_STACK_BIN names: an absolute directory, or, in a Bazel test, a runfiles
+# path read under TEST_SRCDIR, as //packages/pi-envoy:smoke_role_takeover sets it to the
+# rlocationpath of //packages/envoy:envoy_stack_binaries (packages/envoy-client/test/envoy-stack.ts
+# reads it the same way). --base-rev and --listener-bin still choose the listener.
 # It starts natsd on loopback, provisions its buckets with fixturebuckets, then starts the listener
 # on loopback, as packages/envoy-client/test/envoy-stack.ts does. natsd listens on a loopback
 # address it claims for itself (127.0.0.1 off Linux), which the smoke reads from its log.
@@ -233,10 +236,16 @@ if [[ -n "$listener_bin" ]]; then
 fi
 readonly listener_bin
 
-readonly stack_bin="${LEGION_ENVOY_STACK_BIN:-}"
+# A relative LEGION_ENVOY_STACK_BIN is a runfiles path where TEST_SRCDIR is set, and refused below
+# where it is not.
+stack_bin="${LEGION_ENVOY_STACK_BIN:-}"
+if [[ -n "$stack_bin" && "$stack_bin" != /* && -n "${TEST_SRCDIR:-}" ]]; then
+  stack_bin="${TEST_SRCDIR}/${stack_bin}"
+fi
+readonly stack_bin
 if [[ -n "$stack_bin" ]]; then
   [[ "$stack_bin" == /* ]] ||
-    refuse "LEGION_ENVOY_STACK_BIN must name an absolute directory: ${stack_bin}"
+    refuse "LEGION_ENVOY_STACK_BIN must name an absolute directory, or a runfiles path where TEST_SRCDIR is set: ${stack_bin}"
   missing_stack_bins=()
   for binary in natsd fixturebuckets listener; do
     if [[ ! -f "${stack_bin}/${binary}" || ! -x "${stack_bin}/${binary}" ]]; then
@@ -420,11 +429,7 @@ end_row() {
 
 # ---- the services ------------------------------------------------------------------------------
 note "scratch ${work}"
-if command -v go >/dev/null 2>&1; then
-  note "bun $(bun --version), $(go version)"
-else
-  note "bun $(bun --version)"
-fi
+note "bun $(bun --version)"
 
 listener_source="${repo_root}/packages/envoy"
 listener_under_test="the listener built from this working copy"
@@ -450,7 +455,7 @@ if [[ -n "$stack_bin" ]]; then
 else
   natsd_exe="${work}/bin/natsd"
   fixturebuckets_exe="${work}/bin/fixturebuckets"
-  note "building natsd and fixturebuckets from ${repo_root}/packages/envoy"
+  note "building natsd and fixturebuckets from ${repo_root}/packages/envoy with $(go version)"
   build_natsd "${repo_root}/packages/envoy" "$natsd_exe" &&
     build_fixturebuckets "${repo_root}/packages/envoy" "$fixturebuckets_exe" ||
     refuse "go build of natsd or fixturebuckets failed (the reason is above)"
@@ -467,7 +472,7 @@ elif [[ -n "$stack_bin" && -z "$base_rev" ]]; then
   note "the listener is ${listener_exe} (LEGION_ENVOY_STACK_BIN)"
 else
   listener_exe="${work}/bin/listener"
-  note "building the listener from ${listener_source}"
+  note "building the listener from ${listener_source} with $(go version)"
   build_listener "$listener_source" "$listener_exe" ||
     refuse "go build of the listener failed (the reason is above)"
 fi

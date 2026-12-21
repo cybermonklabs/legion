@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/sh:defs.bzl", "harness_test", "test_tags")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
@@ -135,7 +135,6 @@ _DAEMON_TEST_ENV = {
 }
 
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
-    ":commands_go_srcs",  # keep
     "//packages/contracts:files_all",  # keep
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -285,28 +284,37 @@ go_test(
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log",
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log.command.json",
     ],
-    # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since its
+    # Its servers are its own (services): the nats_jetstream_pool service, eight servers, since its
     # tests hold servers at once (-test.parallel=8), not the job's NATS, which is core-only nats
-    # 2.15.1; its Postgres is still the job's (job_services), so it stays external. The groups 1 to
-    # 5 inherit its env and services; daemon_kept_property_test takes the one server.
+    # 2.15.1, and a Postgres server, not the job's. So it runs in the sandbox under block-network,
+    # reaches no server a job runs, and its passes are cached. TestMain's fixture guard
+    # (fixtureenv.MustGuard) runs jj, a daemon boot's tmux runtime runs tmux, and the Claude plugin
+    # layout's capture wrapper runs node (claude_plugin_layout_config_test.go), all declared tools.
+    # The groups 1 to 5 inherit its env and services and, as every part, name their own tools, the
+    # same three, since deal_test_groups.py moves tests among the groups; daemon_kept_property_test
+    # takes the one NATS server and its own Postgres.
     env = _DAEMON_TEST_ENV,  # keep
-    # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes.
-    # daemon_group1_test and daemon_group2_test inherit it.
-    env_inherit = ["LEGION_TEST_OMP"],  # keep
-    job_services = ["postgres"],
     race = "on",  # keep
-    services = ["nats_jetstream_pool"],
+    services = [
+        "nats_jetstream_pool",
+        "postgres",
+    ],
     # Its inner keeps no args, so the groups and the kept-decision property test (go_test_part's
     # shared) run this one race binary with their own args, compiled and linked once.
     shared_inner = True,  # keep
     # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
     # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
     # issues, the boot's claims reads over 10,000 retired claims) fail when other targets load the
-    # machine and its Postgres. daemon_group1_test inherits the tag; groups 2 to 5 name it.
+    # machine. daemon_group1_test inherits the tag; groups 2 to 5 name it.
     tags = [
         "exclusive",
         "slow",
         "x86_64",
+    ],  # keep
+    tools = [
+        "jj",
+        "node",
+        "tmux",
     ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
@@ -489,10 +497,9 @@ go_test_part(
     visibility = ["//packages/daemon:__pkg__"],
 )
 
-# Group 1's TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord reads daemon
-# source and runs go list -deps -export through testtypes.CompiledDependencies.
-# Its declared inputs include the module trees and workspace files that go list reads. Like every
-# group, it runs daemon_test's race binary (shared), with daemon_test's tags.
+# Like every group, it runs daemon_test's race binary (shared), with daemon_test's data, services
+# and tags: no test of the group runs go list over the module trees, so it holds no tree of the
+# daemon or envoy module and no workspace file.
 # keep
 go_test_part(
     name = "daemon_group1_test",
@@ -501,13 +508,13 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
-    data = _DAEMON_TEST_DATA + [
-        "//:go_work",
-        "//packages/daemon:tree",
-        "//packages/envoy:tree",
-    ],
     deadline = 1800,
     shared = True,
+    tools = [
+        "jj",
+        "node",
+        "tmux",
+    ],
 )
 
 # keep
@@ -525,6 +532,11 @@ go_test_part(
     tags = [
         "exclusive",
         "x86_64",
+    ],
+    tools = [
+        "jj",
+        "node",
+        "tmux",
     ],
 )
 
@@ -547,6 +559,11 @@ go_test_part(
         "exclusive",
         "x86_64",
     ],
+    tools = [
+        "jj",
+        "node",
+        "tmux",
+    ],
 )
 
 # keep
@@ -563,6 +580,11 @@ go_test_part(
     tags = [
         "exclusive",
         "x86_64",
+    ],
+    tools = [
+        "jj",
+        "node",
+        "tmux",
     ],
 )
 
@@ -581,13 +603,18 @@ go_test_part(
         "exclusive",
         "x86_64",
     ],
+    tools = [
+        "jj",
+        "node",
+        "tmux",
+    ],
 )
 
 # The kept-decision property test, apart from daemon_test's other tests: it alone reads
 # LEGION_KEPT_PROPERTY_RUNS (keptPropertyEnv), which a pull-request leg sets to 8 and a merge group
 # leaves empty, so only this target's key differs between the two. It runs daemon_test's race
 # binary (shared) with group 2's tags, as it did inside that group. Its seeds run one after another,
-# so it takes the one-server nats_jetstream service, and daemon_test's job Postgres.
+# so it takes the one-server nats_jetstream service, with a Postgres server of its own.
 # keep
 go_test_part(
     name = "daemon_kept_property_test",
@@ -598,11 +625,18 @@ go_test_part(
     ],
     deadline = 1800,
     env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
-    services = ["nats_jetstream"],
+    services = [
+        "nats_jetstream",
+        "postgres",
+    ],
     shared = True,
     tags = [
         "exclusive",
         "x86_64",
+    ],
+    tools = [
+        "jj",
+        "tmux",
     ],
 )
 
@@ -639,28 +673,26 @@ go_test_part(
     ],
 )
 
-_PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
-    "//:bun.lock",
-    "//:package.json",
-    "//packages/cipher-client:tree",
-    "//packages/contracts:files_all",
-    "//packages/envoy-client:tree",
-    "//packages/pi-envoy:tree",
-    "//packages/pi-legion:tree",
-    "//packages/pi-shared:tree",
-    "//patches:tree",
-    "//scripts:bundled-dependencies.ts",
-    "//scripts:daemon-contract.sh",
-    "//scripts/e2e/lib:pack-plugin.sh",
-    "//scripts:pi-plugin-prepack.sh",
-    "//scripts:third-party-notices.ts",
-    "//skills:tree",
+# The plugin releases as their own targets pack them (scripts/e2e/lib/pack-plugin.sh, a build
+# output each), and the variables that name them to packedRelease and installProofPlugins
+# (declaredPack, promptreferences_omp_test.go).
+_PLUGIN_PACKS = [
+    "//packages/pi-envoy:release",
+    "//packages/pi-legion:release",
 ]
 
-# The plugin-pack tests: the real Oh My Pi over the packed plugins (`packedRelease` in
-# promptreferences_omp_test.go, shared with the shipped-prompts cases in agentmodels_omp_test.go).
-# Kept off daemon_test, so a Bun, plugin or skill edit does not select daemon_test's long race
-# runs.
+_PLUGIN_PACK_ENV = {
+    "LEGION_TEST_BUILD_PI_ENVOY": "$(rlocationpath //packages/pi-envoy:release)",
+    "LEGION_TEST_BUILD_PI_LEGION": "$(rlocationpath //packages/pi-legion:release)",
+}
+
+# The plugin-pack tests: the declared Oh My Pi (LEGION_TEST_OMP, the pinned x86_64 build) over the
+# packed plugins (`packedRelease` in promptreferences_omp_test.go, shared with the shipped-prompts
+# cases in agentmodels_omp_test.go), which their targets pack, so the test packs nothing and reads
+# no node_modules; it unpacks them with the declared tar, and TestMain's fixture guard runs the
+# declared jj. It reaches no server and no network, runs in the sandbox, and its pass keys on the
+# pins' and the tarballs' bytes. Kept off daemon_test, so a Bun, plugin or skill edit does not
+# select daemon_test's long race runs.
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
@@ -669,22 +701,18 @@ go_test_part(
         "-test.run",
         anchored(PLUGIN_PACK),
     ],
-    data = _PLUGIN_PACK_DATA,
+    data = _PLUGIN_PACKS,
     deadline = 900,
     # Not daemon_test's env: the test binaries it names are no data of this part.
-    env = {},
-    env_inherit = [
-        "HOME",
-        "LEGION_TEST_OMP",
-    ],
-    # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here. No
-    # service: two of its tests pack the plugins in the checkout (testcheckout), which the sandbox
-    # mounts read-only, so it runs outside the sandbox as before.
+    env = _PLUGIN_PACK_ENV,
+    # Not daemon_test's server: its tests read none.
     services = [],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here.
+    tags = ["x86_64"],
+    tools = [
+        "jj",
+        "omp",
+        "tar",
     ],
 )
 
@@ -692,7 +720,7 @@ go_test_part(
 # (`step_models_live_test.go`, `late_completion_live_test.go` and `live_agent_proof_test.go`'s
 # `installProofPlugins`). The inner is the package's go_test compiled with the tag, and
 # everything it links with it (go_tagged_inner), taken from daemon_plugin_pack_test's inner: the
-# chain reads the plugin-pack files too, and holds no more of daemon_test's data than that, so a
+# chain reads the plugin packs too, and holds no more of daemon_test's data than that, so a
 # change to that data alone does not select this run. Kept off daemon_test for the same reason as
 # the plugin-pack tests.
 # keep
@@ -708,15 +736,24 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # gives the chain an evidence directory of its own in the test's undeclared outputs, which the leg
 # keeps (LEGION_E2E_STEP_MODELS_EVIDENCE, with the daemon's log in it, LEGION_E2E_DAEMON_LOG), and
 # fails the target unless the chain wrote a nonempty passed.txt there, which it writes only where
-# it neither failed nor skipped. It carries every attribute of the run, daemon_test's tags among
-# them (no-sandbox and requires-network for the host go its tests run in the checkout, x86_64 for
-# the pinned Oh My Pi, whose only Linux build is linux-x64), and the inner's data
+# it neither failed nor skipped. It carries every attribute of the run, x86_64 among them for the
+# pinned Oh My Pi, whose only Linux build is linux-x64, and the inner's data
 # (bazel/test-inventory.sh); GO_TEST_RUN_FROM_BAZEL=1 is what rules_go gives a go_test so that it
-# changes to its package's directory. The inner gets no -test.timeout: rules_go sets its Go
-# timeout from the TEST_TIMEOUT deadline.sh exports, the whole deadline, as bazel/go/defs.bzl
-# leaves a wrapper's inner. Its tests run the pinned Claude Code (testbin.Claude), the declared
-# claude tool (bazel/tools/defs.bzl): with-tools.sh sets LEGION_TEST_CLAUDE to the binary
-# .claude-code-pin names before the runner starts, inside the deadline.
+# changes to its package's directory. The inner gets no -test.timeout: rules_go sets its Go timeout
+# from the TEST_TIMEOUT deadline.sh exports, the whole deadline, as bazel/go/defs.bzl leaves a
+# wrapper's inner.
+#
+# What the chain runs is declared: a Postgres server of its own for the daemon and Dispatch
+# (services), nats-server processes of the declared releases (testnats), the pinned Oh My Pi,
+# Claude Code, Bun, jj and tar (tools: installProofPlugins unpacks the plugin packs with tar, and
+# the chain's fixtures run jj), and the builds it used to make at run time with the host go and the
+# checkout's node_modules, each a build output named in env: the `legion` (LEGION_TEST_BUILD_LEGION,
+# buildProofLegion), the two plugin releases (installProofPlugins), the claude-envoy plugin
+# (LEGION_TEST_BUILD_CLAUDE_ENVOY, buildClaudeEnvoy) and the person's `dispatch` bundle
+# (LEGION_TEST_BUILD_DISPATCH_CLI, personsDispatchCLI). It reads, in the tree of its declared files
+# (source_tree), scripts/e2e/step-models-check.sh with the two files it runs and
+# packages/pi-legion/agents/deep-worker.md, each in data. So it runs in the sandbox under
+# block-network, reaches no server a job runs, and its passes are cached.
 # keep
 with_tools_test(
     name = "daemon_step_models_chain_test",
@@ -726,44 +763,43 @@ with_tools_test(
         anchored(STEP_MODELS_CHAIN),
         "-test.v",
     ],
-    data = _PLUGIN_PACK_DATA + [
-        ":commands_go_srcs",
+    data = _PLUGIN_PACKS + [
         ":daemon_step_models_chain_test_inner",
         ":test_files",
-        "//:.bun-version",
         "//:bazel_pins",
-        "//packages/claude-envoy:tree",
+        "//packages/claude-envoy:plugin",
+        "//packages/daemon/cmd/legion",
+        "//packages/envoy-client:dispatch_cli_bundle",
         "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+        "//packages/pi-legion:agents/deep-worker.md",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:step-models-check.ts",
     ],
     deadline = _STEP_MODELS_CHAIN_DEADLINE,
-    # Its live tests take testnats' pool, the target's nats_jetstream service; its Postgres is the
-    # job's (job_services).
-    env = {
+    env = _PLUGIN_PACK_ENV | {
         "GO_TEST_RUN_FROM_BAZEL": "1",
         "LEGION_TEST_BUILD_BAZEL": "1",
+        "LEGION_TEST_BUILD_CLAUDE_ENVOY": "$(rlocationpath //packages/claude-envoy:plugin)",
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+        "LEGION_TEST_BUILD_DISPATCH_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+        "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     },
-    env_inherit = [
-        "HOME",
-        "LEGION_TEST_OMP",
+    # Its live tests take testnats' pool, the target's nats_jetstream service.
+    services = [
+        "nats_jetstream",
+        "postgres",
     ],
-    job_services = ["postgres"],
-    services = ["nats_jetstream"],
-    # no-sandbox keeps this service owner outside the sandbox (bazel/go/services.bzl's
-    # service_test_tags names it as one such owner): its chain builds cmd/legion with the host's
-    # go from the checkout and runs the declared Claude Code under the runner's HOME. A prebuilt
-    # //packages/daemon/cmd/legion (LEGION_TEST_BUILD_LEGION) and no checkout read let it run in the
-    # sandbox, and the exception goes.
-    tags = test_tags([
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ]),
+    tags = ["x86_64"],
     test = "step-models-chain-run.sh",
-    tools = ["claude"],
+    tools = [
+        "bun",
+        "claude",
+        "jj",
+        "omp",
+        "source_tree",
+        "tar",
+    ],
 )
 
 # step-models-chain-run.sh over a stand-in inner test: a nonempty passed.txt passes, a missing or
@@ -810,13 +846,4 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":daemon_test"],
-)
-
-# cmd/legion is built by tests that exercise the host Go workflow.
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        "//packages/daemon/cmd/legion",
-    ],
 )

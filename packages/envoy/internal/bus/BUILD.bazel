@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 go_library(
     name = "bus",
@@ -183,6 +184,7 @@ go_test(
         "kv_message_reads_test.go",
         "kv_read_limit_test.go",
         "kv_revision_leader_read_test.go",
+        "kv_stored_keys_capture_test.go",
         "kv_stored_keys_loss_test.go",
         "kv_stored_keys_test.go",
         "kv_unanswered_test.go",
@@ -380,18 +382,23 @@ go_test(
     ],
 )
 
-# The tests of bus_test's //go:build natslive files, in its build with that tag.
+# The tests of bus_test's //go:build natslive files, in its build with that tag. They start the
+# hub's NATS image and the older one (testnats.HubImage and LegacyImage) from //bazel/images.
 # keep
 go_tagged_test(
     name = "bus_natslive_test",
     of = "bus_test",
     deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
-    tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    env = {
+        "LEGION_TEST_TESTNATS_HUB_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+        "LEGION_TEST_TESTNATS_LEGACY_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
+    },
+    images = [
+        "//bazel/images:ci_nats_2_10",
+        "//bazel/images:ci_nats_2_15_4_alpine",
     ],
+    tag = "natslive",
+    tags = ["requires-docker"],
 )
 
 # The one test the race build cannot run (//go:build !race), in the plain build.

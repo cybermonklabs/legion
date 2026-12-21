@@ -590,7 +590,7 @@ describe("exportJjSessionAttribution", () => {
   it.skipIf(JJ === null && !ON_ACTIONS)(
     "the overlay's three templates give each jj command the running pair",
     async () => {
-      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (install-jj installs one)");
+      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (the target declares jj)");
       // On the memory root (`memoryRoot`): the repository below leaves about 230 entries, which
       // the afterEach removes under Bun's 5 s for a hook, and on a dev box's shared disk at a load
       // near 1,500 that removal timed out.
@@ -715,7 +715,7 @@ describe("exportJjSessionAttribution", () => {
   it.skipIf(JJ === null && !ON_ACTIONS)(
     "the issue key is in a commit of each working copy of the issue's clone",
     async () => {
-      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (install-jj installs one)");
+      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (the target declares jj)");
       const root = await mkdtemp(path.join(memoryRoot(), "jj-attribution-copies-"));
       dirs.push(root);
       // The pane's JJ_CONFIG is the suite's own jj configuration, the base the overlay layers on.

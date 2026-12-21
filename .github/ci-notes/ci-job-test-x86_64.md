@@ -9,7 +9,7 @@ A new target gets a preparation by declaring its tag; no list of names in a scri
 ## Earlier Dispatch builds
 
 Each leg, as every leg of the three test jobs, fetches HEAD's and main's history and the release tags without their files right after its checkout ([the comparison base](ci-job-targets.md#the-comparison-base)).
-A leg whose selected tests inherit `DISPATCH_BUILD_CACHE` then resolves the previous, first-rollout, base, retry-rollback and rank-first builds from that history with packages/envoy/scripts/dispatch-build-prepare.sh.
+A leg whose selected tests inherit `DISPATCH_BUILD_CACHE` then resolves the previous and first-rollout builds from that history with packages/envoy/scripts/dispatch-build-prepare.sh.
 It restores each build by its commit and the hash of packages/envoy/scripts/build-dispatch-build.sh.
 ci-caches.yaml's dispatch-builds job fills them on main, including after a release is tagged; test legs save none.
 Wrappers copy verified cache entries into private test directories rather than writing the shared restored directories.
@@ -17,18 +17,20 @@ Other legs do not resolve or restore those builds.
 
 A release dispatch names `two-builds-previous` and starts `targets` and `test-x86_64`.
 Only `release-comparison` targets run, with the input inherited as `TWO_BUILDS_PREVIOUS`.
-The same-build scenario has no release-comparison tag and is not selected by this route.
+Of the two-build scenarios, only `dispatch_twobuild_newest_release_test` carries that tag: it builds the previous release from git history, the one the dispatch names or else the newest in the history, and runs uncached.
+`dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test` hold their earlier builds as Bazel outputs (the release `dispatch-build-pins.txt` pins, and this tree's own build), run in the sandbox with a Postgres server of their own, and Bazel reuses their result while their inputs do not change; the release workflow moves that pin ([release-pin](release-envoy-listener.md#why-release_publish-pushes-the-release-pin-branch)).
+The newest-release scenario is also `merge-group-excluded`, so the scheduled run is where main is compared with the newest release every day.
 The two-build work keeps `merge-group-placement`, so it runs on a reached group selection, schedule or applicable dispatch, not a pull request.
 The [release workflow notes](release-envoy-listener.md#why-release_publish-dispatches-the-release-comparison-at-the-tag-it-pushed) explain why the explicit previous release is necessary.
 
 ## Why the legs restore go-envoy-test after go-daemon
 
-Several x86_64 tests run the host go outside the sandbox, so that go reads the leg's restored caches: setup-bazel's `export-go-env` exports their paths, and the `test:ci` lines of `.bazelrc` pass `GOCACHE` and `GOMODCACHE` to the tests.
-`forced_order_daemon_test` and `forced_order_intake_test` run `go test -C packages/daemon` (go-daemon).
+Several x86_64 tests run the host go outside the sandbox, so that go reads the leg's restored caches: setup-bazel's `export-go-env` exports their paths, and the `test:ci` lines of `bazel/rc/ci-test-env.bazelrc` pass `GOCACHE` and `GOMODCACHE` to the tests.
+`forced_order_daemon_test` and `forced_order_intake_test` run `go test -C packages/daemon` with the declared Go SDK and their own caches, so they read no go-daemon entry.
 The two-build wrappers build earlier Dispatch releases with the host go (go-envoy-test).
-pi-legion's lanes read none of these caches: `bun_test` and `bun_test_controller_p0` run the declared go, with a build cache of the test's own, and Bazel's builds of the Dispatch server and the rig's programs; `bun_test_replay` runs no go and reads Bazel's builds of the parsers; `bun_test_plugin`, `bun_test_score` and `bun_test_external` run no go.
+pi-legion's lanes read none of these caches: `bun_test` and `bun_test_controller_p0` run the declared go with a build cache of the test's own; `bun_test` reads Bazel's builds of the Dispatch server and its other row programs, and `bun_test_controller_p0` Bazel's builds of the rig's programs; `bun_test_replay` runs no go and reads Bazel's builds of the parsers; `bun_test_plugin`, `bun_test_score` and `bun_test_external` run no go.
 
-Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner ([what the fill builds](ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary)).
+Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner ([what the fill builds](ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary)); each leg whose part holds a label restores it (ci-leg.sh restores writes go-envoy-test=true).
 The restore reads an entry that already exists: it adds no fill and no job.
 
 go-envoy-test comes second, after the go-daemon restore.

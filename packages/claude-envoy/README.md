@@ -1250,10 +1250,10 @@ with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or st
 directory `LEGION_ENVOY_STACK_BIN` names (envoy-client's README says how). Run it with
 `(cd packages/claude-envoy && LEGION_E2E_ENVOY_STACK=1 bun run test:stall)`, with that variable
 set as the target sets it: that script is the command of `//packages/claude-envoy:bun_test_stall`,
-which CI runs in the `test-arm64` leg after that leg's prepare step has built natsd and the
-listener once and set `LEGION_ENVOY_STACK_BIN` to their directory, with the one guard of that
-command, its `--timeout`, under the target's `deadline = 900`, and the row-deadline preload,
-where a bare `bun test` of the file gets Bun's 5 s.
+which CI runs in the `test-arm64` leg, in the sandbox, with `LEGION_ENVOY_STACK_BIN` naming the
+runfiles path of `//packages/envoy:envoy_stack_binaries`, which Bazel builds once for the target,
+with the one guard of that command, its `--timeout`, under the target's `deadline = 900`, and the
+row-deadline preload, where a bare `bun test` of the file gets Bun's 5 s.
 
 To run `tests/answers-claude.test.ts` locally:
 

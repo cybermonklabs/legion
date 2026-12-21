@@ -71,8 +71,14 @@ go_library(
         "wrapper.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
-    # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
-    visibility = ["//.github/scripts:__pkg__"],  # keep
+    # .github/scripts embeds it in the release-flagged legion its notices check cross-builds,
+    # internal/runtime/tmux in the curl-less legion its real-tmux tests run, and internal/api in the
+    # release-stamped legions this package's tests read (legion_release, legion_stray_stamp).
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon/internal/api:__pkg__",
+        "//packages/daemon/internal/runtime/tmux:__pkg__",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
@@ -148,6 +154,54 @@ go_binary(
     name = "legion",
     embed = [":legion_lib"],
     visibility = ["//visibility:public"],
+)
+
+# The `legion` legion_test's command-line rows run (cli_test.go legionBuild): cmd/legion linked with
+# the values legionLinkFlags links into the `legion` a test builds: no curl, no TLS handshake
+# timeout stamps, no role state, no push list or push step of the pod's, and the name of the
+# variable the test binary hands its deadline on in (programbound.linkedDeadlineEnv), so each run
+# the tests make of it takes its bounds from that deadline. Built once by Bazel rather than at each
+# run of the tests, whose go build compiled legion's closure from the test's own empty Go build
+# cache: 600 to 750 s of a loaded leg (run 50321722044). Bazel cannot read a Go constant, so each
+# value is written here too, and legionBuild refuses a binary whose bytes lack one of them.
+# keep
+go_binary(
+    name = "legion_linked",
+    testonly = True,
+    embed = [":legion_lib"],
+    x_defs = {
+        "github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadlineEnv": "LEGION_CMD_TEST_DEADLINE",
+        "main.ghRoleStateBase": "/nonexistent/legion-test-names-no-role-state",
+        "main.leakguardCurl": "/nonexistent/legion-test-names-no-curl",
+        "main.prepushCheckPath": "/nonexistent/legion-test-names-no-prepush-check",
+        "main.prepushRepositoriesFile": "/nonexistent/legion-test-names-no-prepush-repositories.txt",
+        "main.tlsTimeoutCurl": "/nonexistent/legion-test-names-no-curl",
+        "main.tlsTimeoutStampDir": "/nonexistent/legion-test-names-no-tls-timeout-stamps",
+    },
+)
+
+# The compiled programs named git that the git wrapper's tests run in a host's git's place or the
+# real one's (git_test.go gitStandIn, testdata/<name>/main.go), built once by Bazel rather than by
+# each test that runs one.
+# keep
+go_binary(
+    name = "closing_git",
+    testonly = True,
+    srcs = ["testdata/closing-git/main.go"],
+)
+
+# keep
+go_binary(
+    name = "descriptor_git",
+    testonly = True,
+    srcs = ["testdata/descriptor-git/main.go"],
+)
+
+# keep
+go_binary(
+    name = "host_git",
+    testonly = True,
+    srcs = ["testdata/host-git/main.go"],
 )
 
 go_test(
@@ -284,6 +338,10 @@ go_test(
         "workspace_init_watchman_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        ":closing_git",  # keep
+        ":descriptor_git",  # keep
+        ":host_git",  # keep
+        ":legion_linked",  # keep
         "//:.github/go-release-targets.json",  # keep
         "//:.github/workflows/release.yaml",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
@@ -292,17 +350,38 @@ go_test(
         # TestThePushStepsStopBoundIsTheStepsOwnBound reads the step's bound from it.
         "//packages/daemon:docker/githooks/prepush-check",  # keep
         "//packages/daemon:docker/jj",  # keep
+        "//packages/daemon:legion_go_srcs",  # keep
+        "//packages/daemon/internal/api:legion_release",  # keep
+        "//packages/daemon/internal/api:legion_stray_stamp",  # keep
         # The stand-in curl of the credential helper's and gh's tests serves
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":legion_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    # The programs its rows run that Bazel builds (env): the `legion` of its command-line rows
+    # (legion_linked), the release-stamped and stray-stamped legions (internal/api's legion_release
+    # and legion_stray_stamp) and the compiled git stand-ins, so it runs no go build of its own. Its
+    # go list of legion's packages for each release target runs the declared go and module proxy in
+    # the tree of the files declared here (source_tree, testcheckout): legion's sources
+    # (legion_go_srcs) and the workspace and module files (the go tool's //:go_work). Its database
+    # tests use a Postgres server of the target's own (services). TestMain's fixture guard
+    # (fixtureenv.MustGuard) runs the declared jj, and the gh tests the declared gh (tools).
+    env = {
+        "LEGION_TEST_BUILD_CLOSING_GIT": "$(rlocationpath :closing_git)",
+        "LEGION_TEST_BUILD_DESCRIPTOR_GIT": "$(rlocationpath :descriptor_git)",
+        "LEGION_TEST_BUILD_HOST_GIT": "$(rlocationpath :host_git)",
+        "LEGION_TEST_BUILD_LEGION": "$(rlocationpath :legion_linked)",
+        "LEGION_TEST_BUILD_LEGION_RELEASE": "$(rlocationpath //packages/daemon/internal/api:legion_release)",
+        "LEGION_TEST_BUILD_LEGION_STRAY_STAMP": "$(rlocationpath //packages/daemon/internal/api:legion_stray_stamp)",
+    },  # keep
+    services = ["postgres"],
+    tags = ["x86_64"],  # keep
+    tools = [
+        "gh",
+        "go",
+        "jj",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
@@ -468,18 +547,4 @@ filegroup(
     visibility = [
         "//packages/daemon/internal/ghroute:__pkg__",
     ],
-)
-
-# The tmux runtime's real-tmux tests take this legion as a runfile, linked as their host build was:
-# leakguardCurl is leakguardtest.NoCurl (internal/leakguard/leakguardtest/nocurl.go), which a go
-# build links with leakguardtest.NoCurlLinked. Bazel cannot read a Go constant, so the path is
-# written here too, and NoCurl's doc names this target: change both together.
-# keep
-go_binary(
-    name = "legion_test_nocurl",
-    basename = "legion",
-    embed = [":legion_lib"],
-    race = "off",
-    visibility = ["//packages/daemon/internal/runtime/tmux:__pkg__"],
-    x_defs = {"main.leakguardCurl": "/nonexistent/legion-test-names-no-curl"},
 )

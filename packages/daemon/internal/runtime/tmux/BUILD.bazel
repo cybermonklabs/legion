@@ -102,24 +102,36 @@ go_test(
         "workspace_dir_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        ":omp_standin",  # keep
+        ":legion",  # keep
+        ":omp",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_all",  # keep
-        "//packages/daemon/cmd/legion:legion_test_nocurl",  # keep
     ],
     deadline = 900,  # keep
     embed = [":tmux"],
-    # The real-tmux tests run the stand-ins Bazel builds (standins); only a go test run outside
-    # Bazel builds them, with the host go in the checkout (testcheckout).
+    # The real-tmux tests' `legion` and stand-in Oh My Pi, which Bazel builds (standins), and the
+    # SHELL the rig's daemon hands the tmux server it forks, which tmux takes as its default-shell:
+    # a Bazel test is given no SHELL, and without one tmux takes the passwd shell of the uid the
+    # test runs as, which linux-sandbox can make nobody's /usr/sbin/nologin, under which no pane
+    # runs its command.
     env = {
-        "LEGION_TEST_STANDIN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nocurl)",
-        "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
+        "LEGION_TEST_BUILD_LEGION": "$(rlocationpath :legion)",
+        "LEGION_TEST_BUILD_OMP_STANDIN": "$(rlocationpath :omp)",
+        "SHELL": "/bin/sh",
     },  # keep
-    env_inherit = ["LEGION_TEST_OMP"],  # keep
+    # Its tests run the `legion` and the stand-in Oh My Pi Bazel builds (env), and the declared Oh
+    # My Pi (LEGION_TEST_OMP, the pinned x86_64 build) the model, resume and role-session tests run;
+    # no test of this package runs a go command. So it runs in the sandbox under block-network,
+    # reads no server a job runs, and its passes are cached on those binaries' bytes. Its real-tmux
+    # tests run the declared tmux (tools), Ubuntu 24.04's build first on PATH.
     # Its two session-database rows (sessionstore_test.go) open a database on a Postgres server of
     # the target's own (services), which gives them LEGION_TEST_PG_DSN, and fail without it
     # (testdb.RequireUnderBazel).
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
+    tools = [
+        "omp",
+        "tmux",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -145,7 +157,6 @@ go_test(
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testbin",
-        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testfifo",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
@@ -156,13 +167,24 @@ go_test(
     ],
 )
 
-# The stand-in OMP of the real-tmux tests (standins), as `omp`.
+# The real-tmux tests' `legion`: cmd/legion linked with leakguardtest.NoCurl as its guards' curl,
+# the value leakguardtest.NoCurlLinked links, which standins finds in its bytes. Bazel cannot read a
+# Go constant, so the path is written here too, and NoCurl's doc names this target: change both
+# together.
 # keep
 go_binary(
-    name = "omp_standin",
+    name = "legion",
+    testonly = True,
+    embed = ["//packages/daemon/cmd/legion:legion_lib"],
+    x_defs = {"main.leakguardCurl": "/nonexistent/legion-test-names-no-curl"},
+)
+
+# The real-tmux tests' stand-in for `omp --mode rpc` (testdata/omp-standin.go), named omp.
+# keep
+go_binary(
+    name = "omp",
+    testonly = True,
     srcs = ["testdata/omp-standin.go"],
-    basename = "omp",
-    race = "off",
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/shimwire",

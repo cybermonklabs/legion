@@ -467,6 +467,75 @@ func TestNoBun(t *testing.T) {
 	}
 }
 
+// Provide links the TypeScript of an install whose version is the bridge's pin into the cache the
+// bridge loads it from, and keeps an install the cache already holds; an install of another
+// version is refused, naming both versions, and leaves the cache empty.
+func TestProvideGivesTheBridgeAnInstallsTypeScript(t *testing.T) {
+	data, err := Embedded.ReadFile("package.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Dependencies map[string]string `json:"dependencies"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	pin := manifest.Dependencies["typescript"]
+	// install is a node_modules directory whose typescript is version.
+	install := func(version string) string {
+		modules := filepath.Join(t.TempDir(), "node_modules")
+		for name, body := range map[string]string{
+			"package.json":      fmt.Sprintf(`{"name": "typescript", "version": %q}`, version),
+			"lib/typescript.js": "module.exports = {};\n",
+		} {
+			path := filepath.Join(modules, "typescript", name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return modules
+	}
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	installs := func() []string {
+		found, err := filepath.Glob(filepath.Join(cache, "legion-carry", "typescript-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+
+	if err := Provide(install("0.0.1")); err == nil || !strings.Contains(err.Error(), `"0.0.1"`) || !strings.Contains(err.Error(), fmt.Sprintf("%q", pin)) {
+		t.Fatalf("Provide of typescript 0.0.1 returned %v, want a refusal naming 0.0.1 and the pin %s", err, pin)
+	}
+	if found := installs(); len(found) != 0 {
+		t.Fatalf("a refused Provide left the cache holding %q", found)
+	}
+
+	modules := install(pin)
+	if err := Provide(modules); err != nil {
+		t.Fatal(err)
+	}
+	found := installs()
+	if len(found) != 1 {
+		t.Fatalf("the cache holds the installs %q, want one", found)
+	}
+	link := filepath.Join(found[0], "node_modules", "typescript")
+	if got, err := os.Readlink(link); err != nil || got != filepath.Join(modules, "typescript") {
+		t.Fatalf("%s links to %q (%v), want the install's %s", link, got, err, filepath.Join(modules, "typescript"))
+	}
+	if err := Provide(install(pin)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.Readlink(link); err != nil || got != filepath.Join(modules, "typescript") {
+		t.Fatalf("a second Provide changed %s to link to %q (%v), want the first install's", link, got, err)
+	}
+}
+
 // lockTypeScript is a bun.lock's top-level typescript entry: `"typescript":
 // ["typescript@5.9.3", ...]`. A nested copy is keyed `"<dependent>/typescript"`.
 var lockTypeScript = regexp.MustCompile(`(?m)^\s*"typescript":\s*\["typescript@([^"]+)"`)

@@ -12,10 +12,13 @@ bun_test(
     ),
 )
 
-# Job test-arm64: the package's typecheck (`bun run typecheck`).
+# Job test-arm64: the package's typecheck (`bun run typecheck`). bunx runs tsc's node shebang, so
+# it declares node (bazel/tools/defs.bzl): undeclared, node is refused on a cacheable test's PATH
+# (.github/scripts/undeclared-tools.txt).
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]),
+    tools = ["node"],
 )
 
 # The sources a package that imports @legion/design reads: the checks and the theme, the manifest,

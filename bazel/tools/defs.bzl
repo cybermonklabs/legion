@@ -6,8 +6,10 @@ target's args. The Go test macros use it around their inner Go binary or their c
 runner; deadline_test adds the outer deadline without another test target. With `services`,
 deadline_test's service path starts the servers of bazel/go/services.bzl before the run, and
 with-tools.sh runs as `<name>_run`, the test of the service_test. Tool packages and the
-complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL
-repository's resolved-library manifest.
+complete SDK are runfiles. Under --config=ci a test's PATH is one constant (.bazelrc), so a tool a
+job step installs, or a copy the runner image has of a declared tool's program, reaches a test
+whose result may be reused only as one of these declared tools; the PostgreSQL repository's
+resolved-library manifest keys the host libraries its clients load.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
 the harness run there), or with checkout its checkout runner (bazel/sh/checkout.sh), under
 with-tools.sh, for a harness that runs tools. tool_step_test is step_test (bazel/sh/checkout.sh
@@ -19,7 +21,9 @@ the largest process of its tree passes the cap (race_memory_attributes).
 
 Each tool is a declared input: a repository MODULE.bazel fetches and holds to a digest a file of
 this repository pins (bazel/ci_tools.bzl), picked for the target platform's CPU by an alias of
-bazel/tools/BUILD.bazel (linux_tool). A tool's struct names what with-tools.sh does with it:
+bazel/tools/BUILD.bazel (linux_tool), or a program a build action of that file builds from such a
+pinned source (gofmt, the commands built from their modules, the push recorder prepush_strace). A
+tool's struct names what with-tools.sh does with it:
 - path: labels whose directory goes first on PATH, so the declared tool, and no host program of
   its name, answers its name;
 - files: variables set to the absolute path of a label's file (the variable a test reads its tool
@@ -43,7 +47,10 @@ TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
     "bazel": struct(path = ["//bazel/tools:bazel"]),
     "bun": struct(path = ["@bun//:bun"]),
+    # The publisher extracts the install and archives an existing one with tar: the declared tar,
+    # first on PATH before with-tools.sh runs it.
     "bun_checkout": struct(
+        path = ["@tar//:tar"],
         files = {
             "LEGION_BUN_CHECKOUT_INSTALL": "@bun_checkout//:install",
             "LEGION_BUN_CHECKOUT_TOOL": "//bazel/tools:bun-checkout.sh",
@@ -52,11 +59,26 @@ TOOLS = {
     ),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
+    # The programs gcp:ClusteredNatsHub's live tests run (packages/envoy/infra/gcp), each in its
+    # own variable: the helm its provider renders the NATS chart with, the config reloader and
+    # exporter releases chart 2.15.1 runs by default, and nats-server 2.15.4, the release the hub's
+    # natsImage pins in place of the chart's default. The reloader is built from its pinned module
+    # (//bazel/tools:nats_server_config_reloader), since nack publishes no binary.
+    "clustered_hub": struct(files = {
+        "CLUSTERED_HUB_EXPORTER": "//bazel/tools:prometheus_nats_exporter",
+        "CLUSTERED_HUB_HELM": "//bazel/tools:helm",
+        "CLUSTERED_HUB_NATS_SERVER": "//bazel/tools:nats_server_2_15_4",
+        "CLUSTERED_HUB_RELOADER": "//bazel/tools:nats_server_config_reloader",
+    }),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "crane": struct(path = ["//bazel/tools:crane"]),
-    # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
-    # test hands docker itself.
+    # Docker Compose: the release production's hosts install (packages/envoy/deploy/scripts), and
+    # 2.12.2, the oldest release the deploy scripts support, each a plugin binary a test runs
+    # straight.
+    "docker_compose": struct(files = {"DOCKER_COMPOSE": "//bazel/tools:docker_compose"}),
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
+    # The GitHub CLI release the gh rows of .github/ci-tools.yaml pin.
+    "gh": struct(path = ["//bazel/tools:gh"]),
     "go": struct(
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
@@ -64,17 +86,44 @@ TOOLS = {
     ),
     # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
+    # go-licenses at the release bazel/tools/go-licenses-module/go.mod pins, built from its module
+    # (//bazel/tools:go-licenses), in GO_LICENSES, which scripts/go-third-party-notices.sh runs in
+    # place of building its own.
+    "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
+    # golangci-lint at the release bazel/tools/golangci-lint-module/go.mod pins, built from its module
+    # (//bazel/tools:golangci-lint), first on PATH.
+    "golangci_lint": struct(path = ["//bazel/tools:golangci-lint"]),
     "helm": struct(path = ["//bazel/tools:helm"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.
     "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
+    # The formal models' tools, as the models command reads them in place of running
+    # .github/actions/install-model-tools (tools/models/internal/modeltools, declaredTools): Quint
+    # first on PATH and in QUINT; QUINT_HOME, the evaluator and Apalache where Quint and the command
+    # look for them (//bazel/tools:model_quint_home); JAVA_HOME, Temurin's runtime; and the rows
+    # each was fetched by, whose versions the command reports and lays its paths out by. It sets
+    # QUINT_HOME as the quint tool does, so tool_attributes refuses a target that names both.
+    "model_tools": struct(
+        path = ["//bazel/tools:quint"],
+        files = {
+            "APALACHE_ROW": "//bazel/tools:apalache_dist_row",
+            "QUINT": "//bazel/tools:quint",
+            "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
+            "QUINT_HOME": "//bazel/tools:model_quint_home",
+            "QUINT_ROW": "//bazel/tools:quint_row",
+        },
+        dirs = {"JAVA_HOME": "//bazel/tools:temurin_jre"},
+        data = ["//bazel/tools:temurin_jre_files"],
+    ),
     # The nats-server releases a test starts by version, each in its own variable, since
     # every release answers to one program name.
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
         "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
     }),
+    # Node.js: bin/, which holds node, npm and npx, first on PATH, and the whole tree as runfiles.
+    "node": struct(path = ["//bazel/tools:node"], data = ["//bazel/tools:node_tree"]),
     # LEGION_TEST_OMP_ROW: `<pin> <version> <digest>`, the release archive bin/omp was taken from,
     # which Bazel held to that digest (bazel/ci_tools.bzl pinned_release_archive); a test that needs
     # the binary's archive reads it here rather than from the repository's name (rig.sh
@@ -83,6 +132,8 @@ TOOLS = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
+    # Ubuntu 24.04's patch (bazel/deb/packages.lock.json), in place of the runner image's.
+    "patch": struct(path = ["@patch//:patch"]),
     # Playwright's Chromium for the Playwright of bun.lock, as `playwright install chromium` lays it
     # out (bazel/chromium.bzl): Chrome for Testing, its headless shell and ffmpeg.
     # PLAYWRIGHT_BROWSERS_PATH names the repository's root, so Playwright downloads nothing and
@@ -102,7 +153,20 @@ TOOLS = {
         dirs = {"PGBIN": "//bazel/postgres:bin_postgres"},
         data = ["//bazel/postgres:postgres"],
     ),
+    # The leak guard's push recorder in LEGION_PREPUSH_STRACE: strace 6.8 with upstream's
+    # next_event correction, which //bazel/tools:prepush_strace builds with
+    # .github/actions/install-strace/install.sh from the archive that directory's source.json pins.
+    # The push rig runs it by that variable and never by name, so it puts nothing on PATH.
+    "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
+    # Pyflakes for the runner's python3: bazel/tools/pyflakes/pyflakes first on PATH, which runs
+    # `python3 -m pyflakes` with LEGION_PYFLAKES, the repository's root, ahead on PYTHONPATH, so
+    # actionlint's `pyflakes` reads the release its row pins and no host copy.
+    "pyflakes": struct(
+        path = ["//bazel/tools:pyflakes/pyflakes"],
+        dirs = {"LEGION_PYFLAKES": "//bazel/tools:pyflakes_row"},
+        data = ["@pyflakes//:pyflakes"],
+    ),
     # PyYAML for the runner's python3: PYTHONPATH names the repository's root, which holds the
     # yaml package, so `import yaml` reads the release its row pins and no host copy.
     "pyyaml": struct(
@@ -117,6 +181,11 @@ TOOLS = {
         data = ["//bazel/tools:quint_evaluator"],
     ),
     "shellcheck": struct(path = ["//bazel/tools:shellcheck"]),
+    # shfmt at the release bazel/tools/shfmt-module/go.mod pins, built from its module
+    # (//bazel/tools:shfmt), on PATH and in SOURCE_SCAN_SHFMT, the parser
+    # scripts/e2e/lib/source-scan.ts runs from there, held to the release of .github/ci-tools.yaml's
+    # shfmt row, in place of fetching that release with .github/scripts/fetch-ci-tool.sh.
+    "shfmt": struct(path = ["//bazel/tools:shfmt"], files = {"SOURCE_SCAN_SHFMT": "//bazel/tools:shfmt"}),
     # The target's declared files as a tree of real files: with-tools.sh copies the runfiles' main
     # tree, links dereferenced, into $TEST_TMPDIR/checkout and names it LEGION_TEST_CHECKOUT, which
     # testcheckout.Find and bazel/sh/checkout.sh read in place of the live checkout. A go command
@@ -128,6 +197,8 @@ TOOLS = {
     # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
+    # Ubuntu 24.04's tar (bazel/deb/packages.lock.json), in place of the runner image's.
+    "tar": struct(path = ["@tar//:tar"]),
     # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
     # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
     # libraries the repository's host-runtime.json keys, and in LEGION_TEST_TMUX, the variable
@@ -141,6 +212,8 @@ TOOLS = {
     # ARG WATCHMAN_TOOL and ARG WATCHMAN_SHA256 (.github/ci-tools.yaml's watchman rows): on PATH,
     # so a test that starts a watchman, or runs a jj that asks for one, runs that binary.
     "watchman": struct(path = ["//bazel/tools:watchman"]),
+    # The yq release the yq rows of .github/ci-tools.yaml pin.
+    "yq": struct(path = ["//bazel/tools:yq"]),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
@@ -304,28 +377,38 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
     runfiles' main tree copied into real files, the harness run there by its own path), or with
     checkout its checkout runner, //bazel/sh:checkout.sh, under with-tools.sh, which puts the
     tools first on PATH and sets their variables before the run.
-    src is a file of this package; data, every file it reads; args, its arguments. checkout,
-    parts and deadline_variable are harness_test's: run the checkout's copy of src from the
-    checkout's root (//bazel/sh:checkout.sh, with the tag no-sandbox); the flag that makes src
-    list its parts, each one call of src; and the variable each part reads its deadline from. A
-    tool's own repository is not copied: harness.sh copies the main tree alone. A requires-docker
-    harness names its images (with_tools_test), with tools = [] where it runs no tool."""
+    src is a file of this package, or a label of another package, which with-tools.sh runs itself
+    from the runfiles tree. checkout runs the checkout's copy of a file of this package from the
+    checkout's root, with the tag no-sandbox. data names every file the harness reads; args are its
+    arguments. parts and deadline_variable are harness_test's: the flag that makes src list its
+    parts, each run as one call of src over the target's shard_count shards, and the variable each
+    part reads its deadline from. A tool's own repository is not copied: harness.sh copies the main
+    tree alone. A requires-docker harness names its images (with_tools_test), with tools = [] where
+    it runs no tool."""
     if checkout and parts:
         fail("%s: checkout and parts are two runners; a harness takes one" % name)
     if checkout and "no-sandbox" not in tags:
         fail("%s: a harness run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
     if deadline_variable and not parts:
         fail("%s: deadline_variable is a part's, so it takes parts" % name)
-    if parts and args:
-        fail("%s: a harness run in parts takes no argument but its part" % name)
-    package = native.package_name()
-    runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline_variable] if deadline_variable else [])
+    if src.startswith("//"):
+        if checkout or parts:
+            fail("%s: checkout and parts take src as a file of this package" % name)
+        test, runner_args, runner_data = src, [], [src]
+    else:
+        if parts and args:
+            fail("%s: a harness run in parts takes no argument but its part" % name)
+        package = native.package_name()
+        path = package + "/" + src if package else src
+        runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline_variable] if deadline_variable else [])
+        test = "//bazel/sh:checkout.sh" if checkout else "//bazel/sh:harness.sh"
+        runner_args, runner_data = runner_args + [path], [src]
     with_tools_test(
         name = name,
-        test = "//bazel/sh:checkout.sh" if checkout else "//bazel/sh:harness.sh",
+        test = test,
         tools = tools,
-        args = runner_args + [package + "/" + src if package else src] + args,
-        data = [src] + data + ["//:bazel_pins"],
+        args = runner_args + args,
+        data = runner_data + data + ["//:bazel_pins"],
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,
         cacheable = cacheable,
@@ -354,11 +437,14 @@ def tool_step_test(name, command, tools, directory = ".", data = [], tags = [], 
 
 def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
-    files = depset([sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers])
+    if sdk.license == None:
+        fail("go_sdk_tool: the Go SDK names no LICENSE (patches/rules_go-sdk-license.patch)")
+    files = depset([sdk.go, sdk.root_file, sdk.package_list, sdk.license], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers])
     return [DefaultInfo(files = depset([sdk.go]), runfiles = ctx.runfiles(transitive_files = files))]
 
 go_sdk_tool = rule(
     implementation = _go_sdk_tool_impl,
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The go command and complete SDK selected by go.work, as test runfiles.",
+    doc = "The go command and complete SDK selected by go.work, its LICENSE among them " +
+          "(GOROOT/LICENSE, which a license notice copies), as test runfiles.",
 )

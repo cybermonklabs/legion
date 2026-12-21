@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:export_data.bzl", "go_export_data")
 
 go_library(
     name = "fault",
@@ -46,20 +47,22 @@ go_test(
         "provider_test.go",
         "rules_test.go",
     ],
-    # The boundary inventory lists and type-checks the daemon module in the checkout: the go
-    # command reads the workspace and module files (//:go_work) and the trees of the modules the
-    # daemon builds from.
+    # The boundary inventory lists the daemon module's packages in the tree of its declared files
+    # (source_tree, testtypes.ModulePackages) and type-checks each from its source against the
+    # compiled types of what it imports, which fault_export_data holds (LEGION_TEST_GO_EXPORT_DATA).
     data = glob(["testdata/**"]) + [
-        "//:go_work",  # keep
+        ":fault_export_data",  # keep
         "//packages/daemon:tree",  # keep
-        "//packages/envoy:tree",  # keep
     ],
     embed = [":fault"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    env = {
+        "LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :fault_export_data)",
+    },  # keep
+    # Its tests use a Postgres server of the target's own (services) and run no go command, so it
+    # runs in the sandbox under block-network, reaches no server a job runs, and its passes are
+    # cached.
+    services = ["postgres"],  # keep
+    tools = ["source_tree"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/controller",
@@ -78,5 +81,26 @@ go_test(
         "@io_k8s_apimachinery//pkg/runtime/schema",
         "@org_golang_x_sys//unix",
         "@org_golang_x_tools//go/cfg",
+    ],
+)
+
+# The compiled types of every package a package the boundary inventory type-checks imports: what
+# cmd/legion links, and what the daemon's packages that it does not link import beyond it (the
+# start walk's x/tools and testcheckout among them). A package the inventory reaches that none of
+# these holds fails it, naming the package to add.
+# keep
+go_export_data(
+    name = "fault_export_data",
+    testonly = True,
+    deps = [
+        "//packages/daemon/cmd/legion",
+        "//packages/daemon/internal/answer",
+        "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/notify/publishfixture",
+        "//packages/daemon/internal/registrywrite",
+        "//packages/daemon/internal/repocache/fakegcs",
+        "//packages/daemon/internal/startwalk",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/textcheck",
     ],
 )

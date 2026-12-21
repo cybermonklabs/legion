@@ -100,20 +100,23 @@ var stagingSetupSteps = [...]string{
 	"Stop containers",
 	"Complete job",
 	"Run actions/checkout",
+	"Pack this checkout's repository for the legs",
+	"Keep this checkout's repository for the legs",
+	"Download the targets job's checkout",
+	"Check out this run's commit from the targets job's checkout",
 	"Read the Go version go.work names",
 	"Run actions/setup-node",
 	"Run ./.github/actions/setup-bun",
 	"Set up Bazel",
 	"Set up Bazel and bazel-diff",
 	"Set up Bazel for the graph checks",
+	"Lay out Oh My Pi from Bazel's repository",
 	"Run actions/cache/restore",
+	"Run ./.github/actions/worker-image-cache",
 	"Make the module cache writable for the go-envoy-test restore",
-	"Make the module cache writable for the go-envoy-race restore",
 	"Make the module cache writable for the go-envoy-infra restore",
-	"Point the darwin vet at its build cache",
 	"Fetch HEAD's and main's history, without their files",
 	"Resolve the earlier Dispatch builds",
-	"Keep the restored rollback build apart from the previous release",
 	"Download this run's selection",
 	"Read what this leg's part needs",
 	"Read whether this leg runs a test that reads the build graph",
@@ -122,7 +125,6 @@ var stagingSetupSteps = [...]string{
 	"Run ./.github/actions/install-crane",
 	"Run ./.github/actions/install-docker-plugin",
 	"Run ./.github/actions/install-elan",
-	"Run ./.github/actions/install-helm",
 	"Run ./.github/actions/install-jj",
 	"Run ./.github/actions/install-model-tools",
 	"Run ./.github/actions/install-pulumi",
@@ -132,8 +134,9 @@ var stagingSetupSteps = [...]string{
 	"Run docker/setup-buildx-action",
 	"Hand the live tests the docker provider plugin",
 	"Generate en_US.UTF-8 where the runner lacks it",
-	"Install the prepush strace recorder",
+	"Shadow the runner's copies of the declared tools for cacheable tests",
 	"Pull the test container images",
+	"Wait for the test container images",
 	"Check the test Docker's contract",
 	"Read the service's settings back",
 	"Check the service allows the tests' Dispatch processes",
@@ -147,6 +150,18 @@ var stagingSetupSteps = [...]string{
 	"Warn that this leg's evidence was not kept",
 }
 
+// Runs started before the workflow changed can still be awaiting recovery. These identities were
+// setup in those runs, but are no longer steps of the current staging push.
+var earlierStagingSetupSteps = [...]string{
+	"Run actions/setup-go",
+	"Set up Go for the graph checks",
+	"Make the module cache writable for the go-envoy-race restore",
+	"Point the darwin vet at its build cache",
+	"Keep the restored rollback build apart from the previous release",
+	"Run ./.github/actions/install-helm",
+	"Install the prepush strace recorder",
+}
+
 // StagingSetupStep recognizes only the infrastructure steps recovery owns. GitHub lists the
 // cleanup half of a step, an action's post hook, as "Post <step>": it is setup where its step is.
 func StagingSetupStep(name string) bool {
@@ -154,5 +169,5 @@ func StagingSetupStep(name string) bool {
 	if strings.HasPrefix(name, "Run ") {
 		name, _, _ = strings.Cut(name, "@")
 	}
-	return slices.Contains(stagingSetupSteps[:], name)
+	return slices.Contains(stagingSetupSteps[:], name) || slices.Contains(earlierStagingSetupSteps[:], name)
 }

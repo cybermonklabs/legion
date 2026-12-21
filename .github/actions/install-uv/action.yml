@@ -3,7 +3,7 @@ description: >-
   Installs the uv the worker image ships, off PATH, and exports its path as LEGION_TEST_UV for the
   tests that run it; they refuse on GitHub Actions without one. The path names the binary's sha256
   ($RUNNER_TEMP/uv-<sha256>/uv), so it is the key of those bytes in each test that inherits
-  LEGION_TEST_UV (.bazelrc says why no other test takes it).
+  LEGION_TEST_UV (bazel/rc/ci-test-env.bazelrc says why no other test takes it).
 
   The `uv` row of .github/ci-tools.yaml pins the version and the sha256 of the uv binary itself,
   and .github/scripts/check-ci-tools.sh holds that row's version and primary digest to the image's

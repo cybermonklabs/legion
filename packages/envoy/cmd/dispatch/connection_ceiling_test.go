@@ -182,7 +182,7 @@ func requireProductionPools(t *testing.T, budget int, why string) {
 	t.Fatalf("%s, so it needs production's pool sizes. The Postgres this test binary meets allows fewer than "+
 		"testlimits.FullSizeServerConnections=%d beyond its superuser reserve, where testlimits.PoolBudget "+
 		"answers a budget of %d connections. Run it against a server that allows "+
-		"%d beyond its reserve, as every CI lane's does (.github/scripts/pg-connection-ceiling.sh).",
+		"%d beyond its reserve, as every CI lane's does (.github/scripts/postgres-service-settings.sh).",
 		why, testlimits.FullSizeServerConnections, budget, testlimits.FullSizeServerConnections)
 }
 
