@@ -644,6 +644,28 @@ func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, 
 	return collectPullRequests(rows, describe, "OpenPullRequestsOnBase")
 }
 
+// stackedMergesOnBaseSQL is StackedMergesOnBase's query. It names the state as a literal, so the
+// generic plan of the prepared statement can use the partial index pull_requests_stacked_on_base
+// (migration 20261220204641), whose predicate a parameter could not imply.
+const stackedMergesOnBaseSQL = "select " + pullRequestColumns + ` from pull_requests where lower(repo) = lower($1) and base = $2
+	and state = 'merged' and merged_into_issue_base order by issue, branch, number`
+
+// StackedMergesOnBase is every merged pull request of repo whose recorded base branch is base and
+// whose merge went into another issue's branch (PullRequest.MergedIntoIssueBase), repo compared
+// without case, by issue key. It is one indexed lookup (pull_requests_stacked_on_base). It reads
+// none of what each pull request remembers of its settled heads (PullRequest.SettledHeads).
+func (s *Postgres) StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
+	if base == "" {
+		return nil, nil
+	}
+	describe := fmt.Sprintf("list the merges into another issue's branch of %s on %s", repo, base)
+	rows, err := tx.Query(ctx, stackedMergesOnBaseSQL, repo, base)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	return collectPullRequests(rows, describe, "StackedMergesOnBase")
+}
+
 func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {
 	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after from pull_requests pr
 		join issues i on i.key = pr.issue

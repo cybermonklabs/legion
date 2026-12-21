@@ -45,7 +45,7 @@ const rateReadingCaller = "rate_reading"
 // additional call when a listing finds a repository. The probes bypass the shared primary
 // hold (Client.ReadPastHold); a returned limit still updates the ledger. They stop on a
 // secondary hold this process observed (Client.SecondaryUntil, githubrate.Counter), which
-// follows Retry-After with the fallback and cap in githubrate's secondaryWait.
+// lasts the full wait githubrate.LimitWait reads from GitHub's answer.
 //
 // Each pass logs its readings with githubrate.Write. Every process with the App private key
 // reads without a lease. githubrate.Counter describes what the process counts.

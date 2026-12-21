@@ -84,6 +84,17 @@ const adaPod: LauncherCredentialResp = {
   service: "person-ada",
   subject: "system:serviceaccount:people:ada",
 };
+/** The other kind of person's pod login: the token login of a pod of the role namespace
+ *  engineering, which runs as the account every person's pod of that namespace shares, and whose
+ *  owner label named ada at its login. No setting names its account, and the broker names ada as
+ *  its person, so the row carries the same fields as `adaPod` and only ada may revoke it. */
+const adaRolePod: LauncherCredentialResp = {
+  ...adaPod,
+  credential_id: "cred-ada-role-pod",
+  host: "engineering/agent-session",
+  service: "person",
+  subject: "system:serviceaccount:engineering:agent-session",
+};
 
 function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -362,7 +373,9 @@ test("a service's token login names its ServiceAccount, and its Revoke says what
 // A person's pod login carries a service and a subject, as a service's token login does, and
 // its person besides: the viewer, whose list alone holds it and who alone may revoke it. So it
 // reads as the viewer's own pod, and never as a service's login that anyone signed in may
-// revoke, while a service's token login beside it still reads as the service's.
+// revoke, while a service's token login beside it still reads as the service's. Its row cannot
+// tell whether a setting maps its account to the viewer or a role namespace's pod label named
+// them, so neither row names a setting, and both read and revoke alike.
 test("a person's pod login reads as the viewer's own pod, and its Revoke says the pod logs in again", async () => {
   const user = userEvent.setup();
   const serviceToken: LauncherCredentialResp = {
@@ -373,21 +386,32 @@ test("a person's pod login reads as the viewer's own pod, and its Revoke says th
     subject: "system:serviceaccount:legion-system:legion-daemon-legion",
   };
   const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({
-    credentials: [adaPod, serviceToken],
+    credentials: [adaPod, adaRolePod, serviceToken],
   });
   const revokeMachineLogin = spyOn(api, "revokeMachineLogin").mockResolvedValue(undefined);
   const confirm = spyOn(window, "confirm").mockReturnValue(false);
 
   try {
     renderPage();
-    const section = within(await screen.findByRole("region", { name: "Machine logins" }));
-    const podRow = (await section.findByText("people/ada (your pod)")).closest("tr") as HTMLElement;
-    expect(
-      within(podRow).getByText(
-        "No one: BROKER_POD_OPERATORS maps system:serviceaccount:people:ada to you"
-      )
-    ).toBeDefined();
+    const region = await screen.findByRole("region", { name: "Machine logins" });
+    const section = within(region);
+    for (const pod of [adaPod, adaRolePod]) {
+      const podRow = (await section.findByText(`${pod.host} (your pod)`)).closest(
+        "tr"
+      ) as HTMLElement;
+      expect(
+        within(podRow).getByText(`No one: your pod's token login, as ${pod.subject}`)
+      ).toBeDefined();
+      confirm.mockClear();
+      await user.click(within(podRow).getByRole("button", { name: "Revoke" }));
+      expect(confirm.mock.calls).toEqual([
+        [
+          `Revoke the machine login for ${pod.host} (your pod)? Every session it started ends at once. The pod logs in again with its token, under a new login, while the broker still lets it act for you, and that new login is yours.`,
+        ],
+      ]);
+    }
     expect(section.queryByText(/person-ada/)).not.toBeInTheDocument();
+    expect(region.textContent).not.toContain("BROKER_POD_OPERATORS");
     const serviceRow = section
       .getByText("legion-daemon on legion-system/legion-daemon-legion")
       .closest("tr") as HTMLElement;
@@ -396,13 +420,6 @@ test("a person's pod login reads as the viewer's own pod, and its Revoke says th
         "No one: system:serviceaccount:legion-system:legion-daemon-legion"
       )
     ).toBeDefined();
-
-    await user.click(within(podRow).getByRole("button", { name: "Revoke" }));
-    expect(confirm.mock.calls).toEqual([
-      [
-        "Revoke the machine login for people/ada (your pod)? Every session it started ends at once. The pod logs in again with its token, under a new login, while the broker's BROKER_SERVICE_LOGINS names its Kubernetes account, and that login is yours while BROKER_POD_OPERATORS maps the account to you.",
-      ],
-    ]);
     expect(revokeMachineLogin).not.toHaveBeenCalled();
   } finally {
     cleanup();
@@ -544,7 +561,7 @@ test("the list says who may revoke a login and what a revoke ends, beside what a
     renderPage();
     const section = within(await screen.findByRole("region", { name: "Machine logins" }));
     for (const words of [
-      "A pod logs in as you when the broker's BROKER_POD_OPERATORS maps the pod's Kubernetes account to you.",
+      "A pod logs in as you when the broker lets it act for you: the broker maps the pod's Kubernetes account to you, or the pod runs in the namespace of a role you hold and its owner label names you.",
       "Only you may revoke the logins of your machines and your pods, and your Dispatch sign-ins.",
       "Anyone signed in may revoke a service's login.",
       "every session it started loses its secrets.",

@@ -113,8 +113,10 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  * Each kind of work is finished by the `legion` tool's `handoff_complete`, and the four sentences
  * on a refusal cover a phase and a check. A phase's completion is refused
  * `HANDOFF_NOT_CURRENT_PHASE` when the role no longer works that phase
- * (`packages/daemon/internal/api/handoff.go`). The refusal moves nothing, and the daemon sends any
- * next task itself, so the role does nothing more for that work.
+ * (`packages/daemon/internal/api/handoff.go`), and `HANDOFF_NOT_CURRENT_STEP` when it is not of
+ * its task's own current run at the step the task stands at (the workflow core's rule 9a,
+ * `packages/daemon/internal/core/workflow/doc.go`). Neither moves anything, and the daemon sends
+ * any next task itself, so the role does nothing more for that work.
  *
  * A report on a production check is refused `CHECK_NOT_OPEN` with one of two answers, and neither
  * moves anything. The route gives them (`checkReport`, `packages/daemon/internal/api/handoff.go`),
@@ -186,7 +188,7 @@ export function owedReminder(work: string): string {
     "person), call the `legion` tool once with op `declare_wait`, naming what you wait on in " +
     "`waiting_on` and when to look again in `wake_at`: the wait ends at that time or when new " +
     "work comes, and this reminder does not come while it stands. If the daemon refuses your " +
-    "`handoff_complete` `HANDOFF_NOT_CURRENT_PHASE`, do nothing more for that work: the daemon " +
+    "`handoff_complete` `HANDOFF_NOT_CURRENT_PHASE` or `HANDOFF_NOT_CURRENT_STEP`, do nothing more for that work: the daemon " +
     "sends you any next task itself. If it refuses your check report `CHECK_NOT_OPEN`, read its " +
     "answer: when the answer says that the issue has no open production check, do nothing more " +
     "for that report, and when the answer names an open check that opened at another time than " +
@@ -254,11 +256,11 @@ export function stepPhaseStall(state: PhaseStallState, input: PhaseStallInput): 
       // instead, and a claim the daemon has failed by then is reminded of nothing. The daemon
       // fails one at once for a refusal whose status cannot clear, of a prompt's turn or of a
       // reminder's own (which it judges from the turn-outcome report, since no prompt ran it),
-      // unless Oh My Pi classes the refusal as OpenAI's `cyber_policy`, which ends only its own
-      // turn whatever the status (`classifyProviderError` in the daemon's supervise package),
-      // and never for any other refusal, however long the run: at six in a row the daemon sends
-      // the `provider-errors` notice once (dispatch://INFRA-4508; `providerErrorRunReached` in the
-      // daemon says to whom).
+      // unless Oh My Pi classes the refusal as OpenAI's `cyber_policy`, which fails nothing
+      // whatever the status, since Oh My Pi keeps nothing of it past the request it answers
+      // (`classifyProviderError` in the daemon's supervise package), and never for any other
+      // refusal, however long the run: at six in a row the daemon sends the `provider-errors`
+      // notice once (dispatch://INFRA-4508; `providerErrorRunReached` in the daemon says to whom).
       return { state };
     case "reminded":
       return { state: { state: "active", count: state.count + 1 } };
