@@ -131,10 +131,15 @@ A pull request holds others by rank only if the bot would take it at its current
 of a group in flight holds a conflicting pull request at any rank. An unread issue result or
 design gate leaves the verdicts it could change not judged.
 
-Issue acceptance is a separate fact from the `before_merge` checks. The bot reads the newest
-plan and the step records that `dispatch steps` prints. If the plan contains `acceptance:owner`,
-each such step's newest matching run in that plan's generation must have passed and recorded
-its full accepted commit. That commit must be the current head or satisfy the Git proof below.
+Issue acceptance is a separate fact from the `before_merge` checks. The bot requires acceptance
+only when the newest plan contains `acceptance:owner` steps. The newest matching run of each such
+step in that plan's generation must have passed and recorded its full accepted commit.
+A run from another project's Legion daemon counts if Dispatch admitted its write.
+The issue's assignee can satisfy the requirement by accepting a non-Legion pull request.
+An acceptance must be at the current head or satisfy the Git proof below.
+
+A pull request is Legion if its head branch is its issue's Legion branch, `legion/<KEY>` or
+`legion/<KEY>.<suffix>`, or if a step record from a proven daemon session for the issue names it.
 
 For an earlier accepted commit, the conflict worker's `base_merges_only` answer, or its
 `forward_merge_only` answer from a worker built before `base_merges_only`, must prove that it is
@@ -161,14 +166,12 @@ snapshot cannot decide, and a head at which Dispatch read no run of the check st
 request out. The interim ends for an issue once any of its checks names branches. The results
 routes still answer such a check.
 
-In stage and land mode the issue's design gate is a readiness fact as well, until main's ruleset
-requires `Legion verification`: that check carries the gate once it is required, and the bot then
-reads no gate of its own. Until then the bot reads the verdict the issue's Legion daemon published
-when it builds a group, when a staging run ends and before each merge. A head whose gate
-does not read open stays out of the group as `design_gate_not_open`, so the next staging leaves it
-out rather than testing the same group again. A gate with no publication, a publication from a
-daemon older than the verdict, or an unknown verdict holds the head too; a gate read that fails
-leaves the issue's facts not read, which holds the head as well.
+In stage, drain and land mode the bot reads the design gate only for a Legion pull request.
+The bot reads the gate even when the ruleset requires `Legion verification` or `Dispatch verification`.
+The bot reads the published verdict when it builds a group, when a staging run ends and before
+each merge. A head whose required gate does not read open stays out of the group as
+`design_gate_not_open`. An absent or unknown publication holds the head too. If the
+bot cannot read the gate, it leaves the issue's facts unread and holds the head.
 Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
 holds `legion-status` and proves the daemon's session), and stores any other publication as
 absent, a shared token that names the daemon's session included.
@@ -193,12 +196,14 @@ Three cases fail closed, since the snapshot cannot stand in for GitHub's check r
 status named like the check, because the snapshot merges a status with the check runs of its name;
 a head commit that also heads a pull request of the issue in another repository, of which the
 snapshot holds no view; and a snapshot read at another head. Each leaves the pull request out with
-`issue_results_not_passed`, unless the ordinary read below decides the check.
+`issue_results_not_passed`.
 
-Where a check of the issue names branches, the bot also makes the ordinary read, which names no
-commit and reads check runs from GitHub as the results routes do. Where that read holds the asked
-pull request as a subject of a check CI proves, the answer it read from GitHub decides that check,
-not the snapshot. The routes, `?at=` included, read check runs from GitHub.
+The bot requires at a pull request only the checks that apply to it. It takes the pull request's
+branch from the issue's stored pull request heads, with no read of GitHub: a check that names
+branches applies to the pull requests on them, and one that names none to the pull requests on
+branches no check names. A pull request Dispatch holds no head of is left out as its results not
+read, and a head that is not the pull request's stored open head fails every check that applies to it.
+The routes, `?at=` included, read check runs from GitHub.
 
 Each step that read results for the window's judgements logs
 `dispatch: merge bot: read the issues' results` with `reads`, `failed`, `ci_reads`, `ci_heads` and
@@ -207,8 +212,8 @@ judgement and whose design gate, where the bot reads one, reads open. It counts 
 when a staging run ends nor the landing's read again before each merge. `ci_heads` is the number
 of heads that a read listing check runs would have listed for the counted reads, each head once a
 read; `ci_reads` is the number of counted reads with at least one such head. A read that failed
-after its read at the head, in the ordinary read or in the read of the owner's acceptance, counts
-its heads, since a listing read had listed them by then. One that failed within the read at the
+after its read at the head, in the read of the stored heads or in the read of the owner's acceptance,
+counts its heads, since a listing read had listed them by then. One that failed within the read at the
 head counts none, since a listing read fails there before it lists.
 
 ## Mergeability freshness

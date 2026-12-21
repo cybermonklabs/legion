@@ -13,18 +13,14 @@ const CIOKCheck = "ci-ok"
 
 const PrivateNamesCheck = "private-names"
 
-// LegionVerificationCheck is the former name of Dispatch's issue verification check.
-// Its publication is not a replacement for a direct Dispatch issue read.
-const LegionVerificationCheck = "Legion verification"
-
 // IssueResults is what the caller read of one pull request's Dispatch issue: its planned owner
 // acceptance and its Verification document's before_merge checks (api.GateReader.ResultsAt).
 // Read means the reads succeeded, including a Git-history proof where needed. A check whose
 // answer at this head is a read that failed (read_failed) leaves Read false, and Failing names it
-// as well: whether the bot would take the pull request is not known. AcceptanceRequired
-// means the newest plan has an acceptance:owner step; AcceptancePassed means every such step's
-// newest run passed at this head or at an earlier head with a proved clean-base-merge-only suffix.
-// A passed run without its full end commit proves no head. No plan or no such step requires none.
+// as well: whether the bot would take the pull request is not known. AcceptanceRequired means
+// the newest plan has an acceptance:owner step. AcceptancePassed means every such step passed,
+// or an assignee's acceptance counts in their place on a non-Legion pull request. An accepted
+// commit must be at this head or carry across only merges of the base.
 // Failing names each before_merge check whose pass does not stand at this head, by its block id.
 // NoBranchNoResult names those of Failing that name no branch and whose answer at this head is no
 // result, with no CI side, or, for a check CI proves, a ci-ok run that proves no check (the ci case
@@ -36,9 +32,8 @@ const LegionVerificationCheck = "Legion verification"
 // has none: a read that listed GitHub's check runs listed each of them once, and the gate's read
 // at a head lists none, so the bot's log line counts the listing the snapshot spared. A read that
 // fails after its read at the head answers them alone with its error. No readiness rule reads it.
-// DesignGateNotOpen is the stage- and land-mode design gate read before those results
-// (Bot.readIssue): set, it leaves the results unread. A gate read that fails does not set it:
-// readIssue answers the read's error instead.
+// DesignGateNotOpen means a required design gate did not read open. A failed read returns an
+// error instead (Bot.readIssue).
 type IssueResults struct {
 	Read               bool
 	AcceptanceRequired bool

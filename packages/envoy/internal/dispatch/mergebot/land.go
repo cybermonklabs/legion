@@ -40,7 +40,7 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		}
 		return fmt.Errorf("member #%d is not ready: %s", member.Number, readinessFact(r))
 	}
-	results, err := b.readIssue(ctx, s.Repo, pr, member.Head, base, seen.snapshot.RequiredChecks)
+	results, err := b.readIssue(ctx, s.Repo, pr, member.Head, base)
 	if err != nil {
 		return fmt.Errorf("member #%d issue facts are unreadable: %w", member.Number, err)
 	}

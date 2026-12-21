@@ -52,10 +52,9 @@ func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest, bas
 	encoded, err := json.Marshal(struct {
 		Mode, Issue, Head, HeadRef, Base, Revision string
 		HasIssue                                   bool
-		Required                                   []string
 		Checks                                     SnapshotChecks
-	}{v.Bot.Modes.Of(s.Repo), pr.Rank.IssueKey, pr.Head, pr.HeadRef, base, s.Bot.Revisions[pr.Number],
-		pr.Rank.HasIssue, s.RequiredChecks, SnapshotChecksOf(pr)})
+	}{v.Bot.Modes.Of(s.Repo), pr.Rank.IssueKey, pr.Head, pr.StoredHeadRef, base, s.Bot.Revisions[pr.Number],
+		pr.Rank.HasIssue, SnapshotChecksOf(pr)})
 	if err != nil {
 		return digest, false
 	}
@@ -87,10 +86,8 @@ type ViewStore interface {
 	// ExcludedHeads is, by number, each candidate head that left a staging for its own failure, a
 	// conflict or a stale stack.
 	ExcludedHeads(ctx context.Context, repo string, candidates []Member) (map[int][]string, error)
-	// IssueRevisions is, by issue key, the revision of what an issue's results, acceptance and
-	// design gate are computed from: its newest event, its newest design-gate change and the newest
-	// write of its plan or of a run of one of its acceptance steps. An issue Dispatch holds no row of
-	// is left out.
+	// IssueRevisions reads the revision of each issue's readiness inputs, including the workflow
+	// writes that change acceptance or name a pull request. It leaves out unknown issues.
 	IssueRevisions(ctx context.Context, issues []string) (map[string]string, error)
 }
 
@@ -183,7 +180,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 			return take, ""
 		}
 	}
-	results, err := v.Bot.readIssue(ctx, s.Repo, pr, pr.Head, base, s.RequiredChecks)
+	results, err := v.Bot.readIssue(ctx, s.Repo, pr, pr.Head, base)
 	if err != nil {
 		v.Bot.log().Warn("dispatch: merge bot: read the issue's results for the merge window", "repo", s.Repo, "number", pr.Number,
 			"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)

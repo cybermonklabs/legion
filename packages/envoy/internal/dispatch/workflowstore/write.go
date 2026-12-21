@@ -268,7 +268,7 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 			return Step{}, fmt.Errorf("signal the runs of %s: %w", write.Issue, err)
 		}
 	}
-	return stepFrom(id, written.attributes, written.madeBy)
+	return stepFrom(id, written.attributes, written.madeBy, written.madeAt)
 }
 
 // nodeWrite is one write of one node of the store: its kind, its id and the issue it is part of,
@@ -317,6 +317,7 @@ func (other *nodeOfAnotherIssue) Error() string { return "the node is part of " 
 // each as the row holds it.
 type writtenNode struct {
 	attributes, madeBy []byte
+	madeAt             time.Time
 }
 
 // putNode is the one write of a node, a run's, a plan's or an attestation's, inside the caller's
@@ -355,8 +356,8 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, bool
 
 	var node writtenNode
 	err = tx.QueryRow(ctx, `
-		select attributes, made_by from workflow_nodes where kind = $1 and id = $2 for update
-	`, write.kind, write.id).Scan(&node.attributes, &node.madeBy)
+		select attributes, made_by, made_at from workflow_nodes where kind = $1 and id = $2 for update
+	`, write.kind, write.id).Scan(&node.attributes, &node.madeBy, &node.madeAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return writtenNode{}, false, errNoNode
 	}
@@ -873,7 +874,7 @@ type stepAttributes struct {
 // and its reason together or neither, an experiment of "" is a run that holds none, since a write
 // sets an experiment and its variant together or neither, and a repo of "" is a run that holds no
 // pull request, for the same reason.
-func stepFrom(id string, attributes, madeBy []byte) (Step, error) {
+func stepFrom(id string, attributes, madeBy []byte, madeAt time.Time) (Step, error) {
 	var held stepAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {
 		return Step{}, fmt.Errorf("decode the attributes of step %s: %w", id, err)
@@ -887,7 +888,7 @@ func stepFrom(id string, attributes, madeBy []byte) (Step, error) {
 		Role: held.Role, Type: held.Type, Agent: held.Agent, Session: held.Session, Model: held.Model,
 		SetModel: held.SetModel, Profile: held.Profile, Answers: held.Answers, Result: held.Result, Report: held.Report,
 		Generation: held.Generation, Place: held.Step, ReturnedTo: held.ReturnedTo,
-		StartedAt: held.StartedAt, EndedAt: held.EndedAt,
+		StartedAt: held.StartedAt, EndedAt: held.EndedAt, MadeAt: madeAt,
 		StartCommit: held.StartCommit, EndCommit: held.EndCommit, FixCheck: held.FixCheck, MadeBy: maker,
 	}
 	if held.Rating != 0 {
