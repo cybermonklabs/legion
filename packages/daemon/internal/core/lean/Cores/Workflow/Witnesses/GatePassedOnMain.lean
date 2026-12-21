@@ -1,9 +1,10 @@
 import Cores.PlanWaits.Model
-import Cores.Workflow.Witnesses.ReachFinishedOnMain
+import Cores.Workflow.GateRules
+import Cores.Workflow.Witnesses.ReachFinishedOnMainInput
 
 namespace Workflow.Witnesses.GatePassedOnMain
 
-open Workflow.Progress Workflow.Progress.Close ReachFinishedOnMain
+open Workflow.Progress ReachFinishedOnMain
 
 /-- M is the plan's sink. Its branch takes C's work and C's implementation input A.
 M is present before A is returned; the trace never inserts a task at its gate. -/
@@ -32,43 +33,6 @@ theorem prefix_plan_is_ranked :
       ⟨"m", true, "", ["c"], [[⟨1, []⟩]]⟩]).map Prod.fst) = some true := by
   decide +kernel
 
-theorem prefix_first_fact : FactActs step 210 [] [] s0 [] acts1 := by
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
-
-set_option maxRecDepth 100000 in
-theorem prefix_second_fact : FactActs step 300 [] [] s1 [] (acts2 s1) := by
-  refine ⟨trivial, _, [], gitHub_merge s1 (by unfold GitHubWrite; decide +kernel), by contract_dec needsRank,
-    by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
-
-theorem prefix_third_fact : FactActs step 420 [] [] s2 [] (acts3 s2) := by
-  refine ⟨trivial, [], [(aRun.task, aRun.place)], .startRun s2 aRun (by decide +kernel) (by decide +kernel),
-    by contract_dec needsRank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
-
-theorem prefix_fourth_fact : FactActs step 500 [] [] s3 [] (acts4 s3) := by
-  refine ⟨trivial, [], [], .readAnswer s3 0 answer "d-a" "c-a" (by decide +kernel) (by decide +kernel)
-    (by decide +kernel), by contract_dec needsRank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
-
-theorem prefix_fifth_fact : FactActs step 610 [] [] s4 [] (acts5 s4) := by
-  refine ⟨trivial, _, [], .joinAnswer s4 2 "hc1" [{ key := "a", head := "h1" }, { key := "b", head := "hb" }]
-    (by decide +kernel), by contract_dec needsRank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, [], [(cRun.task, cRun.place)], .startRun _ cRun (by decide +kernel) (by decide +kernel),
-    by contract_dec needsRank, by decide +kernel, by decide +kernel, ?_⟩
-  refine ⟨trivial, ?_, ?_, trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
-
-
-/-- Before the external merge, A is still passed and its report at the old head is stale.
-C's new report passed, and M has yet to start. -/
-theorem prefix_reaches_passed :
-    Inv s0 ∧ Kept s0 ∧ (s5.tasks.getD 0 default).state = TaskPassed ∧
-      (s5.tasks.getD 0 default).passedHead = "h1" ∧
-      (s5.tasks.getD 1 default).state = TaskDone ∧
-      (evidenceOf s5.evidence "a" "b" 1).1.sourceHead = "h0" ∧
-      (evidenceOf s5.evidence "a" "c" 1).1.sourceHead = "h1" ∧ Unstarted (s5.tasks.getD 3 default) := by
-  exact ⟨by inv_dec needsRank, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-- The person merges A's own pull at the current passed head. This is a GitHub fact,
 not an assignment of the task's state or of its passed head. -/
@@ -121,7 +85,8 @@ theorem m_reaches_its_own_gate :
     let b := mReadAnswered.tasks.getD 1 default
     let x : Stepping := { s := mReadAnswered, effects := [], «at» := 650 }
     a.state = TaskPassed ∧ onMain a = true ∧ Finished a = true ∧
-    b.state = TaskDone ∧ reads x.s.tasks m.id a.id = true ∧ AtMergeGate m ∧
+    b.state = TaskDone ∧ reads x.s.tasks m.id a.id = true ∧ m.state = TaskRunning ∧
+    m.wait = WaitAttestation ∧ SettleAttest.GateRead m ∧
     passedHeadCurrent x.s m = true ∧ gateInputCovered x.s m b 1 a.id = false ∧
     (mergeAttested x 3).1 = false ∧ staleAttesterMoves x.s = [] := by
   decide +kernel

@@ -1651,6 +1651,11 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.GatePassedOnMain": [
         "Cores.PlanWaits.Model",
+        "Cores.Workflow.GateRules",
+        "Cores.Workflow.Witnesses.ReachFinishedOnMainInput",
+    ],
+    "Cores.Workflow.Witnesses.GatePassedOnMainContract": [
+        "Cores.Workflow.Witnesses.GatePassedOnMain",
         "Cores.Workflow.Witnesses.ReachFinishedOnMain",
     ],
     "Cores.Workflow.Witnesses.GateUnreadable": [
@@ -1678,6 +1683,10 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.ReachFinishedOnMain": [
         "Cores.Workflow.ProgressStalls",
+        "Cores.Workflow.Witnesses.ReachFinishedOnMainInput",
+    ],
+    "Cores.Workflow.Witnesses.ReachFinishedOnMainInput": [
+        "Cores.Workflow.Fact",
     ],
     "Cores.Workflow.Witnesses.ReachMergeMissing": [
         "Cores.Workflow.ProgressStalls",
