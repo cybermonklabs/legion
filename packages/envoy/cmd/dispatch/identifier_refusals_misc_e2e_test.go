@@ -27,6 +27,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -1943,7 +1944,9 @@ var famMiscEventIDHolders = map[string]string{
 }
 
 // famMiscReadIdentities reads the integer identity columns of s's database, the columns a foreign
-// key names as holding one, and those of famMiscEventIDHolders the schema has.
+// key names as holding one, and those of famMiscEventIDHolders the schema has. A column with no
+// default has a NULL column_default, under which a LIKE is NULL, so that test counts as false: such
+// a column has no sequence default.
 func famMiscReadIdentities(t *testing.T, s *identifierRoleStack) famMiscIdentities {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -1952,7 +1955,7 @@ func famMiscReadIdentities(t *testing.T, s *identifierRoleStack) famMiscIdentiti
 	columns := map[string]bool{}
 	rows, err := s.Pool.Query(ctx, `
 		SELECT table_name, column_name, data_type IN ('smallint', 'integer', 'bigint')
-			AND (is_identity = 'YES' OR column_default LIKE 'nextval(%')
+			AND (is_identity = 'YES' OR coalesce(column_default LIKE 'nextval(%', false))
 		FROM information_schema.columns WHERE table_schema = 'public'`)
 	if err != nil {
 		t.Fatalf("%s: read the integer identity columns: %v", s.Role, err)
@@ -2013,6 +2016,38 @@ func famMiscReadIdentities(t *testing.T, s *identifierRoleStack) famMiscIdentiti
 		}
 	}
 	return ids
+}
+
+// TestFamMiscReadIdentitiesClassesColumnsWithNoDefault holds famMiscReadIdentities to a schema whose
+// integer columns are a serial, an identity, a column with no default, a column whose default is a
+// constant and a foreign key to the serial: the serial and the identity are identities, the
+// foreign key holds the serial's table, and the column with no default and the constant one are
+// neither, read without a NULL from the catalog.
+func TestFamMiscReadIdentitiesClassesColumnsWithNoDefault(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	for _, statement := range []string{
+		`create table ctl_events (id bigserial primary key, seq integer not null, note text)`,
+		`create table ctl_attempts (id integer generated always as identity primary key, attempt int not null,
+			tries smallint not null default 0, event_id bigint references ctl_events (id))`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	ids := famMiscReadIdentities(t, &identifierRoleStack{Role: "control", Pool: pool})
+	want := map[string]map[string]bool{"ctl_events": {"id": true}, "ctl_attempts": {"id": true}}
+	if !maps.EqualFunc(ids.own, want, func(a, b map[string]bool) bool { return maps.Equal(a, b) }) {
+		t.Errorf("identity columns %v, want %v", ids.own, want)
+	}
+	if holds := ids.holds["ctl_attempts"]; len(holds) != 1 || holds["event_id"] != "ctl_events" {
+		t.Errorf("held identities %v, want ctl_attempts.event_id holding ctl_events", ids.holds)
+	}
 }
 
 // famMiscIntID is an integer a row holds as an identity of space, a table: its own row's (own), or
