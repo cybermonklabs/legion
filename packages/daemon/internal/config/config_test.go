@@ -201,19 +201,25 @@ func TestRelativeStateDirResolvesAgainstTheConfigsDirectory(t *testing.T) {
 	}
 }
 
-// A state directory at /vws or under it is refused: a workspace under /vws/workspaces is read
-// everywhere as a virtual-mode pod's, so /vws as a state directory would lay every ordinary
-// checkout out as a virtual one. The control is a state directory beside it, /vwsx, which loads.
-func TestAStateDirUnderTheVirtualMountIsRefused(t *testing.T) {
-	for _, dir := range []string{"/vws", "/vws/workspaces/acme"} {
-		_, err := Load(writeConfigFile(t, strings.Replace(minimalFile, "state_dir: /var/lib/legion", "state_dir: "+dir, 1)), noEnv)
-		if want := "state_dir is /vws or under it, where a virtual-mode pod mounts its vws volume: a workspace under /vws/workspaces is read as a virtual one"; err == nil || err.Error() != want {
+// A state directory whose workspaces would be laid out under /vws/workspaces, where every
+// workspace is read as a virtual-mode pod's, is refused: /vws itself, and one under
+// /vws/workspaces. A state directory under /vws that lays out nothing there loads, as main loads
+// it: /vws/legion and /vws/state/legion, and /vwsx beside it.
+func TestAStateDirWhoseWorkspacesAreUnderTheVirtualRootIsRefused(t *testing.T) {
+	load := func(dir string) (Config, error) {
+		return Load(writeConfigFile(t, strings.Replace(minimalFile, "state_dir: /var/lib/legion", "state_dir: "+dir, 1)), noEnv)
+	}
+	for _, dir := range []string{"/vws", "/vws/workspaces/acme", "/tmp/../vws", "/vws//workspaces/../workspaces/x"} {
+		cleaned := filepath.Clean(dir)
+		want := "state_dir " + cleaned + " lays its workspaces out at " + filepath.Join(cleaned, "workspaces") + ", under /vws/workspaces, where every workspace is read as a virtual-mode pod's"
+		if _, err := load(dir); err == nil || err.Error() != want {
 			t.Errorf("state_dir %s: Load = %v, want %q", dir, err, want)
 		}
 	}
-	cfg, err := Load(writeConfigFile(t, strings.Replace(minimalFile, "state_dir: /var/lib/legion", "state_dir: /vwsx", 1)), noEnv)
-	if err != nil || cfg.StateDir != "/vwsx" {
-		t.Fatalf("the control, state_dir /vwsx: Load = %q, %v; want it loaded", cfg.StateDir, err)
+	for _, dir := range []string{"/vws/legion", "/vws/state/legion", "/vwsx", "/vws/workspacesx"} {
+		if cfg, err := load(dir); err != nil || cfg.StateDir != dir {
+			t.Errorf("state_dir %s lays out nothing under /vws/workspaces: Load = %q, %v; want it loaded", dir, cfg.StateDir, err)
+		}
 	}
 }
 
