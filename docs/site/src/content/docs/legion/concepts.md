@@ -255,9 +255,9 @@ A plan can name several tasks and their `needs`. A task starts after the tasks i
 steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
 and review, and its attestation of their joined work gates the merge.
 
-A later plan version cannot make a step attest a task that is already done unless that step already attested it.
-Legion applies these two refusals only to tasks whose steps the version may change.
-An owner can correct a waiting task's shared key in the same version. Steps that the version cannot change are carried as registered.
+Registration refuses a step that shares an implementation key with a task it attests, unless the version can change neither task and the step already attested that task.
+It also refuses a step that gains a done input. An existing attester may keep its existing done inputs.
+Steps the version cannot change stay as registered. An owner can correct a waiting task's shared key in the same version.
 A refusal keeps the plan in force and starts no steps.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,

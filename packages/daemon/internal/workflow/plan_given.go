@@ -1019,7 +1019,7 @@ func versionAttestationRefusals(tasks []plan.Task, effectiveStepRows []record.Pl
 	}) {
 		return nil
 	}
-	if len(held.Done) != 0 {
+	if len(held.Unchangeable) != 0 {
 		held.Tasks = make([]plan.Task, len(stored.Tasks))
 		held.Steps = make(map[string][]plan.AttestationStep, len(stored.Steps))
 		for i, task := range stored.Tasks {
