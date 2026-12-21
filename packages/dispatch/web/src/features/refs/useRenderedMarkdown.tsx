@@ -455,6 +455,11 @@ interface PortalSet extends PreparedPaint {
   readonly timing: string | undefined;
 }
 
+/** Whether `a` and `b` hold the same entries in the same order. */
+function sameEntries<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a.length === b.length && a.every((entry, at) => entry === b[at]);
+}
+
 /** Decodes each picture of `next`, a paint not yet on the page, whose counterpart in `shown`,
  *  the paint of the same body the element shows, had loaded, so the new picture goes on the page
  *  drawn. Answers the wait for all of them, or undefined where none had loaded. A decode that
@@ -556,10 +561,11 @@ function takeAttributes(shell: Element, built: Element): () => void {
  * `element` itself is, which takes its attributes: so a list shows as one list at every task end,
  * each item at its own number. A table goes in as a shell of its own beside its counterpart, whose
  * sideways offset it takes at the end of each task that fills it, and so do a container of another
- * kind than its counterpart and a portal's outlet (`outlets`), whose children React owns. A text
- * holder, and a container tagged as one, go in whole, so each carries the new paint's tag from its
- * first paint. Each new block takes the sideways offsets of the one it replaces. A swap a newer
- * paint interrupts undoes every step, so the element shows what it showed before.
+ * kind than its counterpart, a portal's outlet (`outlets`), whose children React owns, and a
+ * container tagged as a text holder (a list item holding a nested list), whose new shell carries
+ * the new paint's tag from its first paint where the old shell would keep the old one. A text
+ * holder goes in whole. Each new block takes the sideways offsets of the one it replaces. A swap
+ * a newer paint interrupts undoes every step, so the element shows what it showed before.
  */
 function* swapInBlocks(
   element: HTMLElement,
@@ -582,18 +588,15 @@ function* swapInBlocks(
       if (next !== undefined) {
         const before = prior?.parentNode === parent ? prior : null;
         const size = nodeCount(next, ATTACH_BATCH + 1);
-        const opens =
-          size > ATTACH_BATCH &&
-          next instanceof HTMLElement &&
-          opensForAttach(next) &&
-          !next.hasAttribute("elementtiming");
+        const opens = size > ATTACH_BATCH && next instanceof HTMLElement && opensForAttach(next);
         const inPlace =
           opens &&
           prior instanceof Element &&
           prior.parentNode === parent &&
           prior.nodeName === next.nodeName &&
           !next.matches(PAINTED_SCROLLERS) &&
-          !outlets.has(next);
+          !outlets.has(next) &&
+          !next.hasAttribute("elementtiming");
         if (inPlace) {
           undo.push(takeAttributes(prior, next));
           yield* swap(prior, [...prior.childNodes], [...next.childNodes], beforePage);
@@ -1107,16 +1110,19 @@ export function useRenderedMarkdown(
       if (tracksDrawn.current) setDrawnReferences(references);
     }
 
-    /** Mounts `prepared`'s portals into its anchors, which are not yet on the page, beside the
-     *  element's own: in the paint effect React renders them before the browser paints, and from
-     *  any later task `flushSync` renders them in that task, before a block holding one goes in.
-     *  A paint that holds no portal sets no state. */
+    /** Sets the portals mounted beside the element's own: in the paint effect React renders them
+     *  before the browser paints, and from any later task `flushSync` renders them in that task. */
+    function setStagedNow(portals: PortalSet | undefined): void {
+      if (inCommit.current) setStaged(portals);
+      else flushSync(() => setStaged(portals));
+    }
+
+    /** Mounts `prepared`'s portals into its anchors beside the element's own, before the browser
+     *  paints a block holding one (`setStagedNow`). A paint that holds no portal sets no state. */
     function stage(prepared: PreparedPaint): void {
       const { asks, pictures, references } = prepared;
       if (asks.length === 0 && pictures.length === 0 && references.length === 0) return;
-      const portals = { ...prepared, timing: inboxOpenTiming };
-      if (inCommit.current) setStaged(portals);
-      else flushSync(() => setStaged(portals));
+      setStagedNow({ ...prepared, timing: inboxOpenTiming });
     }
 
     /** Makes `drawn`, now on the page, the element's paint: its portals keep the components
@@ -1383,10 +1389,16 @@ export function useRenderedMarkdown(
       const inSlices = (previous === undefined || first) && (large || previous?.large === true);
       let reconciling = false;
       const fromMarkdown = tree === undefined;
-      /** The draft's portals, which mount only as the reconciler puts their anchors on the page:
+      /** The draft's portals, which mount only for the anchors the reconciler has put on the page:
        *  where it keeps a live anchor of the paint before, the draft's own never goes there. */
       let drafted: PreparedPaint | undefined;
-      let stagedPortals = 0;
+      /** The draft's portals staged at the end of the last task: one for each anchor then on the
+       *  page. */
+      let onPage: PreparedPaint = {
+        asks: NO_ASK_HOSTS,
+        pictures: NO_PICTURES,
+        references: NO_ANCHORS,
+      };
       const stageAttached = (): void => {
         if (drafted === undefined) return;
         const attached: PreparedPaint = {
@@ -1396,10 +1408,19 @@ export function useRenderedMarkdown(
           pictures: drafted.pictures.filter(({ anchor }) => element.contains(anchor)),
           references: drafted.references.filter(({ host }) => element.contains(host)),
         };
-        const count = attached.asks.length + attached.pictures.length + attached.references.length;
-        if (count === stagedPortals) return;
-        stagedPortals = count;
-        stage(attached);
+        if (
+          sameEntries(attached.asks, onPage.asks) &&
+          sameEntries(attached.pictures, onPage.pictures) &&
+          sameEntries(attached.references, onPage.references)
+        ) {
+          return;
+        }
+        onPage = attached;
+        if (attached.asks.length + attached.pictures.length + attached.references.length === 0) {
+          setStagedNow(undefined);
+        } else {
+          stage(attached);
+        }
       };
       const slices = (function* (): Generator<SliceYield> {
         // A sliced paint, including one from the parse cache, can land after its own commit.
