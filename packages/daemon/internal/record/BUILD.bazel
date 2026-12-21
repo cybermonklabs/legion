@@ -8,11 +8,11 @@ CHECK_STATES_TESTS = [
 go_library(
     name = "record",
     srcs = [
-        "accepted_parent.go",
         "admission_block.go",
         "admission_rank.go",
         "agents.go",
         "attestations.go",
+        "beneath.go",
         "branch_refusals.go",
         "check_states.go",
         "check_worker.go",
@@ -167,7 +167,6 @@ go_test(
     name = "record_test",
     timeout = "eternal",  # keep
     srcs = [
-        "accepted_ancestor_chain_test.go",
         "admission_rank_test.go",
         "agent_wait_marker_test.go",
         "agent_wait_write_test.go",
@@ -296,6 +295,7 @@ go_test(
         "pull_request_merged_kept_test.go",
         "pull_request_tasks_test.go",
         "put_standing_test.go",
+        "ready_descendant_test.go",
         "recent_claim_cost_test.go",
         "record_test.go",
         "released_held_test.go",
