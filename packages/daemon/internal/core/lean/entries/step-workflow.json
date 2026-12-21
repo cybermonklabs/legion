@@ -1007,6 +1007,41 @@
       "test": "TestLean_MergedGate_revoke_skips_merged"
     },
     {
+      "name": "Workflow.Witnesses.MergedGate.co_read_recursion_refuted",
+      "module": "Cores.Workflow.Witnesses.MergedGate",
+      "test": "TestLean_Witnesses_MergedGate_co_read_recursion_refuted"
+    },
+    {
+      "name": "Workflow.Witnesses.MergedGate.broad_gate_refuted",
+      "module": "Cores.Workflow.Witnesses.MergedGate",
+      "test": "TestLean_Witnesses_MergedGate_broad_gate_refuted"
+    },
+    {
+      "name": "Workflow.Witnesses.MergedGate.finished_attester_rejoins",
+      "module": "Cores.Workflow.Witnesses.MergedGate",
+      "test": "TestLean_Witnesses_MergedGate_finished_attester_rejoins"
+    },
+    {
+      "name": "Workflow.Witnesses.MergedGate.skipping_finished_rejoin_stalls",
+      "module": "Cores.Workflow.Witnesses.MergedGate",
+      "test": "TestLean_Witnesses_MergedGate_skipping_finished_rejoin_stalls"
+    },
+    {
+      "name": "Workflow.Witnesses.MergedGate.stale_gate_does_not_advance",
+      "module": "Cores.Workflow.Witnesses.MergedGate",
+      "test": "TestLean_Witnesses_MergedGate_stale_gate_does_not_advance"
+    },
+    {
+      "name": "Workflow.Witnesses.MergedGate.two_gates_owe_one_rejoin",
+      "module": "Cores.Workflow.Witnesses.MergedGate",
+      "test": "TestLean_Witnesses_MergedGate_two_gates_owe_one_rejoin"
+    },
+    {
+      "name": "Workflow.Witnesses.MergedGate.on_main_requests_only_the_union_of_ready_reads",
+      "module": "Cores.Workflow.Witnesses.MergedGate",
+      "test": "TestLean_Witnesses_MergedGate_on_main_requests_only_the_union_of_ready_reads"
+    },
+    {
       "name": "Workflow.Witnesses.MergedGate.merged_lacking_moves",
       "module": "Cores.Workflow.Witnesses.MergedGate",
       "test": "TestLean_Witnesses_MergedGate_merged_lacking_moves"
@@ -3065,6 +3100,11 @@
       "name": "Workflow.SettleAttest.mergeAttested_reads",
       "module": "Cores.Workflow.GateRules",
       "test": "TestLean_GateRules_mergeAttested_reads"
+    },
+    {
+      "name": "Workflow.SettleAttest.gate_iff",
+      "module": "Cores.Workflow.GateRules",
+      "test": "TestLean_GateRules_gate_iff"
     },
     {
       "name": "Workflow.Faults.GateReadAfterOthers.case_facts",

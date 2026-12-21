@@ -31,7 +31,8 @@ theorem abstractCarrier_offMainMove (admit : AuxAdmit) (c : AuxCarrier) (i : Nat
   let e : Effect := { (default : Effect) with
     id := lastAfter c.st.s.lastEffect (c.st.s.owed.filter fun o => o.task == t.id) + 1,
     kind := EffectJoin,
-    join := { task := t.id, attempt := t.joinAttempt + 1, role := line.role, place := p,
+    join := {
+      task := t.id, attempt := t.joinAttempt + 1, role := line.role, place := p,
       phase := line.phase, «from» := standing t, reason := rejoinReason } }
   exact ⟨e, by simp [rejoinedFrom, e, t, p, line], rfl, rfl, rfl, rfl⟩
 

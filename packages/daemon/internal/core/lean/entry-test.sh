@@ -64,8 +64,8 @@ if [ "$mode" = entry ] && ((limit_seconds != deadline)); then
   exit 1
 fi
 
-# The runfiles tree of the binaries, in real files: the Lake project with its modules' builds,
-# writable, where lake keeps its lock, and each binary's package directory without the binary.
+# Materialize the writable Lake project and Go packages. Link the remaining declared runfiles
+# from the original tree so tests can also read fixtures outside their package.
 root=$TEST_TMPDIR/runfiles
 mkdir -p "$root/_main/$lean_package"
 cp -RL "$TEST_SRCDIR/_main/$lean_package/." "$root/_main/$lean_package/"
@@ -79,6 +79,28 @@ for binary in "${binaries[@]}"; do
   tar -C "$TEST_SRCDIR/$package" -chf - --exclude="./${directory##*/}" . | tar -C "$root/$package" -xf -
 done
 chmod -R u+w "$root"
+(
+  shopt -s nullglob dotglob
+  declare -A linked=()
+  for writable in "_main/$lean_package" "${packages[@]/#/_main/}"; do
+    while :; do
+      case $writable in
+        */*) writable=${writable%/*} ;;
+        *) writable=. ;;
+      esac
+      if [[ ! ${linked[$writable]+seen} ]]; then
+        linked[$writable]=1
+        for original in "$TEST_SRCDIR/$writable"/*; do
+          copied=$root/$writable/${original##*/}
+          if [[ ! -e $copied && ! -L $copied ]]; then
+            ln -s -- "$original" "$copied"
+          fi
+        done
+      fi
+      [[ $writable != . ]] || break
+    done
+  done
+)
 
 # Each binary at once, as go test runs packages at once; a TestLean_ test's lake build waits on
 # another's lock in the one project copy. The run's own environment, but for the runfiles root the
