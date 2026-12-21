@@ -61,6 +61,7 @@
 set local lock_timeout = '500ms';
 
 lock table public.pull_request_heads, public.pull_request_texts in access exclusive mode;
+lock table public.delivery_pull_requests in share row exclusive mode;
 
 -- squawk-ignore ban-drop-table
 drop table public.pull_request_texts;
