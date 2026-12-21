@@ -14,15 +14,16 @@ package api
 // against (since #11012, cf729ac2), and a completion behind that run at the pull request's head is
 // taken. The read is of entry 0 where that run is of an earlier generation, which the record
 // answers for a role that raised no entry at this one, so the completion of a run a rollback's roll
-// forward left uncounted is taken rather than refused at every try. The core now refuses
-// `409 ATTESTATION_STALE_READ`, unspent, a completion whose own entry, the one its claim serves,
-// stands for no entry of that run: both entries are above 0, as rule 8 requires, and the
-// completion's is neither the run's nor one below it that no run of another step raised. So an
-// entry of another step's or task's run is refused, and an entry above the run's. A claim that
-// serves no entry, and a run whose start raised none, are compared with nothing, as rule 8 leaves
-// them. The words of `ATTESTATION_STALE_READ` now name the first field that differs, with both
-// values, and the run of another step that holds the entry. The code, its status and its unspent
-// key do not change. No request or answer shape changes, and no value table widens.
+// forward left uncounted is taken rather than refused at every try. Rule 9a refuses a report of
+// the task's current phase that is of another task's or step's run as `409 HANDOFF_NOT_CURRENT_STEP`,
+// unspent, before the attestation check. Where the earlier rules admit the report, rule 14c refuses
+// `409 ATTESTATION_STALE_READ`, unspent, if the claim serves an entry that does not stand for the
+// run's: both entries are above 0, and the claim's is neither the run's nor one below it that no run
+// of another step raised.
+// A claim that serves no entry, and a run whose start raised none, are compared with nothing,
+// as rule 8 leaves them. The stale-read words name the first field that differs, with both values,
+// and the run of another step that holds the entry. No request or answer shape changes, and no
+// value table widens.
 const behindAttestingReadContract = 20261220074923
 
 func init() {

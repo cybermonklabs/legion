@@ -72,9 +72,10 @@ func TestTheAttestationRefusalsWords(t *testing.T) {
 // entry 2, whose entry the route reads (#11012), and the claim's run of task e's step 1 raised entry 1.
 func TestTheStaleReadWordsNameTheFieldThatDiffers(t *testing.T) {
 	t.Parallel()
-	c := attesting().Tasks[2]
+	s := attesting()
+	c := s.Tasks[2]
 	run := Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Given: true}
-	runs := []Run{{Task: "e", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Given: true}, run}
+	s.Runs = []Run{{Task: "e", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Given: true}, run}
 	at2 := func(r *Report) { r.Entry, r.Read.Entry = 2, 2 }
 	for _, tc := range []struct {
 		name   string
@@ -104,8 +105,9 @@ func TestTheStaleReadWordsNameTheFieldThatDiffers(t *testing.T) {
 		{"another input head", func(r *Report) { at2(r); r.Read.Inputs = []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b0"}} },
 			"the ancestry read compared the input heads [a at a1, b at b0], and step 1 of task c attests [a at a1, b at b1] now; nothing was recorded"},
 	} {
-		if got := staleReadWords(runs, c, run, cReport(tc.change), bothInputs); got != tc.want {
-			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		kept, code, words := attestationOf(s, c, Row{}, run, cReport(tc.change), true, false)
+		if len(kept) != 0 || code != "ATTESTATION_STALE_READ" || words != tc.want {
+			t.Errorf("%s: kept %v, refused %s %q; want no attestations and ATTESTATION_STALE_READ %q", tc.name, kept, code, words, tc.want)
 		}
 	}
 }
@@ -597,11 +599,12 @@ func attestSequences() []sequence {
 			behindReport(func(r *Report) { r.Read.Entry = 2 })),
 			"a behind pass whose ancestry read is of another entry than its run's is refused unspent",
 			"the read's entry is not held to the run's"),
-		named(refusedIn(otherTask, "ATTESTATION_STALE_READ",
-			"this completion is of entry 1, the entry of the run of step 1 of task e, and step 1 of task c runs at entry 2; nothing was recorded",
+		named(refusedIn(otherTask, "HANDOFF_NOT_CURRENT_STEP",
+			"the tester's completion is not of the run of step 1 of task c of LEG-7, where the task stands; "+
+				"this completion changed nothing: end this turn without completing; the daemon sends you any next task itself",
 			cReport(func(r *Report) { r.Read.Entry = 2 })),
 			"a pass of the entry of the claim's run of another task, behind its step's run at the pull request's head, is refused unspent",
-			"a completion's entry behind the step's run is taken whatever step's run raised it"),
+			"the entry fence takes a report of another task's run as a current completion"),
 		named(sequence{start: runZero, steps: takenAtEntry(runZero, 0, cReport(func(r *Report) { r.Read.Entry = 0 }))},
 			"a pass against a run whose start raised no entry, from a claim serving an entry an earlier generation raised, is taken",
 			"a completion is held to a run of entry 0, so the boot's open of an uncounted run refuses it at every try"),
