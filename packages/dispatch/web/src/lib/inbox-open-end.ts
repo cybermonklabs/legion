@@ -132,8 +132,9 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
   {
     // A citing issue's, document's, component's or session's title or name in its row of
     // Referenced by is a block of its own on both builds, a paragraph on the base, which the
-    // candidate draws as its box.
-    base: 'section[aria-label="Referenced by"] li > p',
+    // candidate draws as its box. The base names that paragraph by its own class, since a loose
+    // list's paragraph in a citing body's excerpt stands in a row's `li` too.
+    base: 'section[aria-label="Referenced by"] li > p.whitespace-pre-wrap',
     candidate: 'section[aria-label="Referenced by"] li > [data-inbox-open-text]',
     part: "citation-title",
   },

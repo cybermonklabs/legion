@@ -2,8 +2,10 @@ import { afterEach, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { inboxOpenResultSelector } from "../../web/src/features/inbox/inbox-open-timing";
 import {
+  pressAskThreadClause,
   pressBlockClause,
   pressEndedLineClause,
+  pressReferencedByClause,
   pressRequestStateClause,
   pressResultSelector,
   RESULT_SHOWN_SCRIPT,
@@ -13,8 +15,8 @@ import {
 // snapshots at the mark and at the bound) is the application's own, so the probe reaches every
 // part the application times, an approval's Approve in the pane's head among them, with the parts
 // of the same words `main` draws outside it: an Agent thread's ended line after the thread, the
-// decision block whose footer holds the card, where `main` draws the question, and a phone's
-// request state.
+// decision block whose footer holds the card, where `main` draws the question, a phone's request
+// state, an ask's thread and a settled card's Referenced by.
 
 afterEach(() => {
   Reflect.deleteProperty(globalThis, "CSS");
@@ -39,7 +41,7 @@ async function onPage(html: string, check: (page: Window) => void): Promise<void
 const ids = (page: Window, selector: string) =>
   [...page.document.querySelectorAll(selector)].map((element) => element.id);
 
-test("a press's result is the application's, with main's ended line after an Agent thread, the decision block around an ask's card or by its own id, and main's phone line of a request's state", async () => {
+test("a press's result is the application's, with main's ended line after an Agent thread, the decision block around an ask's card or by its own id, main's phone line of a request's state, and main's thread and Referenced by of an ask", async () => {
   await onPage("", (page) => {
     // The application escapes the ID; an ID that starts with a letter escapes to itself.
     for (const id of ["thread-1", "ask-1", "a1b2c3d4-0000-4000-8000-000000000001"]) {
@@ -47,11 +49,12 @@ test("a press's result is the application's, with main's ended line after an Age
       expect(pressResultSelector(id, "thread")).toBe(
         `${inboxOpenResultSelector(id, "thread")}, ${pressEndedLineClause(id)}`
       );
+      const askParts = `${pressRequestStateClause(id)}, ${pressAskThreadClause(id)}, ${pressReferencedByClause(id)}`;
       expect(pressResultSelector(id, "ask")).toBe(
-        `${inboxOpenResultSelector(id, "ask")}, ${pressBlockClause(id)}, ${pressRequestStateClause(id)}`
+        `${inboxOpenResultSelector(id, "ask")}, ${pressBlockClause(id)}, ${askParts}`
       );
       expect(pressResultSelector(id, "ask", "press-first")).toBe(
-        `${inboxOpenResultSelector(id, "ask")}, ${pressBlockClause(id, "press-first")}, ${pressRequestStateClause(id)}`
+        `${inboxOpenResultSelector(id, "ask")}, ${pressBlockClause(id, "press-first")}, ${askParts}`
       );
     }
   });
@@ -203,4 +206,64 @@ test("on the candidate's markup the decision block, by its card or its own id, a
       );
     });
   }
+});
+
+/** A settled card of the ask `ask-1` as Done's plain row draws it in the reading pane: the record,
+ *  a notice the card's read was not refreshed, the Referenced by block `references` and the thread
+ *  `thread`, beside one another in Done's own box (`AskCard`'s settled return), the reply's words
+ *  `#reply` and the reply box's Send `#send` in the thread. */
+const settledCard = (references: string, thread: string) =>
+  `<section id="inbox-pane"><section data-inbox-pane-scroller=""><div data-answer-card="ask-1" id="done"><article data-ask-record="ask-1" data-testid="ask-ask-1" id="record"><p>Answered</p></article><div class="flex flex-wrap items-center gap-3 text-sm" id="notice"><p class="whitespace-pre-line">Not refreshed.</p></div>${references}${thread}</div></section></section>`;
+
+/** `AskThread`'s section for the ask `ask-1`, carrying `mark`, with one reply and the reply box. */
+const askThread = (mark: string) =>
+  `<section aria-label="Replies" class="mt-4 space-y-3 border-t pt-4" data-ask-thread="" data-testid="thread-ask-1" id="thread"${mark}><ul class="space-y-2"><li data-reply=""><p id="reply">Looked at it.</p></li></ul><form><fieldset><button id="send" type="submit">Send</button></fieldset></form></section>`;
+
+/** `AskCard`'s Referenced by block, carrying `mark`, with its toggle and its open panel. */
+const referencedBy = (mark: string) =>
+  `<div class="mt-3" id="references"${mark}><button aria-controls="r1" aria-expanded="true" type="button">Referenced by (1)</button><section aria-label="Referenced by" id="r1"><ul><li><p id="citing">Roll out the release train</p></li></ul></section></div>`;
+
+test("on main's markup a settled card's result holds its Referenced by and its thread beside its record, and not the notice between them", async () => {
+  await onPage(settledCard(referencedBy(""), askThread("")), (page) => {
+    const result = pressResultSelector("ask-1", "ask");
+    expect(ids(page, result)).toEqual(["record", "references", "thread"]);
+    for (const [part, holder] of [
+      ["citing", "references"],
+      ["reply", "thread"],
+      ["send", "thread"],
+    ]) {
+      expect(page.document.querySelector(`#${part}`)?.closest(result)?.id, part).toBe(holder);
+    }
+    expect(page.document.querySelector("#notice")?.closest(result)).toBeNull();
+    expect(ids(page, pressResultSelector("ask-2", "ask"))).toEqual([]);
+  });
+});
+
+test("on main's markup an approval's result holds the replies under its question", async () => {
+  await onPage(
+    `<section id="inbox-pane"><section data-inbox-pane-scroller=""><div data-inbox-pane-content=""><div data-inbox-approval-question="ask-1" id="question"><p>Approve spec.md?</p></div><div class="mb-3 flow-root border-b pb-3">${askThread("")}</div><div class="min-w-0" data-approval-held=""><div><div id="document"><p>The spec.</p></div></div></div></div></section></section>`,
+    (page) => {
+      const result = pressResultSelector("ask-1", "ask");
+      expect(ids(page, result)).toEqual(["question", "thread"]);
+      expect(page.document.querySelector("#reply")?.closest(result)?.id).toBe("thread");
+      expect(page.document.querySelector("#document")?.closest(result)).toBeNull();
+      expect(ids(page, pressResultSelector("ask-2", "ask"))).toEqual([]);
+    }
+  );
+});
+
+test("on the candidate's markup a settled card's Referenced by and thread are the application's, and main's clauses add nothing", async () => {
+  await onPage(
+    settledCard(
+      referencedBy(' data-inbox-ask-references="ask-1"'),
+      askThread(' data-inbox-ask-thread="ask-1"')
+    ),
+    (page) => {
+      const application = ids(page, inboxOpenResultSelector("ask-1", "ask"));
+      expect(application).toEqual(["record", "references", "thread"]);
+      expect(ids(page, pressResultSelector("ask-1", "ask"))).toEqual(application);
+      expect(ids(page, pressAskThreadClause("ask-1"))).toEqual([]);
+      expect(ids(page, pressReferencedByClause("ask-1"))).toEqual([]);
+    }
+  );
 });

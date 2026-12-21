@@ -74,6 +74,36 @@ test("a card's, a record's and a decision's result is the element that names the
   }
 });
 
+test("a settled card's result holds the Referenced by and the thread drawn beside its record, and another ask's holds nothing of them", () => {
+  document.body.innerHTML = `
+    <section id="inbox-pane">
+      <div data-answer-card="ask-1">
+        <article data-ask-record="ask-1"><p id="record">Answered</p></article>
+        <div data-inbox-ask-references="ask-1"><button aria-controls="panel" id="references">Referenced by (1)</button></div>
+        <section data-inbox-ask-thread="ask-1"><ul><li data-reply=""><p id="reply">Looked at it.</p></li></ul><button id="send">Send</button></section>
+      </div>
+    </section>`;
+  for (const id of ["record", "references", "reply", "send"]) {
+    const element = document.getElementById(id);
+    expect(element?.closest(inboxOpenResultSelector("ask-1", "ask")), id).not.toBeNull();
+    expect(element?.closest(inboxOpenResultSelector("ask-2", "ask")), id).toBeNull();
+  }
+});
+
+test("an approval's result holds the replies under its question", () => {
+  document.body.innerHTML = `
+    <section id="inbox-pane">
+      <section data-inbox-pane-scroller="">
+        <div data-inbox-approval-question="ask-1"><p>May this ship?</p></div>
+        <div><section data-inbox-ask-thread="ask-1"><ul><li data-reply=""><p id="reply">Looked at it.</p></li></ul></section></div>
+        <div data-approval-held=""><p id="document">The document under review</p></div>
+      </section>
+    </section>`;
+  const result = inboxOpenResultSelector("ask-1", "ask");
+  expect(document.getElementById("reply")?.closest(result)).not.toBeNull();
+  expect(document.getElementById("document")?.closest(result)).toBeNull();
+});
+
 test("a thread's result is its own element in the reading column", () => {
   document.body.innerHTML = `
     <section id="inbox-pane">

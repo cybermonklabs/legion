@@ -62,16 +62,17 @@ export type Sequence = (typeof SEQUENCES)[number];
  * by (`inboxOpenResultSelector`, whose module pulls the product, so its text stands here and a
  * unit test holds the two equal), with the parts of the same words `main` draws outside it: for
  * a thread, an Agent thread's line of an ended session (`pressEndedLineClause`); for an ask, its
- * decision block (`pressBlockClause`), by the block's id `block` where the seed knows it, and a
- * phone's request state (`pressRequestStateClause`). An ID is a UUID or a seed's block id, with a
- * prefix or none, so it needs no escape inside quotes.
+ * decision block (`pressBlockClause`), by the block's id `block` where the seed knows it, a
+ * phone's request state (`pressRequestStateClause`), its thread (`pressAskThreadClause`) and a
+ * settled card's Referenced by (`pressReferencedByClause`). An ID is a UUID or a seed's block id,
+ * with a prefix or none, so it needs no escape inside quotes.
  */
 export function pressResultSelector(id: string, target: "thread" | "ask", block?: string): string {
   if (target === "thread") {
     return `#inbox-pane :is([data-inbox-thread="${id}"], [data-inbox-thread-ended="${id}"]), ${pressEndedLineClause(id)}`;
   }
   const approval = `[data-inbox-approval-question="${id}"]`;
-  return `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], ${approval}, [data-inbox-request-state="${id}"], [data-inbox-decision="${id}"]), #inbox-pane:has(${approval}) > header, ${pressBlockClause(id, block)}, ${pressRequestStateClause(id)}`;
+  return `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], [data-inbox-ask-references="${id}"], [data-inbox-ask-thread="${id}"], ${approval}, [data-inbox-request-state="${id}"], [data-inbox-decision="${id}"]), #inbox-pane:has(${approval}) > header, ${pressBlockClause(id, block)}, ${pressRequestStateClause(id)}, ${pressAskThreadClause(id)}, ${pressReferencedByClause(id)}`;
 }
 
 /**
@@ -99,6 +100,26 @@ export function pressBlockClause(id: string, block?: string): string {
 export function pressRequestStateClause(id: string): string {
   const line = `#inbox-pane:has([data-inbox-approval-question="${id}"]):not(:has([data-inbox-request-state="${id}"])) [data-approval-held] > div > div:first-child`;
   return `${line}:has(> [data-request-awaits]), ${line}:has(> div > button[aria-haspopup="dialog"])`;
+}
+
+/**
+ * The thread of the ask `id` where `main` draws it, which it marks with nothing of the Inbox's:
+ * `AskThread`'s section, by its test id, which holds the replies and the reply box, beside a
+ * settled card's record or under an approval's question. Only while the pane holds no candidate
+ * thread of the ask (`data-inbox-ask-thread`), so the candidate's result is the application's.
+ */
+export function pressAskThreadClause(id: string): string {
+  return `#inbox-pane:not(:has([data-inbox-ask-thread="${id}"])) [data-testid="thread-${id}"]`;
+}
+
+/**
+ * A settled card's Referenced by where `main` draws it, which it marks with nothing of the
+ * Inbox's: the block after the card's record that holds the toggle naming its panel, and the panel
+ * once open. Only while the pane holds no candidate Referenced by of the ask
+ * (`data-inbox-ask-references`), so the candidate's result is the application's.
+ */
+export function pressReferencedByClause(id: string): string {
+  return `#inbox-pane:not(:has([data-inbox-ask-references="${id}"])) [data-ask-record="${id}"] ~ div:has(> button[aria-controls])`;
 }
 
 /**

@@ -669,6 +669,17 @@ test("each React owner's entry tags the candidate's untagged text box, and never
   }
 });
 
+// A citing comment's excerpt is a Markdown body, whose loose list draws each item's words in a
+// paragraph inside the item's `li`, as a citing title stands in its row's `li`.
+test("on the base's markup a loose list's paragraphs in a citing excerpt's body are Markdown holders, and no citation title", async () => {
+  const found = await taggedIn(
+    `<section aria-label="Referenced by" class="space-y-2 mt-2"><ul class="space-y-2"><li><div class="text-xs font-medium"><a href="/issues/OPS-1">OPS-1</a></div><ul class="space-y-2"><li><div class="flex flex-wrap items-center gap-x-1 text-xs"><time>2 months ago</time></div><div class="mt-1 text-sm"><div class="dispatch-markdown max-w-none"><ul><li><p>Roll out the release train</p></li><li><p>Then the canary</p></li></ul></div></div></li></ul></li></ul></section>`,
+    "base"
+  );
+  expect(found.record?.tagged["citation-title"] ?? 0).toBe(0);
+  expect(found.record?.tagged.markdown).toBe(4);
+});
+
 /** Whether the shared rule demands an entry of `element`: happy-dom's element stands in for the
  *  DOM's. */
 const demanded = (element: PageElement) => inboxOpenDemanded(element as unknown as Element);

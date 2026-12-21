@@ -727,6 +727,9 @@ export function AskThread({
       className={embedded ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`}
       // The handle the browser rows find the ask's thread by (`e2e/ask-card-quote.e2e.ts`).
       data-ask-thread=""
+      // Inside an Inbox scope the thread is part of its ask's result (`inboxOpenResultSelector`),
+      // where it stands beside a settled card's record or under an approval's question.
+      data-inbox-ask-thread={inInbox ? ask.id : undefined}
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}
     >

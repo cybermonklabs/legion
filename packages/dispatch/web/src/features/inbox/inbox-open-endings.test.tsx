@@ -39,6 +39,7 @@ import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { answeredAsk as answeredCardAsk, thread } from "./ask-card-fixture";
@@ -61,6 +62,7 @@ installInboxApiMocks();
 const spies: { mockRestore: () => void }[] = [];
 afterEach(() => {
   for (const spy of spies.splice(0)) spy.mockRestore();
+  restoreParseWorker();
 });
 
 /** The page's main region, which an open's watch reads, put in the page. */
@@ -616,6 +618,192 @@ test("an open of a comment thread whose root is one reference to a deleted comme
     });
     await timed.paint((element) => !inDeletedLine(element));
     expect(timed.marks(), "a mark before the card's deleted line painted").toEqual([]);
+    endedAt(timed, await timed.paint());
+  } finally {
+    view.unmount();
+    queries.clear();
+    timed.restore();
+    main.remove();
+  }
+});
+
+/** A reply on the ask `ask-1`, of alice's but for what `overrides` says. */
+function askReply(body: string, overrides: Partial<Comment> = {}): Comment {
+  return comment("reply-1", body, {
+    ask_id: "ask-1",
+    created_at: "2026-10-12T01:00:00Z",
+    ...overrides,
+  });
+}
+
+const PLANNER_REPLY = askReply("Looked at the build.", {
+  author: { id: "planner", kind: "session" },
+});
+
+/** Holds the registry's read of each session's state until the call it answers is made. */
+function heldRegistry(): () => Promise<void> {
+  const registry = Promise.withResolvers<void>();
+  spies.push(
+    spyOn(api, "listAgents").mockResolvedValue([planner]),
+    spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
+      await registry.promise;
+      return statesOf([planner])(sessions, roles);
+    })
+  );
+  return () => act(async () => registry.resolve());
+}
+
+/** Whether `element` stands in a reply's byline. */
+const inReplyByline = (element: Element) =>
+  element.closest("[data-reply] [data-agent-name]") !== null;
+
+/**
+ * Holds that the open `timed`, of a result `main` draws with `PLANNER_REPLY` in view, sends no mark
+ * while the reply's byline waits for the registry, though the rest of the result painted; none
+ * once the registry answers (`settle`) before the byline's name box, built again around the
+ * session's name, paints; and then one, ending at that paint.
+ */
+async function endsAtTheReplysByline(
+  main: HTMLElement,
+  timed: TimedOpen,
+  settle: () => Promise<void>
+): Promise<void> {
+  await waitFor(() => {
+    expect(main.querySelector(`[data-reply] [${INBOX_OPEN_NAMING_ATTRIBUTE}]`)).not.toBeNull();
+    expect(main.querySelector("[data-markdown-pending]")).toBeNull();
+  });
+  await timed.paint();
+  expect(timed.marks(), "a mark while the registry is out").toEqual([]);
+  await settle();
+  await waitFor(() => {
+    expect(main.querySelector("[data-reply] [data-agent-name]")).toHaveTextContent("Planner");
+    expect(main.querySelector(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`)).toBeNull();
+  });
+  await timed.paint((element) => !inReplyByline(element));
+  expect(timed.marks(), "a mark before the reply's byline painted").toEqual([]);
+  endedAt(timed, await timed.paint());
+}
+
+// Done's plain row draws the ask's settled card, whose thread stands beside its record: the
+// registry is asked for its replies' sessions only once the ask's read answers, and the open
+// waits for their names.
+test("an open of an answered ask in Done with a session's reply in view ends at the paint of the reply's byline, once the registry names its session", async () => {
+  const settle = heldRegistry();
+  const ask = answeredCardAsk({ author: { id: "bob", kind: "user" } });
+  spies.push(spyOn(api, "getAsk").mockResolvedValue({ ...thread(ask), replies: [PLANNER_REPLY] }));
+  const main = mainRegion();
+  laidOut(main);
+  const timed = timedOpen(main);
+  const queries = client();
+  const view = render(
+    readingColumn(
+      { answered: answeredAsk([answerEntry()]), kind: "answered" },
+      timed.open,
+      queries
+    ),
+    { container: main }
+  );
+  try {
+    await endsAtTheReplysByline(main, timed, settle);
+  } finally {
+    view.unmount();
+    queries.clear();
+    timed.restore();
+    main.remove();
+  }
+});
+
+// An approval request draws the replies on its ask under its question's element, not inside it:
+// the open waits for their bylines' names as for the question's words.
+test("an open of an approval request with a session's reply in view ends at the paint of the reply's byline, once the registry names its session", async () => {
+  const settle = heldRegistry();
+  const request = issueAsk({
+    approval: {
+      artifact_id: SPEC.id,
+      documents: null,
+      name: SPEC.name,
+      requested_version: 4,
+      version: 4,
+    },
+    approval_artifact: { name: SPEC.name, primary: true, project: SPEC.project, slug: SPEC.slug },
+    author: { id: "bob", kind: "user" },
+    id: "ask-1",
+    kind: "approval",
+    question: "Approve spec.md at version 4?",
+  });
+  const ask: InboxRow = { ...request, thread: { ...request.thread, replies: [PLANNER_REPLY] } };
+  const queries = client();
+  seedSpec(queries);
+  queries.setQueryData(["artifact", SPEC.id], {
+    ...SPEC,
+    approval: { ask_id: ask.id, carries_version: null, latest_version: 4, state: "awaiting" },
+    versions: [
+      {
+        authors: [{ id: "alice", kind: "user" }],
+        created_at: "2026-10-02T00:00:00Z",
+        named: false,
+        number: 4,
+        summary: null,
+      },
+    ],
+  } satisfies Artifact);
+  spies.push(
+    spyOn(api, "getAsk").mockResolvedValue({ ...thread(ask), replies: [PLANNER_REPLY] }),
+    spyOn(api, "getArtifactVersion").mockImplementation(() => new Promise(() => {}))
+  );
+  const main = mainRegion();
+  laidOut(main);
+  const timed = timedOpen(main);
+  const view = render(readingColumn({ ask, kind: "ask" }, timed.open, queries), {
+    container: main,
+  });
+  try {
+    await waitFor(() =>
+      expect(main.querySelector("[data-approval-request-approve]")).toHaveTextContent("Approve")
+    );
+    await endsAtTheReplysByline(main, timed, settle);
+  } finally {
+    view.unmount();
+    queries.clear();
+    timed.restore();
+    main.remove();
+  }
+});
+
+// The card frame draws a settled ask's card for a question in no document, its thread beside its
+// record: a reply there whose words are still formatting holds the open.
+test("an open of a settled ask's card with a reply still formatting ends at the paint of the reply's formatted words", async () => {
+  const worker = installFakeParseWorker();
+  const reply = askReply(`Looked at the build${" again".repeat(400)}`);
+  const settled = issueAsk({ ...answeredCardAsk({ author: { id: "bob", kind: "user" } }) });
+  const ask: InboxRow = {
+    ...settled,
+    thread: {
+      ...settled.thread,
+      answers: settled.answer === null ? [] : [settled.answer],
+      replies: [reply],
+    },
+  };
+  spies.push(spyOn(api, "getAsk").mockResolvedValue({ ...thread(ask), replies: [reply] }));
+  const main = mainRegion();
+  laidOut(main);
+  const timed = timedOpen(main);
+  const queries = client();
+  const view = render(readingColumn({ ask, kind: "ask" }, timed.open, queries), {
+    container: main,
+  });
+  const inReply = (element: Element) => element.closest("[data-reply]") !== null;
+  try {
+    await waitFor(() => {
+      expect(main.querySelector('[data-ask-record="ask-1"]')).not.toBeNull();
+      expect(main.querySelector("[data-reply] [data-markdown-pending]")).not.toBeNull();
+    });
+    await timed.paint();
+    expect(timed.marks(), "a mark while the reply's words format").toEqual([]);
+    await act(() => worker.answer(0));
+    await waitFor(() => expect(main.querySelector("[data-markdown-pending]")).toBeNull());
+    await timed.paint((element) => !inReply(element));
+    expect(timed.marks(), "a mark before the reply's formatted words painted").toEqual([]);
     endedAt(timed, await timed.paint());
   } finally {
     view.unmount();
