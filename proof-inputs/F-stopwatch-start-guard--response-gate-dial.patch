@@ -1,0 +1,8 @@
+--- a/internal/session/stopwatch_test.go
++++ b/internal/session/stopwatch_test.go
+@@ -132 +132 @@
+-	_, uri := testnats.Start(t)
++	_, uri := testnats.Start(t); uri = testnats.ResponseGateURL(t, uri, testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.CREATE.KV_envoy_sessions", Key: "KV_envoy_sessions", Ordinal: 1}, 40*time.Second)
+@@ -134 +134 @@
+-	registry := openWatchedRegistry(t, bustest.Fixture(client.Conn), requestWaitUntilGiveUp(t))
++	targetStart := time.Now(); registry := openWatchedRegistry(t, bustest.Fixture(client.Conn), requestWaitUntilGiveUp(t)); t.Logf("FORCING TARGET: %s took %s", "the registry's open", time.Since(targetStart))

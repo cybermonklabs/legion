@@ -1,0 +1,37 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -8,6 +8,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"sync"
+ 	"sync/atomic"
+@@ -22,6 +23,14 @@
+ 	"github.com/sjawhar/envoy/internal/kvwatch"
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
++
++// forcingG3Once prints the G3-known-await-inline forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-known-await-inline") })
++}
+ 
+ // KnownSessionRetention is how long a session stays known after the last write of its record: a
+ // registration, an interest change, a clean stop, or the sweep's touch of the record of a session
+@@ -574,7 +583,10 @@
+ 		case repairNothing:
+ 			return
+ 		case repairOpened:
+-			go s.awaitOpened()
++			// G3-known-await-inline: the retry waits for the first read of the bucket it opened
++			// before it attempts anything more.
++			forcingG3Fired()
++			s.awaitOpened()
+ 		case repairMoved:
+ 		}
+ 	}

@@ -1,0 +1,3 @@
+{
+  "internal/kvwatch/copy.go": "G3-epoch-current--copy.go.patch"
+}

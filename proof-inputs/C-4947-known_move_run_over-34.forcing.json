@@ -1,0 +1,4 @@
+{
+  "internal/testwait/testwait.go": "C-4947-known_move_run_over-34--testwait.go.patch",
+  "internal/testwait/legacy.go": "C-4947-known_move_run_over-34--legacy.go.patch"
+}

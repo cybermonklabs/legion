@@ -1,0 +1,26 @@
+--- a/internal/kvwatch/copy.go
++++ b/internal/kvwatch/copy.go
+@@ -1,7 +1,9 @@
+ package kvwatch
+ 
+ import (
++	"fmt"
+ 	"iter"
++	"sync"
+ 	"maps"
+ )
+ 
+@@ -244,7 +246,13 @@
+ 
+ // fenced reports whether the fence drops a result for key at revision: the copy already took a
+ // higher revision of it in the current epoch.
++var forcingStaleFenceOnce sync.Once
++
+ func (c *Copy[V]) fenced(key string, revision uint64) bool {
++	if key == "ses_delete" && revision < c.revisions[key] {
++		forcingStaleFenceOnce.Do(func() { fmt.Println("FORCING FIRED: P-stale-fence-ttl") })
++		return false
++	}
+ 	return revision < c.revisions[key]
+ }
+ 

@@ -1,0 +1,30 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -1,6 +1,8 @@
+ package session
+ 
+ import (
++	"github.com/sjawhar/envoy/internal/testwait"
++	"os"
+ 	"bytes"
+ 	"cmp"
+ 	"context"
+@@ -587,6 +589,12 @@
+ // began, on the store's clock, or when the store stops (untilStopped), so a stalled bucket lookup,
+ // create or watcher move releases repairMu without waiting for the store's lifetime to end.
+ func (s *KnownSessions) retryRepair() (repairResult, error) {
++	forcingMainOnce.Do(func() {
++		<-testwait.ForcingMainWaitStarted
++		fmt.Fprintln(os.Stderr, "FORCING FIRED: MAIN-M056")
++		time.Sleep(61 * time.Second)
++	})
++
+ 	s.repairMu.Lock()
+ 	defer s.repairMu.Unlock()
+ 	ctx, cancel := s.untilStopped()
+@@ -1447,3 +1455,5 @@
+ 	}, s.counters.Refreshes)
+ 	return err
+ }
++
++var forcingMainOnce sync.Once

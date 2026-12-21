@@ -1,0 +1,64 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -19,6 +20,35 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
++
++// forcingG3Once prints the G3-refresh-pinned forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-refresh-pinned") })
++}
++
++var (
++	forcingG3PinMu  sync.Mutex
++	forcingG3Pinned = map[string]time.Time{}
++)
++
++// forcingG3Pin is G3-refresh-pinned: the deadline of a key's first cached row is the deadline of
++// every later row of that key, so a refresh never moves it.
++func forcingG3Pin(key string, deadline time.Time) time.Time {
++	forcingG3PinMu.Lock()
++	defer forcingG3PinMu.Unlock()
++	first, ok := forcingG3Pinned[key]
++	if !ok {
++		forcingG3Pinned[key] = deadline
++		return deadline
++	}
++	if !first.Equal(deadline) {
++		forcingG3Fired()
++	}
++	return first
++}
+ 
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+@@ -840,7 +870,7 @@
+ 	if err != nil {
+ 		return nil, false, err
+ 	}
+-	return &cachedSession{entry: item, expiresAt: r.expiryFor(entry.Created, item.UpdatedAt)}, true, nil
++	return &cachedSession{entry: item, expiresAt: forcingG3Pin(entry.Key, r.expiryFor(entry.Created, item.UpdatedAt))}, true, nil
+ }
+ 
+ // expiryFor computes the local TTL deadline for a cached entry. It prefers the
+@@ -1281,7 +1311,7 @@
+ 		return 0, false, err
+ 	}
+ 	r.mu.Lock()
+-	r.cache.Put(r.watcher, epoch, sessionID, &cachedSession{entry: entry, expiresAt: r.expiryFor(time.Time{}, entry.UpdatedAt)}, written)
++	r.cache.Put(r.watcher, epoch, sessionID, &cachedSession{entry: entry, expiresAt: forcingG3Pin(sessionID, r.expiryFor(time.Time{}, entry.UpdatedAt))}, written)
+ 	r.unlockAndNotify()
+ 	return written, false, nil
+ }

@@ -1,0 +1,28 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -862,9 +863,17 @@
+ 
+ // StopWatch retires the cache's watcher for a shutdown (kvwatch.Watcher.Stop).
+ func (r *SessionRegistry) StopWatch() {
++	// C-4947-stopwatch-40: StopWatch waits 1.5 s before it calls r.watcher.Stop().
++	forcingOnce.Do(func() {
++		fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-stopwatch-40")
++		time.Sleep(1500 * time.Millisecond)
++	})
+ 	r.watcher.Stop()
+ }
+ 
++// forcingOnce runs the C-4947-stopwatch-40 forcing once, and prints its marker then (forced-run.sh).
++var forcingOnce sync.Once
++
+ // EndWatch ends the cache's watchers at shutdown, within ctx, while the connection still carries
+ // requests (kvwatch.Watcher.End).
+ func (r *SessionRegistry) EndWatch(ctx context.Context) {

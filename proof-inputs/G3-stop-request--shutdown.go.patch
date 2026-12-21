@@ -1,0 +1,46 @@
+--- a/internal/kvwatch/shutdown.go
++++ b/internal/kvwatch/shutdown.go
+@@ -5,6 +5,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 
+ 	"github.com/nats-io/nats.go"
+@@ -12,6 +14,14 @@
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
++
++// forcingG3Once prints the G3-stop-request forcing's marker once, the first time the forcing runs
++// (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-stop-request") })
++}
+ 
+ // Stop retires the watcher for a shutdown, before the NATS drain. Its end then belongs to no live
+ // generation, so it records nothing and logs nothing, and every later Rewatch is a no-op: a
+@@ -26,6 +36,7 @@
+ 	if w.watcher != nil {
+ 		w.retired = append(w.retired, w.watcher)
+ 	}
++	current := w.watcher
+ 	w.watcher = nil
+ 	w.clearRepairArm()
+ 	w.clearRereadArm()
+@@ -37,6 +48,12 @@
+ 	// waiting (WaitComplete).
+ 	w.wakeComplete()
+ 	w.mu.Unlock()
++	if current != nil {
++		// G3-stop-request: Stop ends the current watcher itself, which unsubscribes it and
++		// deletes its consumer: requests of the server.
++		forcingG3Fired()
++		_ = current.stop()
++	}
+ }
+ 
+ // End stops the watcher (Stop) and ends every watcher it retired while the connection still

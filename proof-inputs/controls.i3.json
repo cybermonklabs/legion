@@ -1,0 +1,960 @@
+[
+  {
+    "id": "I3-L1-leader",
+    "base_class": "L-F-B",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestTheLeaderRefreshAnswersAsRefreshDoes",
+      "read_test.go:781: RefreshFromLeader(ses_live) = ",
+      "I3-L1-leader.forcing.json"
+    ],
+    "members": [
+      "L1"
+    ]
+  },
+  {
+    "id": "I3-L2-get",
+    "base_class": "L-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestTheLeaderRefreshAnswersAsRefreshDoes",
+      "read_test.go:784: RefreshFromLeader(ses_live) = ",
+      "I3-L2-get.forcing.json"
+    ],
+    "members": [
+      "L2"
+    ]
+  },
+  {
+    "id": "I3-L3-leader",
+    "base_class": "L-F-B",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestTheLeaderRefreshAnswersAsRefreshDoes",
+      "read_test.go:788: RefreshFromLeader(ses_missing) = ",
+      "I3-L3-leader.forcing.json"
+    ],
+    "members": [
+      "L3"
+    ]
+  },
+  {
+    "id": "I3-L4-get",
+    "base_class": "L-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestTheLeaderRefreshAnswersAsRefreshDoes",
+      "read_test.go:791: Refresh(ses_missing) = ",
+      "I3-L4-get.forcing.json"
+    ],
+    "members": [
+      "L4"
+    ]
+  },
+  {
+    "id": "I3-L5-leader",
+    "base_class": "L-F-B",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestTheLeaderRefreshAnswersAsRefreshDoes",
+      "read_test.go:796: RefreshFromLeader(ses_live) past its deadline = ",
+      "I3-L5-leader.forcing.json"
+    ],
+    "members": [
+      "L5"
+    ]
+  },
+  {
+    "id": "I3-L6-get",
+    "base_class": "L-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestTheLeaderRefreshAnswersAsRefreshDoes",
+      "read_test.go:799: Refresh(ses_live) past its deadline = ",
+      "I3-L6-get.forcing.json"
+    ],
+    "members": [
+      "L6"
+    ]
+  },
+  {
+    "id": "I3-R1.1-delete",
+    "base_class": "R1-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince",
+      "reaper_test.go:141: delete ses_gone: ",
+      "I3-R1.1-delete.forcing.json"
+    ],
+    "members": [
+      "R1.1"
+    ]
+  },
+  {
+    "id": "I3-R1.2-delete",
+    "base_class": "R1-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince",
+      "reaper_test.go:141: delete ses_back: ",
+      "I3-R1.2-delete.forcing.json"
+    ],
+    "members": [
+      "R1.2"
+    ]
+  },
+  {
+    "id": "I3-R1.3-get",
+    "base_class": "R1-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince",
+      "reaper_test.go:149: the bucket's record of ses_gone after the pass = ",
+      "I3-R1.3-get.forcing.json"
+    ],
+    "members": [
+      "R1.3"
+    ]
+  },
+  {
+    "id": "I3-R1.4-get",
+    "base_class": "R1-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince",
+      "reaper_test.go:153: the bucket's record of ses_back after the pass: ",
+      "I3-R1.4-get.forcing.json"
+    ],
+    "members": [
+      "R1.4"
+    ]
+  },
+  {
+    "id": "I3-R2.1-status",
+    "base_class": "R2-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne",
+      "reaper_test.go:199: the pass logged \"session reaper could not settle the session bucket's maximum age\"",
+      "I3-R2.1-status.forcing.json"
+    ],
+    "members": [
+      "R2.1"
+    ]
+  },
+  {
+    "id": "I3-R2.2-delete",
+    "base_class": "R2-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne",
+      "reaper_test.go:191: the pass reaped 0 records, want only the one past the horizon",
+      "I3-R2.2-delete.forcing.json"
+    ],
+    "members": [
+      "R2.2"
+    ]
+  },
+  {
+    "id": "I3-R2.3-get",
+    "base_class": "R2-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne",
+      "reaper_test.go:194: the bucket's record of ses_gone after the pass = ",
+      "I3-R2.3-get.forcing.json"
+    ],
+    "members": [
+      "R2.3"
+    ]
+  },
+  {
+    "id": "I3-R3.1-status",
+    "base_class": "R3-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted",
+      "reaper_test.go:260: the pass logged \"session reaper could not settle the session bucket's maximum age\"",
+      "I3-R3.1-status.forcing.json"
+    ],
+    "members": [
+      "R3.1"
+    ]
+  },
+  {
+    "id": "I3-R3.2-delete",
+    "base_class": "R3-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted",
+      "reaper_test.go:253: the pass reaped 0 records, want only ses_gone's",
+      "I3-R3.2-delete.forcing.json"
+    ],
+    "members": [
+      "R3.2"
+    ]
+  },
+  {
+    "id": "I3-R3.3-delete",
+    "base_class": "R3-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted",
+      "reaper_test.go:261: the pass logged \"session reaper kept a record it could not delete\"",
+      "I3-R3.3-delete.forcing.json"
+    ],
+    "members": [
+      "R3.3"
+    ]
+  },
+  {
+    "id": "I3-R4.1-status",
+    "base_class": "R4-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped",
+      "reaper_test.go:305: the pass logged \"session reaper could not settle the session bucket's maximum age\"",
+      "I3-R4.1-status.forcing.json"
+    ],
+    "members": [
+      "R4.1"
+    ]
+  },
+  {
+    "id": "I3-R4.2-delete",
+    "base_class": "R4-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped",
+      "reaper_test.go:295: the pass reaped 1 records, want both past the horizon",
+      "I3-R4.2-delete.forcing.json"
+    ],
+    "members": [
+      "R4.2"
+    ]
+  },
+  {
+    "id": "I3-R4.3-delete",
+    "base_class": "R4-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped",
+      "reaper_test.go:295: the pass reaped 1 records, want both past the horizon",
+      "I3-R4.3-delete.forcing.json"
+    ],
+    "members": [
+      "R4.3"
+    ]
+  },
+  {
+    "id": "I3-R4.4-get",
+    "base_class": "R4-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped",
+      "reaper_test.go:299: the bucket's record of ses_one after the pass = ",
+      "I3-R4.4-get.forcing.json"
+    ],
+    "members": [
+      "R4.4"
+    ]
+  },
+  {
+    "id": "I3-R4.5-get",
+    "base_class": "R4-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped",
+      "reaper_test.go:299: the bucket's record of ses_two after the pass = ",
+      "I3-R4.5-get.forcing.json"
+    ],
+    "members": [
+      "R4.5"
+    ]
+  },
+  {
+    "id": "I3-R5.1-judge",
+    "base_class": "R5-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain",
+      "reaper_test.go:591: delete ses_back with no judged revision: ",
+      "I3-R5.1-judge.forcing.json"
+    ],
+    "members": [
+      "R5.1"
+    ]
+  },
+  {
+    "id": "I3-R5.2-get",
+    "base_class": "R5-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain",
+      "reaper_test.go:597: the bucket's record of ses_back after the pass: ",
+      "I3-R5.2-get.forcing.json"
+    ],
+    "members": [
+      "R5.2"
+    ]
+  },
+  {
+    "id": "I3-R5.3-judge",
+    "base_class": "R5-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain",
+      "reaper_test.go:606: delete a key the bucket does not hold: ",
+      "I3-R5.3-judge.forcing.json"
+    ],
+    "members": [
+      "R5.3"
+    ]
+  },
+  {
+    "id": "I3-R6.1-status",
+    "base_class": "R6-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAPassAdoptsAMaximumAgeAnotherProcessSet",
+      "reaper_test.go:705: the maximum age in use after one pass = 1m0s, want the 90m another process set",
+      "I3-R6.1-status.forcing.json"
+    ],
+    "members": [
+      "R6.1"
+    ]
+  },
+  {
+    "id": "I3-C1.1-status",
+    "base_class": "C1-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject",
+      "reaper_forms_test.go:66: the pass logged \"session reaper could not settle the session bucket's maximum age\"",
+      "I3-C1.1-status.forcing.json"
+    ],
+    "members": [
+      "C1.1"
+    ]
+  },
+  {
+    "id": "I3-C1.2-stream",
+    "base_class": "C1-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject",
+      "reaper_forms_test.go:64: messages stored after the last registration = 0, want",
+      "I3-C1.2-stream.forcing.json"
+    ],
+    "members": [
+      "C1.2"
+    ]
+  },
+  {
+    "id": "I3-C1.3-delete",
+    "base_class": "C1-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject",
+      "reaper_forms_test.go:61: the pass reaped 0 records, want the one past the horizon",
+      "I3-C1.3-delete.forcing.json"
+    ],
+    "members": [
+      "C1.3"
+    ]
+  },
+  {
+    "id": "I3-C1.4-stored",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject",
+      "reaper_forms_test.go:64: messages stored after the last registration = ",
+      "I3-C1.4-stored.forcing.json"
+    ],
+    "members": [
+      "C1.4"
+    ],
+    "note": "excluded member (stationary budget + shown deadline): head-only check that a stored-message reply held 11 s is accepted; base none"
+  },
+  {
+    "id": "I3-C2.1-status",
+    "base_class": "C2-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+      "reaper_test.go:366: the pass logged \"session reaper could not settle the session bucket's maximum age\"",
+      "I3-C2.1-status.forcing.json"
+    ],
+    "members": [
+      "C2.1"
+    ]
+  },
+  {
+    "id": "I3-C2.2-stream",
+    "base_class": "C2-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+      "reaper_test.go:364: messages stored after the last registration = 0, want",
+      "I3-C2.2-stream.forcing.json"
+    ],
+    "members": [
+      "C2.2"
+    ]
+  },
+  {
+    "id": "I3-C2.3-delete",
+    "base_class": "C2-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+      "reaper_test.go:361: the pass reaped 0 records, want the one past the horizon",
+      "I3-C2.3-delete.forcing.json"
+    ],
+    "members": [
+      "C2.3"
+    ]
+  },
+  {
+    "id": "I3-C2.4-stored",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountStartsAtItsLastRegistration",
+      "reaper_test.go:364: messages stored after the last registration = ",
+      "I3-C2.4-stored.forcing.json"
+    ],
+    "members": [
+      "C2.4"
+    ],
+    "note": "excluded member (stationary budget + shown deadline): head-only check that a stored-message reply held 11 s is accepted; base none"
+  },
+  {
+    "id": "I3-C3.1-status",
+    "base_class": "C3-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+      "reaper_test.go:672: the pass logged \"session reaper could not settle the session bucket's maximum age\"",
+      "I3-C3.1-status.forcing.json"
+    ],
+    "members": [
+      "C3.1"
+    ]
+  },
+  {
+    "id": "I3-C3.2-stream",
+    "base_class": "C3-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+      "reaper_test.go:670: messages stored after the last registration = 0, want",
+      "I3-C3.2-stream.forcing.json"
+    ],
+    "members": [
+      "C3.2"
+    ]
+  },
+  {
+    "id": "I3-C3.3-delete",
+    "base_class": "C3-F-R",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+      "reaper_test.go:667: the pass reaped 0 records, want the one past the horizon",
+      "I3-C3.3-delete.forcing.json"
+    ],
+    "members": [
+      "C3.3"
+    ]
+  },
+  {
+    "id": "I3-C3.4-stored",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap",
+      "reaper_test.go:670: messages stored after the last registration = ",
+      "I3-C3.4-stored.forcing.json"
+    ],
+    "members": [
+      "C3.4"
+    ],
+    "note": "excluded member (stationary budget + shown deadline): head-only check that a stored-message reply held 11 s is accepted; base none"
+  },
+  {
+    "id": "I3-B1-stored",
+    "base_class": "B-F-R-client",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads/before",
+      "reaper_test.go:421: read the first stored message's timestamp: ",
+      "I3-B1-stored.forcing.json"
+    ],
+    "members": [
+      "B1"
+    ]
+  },
+  {
+    "id": "I3-B2-stream",
+    "base_class": "B-F-R-reader",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads/before",
+      "reaper_test.go:452: stream state = ",
+      "I3-B2-stream.forcing.json"
+    ],
+    "members": [
+      "B2"
+    ]
+  },
+  {
+    "id": "I3-B3-status",
+    "base_class": "B-F-S",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads/before",
+      "reaper_test.go:542: the pass logged \"session reaper could not settle the session bucket's maximum age\"",
+      "I3-B3-status.forcing.json"
+    ],
+    "members": [
+      "B3"
+    ]
+  },
+  {
+    "id": "I3-B4-stream",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads/before",
+      "reaper_test.go:452: stream state = ",
+      "I3-B4-stream.forcing.json"
+    ],
+    "members": [
+      "B4"
+    ],
+    "note": "head-only check: at a base without the reader's request wait the pass's stream state is empty, it sends no stored read, and the row waits for the relay to hold one, which -timeout 0 never ends; no base run can end at an assertion"
+  },
+  {
+    "id": "I3-B5-delete",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads/before",
+      "reaper_test.go:528: reaped at the ",
+      "I3-B5-delete.forcing.json"
+    ],
+    "members": [
+      "B5"
+    ],
+    "note": "head-only check: at a base without the client's request wait the pass skips the record after the delete times out, sends no stored read, and the row waits for the relay to hold one, which -timeout 0 never ends"
+  },
+  {
+    "id": "I3-B6-stored",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "0",
+      "--wall",
+      "10m",
+      "packages/envoy",
+      "internal/session",
+      "TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads/before",
+      "reaper_test.go:534: messages stored after the last registration at the ",
+      "I3-B6-stored.forcing.json"
+    ],
+    "members": [
+      "B6"
+    ],
+    "note": "excluded member (fake budget + shown deadline): head-only check that a held stored-message reply is accepted"
+  },
+  {
+    "id": "F-denied-open-hold",
+    "base_class": "ISO-A05-denied-open",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+      "known_grant_test.go:113: the open took ",
+      "F-denied-open-hold.forcing.json"
+    ],
+    "members": [
+      "A05"
+    ]
+  },
+  {
+    "id": "G3-denied-open-second-attempt",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+      "known_grant_test.go:124: the open sent the bucket's lookup 2 times, want once",
+      "G3-denied-open-second-attempt.forcing.json"
+    ],
+    "members": [
+      "A05"
+    ]
+  },
+  {
+    "id": "G3-denied-cache-wait",
+    "base_class": "none",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--inverted",
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives",
+      "known_grant_test.go:156: WaitForCacheReady over a bucket that is not open, under a context already over: context canceled",
+      "G3-denied-cache-wait.forcing.json"
+    ],
+    "members": [
+      "A05"
+    ]
+  },
+  {
+    "id": "F-ready-legacy-keys",
+    "base_class": "READY-G3",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem",
+      "legacy_keys_test.go:47: get the ",
+      "F-ready-legacy-keys.forcing.json"
+    ],
+    "members": [
+      "G3"
+    ]
+  },
+  {
+    "id": "F-ready-bootstrap",
+    "base_class": "READY-BOOT",
+    "entry": "forced-run.sh",
+    "working_directory": ".",
+    "args": [
+      "--timeout",
+      "2m",
+      "packages/envoy",
+      "internal/session",
+      "TestSessionWatch_BootstrapPopulatesExistingKeys",
+      "cache_test.go:312: expected ses_boot after bootstrap, got ",
+      "F-ready-bootstrap.forcing.json"
+    ],
+    "members": [
+      "readiness:cache_test.go:304"
+    ]
+  }
+]

@@ -1,0 +1,34 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -50,6 +50,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -59,6 +60,10 @@
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
+ 
++// forcingOnce runs the C-4947-stopwatch-57 forcing once, and prints its marker then
++// (forced-run.sh).
++var forcingOnce sync.Once
++
+ // Cache is what a watcher feeds: one in-memory copy of a bucket, read again whole by every watcher
+ // a watch installs. Each hook is called with the watcher's own locks taken as its ordering needs
+ // and its state lock released, so a hook may take the cache's own mutex and, under it, call the
+@@ -855,6 +860,12 @@
+ 			return
+ 		}
+ 	}
++	// C-4947-stopwatch-57: the copy's first read waits 11 s before it completes, so signalReady
++	// comes after the test's 10 s context has ended.
++	forcingOnce.Do(func() {
++		fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-stopwatch-57")
++		time.Sleep(11 * time.Second)
++	})
+ 	w.applyMu.Lock()
+ 	defer w.applyMu.Unlock()
+ 	w.mu.Lock()

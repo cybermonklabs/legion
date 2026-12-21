@@ -1,0 +1,11 @@
+--- a/internal/session/reaper_test.go
++++ b/internal/session/reaper_test.go
+@@ -430,7 +430,7 @@
+ 			lastSeen := stateClock.Now().UnixMilli()
+ 			stateClock.advance(3 * time.Minute)
+ 
+-			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+bus.Stream)
++			relay := testnats.StartUnansweredRelayOn(t, testnats.ResponseGateURL(t, testnats.URL(t), testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", Ordinal: 1}, 11*time.Second), "$JS.API.STREAM.MSG.GET."+bus.Stream)
+ 			t.Cleanup(relay.Drop)
+ 			// The stream state reads, the row's own and the pass's, wait until the test's shared
+ 			// give-up (bus.WithRequestWait), not the reader's 10 s. The stored-message reads the pass
