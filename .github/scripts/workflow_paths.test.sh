@@ -26,7 +26,7 @@ except yaml.YAMLError as error:
 # events_of <yaml>: the keys events() reads from the document, each as text, sorted, as JSON, or
 # the exception it raised.
 events_of() {
-  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$work" python3 -c 'import sys, json, yaml
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$work${PYTHONPATH:+:$PYTHONPATH}" python3 -c 'import sys, json, yaml
 import workflow_paths as wp
 try:
     print(json.dumps(sorted(map(str, wp.events(yaml.safe_load(sys.argv[1]))))))
