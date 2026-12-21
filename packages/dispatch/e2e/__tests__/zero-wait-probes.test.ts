@@ -7,8 +7,8 @@ import { minimumReasonWords, reasonWords, suiteFiles } from "../fixed-waits";
 import { specFiles } from "../no-browser-rows";
 import { type DecidingProbe, probesOfFiles, refusedProbes } from "../zero-wait-probes";
 
-// This file imports no Playwright config and starts no subprocess: it reads the suite from its
-// own source, so the whole file is a parse of the suite.
+// Like e2e/__tests__/fixed-waits.test.ts, this file imports no Playwright config and starts no
+// subprocess: it reads the suite from its own source, so the whole file is a parse of the suite.
 const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 
 const scannedFiles = suiteFiles(e2eDirectory);

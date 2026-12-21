@@ -159,10 +159,10 @@
  * module's WHAT IS READ gives: every `.ts` under the `e2e` directory but `__tests__`, whose
  * controls are written to be refused, and `harness-*.ts`. Every one is parsed, with no filter of
  * its text first, because a wrapper written in one file is called in another and any file may
- * hold either. A probe is read by the NAME it is called under, and that fails the safe way:
- * anything spelled `x.count(...)` or `x.isVisible(...)`, a locator or another object, is asked
- * for its reason rather than skipped. No type checker is needed for that, so the scan parses
- * files and builds no program.
+ * hold either. A probe is read by the NAME it is called under, as a wait is in
+ * `e2e/fixed-waits.ts`, and that fails the same safe way: anything spelled `x.count(...)` or
+ * `x.isVisible(...)`, a locator or another object, is asked for its reason rather than skipped. No
+ * type checker is needed for that, so the scan parses files and builds no program.
  *
  * WHAT IT DOES NOT SEE. One class: a decision made where the check does not read. The check reads
  * the expression an answer stands in, up to the first stop of the climb, and the positions of a
