@@ -99,9 +99,9 @@ type Summary struct {
 	// (CheckRunRef.Conclusion). Consumers order settlements of one commit by it
 	// (within one record per-name ids never decrease) and by each status's
 	// created_at (Statuses), then by Generation where neither says which is newer.
-	// Consumers name a check by its conclusion word; which group a check is in
-	// stays the listener's rule (classify), so a word a consumer does not know
-	// still lands in one group.
+	// The listener groups runs by its classification, including unfamiliar conclusions.
+	// A marked Dispatch verification run stays outside the groups while the listener
+	// reads marks or the run is unfinished (SummaryOf).
 	CheckRuns            []CheckRunRef `json:"check_runs"`
 	inNoGroup            []string
 	verificationGroup    string

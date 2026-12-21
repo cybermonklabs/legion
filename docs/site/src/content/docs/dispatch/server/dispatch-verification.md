@@ -37,6 +37,11 @@ If the CI snapshot was already verified and did not change, this does not requir
 The Legion daemon reads the marked run's own conclusion for merge readiness, not as a CI failure or cancellation.
 A new conclusion can wake the merger even when GitHub keeps the same run ID.
 
+The daemon stores `inNoGroup` and `conclusionGeneration` with the run in its pull request records and in `pull_request_settled_heads`.
+An older daemon ignores those fields and counts a stored failed run as a CI failure.
+Before rolling the daemon back below this release, unset `ENVOY_VERIFICATION_APP_ID` on the listener and Dispatch.
+Wait for the listener to republish the affected heads with their finished verification runs in the ordinary CI groups before rolling back the daemon.
+
 ## Verification documents
 
 A Verification check cannot use `Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`, `merge-window` or `merge-bot` as its `ci_check`.

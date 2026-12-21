@@ -181,9 +181,12 @@ The `skipped` group contains `skipped` and `neutral`, neither of which proves a 
 Read the conclusion to distinguish a `skipped` run, which ran nothing, from a `neutral` run, which ran but proved nothing.
 An earlier listener may put a `neutral` run in `passed`.
 
-A `Dispatch verification` run marked as Dispatch's own through `ENVOY_VERIFICATION_APP_ID` stays in `check_runs` with its GitHub conclusion.
-It does not appear in any group or in `failing_checks`.
-To display or interpret this run, read its own conclusion, as in [`fixtures/checks-settlement/dispatch-verification-marked.json`](fixtures/checks-settlement/dispatch-verification-marked.json).
+While the listener names GitHub Apps in `ENVOY_VERIFICATION_APP_ID`, a marked `Dispatch verification` run appears in `check_runs` with its GitHub conclusion, but in no group and not in `failing_checks`.
+With no Apps named, the listener groups a finished marked run by its conclusion like any other run.
+An unfinished marked run still appears only in `check_runs`, with no final conclusion.
+When all six groups are present and none names a run in `check_runs`, read that run by its own conclusion.
+If it has no conclusion, it has not finished.
+[`dispatch-verification-marked.json`](fixtures/checks-settlement/dispatch-verification-marked.json) shows an ungrouped run with a failure conclusion.
 
 The payload's `concluded_runs` names each check whose latest run GitHub concluded exactly `skipped` while an older run of the same name (a lower id) concluded otherwise, as `{name, id, conclusion, group}` of the newest such older run, sorted by name. A workflow run of the `pull_request` event can skip a job that a `workflow_dispatch` run of the same commit runs, and the skipped job's check run can have the higher id, so `check_runs` and the groups name the skipped run and say nothing of the dispatched run's result. `conclusion` is GitHub's word for that older run, and `group` is the group the listener's rule puts that run in: `passed`, `failed`, `cancelled`, or `skipped` for a `neutral` run. A consumer decides by `group`, as it decides by the groups, not by the word. A `neutral` run is not skipped here: a check whose latest run is `neutral` has no entry, and a `neutral` older run under a `skipped` one is an entry in the group `skipped`. `check_runs`, the groups and `failing_checks` are the same with the field and without it. The field is left out when no check has such a run; `fixtures/checks-settlement/failed-run-under-skipped-run.json` holds a settlement with it. A consumer of an earlier release ignores the field and decides as before, and a listener of an earlier release sends it for no check.
 
