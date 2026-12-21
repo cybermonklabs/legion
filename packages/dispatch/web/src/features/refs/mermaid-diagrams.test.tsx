@@ -12,6 +12,7 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { userOnFakeClock } from "../../__tests__/user";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
@@ -1022,15 +1023,19 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // What is drawn after a block whose diagram is still to come can still move, so the block says
-  // so from its request until its drawing, a renderer that cannot run, or a paint that no longer
-  // asks for it.
+  // What is drawn after a block whose diagram is still to come can still move, so in an Inbox
+  // result, whose open waits for what it draws, the block says so from its request until its
+  // drawing, a renderer that cannot run, or a paint that no longer asks for it.
   const pendingIn = (container: HTMLElement): string[] =>
     [...container.querySelectorAll(`[${MERMAID_PENDING_ATTRIBUTE}]`)].map(
       (block) => block.localName
     );
+  /** `body` in the selected result of an Inbox open. */
+  const inResult = (body: ReactNode): ReactNode => (
+    <InboxOpenPaintScope threadId="thread-1">{body}</InboxOpenPaintScope>
+  );
 
-  test("a block whose diagram is still to come is marked pending until the diagram draws, and one drawn from the cache is not", async () => {
+  test("in an Inbox result, a block whose diagram is still to come is marked pending until the diagram draws, and one drawn from the cache is not", async () => {
     const sent: MermaidRequest[] = [];
     FakeWorker.answer = (request) => {
       sent.push(request);
@@ -1045,7 +1050,7 @@ describe("Mermaid diagrams", () => {
     }
     globalThis.Worker = HeldWorker as unknown as typeof Worker;
     const diagram = fence("sequenceDiagram\n  Alice->>Bob: Held");
-    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={diagram} />);
+    const view = render(inResult(<MarkdownBody taskComments={WHOLE_TEXT} markdown={diagram} />));
     try {
       await waitFor(() => expect(sent).toHaveLength(1));
       expect(pendingIn(view.container)).toEqual(["pre"]);
@@ -1055,7 +1060,7 @@ describe("Mermaid diagrams", () => {
     } finally {
       view.unmount();
     }
-    const cached = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={diagram} />);
+    const cached = render(inResult(<MarkdownBody taskComments={WHOLE_TEXT} markdown={diagram} />));
     try {
       expect(figuresIn(cached.container)).toHaveLength(1);
       expect(pendingIn(cached.container)).toEqual([]);
@@ -1064,14 +1069,16 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  test("a block whose renderer fails stays code and is no longer marked pending", async () => {
+  test("in an Inbox result, a block whose renderer fails stays code and is no longer marked pending", async () => {
     FakeWorker.answer = () => undefined;
     const logged = quietConsoleError();
     const view = render(
-      <MarkdownBody
-        taskComments={WHOLE_TEXT}
-        markdown={fence("sequenceDiagram\n  Alice->>Bob: Failed")}
-      />
+      inResult(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={fence("sequenceDiagram\n  Alice->>Bob: Failed")}
+        />
+      )
     );
     try {
       await waitFor(() => expect(FakeWorker.sent).toHaveLength(1));
@@ -1088,22 +1095,26 @@ describe("Mermaid diagrams", () => {
 
   // The live view keeps a painted block a repaint draws the same, and a diagram whose fence the
   // stream opens again is being written, so it is asked for no more.
-  test("a block a repaint keeps while its fence opens again is no longer marked pending", async () => {
+  test("in an Inbox result, a block a repaint keeps while its fence opens again is no longer marked pending", async () => {
     FakeWorker.answer = () => undefined;
     const source = "sequenceDiagram\n  Alice->>Bob: Streamed";
     const view = render(
-      <MarkdownBody preservePaintedNodes taskComments={WHOLE_TEXT} markdown={fence(source)} />
+      inResult(
+        <MarkdownBody preservePaintedNodes taskComments={WHOLE_TEXT} markdown={fence(source)} />
+      )
     );
     try {
       await waitFor(() => expect(FakeWorker.sent).toHaveLength(1));
       const block = view.container.querySelector(`pre[${MERMAID_PENDING_ATTRIBUTE}]`);
       expect(block, "cannot decide: the block was not waiting for its diagram").not.toBeNull();
       view.rerender(
-        <MarkdownBody
-          preservePaintedNodes
-          taskComments={WHOLE_TEXT}
-          markdown={`\`\`\`mermaid\n${source}\n`}
-        />
+        inResult(
+          <MarkdownBody
+            preservePaintedNodes
+            taskComments={WHOLE_TEXT}
+            markdown={`\`\`\`mermaid\n${source}\n`}
+          />
+        )
       );
       await waitFor(() => expect(pendingIn(view.container)).toEqual([]));
       expect(
