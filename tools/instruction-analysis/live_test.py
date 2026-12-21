@@ -1,0 +1,238 @@
+"""Synthetic acceptance check for the live stopping rule (c-live-stop).
+
+Predeclared design. Each issue contributes one finalized binary failure outcome.
+Issues are independent, with constant risk within each arm, no label errors or
+missing outcomes, and arrival and outcome availability fixed without looking at
+failures. Both arms gain floor(300*d/28) - floor(300*(d-1)/28) issues on day d.
+There are 2,000 independent trials per scenario: old/new risks 10%/10% under
+no effect, and 10%/4% for the planned 60% reduction. These are design
+assumptions, not live estimates.
+
+The primary method is a one-sided 95% confidence sequence for new vs
+old failure odds, valid at the 22 predeclared daily reads (days 7 through 28).
+Invert the exact lower tail of the conditional count of new-arm failures,
+given the arm sizes and total failures, at each look. Spend 0.01/21 at each
+look on days 7–27 and 0.04 on day 28. A union bound gives simultaneous
+coverage without assuming the daily reads are independent. Stop for benefit
+when the running minimum of the upper bounds falls below 1. Spending most
+of the error budget late preserves power at this sample size. The guarantee
+does not cover additional looks.
+
+The negative control is the same one-sided exact Fisher test at ordinary 0.05
+on every prefix, without a monitoring adjustment. A day-28-only reading of
+that test is also reported. All rules get the same simulated streams; their
+prefixes match up to each rule's stop. The gate requires at most 124 false stops and
+at least 1,600 benefit stops in the respective scenarios, and more than 124
+false stops for the repeatedly read fixed-horizon control. A normal power
+approximation suggests mid-80% power for the primary rule; it is not measured
+power. The simulation reports counts and 95% Wilson intervals for all branches.
+
+Public surface: DayCounts takes non-cumulative issue counts for one calendar
+day. confidence_sequence returns bounds with day and upper_odds_ratio, plus
+decision and stop_day (None while still running).
+read_live reports that primary result and a separate descriptive holdback risk
+difference; the latter uses issues enrolled in [ship_day, ship_day+14).
+in_holdback reads the assignment engine's stable integer bucket in [0, 10000).
+"""
+
+from functools import lru_cache
+from math import comb, sqrt
+from random import Random
+import unittest
+
+from live import DayCounts, confidence_sequence, in_holdback, read_live
+
+
+REPLICATES = 2_000
+ISSUES_PER_ARM = 300
+LAST_DAY = 28
+
+
+@lru_cache(maxsize=None)
+def fisher_rejection_cutoff(arm_size, total_failures):
+    """Largest new-arm failure count with the one-sided Fisher p <= 1/20."""
+    denominator = comb(2 * arm_size, total_failures)
+    cumulative_weight = 0
+    low = max(0, total_failures - arm_size)
+    high = min(arm_size, total_failures)
+    for new_failures in range(low, high + 1):
+        cumulative_weight += comb(arm_size, new_failures) * comb(
+            arm_size, total_failures - new_failures
+        )
+        if 20 * cumulative_weight > denominator:
+            return new_failures - 1
+    raise AssertionError("The full support must have probability one")
+
+
+def synthetic_days(rng, new_risk):
+    for day in range(1, LAST_DAY + 1):
+        n = ISSUES_PER_ARM * day // LAST_DAY - ISSUES_PER_ARM * (day - 1) // LAST_DAY
+        yield DayCounts(
+            day=day,
+            old_issues=n,
+            old_failures=sum(rng.random() < 0.10 for _ in range(n)),
+            new_issues=n,
+            new_failures=sum(rng.random() < new_risk for _ in range(n)),
+        )
+
+
+def fixed_horizon_controls(days):
+    n = old_failures = new_failures = 0
+    rejected_today = rejected_ever = False
+    for row in days:
+        n += row.new_issues
+        old_failures += row.old_failures
+        new_failures += row.new_failures
+        if row.day >= 7:
+            rejected_today = new_failures <= fisher_rejection_cutoff(
+                n, old_failures + new_failures
+            )
+            rejected_ever |= rejected_today
+    return rejected_ever, rejected_today
+
+
+def simulate(new_risk, seed):
+    rng = Random(seed)
+    sequential = peeked = final_only = 0
+    for _ in range(REPLICATES):
+        days = tuple(synthetic_days(rng, new_risk))
+        peeked_now, final_now = fixed_horizon_controls(days)
+        peeked += peeked_now
+        final_only += final_now
+        sequential += read_live(days).primary.decision == "benefit"
+    return sequential, peeked, final_only
+
+
+def rate(count):
+    p = count / REPLICATES
+    z = 1.959963984540054
+    denominator = 1 + z**2 / REPLICATES
+    center = (p + z**2 / (2 * REPLICATES)) / denominator
+    radius = z * sqrt(p * (1 - p) / REPLICATES + z**2 / (4 * REPLICATES**2)) / denominator
+    lower, upper = max(0, center - radius), min(1, center + radius)
+    return f"{count}/{REPLICATES} ({p:.2%}; 95% Wilson interval {lower:.2%}–{upper:.2%})"
+
+
+class LiveReaderTest(unittest.TestCase):
+    def test_benefit_cannot_stop_before_day_seven(self):
+        day_six = DayCounts(6, 100, 30, 100, 0)
+        pending = confidence_sequence((day_six,))
+        self.assertIsNone(pending.stop_day)
+        self.assertEqual(pending.decision, "running")
+        self.assertFalse(pending.bounds)
+
+    def test_day_seven_uses_earlier_issues_and_keeps_its_stop(self):
+        days = (DayCounts(6, 100, 30, 100, 0), DayCounts(7, 1, 0, 1, 0))
+        reading = confidence_sequence(days)
+        self.assertEqual(reading.stop_day, 7)
+        self.assertEqual(reading.decision, "benefit")
+        self.assertEqual([bound.day for bound in reading.bounds], [7])
+        self.assertLess(reading.bounds[0].upper_odds_ratio, 1)
+        self.assertEqual(confidence_sequence((*days, DayCounts(8, 100, 0, 100, 50))), reading)
+
+    def test_day_28_can_still_stop_for_benefit(self):
+        reading = confidence_sequence((DayCounts(28, 100, 30, 100, 0),))
+        self.assertEqual(reading.stop_day, 28)
+        self.assertEqual(reading.decision, "benefit")
+
+    def test_no_crossing_by_day_28_is_inconclusive_even_if_day_29_would_cross(self):
+        day_28 = (DayCounts(28, 100, 10, 100, 10),)
+        capped = confidence_sequence(day_28)
+        self.assertEqual(capped.stop_day, 28)
+        self.assertEqual(capped.decision, "inconclusive")
+        self.assertGreaterEqual(capped.bounds[-1].upper_odds_ratio, 1)
+        outcome = confidence_sequence((*day_28, DayCounts(29, 100, 60, 100, 0)))
+        self.assertEqual(outcome, capped)
+
+    def test_last_day_upper_bound_for_one_failure(self):
+        reading = confidence_sequence((DayCounts(28, 1, 1, 1, 0),))
+        # Given one failure, P(new has zero | odds ratio theta) = 1/(1+theta).
+        # At the predeclared day-28 level of 0.04, inversion gives theta = 24.
+        self.assertAlmostEqual(reading.bounds[-1].upper_odds_ratio, 24, places=5)
+        self.assertEqual(reading.decision, "inconclusive")
+
+    def test_exact_threshold_does_not_stop_and_early_reads_spend_less(self):
+        # With one failure, its exact null probability in old is old_issues / total_issues.
+        at_threshold = confidence_sequence((DayCounts(28, 18, 1, 432, 0),))
+        self.assertEqual(at_threshold.decision, "inconclusive")
+        self.assertGreaterEqual(at_threshold.bounds[0].upper_odds_ratio, 1)
+        self.assertAlmostEqual(at_threshold.bounds[0].upper_odds_ratio, 1)
+        contrast = confidence_sequence((DayCounts(7, 1, 1, 25, 0), DayCounts(28, 0, 0, 0, 0)))
+        self.assertEqual(contrast.stop_day, 28)
+        self.assertEqual(contrast.decision, "benefit")
+        self.assertGreater(contrast.bounds[0].upper_odds_ratio, 1)
+        self.assertLess(contrast.bounds[1].upper_odds_ratio, 1)
+
+    def test_no_comparison_when_one_arm_has_no_outcomes(self):
+        for old_issues in (0, 100):
+            result = confidence_sequence((DayCounts(28, old_issues, old_issues, 0, 0),))
+            self.assertEqual(result.decision, "inconclusive")
+            self.assertEqual(result.bounds[0].upper_odds_ratio, float("inf"))
+
+    def test_later_read_cannot_widen_the_running_confidence_bound(self):
+        # One failure on day 7 gives upper odds 2099. Adding one failure in
+        # the other arm makes the day-8 single-look bound wider.
+        days = (DayCounts(7, 1, 1, 1, 0), DayCounts(8, 1, 0, 1, 1))
+        reading = confidence_sequence(days)
+        self.assertEqual([bound.day for bound in reading.bounds], [7, 8])
+        self.assertAlmostEqual(reading.bounds[0].upper_odds_ratio, 2099, places=4)
+        self.assertEqual(reading.bounds[1].upper_odds_ratio, reading.bounds[0].upper_odds_ratio)
+
+    def test_impossible_failure_count_is_refused(self):
+        with self.assertRaises(ValueError):
+            read_live((DayCounts(7, 10, 11, 10, 0),))
+
+    def test_holdback_keeps_the_same_tenth_of_buckets_for_exactly_14_days(self):
+        held = {bucket for bucket in range(10_000) if in_holdback(bucket, days_since_ship=0)}
+        self.assertEqual(len(held), 1_000)
+        for day in range(-1, 15):
+            with self.subTest(days_since_ship=day):
+                selected = {
+                    bucket for bucket in range(10_000) if in_holdback(bucket, days_since_ship=day)
+                }
+                self.assertEqual(selected, held if 0 <= day < 14 else set())
+
+    def test_holdback_benefit_does_not_change_the_primary_result(self):
+        primary_days = (DayCounts(28, 100, 10, 100, 10),)
+        primary_only = read_live(primary_days)
+        report = read_live(
+            primary_days,
+            ship_day=28,
+            holdback_days=(DayCounts(28, 50, 50, 450, 0),),
+        )
+        self.assertEqual(primary_only.primary.decision, "inconclusive")
+        self.assertIsNone(primary_only.holdback)
+        self.assertEqual(report.primary, primary_only.primary)
+        self.assertEqual(report.holdback.risk_difference, -1)
+
+    def test_holdback_comparison_keeps_late_regressions_only_within_its_window(self):
+        report = read_live(
+            (DayCounts(28, 100, 10, 100, 10),),
+            ship_day=28,
+            holdback_days=(
+                DayCounts(27, 10, 10, 90, 0),
+                DayCounts(28, 10, 0, 90, 45),
+                DayCounts(41, 10, 2, 90, 45),
+                DayCounts(42, 10, 10, 90, 0),
+            ),
+        )
+        held = report.holdback
+        self.assertEqual((held.old_issues, held.old_failures), (20, 2))
+        self.assertEqual((held.new_issues, held.new_failures), (180, 90))
+        self.assertAlmostEqual(held.risk_difference, 0.40)
+
+    def test_repeated_reads_control_false_stops_and_detect_the_planned_effect(self):
+        null = simulate(new_risk=0.10, seed=9400)
+        effect = simulate(new_risk=0.04, seed=9401)
+        for scenario, counts in (("null", null), ("60% reduction", effect)):
+            for rule, count in zip(("sequential", "fixed test daily", "fixed test day 28"), counts):
+                print(f"{scenario}, {rule}: {rate(count)}", flush=True)
+
+        self.assertGreater(null[1], 124, "fixed-horizon negative control did not show inflation")
+        self.assertLessEqual(null[2], 124, "the day-28-only control was itself miscalibrated")
+        self.assertLessEqual(null[0], 124, "too many false sequential benefit stops")
+        self.assertGreaterEqual(effect[0], 1_600, "too few sequential stops at the planned effect")
+
+
+if __name__ == "__main__":
+    unittest.main()
