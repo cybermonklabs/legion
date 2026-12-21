@@ -392,7 +392,6 @@ bun_test(
     ],
     tags = [
         "cpu:4",
-        "slow",
         "x86_64",
     ],
     tools = _GO_TOOLS,
@@ -508,6 +507,8 @@ harness_test(
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
+# resources:memory: its processes held 1,602 MB at once (run 50601219288's test-arm64 (1), its
+# leg's `ci-leg: machine` line at 08:29:07Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck",
     data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
@@ -515,6 +516,7 @@ bun_script_test(
         # replay-writes.test.ts imports this schema during the typecheck.
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     ],
+    tags = ["resources:memory:1800"],
 )
 
 # Job test-arm64: the skills' guard (`bun test src/skills-guard.test.ts`, under Bun's own per-test

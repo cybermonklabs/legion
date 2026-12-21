@@ -190,8 +190,9 @@ set, to CI. It names no other whole-package
 suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It sends those
 heavy runs to the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed
 commit (its guide is beside it). These whole runs leave the
-pod, and CI runs each of them, on a pull request whose change reaches it or, for a test tagged
-`slow` or `merge-group-placement`, in the merge group. CI runs the harness lane of
+pod, and CI runs each of them in the merge group or train, before the change merges, and also on
+a pull request whose change reaches it, where its timeout is short or moderate and it is not
+tagged `external`; `pr-title` runs the whole-tree Biome check on each pull request that is not a draft. CI runs the harness lane of
 `packages/dispatch`'s `test` script as `//packages/dispatch:bun_test_harness_cached`, which starts
 its own Postgres (its `postgres_bun` service), so its cases that need a server run there and fail
 without one, as the comment above that target in its `BUILD.bazel` says. A
@@ -210,13 +211,19 @@ in `packages/envoy` fail, and `internal/dispatch/pmdoc`'s timing tests read `+In
 run at the head for them. The pod has no Docker, and `DISPATCH_TEST_NO_CONTAINERS=1` skips the
 container tests in Envoy's `internal/dispatch/files` and `internal/tests3` packages.
 
-The Bun test scripts that run a package's files side by side name their worker count:
-`--parallel=4` in `packages/pi-legion`, and `--parallel=8` in `packages/dispatch`'s `test:web` and
-`test:harness`. A bare `--parallel` starts one worker per CPU. On a 180-CPU machine whose user may
-run 4,096 tasks, that failed every file of `test:web` (176 workers, each ended by SIGABRT) and 27
-rows of pi-legion's (threads refused with EAGAIN). On CI's 4-CPU runners eight workers take no
-longer than four: `test:web` 100 s against 101 s, `test:harness` 78 s against 113 s (medians of
-three runs on a 4-CPU pod, 2026-11-26). pi-legion keeps four, CI's count. Most of its tasks are
+The Bun test scripts that run a package's files side by side name their worker count, four, one for
+each CPU of CI's runners: `--parallel=4` in `packages/pi-legion`, in `packages/dispatch`'s
+`test:web` and `test:harness`, and in the root's `test:e2e-lib`. A bare `--parallel` starts one
+worker per CPU. On a 180-CPU machine whose user may run 4,096 tasks, that failed every file of
+`test:web` (176 workers, each ended by SIGABRT) and 27 rows of pi-legion's (threads refused with
+EAGAIN). The dispatch lanes and `test:e2e-lib` ran eight workers until INFRA-6469, and their Bazel
+targets asked for eight CPUs (`cpu:8`), which a 4-CPU test leg admits only when it runs nothing
+else: each waited up to 990 s for its leg to empty. With four workers each asks for four (`cpu:4`)
+and starts beside the leg's other tests. On a 4-CPU pod (x86, 2026-12-20, uncached, the harness
+lane without its database rows), four workers took 311 s and 370 s for
+`//packages/dispatch:bun_test` against eight's 411 s and 467 s, 134 s to 169 s in three runs for
+`//packages/dispatch:bun_test_harness_cached` against 138 s and 150 s, and 36 s to 55 s in three
+runs for `//scripts/e2e/lib:bun_test` against 47 s and 52 s. In pi-legion most tasks are
 the Oh My Pi processes its tests start, and Oh My Pi sizes each of its thread pools to the
 machine's CPU count, so the harness that starts it (`packages/pi-shared/test/omp-harness.ts`,
 `ompEnv`) sets each pool to four, the size CI's runners give it: one such omp held 269 threads

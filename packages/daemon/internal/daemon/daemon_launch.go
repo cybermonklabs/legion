@@ -26,46 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// appOwners is, for a daemon of runtimeName, the owner accounts the addressing of every launch
-// of a role names as the ones its own GitHub App is installed on and its token reaches the
-// repositories of its work on (specs.appOwners, daemon.RepositoriesClause): the owners that App
-// was last read installed on (appauth.Installed: the last gh bundle of it, or, while none has been
-// built, the boot's proof of its key), which costs the launch no read of its own, less every one
-// no repository of the project's live issue records is of, and every one a mint of the pod's Apps
-// left out.
-//
-// These are not the role's own directories. A role's bundle names its claim's repositories
-// (appauth.ClaimRepositories), which can hold a linked pull request's repository of an owner no
-// live issue record is of, and need not hold every live issue's repository; this set is read over
-// the project's live repositories (repositories.liveRepositories) instead, so it can name an owner
-// the role holds no directory for, and leave out one it holds. A mint GitHub answers
-// definitively about the owner's installation — not installed there after all, suspended, granted
-// none of the role's permissions, the narrowing refused — leaves that owner out (appauth's
-// mintBundle, recorded in left), and so does a login that is no directory's name (appauth's
-// bundleDirs). Under the Kubernetes runtime the owners are read for both Apps of the role's pod
-// together (sandbox.PodAppRoles), as the drift check reads the pod, so an owner the other App is
-// not installed on, or whose directory the other App's mint left out, is not named either, though
-// each role projects its own bundle (sandbox's gitHubBundles). A tmux pane holds its own role's
-// bundle and no other, so there the role's own App is the whole answer. The rule is asked of the
-// one place that holds it and not written a second time: appauth.AddressingDirs, over the zero
-// repository and the project's live repositories, is GitHubDirs' set for the zero repository, but
-// read from the boot's proof of an App's key while no bundle of it has been built, and the owners
-// kept are the installed ones it names. It names one more directory for each owner a configured
-// rename moved a repository away from, which is no installed owner and so is never one of these.
-//
-// The boot's proof of each App's key records its owners before any launch (proveAppKeys), so
-// every launch of a daemon with a workflow has an answer to name; a daemon with no GitHub Apps has
-// none, and its addressing names no owner. GitHubDirs itself names nothing until a bundle of
-// those Apps is built, since no pod may be compared against the boot's read, so it is not what
-// this asks.
-//
-// app is the App the claim's role acts as on its issue, which the launch resolved once
-// (resolveClaimRole): a role of the deployment's is named the owners of the App its github_app
-// names (plan.deploymentApps), a role of the issue's plan the owners of the App of its type, and
-// an issue pod runs those roles beside Legion's, so a role of a plan reaches what its pod's other
-// roles reach (sandbox.PodAppRoles, which reads role with plan.deploymentApps). A role that acts as
-// no App (app "") or whose pod's Apps cannot be read holds no bundle, so its addressing names no
-// owner.
+// appOwners answers the installed owners the role's App reaches, using the boot proof until
+// the first bundle has been built and excluding owners whose directories could not be minted.
 func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim.Role) []string {
 	return func(app appauth.AppRole, role claim.Role) []string {
 		if app == "" {
@@ -87,7 +49,7 @@ func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim
 		if !read {
 			return nil
 		}
-		held := appauth.AddressingDirs(p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, p.repositories.liveRepositories, roles, ghrepo.Repository{})
+		held := appauth.AddressingDirs(p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, roles, ghrepo.Repository{})
 		return slices.DeleteFunc(owners, func(owner string) bool { return !slices.Contains(held, owner) })
 	}
 }

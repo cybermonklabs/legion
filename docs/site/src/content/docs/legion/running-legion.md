@@ -153,12 +153,8 @@ that the App is installed.
 
 Legion uses three GitHub Apps, each installed on the owner of every repository Legion works: an
 implement App, a review App and an Envoy App. With App keys, the daemon mints each agent's token
-on one owner's installation, narrowed to its role's set and to the repositories of the task it
-serves: a role's names its claim's repositories of that owner, which are the issue's repository and
-those of its pull requests, and for an architect those of every live issue of its tree. GitHub
-refuses the token a write to any other repository and a read of another private one, and the
-installation itself holds only the repositories the account chose when it installed the App. The
-role token sets are:
+on an owner's installation at its role's permission set. The token reaches every repository the
+account selected when it installed the App. The role token sets are:
 
 | App for role | Write | Read |
 | --- | --- | --- |
@@ -338,12 +334,8 @@ stretch of starts shows that the start read recovers nothing only where both `re
 `failed` stay 0.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
-lists for each App the daemon holds a key for (`GET /app/installations`) on an owner one of the
-project's repositories is on. An installation on any other owner gets an INFO line instead
-(`github rate reading: the project names no repository of the installation's owner, so this daemon
-does not read it`): the reading's token names one of the project's repositories on the owner, so
-this daemon mints none there, and a daemon of a project with repositories there reads it. Two
-roles of one App read it once, using whichever role holds a key. A pass runs
+lists for each App the daemon holds a key for (`GET /app/installations`). Two roles of one App
+read it once, using whichever role holds a key. A pass runs
 as the workflow runtime starts, and each next one ten minutes after the last, or earlier, 45
 seconds before the earliest counter reset the reading knows of that no pass has read in its last
 minute. A reset already in its last minute when a pass ends, because the pass began outside it,
@@ -1278,9 +1270,8 @@ What each part is for:
 - **`runtime.kubernetes.setup`** (optional) is a command, as an argv, that every role, in its own
   namespaces, runs before each start of its Oh My Pi. It runs in the role's working directory with
   the role's environment, and its `git` answers `https://github.com` from the role's gh bundle:
-  the role's own App token on each owner of a repository of its claim that App is installed on,
-  with the role's own permissions, each naming the claim's repositories of that owner, and the
-  controller's read-only. Oh My Pi starts only once it exits 0; a failure is a failed launch, and
+  the role's own App token on each owner that App is installed on, at the role's permissions,
+  and the controller's read-only token. Oh My Pi starts only once it exits 0; a failure is a failed launch, and
   its output is in the role's log. It may install an Oh My Pi plugin marketplace from GitHub. Such
   an install renames a directory in the role's home overlay, which stopped the pod's gVisor
   sandbox until legion-v19.18.1 mounted that overlay with `userxattr` (gVisor could not write its

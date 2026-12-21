@@ -261,10 +261,7 @@ async function expectSelectedMarginItem(page: Page, id: string) {
 
 // SLOW(>=2s): four anchored writes, each seeded on its own transaction, and the four links the
 // row lands on in turn, in WebKit.
-// @pr: The deep-link family's one row on the lane: an emitted document item href selects and scrolls its anchored thread.
-test("emitted document item hrefs select and scroll their anchored thread @pr", async ({
-  browser,
-}) => {
+test("emitted document item hrefs select and scroll their anchored thread", async ({ browser }) => {
   const { issue } = await seedIssue();
   // Anchored writes are seeded one at a time. Each holds its transaction across the document
   // work that stamps the mark, so concurrent ones queue on the server's connection pool
@@ -1263,10 +1260,8 @@ test("every item link lands on exactly one marked card, and a reply link marks i
 // pod of the build before this one serves while a deploy rolls. The page parses the markdown
 // and embeds the quote in its own reading of it, so the reader lands on the words the comment
 // names rather than being told the range is gone - the message this row refuses by name.
-// No `@pr` tag: the pull-request lane's real-stack budget is full, and of this round's two
-// rows this is the one the lane answers least - its claim is also made by a unit row, which
-// asserts the mark and the absence of the changed-text message, while the approval's marks have
-// no unit row that draws them on a real server. It runs on the full lane at the merge queue.
+// A unit row makes the same claim: it asserts the mark and the absence of the changed-text
+// message.
 test("a past version's comment link marks its quote where the answer carried no reading", async ({
   browser,
 }) => {

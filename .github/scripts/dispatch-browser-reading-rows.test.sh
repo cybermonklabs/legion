@@ -9,12 +9,12 @@
 # that holds no number, a merged report that is absent, not JSON, JSON whose stats jq cannot sum,
 # or stats that sum to no whole number, and a merged total equal to, under or over the legs'. One
 # case holds the script to its caller's jobs. The run holds jobs that are not this caller's
-# (ci.yaml's own, an outer workflow's), so the fixture uses full and pull-request caller names to
-# prove the read does not confuse them or match just a caller's prefix. The last cases hold it to
-# the shard legs' manifests: a leg of several groups, a group its manifest names that left
-# nothing, a pull-request group with no @pr row, a blob report no manifest names, one group in
-# two manifests, a shard leg with no manifest, and a manifest that names no group or holds a line
-# that is no group's identity.
+# (ci.yaml's own, an outer workflow's), so the fixture uses the caller names dispatch-browser and
+# dispatch-browser-pr to prove the read does not confuse them or match just a caller's prefix. The
+# last cases hold it to the shard legs' manifests: a leg of several groups, a group its manifest
+# names that left nothing, a group whose two lists are empty beside a count of 0, a blob report no
+# manifest names, one group in two manifests, a shard leg with no manifest, and a manifest that
+# names no group or holds a line that is no group's identity.
 #
 # The case it was written for is run 44754426131, attempt 1. There the job's time limit
 # cancelled the merge job's `bun install`, both steps were skipped, and this reading said "no
@@ -182,17 +182,17 @@ merged() {
     '{stats: {expected: $e, unexpected: $u, flaky: $f, skipped: $s}}' > "$1/temp/report.json"
 }
 
-# two_callers <root>: a fixture holding the full and pull-request caller names together, so a
-# shared prefix cannot make the read confuse their jobs. dispatch-browser-pr has the fixture's
-# legs under its own name, its alone leg skipped. The full caller's alone leg ran, so those
-# jobs owe its blob report.
+# two_callers <root>: a fixture holding the jobs of two callers whose ids share a prefix,
+# dispatch-browser and dispatch-browser-pr, so the shared prefix cannot make the read confuse
+# their jobs. dispatch-browser-pr has the fixture's legs under its own name, its alone leg
+# skipped. dispatch-browser's alone leg ran, so its jobs owe that leg's blob report.
 two_callers() {
   local scripts="$1/.github/scripts"
   jq 'map(.name |= sub("^dispatch-browser / "; "dispatch-browser-pr / "))' \
     "$scripts/jobs.dispatch-browser.json" > "$scripts/jobs.dispatch-browser-pr.json"
   jq 'map(if .leg == "alone-webkit-alone" then .conclusion = "success" else . end)' \
-    "$scripts/jobs.dispatch-browser.json" > "$scripts/jobs.full-lane.json"
-  mv "$scripts/jobs.full-lane.json" "$scripts/jobs.dispatch-browser.json"
+    "$scripts/jobs.dispatch-browser.json" > "$scripts/jobs.alone-ran.json"
+  mv "$scripts/jobs.alone-ran.json" "$scripts/jobs.dispatch-browser.json"
 }
 
 # run_rows <root> <download conclusion> <selection conclusion>: the merge job's call of the
@@ -528,13 +528,14 @@ run_rows "$root" success success
 check "fails when the failed layout job uploaded nothing" "$(is "$status" 1)"
 check "names its missing blob" "$(contains "$(error_line)" 'no blob report arrived from: alone-chromium-layout;')"
 
-echo "case: the pull-request lane reads its own legs and none of the full lane's"
-# The fixture holds full and pull-request legs under the same leg names to test caller
-# isolation. The script hands the jobs read its caller's id and keeps that caller's jobs alone.
-# Here the full lane's alone leg ran, so reading that other caller would name a leg as having
-# sent no blob to this lane, which never ran it.
+echo "case: a caller whose id starts with dispatch-browser reads its own legs and none of dispatch-browser's"
+# The fixture holds two callers' legs under the same leg names to test caller isolation:
+# dispatch-browser's, and those of dispatch-browser-pr, a caller id of recorded runs. The script
+# hands the jobs read its caller's id and keeps that caller's jobs alone. Here dispatch-browser's
+# alone leg ran, so reading that other caller would name a leg as having sent no blob to this
+# caller, which never ran it.
 caller=dispatch-browser-pr
-root=$(fixture pr-caller)
+root=$(fixture prefixed-caller)
 two_callers "$root"
 for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
 merged "$root" 120 0 0 0
@@ -543,18 +544,18 @@ check "exits 0" "$(is "$status" 0)"
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 check "reads its jobs once, handing the read this caller's id" \
   "$(is "$(run_reads_calls "$root")" "jobs $root/temp/jobs.json dispatch-browser-pr")"
-check "the notice holds this lane's four shards' groups and nothing else" \
+check "the notice holds this caller's four shards' groups and nothing else" \
   "$(contains "$(notice_line)" 'holds 120 rows, against 120 printed by the legs (full-shard-10 30, full-shard-20 30, full-shard-30 30, full-shard-40 30)$')"
-check "and the full lane's alone leg is not named" "$(is "$(contains "$out" 'alone')" false)"
+check "and dispatch-browser's alone leg is not named" "$(is "$(contains "$out" 'alone')" false)"
 caller=dispatch-browser
-# The control: the same blobs read as the full lane's merge job. Its jobs owe the alone leg's
-# blob, which this run never sent, so the fixture's two lanes are told apart by the caller alone.
-root=$(fixture full-caller)
+# The control: the same blobs read as dispatch-browser's merge job. Its jobs owe the alone leg's
+# blob, which this run never sent, so the fixture's two callers are told apart by the caller alone.
+root=$(fixture dispatch-browser-caller)
 two_callers "$root"
 for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
 merged "$root" 120 0 0 0
 run_rows "$root" success success
-check "the full lane's reading of the same blobs fails" "$(is "$status" 1)"
+check "dispatch-browser's reading of the same blobs fails" "$(is "$status" 1)"
 check "naming the alone leg its own jobs owe" \
   "$(contains "$(error_line)" "::error::no blob report arrived from: alone-webkit-alone; the merged report is short of those legs' rows$")"
 check "having handed the read its own id" \
@@ -832,39 +833,21 @@ check "the table marks its blob MISSING" \
   "$(is "$(table_rows "$root" '^| full-shard-301 | not read | MISSING |$')" 1)"
 check "and reads no row list" "$(is "$(bun_calls "$root")" "")"
 
-# pr_groups <root> <count>: the pull-request lane's two legs, where shard-1 ran groups 5 and 201
-# and shard-2 ran group 3. Group 201's two lists are empty and its count is <count>.
-pr_groups() {
-  two_legs "$1"
-  manifest "$1" shard-1 pull-request-shard-5 pull-request-shard-201
-  manifest "$1" shard-2 pull-request-shard-3
-  group "$1" pull-request-shard-5 2
-  group "$1" pull-request-shard-201 "$2"
-  : > "$1/temp/selected-blobs/rows/pull-request-shard-201.selection.jsonl"
-  : > "$1/temp/selected-blobs/rows/pull-request-shard-201.ran.jsonl"
-  group "$1" pull-request-shard-3 1
-  merged "$1" "$((3 + $2))" 0 0 0
-}
-
-echo "case: a pull-request group with no @pr row writes a count of 0 and two empty lists"
-caller=dispatch-browser-pr
-root=$(fixture pr-group-empty)
-pr_groups "$root" 0
+echo "case: a group whose two lists are empty beside a count of 0"
+# Its runner fails a group that selects no row, so empty lists are a fault whatever the count.
+root=$(fixture group-empty-lists)
+several "$root"
+: > "$root/temp/selected-blobs/rows/full-shard-301.selection.jsonl"
+: > "$root/temp/selected-blobs/rows/full-shard-301.ran.jsonl"
+printf '0\n' > "$root/temp/selected-blobs/rows/full-shard-301.txt"
+merged "$root" 6 0 0 0
 run_rows "$root" success success
-check "exits 0" "$(is "$status" 0)"
-check "prints no ::error:: line" "$(is "$(errors)" 0)"
-check "and hands its empty lists to leg-rows with the rest" \
-  "$(is "$(bun_calls "$root")" "packages/dispatch/e2e/tools/leg-rows.ts $root/temp/selected-blobs/rows pull-request-shard-5 pull-request-shard-201 pull-request-shard-3")"
-# The control: the same empty lists beside a count of 1 are refused.
-root=$(fixture pr-group-empty-counted)
-pr_groups "$root" 1
-run_rows "$root" success success
-check "empty lists beside a count of 1 fail the step" "$(is "$status" 1)"
+check "fails the step" "$(is "$status" 1)"
+check "prints exactly two ::error:: lines" "$(is "$(errors)" 2)"
 check "naming the group and its selection list" \
-  "$(contains "$(error_line)" '::error::pull-request-shard-201 wrote no nonempty selection row list')"
-check "and its ran list" "$(contains "$(error_line)" '::error::pull-request-shard-201 wrote no nonempty ran row list')"
+  "$(contains "$(error_line)" '::error::full-shard-301 wrote no nonempty selection row list')"
+check "and its ran list" "$(contains "$(error_line)" '::error::full-shard-301 wrote no nonempty ran row list')"
 check "and reads no row list" "$(is "$(bun_calls "$root")" "")"
-caller=dispatch-browser
 
 echo "case: a blob report no manifest names"
 root=$(fixture report-unnamed)
@@ -936,11 +919,13 @@ check "naming the manifest and its leg" \
 echo "case: a manifest line that is no group's identity"
 root=$(fixture manifest-not-an-identity)
 several "$root"
-manifest "$root" shard-2 references-shard-12
+# A line of the form <lane>-shard-<n> for a lane other than full: only full-shard-<n> is a group's
+# identity.
+manifest "$root" shard-2 other-shard-12
 run_rows "$root" success success
 check "fails the step" "$(is "$status" 1)"
 check "naming the line" \
-  "$(contains "$(error_line)" "rows/shard-2.targets names 'references-shard-12', which is no group's identity")"
+  "$(contains "$(error_line)" "rows/shard-2.targets names 'other-shard-12', which is no group's identity")"
 
 echo "case: the script given one conclusion"
 root=$(fixture one-argument)

@@ -147,7 +147,7 @@ func replaceCredentialPane(ctx context.Context, r *Runtime, old, next runtime.Lo
 
 func wantTesterCredential(t *testing.T, r *Runtime, token claim.Token) {
 	t.Helper()
-	if got, want := readHostsToken(t, ghconfig.Dir(runtime.GHConfigDir(r.stateDir, token), "acme")), staticCredentialToken(claim.RoleTester); got != want {
+	if got, want := readHostsToken(t, ghconfig.Dir(runtime.GHConfigDir(r.stateDir, token), "acme")), staticOwnerToken(claim.RoleTester, "acme"); got != want {
 		t.Fatalf("the relaunched pane's hosts.yml holds %q, want the tester's %q", got, want)
 	}
 }

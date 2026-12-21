@@ -48,7 +48,7 @@ Draw the panel.
 // SLOW(>=2s): 2.0 s on replay - one load of the Plan tab, which opens the plan's live document
 // room and resolves the four references the two tasks draw (each task's own block title, both
 // `serves` pointers and the one `needs` pointer) before the first assertion can read.
-test("the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval @pr", async ({
+test("the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval", async ({
   page,
   scene,
 }, testInfo) => {

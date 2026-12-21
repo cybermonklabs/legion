@@ -1,4 +1,4 @@
-# Notes for the API's race test groups
+# Notes for the API's race test shards
 
 The envoy-go-race-api job and its workflow are gone: the API's race tests are Bazel targets, which
 the test legs of `.github/workflows/ci.yaml` run wherever a change reaches them
@@ -36,19 +36,28 @@ times, or that over 8 where it runs beside others, and the three groups model 35
 that runs alone is still the floor of its leg, and the longest is now that one at 95 s, so three
 legs are far from it.
 
-The groups are `packages/envoy/internal/dispatch/api/test_groups.bzl`, one `go_test_part` target
-per earlier group and the package's own `api_test` skipping them so it runs the last group and any
-test added later, under the rules in
-[ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs): each test
-in one target, held by `.github/scripts/go_name_lists.py` (rules 1, 4 and 5), and an anchored
-`-test.run` on each part. Each group is a test target of its own, so the partition of its class
-can place each in a leg of its own.
+The groups were `packages/envoy/internal/dispatch/api/test_groups.bzl`'s GROUPS, one
+`go_test_part` per earlier group, each compiling the 1,837-file package again, and their hand-kept
+lists of test names made the package's `BUILD.bazel` the file the most queue entries changed. They
+are gone. `api_test` is now one race binary, compiled and linked once, run as eight shards: `api_test`
+and `api_test_shard_2` to `api_test_shard_8`, each a test target of its own, so the partition of
+its class places each in a leg as it places any test. `bazel/go/wrapper.sh --shard` hands rules_go's
+test main its shard (`TEST_SHARD_INDEX`, `TEST_TOTAL_SHARDS`), and the main runs the tests whose
+place in the binary's list falls to it. Bazel's own `shard_count` would run every shard of one
+target in one leg. A test added, renamed or removed lands in a shard with no edit of `BUILD.bazel`,
+whose `srcs` is a glob, and `api_test_shards_test` holds each test the binary lists to exactly one
+shard (`bazel/go/shard-partition-check.sh`). The race parts that run apart (the access-plan check,
+the dispatch command's test, the tests that open no database) run the same binary (`shared`), and
+the plain parts run one plain binary, `api_norace_test`'s. Each part's anchored `-test.run` and
+`api_test`'s `-test.skip` of those lists are held by `.github/scripts/go_name_lists.py` (rules 1, 4
+and 5): each test in one target of its build.
 
-The package's `EXPECTED_SKIPS` lines name tests of all three targets. Each target runs the
-database-skip count over its own log after its tests pass, as its
-`check` (bazel/go/defs.bzl): packages/envoy/scripts/database-skips-check.sh feeds the target's own
-`test.log` to `packages/envoy/scripts/database-skips.sh --report` with that target's own
-`-test.run` or `-test.skip`, so a database skip that `EXPECTED_SKIPS` does not name fails it.
+The package's `EXPECTED_SKIPS` lines name tests of every shard. Each shard runs the database-skip
+count over its own log after its tests pass, as its `check` (bazel/go/defs.bzl):
+packages/envoy/scripts/database-skips-check.sh feeds the shard's own `test.log` to
+`packages/envoy/scripts/database-skips.sh --report` with its `-test.skip` and the shard's two
+lists (`--shard`), so a database skip that `EXPECTED_SKIPS` does not name fails it, and a line of
+another shard's test is not held to this shard's log.
 
 Every `packages/envoy` package lands in a test target, and `bazel/test-inventory.sh` holds every
 test file to one, so a package added later runs where its class and the partition place it with

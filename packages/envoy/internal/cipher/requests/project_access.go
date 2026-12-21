@@ -33,10 +33,7 @@ import (
 // route that names a record or grant for a person, meet it too when Dispatch cannot say whether
 // that person may see the row (maySeeRecord, which reads the projects its reason's issue keys
 // name): nothing is decided or written and the request stays pending. An approver's list never
-// fails with it; it leaves that one row out (logRowUnanswered). A request, approval or release of
-// a GitHub profile in the project form meets it when the broker could not read which repositories
-// the issues of the requesting credential's projects resolve to (readProjectRepositories): its
-// reader failed, or the broker holds none.
+// fails with it; it leaves that one row out (logRowUnanswered).
 var ErrProjectAccessUnavailable = errors.New("the broker could not ask Dispatch about the project of a requested secret")
 
 // errProjectNotNamed is stillAllowed's refusal of a granted name whose private project the
