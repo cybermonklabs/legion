@@ -14,5 +14,4 @@ KINDS = {
     "github": struct(directories = [".github"]),
     "workflows": struct(directories = [".github/workflows"]),
     "mise_config": struct(directories = [".config/mise", ".mise"]),
-    "native_source": struct(name_suffixes = [".c", ".h", ".s", ".S", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".proto"]),
 }
