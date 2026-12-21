@@ -186,3 +186,27 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		}
 	}
 }
+
+func TestBlockSchemaReadsAPlanTaskPullRequestWithoutCreatingIt(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/block-schema", nil, "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v2/block-schema: %d %s", response.Code, response.Body.String())
+	}
+	schema := decodeBody[pmdoc.BlockSchema](t, response)
+	if schema.Version != 20 {
+		t.Errorf("installed schema = %d, want 20", schema.Version)
+	}
+	for _, typ := range schema.Types {
+		if typ.Name != "plan_task" {
+			continue
+		}
+		attr, declared := typ.Attributes.Lookup("pull_request")
+		if !declared || attr.Kind != pmdoc.BlockAttributeString || attr.Since != 20 || attr.CreatableSince != 22 {
+			t.Fatalf("plan_task.pull_request = %+v (declared %t), want a string read from 20 and created from 22", attr, declared)
+		}
+		return
+	}
+	t.Fatal("the installed schema has no plan_task")
+}

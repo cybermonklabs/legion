@@ -41,6 +41,31 @@ const (
 // plan_task's issue at schema 17.
 const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"}`
 
+const taskPullRequestWriter = `{"kind": "system", "id": "block-schema-plan-task-pull-request"}`
+
+func removeTaskPullRequestSchema(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, taskPullRequestWriter); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, taskPullRequestWriter); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		update graph_nodes set attributes = jsonb_set(attributes, '{version}', '19')
+		where kind = 'supertag' and attributes @> '{"block_type":true}'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // requireTreeSchemaVersions checks the versions this tree's own declarations name: the decision
 // group (decision, reading, their attributes and choices, and ask's shaped), read from 12 and
 // created from 15, plan_task's skills and docs, read and created from 16, and its size, read from
@@ -139,7 +164,7 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, schemaVersion19Writer); err != nil {
 		t.Fatal(err)
 	}
-	for _, writer := range []string{taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter} {
+	for _, writer := range []string{taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter} {
 		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
 			t.Fatal(err)
 		}
@@ -644,4 +669,65 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		text := pair.a.documentText(t, document)
 		return text, strings.Contains(text, "#legacycontrol") && strings.Contains(text, `size="45m"`)
 	})
+}
+
+func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	ctx := testwait.Context(t)
+	pair := newPair(t)
+	removeTaskPullRequestSchema(t, ctx, pair.database)
+	hold := startSchemaNotifyHold(t, pair.database)
+	pair.b = pair.startHeldSchemaProcess(t, hold)
+	pair.b.waitHealthy(t)
+	hold.awaitListen(t, 0)
+	if schema := pair.b.servedSchema(t); schema.Version != 19 {
+		t.Fatalf("earlier process serves schema %d, want 19", schema.Version)
+	}
+
+	project := uniqueProjectKey(t, "SCH")
+	pair.b.createProject(t, project, "Task pull request rollout")
+	_, document := pair.b.createIssueIn(t, project, "Existing task", ":::plan_task{#task}\nReview the update.\n:::\n")
+
+	hold.hold()
+	defer hold.release()
+	migration, err := store.MigrationText(20261221075102)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pair.database.Pool.Exec(ctx, migration); err != nil {
+		t.Fatalf("apply the pull request attribute migration: %v", err)
+	}
+	pair.a = pair.startProcess(t, nil)
+	pair.a.waitHealthy(t)
+	if schema := pair.a.servedSchema(t); schema.Version != 20 {
+		t.Fatalf("reader process serves schema %d, want 20", schema.Version)
+	}
+	if schema := pair.b.servedSchema(t); schema.Version != 19 {
+		t.Fatalf("earlier process serves schema %d while its notification is held, want 19", schema.Version)
+	}
+
+	edits := "/api/v1/artifacts/" + document + "/edits"
+	pair.b.call(t, http.MethodPost, edits,
+		`{"ops":[{"op":"replace","find":"Review the update.","with":"Review it and run tests."}]}`, http.StatusOK)
+	if text := pair.a.documentText(t, document); !strings.Contains(text, "Review it and run tests.") {
+		t.Fatalf("reader process did not see the preceding process's edit: %s", text)
+	}
+
+	const addPullRequest = `{"ops":[{"op":"insert","after":"end","markdown":":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nReview it.\n:::\n"}]}`
+	for _, tc := range []struct {
+		process *dispatchProcess
+		reason  string
+	}{
+		{pair.a, "cannot write it yet"},
+		{pair.b, "pull_request"},
+	} {
+		body := tc.process.call(t, http.MethodPost, edits, addPullRequest, http.StatusBadRequest)
+		if !bytes.Contains(body, []byte("INVALID_MARKDOWN")) || !bytes.Contains(body, []byte(tc.reason)) {
+			t.Errorf("process %s refused introduction for the wrong reason: %s", pair.name(tc.process), body)
+		}
+	}
+	if text := pair.a.documentText(t, document); strings.Contains(text, "pull_request") {
+		t.Fatalf("a refused edit changed the plan: %s", text)
+	}
 }

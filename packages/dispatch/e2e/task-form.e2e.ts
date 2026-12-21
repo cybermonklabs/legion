@@ -17,7 +17,7 @@ import {
   getMessage,
 } from "./api";
 import { installedSchema } from "./block-schema";
-import { paste, pickVersion } from "./editor";
+import { connectedDot, documentEditor, paste, pickVersion } from "./editor";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
 import { storeVersion } from "./task-drawing/seed";
@@ -512,3 +512,58 @@ for (let group = 0; group < GROUPS; group++) {
     for (const [index, row] of rows.entries()) if (index % GROUPS === group) row(pages);
   });
 }
+
+// SLOW(>=2s): opens a live editor and waits for a persisted edit.
+test("a staged task pull request survives a prose edit and cannot be pasted into a new task", async ({
+  page,
+}) => {
+  await expect
+    .poll(
+      async () => {
+        const schema = await installedSchema();
+        return schema.types.find(({ name }) => name === "plan_task")?.attributes.pull_request;
+      },
+      { message: "Dispatch serves the staged plan task pull request attribute" }
+    )
+    .toMatchObject({ kind: "string", since: 20, creatable_since: 22 });
+
+  await createProject({ key: "FORM", name: "Task forms" });
+  const issue = await createIssue({ project: "FORM", title: "Preserve the task's pull request" });
+  const id = issue.primary_artifact_id;
+  const entry = fixture("plan-with-pull-request");
+  await storeVersion(id, entry.markdown, entry.yjs_update_v1_b64);
+  await page.goto(`/issues/${issue.key}/spec`);
+  const editor = documentEditor(page);
+  await expect(editor).toBeEditable();
+  await expect(connectedDot(page)).toHaveText("connected");
+  const readPullRequests = async () => {
+    const values: unknown[] = [];
+    walk(await editorTree(page), (node) => {
+      if (node.type === "plan_task") values.push(node.attrs?.pull_request);
+    });
+    return values;
+  };
+  await expect.poll(readPullRequests).toEqual(["acme/widgets#41"]);
+  await editor.getByText("Original prose.", { exact: true }).click();
+  await editor.press("End");
+  await page.keyboard.insertText(" Edited.");
+  await expect
+    .poll(async () => (await getArtifactText(id)).markdown)
+    .toContain("Original prose. Edited.");
+  expect((await getArtifactText(id)).markdown).toContain('pull_request="acme/widgets#41"');
+
+  const errors: string[] = [];
+  const onError = (error: Error) => errors.push(error.message);
+  page.on("pageerror", onError);
+  try {
+    await paste(page, { html: "", text: entry.markdown.replace("#imported", "#pasted") });
+    await expect
+      .poll(() => errors)
+      .toContain(
+        'this editor cannot write "acme/widgets#41" into typed block "plan_task" attribute "pull_request" yet'
+      );
+    expect(await readPullRequests()).toEqual(["acme/widgets#41"]);
+  } finally {
+    page.off("pageerror", onError);
+  }
+});

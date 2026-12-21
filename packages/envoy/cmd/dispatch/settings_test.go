@@ -770,26 +770,13 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 	}
 }
 
-// TestAProcessCreatesAStagedElementOnlyWhenTold checks that a real Dispatch process of this build,
-// at block schema 19, creates the five elements the raise to 19 writes, with
-// DISPATCH_TEST_CREATE_STAGED=1 or without it: plan_role, check's ci_repo and branches, and
-// plan_task's size and issue, each in a document of its own that holds none before. The shipped
-// manifest stages nothing, so the setting's reader is shown on a store that stages an element: the
-// test moves plan_role's creatable_since in the store to 20, the version after this build's, as an
-// unrelated later raise would leave it, and the process, which installs its schema from the
-// store's nodes, refuses a plan that puts plan_role into a document that holds none unless the
-// setting is given. It is the half of TestEverySettingReachesItsReader's case for that setting
-// that starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
-// environment and no log. The hook on a made-up element is pmdoc's
-// TestATestProcessCreatesAStagedElementOnlyWhenTold. The check carrying ci_repo keeps the rules of
-// a check CI proves (ci_check set, no run, no when but the default before_merge, and a negative
-// control), so the schema alone decides its answer. Each process also takes a document that puts a
-// decision, and a plan that puts merges, into a document that holds none.
+// Both processes can write the same existing kinds of document. Only the process
+// with DISPATCH_TEST_CREATE_STAGED can introduce the staged plan_task attribute.
 func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	staged := struct{ element, name, content string }{
-		`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n",
+		`attribute "pull_request" of typed block "plan_task"`, "plan.md", ":::plan_task{#default pull_request=\"acme/widgets#41\"}\nReview it.\n:::\n",
 	}
 	created := []struct{ element, name, content string }{
 		{"a decision block", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
@@ -808,7 +795,6 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 		{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, status: http.StatusCreated},
 	} {
 		database := storetest.Open(t)
-		stageThePlanRoleInTheStore(t, database)
 		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
 		process.waitHealthy(t)
 		process.createProject(t, "ACME", "Acme")
@@ -837,21 +823,6 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 		if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, refusal) {
 			t.Errorf("%v: the post of a document holding %s, which the store stages, answered %s, want %d %q", run.env, staged.element, answer, run.status, refusal)
 		}
-	}
-}
-
-// stageThePlanRoleInTheStore moves plan_role's creatable_since in database's store from 19 to 20,
-// the version after this build's, as an unrelated later raise would leave it: the node's
-// attributes and a later tuple of the value, both by a writer of the test's own. A process started
-// on the store installs its schema from these nodes, so it reads plan_role and creates none.
-func stageThePlanRoleInTheStore(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', '20') where kind = 'supertag' and id = 'plan_role';
-insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-values ('supertag', 'plan_role', 'creatable_since', 'value', '20', now(), '{"kind":"system","id":"staged-setting-test"}'::jsonb, 0, null, true);
-`); err != nil {
-		t.Fatal(err)
 	}
 }
 

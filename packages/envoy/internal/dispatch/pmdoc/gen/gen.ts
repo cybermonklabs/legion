@@ -126,10 +126,7 @@ for (const fixture of nearFixtures) {
 const { schema, readMarkdown } = await createMarkdownReader();
 const mainTrees = mainReadings(join(testdata, "task-form-live-main.json"), taskForm);
 const blockSchema = readBlockSchema();
-// MAIN's raw capture stays unchanged. The head schema supplies plan_task's absent size/skills/docs
-// (#8725, c45f34c8) and issue (#8196, d32f68c9), and check's absent branches (#6335, aa8dc2d4), as
-// null; the existing alignment rule supplies "none" for null-aligned cells and headers (#8501,
-// 48cd1b3b8). liveFixtures refuses any other difference.
+// Derive the current editor's defaults without changing the pinned main capture.
 function deriveLiveTree(tree: DocumentJSON): DocumentJSON {
   return withNullAlignmentsAsNone(documentFromJSON(schema, tree)).toJSON() as DocumentJSON;
 }

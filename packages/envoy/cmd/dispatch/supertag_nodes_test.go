@@ -139,6 +139,7 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	drift.report(t)
 	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
 	requireEveryBlockTypeCarriesTheFilesVersion(t, ctx, pool, file)
+	requireStoredPlanTaskPullRequest(t, ctx, pool)
 	requireNoRouteOrCommandWritesAType(t)
 	requireTheServedSchemaFollowsTheNodes(t, ctx, pool)
 	requireAPointerReadsItsTargetsTypeAtEachRead(t, ctx, pool)
@@ -165,6 +166,26 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 	}
 
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+	requireStoredPlanTaskPullRequest(t, ctx, pool)
+}
+
+func requireStoredPlanTaskPullRequest(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	schema, err := schemanodes.Read(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range schema.Types {
+		if typ.Name != "plan_task" {
+			continue
+		}
+		pr, declared := typ.Attributes.Lookup("pull_request")
+		if !declared || pr.Kind != pmdoc.BlockAttributeString || pr.Since != 20 || pr.CreatableSince != 22 {
+			t.Fatalf("stored plan_task.pull_request = %+v (declared %t), want a string read from 20 and created from 22", pr, declared)
+		}
+		return
+	}
+	t.Fatal("the stored schema has no plan_task")
 }
 
 // requireTheStoreHoldsTheFilesSchemaAndTheBackfill holds a backfilled store the type migrations

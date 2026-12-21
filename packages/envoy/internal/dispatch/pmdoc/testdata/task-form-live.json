@@ -3,7 +3,7 @@
   "main": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
   "soft_breaks": "inline",
   "schema_defaults": {
-    "rule": "plan_task size/skills/docs/issue and check branches absent -> null; preserve every other attribute, text, mark and node",
+    "rule": "plan_task size/skills/docs/issue/pull_request and check branches absent -> null; preserve every other attribute, text, mark and node",
     "implementation": "packages/proof-editor/src/document-json.ts#documentFromJSON",
     "sources": [
       {
@@ -34,6 +34,13 @@
         "block_schema_version": 18,
         "pull_request": "https://github.com/cybermonklabs/legion/pull/6335",
         "commit": "aa8dc2d493a6bf87db13eeed418ff02ef512e217"
+      },
+      {
+        "node": "plan_task",
+        "attributes": [
+          "pull_request"
+        ],
+        "block_schema_version": 20
       }
     ],
     "raw_capture": "task-form-live-main.json: pinned-main captures without live-policy derivation"
@@ -4789,6 +4796,7 @@
                       "skills": null,
                       "docs": null,
                       "issue": null,
+                      "pull_request": null,
                       "blockId": "t1"
                     },
                     "content": [

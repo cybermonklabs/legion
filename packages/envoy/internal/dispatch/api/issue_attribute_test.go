@@ -89,6 +89,53 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	})
 }
 
+func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
+	// Not parallel: the writer swaps in the process-wide manifest of a future build.
+	const value = "acme/widgets#41"
+	const plain = ":::plan_task{#task}\nUpdate the dependency.\n:::\n"
+	withPullRequest := strings.Replace(plain, "#task", `#task pull_request="`+value+`"`, 1)
+
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice")
+	restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, 22))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, restore)
+	writer, stopWriter := versionBlocksProcess(t, database)
+	issue := createPlainIssue(t, writer, "ACME")
+	plan := createIssueDocument(t, writer, issue, "plan.md", withPullRequest)
+	stopWriter()
+	restore()
+
+	reader, stopReader := versionBlocksProcess(t, database)
+	versions := "/api/v1/artifacts/" + plan.ID + "/versions/"
+	want := map[string]string{"task": value}
+	requireTaskAttribute(t, "writer's version", readVersionBlocks(t, reader, versions+"1?blocks=true"), "pull_request", pmdoc.BlockAttributeString, want)
+
+	uploadIssueDocument(t, reader, issue, "plan.md", strings.Replace(withPullRequest, "Update the dependency.", "Review the update.", 1))
+	requireTaskAttribute(t, "reader's prose edit", readVersionBlocks(t, reader, versions+"2?blocks=true"), "pull_request", pmdoc.BlockAttributeString, want)
+
+	notes := createIssueDocument(t, reader, issue, "notes.md", plain)
+	refused := issueDocumentUpload(t, reader, issue, "notes.md", withPullRequest)
+	expectRefusal(t, "reader introducing pull_request", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "pull_request" of typed block "plan_task" but cannot write it yet`)
+	if version := dispatchRequest(t, reader, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/versions/2", nil, "alice"); version.Code != http.StatusNotFound {
+		t.Fatalf("refused write left a version: %d %s", version.Code, version.Body.String())
+	}
+
+	stopReader()
+	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, 19))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, restoreOlder)
+	older, _ := versionBlocksProcess(t, database)
+	expectRefusal(t, "earlier reader", dispatchRequest(t, older, http.MethodGet, versions+"1?blocks=true", nil, "alice"),
+		http.StatusConflict, "DOC_NEWER_CONTENT", "pull_request")
+	requireTaskAttribute(t, "earlier reader's existing plan", readVersionBlocks(t, older, "/api/v1/artifacts/"+notes.ID+"/versions/1?blocks=true"),
+		"pull_request", pmdoc.BlockAttributeString, map[string]string{"task": ""})
+}
+
 // This build creates plan_task's issue (pmdoc/schema/blocks.json), so under its own manifest, with
 // no other manifest swapped in, a new version of a plan whose task names no issue puts issue into
 // it, a write into a document that holds none, and the write is taken; the version it wrote lists

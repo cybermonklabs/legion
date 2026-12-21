@@ -2,9 +2,8 @@
  * A body the live editor loads with `setMarkdown` reads as the headless engine reads it. The pmdoc
  * fixture table (`packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json`) stores, for each
  * file of its corpus, the reading of the engine's parse (`readDocument`, as `gen/gen.ts` takes it),
- * which Go's reader is held to as well; the first row loads every fixture's Markdown into one live
- * editor and reads its document the same way. A fixture that reads otherwise is a defect of the
- * live parse, never of the table, so no fixture is left out and no reading is regenerated.
+ * which Go's reader is held to as well. The live editor reads the whole table. It loads staged
+ * content from a stored document and refuses to introduce it through `setMarkdown`.
  *
  * A load is not an edit: prosemirror-tables' `fixTables`, which gives a table with a header row
  * alone a cell for each column of its empty body row, waits for the table's first edit after
@@ -92,7 +91,7 @@ function firstDifference(live: DocumentReading, fixture: DocumentReading): strin
   return "a difference outside its tables and paragraphs";
 }
 
-test("live editor setMarkdown matches every pmdoc fixture table reading", async () => {
+test("the live editor matches every pmdoc fixture table reading", async () => {
   if (fixtures.length === 0) {
     throw new Error("UNKNOWN: fixtures.json holds no fixture, so no reading is compared");
   }
@@ -106,6 +105,9 @@ test("live editor setMarkdown matches every pmdoc fixture table reading", async 
     "fixtures.json holds fewer fixtures than its corpus"
   ).toBeGreaterThanOrEqual(209);
 
+  const staged = fixtures.find(({ name }) => name === "plan-with-pull-request");
+  if (staged === undefined) throw new Error("fixtures.json holds no plan-with-pull-request");
+
   const mismatches: { name: string; difference: string }[] = [];
   await withMarksEditor(
     SENTINEL_INITIAL_TEXT,
@@ -115,6 +117,12 @@ test("live editor setMarkdown matches every pmdoc fixture table reading", async 
         "the editor does not start from the document it was seeded with"
       ).toEqual([SENTINEL_INITIAL_TEXT]);
       for (const { name, markdown, reading } of fixtures) {
+        if (name === staged.name) {
+          expect(() => handle.setMarkdown(markdown)).toThrow(
+            'this editor cannot write "acme/widgets#41" into typed block "plan_task" attribute "pull_request" yet'
+          );
+          continue;
+        }
         try {
           handle.setMarkdown(markdown);
         } catch (error) {
@@ -129,6 +137,22 @@ test("live editor setMarkdown matches every pmdoc fixture table reading", async 
     },
     { blockSchema: serverBlockSchema }
   );
+  const stored = new Y.Doc();
+  Y.applyUpdate(stored, Buffer.from(staged.yjs_update_v1_b64, "base64"));
+  try {
+    await withMarksEditor(
+      stored,
+      ({ view }) => {
+        const live = readDocument(view.state.doc, window.document);
+        if (!Bun.deepEquals(live, staged.reading)) {
+          mismatches.push({ name: staged.name, difference: firstDifference(live, staged.reading) });
+        }
+      },
+      { blockSchema: serverBlockSchema }
+    );
+  } finally {
+    stored.destroy();
+  }
   const matched = fixtures.length - mismatches.length;
   console.log(`live-headless-parity: matched ${matched}/${fixtures.length} fixture readings`);
   expect(
