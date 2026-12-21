@@ -450,7 +450,9 @@ func TestOutboxStatusWriteCallsDispatchOnlyForItsObservedStatus(t *testing.T) {
 // An issue that already carries the label takes the plain status write, and one a person moved
 // since the write was queued takes none. The write is fenced on the linger that ended: a root a
 // person set todo again before it runs, re-admitted at its next generation, keeps its child, and so
-// does a child no longer that tree's — neither is written.
+// does a child no longer that tree's — neither is written. The re-admission cancels the fence in
+// the transaction that reopens the root, so the check stops at the cancel; the case that reaches
+// the fence's own reading of the linger is the defence one below.
 func TestAHandOverWritesTheStatusAndTheLabelTogether(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-207", "LEGION-208"
@@ -468,6 +470,9 @@ func TestAHandOverWritesTheStatusAndTheLabelTogether(t *testing.T) {
 		root, child         record.Issue
 		shown               dispatch.Issue
 		statuses, handOvers []string
+		// cancelled has the generation-3 fence cancelled, as the re-admission that reopened the
+		// root at generation 4 cancels it (admit's endTreeGeneration).
+		cancelled bool
 	}{
 		{name: "unlabelled, mid-run", root: lingering, child: member, shown: dispatch.Issue{Key: child, Status: "in_progress", Labels: []string{"repo:x"}},
 			handOvers: []string{"LEGION-208 todo [repo:x]"}},
@@ -477,7 +482,17 @@ func TestAHandOverWritesTheStatusAndTheLabelTogether(t *testing.T) {
 			handOvers: []string{"LEGION-208 todo [Legion]"}},
 		{name: "labelled, already todo", root: lingering, child: member, shown: dispatch.Issue{Key: child, Status: "todo", Labels: []string{"legion"}, HandedOver: true}},
 		{name: "moved by a person", root: lingering, child: member, shown: dispatch.Issue{Key: child, Status: "backlog"}},
-		{name: "root reopened since", root: reopened, child: member, shown: dispatch.Issue{Key: child, Status: "in_progress"}},
+		{name: "root reopened since", root: reopened, child: member, shown: dispatch.Issue{Key: child, Status: "in_progress"}, cancelled: true},
+		// A defence case: the state it seeds, a root reopened at generation 4 with the
+		// generation-3 fence left uncancelled, is one no production path reaches. Every re-admission
+		// and every request on a root cancels that generation's fences in the transaction that moves
+		// the root on (admit's endTreeGeneration, from readmit, admit/admit.go:2541, and from
+		// continueChange, admit/merged_new_work.go:125). It is kept because it is the one case that
+		// reaches the fence's own reading of the root's linger (record.HandOverHolds' LingersAt),
+		// which the cancelled case above stops short of: without that reading, this case would write
+		// the hand-over of a tree that runs again.
+		{name: "root reopened since, its fence uncancelled (defence)", root: reopened, child: member,
+			shown: dispatch.Issue{Key: child, Status: "in_progress"}},
 		{name: "child no longer the tree's", root: lingering, child: orphaned, shown: dispatch.Issue{Key: child, Status: "in_progress"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -490,7 +505,10 @@ func TestAHandOverWritesTheStatusAndTheLabelTogether(t *testing.T) {
 				if _, err := seedIssueAt(ctx, tx, records, tc.child, tc.child.Phase); err != nil {
 					return err
 				}
-				return records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 3})
+				if err := records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 3}); err != nil || !tc.cancelled {
+					return err
+				}
+				return records.CancelTreeHandovers(context.Background(), tx, root, 3)
 			}); err != nil {
 				t.Fatalf("seed the tree: %v", err)
 			}
@@ -514,7 +532,8 @@ func TestAReopenBetweenTheHandOverCheckAndItsPatchKeepsTheChild(t *testing.T) {
 	const root, child = "LEGION-207", "LEGION-208"
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	until := time.Now().Add(time.Hour)
+	// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired).
+	until := time.Now().Add(-time.Hour)
 	parent := root
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		seed := func(issue record.Issue) error {
@@ -576,7 +595,8 @@ func TestAnAlreadyTodoAndLabelledChildConsumesItsHandover(t *testing.T) {
 	const root, child = "LEGION-207", "LEGION-208"
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	until := time.Now().Add(time.Hour)
+	// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired).
+	until := time.Now().Add(-time.Hour)
 	parent := root
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		seed := func(issue record.Issue) error {
@@ -638,7 +658,8 @@ func TestAHandOverWriteIsConsumedWithoutWaitingForItsEvent(t *testing.T) {
 			const root, child = "LEGION-207", "LEGION-208"
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			until := time.Now().Add(time.Hour)
+			// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired).
+			until := time.Now().Add(-time.Hour)
 			parent := root
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 				seed := func(issue record.Issue) error {
@@ -716,7 +737,9 @@ func TestAPersonMoveBetweenTheHandOverReadAndPatchStands(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			now := time.Now()
-			until := now.Add(time.Hour)
+			// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired),
+			// so the deadline is the outbox's clock, not after it.
+			until := now
 			parent := root
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 				seed := func(issue record.Issue) error {
@@ -794,7 +817,8 @@ func TestAStaleHandOverRowLeavesANewerLingersFence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			until := time.Now().Add(time.Hour)
+			// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired).
+			until := time.Now().Add(-time.Hour)
 			parent := root
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 				seed := func(issue record.Issue) error {
@@ -808,6 +832,12 @@ func TestAStaleHandOverRowLeavesANewerLingersFence(t *testing.T) {
 					func() error {
 						if !tc.cancelled {
 							return nil
+						}
+						// A re-admission cancels the fence in the transaction that moves the root on
+						// to its next generation with its linger cleared (admit's readmit and
+						// endTreeGeneration).
+						if err := seed(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Admitted, Generation: 3, Status: "todo", DispatchStatus: "todo", HandedOver: true}); err != nil {
+							return err
 						}
 						return records.CancelTreeHandovers(context.Background(), tx, root, 2)
 					}(),
@@ -856,7 +886,8 @@ func TestAPermanentlyRefusedHandOverDropsItsFence(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	until := time.Now().Add(time.Hour)
+	// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired).
+	until := time.Now().Add(-time.Hour)
 	parent := root
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		seed := func(issue record.Issue) error {
@@ -4588,11 +4619,11 @@ func (h *outboxFactHandler) facts() []intake.Fact {
 
 type outboxTokens struct{}
 
-func (outboxTokens) Token(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
+func (outboxTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
 	return appauth.Lease{Token: "outbox-token", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (t outboxTokens) ReadToken(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
+func (outboxTokens) ReadToken(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
 	return appauth.Lease{Token: "outbox-token-read", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
@@ -4678,7 +4709,7 @@ func servesLegion(repo ghrepo.Repository) bool {
 }
 
 func legionDirs(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-	return appauth.GitHubDirs(servesLegion, ghrepo.Renames{}, legionInstalled, nil, nil, roles, repo)
+	return appauth.GitHubDirs(servesLegion, ghrepo.Renames{}, legionInstalled, nil, roles, repo)
 }
 
 type outboxSpecs struct{}

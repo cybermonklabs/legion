@@ -50,7 +50,7 @@ func TestATradeThatDeclinesItsLauncherCredentialLeavesNoRow(t *testing.T) {
 	}
 	// The access token itself is whole: declining the credential costs the caller nothing it
 	// asked for.
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestRevokingASignInEndsTheTokenItsTradeMinted(t *testing.T) {
 		f.machineToken(t, signInMachine, machineAudience, true),
 		"ada-box-1")
 	token := f.exchanged(t, form, key)
-	if answer, err := f.provider.Introspect(ctx, token); err != nil || !answer.Active {
+	if answer, err := f.provider.IntrospectAs(ctx, token, testReader); err != nil || !answer.Active {
 		t.Fatalf("Introspect before the revoke = %+v, %v; want a live token", answer, err)
 	}
 
@@ -172,7 +172,7 @@ func TestRevokingASignInEndsTheTokenItsTradeMinted(t *testing.T) {
 		t.Errorf("the revoke ended %d token(s) of key %q, want the one token this box key traded for", ended, revoked)
 	}
 
-	answer, err := f.provider.Introspect(ctx, token)
+	answer, err := f.provider.IntrospectAs(ctx, token, testReader)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}
