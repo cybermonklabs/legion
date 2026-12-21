@@ -1090,6 +1090,9 @@ The rows held on each side (`famMiscSelectPriorRows`) are:
   An `INSERT ... ON CONFLICT` with no target holds each row that matches the inserted values on any unique index the database's catalog names at the check (`famMiscConflictPlan`): an index on a column left to a fresh default (an identity, a sequence, a random UUID, the clock) or to NULL meets no row, and one on an expression, or on a value of unknown kind, holds the whole table.
   Every other read holds its whole table, as does one the census could not rebuild and classify.
 
+No row of the serving processes' own registration tables is held: `server_processes`, `server_process_keyword_spec_vectors`, `server_process_excerpts_owed_by_document`, `server_process_mergeable_barriers` and `server_process_rank_lock_order` (`famMiscServingProcessTables`, each cited from its migration).
+The database `B` shares with `H` always holds `H`'s registration and `B-own`'s copy never does, so each answer that reads them is compared, and a difference `H`'s live process makes in `B`'s answer fails the comparison by name.
+No other table leaves the check on that ground.
 A keyed read whose parameter the code computes from something outside those values can hold fewer rows than it reads; the answer comparison still compares exactly, so a difference that follows from such a row fails the case there.
 A route the census does not hold, such as a test-hook route its walk never reaches, has every table either capture read held whole.
 `access.Resolve`'s read of `VisibleProjectsSQL` (`access/access.go:552`), which nearly every route makes, holds no row: each side evaluates the statement with its own `$1` to `$4`, as `Resolve` reads them from the actor its credential resolves to, against its own prior state (`famMiscReadViewer`: the prior rows of `projects`, `people`, `project_access` and `access_group_members` fill temporary tables of those names in one rolled-back transaction), and the two viewers are compared in place of the rows.
@@ -1103,14 +1106,34 @@ The held rows pair where they agree once every timestamp is masked and every gen
 
 - the hash of the secret each side's request presented binds to the other side's (`famMiscBindPresentedSecrets`), since each stack mints secrets of its own;
 
-- an integer of a table's own identity column (a sequence or identity default, read from the catalog) is masked until a pair binds it, and an integer a column holds as another table's identity (by a foreign key, or one of `famMiscEventIDHolders`, each cited from its migration) is written as its binding, and as itself where none binds it, so an unbound holder stays a difference; a holder never binds, and an id `BindPair` refuses as not one to one leaves both rows unpaired;
+- an integer of a table's own identity column (a sequence or identity default, read from the catalog) is masked until a pair binds it, and an integer a column holds as another table's identity (by a foreign key, or one of `famMiscEventIDHolders`, each cited from its migration, the graph, priority and workflow tables' `source_event` among them) is written as its binding, and as itself where none binds it, so an unbound holder stays a difference; a holder never binds, and an id `BindPair` refuses as not one to one leaves both rows unpaired;
+
+- a transaction id, each database's own counter, is masked: a column of type `xid` or `xid8` (read from the catalog, the `question_*_revisions.xid` columns among them) and `artifact_versions.doc_update_row`, the writing transaction's `xmin` as text (`famMiscTransactionIDColumns`);
+
+- a measured duration, a clock reading of the writing process, is masked: `near_copy_checks.read_ms` (`famMiscMeasuredColumns`);
+
+- a `doc_updates.update` is read as the document its artifact's updates build through its version, each element by its name, attributes and children and each text by its runs and their marks (`famMiscDocUpdateImages`): the Yjs bytes carry the writer's random client id, so two writers' bytes of one document differ, and its block ids bind as UUIDs;
+
+- an agent token's `prefix` is read as the slice of the token its `token_hash` names (`famMiscTokenPrefixImage`), so it pairs where the hash binds;
 
 - `request_keys.response` is read through as the effect comparison reads it (`famMiscStoredAnswer`): its JSON value, and its bytes as their string tokens, decoded, with every other byte kept exactly;
 
 - an `issue_facts_computed.computed_build` is written as the Legion facts passes of the one process whose own log records passes inside the family's recorded window holding the row's `computed_at`, that process's `/healthz` commit being the build (`famMiscBindFactsBuild`, `identifierFactsPassBuild`); with no such window or process it stays as it is, named in the log.
 
-A case with a held row on one side that pairs with none, or a side whose capture read no prior rows, is not comparable: its answers are never compared, it never counts as compared, and it names its first 50 differing rows, each by its table, the SHA-256 of its key, its side and why it was held (`seed`, `request` or `read <file:line>`), in its failure, or in a collect run in a log line beside its record in place of failing, as a refusal-build comparison's verdict does (`identifierWarningComparisonFailure`).
-A row of `B-own`'s alone is classed `other`; one of `B-shared`'s alone is `w-seeds` where its `xmin` committed before the first process after `W`'s seeding served that database, `H`'s, or `B`'s where `B` started first (`identifierRoleStack.startXact`), a row the copy should hold too, and `h-writes` after; the case takes the first of `other`, `h-writes` and `w-seeds` its rows hold (`famMiscNotComparable`).
+A case with a held row on one side that pairs with none, or a side whose capture read no prior rows, is not comparable: its answers are never compared, it never counts as compared, and it names its first 50 differing rows, findings first, each by its table, the SHA-256 of its key, its side, its class and why it was held (`seed`, `request` or `read <file:line>`), in its failure, or in a collect run in a log line beside its record in place of failing, as a refusal-build comparison's verdict does (`identifierWarningComparisonFailure`).
+Each row takes the class of the first rule that places it (`famMiscPriorStateClass`, `famMiscNotComparable`):
+
+- `b-seeds`: its `xmin` committed inside the window of `B`'s own builder on its side, so the two builders wrote it from one seq and it is a difference of `B`'s own two builds;
+
+- `w-seeds`: a row of `B-shared`'s whose `xmin` committed before the first process after `W`'s seeding served that database, `H`'s, or `B`'s where `B` started first (`identifierRoleStack.startXact`), a row the copy should hold too;
+
+- `h-writes`: a row of `B-shared`'s written after that, outside `B`'s builder window, and the row of `B-own`'s with the same table and key, the copy's state of a row `H`'s side changed;
+
+- `unclassed`: a row no rule places.
+
+A side no capture read is `unread`.
+The case takes the first of `unread`, `unclassed`, `b-seeds`, `h-writes` and `w-seeds` its rows hold.
+`b-seeds`, `unclassed` and `unread` are findings (`famMiscPriorFinding`): no class explains them, so they fail the case by name in a collect run too.
 The two answers, rows, probes and calls compare exactly under the binders refusal-build's `B`-to-`H` comparison runs, with no compatibility rule and no R4 permission (`famMiscBOnHDatabase`), and any difference fails the case.
 Two binders are the family's own.
 The issue a request's path names at the `{key}` slot after `issues` binds to the other side's where the two differ and each is an issues row of its own side's database (`famMiscBindPathIssueKeys`): a builder that creates its issue on the stack it builds on draws its key from its project's `next_number`, and `H`'s request is built first on the database `B` shares with `H`.
