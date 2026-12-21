@@ -208,7 +208,10 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 			t.Fatalf("age the document's rows: %v", err)
 		}
 	}
-	if _, err := b.database.Pool.Exec(ctx, `delete from duty_passes where lease = 'document-compaction'`); err != nil {
+	// A pass's period is recorded under the lease's name and under its name and period
+	// (duty.passKey, document-compaction/<period_ns>); a build reads either (duty.readPeriod), so
+	// both go. With the second left, this tree's own boot sweep's row skips the earlier build's.
+	if _, err := b.database.Pool.Exec(ctx, `delete from duty_passes where lease = 'document-compaction' or lease like 'document-compaction/%'`); err != nil {
 		t.Fatalf("free this hour's compaction sweep: %v", err)
 	}
 	earlier := b.startPrevious(t, checkedPageSettleEnv)
