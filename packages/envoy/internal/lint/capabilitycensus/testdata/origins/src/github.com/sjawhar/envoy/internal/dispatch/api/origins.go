@@ -221,3 +221,111 @@ func (s *server) handleOpenField(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, plan.refusal)
 	}
 }
+
+// fillClosed refuses with a code that makes no rule where no read comes before it, so the controls
+// below report nothing once their field is followed.
+func fillClosed() error { return errorf(apicode.TargetNotFound, "no such target") }
+
+// closedPlan's refusal is written only by an assignment: the control of handleOpenField.
+type closedPlan struct{ refusal error }
+
+func (s *server) handleClosedField(w http.ResponseWriter, r *http.Request) {
+	var plan closedPlan
+	plan.refusal = fillClosed()
+	if plan.refusal != nil {
+		s.writeHandlerError(w, r, plan.refusal)
+	}
+}
+
+// SharedPlan's Refusal is an exported field of an exported type, which another package can write.
+type SharedPlan struct{ Refusal error }
+
+func (s *server) handleSharedField(w http.ResponseWriter, r *http.Request) {
+	var plan SharedPlan
+	plan.Refusal = fillClosed()
+	if plan.Refusal != nil {
+		s.writeHandlerError(w, r, plan.Refusal)
+	}
+}
+
+// SealedPlan's refusal is an unexported field of an exported type: the control of handleSharedField.
+type SealedPlan struct{ refusal error }
+
+func (s *server) handleSealedField(w http.ResponseWriter, r *http.Request) {
+	var plan SealedPlan
+	plan.refusal = fillClosed()
+	if plan.refusal != nil {
+		s.writeHandlerError(w, r, plan.refusal)
+	}
+}
+
+// paramPlan's refusal is written by keep with keep's own parameter.
+type paramPlan struct{ refusal error }
+
+func (p *paramPlan) keep(err error) { p.refusal = err }
+
+func (s *server) handleParamField(w http.ResponseWriter, r *http.Request) {
+	var plan paramPlan
+	plan.keep(fillClosed())
+	if plan.refusal != nil {
+		s.writeHandlerError(w, r, plan.refusal)
+	}
+}
+
+// callPlan's refusal is written by keepClosed with a call's result: the control of handleParamField.
+type callPlan struct{ refusal error }
+
+func (p *callPlan) keepClosed() { p.refusal = fillClosed() }
+
+func (s *server) handleCallField(w http.ResponseWriter, r *http.Request) {
+	var plan callPlan
+	plan.keepClosed()
+	if plan.refusal != nil {
+		s.writeHandlerError(w, r, plan.refusal)
+	}
+}
+
+// heldPlan's refusal is written by recordHeld, a function a walk stop holds.
+type heldPlan struct{ refusal error }
+
+func (p *heldPlan) recordHeld() { p.refusal = fillClosed() }
+
+func (s *server) handleHeldField(w http.ResponseWriter, r *http.Request) {
+	var plan heldPlan
+	plan.recordHeld()
+	if plan.refusal != nil {
+		s.writeHandlerError(w, r, plan.refusal)
+	}
+}
+
+// freePlan's refusal is written by recordFree, which no stop holds: the control of handleHeldField.
+type freePlan struct{ refusal error }
+
+func (p *freePlan) recordFree() { p.refusal = fillClosed() }
+
+func (s *server) handleFreeField(w http.ResponseWriter, r *http.Request) {
+	var plan freePlan
+	plan.recordFree()
+	if plan.refusal != nil {
+		s.writeHandlerError(w, r, plan.refusal)
+	}
+}
+
+// mixedPlan's refusal is written by recordMixed, which no route runs and whose body makes another
+// refusal beside the write: a read of the field carries conflictOf's refusal, the value written,
+// and none of recordMixed's own.
+type mixedPlan struct{ refusal error }
+
+func (s *server) recordMixed(id string) error {
+	if id == "" {
+		return errorf(apicode.IssueClosed, "the issue is closed")
+	}
+	s.mixed.refusal = conflictOf(id)
+	return nil
+}
+
+func (s *server) handleMixedField(w http.ResponseWriter, r *http.Request) {
+	if s.mixed.refusal != nil {
+		s.writeHandlerError(w, r, s.mixed.refusal)
+	}
+}

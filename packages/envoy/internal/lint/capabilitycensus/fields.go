@@ -119,29 +119,53 @@ func (r *reader) readFieldWrites(files []*ast.File) {
 			}
 		}
 	}
-	r.readFieldWriters()
+	r.readFieldValues()
 }
 
-// readFieldWriters gives each function of package api the functions that write an error field its
-// own body reads (node.writers), where the field is one fieldLeaves reads.
-func (r *reader) readFieldWriters() {
+// fieldValue is the value of one write of a field, in the function whose body makes it: the
+// span of the expression written, or of the call whose result is written.
+type fieldValue struct {
+	in       *node
+	from, to token.Pos
+}
+
+// holds reports whether at lies inside the value.
+func (v fieldValue) holds(at token.Pos) bool {
+	return v.from <= at && at < v.to
+}
+
+// readFieldValues gives each function of package api the value of each write of an error field
+// its own body reads (node.values), where the field is one fieldLeaves reads, written in another
+// function: the origins of what the read carries, which a walk runs with the reading function. A
+// read that is only compared (== and !=) or tested (errors.Is, errors.As) carries nothing on.
+func (r *reader) readFieldValues() {
 	info := r.pass.TypesInfo
 	for _, n := range r.all {
 		if !n.api || n.body == nil {
 			continue
 		}
-		targets := map[ast.Expr]bool{}
+		skipped := map[ast.Expr]bool{}
 		ast.Inspect(n.body, func(visited ast.Node) bool {
 			switch x := visited.(type) {
 			case *ast.FuncLit:
 				return false
 			case *ast.AssignStmt:
 				for _, target := range x.Lhs {
-					targets[ast.Unparen(target)] = true
+					skipped[ast.Unparen(target)] = true
+				}
+			case *ast.BinaryExpr:
+				if x.Op == token.EQL || x.Op == token.NEQ {
+					skipped[ast.Unparen(x.X)], skipped[ast.Unparen(x.Y)] = true, true
+				}
+			case *ast.CallExpr:
+				if fn := r.calledFunc(x); fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "errors" && (fn.Name() == "Is" || fn.Name() == "As") {
+					for _, argument := range x.Args {
+						skipped[ast.Unparen(argument)] = true
+					}
 				}
 			case *ast.SelectorExpr:
 				selection, ok := info.Selections[x]
-				if !ok || selection.Kind() != types.FieldVal || targets[x] {
+				if !ok || selection.Kind() != types.FieldVal || skipped[x] {
 					break
 				}
 				variable, _ := selection.Obj().(*types.Var)
@@ -149,8 +173,16 @@ func (r *reader) readFieldWriters() {
 					break
 				}
 				for _, write := range r.fieldWrites[variable] {
-					if write.in != nil && write.in != n && !slices.Contains(n.writers, write.in) {
-						n.writers = append(n.writers, write.in)
+					if write.in == nil || write.in == n {
+						continue
+					}
+					var expression ast.Expr = write.call
+					if write.call == nil {
+						expression = write.value
+					}
+					value := fieldValue{in: write.in, from: expression.Pos(), to: expression.End()}
+					if !slices.Contains(n.values, value) {
+						n.values = append(n.values, value)
 					}
 				}
 			}

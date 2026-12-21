@@ -107,6 +107,9 @@ type walk struct {
 	// each type of its callee it does not admit yet.
 	converted map[string]bool
 	pending   map[string][]edge
+	// values is each function the walk did not run as a whole whose field write's value it ran
+	// (enterValue), with those values: its refusals inside them are all the walk counts of it.
+	values map[*node][]fieldValue
 }
 
 type edge struct {
@@ -125,7 +128,7 @@ type atCall struct {
 }
 
 func (r *run) walkFrom(route string, origins ...*node) *walk {
-	w := &walk{run: r, route: route, visited: map[*node]bool{}, dropped: map[*node]bool{}, converted: map[string]bool{}, pending: map[string][]edge{}}
+	w := &walk{run: r, route: route, visited: map[*node]bool{}, dropped: map[*node]bool{}, converted: map[string]bool{}, pending: map[string][]edge{}, values: map[*node][]fieldValue{}}
 	for _, origin := range origins {
 		w.walk(origin)
 	}
@@ -274,8 +277,8 @@ func (w *walk) walk(n *node) {
 	w.enter(n)
 }
 
-// enter runs n, stopped or not, and walks what it calls, the literals it holds and the functions
-// that write an error field it reads (node.writers). A call of a method of an interface declared
+// enter runs n, stopped or not, and walks what it calls, the literals it holds and the value of
+// each write of an error field it reads (node.values). A call of a method of an interface declared
 // outside the module enters a callee only once the walk admits a type it implements the method for
 // (admits), and holds it until then.
 func (w *walk) enter(n *node) {
@@ -285,23 +288,43 @@ func (w *walk) enter(n *node) {
 		if c.atCall {
 			w.atCalls = append(w.atCalls, w.run.atCallOf(n, c.expr))
 		}
-		for _, callee := range w.run.callees(c) {
-			held := edge{caller: n, call: c, callee: callee}
-			if types, ok := c.implements[callee]; ok && !w.admits(types) {
-				for _, key := range types {
-					w.pending[key] = append(w.pending[key], held)
-				}
-				continue
-			}
-			w.edges = append(w.edges, held)
-			w.walk(callee)
-		}
+		w.enterCall(n, c)
 	}
 	for _, literal := range n.literals {
 		w.walk(literal)
 	}
-	for _, writer := range n.writers {
-		w.walk(writer)
+	for _, value := range n.values {
+		w.enterValue(value)
+	}
+}
+
+// enterCall walks what c, a call of n's, runs.
+func (w *walk) enterCall(n *node, c *call) {
+	for _, callee := range w.run.callees(c) {
+		held := edge{caller: n, call: c, callee: callee}
+		if types, ok := c.implements[callee]; ok && !w.admits(types) {
+			for _, key := range types {
+				w.pending[key] = append(w.pending[key], held)
+			}
+			continue
+		}
+		w.edges = append(w.edges, held)
+		w.walk(callee)
+	}
+}
+
+// enterValue runs the value of a field write in a function the walk does not run as a whole: the
+// refusals made inside the value count as that function's (rules), and each call inside it is
+// walked. The rest of the function's body is no origin of the field and is not run.
+func (w *walk) enterValue(value fieldValue) {
+	if w.visited[value.in] || slices.Contains(w.values[value.in], value) {
+		return
+	}
+	w.values[value.in] = append(w.values[value.in], value)
+	for _, c := range value.in.calls {
+		if c.expr != nil && value.holds(c.expr.Pos()) {
+			w.enterCall(value.in, c)
+		}
 	}
 }
 
@@ -381,10 +404,10 @@ func (w *walk) atCallCodes() map[string][]code {
 }
 
 // rules is every rule the walk reached: each function of package api it ran that makes a refusal
-// that is a rule, each function of a Drops stop it met whose own body makes one at a sink (a Drops
-// stop's reason is that a refusal beneath it never reaches the answer, and a status it writes is
-// the answer), and each entry of another package it called from package api with a refusal
-// beneath it.
+// that is a rule, or that makes one inside a field write's value the walk ran (values), each
+// function of a Drops stop it met whose own body makes one at a sink (a Drops stop's reason is
+// that a refusal beneath it never reaches the answer, and a status it writes is the answer), and
+// each entry of another package it called from package api with a refusal beneath it.
 func (w *walk) rules(origin string, handlers []*node) []rule {
 	tainted := map[*node]bool{}
 	for _, each := range w.edges {
@@ -409,6 +432,13 @@ func (w *walk) rules(origin string, handlers []*node) []rule {
 	for _, n := range slices.SortedFunc(maps.Keys(w.visited), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
 		if n.api && !n.inherits {
 			ruleOf(n, w.made(n))
+		}
+	}
+	for _, n := range slices.SortedFunc(maps.Keys(w.values), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
+		if n.api && !n.inherits && !w.visited[n] {
+			ruleOf(n, slices.DeleteFunc(w.made(n), func(refusal made) bool {
+				return !slices.ContainsFunc(w.values[n], func(value fieldValue) bool { return value.holds(refusal.at) })
+			}))
 		}
 	}
 	for _, n := range slices.SortedFunc(maps.Keys(w.dropped), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {

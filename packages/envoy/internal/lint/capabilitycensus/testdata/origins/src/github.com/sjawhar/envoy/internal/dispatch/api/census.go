@@ -14,7 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/keeper"
 )
 
-type server struct{ limits []bodyLimit }
+type server struct {
+	limits []bodyLimit
+	mixed  mixedPlan
+}
 
 type apiRoute struct{ Handler http.HandlerFunc }
 
@@ -108,6 +111,14 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/origins/conflict", (*server).judgeNothing)
 	declareCapabilityJudge("POST /api/v2/origins/reply", (*server).judgeNothing)
 	declareCapabilityJudge("POST /api/v2/origins/open-field", (*server).judgeNothing)
+	declareCapabilityJudge("POST /api/v2/origins/closed-field", (*server).judgeNothing)
+	declareCapabilityJudge("POST /api/v2/origins/shared-field", (*server).judgeNothing)
+	declareCapabilityJudge("POST /api/v2/origins/sealed-field", (*server).judgeNothing)
+	declareCapabilityJudge("POST /api/v2/origins/param-field", (*server).judgeNothing)
+	declareCapabilityJudge("POST /api/v2/origins/call-field", (*server).judgeNothing)
+	declareCapabilityJudge("POST /api/v2/origins/held-field", (*server).judgeNothing)
+	declareCapabilityJudge("POST /api/v2/origins/free-field", (*server).judgeNothing)
+	declareCapabilityJudge("POST /api/v2/origins/mixed-field", (*server).judgeNothing)
 }
 
 // judgeNothing is every route's judge: it reaches no rule, so the census reports each rule a

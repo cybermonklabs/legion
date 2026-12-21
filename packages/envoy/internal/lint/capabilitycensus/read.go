@@ -154,9 +154,9 @@ type node struct {
 	paramTypes []types.Type
 	calls      []*call
 	literals   []*node
-	// writers are the functions that write an error field n's own body reads, which a walk enters
-	// with n, as it enters what a stored func value is written with (fields.go).
-	writers  []*node
+	// values are the values of the writes of each error field n's own body reads, made in other
+	// functions: the origins the read carries, which a walk runs with n (fields.go).
+	values   []fieldValue
 	refusals []made
 	// inherits marks a constructor (a refusal returned on every path) or a fixed writer: the
 	// function that calls one makes its refusal, and it decides nothing itself.

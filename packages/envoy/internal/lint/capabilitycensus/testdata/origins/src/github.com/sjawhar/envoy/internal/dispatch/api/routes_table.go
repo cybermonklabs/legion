@@ -71,6 +71,38 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/origins/open-field", Handler: s.handleOpenField, Versions: onlyV2}
 })
 
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/origins/closed-field", Handler: s.handleClosedField, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/origins/shared-field", Handler: s.handleSharedField, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/origins/sealed-field", Handler: s.handleSealedField, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/origins/param-field", Handler: s.handleParamField, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/origins/call-field", Handler: s.handleCallField, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/origins/held-field", Handler: s.handleHeldField, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/origins/free-field", Handler: s.handleFreeField, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/origins/mixed-field", Handler: s.handleMixedField, Versions: onlyV2}
+})
+
 type goingToolRoute struct {
 	Method, Pattern string
 }
@@ -86,4 +118,12 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_origins_conflict":        {{Method: http.MethodPost, Pattern: "/api/v2/origins/conflict"}},
 	"dispatch_origins_reply":           {{Method: http.MethodPost, Pattern: "/api/v2/origins/reply"}},
 	"dispatch_origins_open_field":      {{Method: http.MethodPost, Pattern: "/api/v2/origins/open-field"}},
+	"dispatch_origins_closed_field":    {{Method: http.MethodPost, Pattern: "/api/v2/origins/closed-field"}},
+	"dispatch_origins_shared_field":    {{Method: http.MethodPost, Pattern: "/api/v2/origins/shared-field"}},
+	"dispatch_origins_sealed_field":    {{Method: http.MethodPost, Pattern: "/api/v2/origins/sealed-field"}},
+	"dispatch_origins_param_field":     {{Method: http.MethodPost, Pattern: "/api/v2/origins/param-field"}},
+	"dispatch_origins_call_field":      {{Method: http.MethodPost, Pattern: "/api/v2/origins/call-field"}},
+	"dispatch_origins_held_field":      {{Method: http.MethodPost, Pattern: "/api/v2/origins/held-field"}},
+	"dispatch_origins_free_field":      {{Method: http.MethodPost, Pattern: "/api/v2/origins/free-field"}},
+	"dispatch_origins_mixed_field":     {{Method: http.MethodPost, Pattern: "/api/v2/origins/mixed-field"}},
 }
