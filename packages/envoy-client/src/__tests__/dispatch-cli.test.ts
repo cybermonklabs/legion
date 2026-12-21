@@ -4717,7 +4717,6 @@ describe("cliRefusals", () => {
     const end = stdout.indexOf("\n");
     return [{ line: end === -1 ? stdout : stdout.slice(0, end), command }];
   };
-  /** Where a printed warning's physical line ends: CRLF, or one of LF, CR, U+2028 and U+2029. */
   const lineBoundary = /\r\n|[\n\r\u2028\u2029]/;
 
   /** readEnvoyConfig's deviceOf for the notice tests: each directory that exists is on device 1,

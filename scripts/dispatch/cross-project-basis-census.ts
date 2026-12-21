@@ -827,4 +827,4 @@ async function run(options: RunOptions): Promise<void> {
   else printCensus(report);
 }
 
-if (import.meta.main) await run(parseArguments(Bun.argv.slice(2)));
+await run(parseArguments(Bun.argv.slice(2)));

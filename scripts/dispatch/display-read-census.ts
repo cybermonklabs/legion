@@ -1369,4 +1369,4 @@ async function main(options: RunOptions): Promise<number> {
   return 0;
 }
 
-if (import.meta.main) process.exit(await main(parseArguments(Bun.argv.slice(2))));
+process.exit(await main(parseArguments(Bun.argv.slice(2))));
