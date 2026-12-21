@@ -175,7 +175,7 @@ With `up --database cloudsql`, the run's database is one outside the pod, named 
 The runner uses credentials made for this copy.
 
 **The migrate step.** `up` first runs a probe Job of Dispatch's image (`envoy-dispatch migrate --help`, with no env), which tells whether the image carries `envoy-dispatch migrate`.
-For a build that carries it, every start of the copy's Dispatch on a database (`up`, a step's reset, `copy`, `start --reuse-copy`, `redeploy`, `replay-prepare`, and `replay-mix`'s `--fleet` builds and its `--rollback-after-ddl` build, each probed for itself) and every roll (`rollout`, `replay-mix --rollout-at`) first runs production's migrate Job, `migrate-<deployment>` (`manifests/dispatch-migrate.yaml`: the build's image, `/usr/local/bin/envoy-dispatch migrate`, the copy's Dispatch env, the namespace's default account), and waits for it.
+For a build that carries it, every start of the copy's Dispatch on a database (`up`, a step's reset, `copy`, `start --reuse-copy`, `redeploy`, `replay-prepare`, and `replay-mix`'s `--fleet` builds and its `--rollback-after-ddl` build, each probed for itself) and every roll (`rollout`, `replay-mix --rollout-at`) first runs production's migrate Job, `migrate-<deployment>` (`manifests/dispatch-migrate.yaml`), and waits for it.
 The build's servers start only after the Job completes, with `DISPATCH_MIGRATE_STEP=on` and readiness on `/readyz`, and the copy waits for `/readyz`; one line of the log gives the Job's completion time beside each server pod's start time.
 A failed Job stops the command, naming the step's error, and `logs/migrate-<deployment>.log` keeps its log.
 A build without the command runs no migrate command: it migrates at boot and the copy waits for `/healthz`, as before the step.
@@ -378,7 +378,7 @@ With `--ci-revisions-seed`, `loadgen ci-revisions-seed` then publishes each head
 At ten times, the same parts run in `tenfold` with `--github-fake`, `--github-fake-image`, `--ci-revisions-seed` and `loadgen run`'s `-mix-change`.
 `results-load.sh --help` gives both.
 
-The merges driver is three flags of `loadgen run`, beside `-github-fake`: `-merges-per-day N` publishes N merges a day as an open-loop Poisson process (1,450 is ten times the live hub's window), each a pull request envelope closed and merged by an author of the copy's delivery population, which the fake is told of first so the server's read of the pull request finds it merged, and the completed run of the deploy workflow on the notification stream; `-merge-heads` names *seeded-heads.json*, whose open heads of the copy's deploy repository it merges; and `-merge-views N` holds N delivery views open on `/ws/live` meanwhile.
+The merges driver is three flags of `loadgen run`, beside `-github-fake`: `-merges-per-day N` publishes N merges a day as an open-loop Poisson process (1,450 is ten times the live hub's window), each a pull request envelope merged by an author of the copy's delivery population, told to the fake first, and the deploy workflow's completed run; `-merge-heads` names *seeded-heads.json*, whose open heads of the copy's deploy repository it merges; and `-merge-views N` holds N delivery views open on `/ws/live` meanwhile.
 The run writes *merges.json*, and `loadgen run -h` gives the rest.
 
 ## The limits the judge holds
@@ -423,14 +423,10 @@ A part the run ran, as `summary.json`'s `parts` names it (`probe`, `github_fake`
 An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_entries`) leaves every line over its route unmeasured: its family and kind's, its route's, the results or deploy lines it belongs to, and `errors.all.5xx_rate`.
 Without `-floors tenfold` the load lines are reported and not gated.
 `loadgen judge` exits 0 when every gated line passes, 1 naming each that fails, 2 naming each unmeasured where none fails, 3 for an input it could not read or write and 4 for a flag it refused.
-`GET /api/v1/projects/{key}/artifacts` has no gated line of its own: it is judged only with its family.
-Its p95 and p99 over the window and its largest answer in the copy's request lines are reported, each on a line of the table and together on one line below it.
+`GET /api/v1/projects/{key}/artifacts` is gated only with its family; its p95, p99 and largest answer are reported.
 The judge's other lines are reported: the count, p50 and 5xx count of each family and kind and of each route of more than 1,000 requests a day, each pool's acquire p99, live delivery's p50 and the deliveries whose commit stamp did not come within 60 s, the outbox's oldest unsent age, the database's lock waits, disk operations and top statements, the replay's counts for each mix entry, and each family's p95 beside its request lines' p95.
 `loadgen judge` writes no `open_docs.*` line: `loadgen open-docs-judge` judges the open documents on its own, and its `-h` gives each of its clauses and their limits.
-The report's Disturbed pods section lists each pod of the run that the cluster preempted, evicted or lost (a pod of a Deployment or StatefulSet that ended Failed), with its Deployment, node, reason, message and time, and where it fell: before the window, naming the stretch of the step, inside it at its offset, or after it.
-`cluster.sh` reads them from the run's pods and their events before the pods can go, at each replay step's end, before any Dispatch Deployment is scaled to 0, and before teardown, into the step's *disturbed-pods.json*.
-The section gates nothing, so a reader sees which window a lost pod disturbed.
-A step with no record gives the section unmeasured, and a record whose events `kubectl` refused lists the pods' statuses and says that a pod deleted outright is unmeasured, with the refusal.
+The report's Disturbed pods section lists each pod of the run a node preempted or evicted, or that ended Failed, with its time, node and reason and where in the step it fell, and gates nothing (`cluster.sh --help`, *disturbed-pods.json*).
 
 ## Command help
 
