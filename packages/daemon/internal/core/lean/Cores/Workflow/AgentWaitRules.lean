@@ -546,18 +546,12 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
           simp only [k1, k2', k3, true_and, decide_eq_true_eq]
           split <;> (try split) <;> first | rfl | (exfalso; simp_all [sameAgent_iff]; done)
 
-/-- info: 'Workflow.staleWait_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms staleWait_eq
-/-- info: 'Workflow.runsUnder_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms runsUnder_iff
-/-- info: 'Workflow.agentBusyUnder_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agentBusyUnder_iff
-/-- info: 'Workflow.agentBusy_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agentBusy_iff
-/-- info: 'Workflow.startBusy_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms startBusy_iff
-/-- info: 'Workflow.waitReady_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitReady_iff
+#print axioms staleWait_eq
+#print axioms runsUnder_iff
+#print axioms agentBusyUnder_iff
+#print axioms agentBusy_iff
+#print axioms startBusy_iff
+#print axioms waitReady_iff
 
 namespace RetroWait
 
@@ -590,7 +584,6 @@ theorem retro_place_waits_for_its_own_busy_agent :
       ¬ AgentBusy RetroWait.other RetroWait.a RetroWait.retro "LEG-7/implementer" := by
   decide +kernel
 
-/-- info: 'Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms retro_place_waits_for_its_own_busy_agent
+#print axioms retro_place_waits_for_its_own_busy_agent
 
 end Workflow

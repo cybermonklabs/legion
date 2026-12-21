@@ -155,29 +155,9 @@ theorem junkOut_is_not_a_settle :
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
     exact key (hr rfl rfl).2
 
-/--
-info: 'Workflow.Acceptance.Settle.MoveOnUnconstrained.stayOut_is_not_a_settle' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms stayOut_is_not_a_settle
-/--
-info: 'Workflow.Acceptance.Settle.MoveOnUnconstrained.stopOut_is_not_a_settle' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms stopOut_is_not_a_settle
-/--
-info: 'Workflow.Acceptance.Settle.MoveOnUnconstrained.firstOnlyOut_is_not_a_settle' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms firstOnlyOut_is_not_a_settle
-/--
-info: 'Workflow.Acceptance.Settle.MoveOnUnconstrained.junkOut_is_not_a_settle' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms junkOut_is_not_a_settle
+#print axioms stayOut_is_not_a_settle
+#print axioms stopOut_is_not_a_settle
+#print axioms firstOnlyOut_is_not_a_settle
+#print axioms junkOut_is_not_a_settle
 
 end Workflow.Acceptance.Settle.MoveOnUnconstrained

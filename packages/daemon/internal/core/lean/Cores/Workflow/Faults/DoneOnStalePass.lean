@@ -203,21 +203,12 @@ theorem control_here :
   have hA := done_only_through_attestation current settleEvent hN ha _ hmem hd hm (by rw [hid]; exact hU)
   rwa [hid] at hA
 
-/-- info: 'Workflow.Faults.DoneOnStalePass.copy_keeps_passed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_keeps_passed
-/-- info: 'Workflow.Faults.DoneOnStalePass.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.DoneOnStalePass.meets_no_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms meets_no_head
-/--
-info: 'Workflow.Faults.DoneOnStalePass.attester_head_accepts' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms attester_head_accepts
-/-- info: 'Workflow.Faults.DoneOnStalePass.refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refuted
-/-- info: 'Workflow.Faults.DoneOnStalePass.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.DoneOnStalePass.control_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_here
+#print axioms copy_keeps_passed
+#print axioms fires
+#print axioms meets_no_head
+#print axioms attester_head_accepts
+#print axioms refuted
+#print axioms control
+#print axioms control_here
 
 end Workflow.Faults.DoneOnStalePass

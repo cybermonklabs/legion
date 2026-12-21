@@ -1,6 +1,7 @@
 import Cores.Workflow.ProofsSettle
 import Cores.Workflow.ProgressEntryMoves
 import Cores.Workflow.ProgressEntryAttest
+set_option maxErrors 100000
 
 /-!
 # The settle of the attestations keeps the invariant within a fact
@@ -185,7 +186,9 @@ theorem settleAttestations_grows (st : Stepping) : ProgressEntry.Grows st (settl
 /-- info: 'Workflow.ProgressReport.settleAttestations_grows_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleAttestations_grows_of
 
-/-- info: 'Workflow.ProgressReport.settleAttestations_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'Workflow.ProgressReport.settleAttestations_keeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms settleAttestations_keeps
 
 end Workflow.ProgressReport

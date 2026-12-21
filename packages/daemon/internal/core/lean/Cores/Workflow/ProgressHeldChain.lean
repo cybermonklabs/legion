@@ -1,5 +1,6 @@
 import Cores.Workflow.ProgressClose
 import Cores.Workflow.ProgressStalls
+set_option maxErrors 100000
 
 /-!
 # M2's blockers: well founded, and an earlier held start blocks with no running step (INFRA-6532)
@@ -161,8 +162,6 @@ def st (together : Bool) : State :=
     issue := "LEG-1", generation := 3, tasks := [a together, b], runningAgentsKnown := true,
     agentWaiters := [waitOf "a" 3 (stepC together) 1, waitOf "b" 1 stepX 2] }
 
-theorem heldStart_lt {s : State} {t : Task} {i : Nat} (h : HeldStart s t i) : i < s.agentWaiters.length := h.1
-
 /-- CHECK's counterexample to the old `chain_ends`: every held start is blocked (`b`'s by `a`'s member wait, earlier
 in the queue) and every held start is the core's own, yet no running step holds `k`, so the old conclusion fails; the
 chain ends at `a`'s member wait. -/
@@ -172,7 +171,7 @@ theorem witness :
   refine ⟨?_, by decide +kernel, by decide +kernel, ?_, by decide +kernel⟩
   · intro t ht _ hw i hh
     have hl : (st true).agentWaiters.length = 2 := rfl
-    have hi := heldStart_lt hh
+    have hi := hh.1
     have ht' : t = a true ∨ t = b := by simpa [st] using ht
     rcases (by omega : i = 0 ∨ i = 1) with rfl | rfl
     · rcases ht' with rfl | rfl

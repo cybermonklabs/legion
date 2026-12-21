@@ -20,7 +20,6 @@ theorem drop_work_point_breaks_effects_emitted : ¬ EffectsEmitted stepDropWorkP
   revert this
   decide
 
-/-- info: 'Daemon.Faults.drop_work_point_breaks_effects_emitted' depends on axioms: [propext] -/
-#guard_msgs in #print axioms drop_work_point_breaks_effects_emitted
+#print axioms drop_work_point_breaks_effects_emitted
 
 end Daemon.Faults

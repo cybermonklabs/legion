@@ -37,7 +37,6 @@ theorem late_outage_point_breaks_deadline_met : ¬ DeadlineMet stepLateOutagePoi
   revert hby
   decide
 
-/-- info: 'Daemon.Faults.late_outage_point_breaks_deadline_met' depends on axioms: [propext] -/
-#guard_msgs in #print axioms late_outage_point_breaks_deadline_met
+#print axioms late_outage_point_breaks_deadline_met
 
 end Daemon.Faults

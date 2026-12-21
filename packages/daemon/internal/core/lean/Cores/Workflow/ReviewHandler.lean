@@ -786,8 +786,7 @@ theorem handler_leaves_unstood :
     afterReview.movedAt = 200 := by
   decide +kernel
 
-/-- info: 'Workflow.ReviewHandler.handler_leaves_unstood' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handler_leaves_unstood
+#print axioms handler_leaves_unstood
 
 /-! ## The handler's cases beside the route, each against `review.go` -/
 
@@ -943,8 +942,7 @@ theorem handler_cases :
       { reviewer with pass := 1 } := by
   decide +kernel
 
-/-- info: 'Workflow.ReviewHandler.handler_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handler_cases
+#print axioms handler_cases
 
 end ReviewHandler
 

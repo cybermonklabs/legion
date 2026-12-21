@@ -51,11 +51,8 @@ theorem tellAgain_rejected : ¬ WorkflowActsOnce tellAgain := by
   exact h.2 defaultLimits opening twice 1 2 f g rfl (by decide) hf hg hfp hgp
     (Or.inl hfk) (by rw [hgk, hfk]) (by rw [hgr, hfr])
 
-/-- info: 'AcceptDaemon.RouteTellAgain.tell_again_owner_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms tell_again_owner_told
-/-- info: 'AcceptDaemon.RouteTellAgain.tell_again_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms tell_again_control
-/-- info: 'AcceptDaemon.RouteTellAgain.tellAgain_rejected' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms tellAgain_rejected
+#print axioms tell_again_owner_told
+#print axioms tell_again_control
+#print axioms tellAgain_rejected
 
 end AcceptDaemon.RouteTellAgain

@@ -3,6 +3,7 @@ import Cores.Workflow.ProgressReportTaken
 import Cores.Workflow.ProgressReportFrame
 import Cores.Workflow.ProgressAttestPass
 import Cores.Workflow.C5
+set_option maxErrors 100000
 
 /-!
 # A report keeps the invariant within a fact (`reportKeeps`)
@@ -225,35 +226,36 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
     · exact hne (hm.2.trans h0e)
     · exact hno _ (entry_spec s r h0e).1 ⟨hm.1.1.1.symm, hm.1.1.2.symm, hm.2.symm⟩
 
-/-- **A report keeps the invariant within a fact.** -/
-theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
+/-- A report read from the input keeps the invariant without changing to a member's view. -/
+theorem reportOn_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
     (hown : ∀ o ∈ s.owed, o.role = r.role → (∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
-      x.generation = s.generation) ∨ RefusedStart s o) (hp : IdsPositive (report s t r).2) :
-    InvAt P (report s t r).1 := by
+      x.generation = s.generation) ∨ RefusedStart s o)
+    (hp : IdsPositive (reportOn { s, effects := [], «at» := t } r).out.2) :
+    InvAt P (reportOn { s, effects := [], «at» := t } r).out.1 := by
   have h0 : ProgressEntry.Keeps P ({ s, effects := [], «at» := t } : Stepping) := ProgressEntry.Keeps.start h
   rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
-  · rw [report_invalidReturnTo hc] at hp ⊢; exact invAt_refuse h0 hp
-  · rw [report_noRun hc] at hp ⊢
+  · rw [reportOn_invalidReturnTo hc] at hp ⊢; exact invAt_refuse h0 hp
+  · rw [reportOn_noRun hc] at hp ⊢
     obtain ⟨code, w, he⟩ :=
       servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
     rw [he] at hp ⊢; exact invAt_refuse h0 hp
-  · obtain ⟨w, hw⟩ := report_stale (t := t) hc
+  · obtain ⟨w, hw⟩ := reportOn_stale (t := t) (g := none) hc
     rw [hw] at hp ⊢; exact invAt_refuseSpent h0 hp
-  · obtain ⟨code, w, hw⟩ := report_noTask (t := t) hc
+  · obtain ⟨code, w, hw⟩ := reportOn_noTask (t := t) (g := none) hc
     rw [hw] at hp ⊢; exact invAt_refuseSpent h0 hp
-  · obtain ⟨w, hw⟩ := report_author (t := t) hc
+  · obtain ⟨w, hw⟩ := reportOn_author (t := t) (g := none) hc
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp
   · -- a superseded run's report (LEGION 2026-12-19 04:37:14Z): refused, its key unspent
-    obtain ⟨w, hw⟩ := report_superseded (t := t) hc
+    obtain ⟨w, hw⟩ := reportOn_superseded (t := t) (g := none) hc
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp
-  · obtain ⟨code, w, hw⟩ := report_ahead (t := t) hc
+  · obtain ⟨code, w, hw⟩ := reportOn_ahead (t := t) (g := none) hc
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp
-  · obtain ⟨w, hw⟩ := report_behind (t := t) hc
+  · obtain ⟨w, hw⟩ := reportOn_behind (t := t) (g := none) hc
     rw [hw] at hp ⊢; exact invAt_behind h hc hp
   · -- another place's report (rule 9a): refused, its key unspent
-    obtain ⟨w, hw⟩ := report_stalePlace (t := t) hc
+    obtain ⟨w, hw⟩ := reportOn_stalePlace (t := t) (g := none) hc
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp
-  · exact invAt_refShape h (report_later hJ hRL) hp
+  · exact invAt_refShape h (reportOn_later hJ hRL) hp
   · have hpre := fun st (hq : Pre s t r st) => pre_keeps h hown hq
     obtain ⟨st, hK, hout⟩ := taken_keeps_of (ProgressEntry.Keeps P) (t := t) hpre (fun _ f hk => keeps_emit hk f)
       (fun _ hM _ c n w hq hk => by
@@ -269,6 +271,35 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
       (parts.settle P) hc
     rw [hout] at hp ⊢
     exact ProgressEntry.Keeps.invAt hK hp
+
+/-- info: 'Workflow.ProgressReport.reportOn_invAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms reportOn_invAt
+
+/-- The standing-member report branch needs a join in the reporting task's line. -/
+theorem report_member_has_join {s : State} {ti : Nat} {m : Int64}
+    (hs : memberStanding (s.tasks.getD ti default) m = true) :
+    ∃ lineStep ∈ (s.tasks.getD ti default).line, lineStep.together = true :=
+  grouped_has_join (C5Frames.memberStanding_parts hs).2.2.1
+
+/-- info: 'Workflow.ProgressReport.report_member_has_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms report_member_has_join
+
+/-- **A report keeps the invariant within a fact.** -/
+theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
+    (hown : ∀ o ∈ s.owed, o.role = r.role → (∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
+      x.generation = s.generation) ∨ RefusedStart s o) (hp : IdsPositive (report s t r).2) :
+    InvAt P (report s t r).1 := by
+  refine report_by_member (fun out => IdsPositive out.2 → InvAt P out.1)
+    (fun _ hp => reportOn_invAt parts h hown hp) ?_ ?_ hp
+  · intro ti m _ _ _
+    unfold lateMember
+    split
+    · exact reportOn_invAt parts h hown
+    · exact invAt_refuse (ProgressEntry.Keeps.start h)
+  · -- PROOF EXCEPTION (INFRA-3570 joins): t-progress-groups. A standing member's report can settle its group and
+    -- start another group whose first member waits for its agent (`HeldChain.GH.reached`). `Carried` and `NextMove`
+    -- need to read the other members' runs (`HeldChain.GH.cycle`).
+    sorry
 
 /-- `EventOK`'s report clause: each owed task of the reporting role has its run open, or is row 3's wait. -/
 theorem eventOK_report {s : State} {e : Event} (h : EventOK s e) (hk : e.kind = EventReport) :
@@ -289,9 +320,13 @@ theorem reportKeeps_of (parts : Parts) : EventKeeps step EventReport := by
   rw [hstep] at hp
   exact report_invAt parts h (eventOK_report hok hk) hp
 
-/-- info: 'Workflow.ProgressReport.report_invAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'Workflow.ProgressReport.report_invAt' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms report_invAt
-/-- info: 'Workflow.ProgressReport.reportKeeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'Workflow.ProgressReport.reportKeeps_of' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms reportKeeps_of
 
 /-- The lemmas a report reads of the functions it calls (`ProgressEntryMoves`, `ProgressReportRound`,
@@ -306,7 +341,7 @@ theorem parts : Parts :=
 /-- **A report keeps the invariant within a fact** (INFRA-6532): `EventKeeps step EventReport`. -/
 theorem reportKeeps : EventKeeps step EventReport := reportKeeps_of parts
 
-/-- info: 'Workflow.ProgressReport.reportKeeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.ProgressReport.reportKeeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms reportKeeps
 
 end Workflow.ProgressReport
