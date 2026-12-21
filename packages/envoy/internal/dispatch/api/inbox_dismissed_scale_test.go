@@ -495,7 +495,7 @@ func runDismissedScaleDismiss(ctx context.Context, t *testing.T, shape *dismisse
 	}
 	body := dismissBody(t, shape.database, dismissedScaleLogin, rows)
 	taken, response := timeDismissedScaleRequest(ctx, t, shape, http.MethodPost, "/api/v1/me/inbox/dismiss", body)
-	if dismissed := decodeDismissedScaleCount(t, response, "dismissed"); dismissed != dismissedScaleDismissRows {
+	if dismissed := decodeBody[inboxDismissResponse](t, response).Dismissed; dismissed != dismissedScaleDismissRows {
 		t.Fatalf("the dismissal answered %d threads, want the %d it named", dismissed, dismissedScaleDismissRows)
 	}
 	restore := dismissDismissedScaleRestore(t, shape, rows)
@@ -513,7 +513,7 @@ func runDismissedScaleMarkAll(ctx context.Context, t *testing.T, shape *dismisse
 	asOf := dismissedScaleAsOf(t, shape)
 	taken, response := timeDismissedScaleRequest(ctx, t, shape, http.MethodPost, "/api/v1/me/inbox/read",
 		map[string]any{"read_through": asOf, "kind": []string{"reply", "agent"}})
-	marked := decodeDismissedScaleCount(t, response, "marked")
+	marked := decodeBody[inboxReadResponse](t, response).Marked
 	if marked != dismissedScaleUnreadRows() {
 		t.Fatalf("Mark all read marked %d threads, want the %d unread the seed holds",
 			marked, dismissedScaleUnreadRows())
@@ -571,15 +571,6 @@ func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecord
 	return page
 }
 
-func decodeDismissedScaleCount(t *testing.T, response *httptest.ResponseRecorder, field string) int {
-	t.Helper()
-	counted := map[string]int{}
-	if err := json.Unmarshal(response.Body.Bytes(), &counted); err != nil {
-		t.Fatalf("decode the write's answer: %v", err)
-	}
-	return counted[field]
-}
-
 // dismissedScaleAsOf is the as_of of one list read, which is what the page sends a Mark all read
 // as its read_through. It is off the clock.
 func dismissedScaleAsOf(t *testing.T, shape *dismissedScaleShape) string {
@@ -600,7 +591,7 @@ func dismissDismissedScaleRestore(t *testing.T, shape *dismissedScaleShape, rows
 	if response.Code != http.StatusOK {
 		t.Fatalf("restore on %s: status=%d body=%s", shape.name, response.Code, response.Body.String())
 	}
-	return decodeDismissedScaleCount(t, response, "dismissed")
+	return decodeBody[inboxDismissResponse](t, response).Dismissed
 }
 
 // unmarkDismissedScale puts every read mark one Mark all read moved back where it was, off the
