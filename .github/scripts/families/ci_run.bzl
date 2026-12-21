@@ -297,11 +297,12 @@ def ci_run_targets():
     # script and through each job condition of ci.yaml with the shared evaluator, the broken copies
     # that must disagree, ci-ok's verdict over fixtures of its needs, a planted planning fault
     # (targets failed or skipped) that starts no build or test job and fails ci-ok naming targets,
-    # the jobs each route starts with each test job at its most legs (targets.py's JOBS), the steps
-    # an empty leg runs, every step and composite-action step a merge group runs that the merge
-    # bot's staging push runs too, each step that push runs, the runner's own included, placed as
-    # setup (mergebot's stagingSetupSteps) or as work, and the gate's outputs, from gate.sh over the
-    # stand-in GitHub, through ci.yaml's wiring. It reads the workflows with the declared PyYAML.
+    # or, on a named or release dispatch, fails the run, the jobs each route starts with each test
+    # job at its most legs (targets.py's JOBS), the steps an empty leg runs, every step and
+    # composite-action step a merge group runs that the merge bot's staging push runs too, each step
+    # that push runs, the runner's own included, placed as setup (mergebot's stagingSetupSteps) or as
+    # work, and the gate's outputs, from gate.sh over the stand-in GitHub, through ci.yaml's wiring.
+    # It reads the workflows with the declared PyYAML.
     tool_harness_test(
         name = "ci_route_test",
         src = "ci-route.test.sh",
