@@ -384,6 +384,11 @@
       "test": "TestLean_github_ends_by_moot"
     },
     {
+      "name": "Daemon.next_round_opens_before_outage_ends",
+      "module": "Cores.Daemon.WorkflowRound",
+      "test": "TestLean_next_round_opens_before_outage_ends"
+    },
+    {
       "name": "Daemon.workflow_deadline_met",
       "module": "Cores.Daemon.WorkflowRun",
       "test": "TestLean_workflow_deadline_met"
@@ -624,6 +629,12 @@
       "refutes": "TestWorkflowStepAgreesWithLean"
     },
     {
+      "id": "go-composed-round-close-dropped",
+      "kind": "go",
+      "test": "TestWorkflowRoundAgreesWithLean/a_dropped_round_close_differs_at_the_next_report",
+      "refutes": "TestWorkflowRoundAgreesWithLean"
+    },
+    {
       "id": "workflow-start-owner-first",
       "kind": "lean",
       "module": "Cores.Daemon.Faults.WorkflowStart",
@@ -766,6 +777,26 @@
       "test": "TestLean_round_moot_passed_breaks_workflow_round_ends",
       "valid": "Daemon.Faults.RouteRound.moot_passed_control",
       "valid_test": "TestLean_round_moot_passed_control"
+    },
+    {
+      "id": "route-old-round-close",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteRound",
+      "refutes": "Daemon.workflow_obligation_kept",
+      "witness": "Daemon.Faults.RouteRound.old_breaks_workflow_obligation_kept",
+      "test": "TestLean_old_round_close_breaks_workflow_obligation_kept",
+      "valid": "Daemon.Faults.RouteRound.old_control",
+      "valid_test": "TestLean_old_round_close_control"
+    },
+    {
+      "id": "route-old-round-close-ends",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteRound",
+      "refutes": "Daemon.workflow_round_ends",
+      "witness": "Daemon.Faults.RouteRound.old_breaks_workflow_round_ends",
+      "test": "TestLean_old_round_close_breaks_workflow_round_ends",
+      "valid": "Daemon.Faults.RouteRound.old_control",
+      "valid_test": "TestLean_old_round_close_control"
     },
     {
       "id": "drop-on-restart",

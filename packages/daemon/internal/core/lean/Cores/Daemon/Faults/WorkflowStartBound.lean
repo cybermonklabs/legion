@@ -11,11 +11,11 @@ namespace Daemon.Faults
 
 open Daemon.WorkflowWitness
 
-def coreEffectStartBound (l : Limits) (issue owner : String) (at_ : Core.Time) (st : WorkflowRouting)
-    (f : Workflow.Effect) : WorkflowRouting :=
+def coreEffectStartBound (l : Limits) (issue : String) (at_ : Core.Time) (st : WorkflowRouting) (f : Workflow.Effect) :
+    WorkflowRouting :=
   if f.kind = Workflow.EffectOpen ∧ f.open.kind = Workflow.ObligationStep then
     give l st (openEvent at_ { f.open with workLimit := Core.StartBound })
-  else coreEffect l issue owner at_ st f
+  else coreEffect l issue at_ st f
 
 def stepStartBound (l : Limits) (s : WorkflowState) (e : WorkflowEvent) : WorkflowState × List WorkflowEffect :=
   if e.part = partWorkflow then
@@ -23,12 +23,9 @@ def stepStartBound (l : Limits) (s : WorkflowState) (e : WorkflowEvent) : Workfl
     let (i, found) := issueIndex st.s.issues e.issue
     if !found then (s, [])
     else
-      let si := st.s.issues.getD i default
-      let r := Workflow.step si e.workflow
-      let st := r.2.foldl (coreEffectStartBound l e.issue si.owner e.workflow.«at»)
+      let r := Workflow.step (st.s.issues.getD i default) e.workflow
+      let st := r.2.foldl (coreEffectStartBound l e.issue e.workflow.«at»)
         { st with s := { st.s with issues := st.s.issues.set i r.1 } }
-      let st := if e.workflow.kind = Workflow.EventReport then
-        si.tasks.foldl (answerRound l e.issue e.workflow.«at» r.1) st else st
       (st.s, st.effects)
   else stepWorkflow l s e
 

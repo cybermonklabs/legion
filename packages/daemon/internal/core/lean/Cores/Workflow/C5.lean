@@ -18,10 +18,12 @@ and every event:
   `<issue>/<task>/<place>/<role>/<entry>`, episode the owe effect's id, owner `s.owner` (the issue's
   architect), work limit `DeliverBound`, until 0. Every `await_agent` (a busy agent holds the entry's
   start) is followed at once by one `Open` of kind `start`, subject
-  `<issue>/<task>/<place>/<role>/agent-wait`, episode the await's id, work limit `StartBound`. No other
-  `Open` is emitted: each `Open` follows its trigger at once. A resent owe does not open another
-  obligation. A report the step takes spends its key: `applied` holds it with its body after, which the runner reads
-  to answer the same report again with no step (the copy has no rule for a key `applied` holds: `Workflow.report`).
+  `<issue>/<task>/<place>/<role>/agent-wait`, episode the await's id, work limit `StartBound`. Since c2101c3a the
+  core also opens a task's review round itself (`openRound`, Go `review.go:540-550`): an `Open` of kind `round`
+  with no trigger (`RoundOpenOK`). No other `Open` is emitted: each other `Open` follows its trigger at once. A
+  resent owe does not open another obligation. A report the step takes spends its key: `applied` holds it with its
+  body after, which the runner reads to answer the same report again with no step (the copy has no rule for a key
+  `applied` holds: `Workflow.report`).
 - (a) `refused_again_opens_nothing`: a report the step refuses without spending its key (rules 3, 4,
   7, 8a, 8b, 8c, 14 to 16, a `returnTo` below 0, a merger's report of no run or its receipt's repeat), sent again, opens
   nothing. 8c owes the current entry's task the first time; on a repeat it resends the owe without
@@ -30,7 +32,9 @@ and every event:
   with outcome `delivered` only on a delivered event naming its effect, and `advanced` only on a taken
   report of that task's run. A `Close` of kind `start` has outcome `started` and names, by episode and
   subject, a start open in the input state or held earlier in the step (`NamesStart`), only at an
-  agent-available fact of the state's generation or at that start's work point.
+  agent-available fact of the state's generation or at that start's work point. Since c2101c3a a `Close` of kind
+  `round` has outcome `answered`, only at a report, of an input task's round subject (`RoundCloseOK`; Go
+  `step.go:293-299`).
 - (c) `moot_only_at_withdrawal`: a `Moot` comes only at a withdrawing event (a report, a pull request
   event, an agent-available fact, a held start's work point, an `AwaitAgent`,
   a `Settle` or a `SettleStart`). A `Moot` of kind `step` names a task owed before the step or
@@ -141,8 +145,24 @@ def StartCloseOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Pro
   f.close.kind = "start" ∧ f.close.outcome = Core.Started ∧
     ∃ w, NamesStart s effs f.close.episode f.close.subject w ∧ StartsAt s e w.episode f.close.subject
 
+/-- Since c2101c3a the core closes a task's review round itself (Go `core/workflow/step.go:293-299`, `report`; the
+episode `clearRound` returns, `review.go:581-591`): at an accepted report of the reviewer, the round obligation of the
+report's input task closes `answered`, of kind `round` (`ObligationRound`), the subject `roundSubject` of that task, and
+an episode that is not 0. It comes last among the report's effects, after a next round's Open (Go test
+`TestStepRoundObligationReopensBeforeClosing`); the class does not state that order. As in `RoundMootOK`, the class
+does not say that the episode is the input task's `round`: C5's invariants follow each task's id, line and reruns from
+the input, not its round. -/
+def RoundCloseOK (s : State) (e : Event) (f : Effect) : Prop :=
+  f.close.kind = ObligationRound ∧ f.close.outcome = Core.Answered ∧ e.kind = EventReport ∧ f.close.episode ≠ 0 ∧
+    ∃ t ∈ s.tasks, f.close.subject = roundSubject s.issue t.id
+
+instance (s : State) (e : Event) (f : Effect) : Decidable (RoundCloseOK s e f) := by
+  unfold RoundCloseOK; infer_instance
+
+/-- C5 (b)'s classes of a Close: a step's, a held start's, and since c2101c3a the round obligation's `answered` close
+(`RoundCloseOK`). Old form: `StepCloseOK s e f ∨ StartCloseOK s e effs f`. -/
 def CloseOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop :=
-  StepCloseOK s e f ∨ StartCloseOK s e effs f
+  StepCloseOK s e f ∨ StartCloseOK s e effs f ∨ RoundCloseOK s e f
 
 /-- The step takes the merge of `o`'s task, place and role, and that place is a merging step of that role in the
 input. -/
@@ -284,11 +304,25 @@ def RoundMootOK (s : State) (e : Event) (f : Effect) : Prop :=
 def MootOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Prop :=
   StepMootOK s e effs f ∨ StartMootOK s e effs f ∨ RoundMootOK s e f
 
+/-- Since c2101c3a the core opens a task's review round itself (Go `core/workflow/review.go:540-550`, `openRound`; Go
+`OpenedKinds`, `types.go:682-683`, and test `TestTheCoreOpensOnlyItsDeclaredObligationKinds`): an Open of kind `round`
+(`ObligationRound`), the subject `roundSubject` of an input task, the episode the Open's own id (which the task keeps
+as its `round`), owed by the issue's owner, with the start limit and no `until`. No effect triggers it (`expects`
+names no round), so `Paired` takes it where no trigger asks for an Open. -/
+def RoundOpenOK (s : State) (f : Effect) : Prop :=
+  ∃ t ∈ s.tasks, f.open = { kind := ObligationRound, subject := roundSubject s.issue t.id, episode := f.id,
+    owner := s.owner, workLimit := Core.StartBound, «until» := 0 }
+
+instance (s : State) (f : Effect) : Decidable (RoundOpenOK s f) := by
+  unfold RoundOpenOK; infer_instance
+
+/-- Each trigger (`expects`) is followed at once by its Open, and every other Open is a round's (`RoundOpenOK`). Old
+form, before c2101c3a: `f.kind ≠ EffectOpen` where the new form reads `f.kind ≠ EffectOpen ∨ RoundOpenOK s f`. -/
 def Paired (s : State) : List Effect → Prop
   | [] => True
-  | [f] => f.kind ≠ EffectOpen ∧ expects s f = none
+  | [f] => (f.kind ≠ EffectOpen ∨ RoundOpenOK s f) ∧ expects s f = none
   | f :: g :: rest =>
-    f.kind ≠ EffectOpen ∧
+    (f.kind ≠ EffectOpen ∨ RoundOpenOK s f) ∧
       match expects s f with
       | some o => g.kind = EffectOpen ∧ g.open = o ∧ Paired s rest
       | none => Paired s (g :: rest)
@@ -337,28 +371,37 @@ macro "ok_gen" : tactic => `(tactic| first
 
 /-! ## Effect lists -/
 
-theorem paired_cons_plain {s : State} {f : Effect} {l : List Effect} (hf : f.kind ≠ EffectOpen)
+/-- A head that is no Open, or the core's own round Open (`RoundOpenOK`), and no trigger, before a paired list. -/
+theorem paired_cons_none {s : State} {f : Effect} {l : List Effect} (hf : f.kind ≠ EffectOpen ∨ RoundOpenOK s f)
     (he : expects s f = none) (hl : Paired s l) : Paired s (f :: l) := by
   cases l with
   | nil => exact ⟨hf, he⟩
   | cons g rest => exact ⟨hf, by simp only [he]; exact hl⟩
 
+theorem paired_cons_plain {s : State} {f : Effect} {l : List Effect} (hf : f.kind ≠ EffectOpen)
+    (he : expects s f = none) (hl : Paired s l) : Paired s (f :: l) :=
+  paired_cons_none (Or.inl hf) he hl
+
+theorem paired_pair_of {s : State} {f g : Effect} {o : Core.Open} {l : List Effect}
+    (hf : f.kind ≠ EffectOpen ∨ RoundOpenOK s f) (he : expects s f = some o) (hg : g.kind = EffectOpen)
+    (ho : g.open = o) (hl : Paired s l) : Paired s (f :: g :: l) := ⟨hf, by simp only [he]; exact ⟨hg, ho, hl⟩⟩
+
 theorem paired_pair {s : State} {f g : Effect} {o : Core.Open} {l : List Effect} (hf : f.kind ≠ EffectOpen)
     (he : expects s f = some o) (hg : g.kind = EffectOpen) (ho : g.open = o) (hl : Paired s l) :
-    Paired s (f :: g :: l) := ⟨hf, by simp only [he]; exact ⟨hg, ho, hl⟩⟩
+    Paired s (f :: g :: l) := paired_pair_of (Or.inl hf) he hg ho hl
 
 theorem paired_append (s : State) : ∀ (l1 l2 : List Effect), Paired s l1 → Paired s l2 → Paired s (l1 ++ l2)
   | [], _, _, h2 => h2
-  | [_], _, ⟨hf, he⟩, h2 => paired_cons_plain hf he h2
+  | [_], _, ⟨hf, he⟩, h2 => paired_cons_none hf he h2
   | f :: g :: rest, l2, ⟨hf, hm⟩, h2 => by
     cases he : expects s f with
     | none =>
       simp only [he] at hm
-      exact paired_cons_plain hf he (paired_append s (g :: rest) l2 hm h2)
+      exact paired_cons_none hf he (paired_append s (g :: rest) l2 hm h2)
     | some o =>
       simp only [he] at hm
       obtain ⟨hg, ho, hr⟩ := hm
-      exact paired_pair hf he hg ho (paired_append s rest l2 hr h2)
+      exact paired_pair_of hf he hg ho (paired_append s rest l2 hr h2)
 
 theorem expects_none {s : State} {f : Effect} (h1 : ¬ (f.kind = EffectOweTask ∨ f.kind = EffectOweEntry))
     (h3 : f.kind ≠ EffectAwaitAgent) : expects s f = none := by
@@ -369,6 +412,11 @@ theorem expects_quiet {s : State} {f : Effect} (h : Quiet f) : expects s f = non
   obtain ⟨-, -, -, h4, h5, h6⟩ := h
   unfold expects
   simp only [h4, h5, h6, or_self, false_and, ↓reduceIte]
+
+/-- The core's own round Open (`RoundOpenOK`, c2101c3a `review.go:540-550`) before a paired list. -/
+theorem paired_cons_round {s : State} {f : Effect} {l : List Effect} (hf : RoundOpenOK s f)
+    (hk : f.kind = EffectOpen) (hl : Paired s l) : Paired s (f :: l) :=
+  paired_cons_none (Or.inr hf) (expects_none (by rw [hk]; decide) (by rw [hk]; decide)) hl
 
 theorem paired_next (s : State) : ∀ (l : List Effect), Paired s l →
     ∀ (i : Nat) (hi : i < l.length) (o : Core.Open), expects s l[i] = some o →
@@ -411,42 +459,51 @@ theorem paired_next (s : State) : ∀ (l : List Effect), Paired s l →
         obtain ⟨g', hg', h'⟩ := paired_next s rest hr k (by simp at hi; omega) o h
         exact ⟨g', by simpa using hg', h'⟩
 
+/-- Each Open of a paired list follows its trigger at once, or is the core's own round Open (`RoundOpenOK`). Old form,
+before c2101c3a: the first disjunct alone. -/
 theorem paired_prev (s : State) : ∀ (l : List Effect), Paired s l → ∀ (i : Nat) (hi : i < l.length),
     l[i].kind = EffectOpen →
-      ∃ (j : Nat) (hj : j < l.length) (o : Core.Open), j + 1 = i ∧ expects s l[j] = some o ∧ l[i].open = o
+      (∃ (j : Nat) (hj : j < l.length) (o : Core.Open), j + 1 = i ∧ expects s l[j] = some o ∧ l[i].open = o) ∨
+        RoundOpenOK s l[i]
   | [], _, _, hi, _ => absurd hi (Nat.not_lt_zero _)
   | [f], ⟨hf, _⟩, i, hi, h => by
     have : i = 0 := by simp at hi; omega
     subst this
-    exact absurd h hf
+    exact Or.inr (hf.resolve_left fun hn => hn h)
   | f :: g :: rest, ⟨hf, hm⟩, i, hi, h => by
     cases he : expects s f with
     | none =>
       simp only [he] at hm
       match i, hi, h with
-      | 0, _, h => exact absurd h hf
+      | 0, _, h => exact Or.inr (hf.resolve_left fun hn => hn h)
       | k + 1, hi, h =>
-        obtain ⟨j, hj, o, hjk, hje, hjo⟩ := paired_prev s (g :: rest) hm k (by simpa using hi) h
-        exact ⟨j + 1, by simp at hj ⊢; omega, o, by omega, by simpa using hje, by simpa using hjo⟩
+        rcases paired_prev s (g :: rest) hm k (by simpa using hi) h with ⟨j, hj, o, hjk, hje, hjo⟩ | hr
+        · exact Or.inl ⟨j + 1, by simp at hj ⊢; omega, o, by omega, by simpa using hje, by simpa using hjo⟩
+        · exact Or.inr (by simpa using hr)
     | some o' =>
       simp only [he] at hm
       obtain ⟨hg, ho, hr⟩ := hm
       match i, hi, h with
-      | 0, _, h => exact absurd h hf
-      | 1, _, _ => exact ⟨0, by simp, o', rfl, he, ho⟩
+      | 0, _, h => exact Or.inr (hf.resolve_left fun hn => hn h)
+      | 1, _, _ => exact Or.inl ⟨0, by simp, o', rfl, he, ho⟩
       | k + 2, hi, h =>
-        obtain ⟨j, hj, o, hjk, hje, hjo⟩ := paired_prev s rest hr k (by simp at hi; omega) h
-        exact ⟨j + 2, by simp; omega, o, by omega, by simpa using hje, by simpa using hjo⟩
+        rcases paired_prev s rest hr k (by simp at hi; omega) h with ⟨j, hj, o, hjk, hje, hjo⟩ | hr'
+        · exact Or.inl ⟨j + 2, by simp; omega, o, by omega, by simpa using hje, by simpa using hjo⟩
+        · exact Or.inr (by simpa using hr')
 
+/-- After an effect that triggers no Open comes no Open but the core's own round Open (`RoundOpenOK`). Old form,
+before c2101c3a: `l[i + 1].kind ≠ EffectOpen`. -/
 theorem paired_none_next {s : State} {l : List Effect} (hp : Paired s l) (i : Nat)
     (hi : i < l.length) (hn : expects s l[i] = none) (hnext : i + 1 < l.length) :
-    l[i + 1].kind ≠ EffectOpen := by
-  intro hk
-  obtain ⟨j, hj, o, hji, he, _⟩ := paired_prev s l hp (i + 1) hnext hk
-  have hji' : j = i := by omega
-  subst j
-  rw [hn] at he
-  cases he
+    l[i + 1].kind ≠ EffectOpen ∨ RoundOpenOK s l[i + 1] := by
+  by_cases hk : l[i + 1].kind = EffectOpen
+  · rcases paired_prev s l hp (i + 1) hnext hk with ⟨j, hj, o, hji, he, _⟩ | hr
+    · have hji' : j = i := by omega
+      subst j
+      rw [hn] at he
+      cases he
+    · exact Or.inr hr
+  · exact Or.inl hk
 
 theorem OwedBy.mono {effs l : List Effect} {o : Owed} (h : OwedBy effs o) : OwedBy (effs ++ l) o := by
   obtain ⟨g, hg, rest⟩ := h
@@ -576,9 +633,18 @@ theorem MootOK.mono {s : State} {e : Event} {l l' : List Effect} {f : Effect} (h
 
 theorem CloseOK.mono {s : State} {e : Event} {l l' : List Effect} {f : Effect} (hs : ∀ g ∈ l, g ∈ l')
     (h : CloseOK s e l f) : CloseOK s e l' f := by
-  rcases h with h | ⟨hk, ho, w, hn, ha⟩
+  rcases h with h | ⟨hk, ho, w, hn, ha⟩ | h
   · exact Or.inl h
-  · exact Or.inr ⟨hk, ho, w, hn.mono hs, ha⟩
+  · exact Or.inr (Or.inl ⟨hk, ho, w, hn.mono hs, ha⟩)
+  · exact Or.inr (Or.inr h)
+
+/-- The kind a Close of each class names: a step's, a held start's or a round's. -/
+theorem CloseOK.kind {s : State} {e : Event} {effs : List Effect} {f : Effect} (h : CloseOK s e effs f) :
+    f.close.kind = ObligationStep ∨ f.close.kind = "start" ∨ f.close.kind = ObligationRound := by
+  rcases h with ⟨o, -, hc, -⟩ | hk | hr
+  · exact Or.inl (by rw [hc])
+  · exact Or.inr (Or.inl hk.1)
+  · exact Or.inr (Or.inr hr.1)
 
 theorem MootOK.kind {s : State} {e : Event} {effs : List Effect} {f : Effect} (h : MootOK s e effs f) :
     f.moot.kind = ObligationStep ∨ f.moot.kind = "start" ∨ f.moot.kind = "round" := by
@@ -709,6 +775,32 @@ theorem ok_mootEmit {s : State} {e : Event} {A : List Applied} {st : Stepping} {
     exact hm.mono fun x hx => List.mem_append_left _ hx
   · intro o ho
     exact (h.owed o ho).imp id OwedBy.mono
+
+/-- The core's own round Open (`RoundOpenOK`; c2101c3a `core/workflow/review.go:540-550`), appended. -/
+theorem ok_roundOpenEmit {s : State} {e : Event} {A : List Applied} {st : Stepping} {f : Effect} (h : Ok s e A st)
+    (hk : f.kind = EffectOpen) (hr : RoundOpenOK s { f with id := st.s.lastEffect + 1 }) : Ok s e A (emit st f).2 := by
+  have hk' : ({ f with id := st.s.lastEffect + 1 } : Effect).kind = EffectOpen := hk
+  refine ⟨h.issue, h.owner, h.applied, good_append h.good (paired_cons_round hr hk' trivial) ?_ ?_, ?_, h.lines,
+    h.pull, h.waitersAppend _, h.generation, h.settings⟩
+  · intro g hg hc
+    simp only [List.mem_singleton] at hg
+    subst hg
+    exact absurd (hk'.symm.trans hc) (by decide)
+  · intro g hg hm
+    simp only [List.mem_singleton] at hg
+    subst hg
+    exact absurd (hk'.symm.trans hm) (by decide)
+  · intro o ho
+    exact (h.owed o ho).imp id OwedBy.mono
+
+/-- The report's last effect since c2101c3a (Go `core/workflow/step.go:293-299`): the round obligation of the report's
+input task `t` closes `answered` at the episode `clearRound` answered, which is not 0 (`RoundCloseOK`). -/
+theorem ok_roundClose {s : State} {e : Event} {A : List Applied} {st : Stepping} {t : Task} {ep : Core.EffectID}
+    (h : Ok s e A st) (he : e.kind = EventReport) (ht : t ∈ s.tasks) (hep : ep ≠ 0) :
+    Ok s e A (emit st { (default : Effect) with kind := EffectClose,
+      close := { kind := ObligationRound, subject := roundSubject s.issue t.id, episode := ep,
+                 outcome := Core.Answered } }).2 :=
+  ok_closeEmit h rfl (Or.inr (Or.inr ⟨rfl, rfl, he, hep, t, ht, rfl⟩))
 
 /-! ## Stepping through the copy's helpers -/
 
@@ -1748,24 +1840,31 @@ theorem roundStands_nil {t : Task} (h : t.line = []) : roundStands t = false := 
     constructor <;> (repeat' split) <;> decide
   simp [roundStands, reviewRerun, hs.1, hs.2]
 
-/-- The round effect (`EffectRound`, quiet), which names no work limit (the owner's ask d5dc55fd), its id the task's
-round (INFRA-6532 spec R7 revised 2026-12-19); the round opens only for a task whose round stands, so with a line. -/
-theorem Ok.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Ok s e A st) :
-    Ok s e A (openRound st ti w) := by
-  have hlink : ∀ x : Int64, roundStands (st.s.tasks.getD ti default) = true →
-      C5Frames.Linked s { st.s.tasks.getD ti default with round := x } := fun x hs => by
-    rcases C5Frames.linked_getD h.lines ti with ⟨hl, -, -⟩ | ⟨original, ho, hi, hl, hrr⟩
-    · rw [roundStands_nil hl] at hs
-      exact absurd hs (by decide)
-    · exact Or.inr ⟨original, ho, hi, hl, hrr⟩
-  ok_unfold [Workflow.openRound]
+/-- Since c2101c3a the core opens the round obligation itself (Go `core/workflow/review.go:540-550`, `openRound`): the
+Open `roundEffect` is the core's own round Open (`RoundOpenOK`: kind `round`, the subject of an input task, the
+episode its own id, the issue's owner, the start limit), and the task keeps that id as its `round`; the round opens
+only for a task whose round stands, so with a line. Old form: the quiet `EffectRound`, through `ok_emit`. -/
+theorem Ok.openRound {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A (openRound st ti) := by
+  unfold Workflow.openRound
+  dsimp only
   split
   · rename_i hg
     have hs : roundStands (st.s.tasks.getD ti default) = true := by
       simp only [Bool.and_eq_true, Bool.not_eq_true'] at hg
       exact hg.1.2
-    repeat' ok_step
-    all_goals first | exact hlink _ hs | exact h.lines
+    obtain ⟨u, hu, hid, hlink⟩ : ∃ u ∈ s.tasks, u.id = (st.s.tasks.getD ti default).id ∧
+        ∀ x : Int64, C5Frames.Linked s { st.s.tasks.getD ti default with round := x } := by
+      rcases C5Frames.linked_getD h.lines ti with ⟨hl, -, -⟩ | ⟨original, ho, hi, hl, hrr⟩
+      · rw [roundStands_nil hl] at hs
+        exact absurd hs (by decide)
+      · exact ⟨original, ho, hi, fun _ => Or.inr ⟨original, ho, hi, hl, hrr⟩⟩
+    have hm := ok_roundOpenEmit (f := roundEffect st.s (st.s.tasks.getD ti default)) h rfl
+      ⟨u, hu, by simp only [roundEffect, h.issue, h.owner, hid]⟩
+    revert hm
+    generalize emit st (roundEffect st.s (st.s.tasks.getD ti default)) = E
+    obtain ⟨id, st'⟩ := E
+    intro hm
+    exact ok_write hm (C5Frames.lines_putTask hm.lines (hlink id)) id
   · exact h
 
 /-- N2: a stuck round is told once for each head and cause, by a mark on the decision it is stuck on. -/
@@ -1778,9 +1877,9 @@ theorem Ok.stuckRound {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : 
     | (split <;> simpa [emit] using h.lines)
 
 /-- The round's answer that moves no task: the round opens at the reviewer's completion (`roundOpens`, LEGION
-2026-12-17 23:07Z). -/
-theorem Ok.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Ok s e A st) :
-    Ok s e A (roundOpens st ti by_ w) := by
+2026-12-17 23:07Z; c2101c3a `review.go:452-457`). -/
+theorem Ok.roundOpens {st : Stepping} {ti : Nat} {by_ : String} (h : Ok s e A st) :
+    Ok s e A (roundOpens st ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact Ok.openRound h
@@ -2581,9 +2680,10 @@ theorem StartWithdrawn.strip {l l' : List Effect} (hm : l.map strip = l'.map str
 
 theorem CloseOK.strip {l l' : List Effect} (hm : l.map strip = l'.map strip) {f : Effect} (h : CloseOK s e l f) :
     CloseOK s e l' f := by
-  rcases h with h | ⟨hk, ho, w, hn, ha⟩
+  rcases h with h | ⟨hk, ho, w, hn, ha⟩ | h
   · exact Or.inl h
-  · exact Or.inr ⟨hk, ho, w, hn.strip hm, ha⟩
+  · exact Or.inr (Or.inl ⟨hk, ho, w, hn.strip hm, ha⟩)
+  · exact Or.inr (Or.inr h)
 
 theorem MootOK.strip {l l' : List Effect} (hm : l.map strip = l'.map strip) {f : Effect} (h : MootOK s e l f) :
     MootOK s e l' f := by
@@ -2846,11 +2946,16 @@ theorem Ok.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecor
     · exact Ok.takeMerge hE hL
     · exact Ok.tellMerger (Ok.oweRerun hE hev)
 
-/-- The task's round cleared (`clearRound`, INFRA-6532 spec R7 revised 2026-12-19). -/
-theorem Ok.clearRound {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A (clearRound st ti) := by
+/-- The task's round cleared (`clearRound`, INFRA-6532 spec R7 revised 2026-12-19; since c2101c3a it also answers the
+episode it cleared, `review.go:581-591`, which `report` closes last). Old form: `Ok s e A (clearRound st ti)`, when
+`clearRound` returned the stepping alone. -/
+theorem Ok.clearRound {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A (clearRound st ti).2 := by
   unfold Workflow.clearRound
-  exact ok_write h (C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl))
-    id
+  dsimp only
+  split
+  · exact h
+  · exact ok_write h (C5Frames.lines_putTask h.lines
+      (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl)) id
 
 /-- The round obligation of the task at `ti` ends where it is open and the round no longer runs unanswered: its moot is
 a `RoundMootOK` (the task an input task, its round not 0), and the task's round is cleared. -/
@@ -4315,7 +4420,7 @@ theorem staleWait_iff (s : State) (w : AgentWaiter) (by_ : Core.Withdrawal) (hd 
 
 theorem ok_startClose {st : Stepping} {f : Effect} (h : Ok s e A st) (hk : f.kind = EffectClose)
     (hc : StartCloseOK s e st.effects f) : Ok s e A (emit st f).2 :=
-  ok_closeEmit h hk (Or.inr hc)
+  ok_closeEmit h hk (Or.inr (Or.inl hc))
 
 /-- What the reconciling pass of `agentAvailable` keeps: an `Ok` stepping that holds only the input's
 held starts, with the input's tasks and own architect. -/
@@ -5134,8 +5239,8 @@ def OpenOnce (stepFn : State → Event → State × List Effect) : Prop :=
     (∀ (i : Nat) (hi : i < effs.length) (o : Core.Open), expects s effs[i] = some o →
       ∃ g, effs[i + 1]? = some g ∧ g.kind = EffectOpen ∧ g.open = o) ∧
     (∀ (i : Nat) (hi : i < effs.length), effs[i].kind = EffectOpen →
-      ∃ (j : Nat) (hj : j < effs.length) (o : Core.Open), j + 1 = i ∧ expects s effs[j] = some o ∧
-        effs[i].open = o) ∧
+      (∃ (j : Nat) (hj : j < effs.length) (o : Core.Open), j + 1 = i ∧ expects s effs[j] = some o ∧
+        effs[i].open = o) ∨ RoundOpenOK s effs[i]) ∧
     (e.kind = EventReport → Taken s e.report → (appliedOf s.applied e.report.key).2 = false →
       (appliedOf (stepFn s e).1.applied e.report.key).2 = true ∧
         (appliedOf (stepFn s e).1.applied e.report.key).1.report = e.report.body)
@@ -5501,12 +5606,14 @@ theorem work_point_closes_nothing : WorkPointClosesNothing step := by
   refine ⟨fun hs => step_rest (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
     (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
     fun h => hs h.2, fun f hf hc => ?_⟩
-  rcases (step_good s e).2.1 f hf hc with ⟨_, _, _, ⟨_, he, _⟩ | ⟨_, he, _⟩⟩ | ⟨hs, ho, w, hn, hat⟩
+  rcases (step_good s e).2.1 f hf hc with ⟨_, _, _, ⟨_, he, _⟩ | ⟨_, he, _⟩⟩ | ⟨hs, ho, w, hn, hat⟩ |
+      ⟨-, -, hrep, -⟩
   · exact absurd (hk.symm.trans he) (by decide)
   · exact absurd (hk.symm.trans he) (by decide)
   · rcases hat with ⟨he, _⟩ | ⟨_, _, hep, hsub⟩
     · exact absurd (hk.symm.trans he) (by decide)
     · exact ⟨hs, hn.2.2.1.trans hep.symm, hsub.symm, ho⟩
+  · exact absurd (hk.symm.trans hrep) (by decide)
 
 /-! ### A report refused unspent, sent again -/
 
