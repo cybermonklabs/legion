@@ -431,7 +431,16 @@ func (r *outbox) startTaskRef(ctx context.Context, github githubrest.Client, rep
 		return ghbranch.CreateAt(ctx, github, repo, branch, cp.Head, r.privateNameRules)
 	}
 	if join || source.readded {
-		if _, err := r.moveTaskRefToStart(ctx, github, repo, *issue, allocation, branch, cp.Head, source, nil); err != nil {
+		var merged []string
+		if source.readded && !join && source.registered.Head != "" && cp.Head != source.registered.Start {
+			// Advancing main after a squash does not make the original pull request head an ancestor.
+			pulls, err := github.PullRequestsOn(ctx, repo.Owner(), branch)
+			if err != nil {
+				return err
+			}
+			merged = ghbranch.TaskMergedHeads(*issue, pulls)
+		}
+		if _, err := r.moveTaskRefToStart(ctx, github, repo, *issue, allocation, branch, cp.Head, source, merged); err != nil {
 			return err
 		}
 		return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {

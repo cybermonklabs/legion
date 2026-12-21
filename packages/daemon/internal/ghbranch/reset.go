@@ -170,7 +170,7 @@ type RefStart struct {
 
 // StartAt advances a retired ref only if the new start or a recorded merged head holds the tip,
 // or CanDiscard proves that the extra commits can be replaced.
-// A ref that appeared or changed since registration is left as found, even if the start holds it.
+// A ref that appeared or changed since registration is left as found. A ref already at the start needs no move.
 func StartAt(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.Repository, branch string, start RefStart, rules *leakguard.RuleSet) (_ Result, err error) {
 	defer func() { err = withRefusal(err) }()
 	if _, err := refOf(ctx, repo, branch, rules); err != nil {
@@ -189,11 +189,11 @@ func StartAt(ctx context.Context, github, graphql githubrest.Client, repo ghrepo
 			}
 		}
 		result := Result{Tip: tip, Head: head, Outcome: Left}
-		if start.BeforeKnown && tip != start.Before {
-			return result, nil
-		}
 		if tip == head {
 			result.Outcome = Stands
+			return result, nil
+		}
+		if start.BeforeKnown && tip != start.Before {
 			return result, nil
 		}
 		if !(start.BeforeKnown && start.BeforeKept && tip == start.Before) {
@@ -212,14 +212,14 @@ func StartAt(ctx context.Context, github, graphql githubrest.Client, repo ghrepo
 		switch {
 		case err != nil:
 			return Result{}, err
-		case start.BeforeKnown && now != "":
-			result.Tip = now
+		case now == head:
+			result.Tip, result.Outcome = now, Stands
 			return result, nil
 		case moved:
 			result.Outcome = Moved
 			return result, nil
-		case now == head:
-			result.Outcome = Stands
+		case start.BeforeKnown && now != "":
+			result.Tip = now
 			return result, nil
 		default:
 			tip = now

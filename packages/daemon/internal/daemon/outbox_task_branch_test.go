@@ -411,19 +411,22 @@ func TestAReaddedTaskStartsOnCommitsPushedAfterRegistration(t *testing.T) {
 	}
 }
 
-// Even a tip already in the proposed start belongs to the new task if it arrives
-// before preparation or during the conditional write. The same checked tip without
-// a push still moves, without a notice.
+// A post-registration tip must not be reset, even if its commits are in the proposed
+// start. When the ref already points to the start, no reset or notice is needed.
+// An unchanged registration tip is the control: it still moves without a notice.
 func TestAReaddedTaskMovesOnlyFromTheHeadCheckedAtRegistration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
-		pushBefore  bool
-		pushDuring  bool
-		wantUpdates int32
+		name           string
+		pushBefore     bool
+		pushDuring     bool
+		alreadyAtStart bool
+		wantUpdates    int32
 	}{
 		{name: "a push before preparation", pushBefore: true},
 		{name: "a push during the conditional write", pushDuring: true, wantUpdates: 1},
+		{name: "already at the start before preparation", pushBefore: true, alreadyAtStart: true},
+		{name: "reaches the start during the conditional write", pushDuring: true, alreadyAtStart: true, wantUpdates: 1},
 		{name: "unchanged registered tip", wantUpdates: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -447,8 +450,12 @@ func TestAReaddedTaskMovesOnlyFromTheHeadCheckedAtRegistration(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			arrived := pushed
+			if tc.alreadyAtStart {
+				arrived = base
+			}
 			if tc.pushBefore {
-				git.Run(dir, "git", "update-ref", "refs/heads/"+branch, pushed, old)
+				git.Run(dir, "git", "update-ref", "refs/heads/"+branch, arrived, old)
 			}
 			var updates atomic.Int32
 			serveTaskRefReuse(t, rig, false, func(before, after string) {
@@ -457,7 +464,7 @@ func TestAReaddedTaskMovesOnlyFromTheHeadCheckedAtRegistration(t *testing.T) {
 					t.Errorf("conditional write from %s to %s, want from %s to %s", before, after, old, base)
 				}
 				if tc.pushDuring && first {
-					if _, err := git.Try(dir, "git", "update-ref", "refs/heads/"+branch, pushed, old); err != nil {
+					if _, err := git.Try(dir, "git", "update-ref", "refs/heads/"+branch, arrived, old); err != nil {
 						t.Errorf("push during the conditional write: %v", err)
 					}
 				}
@@ -470,14 +477,14 @@ func TestAReaddedTaskMovesOnlyFromTheHeadCheckedAtRegistration(t *testing.T) {
 				t.Errorf("conditional writes = %d, want %d", got, tc.wantUpdates)
 			}
 			want := base
-			if tc.pushBefore || tc.pushDuring {
+			if (tc.pushBefore || tc.pushDuring) && !tc.alreadyAtStart {
 				want = pushed
 				rig.requireRefKeptNotice(t, branch, pushed)
 				if !strings.Contains(logged.String(), "level=WARN") || !strings.Contains(logged.String(), "tip="+pushed) {
 					t.Errorf("log = %q, want a warning naming the observed tip %s", logged.String(), pushed)
 				}
 			} else if notices := rig.refKeptNotices(t); len(notices) != 0 {
-				t.Errorf("an unchanged registered tip sent notices: %q", notices)
+				t.Errorf("a ref that reached the start sent notices: %q", notices)
 			}
 			if got := rig.github.Head(t, branch); got != want {
 				t.Errorf("%s stands at %s, want %s", branch, got, want)
@@ -605,6 +612,7 @@ func TestReaddedTaskWithTwoNeedsKeepsItsJoin(t *testing.T) {
 
 // Squash records and need provenance allow only moves over kept commits. A pull
 // request that appears during a successful legacy move is retired even after a retry.
+// The squash proof still applies if the intended start advances after registration.
 func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -613,11 +621,13 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 		mergedPull bool
 		exactHead  bool
 		wantMove   bool
+		readded    bool
 		raceOpen   bool
 		retryList  bool
 		otherBase  bool
 	}{
 		{name: "squash records the exact old head", mergedPull: true, exactHead: true, wantMove: true},
+		{name: "re-add keeps the squash proof after main advances", mergedPull: true, exactHead: true, readded: true, wantMove: true},
 		{name: "squash records a different head", mergedPull: true},
 		{name: "squash records the exact head on another base", mergedPull: true, exactHead: true, otherBase: true},
 		{name: "a join ref keeps independent work", join: true},
@@ -642,6 +652,12 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 			if tc.join {
 				source = "new-need"
 				git.Run(rig.github.Dir(), "git", "update-ref", "refs/heads/"+source, base)
+			}
+			refSource := taskRefSource{branch: source}
+			if tc.readded {
+				squash := rig.github.Commit(t, "main", map[string]string{"work.txt": "old work\n"}, "squash earlier work")
+				refSource.registered = record.ReaddedRef{Head: old, Start: squash}
+				refSource.readded = true
 			}
 			start := rig.github.Commit(t, source, map[string]string{"work.txt": "new start\n"}, "new start")
 			var moved, closed, listFailed atomic.Bool
@@ -706,12 +722,12 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = rig.runner.startTaskRef(t.Context(), github, repo, &issue, 1, branch, taskRefSource{branch: source})
+			err = rig.runner.startTaskRef(t.Context(), github, repo, &issue, 1, branch, refSource)
 			if tc.retryList {
 				if err == nil || !listFailed.Load() || !moved.Load() {
 					t.Fatalf("first preparation answered %v, want the post-move list failure", err)
 				}
-				err = rig.runner.startTaskRef(t.Context(), github, repo, &issue, 1, branch, taskRefSource{branch: source})
+				err = rig.runner.startTaskRef(t.Context(), github, repo, &issue, 1, branch, refSource)
 			}
 			if err != nil {
 				t.Errorf("start of %s answered %v; want no hold", branch, err)
@@ -722,6 +738,11 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 			}
 			if got := rig.github.Head(t, branch); got != want {
 				t.Errorf("ref %s = %s, want %s", branch, got, want)
+			}
+			if tc.readded {
+				if notices := rig.refKeptNotices(t); len(notices) != 0 {
+					t.Errorf("the recorded squash keeps the registered tip; want no notices, got %q", notices)
+				}
 			}
 			if tc.raceOpen {
 				err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
