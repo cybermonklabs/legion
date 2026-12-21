@@ -375,7 +375,7 @@ func statusPlanOwnerLocks(ctx context.Context, q queryer, steps []statusChangeSt
 	var ancestors []string
 	err := q.QueryRow(ctx, `
 		select array(select distinct a.key from issues i
-			cross join lateral unnest(`+refs.IssueAncestorsTerm("i.parent_key")+`) a(key)
+			cross join lateral unnest(`+sameProjectAncestorsTerm("i.parent_key", "i.project_key")+`) a(key)
 			where i.key = any($1))
 	`, keys).Scan(&ancestors)
 	if err != nil {

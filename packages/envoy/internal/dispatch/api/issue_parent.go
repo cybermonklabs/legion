@@ -80,21 +80,13 @@ var legionManagedStatusOfRowSQL = legionWalkSQL(`select null::text as key, $1::t
 // in the subject's project and stops at parentDepthCap links. Set the same collation on both
 // recursive terms: the seed can take labels from a parameter with a different collation.
 func issueChainSQL(start string) string {
-	return issueChainScopeSQL(start, true)
-}
-
-func issueChainScopeSQL(start string, sameProject bool) string {
-	project := ""
-	if sameProject {
-		project = " and p.project_key = c.project_key"
-	}
 	return `chain as (
 		select s.key, s.parent_key, s.labels collate "C" as labels, s.project_key, s.depth from (
 			` + start + `
 		) s
 		union
 		select p.key, p.parent_key, p.labels collate "C", c.project_key, c.depth + 1
-		from issues p join chain c on p.key = c.parent_key` + project + `
+		from issues p join chain c on p.key = c.parent_key and p.project_key = c.project_key
 		where c.depth < ` + parentDepthCapSQL + `
 	)`
 }
@@ -399,7 +391,7 @@ func lockPatchOwners(ctx context.Context, tx pgx.Tx, key string, named ...string
 }
 
 // Lock the current parent when this write can append its child event. Lock the issues above it in
-// its own project when they decide its status authority (authorityChain), and every issue above it
+// its own project when they decide its move or status authority (authorityChain), and every issue above it
 // when it is closed and reopening can change an ancestor.
 func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainOnReopen, authorityChain bool, named ...string) ([]string, error) {
 	checkChain := chainOnReopen || authorityChain
@@ -471,7 +463,7 @@ var issueLockChainSQL = `select i.parent_key, i.closed_at is not null,
 
 // sameProjectAncestorsTerm is the chain above the issue whose parent's key is parent, parent first,
 // cut where it leaves project, as an array: the issues whose labels and role holders decide a
-// child's status authority (issueChainSQL walks the same issues).
+// child's move or status authority (issueChainSQL walks the same issues).
 func sameProjectAncestorsTerm(parent, project string) string {
 	return `(with recursive ancestors as (
 			select p.key, p.parent_key, 1 as depth

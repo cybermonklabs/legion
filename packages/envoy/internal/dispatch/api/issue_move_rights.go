@@ -9,8 +9,9 @@ import (
 )
 
 const issueMoveRightsText = "In every project, an architect cannot detach or give away a Legion child, including with unlink_children. " +
-	"Use Legion's take_in to attach work to a Legion tree. A move within a tree needs the proven current architect of both parent chains. " +
-	"A person or the project's proven controller can move, attach or detach work. A refusal is 403 TREE_MOVE_NOT_PERMITTED. "
+	"Use Legion's take_in to attach work to a Legion tree. Moving a child within one tree needs the proven current architect of both parent chains in its project. " +
+	"A person or the project's proven controller can move, attach or detach work, including changing the parent of an issue that will stay a Legion root. " +
+	"A refusal is 403 TREE_MOVE_NOT_PERMITTED. "
 
 var issueMoveRefusal = apicode.Refusal{Condition: apicode.TreeMoveForbidden, Code: apicode.TreeMoveNotPermitted}
 
@@ -22,11 +23,11 @@ func authorizeIssueMove(ctx context.Context, q queryer, writer issueWriter, step
 	if writer.callerProject == "" || writer.callerProject == step.project {
 		session = provenIssueWriterSession(writer)
 	}
-	before, err := readIssueTreeScope(ctx, q, moveScopeSQL, step.key, step.parentBefore, nil, session)
+	before, err := readChildStatusScope(ctx, q, step.key, step.parentBefore, nil, session)
 	if err != nil {
 		return false, err
 	}
-	after, err := readIssueTreeScope(ctx, q, moveScopeSQL, step.key, step.parentAfter, labels, session)
+	after, err := readChildStatusScope(ctx, q, step.key, step.parentAfter, labels, session)
 	if err != nil {
 		return false, err
 	}
@@ -44,8 +45,10 @@ func authorizeIssueMove(ctx context.Context, q queryer, writer issueWriter, step
 		return false, errorf(apicode.TreeMoveNotPermitted, "%s keeps its parent: an architect cannot detach work or give it away; a person or the project's controller can.", step.key)
 	case after.managed() && after.root != step.key && before.root != after.root:
 		return false, errorf(apicode.TreeMoveNotPermitted, "%s keeps its parent: use Legion's take_in to attach work to your tree.", step.key)
+	case before.root == step.key || after.root == step.key:
+		return false, errorf(apicode.TreeMoveNotPermitted, "%s keeps its parent: only a person or the project's controller can reparent a Legion root without joining another tree.", step.key)
 	default:
-		return false, errorf(apicode.TreeMoveNotPermitted, "%s keeps its parent: a move within a Legion tree needs the proven current architect of both parent chains.", step.key)
+		return false, errorf(apicode.TreeMoveNotPermitted, "%s keeps its parent: moving a child within a Legion tree needs the proven current architect of both parent chains.", step.key)
 	}
 }
 
@@ -89,7 +92,7 @@ func authorizeUnlistedLegionStatus(ctx context.Context, q queryer, writer issueW
 	}
 	controller, err := readStatusController(ctx, q, writer, step.project)
 	if err != nil || controller {
-		return statusAuthorization{controller: controller}, err
+		return statusAuthorization{controller: controller, controllerGranted: controller}, err
 	}
 	return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: only a person or the project's controller can move it to %s.", step.key, step.statusBefore, status))
 }

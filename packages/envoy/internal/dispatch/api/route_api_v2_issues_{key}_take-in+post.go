@@ -16,8 +16,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"or a session without the current role, returns 403 TAKE_IN_NOT_PERMITTED. " +
 			"Send tree as the root the daemon reserved. If the parent is under another Legion root, Dispatch refuses with 403 TAKE_IN_NOT_PERMITTED and names both roots. " +
 			"Send expected_parent as the parent you read, or null if there was none. A different parent returns 409 ISSUE_CHANGED. " +
-			"An issue already under the requested parent returns changed: false and writes nothing. " +
-			"A role holder on the issue or an open descendant, or an architect on its old tree, returns 409 TAKE_IN_HELD. " +
+			"If the issue is already under the requested parent and tree, the answer is changed: false and Dispatch writes nothing. " +
+			"The no-op still returns the receipt if the architect changed. " +
+			"A Dispatch claim or role holder on the issue or an open descendant returns 409 TAKE_IN_HELD. " +
+			"An architect holder on the old parent chain also returns 409 TAKE_IN_HELD. " +
 			"Open descendants without include_children return 409 TAKE_IN_CHILDREN. " +
 			"A closed issue or receiving tree returns 409 ISSUE_CLOSED. " +
 			"Send operation as a UUID and Idempotency-Key. block_id names the taking task's plan block, or is empty. " +

@@ -1664,9 +1664,10 @@ export const dispatchToolSpecs = [
       "In other projects, proven agent sessions cannot set Legion work to done, triage, backlog or icebox. " +
       "The project's proven daemon, proven controller and a person keep their rights there. " +
       "In every project, an architect cannot detach Legion work, give it away or use unlink_children on it. " +
-      "Use Legion's take_in to attach work. Moving within one tree requires the proven current architect " +
-      "of both parent chains. A refusal is TREE_MOVE_NOT_PERMITTED. A person or the project's proven " +
-      "controller can move, attach or detach the work. " +
+      "Use Legion's take_in to attach work. Moving a child within one tree requires the proven current " +
+      "architect of both parent chains in the child's project. A person or the project's proven " +
+      "controller can move, attach or detach work. Changing the parent of an issue that will stay a " +
+      "Legion root needs a person or the project's proven controller. A refusal is TREE_MOVE_NOT_PERMITTED. " +
       "include_children and unlink_children tell Dispatch what to do with the open issues under " +
       "the issue. Each goes with status alone, with reason when the status is done, and with " +
       "expected_sequence when it is not, and include_children does not go with unlink_children. " +

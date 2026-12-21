@@ -112,8 +112,8 @@ func takeInDaemonRefusal(key string) error {
 	return errorf(apicode.TakeInNotPermitted, "only %s's proven project daemon can take it into a Legion tree", key)
 }
 
-// The dependency lock fixes the subtree. The issue owner locks fix its statuses and role holders,
-// including those of a closed descendant that another request could otherwise reopen.
+// The dependency lock fixes the subtree. Owner locks keep its claims and role holders stable.
+// The locks include closed descendants because another request could reopen them.
 func (take issueTakeInWrite) decide(ctx context.Context, q queryer, writer issueWriter, issue model.Issue, parent *string, oldChain, descendants []string) (*model.TakeInReceipt, error) {
 	if !writer.provesProjectDaemon(issue.Project) {
 		return nil, takeInDaemonRefusal(issue.Key)
@@ -132,12 +132,12 @@ func (take issueTakeInWrite) decide(ctx context.Context, q queryer, writer issue
 		return nil, errorf(apicode.TakeInNotPermitted,
 			"%s cannot join %s: the reserved tree is %s, but the receiving Legion root is %s", issue.Key, *parent, take.tree, scope.root)
 	}
-	if !scope.architect {
-		return nil, errorf(apicode.TakeInNotPermitted, "session %s does not hold the current architect role on %s's parent chain in the Legion tree", take.session, *parent)
-	}
 	receipt := &model.TakeInReceipt{Operation: take.operation, Session: take.session, BlockID: take.blockID, Tree: scope.root}
 	if stringPointersEqual(issue.Parent, parent) {
 		return receipt, nil
+	}
+	if !scope.architect {
+		return nil, errorf(apicode.TakeInNotPermitted, "session %s does not hold the current architect role on %s's parent chain in the Legion tree", take.session, *parent)
 	}
 	if !stringPointersEqual(issue.Parent, take.expectedParent) {
 		return nil, errorf(apicode.IssueChanged, "%s's parent changed since the take-in read", issue.Key)
@@ -148,6 +148,9 @@ func (take issueTakeInWrite) decide(ctx context.Context, q queryer, writer issue
 	}
 	if closed {
 		return nil, errorf(apicode.IssueClosed, "the receiving Legion tree %s is closed", scope.root)
+	}
+	if issue.Claim != nil {
+		return nil, takeInClaimRefusal(issue.Key, issue.Key, issue.Claim.Actor)
 	}
 	if err := refuseTakeInHolder(ctx, q, writer.callerProject, issue, descendants, oldChain); err != nil {
 		return nil, err
@@ -160,20 +163,32 @@ func (take issueTakeInWrite) decide(ctx context.Context, q queryer, writer issue
 	return receipt, nil
 }
 
+func takeInClaimRefusal(issue, key string, claimant model.Actor) error {
+	return errorf(apicode.TakeInHeld, "%s stays where it is: %s holds the Dispatch claim on %s", issue, claimHolder(claimant, ""), key)
+}
+
 func refuseTakeInHolder(ctx context.Context, q queryer, caller string, issue model.Issue, descendants, ancestors []string) error {
 	var key, role, session, project string
+	var claimant *model.Actor
 	var private bool
 	err := q.QueryRow(ctx, `
-		select h.issue_key, h.role, h.session, i.project_key, p.visibility = 'private'
-		from issue_role_session_holders h
-		join issues i on i.key = h.issue_key
-		join projects p on p.key = i.project_key
-		where h.issue_key = $1
-		   or (h.issue_key = any($2) and i.status <> 'done')
-		   or (h.issue_key = any($3) and h.role = $4)
-		order by h.issue_key, h.role, h.session
+		select h.issue_key, h.role, h.session, h.claimed_by, h.project_key, p.visibility = 'private'
+		from (
+			select h.issue_key, h.role, h.session, null::jsonb as claimed_by, i.project_key
+			from issue_role_session_holders h
+			join issues i on i.key = h.issue_key
+			where h.issue_key = $1
+			   or (h.issue_key = any($2) and i.status <> 'done')
+			   or (h.issue_key = any($3) and h.role = $4)
+			union all
+			select i.key, '', '', i.claimed_by, i.project_key
+			from issues i
+			where i.key = any($2) and i.status <> 'done' and i.claimed_by is not null
+		) h
+		join projects p on p.key = h.project_key
+		order by h.claimed_by is null, h.issue_key, h.role, h.session
 		limit 1
-	`, issue.Key, descendants, ancestors, specWriterArchitectRole).Scan(&key, &role, &session, &project, &private)
+	`, issue.Key, descendants, ancestors, specWriterArchitectRole).Scan(&key, &role, &session, &claimant, &project, &private)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -181,7 +196,10 @@ func refuseTakeInHolder(ctx context.Context, q queryer, caller string, issue mod
 		return fmt.Errorf("read the take-in holders of %s: %w", issue.Key, err)
 	}
 	if !seesAnswerProject(caller, project, private) {
-		return errorf(apicode.TakeInHeld, "%s stays where it is because an issue not visible to this credential has a role holder", issue.Key)
+		return errorf(apicode.TakeInHeld, "%s stays where it is because an issue not visible to this credential has a holder", issue.Key)
+	}
+	if claimant != nil {
+		return takeInClaimRefusal(issue.Key, key, *claimant)
 	}
 	return errorf(apicode.TakeInHeld, "%s stays where it is: %s on %s is held by session %s", issue.Key, role, key, session)
 }

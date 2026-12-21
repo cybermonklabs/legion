@@ -88,7 +88,6 @@ select coalesce((select key from root), ''), exists (
 )`
 
 var childStatusScopeSQL = `with recursive ` + issueChainSQL(statusScopeStart) + statusScopeResult
-var moveScopeSQL = `with recursive ` + issueChainScopeSQL(statusScopeStart, false) + statusScopeResult
 
 type childStatusScope struct {
 	root      string
@@ -100,12 +99,8 @@ func (s childStatusScope) managed() bool {
 }
 
 func readChildStatusScope(ctx context.Context, q queryer, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
-	return readIssueTreeScope(ctx, q, childStatusScopeSQL, key, parent, labels, session)
-}
-
-func readIssueTreeScope(ctx context.Context, q queryer, statement, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
 	var scope childStatusScope
-	if err := q.QueryRow(ctx, statement, key, parent, labels, session, specWriterArchitectRole).Scan(&scope.root, &scope.architect); err != nil {
+	if err := q.QueryRow(ctx, childStatusScopeSQL, key, parent, labels, session, specWriterArchitectRole).Scan(&scope.root, &scope.architect); err != nil {
 		return childStatusScope{}, fmt.Errorf("read the Legion tree authority on %s: %w", key, err)
 	}
 	return scope, nil

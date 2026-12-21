@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const oldTakeInArchitect = "ses-replaced-architect"
@@ -402,6 +403,68 @@ func TestIssueTakeInRefusesWhenTheReceivingRootChanged(t *testing.T) {
 	delete(body, "tree")
 	requireRefused(t, send(t, path, body), http.StatusBadRequest, "INVALID_ISSUE")
 	requireChildStatusUnchanged(t, rig, before, keys...)
+}
+
+func TestIssueTakeInRefusesClaimsPlacedAfterTheDaemonRead(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, false, true)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, root, architectOf(childStatusArchitect))
+	daemon := rig.credential(t, legionDaemonToken)
+	const holder = "ses-dispatch-claim-holder"
+	claimant := rig.provenSession(t, holder)
+	send := issueTakeInKeyedDaemon(t, rig)
+	for _, name := range []string{"issue", "open descendant"} {
+		t.Run(name, func(t *testing.T) {
+			issue := rig.issue(t, nil, "", "todo")
+			held := issue
+			keys := []string{root, issue}
+			if name == "open descendant" {
+				child := rig.issue(t, nil, issue, "todo")
+				held = rig.issue(t, nil, child, "todo")
+				keys = append(keys, child, held)
+			}
+			read := daemon.send(t, http.MethodGet, "/api/v1/issues/"+held, nil)
+			requireTaken(t, "read the issue before the claim", read, http.StatusOK)
+			if issue := decodeBody[model.Issue](t, read); issue.Key != held || issue.Claim != nil {
+				t.Fatalf("initial read of %s: %s, want the unclaimed issue", held, read.Body.String())
+			}
+			body := issueTakeInTestBody(root, nil, root, childStatusArchitect, true)
+			claim := claimant.send(t, http.MethodPost, "/api/v1/issues/"+held+"/claim", map[string]any{})
+			requireTaken(t, "claim the issue after the daemon's read", claim, http.StatusOK)
+			before := childStatusSnapshotOf(t, rig, keys...)
+
+			response := send(t, "/api/v2/issues/"+issue+"/take-in", body)
+			requireRefused(t, response, http.StatusConflict, "TAKE_IN_HELD")
+			refusal := decodeBody[refusalAnswer](t, response)
+			if !strings.Contains(refusal.Error, holder) || !strings.Contains(refusal.Error, held) {
+				t.Errorf("take-in refusal must name the issue %s and its holder %s: %s", held, holder, response.Body.String())
+			}
+			requireChildStatusUnchanged(t, rig, before, keys...)
+		})
+	}
+}
+
+func TestIssueTakeInAlreadyUnderTheParentAnswersAfterArchitectReplacement(t *testing.T) {
+	t.Parallel()
+	rig := newIssueTakeInRig(t, false, true)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, root, architectOf(oldTakeInArchitect))
+	issue := rig.issue(t, nil, "", "todo")
+	path := "/api/v2/issues/" + issue + "/take-in"
+	send := issueTakeInKeyedDaemon(t, rig)
+	body := issueTakeInTestBody(root, nil, root, oldTakeInArchitect, false)
+	first := send(t, path, body)
+	requireTaken(t, "first take-in", first, http.StatusOK)
+	assertIssueTakeInAnswer(t, first, issue, root, root, body, true)
+
+	rig.publishRoles(t, root, architectOf(childStatusArchitect))
+	before := childStatusSnapshotOf(t, rig, root, issue)
+	fresh := issueTakeInTestBody(root, nil, root, oldTakeInArchitect, false)
+	response := send(t, path, fresh)
+	requireTaken(t, "read the no-op receipt after the architect changed", response, http.StatusOK)
+	assertIssueTakeInAnswer(t, response, issue, root, root, fresh, false)
+	requireChildStatusUnchanged(t, rig, before, root, issue)
 }
 
 func issueTakeInTestBody(parent string, expected any, tree, session string, include bool) map[string]any {
