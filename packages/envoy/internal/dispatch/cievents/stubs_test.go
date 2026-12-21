@@ -138,6 +138,25 @@ func TestStoringAnAttemptDeletesTheRunsAttemptZeroStub(t *testing.T) {
 	}
 }
 
+// A delivery of a later attempt keeps a lower attempt's stub, need 7's read of a missing attempt:
+// the run holds fewer than maxAttempts attempts, so none is below the newest it keeps, and attempt
+// 1 is not read again. Mutant: every attempt below the lowest stored one deleted (the stub gone;
+// fails).
+func TestStoringAnAttemptKeepsALowerAttemptsStub(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	var seq sequence
+	sha := strings.Repeat("e", 40)
+	applyEach(t, pool, failedRead(t, contracts.GithubWorkflowRun, 9300, 1, sha, 404, stamp(10), seq.take()))
+	if got := attemptHeld(t, pool, 9300, 1); !got.stub || !got.gone {
+		t.Fatalf("need 7's 404 left %+v at attempt 1, want a gone stub", got)
+	}
+	applyEach(t, pool, newTestAttempt(9300, 2, 9390, sha, stamp(1)).delivery(t, seq.take()))
+	if got := attemptHeld(t, pool, 9300, 1); !got.held || !got.stub || !got.gone {
+		t.Errorf("after attempt 2's delivery run 9300 holds %+v at attempt 1, want its gone stub kept", got)
+	}
+}
+
 // A suite GitHub answers 404 to is gone, and its names read the gone gap; a check_suite delivery of
 // it then clears gone, and the gap with it. A run answered 404 and then answered 200 by the backfill
 // is the same. Mutant: gone kept on a delivery (the names stay gapped; fails).
