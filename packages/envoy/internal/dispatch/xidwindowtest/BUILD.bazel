@@ -119,10 +119,10 @@ go_test_part(
     tags = ["exclusive"],
 )
 
-# The quota rows, alone (exclusive) and without the race detector. They start a child under a CPU
-# quota through `sudo -n systemd-run` with the runner's python3, and sudo runs in no user
-# namespace, which the sandbox is, so they run outside it and on every run. They read no
-# database.
+# The quota rows need a runner systemd manager that can create a real CPU cgroup and start
+# the runner's python3 in it. They try `systemd-run --user --scope`, then `sudo -n systemd-run`;
+# the sandbox has no delegated CPU cgroup and cannot elevate through sudo. The rows run alone
+# (exclusive), without the race detector or a database.
 go_test_part(
     name = "xidwindowtest_quota_test",
     of = "xidwindowtest_test",
