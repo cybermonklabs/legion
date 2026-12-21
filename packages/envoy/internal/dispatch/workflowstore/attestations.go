@@ -99,20 +99,17 @@ func (attestation Attestation) Record() model.AttestationRecord {
 }
 
 // AttestationID preserves the key of every record without a pull request. Escaping each block
-// ID separately keeps delimiters inside those IDs from changing the key.
+// ID separately keeps delimiters inside those IDs from changing the key. A named pull request
+// appends its lowercase repository and its number.
 func AttestationID(issue string, generation int64, task, attester string, place int, taskBlockID, attesterBlockID string, pull *StepPullRequest) string {
 	id := fmt.Sprintf("%s/%d/%s/%s/%d", issue, generation, task, attester, place)
 	if taskBlockID != "" || attesterBlockID != "" {
 		id += "/task:" + url.PathEscape(taskBlockID) + "/attester:" + url.PathEscape(attesterBlockID)
 	}
 	if pull != nil {
-		id = withAttestationPull(id, strings.ToLower(pull.Repo), pull.Number)
+		id += "/" + strings.ToLower(pull.Repo) + "/" + strconv.Itoa(pull.Number)
 	}
 	return id
-}
-
-func withAttestationPull(id, repo string, number int) string {
-	return id + "/" + repo + "/" + strconv.Itoa(number)
 }
 
 // PutAttestation writes one attestation inside the caller's transaction and answers it as it
@@ -324,17 +321,16 @@ func (write AttestationWrite) attributes() (string, []attribute, error) {
 	}
 	number(AttributeGeneration, write.Generation)
 	text(AttributeTask, write.Task)
-	id := AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, nil)
-	if pull := write.PullRequest; pull != nil {
-		if pull.Number < 1 {
-			return "", nil, refusal(ErrAttestationInput, "pull_request %d is not positive", pull.Number)
+	var pull *StepPullRequest
+	if write.PullRequest != nil {
+		if write.PullRequest.Number < 1 {
+			return "", nil, refusal(ErrAttestationInput, "pull_request %d is not positive", write.PullRequest.Number)
 		}
-		if _, _, err := refs.SplitGitHubRepo(pull.Repo); err != nil {
-			return "", nil, refusal(ErrAttestationInput, "repo %q is not the repository of a pull request: %v", pull.Repo, err)
+		if _, _, err := refs.SplitGitHubRepo(write.PullRequest.Repo); err != nil {
+			return "", nil, refusal(ErrAttestationInput, "repo %q is not the repository of a pull request: %v", write.PullRequest.Repo, err)
 		}
-		repo := strings.ToLower(pull.Repo)
-		id = withAttestationPull(id, repo, pull.Number)
-		text(AttributeRepo, repo)
+		pull = &StepPullRequest{Repo: strings.ToLower(write.PullRequest.Repo), Number: write.PullRequest.Number}
+		text(AttributeRepo, pull.Repo)
 		number(AttributePullRequest, int64(pull.Number))
 	}
 	text(AttributeAttester, write.Attester)
@@ -352,7 +348,7 @@ func (write AttestationWrite) attributes() (string, []attribute, error) {
 	text(AttributeReadHead, write.ReadHead)
 	text(AttributeVerdict, write.Verdict)
 	text(AttributeReport, report)
-	return id, stated, nil
+	return AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, pull), stated, nil
 }
 
 // attestationAttributes is the node row's attributes as an attestation reads them.
