@@ -26,37 +26,40 @@ import (
 // line of the driver's user agents (P5: loadgen-issue-reads/<variant>) inside the window by the
 // server's own time, elapsed_ms, and writes issue-reads-report.json and ISSUE-READS.md beside them.
 //
-// Its rows, each with its count, its p50, p95 and p99 by nearest rank, its 5xx count and its
-// largest wire bytes (the lines' bytes field, gzip where the client asked):
-//   - each route, all its lines: p95 at most 300 ms, p99 at most 1,000 ms, and its 5xx at most
-//     1 in 1,000 of its requests (R1), but legacyProjectList, whose route, variant and form rows
-//     are reported and judged only within its family, the Documents family;
+// Its rows, each with its count, its p50, p95 and p99 by nearest rank (⌈p/100 × n⌉), its 5xx count
+// and its largest wire bytes (the lines' bytes field, gzip where the client asked). Only the rows
+// c-limits names are judged, with no minimum count of requests:
+//   - each route as the access log names it, all its lines: p95 at most 300 ms, p99 at most
+//     1,000 ms, and its 5xx at most 1 in 1,000 of its requests (R1), but legacyProjectList, whose
+//     route, variant and form rows are reported and judged only within its family, the Documents
+//     family;
 //   - the Documents family (documentsFamilyRoutes), all the lines of its routes, downloads among
 //     them, at the same limits, with each of its routes' count of lines;
-//   - each variant, its lines but its downloads, at the same limits; the boot read's p99 also at
-//     most 50 ms (R3); every status below 500 other than the variant's expected one fails;
-//   - on the head's lines, which name the form each read was read in (read_shape), each form of a
-//     variant that was read in more than one, at the same limits, so a slow form hidden among fast
-//     lines of its path fails though the path's whole p99 passes; and each variant whose query is
-//     fixed held to the read_shape its query reads as (the boot read's exclude=artifacts alone);
-//   - the downloads (a version read in its download=true form, and every version of a file or an
-//     image) in a row of their own, at the same limits: the copy's file store is a local
-//     S3-compatible server in the Job's pod (dispatch://INFRA-7290/comment/929d3773-10d8-4a7b-b42a-ecbd5970eaa4);
-//   - each cohort issue: at least 30 v1 issue reads, and the p99 of its v1 issue reads and of all
-//     its reads at most 1,000 ms (P2);
-//   - each variant's requests: an achieved rate more than 5% under the offered one fails, as does a
-//     sent request with no access line, and a variant with a rate that received no request.
+//   - each of R1's 20 largest issues, the cohort's first largestJudged issues: the p99 of its v1
+//     issue reads and of all its reads at most 1,000 ms (P2);
+//   - the boot read's variant, at p95 300 ms and p99 50 ms (R3, check c-boot-read).
+//
+// These rows are printed as figures and judged on no limit: each other variant, its lines but its
+// downloads; on the head's lines, which name the form each read was read in (read_shape), each form
+// of a variant read in more than one; the downloads (a version read in its download=true form, and
+// every version of a file or an image; the copy's file store is a local S3-compatible server in the
+// Job's pod, dispatch://INFRA-7290/comment/929d3773-10d8-4a7b-b42a-ecbd5970eaa4); and each cohort
+// issue after the first largestJudged.
+//
+// The run itself is judged too: every status below 500 other than a variant's expected one fails;
+// each variant whose query is fixed is held to the read_shape its query reads as (the boot read's
+// exclude=artifacts alone); an achieved rate more than 5% under the offered one fails, as does a
+// sent request with no access line, and a variant with a rate that received no request.
 //
 // At a head that carries the backlink count, the step's log also says what the count's fill did
 // (reportFill): the definition the process holds, the passes its fill runs at once and the time
 // that definition's fill ended. With -fill the step is the fill window, from the server's start
 // with no stored counts until the fill ended: its lines are judged as every window's, the report
 // gives the passes and the time the fill ended, and the fill verdict fails where that end does not
-// lie inside the window. The fill window's length is the fill's, which no run chooses, so it asks
-// no cohort issue for 30 reads and fails no variant that its rate expected less than one request
-// of in it; each such verdict passes and still gives the count, the minimum or the expected
-// requests. Without -fill, a step whose log holds the fill's end is a window after the fill, and
-// the fill verdict fails where that window started before the fill ended.
+// lie inside the window. The fill window's length is the fill's, which no run chooses, so it fails
+// no variant that its rate expected less than one request of in it; that verdict passes and still
+// gives the expected requests. Without -fill, a step whose log holds the fill's end is a window
+// after the fill, and the fill verdict fails where that window started before the fill ended.
 //
 // The exit status is non-zero on any limit missed.
 
@@ -69,6 +72,10 @@ const (
 	limitRateShort  = 0.05
 	bootVariant     = "v2-boot-read"
 	v1IssueVariant  = "v1-issue-read"
+	// largestJudged is how many of the cohort's issues the report judges: R1's 20 largest, the
+	// cohort's first issues (issue_reads_rates.go's cohort puts the ranking's issues first, then
+	// each dimension's largest issue and the named issues, whose rows are figures).
+	largestJudged = 20
 )
 
 // legacyProjectList is the one route the report judges otherwise: R1 judges the legacy list that
@@ -215,6 +222,9 @@ type reportRow struct {
 	// JudgedWith is the subject whose verdicts judge the row's lines in its stead, family Documents
 	// for the rows of legacyProjectList; "" for a row judged by its own verdicts.
 	JudgedWith string `json:"judged_with,omitempty"`
+	// Figure is whether the row is printed as figures and judged on no limit: a variant's row but
+	// the boot read's, a form's, the downloads' and a cohort issue's after the first largestJudged.
+	Figure bool `json:"figure,omitempty"`
 	// Members are a family row's routes, each with its count of lines; nil on any other row.
 	Members map[string]int `json:"members,omitempty"`
 }
@@ -581,9 +591,9 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fi
 		}
 	}
 	// judge holds a row to the latency limits and judge5xx to the 5xx limit; a row whose lines
-	// another subject judges in its stead (JudgedWith) gets neither verdict.
+	// another subject judges in its stead (JudgedWith), or a row of figures, gets neither verdict.
 	judge := func(row reportRow, subject string, p99Limit int) {
-		if row.Count == 0 || row.JudgedWith != "" {
+		if row.Count == 0 || row.JudgedWith != "" || row.Figure {
 			return
 		}
 		verdict(row.P95 <= limitP95Ms, "p95", subject, "%d ms over %d requests, limit %d ms", row.P95, row.Count, limitP95Ms)
@@ -699,6 +709,7 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fi
 			row := newReportRow("variant", d.Name, l)
 			row.Window = window
 			row.JudgedWith = judgedWith
+			row.Figure = d.Name != bootVariant
 			out.Rows = append(out.Rows, row)
 			limit := limitP99Ms
 			if d.Name == bootVariant {
@@ -726,6 +737,7 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fi
 			for _, shape := range slices.Sorted(maps.Keys(forms[d.Name])) {
 				row := newReportRow("form", d.Name+" "+shape, forms[d.Name][shape])
 				row.JudgedWith = judgedWith
+				row.Figure = true
 				out.Rows = append(out.Rows, row)
 				limit := limitP99Ms
 				if d.Name == bootVariant {
@@ -755,18 +767,17 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine, fill fillLog, fi
 	}
 	if downloads.times != nil {
 		row := newReportRow("download", "downloads", downloads)
+		row.Figure = true
 		out.Rows = append(out.Rows, row)
-		judge(row, "downloads", limitP99Ms)
 	}
-	for _, key := range in.workload.Cohort {
+	for i, key := range in.workload.Cohort {
 		v1, all := newReportRow("cohort-v1", key, cohortV1[key]), newReportRow("cohort-all", key, cohortAll[key])
+		v1.Figure, all.Figure = i >= largestJudged, i >= largestJudged
 		out.Rows = append(out.Rows, v1, all)
-		subject := "cohort " + key
-		if fillWindow {
-			verdict(true, "cohort-reads", subject, "%d v1 issue reads; the fill window's length is the fill's, so it asks no minimum of %d", v1.Count, cohortMinReads)
-		} else {
-			verdict(v1.Count >= cohortMinReads, "cohort-reads", subject, "%d v1 issue reads, at least %d", v1.Count, cohortMinReads)
+		if i >= largestJudged {
+			continue
 		}
+		subject := "cohort " + key
 		if v1.Count > 0 {
 			verdict(v1.P99 <= limitP99Ms, "cohort-p99", subject, "v1 issue reads p99 %d ms over %d, limit %d ms", v1.P99, v1.Count, limitP99Ms)
 		}
@@ -848,6 +859,9 @@ func issueReadsMarkdown(rep issueReadsReportFile) string {
 			name := r.Name
 			if r.JudgedWith != "" {
 				name += " (judged only with " + r.JudgedWith + ")"
+			}
+			if r.Figure {
+				name += " (figures only)"
 			}
 			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d | %d | %s |\n", strings.ReplaceAll(name, "|", "\\|"), r.Count, r.P50, r.P95, r.P99, r.Count5xx, r.MaxBytes, strings.Join(statuses, " "))
 		}

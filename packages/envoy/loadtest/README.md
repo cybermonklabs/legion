@@ -3051,8 +3051,10 @@ delivery latency. So is `live.live_frame_ms_from_write_response`, and
 `(commit rows not read)`, and the step fails (Run one step, above). A step with no write in the
 window reads no rows: nothing depends on them.
 
-Every percentile in the harness is the lower nearest rank: the value at index
-⌊p/100 × (n − 1)⌋ of the sorted values.
+The step tables' percentiles (`sample.go`'s `pct`) are the value at index ⌊p/100 × (n − 1)⌋ of
+the sorted values. The issue-read report's (`issue-reads-report`, `nearestRank` in
+`server_latency.go`), which c-shaped's rule matches, are the nearest rank: the value at rank
+⌈p/100 × n⌉.
 
 ## The step directory
 
@@ -4074,12 +4076,16 @@ pass; each recorded miss's target is read once and must answer its status. `form
 `choices` the driver reads and every target's times, which the pass also prints.
 
 `issue-reads-report` judges the driver's lines (each variant's user agent) inside the window by
-`elapsed_ms`, the nearest-rank p50, p95 and p99 of each route, each variant and, on the head's
-lines, which name their form (`read_shape`), each form of a variant read in more than one: p95 at
-most 300 ms and p99 at most 1,000 ms everywhere, the boot read's p99 at most 50 ms, each route's
-5xx at most 1 in 1,000 of its requests, no status below 500 but the variant's expected one, an
-achieved rate at most 5% under the offered one, an access line for every sent request, and each
-cohort issue's 30 v1 issue reads at least, its v1 reads' and all its reads' p99 at most 1,000 ms.
+`elapsed_ms`, with no minimum count of requests, on the rows c-limits names: each route as the
+access log names it, at p95 at most 300 ms, p99 at most 1,000 ms and 5xx at most 1 in 1,000 of
+its requests; the boot read's variant, at p95 300 ms and p99 50 ms (c-boot-read); and each of
+R1's 20 largest issues, the cohort's first 20 (the ranking's issues), at a p99 of its v1 reads and
+of all its reads of at most 1,000 ms. Every other variant, each form of a variant read in more than
+one on the head's lines (which name their form, `read_shape`), the downloads and each cohort issue
+after the 20th are rows of figures: count, nearest-rank p50, p95 and p99, 5xx count and largest
+wire bytes, marked `(figures only)`, with no verdict. The run's own verdicts stay: no status
+below 500 but the variant's expected one, an achieved rate at most 5% under the offered one, and
+an access line for every sent request.
 The Documents family, every route of an artifact read the workload drives (each route of
 `issueReadVariants` whose pattern holds `/artifacts`), is a row of its own over all the lines of
 its routes, downloads among them, held to the same p95, p99 and 5xx limits, and the row names each
@@ -4094,7 +4100,7 @@ Each row gives its largest wire bytes, the largest `bytes` field of its lines: t
 server wrote on the wire, gzip where the client asked for it.
 A variant whose query is fixed (the daemon's boot and children reads) is held on the head's lines
 to the read_shape its query reads as. The downloads (a version read's `download=true` form, and
-every version of a file or an image) are a row of their own, and the report says the copy's file
+every version of a file or an image) are a row of figures of their own, and the report says the copy's file
 store is a local S3-compatible server (the architect's decision,
 dispatch://INFRA-7290/comment/929d3773-10d8-4a7b-b42a-ecbd5970eaa4). It writes
 `issue-reads-report.json` and `ISSUE-READS.md` into the step directory, prints one verdict line

@@ -381,29 +381,29 @@ func checksOn(rep issueReadsReportFile, subject string) (checks, failing []strin
 
 // TestTheAccessReportJudgesEachLimit holds the report (plan task 6 step 4) to each limit, each row
 // judged by the report's exit verdict over a step directory of the stack's own lines
-// (access-stack.log's lines of each variant, at the base's line format or the head's): p95 300 ms
-// passes and 301 fails; p99 1,000 passes and 1,001 fails; 1 5xx in 1,000 requests of a route
-// passes and 2 fail; a 404, or any status below 500 other than the variant's expected one,
+// (access-stack.log's lines of each variant, at the base's line format or the head's): a route's
+// p95 300 ms passes and 301 fails; p99 1,000 passes and 1,001 fails; 1 5xx in 1,000 requests of a
+// route passes and 2 fail; a 404, or any status below 500 other than the variant's expected one,
 // fails; an achieved rate more than 5% under the offered rate fails and 5% under passes; a sent
-// request with no access line fails; a cohort issue's p99 of 1,001 fails among a variant whose own
-// p99 passes, and one with fewer than 30 v1 issue reads fails; the boot read's p99 of 51 fails
-// and 50 passes; interleaved boot and children lines of one route, of different times, are judged
-// apart in the base's format, by user agent, and in the head's, by user agent with the read_shape
-// cross-check, and pass; a head line whose user agent names the boot read with another read_shape
-// fails; many fast plain v2 artifact rows beside include=text rows whose p99 is 1,001 ms fail on
-// the head's lines, judged by read_shape apart, while the path's whole p99 passes, and pass on the
-// base's, which cannot tell the two apart; download lines are a row of their own beside the
-// file store's sentence; GET /api/v1/projects/{key}/artifacts at p95 5,500 ms among fast lines of
-// the Documents family passes, its rows reported and judged only with the family, and fails the
+// request with no access line fails; one of the 20 largest issues' p99 of 1,001 fails among a
+// variant whose own p99 passes, a cohort issue after the 20th fails no limit at that p99, and no
+// cohort issue needs a minimum of reads; the boot read's p99 of 51 fails and 50 passes; a slow
+// variant under a route whose own row passes is printed as figures and fails no limit; interleaved
+// boot and children lines of one route, of different times, are judged apart in the base's
+// format, by user agent, and in the head's, by user agent with the read_shape cross-check, and
+// pass; a head line whose user agent names the boot read with another read_shape fails; a slow
+// include=text form among many fast plain v2 artifact rows is printed as figures and fails no
+// limit; download lines are a row of figures beside the file store's sentence, and their route
+// still holds them; GET /api/v1/projects/{key}/artifacts at p95 5,500 ms among fast lines of the
+// Documents family passes, its rows reported and judged only with the family, and fails the
 // family's p95 among too few; the paged v2 project list and a route outside the family keep their
 // own limits; 2 5xx in 1,000 lines of the family fail and 1 passes; and each row's largest wire
 // bytes is the largest bytes field of its lines. The fill window (-fill) gives its fill's passes and
 // the time its fill ended, by the log's lines of the definition the process holds, and its lines
 // are judged by the same limits; it fails where the fill did not end in it or ended before it, and
-// where the definition that ended is not the one the process holds; it asks no cohort issue for 30
-// reads and fails no variant its rate expected less than one request of; a window after the fill
-// passes where the fill ended before its start and fails where it ended after. A failing row's
-// report names the check it fails.
+// where the definition that ended is not the one the process holds; it fails no variant its rate
+// expected less than one request of; a window after the fill passes where the fill ended before
+// its start and fails where it ended after. A failing row's report names the check it fails.
 func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 	base, head := reportTemplates(t)
 	const (
@@ -481,7 +481,7 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 	rows := []row{
 		{name: "p95 of 300 ms passes", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 949, elapsed: 10}, {variant: "v1-issue-summary", path: summary, n: 51, elapsed: 300}}},
 		{name: "p95 of 301 ms fails", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 949, elapsed: 10}, {variant: "v1-issue-summary", path: summary, n: 51, elapsed: 301}},
-			fails: "p95", subject: "variant v1-issue-summary"},
+			fails: "p95", subject: "route GET /api/v1/issues/{key}/summary"},
 		{name: "p99 of 1,000 ms passes", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 989, elapsed: 10}, {variant: "v1-issue-summary", path: summary, n: 11, elapsed: 1000}}},
 		{name: "p99 of 1,001 ms fails", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 989, elapsed: 10}, {variant: "v1-issue-summary", path: summary, n: 11, elapsed: 1001}},
 			fails: "p99", subject: "route GET /api/v1/issues/{key}/summary"},
@@ -529,9 +529,38 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 		{name: "a cohort issue's p99 of 1,000 ms passes", cohort: []string{"PRJA-1"}, gens: []gen{
 			{variant: "v1-issue-read", path: issue2, n: 1000, elapsed: 10},
 			{variant: "v1-issue-read", path: issue1, n: 98, elapsed: 10}, {variant: "v1-issue-read", path: issue1, n: 2, elapsed: 1000}}},
-		{name: "a cohort issue of 29 v1 issue reads fails", cohort: []string{"PRJA-1"}, gens: []gen{{variant: "v1-issue-read", path: issue1, n: 29, elapsed: 10}},
-			fails: "cohort-reads", subject: "cohort PRJA-1"},
-		{name: "a cohort issue of 30 v1 issue reads passes", cohort: []string{"PRJA-1"}, gens: []gen{{variant: "v1-issue-read", path: issue1, n: 30, elapsed: 10}}},
+		{name: "a cohort issue of 29 v1 issue reads passes: no row needs a minimum of reads", cohort: []string{"PRJA-1"}, gens: []gen{{variant: "v1-issue-read", path: issue1, n: 29, elapsed: 10}},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				if checks, _ := checksOn(rep, "cohort PRJA-1"); !slices.Equal(checks, []string{"cohort-p99", "cohort-p99"}) {
+					t.Errorf("the cohort issue's verdicts are %v, want its two p99 verdicts alone", checks)
+				}
+			}},
+		{name: "a cohort issue after the 20th at p99 1,001 ms is printed as figures and fails no limit",
+			cohort: []string{"PRJB-1", "PRJB-2", "PRJB-3", "PRJB-4", "PRJB-5", "PRJB-6", "PRJB-7", "PRJB-8", "PRJB-9", "PRJB-10",
+				"PRJB-11", "PRJB-12", "PRJB-13", "PRJB-14", "PRJB-15", "PRJB-16", "PRJB-17", "PRJB-18", "PRJB-19", "PRJB-20", "PRJA-1"},
+			gens: []gen{
+				{variant: "v1-issue-read", path: issue2, n: 1000, elapsed: 10},
+				{variant: "v1-issue-read", path: issue1, n: 98, elapsed: 10}, {variant: "v1-issue-read", path: issue1, n: 2, elapsed: 1001}},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				if r, _ := reportRowNamed(rep, "cohort-v1", "PRJA-1"); r.P99 != 1001 || !r.Figure {
+					t.Errorf("the 21st cohort issue's row: p99 %d, figures only %t: want 1001, printed as figures", r.P99, r.Figure)
+				}
+				if checks, _ := checksOn(rep, "cohort PRJA-1"); len(checks) > 0 {
+					t.Errorf("the 21st cohort issue holds the verdicts %v, want none", checks)
+				}
+			}},
+		{name: "a slow variant under a route whose own row passes is printed as figures and fails no limit",
+			gens: []gen{{variant: "v2-boot-read", path: v2issue, n: 980, elapsed: 5}, {variant: "v2-children-read", path: v2issue, n: 20, elapsed: 400}},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				c, _ := reportRowNamed(rep, "variant", "v2-children-read")
+				r, _ := reportRowNamed(rep, "route", "GET /api/v2/issues/{key}")
+				if c.P95 != 400 || !c.Figure || r.P95 > limitP95Ms {
+					t.Errorf("the children read's row: p95 %d, figures only %t; the route's p95 %d: want 400 printed as figures, the route passing", c.P95, c.Figure, r.P95)
+				}
+				if checks, _ := checksOn(rep, "variant v2-children-read"); !slices.Equal(checks, []string{"status", "rate", "lines"}) {
+					t.Errorf("the children read holds the verdicts %v, want its status, rate and lines alone", checks)
+				}
+			}},
 		{name: "the boot read's p99 of 51 ms fails", gens: []gen{{variant: "v2-boot-read", path: v2issue, n: 98, elapsed: 5}, {variant: "v2-boot-read", path: v2issue, n: 2, elapsed: 51}},
 			fails: "p99", subject: "variant v2-boot-read"},
 		{name: "the boot read's p99 of 50 ms passes", gens: []gen{{variant: "v2-boot-read", path: v2issue, n: 98, elapsed: 5}, {variant: "v2-boot-read", path: v2issue, n: 2, elapsed: 50}}},
@@ -557,30 +586,30 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 		{name: "a head line whose user agent names the boot read with another read_shape fails", head: true,
 			gens:  []gen{{variant: "v2-boot-read", shape: boot, path: v2issue, n: 199, elapsed: 5}, {variant: "v2-boot-read", shape: children, path: v2issue, n: 1, elapsed: 5}},
 			fails: "read_shape", subject: "variant v2-boot-read"},
-		{name: "a slow include=text form among fast plain rows of one path fails on the head's lines", head: true,
-			gens:  []gen{{variant: "v2-artifact", path: v2row, n: 1000, elapsed: 5}, {variant: "v2-artifact", shape: "include=text", path: v2row, n: 98, elapsed: 5}, {variant: "v2-artifact", shape: "include=text", path: v2row, n: 2, elapsed: 1001}},
-			fails: "p99", subject: "form v2-artifact include=text",
+		{name: "a slow include=text form among fast plain rows of one path is printed as figures and fails no limit", head: true,
+			gens: []gen{{variant: "v2-artifact", path: v2row, n: 1000, elapsed: 5}, {variant: "v2-artifact", shape: "include=text", path: v2row, n: 98, elapsed: 5}, {variant: "v2-artifact", shape: "include=text", path: v2row, n: 2, elapsed: 1001}},
 			check: func(t *testing.T, rep issueReadsReportFile) {
 				r, _ := reportRowNamed(rep, "route", "GET /api/v2/artifacts/{id}")
-				v, _ := reportRowNamed(rep, "variant", "v2-artifact")
-				if r.Count != 1100 || r.P99 > limitP99Ms || v.P99 > limitP99Ms {
-					t.Errorf("the path's %d lines p99 %d, the variant's p99 %d: want the whole path's p99 to pass", r.Count, r.P99, v.P99)
+				f, _ := reportRowNamed(rep, "form", "v2-artifact include=text")
+				if r.Count != 1100 || r.P99 > limitP99Ms || f.P99 != 1001 || !f.Figure {
+					t.Errorf("the path's %d lines p99 %d; the form's p99 %d, figures only %t: want the path to pass and the form's 1001 printed as figures", r.Count, r.P99, f.P99, f.Figure)
 				}
-				for _, verdict := range rep.Verdicts {
-					if !verdict.Pass && verdict.Subject != "form v2-artifact include=text" {
-						t.Errorf("a verdict other than the slow form's fails: %s", verdict)
-					}
+				if checks, _ := checksOn(rep, "form v2-artifact include=text"); len(checks) > 0 {
+					t.Errorf("the form holds the verdicts %v, want none", checks)
 				}
 			}},
 		{name: "the same lines at the base, which names no form, pass", gens: []gen{{variant: "v2-artifact", path: v2row, n: 1098, elapsed: 5}, {variant: "v2-artifact", path: v2row, n: 2, elapsed: 1001}}},
 		{name: "download lines are a row of their own", head: true,
 			gens:  []gen{{variant: "v1-artifact-version", path: download, n: 100, elapsed: 900}, {variant: "v1-artifact-version", shape: "blocks=true", path: "/api/v1/artifacts/00000000-0000-4000-8000-000000000001/versions/2", n: 100, elapsed: 5}},
-			fails: "p95", subject: "downloads",
+			fails: "p95", subject: "route GET /api/v1/artifacts/{id}/versions/{number}",
 			check: func(t *testing.T, rep issueReadsReportFile) {
 				d, _ := reportRowNamed(rep, "download", "downloads")
 				v, _ := reportRowNamed(rep, "variant", "v1-artifact-version")
-				if d.Count != 100 || v.Count != 100 || v.P99 != 5 {
-					t.Errorf("downloads %d lines, the variant's other lines %d at p99 %d: want the file's 100 versions apart from the document's 100", d.Count, v.Count, v.P99)
+				if d.Count != 100 || !d.Figure || v.Count != 100 || v.P99 != 5 {
+					t.Errorf("downloads %d lines (figures only %t), the variant's other lines %d at p99 %d: want the file's 100 versions, printed as figures, apart from the document's 100", d.Count, d.Figure, v.Count, v.P99)
+				}
+				if checks, _ := checksOn(rep, "downloads"); len(checks) > 0 {
+					t.Errorf("the downloads row holds the verdicts %v, want none", checks)
 				}
 				if !strings.Contains(rep.FileStore, "local S3-compatible server") {
 					t.Errorf("the report's file store sentence is %q", rep.FileStore)
@@ -736,7 +765,7 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 			backlink: []string{registered(other), ended("2026-12-03T12:00:00.020Z", other), registered(definition)},
 			gens:     []gen{{variant: "v2-boot-read", path: v2issue, n: 100, elapsed: 5}},
 			fails:    "fill", subject: fillSubject},
-		{name: "the fill window asks no cohort issue for 30 reads and fails no variant its rate expected less than one request of", fill: true,
+		{name: "the fill window fails no variant its rate expected less than one request of", fill: true,
 			cohort:   []string{"PRJA-1"},
 			backlink: []string{registered(definition), ended("2026-12-03T12:00:00.003Z", definition)},
 			gens:     []gen{{variant: "v1-issue-read", path: issue1, n: 5, elapsed: 10}},
@@ -744,7 +773,6 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 			rates:    map[string]float64{"v1-issue-steps": 0.0001},
 			check: func(t *testing.T, rep issueReadsReportFile) {
 				for _, want := range []struct{ check, subject, detail string }{
-					{"cohort-reads", "cohort PRJA-1", "5 v1 issue reads; the fill window's length is the fill's, so it asks no minimum of 30"},
 					{"rate", "variant v1-issue-steps", "a rate of 0.0001/s expects 0.18 requests in the fill window's 30m0s, and none was offered"},
 				} {
 					if !slices.ContainsFunc(rep.Verdicts, func(v reportVerdict) bool {
