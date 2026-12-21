@@ -6,10 +6,10 @@ It must fail TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying:
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -481,9 +481,9 @@
+@@ -593,9 +593,9 @@
  	alerted := false
  	for {
- 		seq, replaced, err := install(ctx, o.h, f, o.mailboxes, version, budget)
+ 		seq, replaced, err := install(ctx, o.h, o.log, f, o.mailboxes, version, budget)
 -		if !refusedForRoom(err) {
 -			return seq, replaced, err
 -		}

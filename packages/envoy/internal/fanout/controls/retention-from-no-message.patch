@@ -5,7 +5,7 @@ It must fail TestRetentionIsDecidedByTheFirstSequenceAndNeverByANoMessageRead:
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -243,6 +243,11 @@
+@@ -271,6 +271,11 @@
  		restored = true
  		rec.Restores = append(rec.Restores, link)
  	}
@@ -15,5 +15,5 @@ It must fail TestRetentionIsDecidedByTheFirstSequenceAndNeverByANoMessageRead:
 +		floor = max(floor, tail.LastSequence)
 +	}
  	if rec.After.Seq < floor {
- 		rec.Gaps = append(rec.Gaps, Marker{Kind: native.GapKindRetention, Gap: protocol.Position{StreamID: source.Identity, Seq: rec.After.Seq + 1}})
+ 		rec.Gaps = append(rec.Gaps, retentionGap(source.Identity, rec.After.Seq+1))
  		rec.After.Seq = floor

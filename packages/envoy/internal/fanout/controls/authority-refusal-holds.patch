@@ -1,19 +1,21 @@
 Control authority-refusal-holds of fanout-v-bench-fence: an authority change or pass record the
-copy fence refuses is a plain error of the pass, as a refused retirement request is not, so a
-former owner of partition 0 whose pass comes after a later term's copy fence keeps controlHeld
-and goes on instead of stopping, against the delivery-promise model's writerPass.
+copy fence refuses, once the owner's read of the fence finds another version there, is a plain
+error of the pass, as a refused retirement request is not, so a former owner of partition 0 whose
+pass comes after a later term's copy fence keeps controlHeld and goes on instead of stopping,
+against the delivery-promise model's writerPass.
 It must fail TestAFormerOwnersAuthorityPassTheCopyFenceRefusesStopsIt:
   go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAFormerOwnersAuthorityPassTheCopyFenceRefusesStopsIt$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -833,7 +833,8 @@
- 	fence := copyFenceOf(o.cfg.Partition)
- 	fence.Seq = o.record.CopyFenceSeq
- 	seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
--	if errors.Is(err, bus.ErrWrongLastSequence) {
-+	// Control authority-refusal-holds: only a refused retirement request stops the owner.
-+	if errors.Is(err, bus.ErrWrongLastSequence) && subject == native.RetirementRequestSubject(uint64(o.cfg.Partition)) {
- 		err = o.stopLocked(ErrFenceRefused, err)
- 	}
- 	return fence, true, seq, err
+@@ -881,6 +881,10 @@
+ 			return fence, true, 0, fmt.Errorf("store: %w: %w", ErrWriteUnavailable, keyUnavailable(o.log, fence.Stream, fence.Subject, readErr))
+ 		case readErr != nil:
+ 			return fence, true, 0, fmt.Errorf("store: %w: the stream answered %w, and the copy fence's read failed: %w", ErrWriteUnavailable, err, readErr)
++		case !o.holdsCopyFenceLocked(read, fence) && subject != native.RetirementRequestSubject(uint64(o.cfg.Partition)):
++			// Control authority-refusal-holds: only a refused retirement request stops the owner; an
++			// authority record or pass record the fence refuses is a plain error of the pass.
++			return fence, true, 0, err
+ 		case !o.holdsCopyFenceLocked(read, fence):
+ 			return fence, true, 0, o.stopLocked(ErrFenceRefused, err)
+ 		case attempt == maxAttempts:

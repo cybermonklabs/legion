@@ -5,31 +5,32 @@ It must fail TestEveryFanoutWriteKindHasItsIdFormAndCondition, its copy-fence an
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -5,7 +5,9 @@
- 	"encoding/json"
+@@ -6,7 +6,9 @@
  	"errors"
  	"fmt"
+ 	"log/slog"
 +	"strconv"
  
 +	"github.com/nats-io/nats.go"
  	"github.com/nats-io/nats.go/jetstream"
  
  	"github.com/sjawhar/envoy/internal/bus"
-@@ -76,7 +78,16 @@
+@@ -82,8 +84,17 @@
  		if err != nil {
  			return 0, 0, err
  		}
--		seq, err := h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", version.FenceSeq)
 +		// Control derived-msg-id: a fence version carries a Nats-Msg-Id derived from what it names.
-+		header := nats.Header{}
-+		header.Set(jetstream.MsgIDHeader, fmt.Sprintf("envoy-fanout-fence:%s:%d:%d", f.Subject, version.Term, version.FenceSeq))
-+		header.Set(jetstream.ExpectedStreamHeader, f.Stream)
-+		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(version.FenceSeq, 10))
-+		var seq uint64
-+		ack, err := h.js.PublishMsg(ctx, &nats.Msg{Subject: f.Subject, Header: header, Data: body})
-+		if ack != nil {
-+			seq = ack.Sequence
-+		}
- 		if errors.Is(err, bus.ErrWrongLastSequence) {
- 			moved = err
- 			continue
+ 		store := func(ctx context.Context, last uint64) (uint64, error) {
+-			return h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", last)
++			header := nats.Header{}
++			header.Set(jetstream.MsgIDHeader, fmt.Sprintf("envoy-fanout-fence:%s:%d:%d", f.Subject, version.Term, version.FenceSeq))
++			header.Set(jetstream.ExpectedStreamHeader, f.Stream)
++			header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(last, 10))
++			ack, err := h.js.PublishMsg(ctx, &nats.Msg{Subject: f.Subject, Header: header, Data: body})
++			if err != nil {
++				return 0, err
++			}
++			return ack.Sequence, nil
+ 		}
+ 		var seq uint64
+ 		if current == nil {

@@ -1,0 +1,26 @@
+Control term-marker-old-tip-read of fanout-v-engine: the term marker's tip read takes the leader's
+"no message" answer as an empty mailbox, with no read of the mailbox in its stream leader's index,
+so over a message the leader lists and does not hand over the writer publishes a term marker
+expecting 0, which the stream refuses; only its read again after that refusal goes through the
+guard's reads and answers unavailable, once the marker is already published.
+It must fail TestATermMarkerOverAListedUnreadableTipAnswersUnavailable, at its check that no term
+marker is published on the mailbox:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestATermMarkerOverAListedUnreadableTipAnswersUnavailable$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -588,7 +588,13 @@
+ // for a duplicate answer, the store is errTermMarkerRefused.
+ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mailboxTip, error) {
+ 	var expected mailboxTip
+-	last, found, err := readLast(ctx, w.owner.h, w.owner.log, native.MailboxStream, mw.mailbox)
++	// Control term-marker-old-tip-read: a "no message" answer is an empty mailbox, with no read of
++	// the mailbox in its stream leader's index.
++	last, err := w.client.LastBySubject(ctx, native.MailboxStream, mw.mailbox)
++	found := err == nil
++	if errors.Is(err, bus.ErrNoMessage) {
++		err = nil
++	}
+ 	switch {
+ 	case err != nil:
+ 		return mailboxTip{}, fmt.Errorf("store: read the last message on %s for its term marker: %w", mw.mailbox, err)

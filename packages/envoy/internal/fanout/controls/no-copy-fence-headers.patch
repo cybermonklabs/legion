@@ -5,16 +5,17 @@ It must fail TestAPausedOldHolderIsRefusedEveryWrite for both arms, including it
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -832,7 +832,11 @@
- 	}
+@@ -871,7 +871,12 @@
  	fence := copyFenceOf(o.cfg.Partition)
  	fence.Seq = o.record.CopyFenceSeq
--	seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
-+	ack, err := o.h.js.Publish(ctx, subject, body)
-+	var seq uint64
-+	if ack != nil {
-+		seq = ack.Sequence
-+	}
- 	if errors.Is(err, bus.ErrWrongLastSequence) {
- 		err = o.stopLocked(ErrFenceRefused, err)
- 	}
+ 	for attempt := 1; ; attempt++ {
+-		seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
++		// Control no-copy-fence-headers: the control record carries no copy-fence condition.
++		ack, err := o.h.js.Publish(ctx, subject, body)
++		var seq uint64
++		if ack != nil {
++			seq = ack.Sequence
++		}
+ 		if !errors.Is(err, bus.ErrWrongLastSequence) {
+ 			return fence, true, seq, err
+ 		}
