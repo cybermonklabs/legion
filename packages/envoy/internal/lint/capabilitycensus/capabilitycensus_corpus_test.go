@@ -974,16 +974,19 @@ var corpusTables = map[string]corpusTable{
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
 	},
 	"rowdispatch": {
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
 	},
 	"builtsql": {
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
 		built: map[string]map[string]string{
 			"api.readBuiltPinned":   {"9d15bee3c1d96a6e": "the subselect answers one row, and the builder's limit 1 keeps it"},
 			"api.readBuiltEdited":   {"70c1208ceec642b7": "the subselect answers one row, and the builder's limit 1 keeps it"},

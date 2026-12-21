@@ -3194,11 +3194,13 @@ func (s *server) namedVersionDiff(ctx context.Context, tx pgx.Tx, ledger *docs.L
 		return nil, nil
 	}
 	current, found, err := transactionVersionMarkdown(ctx, tx, ledger, artifactID, version.Number)
-	if err == nil && !found {
-		err = pgx.ErrNoRows
-	}
 	if err != nil {
 		return nil, fmt.Errorf("load current artifact version: %w", err)
+	}
+	if !found {
+		// version is the one this transaction has just queued or named, so a miss is a broken
+		// invariant: it answers 500, never a request's not-found.
+		return nil, fmt.Errorf("load current artifact version: version %d of %s is missing from its own transaction", version.Number, artifactID)
 	}
 	diff := text.UnifiedDiff(previous, current)
 	return &diff, nil

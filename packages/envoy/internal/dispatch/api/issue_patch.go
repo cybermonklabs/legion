@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1624,6 +1625,10 @@ func refuseTakenExternalLinks(ctx context.Context, q queryer, key string, links 
 	return nil
 }
 
+// externalLinksURLKey is the unique index of issue_external_links that holds one issue for each
+// URL (migration 0001_init): the one index another issue's commit can make the insert meet.
+const externalLinksURLKey = "issue_external_links_url"
+
 // writeExternalLinks replaces key's external links with links in one round trip: the delete of
 // the links it holds and one insert of every link it names, as a batch of their own
 // (store.RunWrite), so nothing of this process comes between the statements while the
@@ -1660,7 +1665,7 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		}
 		return nil
 	})
-	if isUniqueViolation(err) {
+	if state := store.ReadSQLState(err); state.Is(pgerrcode.UniqueViolation) && state.PgError().ConstraintName == externalLinksURLKey {
 		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
 	}
 	return err

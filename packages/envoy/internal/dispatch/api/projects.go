@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -174,7 +175,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions, &created.DefaultAssignee, &created.CreatedAt, &visibility); err != nil {
 		// Each unique index's own branch answers a create that landed between the read of both
 		// keys above and this insert.
-		if isUniqueViolation(err) {
+		if state := store.ReadSQLState(err); state.Is(pgerrcode.UniqueViolation) && state.PgError().ConstraintName == projectsKeyIndex {
 			writeError(w, r, apicode.ProjectExists, "a project with this key already exists")
 			return createdProject{}, false
 		}
@@ -188,7 +189,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	// table has no foreign key, so a row stored by hand for a key no project held refuses the
 	// create.
 	if _, err := tx.Exec(r.Context(), `insert into project_rank_orders (project_key) values ($1)`, created.Key); err != nil {
-		if isUniqueViolation(err) {
+		if state := store.ReadSQLState(err); state.Is(pgerrcode.UniqueViolation) && state.PgError().ConstraintName == projectRankOrdersKeyIndex {
 			writeError(w, r, apicode.ProjectExists, "a delivery-rank setting is already stored for this key, which no project held")
 			return createdProject{}, false
 		}
@@ -273,6 +274,14 @@ func projectDefaultAssigneeOf(ctx context.Context, q queryer, actor model.Actor,
 		"default_assignee is required: this credential acts for no person, so the call must name "+
 			"the person a project's unowned work lands on")
 }
+
+// projectsKeyIndex and projectRankOrdersKeyIndex are the unique indexes a project create's inserts
+// meet, the primary keys of projects (migration 0001_init) and project_rank_orders (migration
+// 20261201141645_project_rank_order): each table's only unique index.
+const (
+	projectsKeyIndex          = "projects_pkey"
+	projectRankOrdersKeyIndex = "project_rank_orders_pkey"
+)
 
 // heldProjectKeyRefusal refuses a project create of key, read on q, where a project holds it or a
 // delivery-rank setting is stored for it, which no project held: the two rows whose unique indexes

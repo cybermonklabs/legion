@@ -136,6 +136,32 @@ type Census struct {
 	// statements of that name), each with the hash of the code that builds its text, as a
 	// built-statement stop pins it, and why every text it builds only reads.
 	BuiltReads map[SiteKey]BuiltRead
+	// Mappings are the 4xx mappings of an error declared outside the module: each one an error
+	// writer (writeHandlerError and the forwarding writers, readMappings) makes of such a type or
+	// package-level variable, by the function whose branch maps it, the error and the code; and
+	// each unique violation (23505) a function on a route's walk answers with a refusal, by the
+	// function, the constraint its test names and the code. A mapping the census reads that no
+	// entry names is a fault at its branch, and so is a 23505 test that names no constraint, since
+	// it admits every unique index behind the statements the error comes from; an entry that names
+	// no mapping the census reads is a fault too.
+	Mappings []Mapping
+	// NotFoundReads are the functions whose value use of pgx.ErrNoRows is the not-found of a read
+	// of one row, that read's own as a pgx read's is, by the census's name for each, with its
+	// reason. Any other value use of pgx.ErrNoRows (a return, an assignment, an argument, a %w
+	// operand, a composite literal's element; not a comparison or an errors.Is target), or of a
+	// package-level error of the module whose initializer holds a mapped error, is a refusal of
+	// its function, of the code the writers answer pgx.ErrNoRows with. An entry whose function
+	// makes no such use is a fault.
+	NotFoundReads map[string]string
+}
+
+// Mapping is a named mapping (Census.Mappings): In, the function whose branch maps, by the
+// census's name for it; Err, the error it maps, "<path>.<name>" of the type or the variable;
+// Constraint, the constraint a unique violation's test names, empty for any other mapping; Code,
+// the code it answers, by its /api/v2 name; and the reason: what makes the error, and why the
+// capability check's answer holds where the write meets it.
+type Mapping struct {
+	In, Err, Constraint, Code, Reason string
 }
 
 // BuiltRead is a statement whose SQL is built at run time that the walk of the capability route's
@@ -276,6 +302,8 @@ var Stops = Census{
 	ThirdParty:      thirdParty,
 	Calls:           depsCalls,
 	Resolution:      resolutionWrites,
+	NotFoundReads:   notFoundReads,
+	Mappings:        mappings,
 }
 
 // resolutionWrites are the caller resolution's writes (Census.Resolution), as the trace test of
@@ -509,6 +537,31 @@ var noStatus = map[string]string{
 	"net/http.ResponseController.EnableFullDuplex": "it lets the handler read the body while it writes, and writes nothing",
 }
 
+// notFoundReads are the functions whose value use of pgx.ErrNoRows is a read's own not-found
+// (Census.NotFoundReads).
+var notFoundReads = map[string]string{
+	"store.batchRow.Scan": "it answers pgx.ErrNoRows where the statement its caller queued with Queued.QueryRow returned no row " +
+		"(writebatch.go): the not-found of that read of one row, its own, as pgx's Row.Scan answers it for a QueryRow",
+}
+
+// mappings are the 4xx mappings of errors declared outside the module that the error writers make,
+// and the unique violations a route's walk answers with a refusal (Census.Mappings), as
+// readMappings' inventory of the server lists them.
+var mappings = []Mapping{
+	{In: handlerErrorName, Err: notFoundName, Code: "NOT_FOUND",
+		Reason: "a read of one row that finds none, or a value use of pgx.ErrNoRows: the census counts each where it is made, a read's not-found " +
+			"at the read and a value use in its function, which the route's judge reaches or a site stop pins"},
+	{In: "api.writeExternalLinks", Err: pgErrorName, Constraint: "issue_external_links_url", Code: "EXTERNAL_LINK_TAKEN",
+		Reason: "another issue's commit took a URL after refuseTakenExternalLinks read the links' owners in the write's read phase; the " +
+			"function's site stop holds the refusal"},
+	{In: "api.server.createProjectFrom", Err: pgErrorName, Constraint: "projects_pkey", Code: "PROJECT_EXISTS",
+		Reason: "a create of the same key committed after heldProjectKeyRefusal read the projects row in the write's transaction; the function's " +
+			"site stop holds the refusal"},
+	{In: "api.server.createProjectFrom", Err: pgErrorName, Constraint: "project_rank_orders_pkey", Code: "PROJECT_EXISTS",
+		Reason: "a delivery-rank setting of the key committed after heldProjectKeyRefusal read the project_rank_orders row in the write's " +
+			"transaction; the function's site stop holds the refusal"},
+}
+
 // serveHTTP are the calls of a handler outside the module that write no status the census must
 // read.
 var serveHTTP = map[SiteKey]string{}
@@ -598,6 +651,8 @@ var siteStops = map[string]map[string]SiteStop{
 	},
 	"api.markStatusChangeFinished":   {"KEY_IN_FLIGHT": {Count: 1, Reason: keyedReason}},
 	"api.server.resumedStatusChange": {"KEY_IN_FLIGHT": {Count: 1, Reason: keyedReason}},
+	"api.server.replayedUploadV1": {"NOT_FOUND": {Count: 1, Reason: "the keyed layer's replay of an /api/v1 upload whose Idempotency-Key a committed " +
+		"upload holds, which reads the version that upload stored (uploadRecovery): the layer judges the request's Idempotency-Key, which no step sends"}},
 	"api.server.readIssueCreate": {
 		"access.CredentialCovers": {Count: 1, Reason: "the read of the body-named project, a target readStepTargets judges, which answers at-call TARGET_NOT_READABLE where it is missing or unreadable"},
 	},
@@ -633,6 +688,9 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.loadArtifactRowByIDWith":     {"ARTIFACT_NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.server.loadProject":          {"PROJECT_NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.server.callerReads":          {"api.viewerReads": {Count: 1, Reason: targetReason}},
+	"api.server.requireCommentReads":  {"NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireMessageReads":  {"NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireAskReads":      {"NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.server.readsDocumentProjectOf": {
 		"api.viewerReads": {Count: 1, Reason: targetReason},
 		"": {Count: 1, Reason: "the error the request's one read of its caller's projects kept (requestViewer's lazyViewer.err): access.Resolve's for the " +
@@ -958,7 +1016,9 @@ var literalStops = []LiteralStop{
 	{"api.queueRequestKeyRecovery", "KEY_IN_FLIGHT", 1, keyedReason},
 	{"api.queueStatusChangeStep", "KEY_IN_FLIGHT", 1, keyedReason},
 	{"api.server.refuseUploadToAClosedIssue", "ISSUE_NOT_FOUND", 1, "the upload gate's not-found of its issue is the target's answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
+	{"api.server.refuseUploadToAClosedIssue", "NOT_FOUND", 1, "the upload gate's not-found of its issue on /api/v1, pgx.ErrNoRows, is the target's answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
 	{"api.server.gateApproveOnlyAskAnswer", "", 1, unreadOriginsReason},
+	{"api.server.gateApproveOnlyAskAnswer", "NOT_FOUND", 1, "an approve-only credential's ask it may not read is answered on /api/v1 as a missing one, pgx.ErrNoRows (hiddenRowRefusal): the target's answer, which the row's judge answers at-call TARGET_NOT_READABLE where the ask is missing or unreadable"},
 	{"api.server.gateDelegatedWrite", "", 4, unreadOriginsReason},
 	{"api.server.readV2Body", "", 1, unreadOriginsReason},
 	{"api.server.readV2Upload", "", 1, unreadOriginsReason},

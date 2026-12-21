@@ -172,10 +172,12 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 // forwarded is the census of the forwards module: a route stop of keep on one route; one-row
 // stops of pinnedRow's statement, of stalePinned's statement before its edit and of
 // updatedPinned's UPDATE (onerow.go); built-statement stops (built.go); same-read stops of a
-// SELECT, of an UPDATE (sameread.go) and of two statements built at run time (built.go); and site
-// stops that pin the code that builds an upsert, one of them before its edit (built.go).
+// SELECT, of an UPDATE (sameread.go) and of two statements built at run time (built.go); site
+// stops that pin the code that builds an upsert, one of them before its edit (built.go); and
+// writeHandlerError's mapping of pgx.ErrNoRows.
 var forwarded = Census{
 	StatusAnswerers: answerers,
+	Mappings:        []Mapping{noRowsMapping},
 	Walk: map[string]WalkStop{
 		"api.stoppedStep": {Kind: Holds, Reason: "the literal it returns runs a step the forwards module stops"},
 	},
@@ -226,6 +228,10 @@ const upsertReason = "its one VALUES row is inserted, or on its key's conflict t
 
 // withOneRow is why the forwards module's WITH statement answers one row.
 const withOneRow = "its WITH binds one row, and the select over it has no FROM"
+
+// noRowsMapping is the test trees' named mapping of pgx.ErrNoRows, which their writeHandlerError
+// answers 404 NOT_FOUND.
+var noRowsMapping = Mapping{In: handlerErrorName, Err: notFoundName, Code: "NOT_FOUND", Reason: "a read of a row the request names that no row holds"}
 
 // An error a handler hands a helper that hands it to the writer through its parameter keeps what
 // the path to the writer carries (testdata/forwards): a read's not-found the helper tests and
