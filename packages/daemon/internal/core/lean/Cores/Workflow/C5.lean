@@ -638,13 +638,14 @@ theorem ok_update {s : State} {e : Event} {A : List Applied} {x : Stepping} {tre
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool}
+    {mergeCannotLand : Bool} {leavesCI : Bool} {tested : List TestedStates} {waitBounds : List TestingWait}
     {at' : Core.Time}
     (h : Ok s e A x) (hlines : C5Frames.LinesFrom s tasks) :
     Ok s e A ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests, evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, x.s.applied, x.s.owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, x.effects, at'⟩ :=
+      x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, leavesCI, tested,
+      waitBounds⟩, x.effects, at'⟩ :=
   ⟨h.issue, h.owner, h.applied, h.good, h.owed, hlines, h.pull, h.waiters, h.generation, h.settings⟩
 
 theorem ok_bind {s : State} {e : Event} {A : List Applied} {m : Id Stepping} {k : Stepping → Id Stepping}
@@ -1125,14 +1126,14 @@ theorem pending_update {s : State} {e : Event} {A : List Applied} {task : String
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
-    {mergeCannotLand : Bool}
+    {mergeCannotLand : Bool} {leavesCI : Bool} {tested : List TestedStates} {waitBounds : List TestingWait}
     {at' : Core.Time}
     (h : Pending s e A task by_ x) :
     Pending s e A task by_ ⟨⟨x.s.issue, tree, x.s.generation, x.s.owner, x.s.lingers, mergerOwed, receipts, x.s.attests,
       evidence, told, x.s.pullRequest, implementer, movedAt, x.s.tasks, runs, rows, x.s.applied, x.s.owed, lastEffect,
       planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
       linked, closeHeld, entries, x.s.agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
-      mergeCannotLand⟩, x.effects, at'⟩ := by
+      mergeCannotLand, leavesCI, tested, waitBounds⟩, x.effects, at'⟩ := by
   obtain ⟨a, ha, hm⟩ := h
   exact ⟨a, ha, hm.issue, hm.owner, hm.applied, hm.owed, hm.tasks, hm.pull, hm.generation, hm.waiters, hm.effects,
     hm.settings⟩

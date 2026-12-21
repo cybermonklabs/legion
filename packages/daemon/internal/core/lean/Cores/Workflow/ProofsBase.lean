@@ -728,6 +728,9 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       Reach s t r (tellLateReview st ti entry c row)
   | pullRequest {st : Stepping} (T : Task) (commit : String) (pr : PullRequest) : Reach s t r st →
       Reach s t r (tellPullRequestAtAnotherHead st T commit pr)
+  /-- A tester's report at testing on a test record that carries a check states serial: the testing decision moves
+  the task on, sends it back, or waits (`decideTesting`). -/
+  | testing {st : Stepping} (ti : Nat) (cause : String) : Reach s t r st → Reach s t r (decideTesting st ti cause).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Reach s t r a → Reach s t r b → Reach s t r (if p then a else b)
 
 /-- The output of a taken report: some stepping rule 17 reaches, after the attestations settle. -/
@@ -814,8 +817,11 @@ elab "reach_step" : tactic => do
       let inner := match x with
         | .proj _ _ e => e
         | _ => x.appArg!
-      let f ← Term.exprToSyntax inner.appArg!
-      `(tactic| refine Reach.plain' (f := $f) ?_ (quiet_of rfl))
+      if inner.getAppFn.constName? == some ``Workflow.decideTesting then
+        `(tactic| apply Reach.testing)
+      else
+        let f ← Term.exprToSyntax inner.appArg!
+        `(tactic| refine Reach.plain' (f := $f) ?_ (quiet_of rfl))
     | some ``Workflow.Stepping.mk => `(tactic| apply Reach.rows)
     | _ => throwError "reach_step: no constructor for {x.getAppFn}" : TacticM (TSyntax `tactic))
   evalTactic ctor

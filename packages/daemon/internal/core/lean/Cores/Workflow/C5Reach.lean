@@ -65,6 +65,10 @@ inductive ReachAt (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       Pre s t r st → ReachAt s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
   | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Pre s t r st → ReachAt s t r (settleRound st (Case.index s r) row before at' c n w)
+  /-- A tester's report at testing on a test record that carries a check states serial: the testing decision of the
+  report's own task (`decideTesting`), which moves it on, sends it back, or waits. -/
+  | testing {st : Stepping} : Pre s t r st →
+      ReachAt s t r (decideTesting st (Case.index s r) testingCauseReport).2
   | plain {st : Stepping} (f : Effect) : Quiet f → ReachAt s t r st → ReachAt s t r (emit st f).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : ReachAt s t r a → ReachAt s t r b →
       ReachAt s t r (if p then a else b)
@@ -108,6 +112,8 @@ elab "reach_at_step" : tactic => do
     let inner := match x with
       | .proj _ _ e => e
       | _ => x.appArg!
+    if !pre && inner.getAppFn.constName? == some ``Workflow.decideTesting then
+      return ← `(tactic| apply ReachAt.testing)
     let f ← Term.exprToSyntax inner.appArg!
     if pre then `(tactic| refine Pre.plain' (f := $f) ?_ (quiet_of rfl))
     else `(tactic| refine ReachAt.plain' (f := $f) ?_ (quiet_of rfl))

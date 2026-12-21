@@ -680,7 +680,7 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
         (if fresh = true then [{ retroHeldOf B.s T' hold.1 with id := toldLast + 1 }] else [])) suffix s' effs) ∧
   (hold.2 = false → childrenHold B T' «from» = true →
     let held := { T' with state := TaskAwaitingChildren }
-    let cause := heldCause «from» ended.role movedBack
+    let cause := if ended.why != "" then ended.why else heldCause «from» ended.role movedBack
     EntryOutput { B.s with
         tasks := B.s.tasks.set i held,
         childrenWait :=
@@ -693,7 +693,7 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
           id := B.s.lastEffect + 1, kind := EffectAwaitChildren
           owe := { (default : Owe) with
             claim := claimOf B.s held n, role := step.role, task := T'.id, place := n, phase := step.phase, movedBack,
-            report := c } },
+            report := c, reason := ended.why } },
         { noticeOf { (default : Notice) with
           to := B.s.owner, kind := NoticeAwaitingChildren, task := T'.id, place := n, role := Architect,
           phase := «from», summary := c.summary, verdict := c.verdict,
@@ -2363,7 +2363,7 @@ theorem runs_beforeWait (runs : List Run) :
 theorem awaitChildren_eq (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
     let held := { t with state := TaskAwaitingChildren }
     let step := (stepAt t t.«at»).1
-    let cause := heldCause n.phase n.role mb
+    let cause := if n.why != "" then n.why else heldCause n.phase n.role mb
     ∃ cs, awaitChildren st ti t mb c n =
       { s := { st.s with
           tasks := st.s.tasks.set ti held,
@@ -2378,7 +2378,7 @@ theorem awaitChildren_eq (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : 
               id := st.s.lastEffect + 1, kind := EffectAwaitChildren,
               owe := { (default : Owe) with
                 claim := claimOf st.s held held.«at», role := step.role, task := t.id, place := t.«at»,
-                phase := step.phase, movedBack := mb, report := c } },
+                phase := step.phase, movedBack := mb, report := c, reason := n.why } },
             { noticeOf { (default : Notice) with
                 to := st.s.owner, kind := NoticeAwaitingChildren, task := t.id, place := t.«at», role := Architect,
                 phase := n.phase, summary := c.summary, verdict := c.verdict,
@@ -5745,12 +5745,14 @@ theorem al_update {x : Stepping} {tree : String} {generation : Int64}
     {childrenWaitedAt : Core.Time} {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant}
-    {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
+    {openRuns : List OpenRun} {treeWaits mergeCannotLand leavesCI : Bool} {tested : List TestedStates}
+    {waitBounds : List TestingWait}
     {at' : Core.Time} (h : Al L x) :
     Al L ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, x.s.lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩,
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, leavesCI, tested,
+      waitBounds⟩,
       x.effects, at'⟩ :=
   h
 

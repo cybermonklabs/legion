@@ -1333,6 +1333,7 @@ MODULES = {
         "Cores.Workflow.ProgressEventsWhole",
         "Cores.Workflow.ProgressFact",
         "Cores.Workflow.ProgressReport",
+        "Cores.Workflow.ProgressTesting",
     ],
     "Cores.Workflow.ProgressHeldBlocked": [
         "Cores.Workflow.ProgressRelease2",
@@ -1414,6 +1415,10 @@ MODULES = {
         "Cores.Workflow.Progress",
         "Cores.Workflow.ProgressKept",
         "Cores.Workflow.ProgressWrites",
+    ],
+    "Cores.Workflow.ProgressTesting": [
+        "Cores.Workflow.ProgressReport",
+        "Cores.Workflow.TestingFrame",
     ],
     "Cores.Workflow.ProgressWhole": [
         "Cores.Workflow.Progress",
@@ -1599,6 +1604,10 @@ MODULES = {
     ],
     "Cores.Workflow.Testing": [
         "Cores.Workflow.Attest",
+    ],
+    "Cores.Workflow.TestingFrame": [
+        "Cores.Workflow.Rows.Frame",
+        "Cores.Workflow.TestingRules",
     ],
     "Cores.Workflow.TestingRules": [
         "Cores.Workflow.Step",
