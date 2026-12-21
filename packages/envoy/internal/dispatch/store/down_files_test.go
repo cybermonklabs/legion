@@ -201,7 +201,7 @@ func TestAttestationPullRequestMigrationRoundTrip(t *testing.T) {
 		}
 	}
 
-	const migration = "migrations/20261221101432_attestation_pull_request.down.sql"
+	const migration = "migrations/20261221235101_attestation_pull_request.down.sql"
 	down, err := fs.ReadFile(migrationFiles, migration)
 	if err != nil {
 		t.Fatal(err)

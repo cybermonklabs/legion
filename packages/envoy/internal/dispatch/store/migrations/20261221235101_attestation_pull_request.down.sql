@@ -7,4 +7,4 @@
 -- and it runs again once the holder ends.
 set local lock_timeout = '5s';
 alter table workflow_nodes drop constraint if exists workflow_nodes_attestation_pull_request;
-delete from schema_migrations where version = 20261221101432;
+delete from schema_migrations where version = 20261221235101;
