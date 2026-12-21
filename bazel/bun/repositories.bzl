@@ -6,6 +6,11 @@ bun_install: the node_modules of the whole workspace, from `bun install --frozen
   --ignore-scripts` over bun.lock, the root package.json, every workspace manifest it lists, each
   file: tarball a manifest installs, and patches/. After installation, missing bins of resolved
   dependencies in isolated-store dependency cycles are finalized without changing existing links.
+bun_cache: the Bun install cache of a project of its own, from the same frozen, script-free
+  install over its package.json and bun.lock, which checks each package it downloads against the
+  lock's sha512 integrity, for a program that runs `bun install --frozen-lockfile` itself: with
+  BUN_INSTALL_CACHE_DIR naming a copy of this cache, that install reads no registry, and takes
+  each package the cache holds without checking it again.
 """
 
 load("//bazel:ci_tools.bzl", "ci_tools_row")
@@ -171,4 +176,63 @@ bun_install = repository_rule(
         "_cyclic_bin_finalizer": attr.label(default = "//bazel/bun:finalize-cyclic-bins.mjs", allow_single_file = True),
     },
     doc = "The frozen, script-free workspace install, with missing cyclic dependency bins finalized.",
+)
+
+def _bun_cache_impl(rctx):
+    # The project's two files at this repository's root, its install there with a cache and a HOME
+    # of this repository's own; the install, the files and HOME are deleted after it, and the
+    # cache is kept. XDG_CONFIG_HOME is that HOME too: Bun reads a global .bunfig.toml there before
+    # $HOME, so a user's [install.cache] setting cannot turn the cache off.
+    base = rctx.path(rctx.attr.package_json).dirname
+    for path in ["bun.lock", "package.json"]:
+        _copy(rctx, base, path)
+    home = rctx.path(".home")
+    result = rctx.execute(
+        [rctx.path(rctx.attr.bun), "install", "--frozen-lockfile", "--ignore-scripts"],
+        timeout = 600,
+        quiet = False,
+        environment = {
+            "BUN_INSTALL_CACHE_DIR": str(rctx.path("cache")),
+            "DO_NOT_TRACK": "1",
+            "HOME": str(home),
+            "XDG_CACHE_HOME": str(home),
+            "XDG_CONFIG_HOME": str(home),
+        },
+    )
+    if result.return_code != 0:
+        fail("bun_cache: bun install failed:\n" + result.stdout + result.stderr)
+    if not rctx.path("cache").exists:
+        fail("bun_cache: bun install exited 0 and wrote no cache to BUN_INSTALL_CACHE_DIR:\n" + result.stdout + result.stderr)
+    for path in ["bun.lock", "package.json", "node_modules", ".home"]:
+        rctx.delete(path)
+
+    # Beside each package's <name>@<version>@@@1 directory Bun writes a link <name>/<version>@@@1
+    # to it by its absolute path, which differs with Bazel's output base, and which a glob follows
+    # into a second copy of every file. Bun finds a package by its directory alone, so the links
+    # and the directories they leave empty are deleted.
+    for step in [["-type", "l", "-delete"], ["-mindepth", "1", "-type", "d", "-empty", "-delete"]]:
+        result = rctx.execute(["find", "cache"] + step)
+        if result.return_code != 0:
+            fail("bun_cache: cannot delete the cache's links: " + result.stderr)
+
+    # cache/.root is the file whose directory a tool resolves BUN_INSTALL_CACHE_DIR to
+    # (bazel/tools/defs.bzl), and :cache every file of the cache, the runfiles that directory holds.
+    rctx.file("cache/.root", "The directory of this file is a Bun install cache: BUN_INSTALL_CACHE_DIR.\n", executable = False)
+    rctx.file("BUILD.bazel", """package(default_visibility = ["//visibility:public"])
+
+exports_files(["cache/.root"])
+
+filegroup(
+    name = "cache",
+    srcs = glob(["cache/**"]),
+)
+""")
+
+bun_cache = repository_rule(
+    implementation = _bun_cache_impl,
+    attrs = {
+        "bun": attr.label(allow_single_file = True, mandatory = True, doc = "The Bun binary: @bun//:bun."),
+        "package_json": attr.label(allow_single_file = True, mandatory = True, doc = "The project's manifest, beside its bun.lock."),
+    },
+    doc = "The Bun install cache of a project's frozen, script-free install.",
 )

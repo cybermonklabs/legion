@@ -617,6 +617,17 @@ bun_install(
     package_json = "//:package.json",
 )
 
+# The Bun install cache of the TypeScript legion-carry's specifier pass runs
+# (tools/moves/internal/tsbridge), from that directory's own package.json and bun.lock, which the
+# carry_typescript tool names in BUN_INSTALL_CACHE_DIR (bazel/tools/defs.bzl).
+bun_cache = use_repo_rule("//bazel/bun:repositories.bzl", "bun_cache")
+
+bun_cache(
+    name = "carry_typescript",
+    bun = "@bun//:bun",
+    package_json = "//tools/moves/internal/tsbridge:package.json",
+)
+
 # PostgreSQL 18 with pgvector, PostgreSQL 16 and PgBouncer 1.25.2, one tree of each for each CPU
 # type (bazel/postgres/extensions.bzl).
 postgres = use_extension("//bazel/postgres:extensions.bzl", "postgres")

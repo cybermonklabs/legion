@@ -48,6 +48,15 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
+    # The Bun install cache of the TypeScript legion-carry's specifier pass installs
+    # (tools/moves/internal/tsbridge: `bun install --frozen-lockfile` from that directory's
+    # bun.lock), which MODULE.bazel's bun_cache fetched: BUN_INSTALL_CACHE_DIR names it, and
+    # with-tools.sh copies it into a writable directory of the test's own first, so that install
+    # reads no registry.
+    "carry_typescript": struct(
+        dirs = {"BUN_INSTALL_CACHE_DIR": "@carry_typescript//:cache/.root"},
+        data = ["@carry_typescript//:cache"],
+    ),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
     # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
