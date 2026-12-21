@@ -4995,7 +4995,27 @@ theorem KpE.engineRejoinAttester {a x : Stepping} {ti : Nat} (h : KpE a x)
       rw [hsa]
       simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hc
       simpa using hc.2
-    exact KpE.arrived (KpE.engineTell (KpE.put h rfl rfl rfl rfl (tok_rejoined hTi himp hsT hok')))
+    -- The clear of the entered round (`clearRejoinedRound_frame`) writes the rows and the linked pull requests alone,
+    -- and each row it rewrites (`rejoinedRow`) keeps its task, place and role, so the rows stay sorted.
+    have hkey : ∀ (c : Row → Bool) (r : Row), (if c r then rejoinedRow r else r).task = r.task ∧
+        (if c r then rejoinedRow r else r).place = r.place ∧ (if c r then rejoinedRow r else r).role = r.role := by
+      intro c r
+      cases c r <;> exact ⟨rfl, rfl, rfl⟩
+    have hsort : ∀ (c : Row → Bool) (rows : List Row), RowsSorted rows →
+        RowsSorted (rows.map fun r => if c r then rejoinedRow r else r) := by
+      intro c rows hs
+      unfold RowsSorted at hs ⊢
+      rw [List.pairwise_map]
+      refine List.Pairwise.imp ?_ hs
+      intro u v huv
+      exact RowBefore.congr (hkey c u) (hkey c v) huv
+    have hC : ∀ {y : Stepping} (R : Task) (q : Int64) (st : LineStep), KpE a y →
+        KpE a (clearRejoinedRound y R q st) := by
+      intro y R q st hy
+      rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
+      exact ⟨hy.1, hy.2.1, hy.2.2.1, hy.2.2.2.1, hy.2.2.2.2.1, hsort _ _ hy.2.2.2.2.2.1, hy.2.2.2.2.2.2⟩
+    refine KpE.arrived (KpE.engineTell (hC _ _ _ ?_))
+    exact KpE.put h rfl rfl rfl rfl (tok_rejoined hTi himp hsT hok')
 
 /-- The engine's return of the failed inputs of an attester that implements nothing and has started
 (`engineReturnAttested`): it waits on its own fail where its own work is not on main, and is rejoined where it is

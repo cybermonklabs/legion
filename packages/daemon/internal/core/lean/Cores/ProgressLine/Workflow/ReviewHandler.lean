@@ -1048,6 +1048,7 @@ theorem no_verdict_trace_refutes_uncleared_rejoin :
     (faultOut.effects.any fun e => e.kind == EffectOpen) = false ∧
     (faultOut.s.owed.any fun o => o.task == "m" && o.place == 1 && o.role == Tester) = false ∧
     (rowAt faultOut.s.rows "m" 1 Tester).version = 7 ∧
+    ¬ (rowAt faultOut.s.rows "m" 1 Tester).version = 0 ∧
     (rowAt faultOut.s.rows "m" 1 Tester).commit = "m1" ∧
     (rowAt faultOut.s.rows "m" 1 Tester).verdict = "" ∧
     (rowAt (reviewHandler noVerdictSnapshot 200 changesRequested).1.rows "m" 1 Tester).version = 0 ∧
