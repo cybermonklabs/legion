@@ -4876,6 +4876,52 @@ function liveWithHeldDiscovery(configDir: string) {
   return { found, live }
 }
 
+/** Holds each restore's read of the response bodies until `release`. A restore opens the transcript
+ *  twice (`claude-transcript.ts`): to index it, then to read the bodies it draws
+ *  (`withMessageBodies`), which it reads whatever rows the transcript holds, so the hold needs no
+ *  response row. While the transcript does not change, every second open of `path` is a restore's
+ *  read of the bodies, and it waits. `held` counts the restores waiting; `restore` lets them on and
+ *  puts `open` back. */
+function holdRestoreBodies(path: string) {
+  let opens = 0
+  let held = 0
+  const bodies = Promise.withResolvers<void>()
+  const realOpen = fs.open
+  const spy = spyOn(fs, "open").mockImplementation(async (...args) => {
+    if (args[0] === path && typeof args[1] === "number" && ++opens % 2 === 0) {
+      held += 1
+      await bodies.promise
+    }
+    return realOpen(...args)
+  })
+  return {
+    held: () => held,
+    release: () => bodies.resolve(),
+    restore: () => {
+      bodies.resolve()
+      spy.mockRestore()
+    },
+  }
+}
+
+/** `count` response rows of the step open at the time, `<prefix>-0` onward, as the mod reports them. */
+function stepRows(prefix: string, count: number) {
+  return Array.from({ length: count }, (_, row) => responseRow(`${prefix}-${row}`, "An answer."))
+}
+
+/** Waits until the plugin has written the identity of the row `uuid` to `identities`. */
+function identityNoted(identities: string, uuid: string) {
+  return waitFor(
+    async () => (await identityPlaces(identities, [uuid])).length > 0,
+    `${uuid}'s identity`,
+  )
+}
+
+/** The warning of the live view's bound dropping its note of the row `uuid` of step `turn:0`. */
+function droppedNoteWarning(uuid: string): string {
+  return `the live view noted more than ${AGENT_STREAM_SEEN_ROWS_MAX} rows while the restore of the transcript applies and dropped its note that row ${uuid} is step turn:0: if the restore drew that row under its transcript key, that copy stays beside the step`
+}
+
 /** The restored copy of the step's row, drawn under its transcript key before the step was known. */
 const RESTORED_COPY = "a:native:msg_answer-row"
 
@@ -5079,23 +5125,11 @@ test("a restore that drew a step's row before the step was reported keeps the st
 test("a step reported while a restore of its row is applying keeps the step once the restore has applied", async () => {
   const { configDir, identities, path } = await readyTranscript()
   const { found, live } = liveWithHeldDiscovery(configDir)
-  // The restore opens the transcript twice (`claude-transcript.ts`): to read it, then to read its
-  // response bodies (`withMessageBodies`). The second open waits until the test lets it on.
-  let opens = 0
-  let held = false
-  const bodies = Promise.withResolvers<void>()
-  const realOpen = fs.open
-  const spy = spyOn(fs, "open").mockImplementation(async (...args) => {
-    if (args[0] === path && typeof args[1] === "number" && ++opens === 2) {
-      held = true
-      await bodies.promise
-    }
-    return realOpen(...args)
-  })
+  const hold = holdRestoreBodies(path)
   try {
     await appendFile(path, responseLine("answer-row", "ready", 5_100, "An answer."))
     await live.control(SESSION, watchRequest)
-    await waitFor(async () => held, "the restore's read of the response bodies")
+    await waitFor(async () => hold.held() === 1, "the restore's read of the response bodies")
     live.mod.push(
       stepAt("turn", "A draft.", 5_000, false),
       responseRow("answer-row", "An answer."),
@@ -5105,7 +5139,7 @@ test("a step reported while a restore of its row is applying keeps the step once
       async () => (await identityPlaces(identities, ["answer-row"])).length === 1,
       "the row's identity",
     )
-    bodies.resolve()
+    hold.release()
     // The replay is answered once the restore the watch began has applied, which supersedes the
     // copy for the step noted while it was applying.
     expectTheStepOnce((await replayOf(live, "_INBOX.applied")).frames, [
@@ -5113,57 +5147,64 @@ test("a step reported while a restore of its row is applying keeps the step once
       { at: 5_000, id: "a:turn:0" },
     ])
   } finally {
-    bodies.resolve()
-    spy.mockRestore()
+    hold.restore()
     found()
     live.runner.stop()
     live.mod.close()
   }
 })
 
-// The live view keeps the step of each row noted while a restore applies, at a bound of
-// AGENT_STREAM_SEEN_ROWS_MAX rows. A note it drops at that bound may be one the restore needs:
-// had the restore drawn that row under its transcript key, the copy would stay beside the step.
-// A row noted before the restore began needs no note: while the follower runs, its step stands at
-// or above the restore's cut (`ClaudePlacement.restoreCut`); once the follower has stopped, the
-// restore's read draws the row under its step from the identity the transcript keeps
-// (`ClaudeTranscript.noteRow`). Either way no copy of it is drawn.
+// Set-up: one more step row than the bound is noted before any restore, then one more than the
+// bound while a held restore applies. Why only the rows noted while it applies are kept:
+// `RestoreAttempt.notedSteps` in agent-stream-runner.ts.
 test("a step noted while a restore applies is warned of when the bound drops it, and steps noted before the restore are not kept", async () => {
   const { configDir, identities, path } = await readyTranscript()
   const { found, live } = liveWithHeldDiscovery(configDir)
-  // As above: the restore's second open of the transcript waits until the test lets it on.
-  let opens = 0
-  let held = false
-  const bodies = Promise.withResolvers<void>()
-  const realOpen = fs.open
-  const spy = spyOn(fs, "open").mockImplementation(async (...args) => {
-    if (args[0] === path && typeof args[1] === "number" && ++opens === 2) {
-      held = true
-      await bodies.promise
-    }
-    return realOpen(...args)
-  })
-  const rows = (prefix: string) =>
-    Array.from({ length: AGENT_STREAM_SEEN_ROWS_MAX + 1 }, (_, row) =>
-      responseRow(`${prefix}-${row}`, "An answer."),
-    )
-  const noted = (uuid: string) =>
-    waitFor(async () => (await identityPlaces(identities, [uuid])).length > 0, `${uuid}'s identity`)
+  const hold = holdRestoreBodies(path)
   try {
-    await appendFile(path, responseLine("answer-row", "ready", 5_100, "An answer."))
-    live.mod.push(stepAt("turn", "A draft.", 5_000, false), ...rows("before"))
-    await noted(`before-${AGENT_STREAM_SEEN_ROWS_MAX}`)
+    live.mod.push(
+      stepAt("turn", "A draft.", 5_000, false),
+      ...stepRows("before", AGENT_STREAM_SEEN_ROWS_MAX + 1),
+    )
+    await identityNoted(identities, `before-${AGENT_STREAM_SEEN_ROWS_MAX}`)
     expect(live.warnings).toEqual([])
     await live.control(SESSION, watchRequest)
-    await waitFor(async () => held, "the restore's read of the response bodies")
-    live.mod.push(...rows("during"))
-    await noted(`during-${AGENT_STREAM_SEEN_ROWS_MAX}`)
-    expect(live.warnings).toEqual([
-      `the live view noted more than ${AGENT_STREAM_SEEN_ROWS_MAX} rows while the restore of the transcript applies and dropped its note that row during-0 is step turn:0: if the restore drew that row under its transcript key, that copy stays beside the step`,
-    ])
+    await waitFor(async () => hold.held() === 1, "the restore's read of the response bodies")
+    live.mod.push(...stepRows("during", AGENT_STREAM_SEEN_ROWS_MAX + 1))
+    await identityNoted(identities, `during-${AGENT_STREAM_SEEN_ROWS_MAX}`)
+    expect(live.warnings).toEqual([droppedNoteWarning("during-0")])
   } finally {
-    bodies.resolve()
-    spy.mockRestore()
+    hold.restore()
+    found()
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// Set-up: a held restore notes 10 step rows; a swap of the connection gives that restore up; a
+// watch on the new connection begins another restore, held the same way, which notes one more step
+// row than the bound. Why the second restore keeps none of the first one's notes:
+// `RestoreAttempt.notedSteps` in agent-stream-runner.ts.
+test("a restore begun after one that was given up starts with none of its notes", async () => {
+  const { configDir, identities, path } = await readyTranscript()
+  const { found, live } = liveWithHeldDiscovery(configDir)
+  const hold = holdRestoreBodies(path)
+  try {
+    live.mod.push(stepAt("turn", "A draft.", 5_000, false))
+    await live.control(SESSION, watchRequest)
+    await waitFor(async () => hold.held() === 1, "the first restore's read of the response bodies")
+    live.mod.push(...stepRows("given-up", 10))
+    await identityNoted(identities, "given-up-9")
+    const swapped = new FakeNats()
+    live.runner.useConnection(swapped)
+    await settle()
+    swapped.emit(agentStreamControlSubject(SESSION), JSON.stringify(watchRequest))
+    await waitFor(async () => hold.held() === 2, "the second restore's read of the response bodies")
+    live.mod.push(...stepRows("second", AGENT_STREAM_SEEN_ROWS_MAX + 1))
+    await identityNoted(identities, `second-${AGENT_STREAM_SEEN_ROWS_MAX}`)
+    expect(live.warnings).toEqual([droppedNoteWarning("second-0")])
+  } finally {
+    hold.restore()
     found()
     live.runner.stop()
     live.mod.close()

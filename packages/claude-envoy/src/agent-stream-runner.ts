@@ -153,6 +153,20 @@ export interface AgentStreamRunner {
   readonly sessionAdopted: (previous: string, next: string) => void
 }
 
+/** One restore of the transcript while it runs (`restoreTranscript`). */
+interface RestoreAttempt {
+  /** Settles once the restore has applied, failed or been given up. */
+  readonly done: Promise<void>
+  /** The step each row identity noted while this restore applies names, by row uuid: a step named
+   *  while the restore that read its row was still applying is superseded once it has. A row noted
+   *  before the restore began needs no note: while the follower runs, its step stands at or above
+   *  the restore's cut (`ClaudePlacement.restoreCut`); once the follower has stopped, the restore's
+   *  read draws the row under its step from the identity the transcript keeps
+   *  (`ClaudeTranscript.noteRow`). Either way the restore draws no copy of it. A restore given up
+   *  takes its notes with it, so the next one starts with none. */
+  readonly notedSteps: Map<string, string>
+}
+
 /**
  * Publish this session's conversation for the Agents page's live view (INFRA-1026).
  *
@@ -193,14 +207,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
    *  (`responseKeys`), once the restore has applied. Until it has, the live view has not restored
    *  the transcript. It is the read's map alone, so the read itself is not kept. */
   let restoredKeys: ReadonlyMap<string, string> | undefined
-  /** The step each row identity noted while a restore applies names, by row uuid: a step named
-   *  while the restore that read its row was still applying is superseded once it has. A row noted
-   *  before the restore began needs no note: while the follower runs, its step stands at or above
-   *  the restore's cut (`ClaudePlacement.restoreCut`); once the follower has stopped, the restore's
-   *  read draws the row under its step from the identity the transcript keeps
-   *  (`ClaudeTranscript.noteRow`). Either way the restore draws no copy of it. */
-  const notedSteps = new Map<string, string>()
-  let restoring: Promise<void> | undefined
+  let restoring: RestoreAttempt | undefined
   // The link can announce /clear before delivering the queued events that preceded it.
   let observedSession = session
   let turn: BridgeTurn | undefined
@@ -268,7 +275,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         supersedeRestored(row.uuid, row.stepId)
       } else if (restoring !== undefined) {
         rememberBoundedEntry(
-          notedSteps,
+          restoring.notedSteps,
           row.uuid,
           row.stepId,
           AGENT_STREAM_SEEN_ROWS_MAX,
@@ -294,8 +301,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     publisher.supersede(framesSubject(), `m:${claudeStepStreamId(stepId)}`, `m:${copy}`)
   }
 
-  /** The bound drops the oldest step noted while a restore applies (`notedSteps`). The restore may
-   *  have drawn that row under its transcript key, and then the copy stays beside the step. */
+  /** The bound drops the oldest step noted while a restore applies (`RestoreAttempt.notedSteps`).
+   *  The restore may have drawn that row under its transcript key, and then the copy stays beside
+   *  the step. */
   function droppedNotedStep(uuid: string, stepId: string): void {
     warn(
       `the live view noted more than ${AGENT_STREAM_SEEN_ROWS_MAX} rows while the restore of the transcript applies and dropped its note that row ${uuid} is step ${stepId}: if the restore drew that row under its transcript key, that copy stays beside the step`,
@@ -304,7 +312,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
 
   function attachTranscript(changed = false): void {
     restoredKeys = undefined
-    notedSteps.clear()
     restoring = undefined
     nativeTranscript = undefined
     if (
@@ -332,9 +339,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   function restoreTranscript(): Promise<void> | undefined {
     const reader = nativeTranscript
     if (reader === undefined || restoredKeys !== undefined) return undefined
-    if (restoring !== undefined) return restoring
-    const current = (): boolean => !control.stopped && restoring === attempt
-    const attempt: Promise<void> = reader
+    if (restoring !== undefined) return restoring.done
+    const notedSteps = new Map<string, string>()
+    const current = (): boolean => !control.stopped && restoring?.done === done
+    const done: Promise<void> = reader
       .read()
       .then(async (read) => {
         if (read === undefined || !current()) return
@@ -345,18 +353,16 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         if (applied && current()) {
           restoredKeys = read.responseKeys()
           for (const [uuid, stepId] of notedSteps) supersedeRestored(uuid, stepId)
-          notedSteps.clear()
         }
       })
       .catch((error: unknown) => {
         if (current()) warn(`${LIVE_VIEW_READ_FAILED}transcript — ${messageFor(error)}`)
       })
       .finally(() => {
-        if (restoring === attempt) restoring = undefined
+        if (restoring?.done === done) restoring = undefined
       })
-    notedSteps.clear()
-    restoring = attempt
-    return attempt
+    restoring = { done, notedSteps }
+    return done
   }
   /** What the mod last said of the session's model, its `/config` rows and its commands. They
    *  survive a session id change: the process and its model do not change with the id. */
