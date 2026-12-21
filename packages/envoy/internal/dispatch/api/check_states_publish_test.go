@@ -324,16 +324,21 @@ console.log("parsed " + payloads.length);`)
 // it, each in a rig of its own: a result recorded, a result retracted, the words of a check moved
 // by a document version, a head moved by delivery.UpsertPullRequestHead, a CI run the listener's
 // record holds as concluded, success or cancelled, whose settlement the test stands in for with
-// check_states_owe, a check CI proves added after its run ended, a check removed, which publishes
-// the head's new set of checks in the set form, and a read of the record that failed, which
-// publishes unknown for read_failed and leaves one mark for a later read
-// (TestAVersionThatAddsACheckShowsAFollowerNoStateOfNoResult holds an ordinary check added). It
-// fails at a settler that appends no check.state_changed. A state of no result that replaces a
-// fail or a pass, or that follows a CI run that ended cancelled, is not quiet: those cases fail at
-// an events.Quiet that reads every state of no result quiet, and the added check whose run ended
-// cancelled also at a settler that marks quiet the state of no result of every check that held no
-// state at the head, without asking whether its run ended. The first state of a CI run at a new
-// head is quiet: it fails at a settler that shows it.
+// check_states_owe, a check CI proves added after its run ended success, failure or cancelled, a
+// new head whose CI run already ended success, a check removed, which publishes the head's new set
+// of checks in the set form, and a read of the record that failed, which publishes unknown for
+// read_failed and leaves one mark for a later read. An ordinary check added is
+// TestAVersionThatAddsACheckShowsAFollowerNoStateOfNoResult's, and when a removal is shown is
+// TestAVersionThatRemovesACheckShowsAFollowerOnlyAHeadItMadeReady's. It fails at a settler that
+// appends no check.state_changed. A state of no result that replaces a fail or a pass, or that
+// follows a CI run that ended cancelled, is not quiet: those cases fail at an events.Quiet that
+// reads every state of no result quiet, and the added check whose run ended cancelled also at a
+// settler that marks quiet the state of no result of every check that held no state at the head,
+// without asking whether its run ended. The added check whose run ended failure is shown too, and
+// the yes of the new head's first state: they fail at a settler that marks quiet every state of a
+// check that held no state at the head. The yes of the added check whose run ended success is
+// quiet, since a check added makes no head ready: it fails at a settler that shows it. The first
+// state of a CI run at a new head is quiet: it fails at a settler that shows it.
 func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 	t.Parallel()
 	t.Run("recorded", func(t *testing.T) {
@@ -424,20 +429,40 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 			wantQuiet(t, "k3's run concluded", events, false)
 		})
 	}
-	t.Run("an added CI check whose run already ended cancelled", func(t *testing.T) {
+	for _, ended := range []struct {
+		conclusion, state, reason string
+		quiet                     bool
+	}{
+		{"success", "yes", "", true},
+		{"failure", "no", "fail", false},
+		{"cancelled", "no", "no_result", false},
+	} {
+		t.Run("an added CI check whose run already ended "+ended.conclusion, func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckStatesRig(t, checkStatesTwoChecks)
+			owner, name, _ := strings.Cut(ciJobRepository, "/")
+			rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", ended.conclusion, time.Now().UTC().Format(time.RFC3339))
+			writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+			settleOwed(t, rig)
+			rig.upload(t, rig.issue, checkStatesWithCI)
+			events := settleOwed(t, rig)
+			what := "k3 added after its run ended " + ended.conclusion
+			wantEvents(t, what, events, stateWant{"k3", eachHeadH1, ended.state, ended.reason})
+			if events[0].Payload.CICase != ended.conclusion {
+				t.Fatalf("%s: the event names ci_case %q, want %s", what, events[0].Payload.CICase, ended.conclusion)
+			}
+			wantQuiet(t, what, events, ended.quiet)
+		})
+	}
+	t.Run("a new head whose CI run already ended success", func(t *testing.T) {
 		t.Parallel()
-		rig := newCheckStatesRig(t, checkStatesTwoChecks)
+		rig := newCheckStatesRig(t, checkStatesWithCI)
 		owner, name, _ := strings.Cut(ciJobRepository, "/")
-		rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "cancelled", time.Now().UTC().Format(time.RFC3339))
+		rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", time.Now().UTC().Format(time.RFC3339))
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		settleOwed(t, rig)
-		rig.upload(t, rig.issue, checkStatesWithCI)
-		events := settleOwed(t, rig)
-		wantEvents(t, "k3 added after its run ended cancelled", events, stateWant{"k3", eachHeadH1, "no", "no_result"})
-		if events[0].Payload.CICase != "cancelled" {
-			t.Fatalf("k3 added at H1 names ci_case %q, want cancelled", events[0].Payload.CICase)
-		}
-		wantQuiet(t, "k3 added after its run ended cancelled", events, false)
+		events := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
+		wantEvents(t, "k3 at the new head H1", events, stateWant{"k3", eachHeadH1, "yes", ""})
+		wantQuiet(t, "k3 at the new head H1", events, false)
 	})
 	t.Run("a removed check", func(t *testing.T) {
 		t.Parallel()
