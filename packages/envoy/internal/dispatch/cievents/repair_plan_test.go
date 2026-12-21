@@ -3,21 +3,26 @@ package cievents
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 )
 
 // The read of one head's give-ups (headGaveUp, which Read runs) reads only that head's rows of the
 // record and of the pull request tables: no scan of ci_check_runs, ci_check_suites,
 // ci_workflow_runs, pull_request_heads or pull_request_former_heads returns or filters out more
-// rows a loop than the head holds in that table, with sequential and bitmap scans off. Head A, an
-// open pull request's head, holds 2 runs, 1 suite and 1 workflow run; head B, also open, 40 runs, 4
-// suites and 4 workflow runs, and its pull request 3 former heads; head C, a merge-group head, 4
-// merge_group workflow runs. Postgres moves the head filter into a DISTINCT ON subquery only where
-// its keys name the head, and never into a set operation that holds EXCEPT, so a key without the
-// head reads B's rows, and quiet_heads' former-head exclusion as an EXCEPT reads every open head
-// and every merge-group run.
+// rows a loop than the head holds in that table, and none has an index condition that names no
+// value of its index's first key, with sequential and bitmap scans off. Such a condition walks
+// every entry of the index and tests each, and no row count shows the entries it passes over. Head
+// A, an open pull request's head, holds 2 runs, 1 suite and 1 workflow run; head B, also open, 40
+// runs, 4 suites and 4 workflow runs, and its pull request 3 former heads; head C, a merge-group
+// head, 4 merge_group workflow runs. Postgres moves the head filter into a DISTINCT ON subquery
+// only where its keys name the head, and never into a set operation that holds EXCEPT, so a key
+// without the head reads B's rows, and quiet_heads' former-head exclusion as an EXCEPT reads every
+// open head, every merge-group run and every former head.
 // Mutants: need 7's newest attempt keyed by run alone (a scan of ci_workflow_runs reads B's;
-// fails); quiet_heads' exclusion as an EXCEPT (a scan of pull_request_heads reads B's; fails).
+// fails); quiet_heads' exclusion as an EXCEPT (a scan of pull_request_heads reads B's; fails); no
+// pull_request_former_heads_repo_head (a scan of pull_request_former_heads walks its primary key,
+// (repo, number, head_sha), by head_sha; fails).
 func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -67,8 +72,31 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 	if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 {
 		t.Fatalf("decode the plan: %v", err)
 	}
+	// firstKey is the first key of each index of the watched tables, as an index condition writes
+	// it: a column name, or an expression such as lower(repo).
+	firstKey := map[string]string{}
+	watched := make([]string, 0, len(held[a]))
+	for relation := range held[a] {
+		watched = append(watched, relation)
+	}
+	rows, err := tx.Query(t.Context(), `select i.relname, pg_get_indexdef(i.oid, 1, true)
+		from pg_index x join pg_class i on i.oid = x.indexrelid join pg_class r on r.oid = x.indrelid
+		where r.relname = any($1)`, watched)
+	if err != nil {
+		t.Fatalf("read the first key of each index of the watched tables: %v", err)
+	}
+	for rows.Next() {
+		var index, key string
+		if err := rows.Scan(&index, &key); err != nil {
+			t.Fatalf("read an index's first key: %v", err)
+		}
+		firstKey[index] = key
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the first key of each index of the watched tables: %v", err)
+	}
 	var walk func(node map[string]any)
-	scans := 0
+	scans, conditions := 0, 0
 	walk = func(node map[string]any) {
 		if relation, ok := node["Relation Name"].(string); ok {
 			if most, ok := held[a][relation]; ok {
@@ -78,6 +106,16 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 					t.Errorf("a %s of %s reads %.0f rows a loop (%v loops), more than head A's %d:\n%s",
 						node["Node Type"], relation, read, node["Actual Loops"], most, nodeText(node))
 				}
+				// Postgres writes each term of an index condition as "(key op value)", the index's
+				// key on the left.
+				if condition, ok := node["Index Cond"].(string); ok {
+					conditions++
+					index, _ := node["Index Name"].(string)
+					if key := firstKey[index]; key == "" || !strings.Contains(condition, "("+key+" ") {
+						t.Errorf("a %s of %s through %s names no value of the index's first key %q, so it walks every entry of the index:\n%s",
+							node["Node Type"], relation, index, key, nodeText(node))
+					}
+				}
 			}
 		}
 		children, _ := node["Plans"].([]any)
@@ -86,8 +124,8 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 		}
 	}
 	walk(plan[0]["Plan"].(map[string]any))
-	if scans == 0 {
-		t.Fatal("the plan scans no table of the record; the check saw nothing")
+	if scans == 0 || conditions == 0 {
+		t.Fatalf("the plan holds %d scans of the watched tables and %d index conditions on them; the check saw nothing", scans, conditions)
 	}
 }
 
