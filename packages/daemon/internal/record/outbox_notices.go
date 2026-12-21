@@ -444,6 +444,7 @@ func (v VolumeNearFull) MarshalJSON() ([]byte, error) {
 // writes which the loop ran for it before it was passed on, absent for none.
 type AgentQuestion struct {
 	ID      string               `json:"id"`
+	Claim   string               `json:"claim,omitempty"`
 	Issue   string               `json:"issue"`
 	Session string               `json:"session"`
 	Asker   string               `json:"asker"`

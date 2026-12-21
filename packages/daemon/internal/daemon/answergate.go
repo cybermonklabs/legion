@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -15,11 +17,19 @@ type answerEnder interface{ End(session string) bool }
 // It reads the machine's published view without taking the machine's decision lock.
 type answerGate struct {
 	supervise.Store
-	view func(claim.Token) (supervise.ClaimView, bool)
+	view          func(claim.Token) (supervise.ClaimView, bool)
+	exits         runnerWriteStore
+	remoteAnswers bool
 
 	mu     sync.Mutex
 	engine answerEnder // attached before supervision starts
 	tokens map[claim.Token]*answerGateState
+}
+
+type runnerWriteStore interface {
+	BeginRunnerWrite(context.Context, claim.Token) (bool, error)
+	RunnerWritePending(context.Context, claim.Token) (bool, error)
+	FinishRunnerWrite(context.Context, claim.Token) error
 }
 
 type answerGateState struct {
@@ -74,6 +84,15 @@ func (g *answerGate) CheckLaunch(ctx context.Context, c supervise.Claim) (err er
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if g.exits != nil {
+		pending, err := g.exits.RunnerWritePending(ctx, c.Token)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return answer.ErrRunnerExitUnknown
+		}
 	}
 	return g.Store.CheckLaunch(ctx, c)
 }
@@ -143,7 +162,7 @@ func (g *answerGate) runsLocked(token claim.Token, view supervise.ClaimView) boo
 
 // Write takes a turn with all sessions of the claim. A running agent only excludes
 // writes to its current session. A start in CheckLaunch excludes all new writes.
-func (g *answerGate) Write(token claim.Token, session string, write func() error) (bool, error) {
+func (g *answerGate) Write(token claim.Token, session string, write func() error) (ran bool, err error) {
 	g.mu.Lock()
 	st := g.state(token)
 	for st.checks == 0 && st.write != nil {
@@ -156,14 +175,60 @@ func (g *answerGate) Write(token claim.Token, session string, write func() error
 		g.mu.Unlock()
 		return false, nil
 	}
+	if g.remoteAnswers {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		reserved, err := g.exits.BeginRunnerWrite(ctx, token)
+		cancel()
+		if err != nil {
+			g.mu.Unlock()
+			return false, err
+		}
+		if !reserved {
+			g.mu.Unlock()
+			return false, answer.ErrRunnerExitUnknown
+		}
+	} else if g.exits != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		pending, err := g.exits.RunnerWritePending(ctx, token)
+		cancel()
+		if err != nil {
+			g.mu.Unlock()
+			return false, err
+		}
+		if pending {
+			g.mu.Unlock()
+			return false, answer.ErrRunnerExitUnknown
+		}
+	}
 	w := &answerWrite{session: session, done: make(chan struct{})}
 	st.write = w
 	g.mu.Unlock()
+	finished := false
 	defer func() {
 		g.mu.Lock()
+		// Commit the fence change before releasing CheckLaunch. An incomplete remote exit leaves
+		// the database reservation in place across both a later launch and a daemon restart.
+		if g.remoteAnswers && finished && !errors.Is(err, answer.ErrRunnerExitUnknown) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err = errors.Join(err, g.exits.FinishRunnerWrite(ctx, token))
+			cancel()
+		}
 		st.write = nil
 		close(w.done)
 		g.mu.Unlock()
 	}()
-	return true, write()
+	err = write()
+	finished = true
+	return true, err
+}
+
+// ClearRunnerWriteForControllerResume is called only for an authorized explicit controller
+// resume. The resume that first encounters a live writer cannot clear the fence it may create.
+func (g *answerGate) ClearRunnerWriteForControllerResume(ctx context.Context, token claim.Token) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.exits == nil || g.state(token).write != nil {
+		return nil
+	}
+	return g.exits.FinishRunnerWrite(ctx, token)
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/answerrunner"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -47,7 +48,8 @@ type run struct {
 	req Request
 	log *slog.Logger
 
-	client *omprpc.Client
+	client     *omprpc.Client
+	runnerExit *answerrunner.ExitWatch
 	// work is the answer's working directory, which the answer removes once its process has ended.
 	work string
 	// ready is whether the process wrote its ready frame, and reads commands.
@@ -155,13 +157,15 @@ func (r *run) answer(parent context.Context) Reply {
 	r.toolCtx, toolCancel = context.WithCancel(parent)
 	defer toolCancel()
 	end := r.converse(ctx, parent)
-	r.stop()
+	if err := r.stop(parent); err != nil {
+		end = faulted(RunnerExitUnknown, "%v", err)
+	}
 	// Under OMP_SESSION_EXCLUSIVE=1 a process whose session another process took or replaced seals
 	// the session at once and exits a short while later, once it has released its claims
 	// (#stopExclusive, session/session-manager.ts at the pin), so the time bound or a reply the
 	// sealed session never holds can end the answer first. Whatever ended the answer but the
 	// daemon, a process that stopped so is the lease fault: nothing is posted.
-	if end.fault != Ended && end.fault != Lease && r.client != nil && r.client.SessionHeld() {
+	if end.fault != Ended && end.fault != Lease && end.fault != RunnerExitUnknown && r.client != nil && r.client.SessionHeld() {
 		end = faulted(Lease, "Oh My Pi stopped during the answer, since another process writes session %s: %s", r.req.Agent.Session, strings.TrimSpace(r.client.Stderr()))
 	}
 	if end.form != nil && r.unpriced.fault != "" {
@@ -170,7 +174,7 @@ func (r *run) answer(parent context.Context) Reply {
 	if end.form != nil && r.judgeFault.fault != "" {
 		end = r.judgeFault
 	}
-	if r.work != "" {
+	if r.work != "" && end.fault != RunnerExitUnknown {
 		_ = os.RemoveAll(r.work)
 		_ = os.Remove(settingsFile(r.work))
 	}
@@ -191,22 +195,32 @@ func (r *run) answer(parent context.Context) Reply {
 	return reply
 }
 
-// The RPC client calls the starter's completion callback immediately after cmd.Wait.
-// For a remote runner that child is the relay, not the Oh My Pi process it talks to.
+// The RPC client calls the starter's completion callback after its local cmd.Wait. For a
+// sidecar that child is the relay; the runner's evidence travels in a separate pipe.
 func (r *run) startAnswerChild(cmd *exec.Cmd) (func(), error) {
+	if r.e.answers.RunnerSocket != "" {
+		watch, writer, err := answerrunner.WatchExit(cmd)
+		if err != nil {
+			return nil, err
+		}
+		defer writer.Close()
+		done, err := r.e.start(cmd)
+		if err != nil {
+			_ = watch.Close()
+			return nil, err
+		}
+		r.runnerExit = watch
+		return done, nil
+	}
 	done, err := r.e.start(cmd)
 	if err != nil {
 		return nil, err
 	}
 	ticks := answerChildStartTicks(cmd.Process.Pid)
-	kind := "omp"
-	if len(cmd.Args) > 1 && cmd.Args[1] == "answer-relay" {
-		kind = "relay"
-	}
 	return func() {
 		if state := cmd.ProcessState; state != nil {
 			r.log.Info("answers: RPC child exited", "question", r.req.Question.ID, "session", r.req.Agent.Session,
-				"child_kind", kind, "pid", state.Pid(), "process_start_ticks", ticks,
+				"child_kind", "omp", "pid", state.Pid(), "process_start_ticks", ticks,
 				"exit_status", state.ExitCode(), "exit_result", state.String())
 		}
 		done()
@@ -259,7 +273,11 @@ func (r *run) converse(ctx, parent context.Context) ending {
 	}
 	p := r.e.process(r.req, work)
 	path, args := r.e.launch(p)
-	r.client, err = omprpc.Start(omprpc.Spec{Path: path, Args: args, Env: p.env, Dir: p.dir, Start: r.startAnswerChild, Log: r.log})
+	spec := omprpc.Spec{Path: path, Args: args, Env: p.env, Dir: p.dir, Start: r.startAnswerChild, Log: r.log}
+	if r.e.answers.RunnerSocket != "" {
+		spec.RelayContext = ctx
+	}
+	r.client, err = omprpc.Start(spec)
 	if err != nil {
 		return faulted(OmpFailed, "%v", err)
 	}
@@ -910,15 +928,25 @@ func (r *run) send(id, text string, isError bool) {
 // the abort cut short are counted; then every tool call still running is withdrawn as Oh My Pi
 // withdraws it, and waited for, its cost counted; then the process is closed and reaped
 // (omprpc.Client.Close, which signals one that never got ready at once).
-func (r *run) stop() {
+func (r *run) stop(parent context.Context) error {
 	if r.client == nil {
-		return
+		return nil
+	}
+	stopCtx := context.Background()
+	if r.runnerExit != nil {
+		var cancel context.CancelFunc
+		stopCtx, cancel = context.WithTimeout(stopCtx, answerrunner.ExitWait)
+		defer cancel()
+		defer r.runnerExit.Close()
+		if parent.Err() != nil {
+			r.log.Info("answers: stopping runner child", "session", r.req.Agent.Session, "question", r.req.Question.ID)
+		}
 	}
 	select {
 	case <-r.client.Exited():
 	default:
 		if r.ready {
-			ctx, cancel := context.WithTimeout(context.Background(), abortWait)
+			ctx, cancel := context.WithTimeout(stopCtx, abortWait)
 			switch err := r.client.Abort(ctx); {
 			case err == nil:
 				r.afterAbort(ctx)
@@ -934,7 +962,22 @@ func (r *run) stop() {
 	for len(r.running) > 0 {
 		r.finished(<-r.done, false)
 	}
-	r.client.Close()
+	if r.runnerExit == nil {
+		r.client.Close()
+		return nil
+	}
+	r.client.CloseRelay(stopCtx, parent.Err() != nil)
+	exit, err := r.runnerExit.Read(stopCtx)
+	if err != nil {
+		// A dead relay cannot produce evidence, but it must not cut short the cancellation
+		// window and make the gate treat local teardown as a remote exit.
+		<-stopCtx.Done()
+		return fmt.Errorf("no matching runner exit frame within %s: %w", answerrunner.ExitWait, err)
+	}
+	r.log.Info("answers: RPC child exited", "question", r.req.Question.ID, "session", r.req.Agent.Session,
+		"child_kind", "omp", "pid", exit.PID, "process_start_ticks", strconv.FormatUint(exit.StartTicks, 10),
+		"exit_status", exit.Status, "runner_invocation", exit.Invocation)
+	return nil
 }
 
 // afterAbort reads the frames Oh My Pi wrote before its answer to the engine's abort, which the

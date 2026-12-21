@@ -205,12 +205,20 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 		}
 	}
 	switch {
+	case errors.Is(err, answer.ErrRunnerExitUnknown):
+		// Do not forward, wake, or post in the stopped agent's name. Record the reason first
+		// so a daemon restart after the controller notice cannot answer the question again.
+		q.ReplyKind, q.ReplyText, q.PassReason, q.Wake = "", "", string(answer.RunnerExitUnknown), false
+		if err := l.move(ctx, &q, store.QuestionGenerating, store.QuestionGenerating); err != nil {
+			return err
+		}
+		return l.passOnUnposted(ctx, q, origin)
+	case err != nil:
+		return err
 	case !ran:
 		l.cfg.Log.Info("answers: the agent's claim runs the conversation or is starting; the question is forwarded, nothing answered",
 			"question", q.ID, "session", q.Session)
 		return l.forward(ctx, q, origin)
-	case err != nil:
-		return err
 	}
 	switch {
 	case reply.Fault == answer.Lease || reply.Fault == answer.Ended:
@@ -382,7 +390,7 @@ func (l *Loop) settle(ctx context.Context, q store.AnswerQuestion, origin Origin
 	switch {
 	case q.ReplyKind == string(answer.None):
 		return l.drop(ctx, &q, "the message asks the agent nothing; its exchange is in the conversation")
-	case q.PassReason == string(answer.ToolList):
+	case q.PassReason == string(answer.ToolList), q.PassReason == string(answer.RunnerExitUnknown):
 		return l.passOnUnposted(ctx, q, origin)
 	}
 	if q.State != store.QuestionAppended {

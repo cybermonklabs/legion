@@ -80,6 +80,9 @@ type Spec struct {
 	Start procgroup.Starter
 	Grace time.Duration
 	Log   *slog.Logger
+	// RelayContext bounds blocked writes when a remote answer is canceled. A child can
+	// stop reading its pipe before the relay receives cancellation.
+	RelayContext context.Context
 }
 
 // Client is one Oh My Pi process in RPC mode. Its methods are safe for concurrent use.
@@ -171,6 +174,13 @@ func Start(spec Spec) (*Client, error) {
 		return nil, fmt.Errorf("omprpc: start %s: %w", spec.Path, err)
 	}
 	c.cmd, c.stdin, c.stdout = cmd, stdin, stdout
+	if pipe, ok := stdin.(*os.File); ok && spec.RelayContext != nil {
+		stop := context.AfterFunc(spec.RelayContext, func() {
+			_ = pipe.SetWriteDeadline(time.Now().Add(abortWait))
+		})
+		localDone := done
+		done = func() { stop(); localDone() }
+	}
 	go c.read()
 	go c.pump()
 	go c.wait(done)
@@ -340,8 +350,19 @@ func (c *Client) Pid() int { return c.cmd.Process.Pid }
 // process's own. Close is safe to call more than once; each call returns once the process is
 // reaped.
 func (c *Client) Close() {
+	c.closeWithin(context.Background(), false, false)
+}
+
+// CloseRelay stops and reaps the local relay, giving it until ctx's deadline to carry back
+// the remote exit frame. The answer already tried RPC abort. On cancellation stop the relay
+// explicitly rather than only closing the child's stdin.
+func (c *Client) CloseRelay(ctx context.Context, canceled bool) {
+	c.closeWithin(ctx, true, canceled)
+}
+
+func (c *Client) closeWithin(ctx context.Context, relay, canceled bool) {
 	c.closeOnce.Do(func() {
-		c.end()
+		c.end(ctx, relay, canceled)
 		<-c.exited
 		close(c.closed)
 	})
@@ -349,15 +370,15 @@ func (c *Client) Close() {
 
 // end is Close's ending of the process, up to the signal that ends it, without waiting for it to
 // be reaped.
-func (c *Client) end() {
+func (c *Client) end(ctx context.Context, relay, canceled bool) {
 	grace := c.grace
 	select {
 	case <-c.exited:
 	default:
 		select {
 		case <-c.ready:
-			if !c.aborted.Load() {
-				ctx, cancel := context.WithTimeout(context.Background(), abortWait)
+			if !relay && !c.aborted.Load() {
+				ctx, cancel := context.WithTimeout(ctx, abortWait)
 				if err := c.Abort(ctx); err != nil && !errors.Is(err, ErrExited) {
 					c.log.Debug("omprpc: abort before close", "pid", c.Pid(), "err", err)
 				}
@@ -368,14 +389,25 @@ func (c *Client) end() {
 		}
 	}
 	_ = c.stdin.Close()
-	if grace > 0 {
+	if grace > 0 && !canceled {
 		select {
 		case <-c.exited:
 			return
 		case <-time.After(grace):
+		case <-ctx.Done():
 		}
 	}
 	c.signal(syscall.SIGTERM)
+	if relay {
+		// The runner owns remote escalation. Keep the relay alive to receive its result.
+		select {
+		case <-c.exited:
+			return
+		case <-ctx.Done():
+		}
+		c.signal(syscall.SIGKILL)
+		return
+	}
 	select {
 	case <-c.exited:
 		return
