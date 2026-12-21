@@ -48,11 +48,14 @@ const reportBound = contracts.SpecCheckResultBound
 // its words.
 const reportAnswerLimit = 64 << 10
 
-// noRoute starts the error words of Dispatch's router for a method and path it serves no route
-// for: "no route for <method> <path>" with 404 NOT_FOUND (routes/router.go), the answer of a
-// Dispatch older than the report routes. A 404 NOT_FOUND with other words is a resource not
+// noRoute starts the error words of Dispatch's router for a method and /api/v2 path it serves no
+// route for: "no route for <method> <path>" with 404 noRouteCode (routes/router.go, writeNoRoute),
+// the answer of a Dispatch older than the report routes. A 404 with another code is a resource not
 // found, and fails.
-const noRoute = "no route for "
+const (
+	noRoute     = "no route for "
+	noRouteCode = "NO_ROUTE"
+)
 
 // The headers with which Cipher's airlock proxy marks an answer of its own
 // (packages/envoy-client/src/dispatch-http.ts): its code of the refusal, and whether the request
@@ -236,12 +239,12 @@ func newReportSender(endpoint *url.URL, project string, client *http.Client, dea
 	return reportSender{endpoint: endpoint, project: project, client: &noRedirect, deadline: deadline}
 }
 
-// send POSTs p's body to ${DISPATCH_URL%/}/api/v1/projects/<project>/<route>, with bearer as its
+// send POSTs p's body to ${DISPATCH_URL%/}/api/v2/projects/<project>/<route>, with bearer as its
 // bearer, and answers its line's outcome, the stored report's id and why (classifyAnswer). A
 // request that got no answer, or whose answer was cut, failed, and its outcome is unknown: it may
 // have reached Dispatch and been stored.
 func (s reportSender) send(p bazelPayload, bearer string) (outcome, id, why string) {
-	target := s.endpoint.JoinPath("api", "v1", "projects", url.PathEscape(s.project), p.route)
+	target := s.endpoint.JoinPath("api", "v2", "projects", url.PathEscape(s.project), p.route)
 	route := http.MethodPost + " " + target.EscapedPath()
 	end, total := time.Now().Add(reportBound), false
 	if !s.deadline.IsZero() && s.deadline.Before(end) {
@@ -302,7 +305,7 @@ func (s reportSender) hostless(err error) string {
 }
 
 // classifyAnswer reads Dispatch's answer to a report sent to route: 201 with a nonempty id is
-// stored (reported); Dispatch's own router's 404 NOT_FOUND "no route for POST …", with no mark
+// stored (reported); Dispatch's own router's 404 NO_ROUTE "no route for POST …", with no mark
 // of the airlock proxy's own answer, is a route Dispatch does not serve yet (not_reported), which
 // stored nothing; every other answer failed, a 2xx with no id among them, whose outcome is
 // unknown. A failed answer's why names its status, code and words.
@@ -318,8 +321,8 @@ func classifyAnswer(route string, status int, header http.Header, body []byte) (
 	switch {
 	case status == http.StatusCreated && decoded && answer.ID != "":
 		return "reported", answer.ID, ""
-	case status == http.StatusNotFound && fromDispatch && decoded && answer.Code == "NOT_FOUND" && strings.HasPrefix(answer.Error, noRoute+http.MethodPost+" "):
-		return "not_reported", "", fmt.Sprintf("Dispatch does not serve %s yet (404 NOT_FOUND), so no report was written", route)
+	case status == http.StatusNotFound && fromDispatch && decoded && answer.Code == noRouteCode && strings.HasPrefix(answer.Error, noRoute+http.MethodPost+" "):
+		return "not_reported", "", fmt.Sprintf("Dispatch does not serve %s yet (404 %s), so no report was written", route, noRouteCode)
 	case status >= 200 && status < 300:
 		return "failed", "", fmt.Sprintf("Dispatch answered %d to %s with no report id: the outcome is unknown, and the report may have been stored", status, route)
 	}

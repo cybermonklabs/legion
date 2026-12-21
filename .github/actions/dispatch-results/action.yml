@@ -16,11 +16,11 @@ description: >-
   directory, the result of each test target Bazel's build events (BEP) record, with the
   invocation's declared --config set, whether Bazel ran it or reused it from its local or remote
   cache, its tags and its test cases, as one or more target reports
-  (POST /api/v1/projects/{key}/ci-targets); with `bazel-selection`, the selection job's snapshot
+  (POST /api/v2/projects/{key}/ci-targets); with `bazel-selection`, the selection job's snapshot
   of the targets the change did not select, with the base commit (POST
-  /api/v1/projects/{key}/ci-selections). An invocation directory with no build events, or with
+  /api/v2/projects/{key}/ci-selections). An invocation directory with no build events, or with
   partial or contradictory ones, is reported as UNKNOWN and sends nothing, never a pass. Dispatch
-  answers a route it does not serve yet with its router's 404, which ci-report writes as
+  answers a route it does not serve yet with its router's 404 NO_ROUTE, which ci-report writes as
   not_reported and the step takes as no failure.
 
   On an event other than pull_request, merge_group and schedule, and a push of any branch but the

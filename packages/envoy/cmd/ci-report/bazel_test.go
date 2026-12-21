@@ -242,7 +242,7 @@ func TestBazelReporterMatchesCapturedRecords(t *testing.T) {
 		t.Errorf("the run's summary line does not count the aborted test (%q):\n%s", want, got.stderr)
 	}
 	requests := stub.requests()
-	if len(requests) != 1 || requests[0].path != "/api/v1/projects/ACME/ci-targets" {
+	if len(requests) != 1 || requests[0].path != "/api/v2/projects/ACME/ci-targets" {
 		t.Fatalf("the reporter made %d requests, %+v; want one POST of ci-targets", len(requests), requests)
 	}
 	expectGolden(t, recordedTargetsGolden, bodies(requests))
@@ -474,7 +474,7 @@ func TestBazelSelectionSendsEachSnapshotAsTheFileGivesIt(t *testing.T) {
 		if err := json.Unmarshal(request.body, &sent); err != nil {
 			t.Fatal(err)
 		}
-		if request.path != "/api/v1/projects/ACME/ci-selections" || string(sent["commit"]) != fmt.Sprintf("%q", recordedCommit) || string(sent["configuration"]) != fmt.Sprintf("%q", configurations[index]) {
+		if request.path != "/api/v2/projects/ACME/ci-selections" || string(sent["commit"]) != fmt.Sprintf("%q", recordedCommit) || string(sent["configuration"]) != fmt.Sprintf("%q", configurations[index]) {
 			t.Errorf("snapshot %d went to %s naming commit %s and configuration %s", index, request.path, sent["commit"], sent["configuration"])
 		}
 		for _, member := range []string{"tested_tree", "base", "universe", "reached", "not_selected", "producer"} {
@@ -555,12 +555,13 @@ func TestBazelSelectionRefusesIncompleteOrRepeatedSnapshots(t *testing.T) {
 
 // TestBazelReportHTTPOutcomes sends the recorded invocation's report to a stand-in of Dispatch
 // that answers as each row says, and reads its one line: 201 with an id is reported; Dispatch's
-// own router's 404 NOT_FOUND "no route for POST …", as old main answered it (the captured answer in
-// testdata/router-not-found), is not_reported with a notice that names the method and path and no
-// host, and exits 0; every other answer, and a request with no answer (a refused connection, a
-// name that does not resolve), fails and exits 1. Each request carries the payload's bytes, the
-// job's bearer and JSON's media type, and no line holds the token or any part of Dispatch's host
-// or address.
+// own router's 404 NO_ROUTE "no route for POST …", as main answered it before the report routes
+// (the captured answer in testdata/router-not-found), alone or forwarded by the airlock proxy, is
+// not_reported with a notice that names the method and path and no host, and exits 0; every other
+// answer, /api/v1's 404 NOT_FOUND "no route for …" among them, and a request with no answer (a
+// refused connection, a name that does not resolve), fails and exits 1. Each request carries the
+// payload's bytes, the job's bearer and JSON's media type, and no line holds the token or any part
+// of Dispatch's host or address.
 func TestBazelReportHTTPOutcomes(t *testing.T) {
 	t.Parallel()
 	var capture struct {
@@ -581,7 +582,9 @@ func TestBazelReportHTTPOutcomes(t *testing.T) {
 		}
 	}
 	jsonType := map[string]string{"Content-Type": "application/json"}
-	targets := "POST /api/v1/projects/ACME/ci-targets"
+	forwarded := maps.Clone(capture.Headers)
+	forwarded[proxyForwardedHeader] = "true"
+	targets := "POST /api/v2/projects/ACME/ci-targets"
 	for _, row := range []struct {
 		name, prefix, route, why, id   string
 		selection, refused, unresolved bool
@@ -591,11 +594,15 @@ func TestBazelReportHTTPOutcomes(t *testing.T) {
 	}{
 		{name: "stored", answer: storedAnswer, outcome: "reported", id: "report-1"},
 		{name: "the router's answer captured on old main", answer: answering(capture.Status, capture.Headers, capture.Body), outcome: "not_reported",
-			why: "Dispatch does not serve POST /api/v1/projects/ACME/ci-targets yet (404 NOT_FOUND), so no report was written"},
+			why: "Dispatch does not serve POST /api/v2/projects/ACME/ci-targets yet (404 NO_ROUTE), so no report was written"},
+		{name: "the router's answer the airlock proxy forwards", answer: answering(capture.Status, forwarded, capture.Body), outcome: "not_reported",
+			why: "Dispatch does not serve POST /api/v2/projects/ACME/ci-targets yet (404 NO_ROUTE), so no report was written"},
 		{name: "the router's answer of a selection", selection: true, answer: answering(capture.Status, capture.Headers, capture.Body), outcome: "not_reported",
-			why: "Dispatch does not serve POST /api/v1/projects/ACME/ci-selections yet (404 NOT_FOUND), so no report was written"},
-		{name: "the router's answer under a base path", prefix: "/dispatch/", route: "POST /dispatch/api/v1/projects/ACME/ci-targets", answer: answering(capture.Status, capture.Headers, capture.Body), outcome: "not_reported",
-			why: "Dispatch does not serve POST /dispatch/api/v1/projects/ACME/ci-targets yet (404 NOT_FOUND), so no report was written"},
+			why: "Dispatch does not serve POST /api/v2/projects/ACME/ci-selections yet (404 NO_ROUTE), so no report was written"},
+		{name: "the router's answer under a base path", prefix: "/dispatch/", route: "POST /dispatch/api/v2/projects/ACME/ci-targets", answer: answering(capture.Status, capture.Headers, capture.Body), outcome: "not_reported",
+			why: "Dispatch does not serve POST /dispatch/api/v2/projects/ACME/ci-targets yet (404 NO_ROUTE), so no report was written"},
+		{name: "the /api/v1 router's words with NOT_FOUND", answer: answering(404, jsonType, `{"code":"NOT_FOUND","error":"no route for POST /api/v2/projects/ACME/ci-targets"}`), outcome: "failed", code: 1,
+			why: "Dispatch answered 404 NOT_FOUND to " + targets + ": no route for POST /api/v2/projects/ACME/ci-targets"},
 		{name: "a project Dispatch does not know", answer: answering(404, jsonType, `{"code":"PROJECT_NOT_FOUND","error":"project ACME not found"}`), outcome: "failed", code: 1,
 			why: "Dispatch answered 404 PROJECT_NOT_FOUND to " + targets + ": project ACME not found"},
 		{name: "a resource Dispatch does not find", answer: answering(404, jsonType, `{"code":"NOT_FOUND","error":"not found"}`), outcome: "failed", code: 1,
@@ -603,7 +610,7 @@ func TestBazelReportHTTPOutcomes(t *testing.T) {
 		{name: "a run event Dispatch refuses", answer: answering(403, jsonType, `{"code":"RUN_EVENT_REFUSED","error":"a run of event schedule reports no results"}`), outcome: "failed", code: 1,
 			why: "Dispatch answered 403 RUN_EVENT_REFUSED to " + targets + ": a run of event schedule reports no results"},
 		{name: "the airlock proxy's own router-shaped 404", answer: answering(404, map[string]string{"Content-Type": "application/json", proxyForwardedHeader: "false", proxyCodeHeader: "NOT_FOUND"}, capture.Body), outcome: "failed", code: 1,
-			why: `the airlock proxy in front of Dispatch (Cipher-Proxy-Code "NOT_FOUND", Cipher-Proxy-Forwarded "false") answered 404 NOT_FOUND to ` + targets + ": no route for POST /api/v1/projects/ACME/ci-targets"},
+			why: `the airlock proxy in front of Dispatch (Cipher-Proxy-Code "NOT_FOUND", Cipher-Proxy-Forwarded "false") answered 404 NO_ROUTE to ` + targets + ": no route for POST /api/v2/projects/ACME/ci-targets"},
 		{name: "a 201 with no id", answer: answering(201, jsonType, `{}`), outcome: "failed", code: 1,
 			why: "Dispatch answered 201 to " + targets + " with no report id: the outcome is unknown, and the report may have been stored"},
 		{name: "a 200 with an id", answer: answering(200, jsonType, `{"id":"report-1"}`), outcome: "failed", code: 1,
@@ -686,7 +693,7 @@ func TestBazelReportHTTPOutcomes(t *testing.T) {
 			if route == "" {
 				route = targets
 				if row.selection {
-					route = "POST /api/v1/projects/ACME/ci-selections"
+					route = "POST /api/v2/projects/ACME/ci-selections"
 				}
 			}
 			requests := stub.requests()
@@ -770,7 +777,7 @@ func TestTheReportersTotalDeadlineNamesEachReportItDidNotFinish(t *testing.T) {
 		got, stub, took := send(t, held, deadline)
 		at := deadline.UTC().Format(time.RFC3339)
 		expectLines(t, got.stdout, []line{
-			{Check: checks[0], Outcome: "failed", Why: "the reporter's total deadline, " + at + " (--deadline), passed while POST /api/v1/projects/ACME/ci-selections was out, so the reporter ended it: the outcome is unknown, and the report may have been stored"},
+			{Check: checks[0], Outcome: "failed", Why: "the reporter's total deadline, " + at + " (--deadline), passed while POST /api/v2/projects/ACME/ci-selections was out, so the reporter ended it: the outcome is unknown, and the report may have been stored"},
 			{Check: checks[1], Outcome: "failed", Why: notSent(at)},
 			{Check: checks[2], Outcome: "failed", Why: notSent(at)},
 		})

@@ -162,7 +162,7 @@ func (s *resultsActionSuite) sendsBazelReportsPastAFailedBunSetup(t *testing.T) 
 	}
 	want := []string{
 		"::error title=Dispatch results not written::no spec check result of this job is written: the dispatch command runs under Bun, and Bun's setup ended failure and the workspace's install skipped",
-		"::error title=Dispatch target report not stored::Bazel report 1 of ordinary: Dispatch answered 404 to POST /api/v1/projects/" + actionsProject + "/ci-targets: 404 page not found",
+		"::error title=Dispatch target report not stored::Bazel report 1 of ordinary: Dispatch answered 404 to POST /api/v2/projects/" + actionsProject + "/ci-targets: 404 page not found",
 	}
 	if errs := run.annotations("::error"); !slices.Equal(errs, want) {
 		t.Errorf("the run printed the errors %q, want %q", errs, want)

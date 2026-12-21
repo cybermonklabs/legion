@@ -1283,7 +1283,7 @@ def select(args):
 def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped):
     """selection-snapshot.json: on a pull request's run that selected a test, the one selection
     snapshot ci.yaml's selection-report job sends Dispatch (POST
-    /api/v1/projects/{key}/ci-selections, through .github/actions/dispatch-results'
+    /api/v2/projects/{key}/ci-selections, through .github/actions/dispatch-results'
     bazel-selection), so a check that names a test target this run did not run reads that target's
     result at the run's base, and never stands at no result for it (INFRA-8642 R1, R3).
 

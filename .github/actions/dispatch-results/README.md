@@ -120,17 +120,17 @@ So a run whose caller passes no `DISPATCH_RESULTS` fails the step only in a job 
 
 - `bazel-results`: the job's Bazel test invocation directories, one a line, with `unit`, the job's id.
   Each holds the run's `bep.json`, `test-results.jsonl`, `testlogs/`, `configs.json` (the `--config` names the run declared) and, for its Go results, `go-cases.jsonl` and `cases/`, which `.github/scripts/ci-leg.sh` and `.github/scripts/leg-evidence.sh` write.
-  `ci-report` sends each target's result, read from Bazel's build events: its status, whether Bazel ran it or reused it from its local or remote cache, its tags (`external` among them) and its test cases, as one or more batches to `POST /api/v1/projects/{key}/ci-targets`.
+  `ci-report` sends each target's result, read from Bazel's build events: its status, whether Bazel ran it or reused it from its local or remote cache, its tags (`external` among them) and its test cases, as one or more batches to `POST /api/v2/projects/{key}/ci-targets`.
   An invocation with no build events, or partial or contradictory ones, is reported as UNKNOWN and sends nothing: never a pass.
   A target Bazel never ran (an aborted result) is left out and named on standard error, and the run's summary line counts it.
 
-- `bazel-selection`: a selection snapshot file, which `ci-report` sends unchanged to `POST /api/v1/projects/{key}/ci-selections` (below).
+- `bazel-selection`: a selection snapshot file, which `ci-report` sends unchanged to `POST /api/v2/projects/{key}/ci-selections` (below).
 
 - `join-tailnet`: `'false'` for a job in a container, which cannot start `tailscaled`; it then writes to `url` without the tailnet.
 
 The action takes `report` or `outcomes`, at most one, beside `bazel-results`; `bazel-selection` takes no other.
 A step that passes `bazel-results` or `bazel-selection` sets `STEP_TIMEOUT_MINUTES` to its own `timeout-minutes`, from which `ci-report`'s total deadline is set, so a slow send ends with `ci-report`'s own line naming the deadline.
-Where Dispatch does not serve a report's route yet, its router answers 404, and `ci-report` writes that report as `not_reported`, which fails nothing; any other refusal fails the step, which `continue-on-error` keeps from failing the job.
+Where Dispatch does not serve a report's route yet, its router answers `404 NO_ROUTE`, and `ci-report` writes that report as `not_reported`, which fails nothing; any other refusal fails the step, which `continue-on-error` keeps from failing the job.
 
 ## The selection report
 

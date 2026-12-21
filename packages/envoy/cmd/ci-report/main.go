@@ -154,7 +154,7 @@
 // directory's base name is the invocation, and no two directories share one), it reads each
 // invocation's results and summaries (readBazelResults) into batches of
 // citarget.TargetReportInput for --unit, each under Dispatch's body bound, and sends each with
-// POST ${DISPATCH_URL%/}/api/v1/projects/<key>/ci-targets. With --bazel-selection, a file of the
+// POST ${DISPATCH_URL%/}/api/v2/projects/<key>/ci-targets. With --bazel-selection, a file of the
 // selector's snapshots, one per declared configuration set (readSelectionFile), it sends each as
 // citarget.SelectionReportInput with POST .../ci-selections, its commit set to --commit and the
 // rest as the file gives it. It sends each body itself, as JSON with the bearer
@@ -166,7 +166,7 @@
 // so posted no result of, is in no report. Each report gets one line, with check "Bazel report
 // <n> of <invocation>" or "Bazel selection configuration \"<c>\"" and exit null: reported, with
 // the stored report's id, for 201 {"id"}; not_reported, with a notice on standard error that
-// names the method and path and no host, for Dispatch's own router's 404 NOT_FOUND "no route for
+// names the method and path and no host, for Dispatch's own router's 404 NO_ROUTE "no route for
 // …", the answer of a Dispatch older than the routes, which stored nothing; and failed for every
 // other answer, whose why names its status, code and words, for a 2xx with no id, and for a
 // request that got no whole answer, whose outcome is unknown. --deadline, an RFC 3339 time, is
@@ -228,12 +228,12 @@ and a later pass does not end the report of the failure (R7).
 
 With --bazel-results, once for each invocation directory the job's capture wrote, it sends
 Bazel's own record of each test target of each invocation, per --unit, with
-POST <DISPATCH_URL>/api/v1/projects/<key>/ci-targets; with --bazel-selection, each snapshot
+POST <DISPATCH_URL>/api/v2/projects/<key>/ci-targets; with --bazel-selection, each snapshot
 of the selector's file, its commit set to <sha>, with POST .../ci-selections. It sends them
 itself with the bearer DISPATCH_RESULTS_TOKEN holds, and runs no dispatch command. A
 directory with no build events, a partial, malformed or self-contradictory capture, or no
 test result gives one line with outcome unknown, and nothing of that invocation is sent.
-Dispatch's own 404 NOT_FOUND "no route for ..." gives not_reported, with a notice: that
+Dispatch's own 404 NO_ROUTE "no route for ..." gives not_reported, with a notice: that
 Dispatch does not serve the route yet. With --deadline, an RFC 3339 time, no request starts
 at or after it, a request still out then is ended, and each report not finished fails.
 

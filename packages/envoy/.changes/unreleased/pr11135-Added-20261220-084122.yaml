@@ -4,15 +4,15 @@ body: |-
   (repeatable) and `--unit`, it reads each invocation's build events, its per-result records, its
   declared `--config` names (`configs.json`) and its test logs and Go case streams, and sends each
   test target's status, execution kind (executed, reused from the local or the remote cache),
-  tags and test cases to `POST /api/v1/projects/{key}/ci-targets` with the job's own GitHub
+  tags and test cases to `POST /api/v2/projects/{key}/ci-targets` with the job's own GitHub
   Actions token. With `--bazel-selection <file>` it sends the selection's snapshot of the targets
-  a pull request's run did not select, with the base, to `POST /api/v1/projects/{key}/ci-selections`.
+  a pull request's run did not select, with the base, to `POST /api/v2/projects/{key}/ci-selections`.
   An invocation with no build events, or partial or contradictory ones (a test summary with no
   test result among them), prints an UNKNOWN line, sends nothing and exits 1: never a pass. A test
-  Bazel aborted is named and counted, and not reported. Dispatch's router answering 404 for a route
-  it does not serve yet is `not_reported`, which fails nothing. A request that got no answer says
-  why without Dispatch's host or address. `--deadline` bounds the whole send. The report types are
-  the new package `internal/dispatch/citarget`, which Dispatch's reader imports.
+  Bazel aborted is named and counted, and not reported. Dispatch's router answering `404 NO_ROUTE`
+  for a route it does not serve yet is `not_reported`, which fails nothing. A request that got no
+  answer says why without Dispatch's host or address. `--deadline` bounds the whole send. The
+  report types are the new package `internal/dispatch/citarget`, which Dispatch's reader imports.
 time: 2026-12-20T08:41:22Z
 custom:
   Issue: pr11135

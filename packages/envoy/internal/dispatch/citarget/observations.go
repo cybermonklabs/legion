@@ -1,6 +1,6 @@
 // Package citarget holds the immutable Bazel observations a CI job reports to Dispatch, per test
 // target, and the selector's snapshot of which targets it chose: the wire inputs of
-// POST /api/v1/projects/{key}/ci-targets and .../ci-selections, and the checks both the writer
+// POST /api/v2/projects/{key}/ci-targets and .../ci-selections, and the checks both the writer
 // (ci-report) and Dispatch make of them before either side keeps one. It never uses a CI job's
 // conclusion as the outcome of a target or a case.
 package citarget
