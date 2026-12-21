@@ -156,7 +156,7 @@ export function listLineNewline(text: string, start: number, end: number): Newli
   if (line.words === line.end) {
     const below = `\n${text.slice(line.start, line.quoteEnd)}`;
     return {
-      caret: line.quoteEnd + below.length,
+      caret: line.quoteEnd,
       end: line.end,
       start: line.quoteEnd,
       text: below,
