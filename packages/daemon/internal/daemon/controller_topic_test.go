@@ -168,7 +168,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	if len(onArchitect) != 1 || onArchitect[0].Message != "worker-died on "+held {
 		t.Fatalf("the architect's role topic took %+v, want the worker-died once and no held notice: a failed claim holds nothing", onArchitect)
 	}
-	heldNotices := []string{"held on " + held, "worker-died on " + held}
+	heldNotices := []string{"held on " + held, "worker-died on " + held, "worker-restarts-stopped on " + held}
 	if told, tried := named(listener.acceptedOn(controllerTopic), heldNotices...), named(listener.refusedOn(controllerTopic), heldNotices...); len(told) != 0 || len(tried) != 0 {
 		t.Fatalf("the controller's role topic took %+v and refused %+v, want nothing of %s published to it: a failure its architect has not escalated is the architect's", told, tried, held)
 	}
