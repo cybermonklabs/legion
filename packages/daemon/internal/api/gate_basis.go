@@ -7,14 +7,15 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/dispatchblocks"
 	"github.com/sjawhar/envoy/dispatchbody"
 
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/blockref"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -31,13 +32,12 @@ import (
 // approval the step opened on (R2).
 const reasonRunes = 1000
 
-// requirementBlock and checkBlock are the two typed blocks a view is read by, as Dispatch's block
-// schema names them (pmdoc/schema/blocks.json), and servesAttribute the check's attribute that
-// names the requirement blocks it proves.
+// checkBlock is the typed block a view's checks are, as Dispatch's block schema names it
+// (pmdoc/schema/blocks.json, beside dispatch.RequirementBlockType), and servesAttribute the
+// check's attribute that names the requirement blocks it proves.
 const (
-	requirementBlock = "requirement"
-	checkBlock       = "check"
-	servesAttribute  = "serves"
+	checkBlock      = "check"
+	servesAttribute = "serves"
 )
 
 // basisNamed says whether the call names a basis by any of its three fields.
@@ -100,13 +100,23 @@ type readFailure struct {
 func (f *readFailure) Error() string { return "read " + f.what + ": " + f.err.Error() }
 func (f *readFailure) Unwrap() error { return f.err }
 
-// refuseFailedRead answers a failed Dispatch read as register_gate answers every one: 502
-// DISPATCH_FAILED, nothing recorded, so the architect's register_gate retries.
+// refuseFailedRead answers a failed Dispatch read as register_gate answers every one, nothing
+// recorded. A version Dispatch gives without its blocks (dispatch.WithoutBlocks) is 502
+// BLOCKS_UNREADABLE, naming the version and Dispatch's answer: no requirement or check of it can be
+// read until the build that serves it reads its blocks, and the same read answers the same until
+// then. Every other failure, a failed request, is 502 DISPATCH_FAILED, so the architect's
+// register_gate retries.
 func (s *server) refuseFailedRead(w http.ResponseWriter, r *http.Request, err error) {
-	what := "Dispatch"
+	what, cause := "Dispatch", err
 	var failure *readFailure
 	if errors.As(err, &failure) {
-		what = failure.what
+		what, cause = failure.what, failure.err
+	}
+	if answer, without := dispatch.WithoutBlocks(cause); without {
+		s.writeFailure(w, r, http.StatusBadGateway, "BLOCKS_UNREADABLE", fmt.Sprintf(
+			"Dispatch gave %s without its blocks (%s), so Legion cannot read the requirements and checks it holds. Nothing was recorded; register the gate again once Dispatch serves that version with its blocks",
+			what, answer))
+		return
 	}
 	s.refuseDispatchRead(w, r, what, "register_gate")
 }
@@ -479,14 +489,13 @@ func (s *server) viewFact(w http.ResponseWriter, r *http.Request, root dispatch.
 }
 
 // requirementsOf is the ids of the requirement blocks one version of a document marks, in document
-// order (dispatchblocks.RequirementIDs). A block whose markdown names no id is no block a
-// reference can name, so it is left out.
+// order, each as Dispatch's block read names it (dispatch.Client.VersionBlocks).
 func (s *server) requirementsOf(ctx context.Context, document string, version int) ([]string, error) {
-	markdown, err := s.dispatch.DocumentVersion(ctx, document, version)
+	blocks, err := s.dispatch.VersionBlocks(ctx, document, version)
 	if err != nil {
 		return nil, &readFailure{what: fmt.Sprintf("version %d of %s", version, document), err: err}
 	}
-	return dispatchblocks.RequirementIDs(markdown), nil
+	return dispatch.RequirementIDs(blocks), nil
 }
 
 // viewBasis is the ancestor's primary document a view is read against: its issue, the version read
@@ -506,7 +515,7 @@ type viewRefusal struct{ code, message string }
 // typed blocks of its latest version.
 type viewDocument struct {
 	artifact dispatch.Artifact
-	blocks   []dispatchblocks.Block
+	blocks   []dispatch.DocumentBlock
 }
 
 // viewOf says whether the root's documents read as a view on basis, the ancestor's primary document
@@ -514,14 +523,15 @@ type viewDocument struct {
 // each once, pinned to that version (`dispatch://<KEY>/spec#b-<id>@v<N>`). It is the one judge of a
 // view: the basis check and the view fact both ask it (R1's fourth condition, R4).
 //
-// It reads every document of the root Dispatch lists, each at its latest version, and skips a file
-// or an image, whose version is its bytes. The root is a view when its primary and Verification
-// documents hold no requirement block; its Verification document stands at a version and holds at
-// least one check; no other document holds a check, since a result is recorded only
-// against a check of the Verification document while coverage counts a check in any; and every
-// check serves at least one block, each a requirement block of basis, compared by issue, document
-// and decoded block id with the reference's own version pin left aside. A refusal answers the
-// first rule broken, in that order; a failed read answers its error.
+// It reads every document of the root Dispatch lists, each at its latest version with its blocks
+// (dispatch.Client.VersionBlocks), and skips a file or an image, whose version is its bytes. The
+// root is a view when its primary and Verification documents hold no requirement block; its
+// Verification document stands at a version and holds at least one check; no other document holds
+// a check, since a result is recorded only against a check of the Verification document while
+// coverage counts a check in any; and every check serves at least one block, each a requirement
+// block of basis, compared by issue, document and decoded block id with the reference's own version
+// pin left aside. A refusal answers the first rule broken, in that order; a failed read answers its
+// error.
 func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]string, *viewRefusal, error) {
 	artifacts, err := s.dispatch.Artifacts(ctx, root)
 	if err != nil {
@@ -532,11 +542,11 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 		if !artifact.Document() || artifact.LatestVersion < 1 {
 			continue
 		}
-		markdown, err := s.dispatch.DocumentVersion(ctx, artifact.ID, artifact.LatestVersion)
+		blocks, err := s.dispatch.VersionBlocks(ctx, artifact.ID, artifact.LatestVersion)
 		if err != nil {
 			return nil, nil, &readFailure{what: fmt.Sprintf("version %d of %s", artifact.LatestVersion, artifact.ID), err: err}
 		}
-		documents = append(documents, viewDocument{artifact: artifact, blocks: dispatchblocks.Read(markdown)})
+		documents = append(documents, viewDocument{artifact: artifact, blocks: blocks})
 	}
 	refuse := func(code, format string, args ...any) ([]string, *viewRefusal, error) {
 		return nil, &viewRefusal{code: code, message: fmt.Sprintf(format, args...)}, nil
@@ -552,9 +562,9 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 			continue
 		}
 		for _, block := range document.blocks {
-			if block.Type == requirementBlock {
+			if block.Type == dispatch.RequirementBlockType {
 				return refuse("VIEW_HOLDS_REQUIREMENT", "%s holds requirement block %s; a view on %s holds no requirement of its own, so serve %s's requirements from the Verification document's checks and send a requirement %s does not state to the architect that owns %s",
-					documentNamed(root, document.artifact), blockNamed(block), basis.issue, basis.issue, basis.issue, basis.issue)
+					documentNamed(root, document.artifact), block.ID, basis.issue, basis.issue, basis.issue, basis.issue)
 			}
 		}
 	}
@@ -562,7 +572,7 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 		return refuse("VIEW_NO_VERIFICATION", "Dispatch lists no Verification document of %s at a version; a view's checks, each serving a requirement block of %s's primary document, stand in its Verification document",
 			root, basis.issue)
 	}
-	var checks []dispatchblocks.Block
+	var checks []dispatch.DocumentBlock
 	for _, block := range documents[verification].blocks {
 		if block.Type == checkBlock {
 			checks = append(checks, block)
@@ -579,29 +589,30 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 		for _, block := range document.blocks {
 			if block.Type == checkBlock {
 				return refuse("VIEW_CHECK_OUTSIDE_VERIFICATION", "%s holds check block %s; a result is recorded only against a check of the Verification document, so a view keeps every check there",
-					documentNamed(root, document.artifact), blockNamed(block))
+					documentNamed(root, document.artifact), block.ID)
 			}
 		}
 	}
+	// A check serves what its `serves` attribute writes, the references Dispatch holds it to as
+	// FormatBlockRef writes them (packages/envoy/internal/dispatch/text), so a requirement block of
+	// basis is a reference that starts with its primary document's form and names one of its ids.
+	primary := dispatch.DocumentRef(basis.issue, true, "") + "#b-"
 	var serves []string
 	for _, check := range checks {
-		served := 0
-		for _, ref := range check.Refs {
-			if ref.Attribute != servesAttribute {
-				continue
-			}
-			served++
-			if ref.Issue != basis.issue || !ref.Primary || !slices.Contains(basis.requirements, ref.Block) {
+		refs := strings.Fields(check.Attributes[servesAttribute])
+		if len(refs) == 0 {
+			return refuse("VIEW_CHECK_SERVES_NOTHING", "check %s of %s serves no block; each check of a view serves a requirement block of %s's primary document at version %d",
+				check.ID, documentNamed(root, documents[verification].artifact), basis.issue, basis.version)
+		}
+		for _, ref := range refs {
+			unpinned := blockref.Unpinned(ref)
+			if !strings.HasPrefix(unpinned, primary) || !slices.Contains(basis.requirements, blockref.ID(ref)) {
 				return refuse("VIEW_SERVES_OUTSIDE_BASIS", "check %s of %s serves %s, which is no requirement block of %s's primary document at version %d (it marks %s); each block a view's check serves is one of those",
-					blockNamed(check), documentNamed(root, documents[verification].artifact), ref.Text, basis.issue, basis.version, strings.Join(basis.requirements, ", "))
+					check.ID, documentNamed(root, documents[verification].artifact), ref, basis.issue, basis.version, strings.Join(basis.requirements, ", "))
 			}
-			if pinned := ref.PinnedTo(basis.version); !slices.Contains(serves, pinned) {
+			if pinned := unpinned + "@v" + strconv.Itoa(basis.version); !slices.Contains(serves, pinned) {
 				serves = append(serves, pinned)
 			}
-		}
-		if served == 0 {
-			return refuse("VIEW_CHECK_SERVES_NOTHING", "check %s of %s serves no block; each check of a view serves a requirement block of %s's primary document at version %d",
-				blockNamed(check), documentNamed(root, documents[verification].artifact), basis.issue, basis.version)
 		}
 	}
 	return serves, nil, nil
@@ -628,15 +639,6 @@ func documentNamed(issue string, artifact dispatch.Artifact) string {
 		part = step.Document()
 	}
 	return fmt.Sprintf("%s's %s %s at version %d", issue, part, artifact.Slug, artifact.LatestVersion)
-}
-
-// blockNamed is a typed block as a refusal names it: its id, or what it is when its markdown names
-// none.
-func blockNamed(block dispatchblocks.Block) string {
-	if block.ID == "" {
-		return "(a " + block.Type + " block with no id)"
-	}
-	return block.ID
 }
 
 // chainNames is root's child_of chain as a refusal names it, from root upward.

@@ -61,6 +61,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
+- The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's read of that version with its blocks (`dispatch.Client.VersionBlocks`), never by parsing the version's Markdown.
+  Dispatch's production build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
+
 ## Decisions
 
 ### The workflow

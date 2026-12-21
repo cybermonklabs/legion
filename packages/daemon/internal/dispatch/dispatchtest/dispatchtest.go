@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -81,4 +84,53 @@ func (f *Feed) Read(_ context.Context, key string, id int64) (json.RawMessage, b
 	defer f.mu.Unlock()
 	event, ok := f.events[feedKey{key, id}]
 	return event, ok, nil
+}
+
+// VersionBlocksFixture is the answer name under packages/contracts/fixtures/dispatch-version-blocks:
+// a version read with its blocks that a real Dispatch served and envoy's api tests write, read from
+// a test of a package directly under packages/daemon/internal.
+func VersionBlocksFixture(t testing.TB, name string) []byte {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks", name))
+	if err != nil {
+		t.Fatalf("read the fixture %s: %v", name, err)
+	}
+	return body
+}
+
+// WithoutBlocks is body, Dispatch's answer to a version read with its blocks, with no blocks key:
+// the answer of a Dispatch that predates that read.
+func WithoutBlocks(t testing.TB, body []byte) []byte {
+	t.Helper()
+	return changedAnswer(t, body, func(answer map[string]any) { delete(answer, "blocks") })
+}
+
+// LeavingOut is body, Dispatch's answer to a version read with its blocks, with the blocks of ids
+// left out of its blocks and its markdown as it was: a version whose markdown holds blocks the read
+// does not list, which no reader of the blocks counts.
+func LeavingOut(t testing.TB, body []byte, ids ...string) []byte {
+	t.Helper()
+	return changedAnswer(t, body, func(answer map[string]any) {
+		blocks, _ := answer["blocks"].([]any)
+		answer["blocks"] = slices.DeleteFunc(blocks, func(block any) bool {
+			listed, _ := block.(map[string]any)
+			id, _ := listed["id"].(string)
+			return slices.Contains(ids, id)
+		})
+	})
+}
+
+// changedAnswer is body, a JSON object, with change made to it.
+func changedAnswer(t testing.TB, body []byte, change func(answer map[string]any)) []byte {
+	t.Helper()
+	var answer map[string]any
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode the answer: %v", err)
+	}
+	change(answer)
+	changed, err := json.Marshal(answer)
+	if err != nil {
+		t.Fatalf("encode the changed answer: %v", err)
+	}
+	return changed
 }

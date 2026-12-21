@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/tlstimeout"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -169,11 +170,13 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 // writes the issues of other projects too, when it runs a claim on one (legion claims spawn). With
 // the setting off the bearer proves no session, and each write names the session of the daemon of
 // the issue's project (dispatch.DaemonSession), as it did before the setting. release is the build
-// the daemon runs, which every request names in its User-Agent, and log is the daemon's logger,
-// which the client logs to (dispatch.Logs): the line of each read of an issue's detail that a
-// Dispatch not serving the issue's row read makes it read.
+// the daemon runs, which every request names in its User-Agent; every request states this
+// daemon's API contract too (dispatch.DaemonContract), which Dispatch reads to tell whether the
+// daemon reads a typed block that holds a list. log is the daemon's logger, which the client logs
+// to (dispatch.Logs): the line of each read of an issue's detail that a Dispatch not serving the
+// issue's row read makes it read.
 func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string, log *slog.Logger) *dispatch.HTTPClient {
-	options := []dispatch.Option{dispatch.Release(release), dispatch.Logs(log)}
+	options := []dispatch.Option{dispatch.Release(release), dispatch.DaemonContract(api.DaemonAPIVersion()), dispatch.Logs(log)}
 	if cfg.DispatchTokenBroker {
 		options = append(options, dispatch.WritesAs(dispatch.DaemonSession(cfg.Project)))
 	}

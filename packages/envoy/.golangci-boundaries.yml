@@ -285,7 +285,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
-            - pkg: github.com/sjawhar/envoy/dispatchblocks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
@@ -459,7 +458,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
-            - pkg: github.com/sjawhar/envoy/dispatchblocks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
@@ -562,7 +560,6 @@ linters:
             - '**/packages/envoy/internal/dispatch/texttreefill/**.go'
             - '**/packages/envoy/internal/dispatch/specform/**.go'
             - '**/packages/envoy/internal/dispatch/model/documents_model.go'
-            - '**/packages/envoy/dispatchblocks/**.go'
             - '**/packages/envoy/dispatchwire/documents/**.go'
             - '**/packages/envoy/dispatchwire/events/documents.go'
             - '**/packages/envoy/internal/dispatch/docs/**.go'
@@ -698,7 +695,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
-            - pkg: github.com/sjawhar/envoy/dispatchblocks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
@@ -882,7 +878,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
-            - pkg: github.com/sjawhar/envoy/dispatchblocks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
@@ -988,7 +983,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
-            - pkg: github.com/sjawhar/envoy/dispatchblocks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
@@ -1102,7 +1096,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
-            - pkg: github.com/sjawhar/envoy/dispatchblocks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
@@ -1196,7 +1189,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
-            - pkg: github.com/sjawhar/envoy/dispatchblocks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
@@ -1309,7 +1301,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
-            - pkg: github.com/sjawhar/envoy/dispatchblocks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
@@ -1510,7 +1501,6 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/texttreefill$
             - github.com/sjawhar/envoy/internal/dispatch/specform$
             - github.com/sjawhar/envoy/internal/dispatch/specform/ste$
-            - github.com/sjawhar/envoy/dispatchblocks$
             - github.com/sjawhar/envoy/internal/dispatch/docs$
             - github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
             - github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
@@ -1694,7 +1684,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
-            - pkg: github.com/sjawhar/envoy/dispatchblocks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
@@ -1964,7 +1953,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
-            - pkg: github.com/sjawhar/envoy/dispatchblocks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
@@ -2165,7 +2153,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
-            - pkg: github.com/sjawhar/envoy/dispatchblocks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
@@ -2361,7 +2348,6 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
-            - pkg: github.com/sjawhar/envoy/dispatchblocks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
@@ -2595,7 +2581,6 @@ linters:
             - '**/packages/envoy/internal/dispatch/texttreefill/**.go'
             - '**/packages/envoy/internal/dispatch/specform/**.go'
             - '**/packages/envoy/internal/dispatch/model/documents_model.go'
-            - '**/packages/envoy/dispatchblocks/**.go'
             - '**/packages/envoy/dispatchwire/documents/**.go'
             - '**/packages/envoy/dispatchwire/events/documents.go'
             - '**/packages/envoy/internal/dispatch/docs/**.go'
@@ -2781,7 +2766,6 @@ linters:
             - '**/packages/envoy/internal/dispatch/texttreefill/**.go'
             - '**/packages/envoy/internal/dispatch/specform/**.go'
             - '**/packages/envoy/internal/dispatch/model/documents_model.go'
-            - '**/packages/envoy/dispatchblocks/**.go'
             - '**/packages/envoy/dispatchwire/documents/**.go'
             - '**/packages/envoy/dispatchwire/events/documents.go'
             - '**/packages/envoy/internal/dispatch/docs/**.go'

@@ -44,9 +44,29 @@ type HTTPClient struct {
 	// log takes the Warn line IssueRow and IssueChildren log before each read of an issue's
 	// detail (Logs).
 	log *slog.Logger
+	// contract is the daemon contract every request states (DaemonContract), "" for none.
+	contract string
 }
 
 type Option func(*HTTPClient)
+
+// DaemonContractHeader is the header in which a party states the daemon API contract it speaks: the
+// daemon on each answer of its own API and on each request of its Dispatch client
+// (DaemonContract), and a plugin on each request to the daemon.
+const DaemonContractHeader = "Legion-Daemon-Contract"
+
+// DaemonContract makes every request of the client state contract, the daemon API contract of the
+// daemon that sends it (api.DaemonAPIVersion), in DaemonContractHeader. Dispatch records the
+// number of each project's daemon from its authenticated requests, and serves a typed block that
+// holds a list only once every daemon that reads its documents states a contract that reads such a
+// block whole. A contract below 1 states none, as a client made without this option does.
+func DaemonContract(contract int) Option {
+	return func(c *HTTPClient) {
+		if contract > 0 {
+			c.contract = strconv.Itoa(contract)
+		}
+	}
+}
 
 // WritesAs makes every write of the client name session as its actor, on an issue of any project.
 // Under dispatch_token_broker the daemon passes the session its broker token proves, because
@@ -1210,46 +1230,59 @@ func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, ver
 	return *response.Markdown, nil
 }
 
-// PlanDocument reads one version of a document with its typed blocks: GET
+// VersionBlocks reads one version of a document with its typed blocks, in one request: GET
 // /api/v1/artifacts/{id}/versions/{version}?blocks=true, whose blocks Dispatch reads from that
-// version's own text, then GET /api/v1/artifacts/{id} for the issue carrying it. Each block's
-// text is its body, cut from the markdown of the same answer at the block's byte range, without
-// its opening line and its closing fence. A Dispatch that answers no blocks key predates that read
-// and gives ErrNoBlocks. An answer for another version, or a block whose range is not a fenced
-// block of its markdown, is an error naming it; a refusal of Dispatch's passes through (Missing).
-// A stored file's version answers ErrStoredFile, never a plan with no blocks.
-func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error) {
+// version's own text, each under the id Dispatch's read gives it, the id it mints for a block whose
+// stored text names none included. Each block's text is its body, cut from the markdown of the same
+// answer at the block's byte range, without its opening line and its closing fence. A Dispatch that
+// answers no blocks key predates that read and gives ErrNoBlocks. An answer for another version, or
+// a block whose range is not a fenced block of its markdown, is an error naming it; a refusal of
+// Dispatch's passes through (Missing). A stored file's version answers ErrStoredFile, never a
+// version with no blocks.
+func (c *HTTPClient) VersionBlocks(ctx context.Context, artifactID string, version int) ([]DocumentBlock, error) {
 	if version < 1 {
-		return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: a version is 1 or more", artifactID, version)
+		return nil, fmt.Errorf("read Dispatch document %s at version %d: a version is 1 or more", artifactID, version)
 	}
 	var response versionBlocksResponse
 	path := "/api/v1/artifacts/" + url.PathEscape(artifactID) + "/versions/" + strconv.Itoa(version) + "?blocks=true"
 	if err := c.request(ctx, http.MethodGet, path, nil, &response); err != nil {
-		return DocumentVersion{}, err
+		return nil, err
 	}
 	if response.Blocks == nil {
-		return DocumentVersion{}, ErrNoBlocks
+		return nil, ErrNoBlocks
 	}
 	if response.Number != version {
-		return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: Dispatch answered version %d", artifactID, version, response.Number)
+		return nil, fmt.Errorf("read Dispatch document %s at version %d: Dispatch answered version %d", artifactID, version, response.Number)
 	}
-	document := DocumentVersion{ArtifactID: artifactID, Version: version, Blocks: make([]DocumentBlock, 0, len(*response.Blocks))}
+	blocks := make([]DocumentBlock, 0, len(*response.Blocks))
 	for _, block := range *response.Blocks {
 		if block.From < 0 || block.To < block.From || block.To > len(response.Markdown) {
-			return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: block %s spans %d to %d of %d bytes", artifactID, version, block.ID, block.From, block.To, len(response.Markdown))
+			return nil, fmt.Errorf("read Dispatch document %s at version %d: block %s spans %d to %d of %d bytes", artifactID, version, block.ID, block.From, block.To, len(response.Markdown))
 		}
 		rendering := response.Markdown[block.From:block.To]
 		_, rest, opened := strings.Cut(rendering, "\n")
 		closing := strings.LastIndexByte(rest, '\n')
 		if !opened || closing < 0 {
-			return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: block %s is %q, not a fenced block", artifactID, version, block.ID, rendering)
+			return nil, fmt.Errorf("read Dispatch document %s at version %d: block %s is %q, not a fenced block", artifactID, version, block.ID, rendering)
 		}
 		attributes := make(map[string]string, len(block.Attributes))
 		for _, attribute := range block.Attributes {
 			attributes[attribute.Name] = string(attribute.Value)
 		}
-		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
+		blocks = append(blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
 	}
+	return blocks, nil
+}
+
+// PlanDocument reads one version of a document with its typed blocks (VersionBlocks), then GET
+// /api/v1/artifacts/{id} for the issue carrying it. It answers each error VersionBlocks answers,
+// ErrNoBlocks and ErrStoredFile among them, never a plan with no blocks.
+func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error) {
+	blocks, err := c.VersionBlocks(ctx, artifactID, version)
+	if err != nil {
+		return DocumentVersion{}, err
+	}
+	document := DocumentVersion{ArtifactID: artifactID, Version: version, Blocks: blocks}
 	// The artifact read is decoded for its issue key alone, so no shape of its approval fails a
 	// plan read: the plan reads no approval.
 	var artifact struct {
@@ -1490,6 +1523,9 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", c.userAgent)
+	if c.contract != "" {
+		request.Header.Set(DaemonContractHeader, c.contract)
+	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -330,6 +334,45 @@ func TestTheDaemonsClientNamesTheSessionItsTokenProves(t *testing.T) {
 				t.Errorf("the daemon's message on OTHER-1 names the actor %s (%v), want the session %s", body["actor"], err, tc.want)
 			}
 		})
+	}
+}
+
+// The daemon's Dispatch client, built as the boot builds it, states the daemon's own API contract
+// (api.DaemonAPIVersion) in Legion-Daemon-Contract on every request it sends: the boot's whoami, a
+// read of a version with its blocks, a plain read and a write. Dispatch takes the number from the
+// daemon's authenticated requests to tell whether every daemon that reads a document reads a typed
+// block that holds a list, and counts a daemon that states none as one that does not. The fault is
+// a client built without the contract: every request then states none.
+func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
+	t.Parallel()
+	broker := newCredentialBroker(t, mintsTheDaemonsToken)
+	dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
+	cfg := brokerConfig(dispatchServer.URL)
+	transport, err := settledDispatch(context.Background(), cfg, getenvOf(podIdentity(t, broker.url)), quietLogger())
+	if err != nil {
+		t.Fatalf("dispatchCredential: %v", err)
+	}
+	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	ctx := context.Background()
+	// The stand-in answers `{}`, so each read fails to decode what it wanted; what is held here is
+	// the request each sent.
+	_, _ = client.VersionBlocks(ctx, "doc-1", 2)
+	_, _ = client.Approval(ctx, "doc-1")
+	if err := client.PostMessage(ctx, "EXAMPLE-1", "The daemon's notice.", ""); err != nil {
+		t.Fatalf("post a message on EXAMPLE-1: %v", err)
+	}
+	want := strconv.Itoa(api.DaemonAPIVersion())
+	sent := map[string]bool{}
+	for _, request := range dispatchServer.received() {
+		sent[request.method+" "+request.target] = true
+		if got := request.header.Get(dispatch.DaemonContractHeader); got != want {
+			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
+		}
+	}
+	for _, request := range []string{"GET /api/v1/whoami", "GET /api/v1/artifacts/doc-1/versions/2?blocks=true", "GET /api/v1/artifacts/doc-1", "POST /api/v1/issues/EXAMPLE-1/messages"} {
+		if !sent[request] {
+			t.Errorf("Dispatch received no %s; it received %v", request, slices.Sorted(maps.Keys(sent)))
+		}
 	}
 }
 

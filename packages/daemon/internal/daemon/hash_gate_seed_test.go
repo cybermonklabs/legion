@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -92,17 +94,20 @@ func versions(approved, latest int) func(map[string]any) {
 	}
 }
 
+// seedDispatch is the daemon's own Dispatch client over a stand-in that answers each GET of
+// /api/v1/artifacts/<path> with the body a case gave that path (answer), a document's read or a
+// version's read with its blocks, and fails the test on any other request; IssueRow answers the
+// issues a case gives.
 type seedDispatch struct {
 	*dispatch.HTTPClient
-	mu       sync.Mutex
-	bodies   map[string][]byte
-	issues   map[string]dispatch.Issue
-	versions map[string]string
+	mu     sync.Mutex
+	bodies map[string][]byte
+	issues map[string]dispatch.Issue
 }
 
 func newSeedDispatch(t *testing.T) *seedDispatch {
 	t.Helper()
-	d := &seedDispatch{bodies: map[string][]byte{}, issues: map[string]dispatch.Issue{}, versions: map[string]string{}}
+	d := &seedDispatch{bodies: map[string][]byte{}, issues: map[string]dispatch.Issue{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
 		body, ok := d.bodies[strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/")]
@@ -134,14 +139,6 @@ func (d *seedDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, 
 		return dispatch.Issue{}, fmt.Errorf("no issue %s", key)
 	}
 	return issue, nil
-}
-
-func (d *seedDispatch) DocumentVersion(_ context.Context, artifact string, version int) (string, error) {
-	markdown, ok := d.versions[fmt.Sprintf("%s@%d", artifact, version)]
-	if !ok {
-		return "", fmt.Errorf("no version %d of %s", version, artifact)
-	}
-	return markdown, nil
 }
 
 type seedRig struct {
@@ -521,24 +518,37 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		}
 	})
 
+	// The re-parent read takes the parent's requirements from Dispatch's block read of its latest
+	// version, through the daemon's own client. Version 2 is Dispatch's own answer of a build whose
+	// requirements hold any block (TestAVersionReadListsRequirementsAndChecksThatHoldAList in
+	// packages/envoy/internal/dispatch/api): it marks p2 and p:4, each holding a bullet list. The
+	// same answer with both requirements left out of its blocks, and its markdown as it was, marks
+	// none, and the answer with no blocks key fails the read. The fault is a reader of the version's
+	// Markdown with a block reader older than the Dispatch that wrote it: it drops both
+	// requirements, so it answers 0 where the path is open; a reader of the Markdown also counts the
+	// requirements the blocks leave out.
 	t.Run("the re-parent read names the latest version a person's approval stands for", func(t *testing.T) {
 		t.Parallel()
 		const parent, parentDoc = "LEGION-760", "artifact-760"
+		requirements := dispatchtest.VersionBlocksFixture(t, "requirements-holding-lists.json")
 		for _, tc := range []struct {
-			name   string
-			change func(map[string]any)
-			want   int
+			name    string
+			change  func(map[string]any)
+			version []byte
+			want    int
+			err     error
 		}{
-			{name: "standing below the latest", change: nil, want: 2},
-			{name: "with no digest_owed", change: func(approval map[string]any) { delete(approval, "digest_owed") }, want: 0},
+			{name: "standing below the latest", version: requirements, want: 2},
+			{name: "with no digest_owed", change: func(approval map[string]any) { delete(approval, "digest_owed") }, version: requirements, want: 0},
+			{name: "a latest version whose blocks leave out the requirements its markdown holds", version: dispatchtest.LeavingOut(t, requirements, "p2", "p:4"), want: 0},
+			{name: "a latest version Dispatch gives without its blocks", version: dispatchtest.WithoutBlocks(t, requirements), err: dispatch.ErrNoBlocks},
 		} {
 			r := newSeedRig(t)
 			r.client.issues[parent] = dispatch.Issue{Key: parent, Status: "in_progress", Labels: []string{"legion"}, PrimaryArtifactID: parentDoc}
-			r.client.versions[parentDoc+"@2"] = ":::requirement{#r1}\n**R1.** The first requirement.\n:::\n"
-			r.client.versions[parentDoc+"@1"] = "No requirement here.\n"
 			r.client.answer(parentDoc, hashGateBody(t, "artifact.json", parent, reviewed(12, reviewedAt, tc.change)))
-			if got, err := r.runner.reparentBasisVersion(r.ctx, parent); err != nil || got != tc.want {
-				t.Fatalf("%s: reparentBasisVersion = %d, %v; want %d", tc.name, got, err, tc.want)
+			r.client.answer(parentDoc+"/versions/2", tc.version)
+			if got, err := r.runner.reparentBasisVersion(r.ctx, parent); got != tc.want || !errors.Is(err, tc.err) {
+				t.Fatalf("%s: reparentBasisVersion = %d, %v; want %d, %v", tc.name, got, err, tc.want, tc.err)
 			}
 		}
 	})

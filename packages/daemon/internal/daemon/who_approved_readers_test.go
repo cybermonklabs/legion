@@ -231,7 +231,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 		{name: "the re-parent seed's read of the new parent's approval", version: 7, want: opensFor("R1's path", "today's words"),
 			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
 				pool, records, engine := whoStore(t, log, "", "")
-				client := &reparentDispatch{versions: map[string]string{reparentDoc + "@7": ":::requirement{#r1}\n**R1.** The first requirement.\n:::\n"}}
+				client := &reparentDispatch{versions: map[string][]dispatch.DocumentBlock{reparentDoc + "@7": reparentRequirement}}
 				client.issue = dispatch.Issue{Key: reparentParent, Status: "in_progress", Labels: []string{"legion"}, PrimaryArtifactID: reparentDoc}
 				client.approval = m.approval(7, 7)
 				client.approval.IssueKey = reparentParent
