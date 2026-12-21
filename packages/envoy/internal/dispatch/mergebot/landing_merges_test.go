@@ -154,7 +154,7 @@ func TestMergeBotLandsDirectStartsNoStagingFromAnotherModesGroup(t *testing.T) {
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
 	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 2}
 	// A staging step with no window pass before it: the last group is the one stage recorded.
-	r.evaluate(r.b)
+	r.evaluate(t, r.b)
 	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
 	if all := r.all(t); len(all) != 0 {
 		t.Fatalf("land started a staging from the group stage recorded: %+v", all)

@@ -343,11 +343,24 @@ func (r *stagingRig) step(t *testing.T) {
 		r.group.Mode = mode
 		r.recordGroup(t)
 	}
-	r.evaluate(r.b)
+	r.evaluate(t, r.b)
 	mergebot.StagingStepForTest(t.Context(), r.b, r.group.Repo)
 }
 
-func (r *stagingRig) evaluate(b *mergebot.Bot) {
+func (r *stagingRig) evaluate(t *testing.T, b *mergebot.Bot) {
+	t.Helper()
+	if b.Writes != nil {
+		// The landing tests drive the window independently from the bot. Record
+		// the observation before handing it to the bot as an evaluated snapshot.
+		for _, p := range r.readiness.Snapshot.PullRequests {
+			if _, err := r.p.Exec(t.Context(), `insert into pull_request_window_facts (repo,number,head_sha,github_readiness)
+				values ($1,$2,$3,$4) on conflict (repo,number) do update set
+					head_sha=excluded.head_sha, github_readiness=excluded.github_readiness`,
+				r.group.Repo, p.Number, p.Head, p.GitHubReadiness); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	mergebot.StagingEvaluationForTest(b, r.group.Repo, r.readiness.Snapshot, r.readiness.Evaluation)
 }
 

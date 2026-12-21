@@ -1423,7 +1423,8 @@ func (e *Evaluator) post(p *publication, c change) {
 	if c.capWait {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
-	reservedAt := e.clock().Now()
+	clk := e.clock()
+	reservedAt := clk.Now()
 	reservation, due, err := e.reservePost(ctx, e.GitHub.TokenScope(p.token), reservedAt, perMinute, perHour)
 	if err != nil {
 		log.Error("dispatch: merge window: reserve a check-write attempt", "error", err)
@@ -1455,7 +1456,32 @@ func (e *Evaluator) post(p *publication, c change) {
 		p.stop(time.Time{})
 		return
 	}
-	send, cancel := e.clock().WithDeadline(ctx, reservedAt.Add(postSendBy))
+	sendBy := reservedAt.Add(postSendBy)
+	admission := holdsHead && p.snapshot.Producer.Bot && !group &&
+		!slices.ContainsFunc(c.verdict.PullRequests, func(v PullRequestVerdict) bool { return v.Kind == Queued })
+	var sweepUntil time.Time
+	if admission {
+		if complete := p.snapshot.GitHubReadinessCompleteAt; complete != nil {
+			sweepUntil = complete.Add(GitHubReadBound)
+		}
+		if sweepUntil.Before(sendBy) {
+			sendBy = sweepUntil
+		}
+	}
+	send, cancel := clk.WithDeadline(ctx, sendBy)
+	if admission {
+		// The reservation and intent can take time. Check again before calling GitHub so a
+		// verdict that expired while waiting is recorded as unsent, not as a lost response.
+		if now := clk.Now(); !now.Before(sweepUntil) {
+			cancel()
+			if err := cancelUnsentCreate(lease, reservation, c.row.confirmed); err != nil {
+				log.Error("dispatch: merge window: cancel an unsent admission", "error", err)
+			}
+			p.all = false
+			p.due = sooner(p.due, now)
+			return
+		}
+	}
 	id := c.row.id
 	if c.create {
 		id, err = e.GitHub.CreateCheckRun(send, p.token, p.owner, p.name, githubapp.CheckRunPost{
@@ -1466,7 +1492,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		err = e.GitHub.UpdateCheckRunOutput(send, p.token, p.owner, p.name, id, c.verdict.Title, c.verdict.Summary)
 	}
 	cancel()
-	at := e.clock().Now()
+	at := clk.Now()
 	limited, isLimited := githubapp.AsRateLimit(err)
 	if isLimited && limited.Held {
 		if _, releaseErr := e.Pool.Exec(ctx, `delete from merge_window_post_attempts where id = $1`, reservation); releaseErr != nil {

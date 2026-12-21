@@ -203,7 +203,12 @@ func (g *landingGitHub) Commit(_ context.Context, _ string, sha string) (mergebo
 	return c, nil
 }
 
-func (g *landingGitHub) PostCheck(_ context.Context, _ string, post githubapp.CheckRunPost) (int64, error) {
+func (g *landingGitHub) PostCheck(ctx context.Context, _ string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
+	if beforeSend != nil {
+		if err := beforeSend(ctx); err != nil {
+			return 0, err
+		}
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if post.Name != "merge-bot" {

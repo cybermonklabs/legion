@@ -335,6 +335,29 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		}
 		return false, "", l.failFor(ctx, unready, readinessErr.Error())
 	}
+	numbers := make([]int, len(rest))
+	for i, member := range rest {
+		numbers[i] = member.Number
+	}
+	bases := mergewindow.BaseHeads(seen.snapshot)
+	producer := mergewindow.AdmissionProducer{App: MergeBotApp, Check: mergewindow.BotCheckRunName, Bot: true}
+	guard := func(ctx context.Context) error {
+		if l.b.readinessRemaining(l.s.Repo, &seen) <= 0 {
+			return errLandingWaits
+		}
+		current, err := l.store.LandingObservations(ctx, l.s.Repo, numbers)
+		if err != nil {
+			return err
+		}
+		for _, member := range rest {
+			pr := prs[member.Number]
+			pr.GitHubReadiness = current[member.Number]
+			if !mergewindow.GitHubAdmission(pr, bases[pr.BaseRef], producer).Ready {
+				return errLandingWaits
+			}
+		}
+		return ctx.Err()
+	}
 	if !leaseLeft(ctx, landUnitBudget) {
 		return false, "", nil
 	}
@@ -343,33 +366,52 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	if ctx, err = l.writes.PrepareMerge(ctx, l.s.Repo, workflows); err != nil {
 		return false, "", err
 	}
-	if !l.b.readinessCurrent(l.s.Repo, &seen) {
-		return false, "", nil
+	if err := guard(ctx); err != nil {
+		if errors.Is(err, errLandingWaits) {
+			err = nil
+		}
+		return false, "", err
 	}
 	id, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, unit, mainAt)
 	if err != nil {
 		return false, "", err
 	}
 	for _, m := range unit {
-		if !l.b.readinessCurrent(l.s.Repo, &seen) {
+		remaining := l.b.readinessRemaining(l.s.Repo, &seen)
+		if remaining <= 0 {
 			return false, "", l.revokeAfter(ctx, id, "GitHub readiness coverage expired", nil)
 		}
 		// A sweep's later read of this head must not take it as clear on what it read before.
 		delete(l.b.sweep[l.s.Repo], m.Head)
-		if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, "")); err != nil {
+		send, cancel := context.WithTimeout(githubrate.WithCaller(ctx, GitHubCaller), remaining)
+		_, err := l.writes.PostCheck(send, l.s.Repo, mergeBotPost(id, m.Head, true, ""), guard)
+		cancel()
+		if errors.Is(err, errLandingWaits) {
+			return false, "", l.revokeAfter(ctx, id, "GitHub readiness changed before the merge", nil)
+		}
+		if err != nil {
 			return false, "", l.revokeAfter(ctx, id, "a merge-bot post failed before the merge", err)
 		}
 	}
 	if err := l.store.PostedSuccess(ctx, id); err != nil {
 		return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before the merge", err)
 	}
-	if !l.b.readinessCurrent(l.s.Repo, &seen) {
+	remaining := l.b.readinessRemaining(l.s.Repo, &seen)
+	if remaining <= 0 {
 		return false, "", l.revokeAfter(ctx, id, "GitHub readiness coverage expired", nil)
 	}
-	if stack {
-		return l.mergeStack(ctx, unit, id, mainAt, workflows)
+	send, cancelSend := context.WithTimeout(githubrate.WithCaller(ctx, GitHubCaller), remaining)
+	defer cancelSend()
+	if err := guard(send); err != nil {
+		if errors.Is(err, errLandingWaits) {
+			err = nil
+		}
+		return false, "", l.revokeAfter(ctx, id, "GitHub readiness changed before the merge", err)
 	}
-	commit, err := l.writes.SquashMerge(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, workflows)
+	if stack {
+		return l.mergeStack(ctx, send, unit, id, mainAt, workflows)
+	}
+	commit, err := l.writes.SquashMerge(send, l.s.Repo, top.Number, top.Head, workflows)
 	if err != nil {
 		return l.mergeFailed(ctx, unit, id, mainAt, err)
 	}
@@ -409,9 +451,9 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 // mergeStack asks GitHub to merge the stack whose layers unit holds, journalled as row id, and
 // reads the request once. The next step settles it (settle) and confirms the unit (landed).
 // workflows chooses the merge's profile (membersChangeWorkflows).
-func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
+func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
 	top := unit[len(unit)-1]
-	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, workflows)
+	request, err := l.writes.MergeStack(send, l.s.Repo, top.Number, top.Head, workflows)
 	if err != nil {
 		return l.mergeFailed(ctx, unit, id, mainAt, err)
 	}
@@ -629,7 +671,7 @@ func layerMerges(ctx context.Context, reads LandReads, repo string, a MergeActio
 // keeps a success the bot did not merge.
 func failUnmerged(ctx context.Context, store LandStore, writes LandWrites, repo string, a MergeAction, commits []string, unmerged []MergeLayer, reason string) error {
 	for _, layer := range unmerged {
-		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, mergeBotPost(a.ID, layer.Head, false, reason)); err != nil {
+		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, mergeBotPost(a.ID, layer.Head, false, reason), nil); err != nil {
 			return err
 		}
 	}
@@ -939,7 +981,7 @@ func (b *Bot) sweepHeads(ctx context.Context, reads LandReads, writes LandWrites
 			continue
 		}
 		post := notMergedPost(h.Head, "merge-bot-sweep-"+strconv.Itoa(h.Number), "no merge of the merge bot holds this success")
-		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, post); err != nil {
+		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, post, nil); err != nil {
 			return false, err
 		}
 		progress[h.Head] = headFailed

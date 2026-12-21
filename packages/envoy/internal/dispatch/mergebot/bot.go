@@ -335,18 +335,29 @@ func (b *Bot) OnReadinessConfirmed(repo, input string, started time.Time) {
 }
 
 func (b *Bot) readinessCurrent(repo string, seen *evaluated) bool {
-	now := b.now()
-	if seen.snapshot.ReadinessCurrent(now) {
-		return true
+	return b.readinessRemaining(repo, seen) >= 0
+}
+
+func (b *Bot) readinessRemaining(repo string, seen *evaluated) time.Duration {
+	if seen.snapshot.Unread != "" {
+		return -1
 	}
-	if seen.snapshot.Unread != "" || seen.evaluation.InputFingerprint == "" {
-		return false
+	var started time.Time
+	if at := seen.snapshot.GitHubReadinessCompleteAt; at != nil {
+		started = *at
 	}
-	b.mu.Lock()
-	confirmed := b.confirmed[repo]
-	b.mu.Unlock()
-	return confirmed.input == seen.evaluation.InputFingerprint &&
-		now.Sub(confirmed.started) <= mergewindow.GitHubReadBound
+	if seen.evaluation.InputFingerprint != "" {
+		b.mu.Lock()
+		confirmed := b.confirmed[repo]
+		b.mu.Unlock()
+		if confirmed.input == seen.evaluation.InputFingerprint && confirmed.started.After(started) {
+			started = confirmed.started
+		}
+	}
+	if started.IsZero() {
+		return -1
+	}
+	return mergewindow.GitHubReadBound - b.now().Sub(started)
 }
 
 // Run runs a step at each wake OnEvaluation sends and at each Intervals.Step, until ctx ends.

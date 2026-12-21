@@ -67,9 +67,9 @@ type SnapshotInput struct {
 // it names none, and no read an issue link asked for is owed; an issue link no read has decided, a
 // read a link change still owes, or an issue Dispatch does not hold, is the unread fact "the
 // Dispatch issue of #<n>", never no issue and never the issue of the overtaken read, and an issue
-// whose rank the loader could not read is the unread fact of that rank, naming why. A repository
-// gives way when the last complete GitHub readiness sweep is older than GitHubReadBound.
-// Without that sweep its GitHub facts are unread. The ordinary census does not reset this clock.
+// whose rank the loader could not read is unread, naming why.
+// Missing or expired sweep coverage leaves GitHub readiness unread. The ordinary
+// census does not renew the clock.
 // A merge queue is the unread fact "the merge queue of <repo>", never an
 // empty queue, where no read of it is recorded, where the recorded read is older than the
 // repository's last complete read (a replica of an older release completes reads that record no

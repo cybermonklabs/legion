@@ -745,6 +745,9 @@ func windowLayers(all []WindowPullRequest) map[string]int {
 // observedWindowSubject keeps a possible holder until admission has checked that its
 // observation matches the current head and base. A queued entry stays a subject.
 func observedWindowSubject(p WindowPullRequest, lands bool, every bool) bool {
+	if p.closedRead {
+		return false
+	}
 	if f := p.Facts; f != nil && (f.Queued || slices.Contains(f.Unread, mergewindow.UnreadQueue)) {
 		return true
 	}

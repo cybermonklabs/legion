@@ -12,7 +12,7 @@ import (
 // The observed facts, not that record, decide readiness in the running image.
 func TestTheOrdinaryCensusKeepsConflictAnswersBoundToHeadAndBase(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedRankedWindowPair(t, ctx, r.pool, 60, 61, "main")
 	held := map[string]string{"head-60": windowFree(60), "head-61": "failure Held by #60"}

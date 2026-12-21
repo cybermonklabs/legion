@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -25,6 +26,7 @@ import (
 // queue cap, and hands each evaluation of a pass that judges a repository to bot
 // (Evaluator.OnEvaluation), which only keeps it.
 func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
+	var nativeWriterApp atomic.Int64
 	return &mergewindow.Evaluator{
 		Pool:       pool,
 		GitHub:     gitHub,
@@ -40,10 +42,24 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 				load = attributor.LoadEveryWindowSnapshot
 			}
 			snapshot, err := load(ctx, pool, repo, now)
+			if err != nil {
+				return snapshot, err
+			}
 			if mode != mergebot.ModeOff {
 				snapshot.Producer = mergewindow.AdmissionProducer{App: mergebot.MergeBotApp, Check: mergewindow.BotCheckRunName, Bot: true}
 			} else if snapshot.Rules.MergeQueue {
-				snapshot.Producer = mergewindow.AdmissionProducer{App: gitHub.AppID(), Check: mergewindow.CheckRunName}
+				id := gitHub.AppID()
+				if id == 0 {
+					id = nativeWriterApp.Load()
+					if id == 0 {
+						id, _, err = gitHub.AppIdentity(ctx)
+						if err != nil {
+							return snapshot, err
+						}
+						nativeWriterApp.Store(id)
+					}
+				}
+				snapshot.Producer = mergewindow.AdmissionProducer{App: id, Check: mergewindow.CheckRunName}
 			}
 			return snapshot, err
 		},

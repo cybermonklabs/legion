@@ -286,7 +286,7 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 
 func recheckGroup(t *testing.T, r *stagingRig) {
 	t.Helper()
-	r.evaluate(r.b)
+	r.evaluate(t, r.b)
 	if !mergebot.RecordGroupForTest(t.Context(), r.b, stagingRepo) {
 		t.Fatalf("recording the group failed: %s", r.logs.String())
 	}

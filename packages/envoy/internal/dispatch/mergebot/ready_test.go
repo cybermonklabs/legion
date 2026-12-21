@@ -190,8 +190,6 @@ func TestMergeBotReadyLeavesAQueuedPullRequestToTheQueue(t *testing.T) {
 	}
 }
 
-// The bot ignores its own app's merge-bot check after the window frees the head.
-// The window uses its own readiness producer, not the merge bot's.
 func TestMergeBotReadyTakesAHeadTheWindowAdmitsWithItsOwnCheckFailed(t *testing.T) {
 	t.Parallel()
 	pull := readyPull(7, 1)

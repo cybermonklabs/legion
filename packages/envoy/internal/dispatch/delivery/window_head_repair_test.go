@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -74,21 +75,11 @@ func seedRankedWindowPair(t *testing.T, ctx context.Context, pool *store.Pool, h
 	seedWindowSubject(t, ctx, pool, low, "LINK-2", "main", fmt.Sprintf("head-%d", low))
 }
 
-// A push no event reached: GitHub holds #40 at head-40b, and the pass reads that head, the
-// approval there and the checks there into the window's facts, but #40's head row stands at
-// head-40, which no write of those facts moves (writePull). ReadWindow starts from the head row,
-// so the window judges #40 at a head it no longer has: its state is unread (FactsHead is not
-// Head, ApprovalReadiness), it holds nothing, and #41, which conflicts with it and ranks below
-// it, is judged on nothing. No later pass repairs that by itself, since the row is open and read
-// (ListStalePullRequestHeads passes over it) and the facts agree with GitHub already.
-//
-// The pass repairs the row from a read of the pull request through the App, as the delivery
-// reconcile writes one (Attributor.RefreshPullRequestHead), so the window judges #40 at the head
-// GitHub holds, at the rank that read gives it, and holds #41 again. It reads over REST the head
-// it found stale and no other: #41, whose row agrees with the read, costs no read of GitHub.
+// With no push event, an ordinary pass repairs the stale head row. The
+// repaired row does not inherit the old head's GitHub readiness.
 func TestAPushNoEventReachedRepairsTheHeadRow(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedRankedWindowPair(t, ctx, r.pool, 40, 41, "main")
 	requireVerdicts(t, "before the push", windowVerdicts(t, ctx, r.pool),
@@ -103,6 +94,12 @@ func TestAPushNoEventReachedRepairsTheHeadRow(t *testing.T) {
 	if got := readHead(t, ctx, r.pool, "acme/widgets", 40); got.HeadSHA != "head-40b" || got.BaseRef != "main" || headIssue(got) != "LINK-1, read" {
 		t.Fatalf("#40's head row after the pass = %s on %s, %s; want head-40b on main, LINK-1, read", got.HeadSHA, got.BaseRef, headIssue(got))
 	}
+	for _, head := range []string{"head-40b", "head-41"} {
+		if verdict := windowVerdicts(t, ctx, r.pool)[head]; !strings.HasPrefix(verdict, "failure Not judged:") {
+			t.Fatalf("the ordinary pass let %s proceed without a current readiness observation: %q", head, verdict)
+		}
+	}
+	seedWindowObservation(t, ctx, r.pool, 40, "head-40b")
 	requireVerdicts(t, "after the pass", windowVerdicts(t, ctx, r.pool),
 		map[string]string{"head-40b": windowFree(40), "head-41": "failure Held by #40"})
 	if got, want := windowRESTReads(fake), map[string]int{"acme/widgets#40": 1}; !maps.Equal(got, want) {
@@ -113,7 +110,7 @@ func TestAPushNoEventReachedRepairsTheHeadRow(t *testing.T) {
 // A newly discovered head's unread commit attribution cannot free a conflicting pull request.
 func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 2)
@@ -169,6 +166,7 @@ func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("complete pass after recovery: %v", err)
 	}
+	seedWindowObservation(t, ctx, r.pool, 40, "head-40")
 	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Held by #40"; got != want {
 		t.Fatalf("#41 after #40's attribution was read: %q, want %q", got, want)
 	}
@@ -418,12 +416,17 @@ func windowSelection(t *testing.T, ctx context.Context, pool *store.Pool) []int 
 // fake GitHub, and GitHub's answer for #51, which GitHub keeps giving while #51 is not retargeted.
 func seedStackedLayers(t *testing.T) (*WindowReconcile, *windowTestGitHub, map[string]any) {
 	t.Helper()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 2)
 	seedWindowSubject(t, ctx, r.pool, 50, "LINK-1", "main", "head-50")
 	seedWindowSubject(t, ctx, r.pool, 51, "LINK-2", "branch-50", "head-51")
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
+		set github_readiness=github_readiness || '{"base_ref":"branch-50","base":"head-50"}'
+		where repo='acme/widgets' and number=51`); err != nil {
+		t.Fatal(err)
+	}
 	upper := windowTestPull(51, "branch-50")
 	upper["stack"] = map[string]any{"number": 3, "baseRefName": "main", "size": 2}
 	fake.mu.Lock()

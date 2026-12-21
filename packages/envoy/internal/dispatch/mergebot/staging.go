@@ -251,10 +251,14 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if hasHalf {
 			staging.HalfOf = split.ID
 		}
-		if !b.readinessCurrent(repo, &seen) {
+		remaining := b.readinessRemaining(repo, &seen)
+		if remaining <= 0 {
 			return false, nil
 		}
-		return b.Stagings.StartStaging(ctx, staging)
+		start, cancel := context.WithTimeout(ctx, remaining)
+		started, err := b.Stagings.StartStaging(start, staging)
+		cancel()
+		return started, err
 	}
 	return false, ErrStagingHalfSelectionBudget
 }

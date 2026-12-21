@@ -377,9 +377,6 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		}
 		for i, check := range checks {
 			conclusion := "success"
-			if check == "pr-title" && p.Number == scenario.FailedTitle {
-				conclusion = "failure"
-			}
 			if extra, held := scenario.ExtraChecks[p.Number][check]; held {
 				conclusion = extra
 			}

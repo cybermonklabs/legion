@@ -15,11 +15,11 @@ import (
 // and pgx do: the window lease's context (LeasedPass, one minute) ends whatever the step is doing.
 type leaseBoundWrites struct{ *landingGitHub }
 
-func (w leaseBoundWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
+func (w leaseBoundWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	return w.landingGitHub.PostCheck(ctx, repo, post)
+	return w.landingGitHub.PostCheck(ctx, repo, post, beforeSend)
 }
 
 func (w leaseBoundWrites) SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error) {

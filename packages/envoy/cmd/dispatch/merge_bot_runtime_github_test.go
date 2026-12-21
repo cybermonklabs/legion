@@ -505,11 +505,14 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 				contexts := make([]any, 0, 2)
 				for i, name := range []string{"ci-ok", "pr-title"} {
 					conclusion := "SUCCESS"
+					runID := p.Number*10 + i
 					if name == "pr-title" && p.Number == h.scenario.FailedTitle {
 						conclusion = "FAILURE"
+						// This failed rerun is newer than the stored passing settlement.
+						runID += 100_000
 					}
 					contexts = append(contexts, map[string]any{"__typename": "CheckRun", "name": name,
-						"databaseId": p.Number*10 + i, "status": "COMPLETED", "conclusion": conclusion,
+						"databaseId": runID, "status": "COMPLETED", "conclusion": conclusion,
 						"checkSuite": map[string]any{"app": map[string]any{"databaseId": 15368}}})
 				}
 				out["readinessHead"] = map[string]any{"commit": map[string]string{"oid": p.Head},

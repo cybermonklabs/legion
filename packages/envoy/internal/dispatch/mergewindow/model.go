@@ -17,11 +17,10 @@ import (
 // run from the CI runs of a head.
 const CheckRunName = contracts.MergeWindowCheck
 
-// BotCheckRunName is the context the Legion bot publishes and omits from its own admission.
+// BotCheckRunName is the context the Legion bot publishes.
 const BotCheckRunName = contracts.MergeBotCheck
 
-// OrderCheckRunName is the context for the window writer's rename. Only the
-// configured writer's name is exempt from admission.
+// OrderCheckRunName names the window check in rules that use its alternate context.
 const OrderCheckRunName = "Legion merge order"
 
 // The mergeable answers the window keeps of a pull request at its head and base: GitHub's
@@ -174,23 +173,6 @@ type StackPlace struct {
 // head and base, including a layer in a stack that targets the default branch. A pending
 // queue move clears the stay. The verdict does not treat an unread place as queued or ready.
 // The evaluator keeps the published run at Head and posts no new one.
-//
-// Mergeable is GitHub's mergeable answer for Head and BaseRef as the last read that answered it
-// gave it: MergeableConflicting, where its merge conflicts with its base, so it is not ready by
-// its approval and holds nothing; MergeableYes, where GitHub answers that it merges; and
-// MergeableUnknown, the zero value, where no read has answered either for this pair, because
-// GitHub answered UNKNOWN or nothing while it computes the merge, because the answer was given
-// at another head or base, or because no read has answered yet. The window refuses a conflicting
-// pull request and asks nothing of the other two; the merge bot takes MergeableYes alone
-// (mergebot.Ready).
-//
-// ReviewRules is what the base's pull_request rules require of its reviews, and CodeOwners, where
-// they require a code owner's review, each set of owners of its change, which Ready requires an
-// approval of; UnreadCodeOwners in Unread marks those owners not read. ChangesRequested is each
-// writer, lower-cased, whose latest opinion asks for changes, which GitHub's rules hold until that
-// writer approves. ReviewDecision is GitHub's review decision of the pull request as a read at
-// Head answered it (APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or NONE where GitHub answered
-// none), "" where no read at Head answered it.
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string

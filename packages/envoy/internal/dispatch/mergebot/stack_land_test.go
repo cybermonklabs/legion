@@ -30,8 +30,8 @@ type stackWrites struct {
 	g *landingGitHub
 }
 
-func (w stackWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
-	return w.g.PostCheck(ctx, repo, post)
+func (w stackWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
+	return w.g.PostCheck(ctx, repo, post, beforeSend)
 }
 
 func (w stackWrites) SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error) {

@@ -69,10 +69,12 @@ func TestMergeBotJustInTimeCheckPostsOnNoHeadTheGroupDidNotTest(t *testing.T) {
 func TestMergeBotJustInTimeCheckJournalsEachSuccessBeforeItsPost(t *testing.T) {
 	r, g := newLandingRig(t, 3, 4)
 	var unjournalled []string
+	successes := 0
 	g.onPost = func(post githubapp.CheckRunPost) {
 		if post.Conclusion != "success" {
 			return
 		}
+		successes++
 		var rows int
 		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_merges a where repo=$1 and action='merge' and confirmed_at is null and main_before=$3
 			and exists (select 1 from jsonb_array_elements(a.layers) l where l->>'head'=$2 and l->>'commit'='')`,
@@ -81,8 +83,10 @@ func TestMergeBotJustInTimeCheckJournalsEachSuccessBeforeItsPost(t *testing.T) {
 		}
 	}
 	r.landSteps(t, g, 3)
-	if !landed(t, r) || len(unjournalled) != 0 {
-		t.Fatalf("successes posted with no open journal row: %v; staging=%+v calls=%v", unjournalled, r.first(t), g.calls)
+	// GitHub reports the stack's asynchronous result on a later landing step.
+	r.step(t)
+	if !landed(t, r) || successes != len(r.group.Members) || len(unjournalled) != 0 {
+		t.Fatalf("successes=%d, unjournalled=%v; staging=%+v calls=%v", successes, unjournalled, r.first(t), g.calls)
 	}
 }
 
