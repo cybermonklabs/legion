@@ -8706,6 +8706,18 @@ func compareR4Observations(left, right r4Observation, cfg r4ComparisonConfig) id
 }
 
 func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4ComparisonConfig) identifierComparisonResult {
+	if re := os.Getenv("IDENTIFIER_DIAG_CASES"); re != "" && cfg.WToB != nil && regexp.MustCompile(re).MatchString(cfg.WToB.CaseID) {
+		for _, side := range []r4Observation{left, right} {
+			for _, name := range slices.Sorted(maps.Keys(side.Answers)) {
+				d := side.Answers[name].RequestEffects
+				if d == nil {
+					continue
+				}
+				dump, _ := json.Marshal(map[string]any{"case": cfg.WToB.CaseID, "mode": cfg.Mode, "side": side.Role, "answer": name, "window": d.Window, "probes": d.Probes, "calls": d.Calls})
+				fmt.Printf("DIAG-R4-CALLS %s\n", dump)
+			}
+		}
+	}
 	roles := identifierModeRoles[cfg.Mode]
 	if left.Role != "" && right.Role != "" {
 		roles = [2]string{left.Role, right.Role}
