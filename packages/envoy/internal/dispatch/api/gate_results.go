@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -50,8 +51,8 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // only where the conflict worker proves that the suffix contains merges of the base alone.
 // A failed read returns an error, which the bot takes as facts not read.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int, checks mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
-	if !resultCommitSHA.MatchString(head) {
-		return mergebot.IssueResults{}, errorf(apicode.InvalidQuery, "the head must be a commit of 40 lowercase hex characters")
+	if !commitid.Valid(head) {
+		return mergebot.IssueResults{}, errorf(apicode.InvalidQuery, "the head must be a commit of "+commitid.Words)
 	}
 	if err := g.s.requireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err
@@ -121,7 +122,7 @@ func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, bas
 	}
 	var pairs []conflicts.ForwardMergePair
 	for _, step := range steps {
-		if step.Result != workflowstore.ResultPassed || !resultCommitSHA.MatchString(step.EndCommit) {
+		if step.Result != workflowstore.ResultPassed || !commitid.Valid(step.EndCommit) {
 			return true, false, nil
 		}
 		if pair := (conflicts.ForwardMergePair{From: step.EndCommit, To: head}); step.EndCommit != head && !slices.Contains(pairs, pair) {
@@ -131,7 +132,7 @@ func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, bas
 	if len(pairs) == 0 {
 		return true, true, nil
 	}
-	if g.worker == nil || !resultCommitSHA.MatchString(base) {
+	if g.worker == nil || !commitid.Valid(base) {
 		return true, false, fmt.Errorf("read acceptance carry of %s: worker or base head is not known", issueKey)
 	}
 	owner, name, ok := strings.Cut(repo, "/")
