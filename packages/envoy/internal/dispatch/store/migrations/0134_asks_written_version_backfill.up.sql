@@ -1,4 +1,5 @@
 -- 0134_asks_written_version_backfill.up.sql
+-- replaces: 0134_asks_written_version_backfill.up.sql sha256:f3b1da7ad2eb21a7885c718aca586a7252a569095d4c16217eac5e26d57997a3
 --
 -- Fills asks.written_version (0131) on the asks stored before 0131's trigger, with the trigger's
 -- predicates:
@@ -16,6 +17,9 @@
 -- (0089's): the table lock is taken while this holds nothing, so no write that locks two of these
 -- rows in another order deadlocks with it. Its own migration, so the transaction holds asks' lock
 -- alone.
+--
+-- The fill refuses no row and changes no value a reader previously had.
+-- replaces: 0134_asks_written_version_backfill.up.sql sha256:39a25adf3707bf2a98bc87bf4517ba0b4774a2ff25948bea3fd206a3596608f7
 lock table asks in exclusive mode;
 
 with opened as (

@@ -64,7 +64,7 @@ func TestARegistrationsConfirmCutOffByAReplacedConnectionMakesNoPassBeforeItsSto
 	if !ok {
 		t.Fatalf("%s names no session consumer", sessionID)
 	}
-	js, err := testnats.Connect(t, testnats.URL(t)).JetStream()
+	js, err := testnats.Connect(t, testnats.URL(t)).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}

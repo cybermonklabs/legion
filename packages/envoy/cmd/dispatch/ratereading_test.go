@@ -1711,9 +1711,11 @@ func publishGitHubEvent(t *testing.T, publisher *bus.Client, subject string, pay
 // serverRateGitHub is the loopback GitHub of the binary's rate reading test: one installation,
 // 1, of the account acme, covering every repository the process reads; the App's own reads under
 // its JWT; and an answer to every call an installation token makes that carries the
-// installation's counter, GET /rate_limit and every 404 included. The first reading of the
-// workflows sets coreReset. The second waits for releaseCoreRead without holding mu, so the
-// other callers can finish. Once intakePaths is set, it counts calls under each intake path.
+// installation's counter, GET /rate_limit and every 404 included. A commit of acme/results heads
+// no pull request, the answer the merge bot's results read takes from the read of a result's
+// commit (TestEveryGitHubCallerCountsUnderItsOwnKind). The first reading of the workflows sets
+// coreReset. The second waits for releaseCoreRead without holding mu, so the other callers can
+// finish. Once intakePaths is set, it counts calls under each intake path.
 type serverRateGitHub struct {
 	graphQLReset    int64
 	coreResetReady  chan struct{}
@@ -1815,6 +1817,8 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}})
 	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/pulls/1":
 		_, _ = fmt.Fprint(w, `{"number":1,"state":"open"}`)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/results/commits/") && strings.HasSuffix(r.URL.Path, "/pulls"):
+		_, _ = fmt.Fprint(w, `[]`)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/") && rest != "" && !strings.Contains(rest, "/"):
 		_ = json.NewEncoder(w).Encode(map[string]any{"full_name": owner + "/" + name, "id": 4242})
 	case r.Method == http.MethodPost && r.URL.Path == "/graphql":

@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -238,5 +237,5 @@ func standInPID(path string) (int, bool) {
 // holds, a zombie's (whose command line is empty), or one the kernel has given another process.
 func standInRuns(pid int, script string) bool {
 	cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
-	return err == nil && slices.Contains(strings.Split(string(cmdline), "\x00"), script)
+	return err == nil && holdsArgument(cmdline, script)
 }

@@ -37,7 +37,7 @@ func consumerResumeRegistration(sessionID, epoch, streamID string, seq uint64) s
 // again: the consumer is created at the sequence after that point.
 func TestSessionConsumerResumePointAfterADeregistrationDeliversOnlyWhatWasStoredWhileItWasAway(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	const sessionID = "ses_resume_after_deregister"
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
@@ -155,7 +155,7 @@ func TestSessionConsumerStartTheAnswerCarriesIsWhereASessionThatReceivedNothingC
 // consumer's filter.
 func TestASessionWhosePluginSendsNoResumePointLosesNothingToTheDelete(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig := newRelayRigPatient(t)
 	const sessionID = "ses_resume_old_plugin"
 	const followed = "notifications.dispatch.issue.INFRA-2365.comment"
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)

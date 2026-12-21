@@ -6,31 +6,37 @@ import (
 	"os"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestMain(m *testing.M) { storetest.SetDefaultParallel(); os.Exit(storetest.Main(m)) }
 
+// Each merge-bot check post carries GITHUB_DISPATCH_CHECKS's placeholder and reserves a write in
+// the window's shared budget under broker:GITHUB_DISPATCH_CHECKS, which a full budget refuses
+// before GitHub is asked.
 func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
+	const scope = "broker:" + brokertokens.GITHUB_DISPATCH_CHECKS
 	for _, quota := range []string{"free", "minute", "hour"} {
 		t.Run(quota, func(t *testing.T) {
 			pool := storetest.Open(t).Pool
 			if quota != "free" {
-				count, age := 60, "0 seconds"
+				count, age := mergewindow.PostsPerMinute, "0 seconds"
 				if quota == "hour" {
-					count, age = 400, "30 minutes"
+					count, age = mergewindow.PostsPerHour, "30 minutes"
 				}
 				if _, err := pool.Exec(t.Context(), `insert into merge_window_post_attempts(installation,attempted_at)
-    select $1,clock_timestamp()-$3::interval from generate_series(1,$2::int)`, githubapp.InstallationScope(7), count, age); err != nil {
+    select $1,clock_timestamp()-$3::interval from generate_series(1,$2::int)`, scope, count, age); err != nil {
 					t.Fatal(err)
 				}
 			}
 			writes := 0
 			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != "POST" {
-					t.Errorf("unexpected %s %s", r.Method, r.URL)
+				if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer "+placeholder(brokertokens.GITHUB_DISPATCH_CHECKS) {
+					t.Errorf("unexpected %s %s with %q", r.Method, r.URL, r.Header.Get("Authorization"))
 				}
 				writes++
 				if r.Method == "POST" {
@@ -38,7 +44,7 @@ func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 				}
 				_, _ = fmt.Fprint(w, `{"id":501}`)
 			})
-			writer := mergebotgithub.NewLandWrites(client, pool)
+			writer := mergebotgithub.NewLandWrites(client, pool, &brokerGrants{})
 			_, err := writer.PostCheck(t.Context(), repo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"})
 			if quota == "free" {
 				if err != nil || writes != 1 {
@@ -48,15 +54,15 @@ func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 				t.Fatalf("refused post %s quota sent %d requests with error %v", quota, writes, err)
 			}
 			var reservations int
-			if err := pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where installation=$1`, githubapp.InstallationScope(7)).Scan(&reservations); err != nil {
+			if err := pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where installation=$1`, scope).Scan(&reservations); err != nil {
 				t.Fatal(err)
 			}
 			want := 1
 			switch quota {
 			case "minute":
-				want = 60
+				want = mergewindow.PostsPerMinute
 			case "hour":
-				want = 400
+				want = mergewindow.PostsPerHour
 			}
 			if reservations != want {
 				t.Fatalf("shared reservations=%d want=%d", reservations, want)

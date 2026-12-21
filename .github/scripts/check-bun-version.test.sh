@@ -11,8 +11,9 @@
 #
 # No case runs the gate over this repository's own tree: the target
 # //.github/scripts:check_bun_version does ("Check every Bun install reads .bun-version"), in a
-# test leg of ci.yaml, on every change (its data is //:tree, the whole tree), so a case here would
-# only run that same check a second time in the same CI run.
+# test leg of ci.yaml, on every change to a file it reads (its data is those files of //:tree,
+# families/tree_checks.bzl), so a case here would only run that same check a second time in the
+# same CI run.
 #
 # Run from anywhere: .github/scripts/check-bun-version.test.sh
 # CI runs it as //.github/scripts:check_bun_version_test, in a test leg of ci.yaml.

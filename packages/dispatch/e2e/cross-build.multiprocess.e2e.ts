@@ -2,7 +2,7 @@
  *  behind the round-robin proxy. Each direction reads back its comment, answer and document edit;
  *  Delivery receives a snapshot or no live frames after the historical page's backend refusal. */
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -45,7 +45,6 @@ import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
-import { firstRolloutCommit, firstRolloutRefusal, type LiveFleet } from "./first-rollout";
 import {
   apiPinCookie,
   binaryB,
@@ -143,15 +142,8 @@ import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
  * served document and entry response bodies against that build's dist, with proxy attribution.
  * The later DOM assertion still holds the entry name to that build's own index (`entryChunkOf`).
  *
- * With `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` set (CI's second run of this spec;
- * e2e/first-rollout.ts), Dispatch B is the first-rollout build, the newest release before the
- * first that registers its schema numbers, and the variable holds the run to that build: B's
- * `COMMIT` file, beside `DISPATCH_E2E_BINARY_B`, must hold that commit, and the live registry must
- * read a lowest schema version of 0 while B is live. Each direction checks both before it reads
- * `pageWritable`, and fails with a sentence that names what it read. A run that sets the variable
- * but not `DISPATCH_E2E_BINARY_B` fails before any row starts, and so does a run that names a
- * `DISPATCH_E2E_WEB_DIST_B` other than this tree's dist without a B binary: this file reads a page
- * of B only from the build beside that binary.
+ * A run that names a `DISPATCH_E2E_WEB_DIST_B` other than this tree's dist without a B binary
+ * fails before any row starts: this file reads a page of B only from the build beside that binary.
  *
  * The kept-write rows hold a write a page of one build keeps in its tab while Dispatch is
  * unreachable to a page of the other build, which a reload in the same tab can bring, and which
@@ -189,12 +181,7 @@ import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
 /** What a message calls each process's build. */
 const builds: Record<DispatchProcess, string> = {
   a: "this tree's build (Dispatch A)",
-  b:
-    binaryB === undefined
-      ? "this tree's build (Dispatch B)"
-      : firstRolloutCommit === undefined
-        ? "the previous build (Dispatch B)"
-        : "the first-rollout build (Dispatch B)",
+  b: binaryB === undefined ? "this tree's build (Dispatch B)" : "the previous build (Dispatch B)",
 };
 
 const seedAgent = { kind: "session", id: "e2e-cross-build" } as const;
@@ -204,15 +191,6 @@ const seedAgent = { kind: "session", id: "e2e-cross-build" } as const;
  *  `webDistOf`'s to name, which this spec and e2e/two-builds.multiprocess.e2e.ts share. */
 const envoyDir = fileURLToPath(new URL("../../envoy", import.meta.url));
 const buildB = binaryB === undefined ? undefined : dirname(binaryB);
-
-if (firstRolloutCommit !== undefined && buildB === undefined) {
-  throw new Error(
-    `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT holds Dispatch B to the first-rollout build, commit ` +
-      `${firstRolloutCommit}. DISPATCH_E2E_BINARY_B is unset, so Dispatch B runs this tree. ` +
-      "Set DISPATCH_E2E_BINARY_B to that build's envoy-dispatch, or unset " +
-      "DISPATCH_E2E_FIRST_ROLLOUT_COMMIT."
-  );
-}
 
 // Without a B binary Dispatch B runs this tree's server, so a page of another build served beside
 // it is a page this file has no numbers for: `pageWritable` and `pageCarriesManifest` read B's
@@ -227,15 +205,6 @@ if (binaryB === undefined && webDistOf("b") !== webDistOf("a")) {
       "envoy-dispatch, whose web/ is the dist B then serves, or unset DISPATCH_E2E_WEB_DIST_B."
   );
 }
-
-/** The commit build-dispatch-build.sh wrote beside B's binary (`COMMIT`), read only in the
- *  first-rollout run, which holds it to `firstRolloutCommit`. Undefined when B has no such file. */
-const commitFileB = buildB === undefined ? undefined : resolve(buildB, "COMMIT");
-const commitB =
-  firstRolloutCommit !== undefined && commitFileB !== undefined && existsSync(commitFileB)
-    ? readFileSync(commitFileB, "utf8").trim()
-    : undefined;
-
 /** The schema manifest a build's server reads and admits a page by, and its page carries. A
  *  manifest before the typed blocks names no `types`, which reads here as none. */
 function manifestOf(process: DispatchProcess): BlockSchema {
@@ -292,9 +261,8 @@ function pageNumbers(
 /** The numbers the live server processes register (`docs.readSchemaFleet`): the lowest V and the
  *  highest R among the rows whose heartbeat is inside the registry's 15 s live window, a copy of
  *  `processes.LiveWindow` (`packages/envoy/internal/dispatch/processes/processes.go`), which the
- *  servers read. A row of a build before the fleet columns holds no numbers, and its zeros are
- *  what it counts as. */
-async function liveFleet(): Promise<LiveFleet> {
+ *  servers read. */
+async function liveFleet(): Promise<{ minVersion: number; maxCreatable: number }> {
   const read = await sql(
     `select count(*), coalesce(min(schema_version), 0), coalesce(max(schema_creatable), 0)
      from server_processes where heartbeat_at > now() - make_interval(secs => ${liveWindowSeconds})`
@@ -311,18 +279,12 @@ async function liveFleet(): Promise<LiveFleet> {
  * registry the two servers write, so the row holds for any previous build CI picks.
  *
  * A server of a build with the fleet columns admits a page by the whole fleet's numbers
- * (`packages/envoy/cmd/dispatch/README.md`, "Two builds at once"; `schemaFleet.admits`): the
- * page's R is at most every live process's V and at most the highest live R, and its V is at
+ * (`schemaFleet.admits`; see "Stored documents: the document socket, and ygo's encoding"
+ * under "Two builds at once" in `docs/site/src/content/docs/dispatch/server/processes.md`):
+ * the page's R is at most every live process's V and at most the highest live R, and its V is at
  * least the highest live R (the document holds a heading and a paragraph, whose `since` is 1).
- * This tree's server is one, and it registers its own numbers, so a live row of V 0 is the
- * previous build's: a build before the fleet columns, which registers none. That V of 0 is under
- * every page's R, so every page of either build is read-only on this tree's server while that
- * build is live. A previous build that registers numbers equal to this tree's leaves every page of
- * either build writable on either server.
- *
- * A server of a build before the fleet columns knows no fleet: it compares the page's V with its
- * own manifest version exactly (`schemaReadOnly` in that build), so it admits a page of its own
- * version and holds a page of any other version read-only.
+ * A previous build that registers numbers equal to this tree's leaves every page of either
+ * build writable on either server.
  *
  * With no previous build - both processes run this tree - the fleet is two processes of one
  * build, and a page of that build is writable on either.
@@ -336,9 +298,6 @@ async function pageWritable(
   }
   const page = pageNumbers(pageProcess, server);
   const fleet = await liveFleet();
-  if (server === "b" && fleet.minVersion === 0) {
-    return page.version === manifestOf("b").version;
-  }
   return (
     page.creatable <= Math.min(fleet.minVersion, fleet.maxCreatable) &&
     page.version >= fleet.maxCreatable
@@ -417,16 +376,6 @@ function watchLiveSocket(page: Page): { sent: LiveClientFrame[]; received: LiveS
   return frames;
 }
 
-/** Refuses a first-rollout run (`DISPATCH_E2E_FIRST_ROLLOUT_COMMIT`) whose B is not that build:
- *  B's `COMMIT` must hold that commit, and the live registry must read a lowest schema version of
- *  0 while B is live. The harness starts both servers before any row, so both serve and both
- *  register when a row starts. Any other run passes. */
-async function holdToTheFirstRollout(): Promise<void> {
-  if (firstRolloutCommit === undefined) return;
-  const refusal = firstRolloutRefusal(firstRolloutCommit, commitB, await liveFleet());
-  if (refusal !== undefined) throw new Error(refusal);
-}
-
 /** Every request the round-robin proxy relayed since the row began, in order, each with the
  *  process that answered it. */
 async function proxiedRequests(): Promise<ProxiedRequest[]> {
@@ -480,7 +429,7 @@ async function expectServedBy(
 /** Why no tab of B can be retired while A serves with the B this run was given, read from the two
  *  web dists' bytes, or undefined where one can: B's dist must differ from A's, and B's page must
  *  name its build on its live socket (`LIVE_SOCKET_WEB_BUILD_PARAM`), which Dispatch retires a page
- *  by and an older page, as the first-rollout build's is, never sends. */
+ *  by and an older page never sends. */
 function noRetiredTabOfB(): string | undefined {
   const distA = webDistOf("a");
   const dist = webDistOf("b");
@@ -502,9 +451,6 @@ for (const pageProcess of dispatchProcesses) {
     browser,
   }) => {
     test.setTimeout(120_000);
-    // The first-rollout run holds B to its commit and to a registry that reads version 0 while B
-    // is live, and pageWritable below reads the same registry.
-    await holdToTheFirstRollout();
     const on = { process: server };
     await createProject({ key: "XB", name: "Cross build" }, on);
     const issue = await createIssue(
@@ -568,11 +514,9 @@ for (const pageProcess of dispatchProcesses) {
 
       // The issue's document. Where the other build's server admits this page writable
       // (pageWritable), an edit typed here is saved by that server, then read from the store by
-      // this page's own server, and shown below in a context of the other build's page. Where it
-      // admits the page read-only - a page whose version a server before the fleet admission does
-      // not match, or any page at all on a server of this tree while a process of a build before
-      // the fleet columns is live - the page says so, takes no edit, and the stored document is
-      // untouched.
+      // this page's own server, and shown below in a context of the other build's page. Where the
+      // fleet's schema numbers make it read-only, the page says so, takes no edit, and the stored
+      // document is untouched.
       await page.goto(`/issues/${issue.key}/spec`);
       await expect(documentEditor(page)).toContainText("Written before the edit.");
       await expect(connectedDot(page)).toHaveText("connected");
@@ -727,20 +671,9 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
   browser,
 }) => {
   test.setTimeout(150_000);
-  await holdToTheFirstRollout();
   // A page of B admitted read-only is answered read-only from its admission, so its token's
-  // answer tells nothing of the lock. In the first-rollout run every page is: that build registers
-  // no schema numbers, so it reads as version 0 in the live registry, which is under every page's
-  // R, and this tree's server admits every page read-only while it is live. Beside any other build
-  // a read-only admission is a fault of this tree, so the row fails on it.
-  const firstRolloutReadOnly =
-    firstRolloutCommit === undefined
-      ? undefined
-      : `the first-rollout build registers no schema numbers, so while it is live ${builds.a} ` +
-        "admits every page read-only, and a read-only answer cannot tell an answer from the " +
-        "admission from one that read the document under its lock";
-  if (firstRolloutReadOnly !== undefined) console.log(firstRolloutReadOnly);
-  test.skip(firstRolloutReadOnly !== undefined, firstRolloutReadOnly);
+  // answer tells nothing of the lock. Beside the previous release a read-only admission is a fault
+  // of this tree, so the row fails on it.
   const onA = { process: "a" } as const;
   await createProject({ key: "XBL", name: "Cross build lock" }, onA);
   const issue = await createIssue(
@@ -866,7 +799,6 @@ for (const pageProcess of ["b", "a"] as const) {
     browser,
   }) => {
     test.setTimeout(120_000);
-    await holdToTheFirstRollout();
     const on = { process: other };
     await createProject({ key: "XB", name: "Cross build" }, on);
     const issue = await createIssue({ project: "XB", title: "A kept write" }, on);
@@ -1404,15 +1336,13 @@ function watchReads(page: Page, path: string): { answers: ReadAnswer[]; sent: st
 // over a body the editor did not read. Another session changes the body meanwhile, and both
 // servers still hold that body after the press, with the edit in the editor.
 // SLOW(>=2s): a Conversation page load and two reads of the body, each sent again after each of
-// the rolling-release waits (1, 2 and 4 s, jittered) where B answers no route as `NOT_FOUND`, as
-// the first-rollout build does.
+// the rolling-release waits (1, 2 and 4 s, jittered) where B answers no route as `NOT_FOUND`.
 test(`a comment edit (a): a page of ${builds.a} against the server of ${builds.b} is answered no route for the comment's body, saves nothing over another session's body, and keeps the edit in the editor`, async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
   test.skip(noPreviousBuild !== undefined, noPreviousBuild);
-  await holdToTheFirstRollout();
   const { comment, issue } = await seedCommentEdit("b", "A comment edit with no body route");
   const bodyPath = `/api/v2/comments/${comment.id}/body`;
 
@@ -1510,7 +1440,6 @@ test(`a comment edit (b): an edit a page of ${builds.b} kept unsent is never sen
   test.setTimeout(120_000);
   if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
   test.skip(noPreviousBuild !== undefined, noPreviousBuild);
-  await holdToTheFirstRollout();
   const { comment, issue } = await seedCommentEdit("b", "A comment edit kept unsent");
   const editPath = `/api/v1/comments/${comment.id}`;
   const bodyPath = `/api/v2/comments/${comment.id}/body`;
@@ -1670,7 +1599,6 @@ test(`a comment edit (c): an edit a page of ${builds.b} kept after Dispatch stor
   test.setTimeout(120_000);
   if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
   test.skip(noPreviousBuild !== undefined, noPreviousBuild);
-  await holdToTheFirstRollout();
   const { comment, issue } = await seedCommentEdit("b", "A comment edit stored, its answer lost");
   const editPath = `/api/v1/comments/${comment.id}`;
   const bodyPath = `/api/v2/comments/${comment.id}/body`;
@@ -1837,12 +1765,6 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
   test.setTimeout(180_000);
   if (noPreviousBuild !== undefined) console.log(noPreviousBuild);
   test.skip(noPreviousBuild !== undefined, noPreviousBuild);
-  const firstRolloutReason =
-    "The first-rollout build's page drops kept composer writes whose drafts have no mentions array. " +
-    "Builds since then omit that array, so its Pending changes lists none of their composer writes. " +
-    "Row (d) checks the previous release.";
-  if (firstRolloutCommit !== undefined) console.log(firstRolloutReason);
-  test.skip(firstRolloutCommit !== undefined, firstRolloutReason);
   if (dropsKeptHeaders !== undefined) console.log(dropsKeptHeaders);
   test.skip(dropsKeptHeaders !== undefined, dropsKeptHeaders);
   const { comment, issue } = await seedCommentEdit("a", "A comment edit kept through a rollback");
@@ -2263,10 +2185,7 @@ test(`a page of ${builds.a} sends a comment naming a session and a role against 
 
 /** Why the saved-edit rows cannot run with the B this run was given, or undefined where they can.
  *  Each needs B to be a build before the kept rows, whose page deletes a removed document's rows
- *  under its id: a page of B that holds the line "Unsent edits that could not be sent" keeps them.
- *  Each also types into a page admitted writable on A, which the first-rollout build forbids while
- *  it is live: it registers no schema numbers, and A admits every page read-only beside it
- *  (`pageWritable`). */
+ *  under its id: a page of B that holds the line "Unsent edits that could not be sent" keeps them. */
 const noOlderSavedEdits =
   binaryB === undefined
     ? "one build: Dispatch B runs this tree (DISPATCH_E2E_BINARY_B is unset), so no page or " +
@@ -2274,10 +2193,7 @@ const noOlderSavedEdits =
     : assetsContain(webDistOf("b"), "Unsent edits that could not be sent")
       ? "Dispatch B's page already keeps a removed document's saved edits and lists them. The " +
         "saved-edit rows need a build before the kept rows."
-      : firstRolloutCommit !== undefined
-        ? "the first-rollout build registers no schema numbers, so while it is live Dispatch A " +
-          "admits every page read-only, and no page of A types the edits these rows keep"
-        : undefined;
+      : undefined;
 
 /** The text each saved-edit document holds before anything is typed into it. */
 const savedEditText = "Written before the edits.";
@@ -2919,14 +2835,12 @@ test(`saved edits (rollback): with ${builds.b} serving alone, its page's 404 del
 
 /** Why the rollback render row cannot run with the B this run was given, or undefined where it
  *  can: it needs B to be a build of its own, which a rollback to the release before puts back in
- *  front of A's data. The first-rollout build is not the release a rollback of this tree reaches. */
+ *  front of A's data. */
 const noRollbackBuild =
   binaryB === undefined
     ? "one build: Dispatch B runs this tree (DISPATCH_E2E_BINARY_B is unset), so no rollback " +
       "puts a page of another build in front of this tree's data"
-    : firstRolloutCommit !== undefined
-      ? "the first-rollout build is not the release a rollback of this tree reaches"
-      : undefined;
+    : undefined;
 
 /** What a page of either build draws in place of a region a render failed in
  *  (`features/shell/ErrorBoundary.tsx`), and what it says of a read that failed. */

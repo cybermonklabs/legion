@@ -22,13 +22,14 @@ func personOrderHeadCovered(ctx context.Context, repo, base, from, to string, wo
 	if worker == nil || tokens == nil {
 		return false, errors.New("order coverage worker or token is unavailable")
 	}
-	token, err := tokens.ContentsWriteToken(ctx, repo)
+	// The fetch writes nothing, so it takes the plain access.
+	access, err := tokens.StagingAccess(ctx, repo, false)
 	if err != nil {
 		return false, err
 	}
 	pair := conflicts.ForwardMergePair{From: from, To: to}
 	answer, err := worker.ForwardMerges(githubrate.WithCaller(ctx, GitHubCaller), conflicts.ForwardMergeRequest{
-		Repo: repo, FetchToken: token, Base: base, Pairs: []conflicts.ForwardMergePair{pair},
+		Repo: repo, FetchToken: access.Token, Proxy: access.Proxy, Base: base, Pairs: []conflicts.ForwardMergePair{pair},
 	})
 	if err != nil {
 		return false, err

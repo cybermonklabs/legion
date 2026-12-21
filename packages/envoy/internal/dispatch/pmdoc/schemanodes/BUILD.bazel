@@ -28,9 +28,6 @@ go_test(
         "store_names_test.go",
         "typed_attributes_test.go",
     ],
-    data = [
-        "//packages/envoy/cmd/dispatch:all_files",  # keep
-    ],
     embed = [":schemanodes"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],

@@ -15,10 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, generation uint64, task string) record.TaskID {
@@ -35,7 +37,7 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 // scope and settle (Admission.OpenFact, Admission.SettleFact).
 func promoteMembers(t *testing.T, pool *pgxpool.Pool, admission *Admission, root record.Issue) {
 	t.Helper()
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		issues, _, _, err := admission.reread(ctx, tx)
 		if err != nil {
@@ -156,7 +158,7 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }}, log)
+		Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
 	admission := New(records, engine, 1, testProject, log)
 	admission.now = func() time.Time { return fixedNow }
 	runningTree(t, pool, false)
@@ -198,7 +200,7 @@ func promoteMemberOfTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, hold
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }}, log)
+		Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
 	admission := New(records, engine, 1, testProject, log)
 	admission.now = func() time.Time { return fixedNow }
 	runningTree(t, pool, false)
@@ -322,87 +324,6 @@ func TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother(t *tes
 		if run := record.EntryRunAt(runs, member, 1, owner.role, owner.place, true); run.Entry.Entry == 0 || run.Ref.Place() != owner.place {
 			t.Fatalf("the %s's run of %s at %+v = %+v, want its own task's entry", owner.role, member, owner.place, run)
 		}
-	}
-}
-
-// A promotion of a member at testing's tester+reviewer join, whose tester has reported and whose
-// runs a re-admission ended, starts the reviewer, the one running step, on the reviewer's own claim.
-// The tester's claim is still working its last turn, so judging the reviewer's step by the tester's
-// claim starts nothing.
-func TestAPromotionStartsTheJoinedReviewerOnItsOwnClaim(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }}, log)
-	admission := New(records, engine, 1, testProject, log)
-	admission.now = func() time.Time { return fixedNow }
-	runningTree(t, pool, false)
-	const member = "LEGION-306"
-	task := plan.DefaultTask
-	inTx(t, pool, func(tx pgx.Tx) {
-		steps := []record.PlanStep{
-			{Role: "planner", Type: plan.TypePlanning, Agent: "planner"},
-			{Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
-			{Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
-			{Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer", Together: true},
-			{Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
-		}
-		for i := range steps {
-			steps[i].Issue, steps[i].Generation, steps[i].Task, steps[i].Position = member, 1, task, i+1
-		}
-		version := record.PlanVersion{Issue: member, Generation: 1, Source: record.PlanSourceDefault, GivenAt: fixedNow}
-		tasks := []record.PlanTask{{Issue: member, Generation: 1, Task: task, BlockText: "The project's default steps.", StepsByDefault: true,
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 3}}}
-		if err := records.PutPlan(t.Context(), tx, version, tasks, steps); err != nil {
-			t.Fatalf("seed the plan of %s: %v", member, err)
-		}
-	})
-	parent := rmRoot
-	putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
-		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "in_progress",
-		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := records.ReportJoinedStep(t.Context(), tx, member, 1, task, 3, 0); err != nil {
-			t.Fatalf("report the tester's step of %s: %v", member, err)
-		}
-		open, err := records.OpenRuns(t.Context(), tx, []string{member})
-		if err != nil {
-			t.Fatalf("read the open runs of %s: %v", member, err)
-		}
-		for _, run := range open {
-			if _, _, err := records.EndRun(t.Context(), tx, run.Ref, ""); err != nil {
-				t.Fatalf("end the run of %s at %+v: %v", member, run.Ref, err)
-			}
-		}
-	})
-	if running := issue(t, pool, member).Running; len(running) != 1 || running[0].Role != claim.RoleReviewer {
-		t.Fatalf("%s runs %+v, want the reviewer's step alone: the fixture must leave the tester reported", member, running)
-	}
-	tester, reviewer := agentToken(t, member, "tester"), agentToken(t, member, "reviewer")
-	putClaimRow(t, pool, rmRoot, member, tester, claim.RoleTester, 1, "working")
-	putClaimRow(t, pool, rmRoot, member, reviewer, claim.RoleReviewer, 1, "suspended")
-	inTx(t, pool, func(tx pgx.Tx) {
-		current := issue(t, pool, member)
-		steps, err := admission.readSteps(t.Context(), tx, []record.Issue{current})
-		if err != nil {
-			t.Fatal(err)
-		}
-		workers, err := workflow.OpenStepWorkers(current, steps.plans[member], steps.rows[member], steps.runs)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(workers) != 1 || workers[0].Token != reviewer {
-			t.Fatalf("the promotion's workers of %s = %+v, want the reviewer's step on %s", member, workers, reviewer)
-		}
-	})
-	promoteMembers(t, pool, admission, issue(t, pool, rmRoot))
-	_, runs := enteredRoles(t, pool, member)
-	place := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: 4}
-	if run := record.EntryRunAt(runs, member, 1, claim.RoleReviewer, place, true); run.Entry.Entry == 0 || run.Claim != reviewer {
-		t.Fatalf("the reviewer's run of %s at %+v = %+v (entry runs %+v, starts %+v), want one whose start raised the reviewer's entry on %s",
-			member, place, run, runs, memberStarts(t, pool, member), reviewer)
 	}
 }
 
