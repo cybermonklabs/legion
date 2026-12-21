@@ -25,6 +25,9 @@ go_test(
     ],
     deadline = 600,  # keep
     embed = [":senderbudget"],
+    # Its 30 tests took 377 s together on a loaded builds node; four shards keep each well under half
+    # of the deadline.
+    shard_count = 4,  # keep
     # Every test of the package is in a //go:build natslive file (export_test.go holds none), so the
     # target is the natslive build of them (go_test's tagged): without the tag it holds no test.
     tagged = "natslive",  # keep
