@@ -469,7 +469,19 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Refresh repairs an owed link or queue read, not ordinary eligibility.
-			if err := attributor.LeaveLinkedHeadsUnread(t.Context(), database.Pool, []string{url}); err != nil {
+			ctx := t.Context()
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				delivery.NewAttributor().WithMergeWindow([]string{"acme/window"}).QueueLinkedReads(b, []string{url})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
 			_ = window.Refresh(t.Context())
