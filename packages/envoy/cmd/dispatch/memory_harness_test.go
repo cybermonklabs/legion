@@ -251,6 +251,7 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
 		"DISPATCH_NATS_DISABLED=1",
 		"DISPATCH_LISTEN_HOST=127.0.0.1",
+		"DISPATCH_NATIVE_REMOVAL_STEP=off",
 		"DISPATCH_PORT=" + port,
 		"DISPATCH_WEB_DIST=" + t.TempDir(),
 		"DISPATCH_SERVER_URL=http://127.0.0.1:" + port,

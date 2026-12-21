@@ -305,6 +305,7 @@ func startDispatch(t *testing.T, binary, databaseURL, natsURL, seed, githubURL s
 		"DISPATCH_DEV_SIGNIN=1",
 		"DISPATCH_INSECURE_COOKIE=1",
 		"DISPATCH_LISTEN_HOST=127.0.0.1",
+		"DISPATCH_NATIVE_REMOVAL_STEP=off",
 		"DISPATCH_PORT=" + strconv.Itoa(held.Port),
 		"DISPATCH_SERVER_URL=" + dispatchURL(held.Port, ""),
 		"NATS_URLS=" + natsURL,

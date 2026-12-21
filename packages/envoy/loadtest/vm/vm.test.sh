@@ -1663,6 +1663,8 @@ grep -q '^| generator VM to production 10.138.0.10:4222 | refused | refused | ye
   fail "check does not try every production address from the generator VM"
 grep -q '^| dispatch env DISPATCH_IDENTITY | DISPATCH_IDENTITY=header:X-Dispatch-User | DISPATCH_IDENTITY=header:X-Dispatch-User | yes |$' "$tmp/out" ||
   fail "check does not read back Dispatch's identity setting"
+grep -q '^| dispatch env DISPATCH_NATIVE_REMOVAL_STEP | DISPATCH_NATIVE_REMOVAL_STEP=off | DISPATCH_NATIVE_REMOVAL_STEP=off | yes |$' "$tmp/out" ||
+  fail "check does not read back Dispatch's native removal step"
 grep -q '^| dispatch env DISPATCH_AZURE_EMBED_ENDPOINT | DISPATCH_AZURE_EMBED_ENDPOINT=https://10.138.0.22:8443 | .* | yes |$' "$tmp/out" ||
   fail "check does not read back Dispatch's embedder endpoint"
 grep -q '^| dispatch env DISPATCH_AGENT_TOKEN | set | set | yes |$' "$tmp/out" ||

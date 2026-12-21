@@ -315,7 +315,7 @@ dispatch_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
   XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
   DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$(cat "$work/dispatch-token")"
   DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1
-  DISPATCH_LISTEN_HOST=127.0.0.1
+  DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_NATIVE_REMOVAL_STEP=off
   DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
   DISPATCH_WEB_DIST="$root/packages/dispatch/web/dist" ENVOY_URL="http://127.0.0.1:$envoy_port"
   ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url"

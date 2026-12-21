@@ -858,7 +858,8 @@ if [ -n "$needs_dispatch" ]; then
     XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
     DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$(cat "$work/dispatch-token")"
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1
-    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_SERVER_URL="http://127.0.0.1:$dispatch_port"
+    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_NATIVE_REMOVAL_STEP=off
+    DISPATCH_SERVER_URL="http://127.0.0.1:$dispatch_port"
     DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
     DISPATCH_WEB_DIST="$work/web-dist" ENVOY_URL="http://127.0.0.1:$port_a"
     ENVOY_TOKEN="$(cat "$work/envoy-token")" ENVOY_SESSION_LIVE_WINDOW="$live_window"

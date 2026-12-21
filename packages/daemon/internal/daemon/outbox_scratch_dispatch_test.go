@@ -740,6 +740,7 @@ func (d *scratchDispatch) start() {
 		// ExtraFiles' first entry is descriptor 3 in Dispatch.
 		"DISPATCH_LISTEN_FD=3",
 		"DISPATCH_LISTEN_HOST=127.0.0.1",
+		"DISPATCH_NATIVE_REMOVAL_STEP=off",
 		fmt.Sprintf("DISPATCH_PORT=%d", d.port),
 		"DISPATCH_SERVER_URL="+d.base,
 		"DISPATCH_WEB_DIST="+d.webDist,

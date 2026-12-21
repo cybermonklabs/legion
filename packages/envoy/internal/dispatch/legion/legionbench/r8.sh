@@ -176,7 +176,8 @@ start_server() {
   (cd "$home" && exec env -i PATH="$PATH" HOME="$home" XDG_CONFIG_HOME="$home" XDG_DATA_HOME="$home" \
     DATABASE_URL="$url" DISPATCH_AGENT_TOKEN="$token" DISPATCH_IDENTITY=header:X-Dispatch-User \
     DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$server_port" \
-    DISPATCH_WEB_DIST="$work/web" "${nats_env[@]}" "${pprof_env[@]}" "$bin" >>"$log" 2>&1) &
+    DISPATCH_NATIVE_REMOVAL_STEP=off DISPATCH_WEB_DIST="$work/web" "${nats_env[@]}" "${pprof_env[@]}" \
+    "$bin" >>"$log" 2>&1) &
   server_pid=$!
   pids+=("$server_pid")
   local started=$SECONDS

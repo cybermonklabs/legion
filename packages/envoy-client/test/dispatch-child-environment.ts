@@ -51,6 +51,7 @@ export function dispatchServerEnvironment(
           DISPATCH_IDENTITY_HEADER_TRUSTED: "1",
         }),
     DISPATCH_NATS_DISABLED: "1",
+    DISPATCH_NATIVE_REMOVAL_STEP: "off",
     // With DISPATCH_LISTEN_FD these name the held socket's address, which the server checks.
     DISPATCH_LISTEN_HOST: "127.0.0.1",
     DISPATCH_PORT: String(settings.port),

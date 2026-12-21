@@ -316,6 +316,7 @@ start_stack() {
     DISPATCH_IDENTITY=cookie \
     DISPATCH_INSECURE_COOKIE=1 \
     DISPATCH_LISTEN_HOST=127.0.0.1 \
+    DISPATCH_NATIVE_REMOVAL_STEP=off \
     DISPATCH_PORT="$dispatch_port" \
     DISPATCH_SERVER_URL="$dispatch_url" \
     DISPATCH_TEST_HOOKS=1 \

@@ -37,6 +37,7 @@ docker buildx imagetools inspect ghcr.io/cybermonklabs/legion/envoy:<that commit
 | --- | --- | --- |
 | Postgres | `DATABASE_URL` | Required. Dispatch keeps everything here and applies its own migrations at start. Leave `pool_max_conns` out of the URL; Dispatch refuses it. Dispatch also refuses a URL holding an `@` after its user name and password, naming the variable alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`. A database name holding an `@` is refused however it is written. |
 | A shared agent token | `DISPATCH_AGENT_TOKEN` | Optional. Unset or empty, Dispatch accepts no shared agent token, and every caller presents a credential of its own. A fallback credential for agents; agents normally sign in through the secrets broker, as a person's sign-in on a box (`agent-secrets login`) or a Dispatch sign-in its person approves for chosen scopes (`dispatch login --device --scope`), and otherwise use personal tokens made in Settings. To change it without locking agents out, set the new value followed by the old one, separated by a space, until every agent has moved, then the new one alone. |
+| The native removal step | `DISPATCH_NATIVE_REMOVAL_STEP` | Required: `on` or `off`, the deployment's value of the native follow-removal step, `off` unless the deployment turns the step on. Dispatch refuses to start while it is unset or holds any other value, naming it, and `/healthz` reports it as `native_removal.setting`. Dispatch's other commands do not read it. |
 | Google sign-in | `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`, `DISPATCH_SIGNIN_CLIENT_SECRET`, and `DISPATCH_SIGNIN_GROUP` or `DISPATCH_SIGNIN_DOMAIN` | The OpenID Connect issuer people sign in through, Dispatch's client there and that client's secret, and exactly one of: the group a person must be in, through a Cognito sign-in pool; or the Google Workspace domain whose people may sign in, with Google itself as the issuer. Required for the default cookie sign-in. [Signing people in](#signing-people-in) covers both. |
 | The browser address | `DISPATCH_SERVER_URL` | Dispatch's canonical address: the exact address people type, such as `https://dispatch.internal.example`. Dispatch's client at the issuer lists this address followed by `/auth/callback` as a callback URL, and does the same for each served address. Dispatch answers a request whose `Host` names none of its other addresses as this one. |
 | More addresses | `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` | The other addresses Dispatch serves, and the addresses it served before and serves no more, each a comma-separated list of origins ([More than one address](#more-than-one-address)). |
@@ -383,12 +384,14 @@ with Docker, Bun, and Go installed:
    DISPATCH_LISTEN_HOST=127.0.0.1 \
    DISPATCH_INSECURE_COOKIE=1 \
    DISPATCH_NATS_DISABLED=1 \
+   DISPATCH_NATIVE_REMOVAL_STEP=off \
    DISPATCH_WEB_DIST="$PWD/packages/dispatch/web/dist" \
    go -C packages/envoy run ./cmd/dispatch
    ```
 
    `DISPATCH_WEB_DIST` is where the web app was built. `DISPATCH_NATS_DISABLED=1` keeps this run off
-   any message bus. `DISPATCH_DEV_SIGNIN=1` lets you sign in without an issuer.
+   any message bus. `DISPATCH_DEV_SIGNIN=1` lets you sign in without an issuer. Dispatch refuses to
+   start without `DISPATCH_NATIVE_REMOVAL_STEP`, which takes `on` or `off`.
 
 4. Open `http://127.0.0.1:8766/auth/_dev/signin?login=<your email>`. It signs in anyone by the email
    it names, with no issuer. Dispatch accepts it only on your own machine, with every address in the
@@ -464,7 +467,7 @@ The full list of settings is in [Configuration](/legion/dispatch/reference/confi
 while Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"native_removal":{"setting":false}}
 ```
 
 It is a readiness check, not a liveness check: it fails while the database cannot be reached, so a
@@ -498,6 +501,10 @@ balancer's or Kubernetes' readiness probe at it.
 - `outbox_publisher` is whether this server is the one publishing notifications to NATS now. One
   server publishes at a time, so a healthy server can say `false`, and it always does when NATS is
   turned off. It never decides `ok` or the status.
+- `native_removal` describes the native follow-removal step. `setting` is
+  `DISPATCH_NATIVE_REMOVAL_STEP` as the server read it at start: `true` for `on`, `false` for
+  `off`. It is reported whatever the database or NATS answer, and never decides `ok` or the
+  status.
 
 A check that needs the notification stream asserts both `nats: true` and `missing_streams: []`.
 A check that needs the bucket or sign-in asserts `files: true` or `signin: true` itself.

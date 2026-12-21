@@ -587,6 +587,7 @@ This table lists what this Compose deployment requires or sets.
 | `NATS_URLS` | Compose requires a value even when `DISPATCH_NATS_DISABLED=1`. |
 | `ENVOY_ALLOW_REMOTE_NATS` | Compose sets `1`. |
 | `DISPATCH_AGENT_TOKEN` | Compose requires a value. |
+| `DISPATCH_NATIVE_REMOVAL_STEP` | Compose defaults to `off`, since Dispatch refuses to start without it. |
 | `DISPATCH_LISTEN_HOST` | Compose defaults to `127.0.0.1` and direct tailnet access needs the host's Tailscale IPv4 address (`tailscale ip -4`), never `0.0.0.0`. |
 | `DISPATCH_PORT` | Compose defaults to `8766` and uses the set port for the health check. |
 | `DISPATCH_IDENTITY` | Compose defaults to `cookie`. |

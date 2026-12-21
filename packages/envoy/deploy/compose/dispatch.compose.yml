@@ -64,6 +64,9 @@ services:
       DISPATCH_VERDICT_APP_ID: ${DISPATCH_VERDICT_APP_ID:-${ENVOY_VERDICT_APP_ID:-}}
       DISPATCH_REVIEWER_APP_ID: ${ENVOY_REVIEWER_APP_ID:-}
       DISPATCH_AGENT_TOKEN: ${DISPATCH_AGENT_TOKEN:?set DISPATCH_AGENT_TOKEN}
+      # Dispatch refuses to start without the native follow-removal step's value; off unless
+      # compose/.env sets it.
+      DISPATCH_NATIVE_REMOVAL_STEP: ${DISPATCH_NATIVE_REMOVAL_STEP:-off}
       DISPATCH_SERVER_URL: ${DISPATCH_SERVER_URL:?set DISPATCH_SERVER_URL (the browser origin)}
       NATS_URLS: ${NATS_URLS:?set NATS_URLS}
       # The Envoy listener provisions ENVOY_NOTIFICATIONS on the shared NATS server. Start the

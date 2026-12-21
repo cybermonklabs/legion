@@ -695,7 +695,7 @@ func startFarmServer(o farmOptions) (*farmServer, error) {
 		// drawn for this run is enough, and no fixed one is written down.
 		"DATABASE_URL=" + o.database, "DISPATCH_AGENT_TOKEN=" + rand.Text(), "DISPATCH_IDENTITY=header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED=1", "DISPATCH_LISTEN_HOST=127.0.0.1", "DISPATCH_PORT=" + strconv.Itoa(o.port),
-		"DISPATCH_WEB_DIST=" + web, "DISPATCH_NATS_DISABLED=1",
+		"DISPATCH_WEB_DIST=" + web, "DISPATCH_NATS_DISABLED=1", "DISPATCH_NATIVE_REMOVAL_STEP=off",
 	}
 	cmd.Stdout, cmd.Stderr = log, log
 	server := &farmServer{cmd: cmd, url: fmt.Sprintf("http://127.0.0.1:%d", o.port), log: logPath, done: make(chan struct{})}

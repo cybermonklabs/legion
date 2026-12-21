@@ -306,7 +306,7 @@ setting_flags PATH="$PATH" HOME=/nonexistent TMPDIR="$work/tmp" \
   XDG_CACHE_HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent \
   DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$(openssl rand -hex 24)" \
   DISPATCH_DEV_SIGNIN=1 DISPATCH_IDENTITY=cookie DISPATCH_INSECURE_COOKIE=1 \
-  DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_WEB_DIST="$work/web-dist" \
+  DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_NATIVE_REMOVAL_STEP=off DISPATCH_WEB_DIST="$work/web-dist" \
   DISPATCH_APP_CLIENT_ID="$client_id" DISPATCH_APP_PEM_B64="$(cat "$work/app-key.pem")" \
   DISPATCH_GITHUB_API_BASE="$github_url" \
   ENVOY_URL="$listener_url" ENVOY_TOKEN="$envoy_token" NATS_URLS="$nats_url"

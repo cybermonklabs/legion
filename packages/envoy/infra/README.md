@@ -4792,9 +4792,11 @@ you keep on those secrets first, from the role ARNs above, and pass them in `sec
 test `TestDispatchReproducesTheOracle` holds the component to one such deployment's registrations,
 child by child, with what the component changes on purpose: `<N>-bootstrap-task`'s command, which
 refuses a changed `databaseUser`, names the psql variables of `connectRoles` by index and, on an RDS
-endpoint, writes that region's RDS roots and verifies the server, and
-`<N>-database-bootstrap`'s triggers, which name the credentials' version. So the move's preview
-replaces `<N>-bootstrap-task` and
+endpoint, writes that region's RDS roots and verifies the server, `<N>-task`'s server container,
+whose environment adds `DISPATCH_NATIVE_REMOVAL_STEP=off`, which the server refuses to start
+without, and `<N>-database-bootstrap`'s triggers, which name the credentials' version. So the move's
+preview replaces `<N>-bootstrap-task`, `<N>-task`, which rolls the service onto the new task
+definition, and
 `<N>-database-bootstrap`, which runs the bootstrap once more: its statements can run again with no
 effect. It also creates `<N>-roll-on-new-login`, which exists only in Pulumi state until a later
 password. In the fixture the alarms' `TargetGroup` dimension and the start command's service name

@@ -130,7 +130,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			Scan(&identity.ID, &identity.Commit, &identity.StartedAt); err != nil {
 			t.Fatalf("read the registered health fixture's actual identity: %v", err)
 		}
-		handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, step, issuers{}, nil)
+		handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, step, issuers{}, nil, nativeRemovalHealth{})
 		p := freezetest.Process{URL: serviceDescServer(t, handler)}
 		fixturePass(t, &p, &identity, time.Now().UTC())
 		return p, identity, stop

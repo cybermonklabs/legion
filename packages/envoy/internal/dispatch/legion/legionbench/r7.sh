@@ -103,7 +103,8 @@ mark "built the server, the sleep control's server, legionbench and its test bin
 agent_token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 (cd "$work/run" && exec env -i PATH="$PATH" HOME="$work/run" DATABASE_URL="$url" DISPATCH_AGENT_TOKEN="$agent_token" \
   DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 \
-  DISPATCH_PORT=58111 DISPATCH_WEB_DIST="$work/run" DISPATCH_NATS_DISABLED=1 "$work/bin/server" >"$work/server-migrate.log" 2>&1) &
+  DISPATCH_NATIVE_REMOVAL_STEP=off DISPATCH_PORT=58111 DISPATCH_WEB_DIST="$work/run" DISPATCH_NATS_DISABLED=1 \
+  "$work/bin/server" >"$work/server-migrate.log" 2>&1) &
 server_pid=$!
 started=$SECONDS
 until curl -fsS http://127.0.0.1:58111/healthz >/dev/null 2>&1; do

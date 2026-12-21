@@ -127,6 +127,8 @@ spec:
               value: "1"
             - name: DISPATCH_LISTEN_HOST
               value: 0.0.0.0
+            - name: DISPATCH_NATIVE_REMOVAL_STEP
+              value: "off"
             - name: DISPATCH_SERVER_URL
               value: http://dispatch.__NAMESPACE__.svc:8766
             - name: DISPATCH_PPROF_PORT

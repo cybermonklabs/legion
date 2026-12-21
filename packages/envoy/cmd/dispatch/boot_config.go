@@ -32,6 +32,11 @@ type bootConfig struct {
 	// (api.RunParentStatusFixAtBoot), and the server it builds refuses a write that leaves a
 	// parent's status out of line with its children's. Unset or off is false.
 	ParentStatusRule bool
+	// NativeRemovalStep is DISPATCH_NATIVE_REMOVAL_STEP=on, the native follow-removal step's
+	// value for this stack, which /healthz reports as native_removal.setting. The server refuses
+	// to start while the setting is unset, so a launcher that misses it fails at once rather than
+	// serving with a value nobody chose (requiredOnOffSetting).
+	NativeRemovalStep bool
 	// NewIssueLabel and NewIssueSession are DISPATCH_NEW_ISSUE_LABEL and
 	// DISPATCH_NEW_ISSUE_SESSION: the label an issue the search bar files from a person's typed
 	// words carries, and the session that issue is routed to and its first message is sent to.

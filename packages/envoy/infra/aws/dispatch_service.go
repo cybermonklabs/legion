@@ -272,6 +272,7 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			environment("DISPATCH_LISTEN_HOST", "0.0.0.0"),
 			environment("DISPATCH_PORT", strconv.Itoa(dispatchPort)),
 			environment("DISPATCH_IDENTITY", "cookie"),
+			environment("DISPATCH_NATIVE_REMOVAL_STEP", "off"),
 		}
 		if args.SignIn != nil {
 			env = append(env,

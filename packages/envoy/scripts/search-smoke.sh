@@ -64,6 +64,7 @@ HOME="${workdir}/home" \
   DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
   DISPATCH_NATS_DISABLED=1 \
   DISPATCH_LISTEN_HOST=127.0.0.1 \
+  DISPATCH_NATIVE_REMOVAL_STEP=off \
   python3 "${root}/scripts/e2e/lib/held-port.py" exec --port-file "${workdir}/port" \
     --fd-env DISPATCH_LISTEN_FD \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \

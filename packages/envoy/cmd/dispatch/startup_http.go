@@ -192,7 +192,7 @@ func (state *startupState) serve() {
 	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
-		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads, nativeRemovalHealth{Setting: boot.NativeRemovalStep})
 	// Every route's request is timed into the request series as its line is written; the probes
 	// and /metrics write no line, so neither they nor a scrape are timed.
 	server := newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))

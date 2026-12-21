@@ -774,6 +774,7 @@ launch_dispatch() {
     "DISPATCH_IDENTITY=header:X-Dispatch-User"
     "DISPATCH_IDENTITY_HEADER_TRUSTED=1"
     "DISPATCH_LISTEN_HOST=127.0.0.1"
+    "DISPATCH_NATIVE_REMOVAL_STEP=off"
     "DISPATCH_PORT=$(port dispatch)"
     "DISPATCH_SERVER_URL=http://127.0.0.1:$(port dispatch)"
     "DISPATCH_WEB_DIST=$webdist"

@@ -512,6 +512,12 @@ if [ -n "${DISPATCH_PARENT_STATUS_RULE+set}" ]; then
   parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE="$DISPATCH_PARENT_STATUS_RULE")
 fi
 
+# The native follow-removal step's value (DISPATCH_NATIVE_REMOVAL_STEP), read before the sweep
+# below. The server refuses to start without it, so unset passes `off`, which every e2e run keeps.
+# A caller that sets it gets that value passed on as it set it, and the server refuses a value
+# other than on or off.
+native_removal_step=${DISPATCH_NATIVE_REMOVAL_STEP-off}
+
 # The addresses the server answers at beside its dashboard origin (DISPATCH_SERVED_ORIGINS) and the
 # ones it answered at before (DISPATCH_FORMER_ORIGINS), read before the sweep below. Unset is the
 # server's own none, which every run keeps but e2e/served-addresses.e2e.ts's, whose servers stand
@@ -694,6 +700,7 @@ exec "${listen[@]}" env \
   "${delivery_reconcile_env[@]}" \
   "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
+  DISPATCH_NATIVE_REMOVAL_STEP="$native_removal_step" \
   "${served_origins_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \

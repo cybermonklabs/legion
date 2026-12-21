@@ -238,6 +238,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if boot.ClickHouse, err = clickHouseConfig(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.NativeRemovalStep, err = requiredOnOffSetting(env, "DISPATCH_NATIVE_REMOVAL_STEP"); err != nil {
+		return bootConfig{}, err
+	}
 	return boot, nil
 }
 
@@ -276,6 +279,24 @@ func strictOnOffSetting(env settingValues, name string) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("%s=%q (expected on, off or unset)", name, value)
+	}
+}
+
+// requiredOnOffSetting is a setting the server cannot start without: on or off, and anything else,
+// an empty value or none, refuses the start naming the setting. It looks the setting up rather
+// than getting it, so the refusal of a launcher that never set it says so.
+func requiredOnOffSetting(env settingValues, name string) (bool, error) {
+	value, set := env.lookup(name)
+	if !set {
+		return false, fmt.Errorf("%s is unset; the server starts only with it set to on or off", name)
+	}
+	switch value {
+	case "on":
+		return true, nil
+	case "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
 	}
 }
 

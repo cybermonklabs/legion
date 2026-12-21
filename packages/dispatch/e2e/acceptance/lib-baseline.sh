@@ -47,9 +47,10 @@
 #       but never its value, which may be a secret. A NAME the harness sets itself is refused by
 #       name: DATABASE_URL, DISPATCH_AGENT_TOKEN, DISPATCH_DEV_SIGNIN,
 #       DISPATCH_DEV_SIGNIN_SHARED_KEY, DISPATCH_IDENTITY, DISPATCH_INSECURE_COOKIE,
-#       DISPATCH_LISTEN_HOST, DISPATCH_NATS_DISABLED, DISPATCH_WEB_DIST, ENVOY_URL, HOME, PATH,
-#       TMPDIR, XDG_CACHE_HOME, XDG_CONFIG_HOME and XDG_DATA_HOME, which baseline_boot exports, and
-#       DISPATCH_LISTEN_FD, DISPATCH_PORT and DISPATCH_SERVER_URL, which held-port.py sets. The
+#       DISPATCH_LISTEN_HOST, DISPATCH_NATIVE_REMOVAL_STEP, DISPATCH_NATS_DISABLED,
+#       DISPATCH_WEB_DIST, ENVOY_URL, HOME, PATH, TMPDIR, XDG_CACHE_HOME, XDG_CONFIG_HOME and
+#       XDG_DATA_HOME, which baseline_boot exports, and DISPATCH_LISTEN_FD, DISPATCH_PORT and
+#       DISPATCH_SERVER_URL, which held-port.py sets. The
 #       harness sets each one on purpose, and a pair that silently replaced one would change what
 #       the check proves: a DATABASE_URL pair would leave the check reading a different database
 #       than the one the servers wrote, the failure the paragraph on DATABASE_URL below guards
@@ -212,8 +213,8 @@ readonly baseline_listen_limit=180
 readonly -a baseline_harness_names=(
   DATABASE_URL DISPATCH_AGENT_TOKEN DISPATCH_DEV_SIGNIN DISPATCH_DEV_SIGNIN_SHARED_KEY
   DISPATCH_IDENTITY DISPATCH_INSECURE_COOKIE DISPATCH_LISTEN_FD DISPATCH_LISTEN_HOST
-  DISPATCH_NATS_DISABLED DISPATCH_PORT DISPATCH_SERVER_URL DISPATCH_WEB_DIST ENVOY_URL HOME PATH
-  TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME
+  DISPATCH_NATIVE_REMOVAL_STEP DISPATCH_NATS_DISABLED DISPATCH_PORT DISPATCH_SERVER_URL
+  DISPATCH_WEB_DIST ENVOY_URL HOME PATH TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME
 )
 
 # baseline_refuse WORDS…: a missing or bad input. It prints WORDS on stderr and exits the calling
@@ -416,6 +417,7 @@ baseline_boot() {
     export DISPATCH_IDENTITY=cookie
     export DISPATCH_INSECURE_COOKIE=1
     export DISPATCH_LISTEN_HOST=127.0.0.1
+    export DISPATCH_NATIVE_REMOVAL_STEP=off
     export DISPATCH_NATS_DISABLED=1
     export DISPATCH_WEB_DIST="$baseline_work/web-dist"
     export ENVOY_URL=http://127.0.0.1:1

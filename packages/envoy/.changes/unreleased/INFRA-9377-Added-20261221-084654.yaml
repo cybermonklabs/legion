@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Dispatch's server takes the setting `DISPATCH_NATIVE_REMOVAL_STEP`, the native follow-removal
+  step's value for the stack, `on` or `off`, and refuses to start while it is unset or holds any
+  other value, naming it. Its other commands do not read it. `/healthz` reports it as
+  `native_removal.setting`, with NATS off too. `aws:Dispatch` renders it `off`, and every launcher
+  of the server in this repository sets it `off`: the Compose files and their example environment,
+  the development stack, the load test's stacks, the end-to-end scripts and the test harnesses.
+time: 2026-12-21T08:46:54Z
+custom:
+  Issue: INFRA-9377

@@ -275,6 +275,7 @@ start_held dispatch dispatch_port DISPATCH_LISTEN_FD \
   --setting DISPATCH_IDENTITY=cookie \
   --setting DISPATCH_INSECURE_COOKIE=1 \
   --setting DISPATCH_LISTEN_HOST=127.0.0.1 \
+  --setting DISPATCH_NATIVE_REMOVAL_STEP=off \
   --setting DISPATCH_WEB_DIST="$work/web-dist" \
   --setting ENVOY_URL="http://127.0.0.1:$envoy_port" \
   --setting NATS_URLS="$nats_url" \

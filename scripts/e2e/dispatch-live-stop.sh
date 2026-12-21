@@ -396,6 +396,7 @@ start_dispatch() {
   local -a settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
     DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$(cat "$work/dispatch-token")"
     DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_IDENTITY=header:X-Dispatch-User
+    DISPATCH_NATIVE_REMOVAL_STEP=off
     DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_SIGNING_KEY="$signing_key"
     DISPATCH_WEB_DIST="$work/$3/packages/dispatch/web/dist" ENVOY_URL="$envoy_url"
     ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url"
