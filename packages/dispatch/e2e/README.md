@@ -2506,7 +2506,14 @@ Bazel, where TEST_UNDECLARED_OUTPUTS_DIR is set, the list also holds Playwright'
 reporter, which writes playwright-report.json into the target's undeclared outputs, where
 tools/bazelci/cmd/bazel-cache and the stable-proof evaluator read it; a run given a
 `--reporter` of its own writes no such report, and a target that runs Playwright more than
-once in one action keeps the last run's report.
+once in one action keeps the last run's report. Where XML_OUTPUT_FILE is set, as Bazel sets it
+for a test action, the list also holds Playwright's `junit` reporter, writing the target's
+test.xml with each case's project in its name and each failed try before the last
+(`includeProjectInTestName`, `includeRetries`): the daily flaky-test reading
+(tools/bazelci/results) reads a browser target's cases from it. CI's browser targets run
+Playwright with a `--reporter` list of their own (.github/scripts/dispatch-browser-shard-suite.sh
+and dispatch-browser-alone-suite.sh), so each names `junit` there too, with the same file and
+options through Playwright's `PLAYWRIGHT_JUNIT_*` environment variables.
 
 `trace`:
 One value for both runs. `retain-on-first-failure` records the first attempt and keeps it
