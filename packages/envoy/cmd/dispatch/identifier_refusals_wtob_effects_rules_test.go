@@ -236,6 +236,7 @@ func TestIdentifierWToBListV2Effects(t *testing.T) {
 			"WB-10a": {"events.published_destinations"}, "WB-12d": {"events.actor.act.session", "events.payload.by.act.session"},
 			"WB-16": {"events.payload.needs"}, "WB-17": {"events.payload.rank_revision"},
 			"WB-19": {"artifact_versions.renderer_version", "text_trees.version"},
+			"WB-34": {"events.payload.rank_order"}, "WB-35": {"events.payload.visibility"},
 		}
 		got := map[string][]string{}
 		for _, m := range identifierWToBListedMembers {
