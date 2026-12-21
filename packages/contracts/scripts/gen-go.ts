@@ -174,7 +174,7 @@ import {
   STEP_TASK_RULE_WORDS,
   STEP_WRITER_CODE,
 } from "../src/dispatch-tools";
-import { MINTED_DEDUPE_KEY_PATTERN } from "../src/envelope";
+import { GITHUB_PUSH_FORCED_FIELD, MINTED_DEDUPE_KEY_PATTERN } from "../src/envelope";
 import {
   BUS_UNANSWERED_PREFIX,
   LISTENER_CALL_ATTEMPTS,
@@ -490,6 +490,9 @@ const IssueClaimUnresponsiveGrace = ${ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS} * time.
 // naming its event. Generated from MINTED_DEDUPE_KEY_PATTERN in packages/contracts, which the
 // hosts' dedupe reads too, so the stream and the hosts answer one question the same way.
 const MintedDedupeKeyPattern = ${JSON.stringify(MINTED_DEDUPE_KEY_PATTERN)}
+
+// GithubPushForcedField is the optional force flag in the GitHub push payload.
+const GithubPushForcedField = ${JSON.stringify(GITHUB_PUSH_FORCED_FIELD)}
 
 // ReceiptTimeoutCause is what a delivery attempt records when the listener never answered its
 // send. Generated from RECEIPT_TIMEOUT_CAUSE in packages/contracts so the string Dispatch writes

@@ -1313,6 +1313,9 @@ func githubPayload(event string, body map[string]any) string {
 			// takes as the time of a push to the default branch.
 			"pushed_at": githubTime(nested(body, "repository", "pushed_at")),
 		}
+		if forced, ok := body[GithubPushForcedField].(bool); ok {
+			data[GithubPushForcedField] = strconv.FormatBool(forced)
+		}
 	case "workflow_run":
 		headBranch := nestedString(body, "workflow_run", "head_branch")
 		data = map[string]string{

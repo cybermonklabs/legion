@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -650,15 +651,57 @@ func recordWindowMergeGroup(ctx context.Context, pool *store.Pool, e windowEnvel
 	return tag.RowsAffected() > 0, err
 }
 
+var errWindowBasePushNotRecorded = errors.New("merge window base force push was not recorded")
+
 // recordWindowPush moves the default branch's recorded head only from the head the push extends
 // (its before): a push GitHub delivers late, or delivers again, never moves the base back, and
-// the reconcile settles any base no push extends.
+// the reconcile settles any base no push extends. A forced push can also move a pull request's
+// merge base without moving its head, so stale file lists must not count as answers.
 func recordWindowPush(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
+	ref := e.p["ref"]
+	var invalidated bool
+	if branch, isBranch := strings.CutPrefix(ref, "refs/heads/"); isBranch && branch != "" && e.p[contracts.GithubPushForcedField] == "true" {
+		var err error
+		invalidated, err = markWindowBaseForcePush(ctx, pool, e, branch)
+		if err != nil {
+			return false, fmt.Errorf("%w: %s %s: %w", errWindowBasePushNotRecorded, e.repo, ref, err)
+		}
+	}
 	tag, err := pool.Exec(ctx, `
 		update merge_window_repositories set base_sha = $3
 		where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`,
-		e.repo, e.p["ref"], e.p["after"], e.p["before"])
-	return tag.RowsAffected() > 0, err
+		e.repo, ref, e.p["after"], e.p["before"])
+	return invalidated || tag.RowsAffected() > 0, err
+}
+
+// Keep the invalidation through a listing already in flight, and through a retarget that may
+// return to a retained list. A redelivery of the same observation must not invalidate its repair.
+func markWindowBaseForcePush(ctx context.Context, pool *store.Pool, e windowEnvelope, branch string) (bool, error) {
+	var wrote bool
+	err := appliedOnce(ctx, pool, "merge_window_base_force_push", func(q dbWriter) error {
+		tag, err := q.Exec(ctx, `
+		with marked as (
+			insert into merge_window_base_force_pushes as kept (repo, base_ref, after_sha, pushed_at, invalidated_at)
+			values ($1, $2, $3, coalesce($4::timestamptz, clock_timestamp()), clock_timestamp())
+			on conflict (repo, base_ref) do update set after_sha = excluded.after_sha,
+				pushed_at = excluded.pushed_at, invalidated_at = clock_timestamp()
+			where case when $4::timestamptz is null then kept.after_sha <> excluded.after_sha
+				else excluded.pushed_at > kept.pushed_at
+					or (excluded.pushed_at = kept.pushed_at and excluded.after_sha <> kept.after_sha)
+				end
+			returning repo, base_ref
+		)
+		select pg_notify($5, repo) from marked m
+		where exists (
+			select from pull_request_heads h where lower(h.repo) = lower(m.repo)
+				and h.state = 'open' and h.base_ref = m.base_ref
+		) or exists (
+			select from pull_request_window_files f where f.repo = m.repo and f.base_ref = m.base_ref
+		)`, e.repo, branch, e.p["after"], envelopeTime(e.p["pushed_at"]), mergewindow.MergeWindowChannel)
+		wrote = tag.RowsAffected() > 0
+		return err
+	})
+	return wrote, err
 }
 
 // writeWindowReview stores a reviewer's opinion unless the row already holds a later one, by

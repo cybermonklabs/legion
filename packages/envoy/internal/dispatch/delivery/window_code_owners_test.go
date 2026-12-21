@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -694,5 +695,143 @@ func TestAPassListsThirtyPagesOfFilesOnceForEachHead(t *testing.T) {
 	requireOwners(t, "the pass after #7's push", codeOwnersPass(t, r)[7], owned, sjawharOwns("skills/x/SKILL.md"), false)
 	if listed := pages(); listed != 60 {
 		t.Fatalf("the pass after #7's push listed %d pages of its files, want all 30 again", listed-30)
+	}
+}
+
+// A base branch can move a pull request's merge base without a push to its head.
+func TestAForcedBasePushReadsTheMatchingFileListOnce(t *testing.T) {
+	t.Parallel()
+	const repo, sibling, base = "acme/widgets", "acme/other", "stack/base"
+	const path = "skills/new/SKILL.md"
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	for _, tc := range []struct {
+		name, ref string
+		forced    bool
+		want      int
+	}{
+		{"forced base", "refs/heads/" + base, true, 2},
+		{"ordinary base", "refs/heads/" + base, false, 1},
+		{"forced unrelated", "refs/heads/other", true, 1},
+		{"forced case-distinct branch", "refs/heads/Stack/base", true, 1},
+		{"forced matching tag", "refs/tags/" + base, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+			r := newCodeOwnersReconcileOf(t, g, repo, sibling)
+			for _, name := range []string{repo, sibling} {
+				seedWindowHead(t, t.Context(), r.pool, name, 9, base)
+			}
+			target := windowTestPull(9, base)
+			target["stack"] = map[string]any{"number": 1, "baseRefName": "main"}
+			g.pulls = append(g.pulls, target)
+			requireOwners(t, "initial files", codeOwnersPass(t, r)[9], owned, nil, false)
+			g.mu.Lock()
+			g.files = map[int][]any{9: {file(path, "")}, 7: {file(path, "")}}
+			g.mu.Unlock()
+			var pushedAt time.Time
+			if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&pushedAt); err != nil {
+				t.Fatal(err)
+			}
+			applyPush := func(delivery, before, after string) {
+				t.Helper()
+				push := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "push", Delivery: delivery, Body: map[string]any{
+					"ref": tc.ref, "before": strings.Repeat(before, 40), "after": strings.Repeat(after, 40), "forced": tc.forced,
+					"repository": map[string]any{"full_name": repo, "name": "widgets", "owner": map[string]any{"login": "acme"}, "pushed_at": pushedAt.Format(time.RFC3339Nano)},
+				}})
+				if _, err := RecordWindowEnvelope(withDeliveryID(t.Context(), delivery), r.pool, []string{repo, sibling}, push.Payload); err != nil {
+					t.Fatal(err)
+				}
+			}
+			counts := func(step string, want int) {
+				t.Helper()
+				g.mu.Lock()
+				defer g.mu.Unlock()
+				if g.listed[repo+"#9"] != want || g.listed[sibling+"#9"] != 1 || g.listed[repo+"#7"] != 1 || g.listed[repo+"#8"] != 1 {
+					t.Fatalf("%s: read #9 %d times, want %d; read sibling #9, #7 and #8 %d, %d and %d times, want one each",
+						step, g.listed[repo+"#9"], want, g.listed[sibling+"#9"], g.listed[repo+"#7"], g.listed[repo+"#8"])
+				}
+			}
+			applyPush("base-push", "a", "b")
+			snapshot := codeOwnersPass(t, r)
+			counts("first pass after push", tc.want)
+			var wantOwners []mergewindow.CodeOwnerSet
+			if tc.want == 2 {
+				wantOwners = sjawharOwns(path)
+			}
+			requireOwners(t, "after push", snapshot[9], owned, wantOwners, false)
+			requireOwners(t, "on another base", snapshot[7], owned, nil, false)
+			want := tc.want
+			if want == 2 {
+				applyPush("second-base-push", "b", "c")
+				codeOwnersPass(t, r)
+				want++
+				counts("after a second push in the same second", want)
+			}
+			applyPush("base-push", "a", "b")
+			codeOwnersPass(t, r)
+			counts("after a replay", want)
+		})
+	}
+}
+
+// A pre-push listing that answers late cannot satisfy the new read.
+func TestAForcedBasePushFencesAListingInFlight(t *testing.T) {
+	t.Parallel()
+	const repo, base = "acme/widgets", "stack/base"
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+	r := newCodeOwnersReconcile(t, g)
+	seedWindowHead(t, t.Context(), r.pool, repo, 9, base)
+	target := windowTestPull(9, base)
+	target["stack"] = map[string]any{"number": 1, "baseRefName": "main"}
+	g.pulls = append(g.pulls, target)
+	forced := make(chan error, 1)
+	retarget := func(to string) error {
+		return UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{
+			Repo: repo, Number: 9, HeadSHA: "head-9", HeadRef: "branch-9", BaseRef: to, State: "open",
+		})
+	}
+	recordForce := sync.OnceFunc(func() {
+		var pushErr error
+		defer func() { forced <- pushErr }()
+		if pushErr = retarget("main"); pushErr != nil {
+			return
+		}
+		var at time.Time
+		if pushErr = r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); pushErr != nil {
+			return
+		}
+		payload := fmt.Sprintf(`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/stack/base","before":"%s","after":"%s","forced":"true","pushed_at":%q}`,
+			strings.Repeat("a", 40), strings.Repeat("b", 40), at.Format(time.RFC3339Nano))
+		if _, pushErr = RecordWindowEnvelope(t.Context(), r.pool, []string{repo}, payload); pushErr != nil {
+			return
+		}
+		pushErr = retarget(base)
+	})
+	g.slowFiles = func(number int) {
+		if number == 9 {
+			recordForce()
+		}
+	}
+	after := codeOwnersPass(t, r)
+	select {
+	case err := <-forced:
+		if err != nil {
+			t.Fatalf("record force push during listing: %v", err)
+		}
+	default:
+		t.Fatal("the file listing did not trigger the force push")
+	}
+	requireOwners(t, "listing that started before the force push", after[9], owned, nil, true)
+	g.mu.Lock()
+	g.files = map[int][]any{9: {file("skills/new/SKILL.md", "")}}
+	g.mu.Unlock()
+	requireOwners(t, "next pass", codeOwnersPass(t, r)[9], owned, sjawharOwns("skills/new/SKILL.md"), false)
+	codeOwnersPass(t, r)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.fileReads[9] != 2 {
+		t.Fatalf("listed #9 %d times; want old listing and exactly one read after the force push", g.fileReads[9])
 	}
 }

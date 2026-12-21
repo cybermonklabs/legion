@@ -75,8 +75,7 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 	return err
 }
 
-// pruneWindowFiles forgets the files, and the failed file reads, of each pull request of repo that
-// is no longer open, whatever the rules.
+// Forget closed pull requests and invalidations that can no longer fence a saved or in-flight list.
 func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo) error {
 	if _, err := r.pool.Exec(ctx, `
 		delete from pull_request_window_files f where f.repo = $1
@@ -84,10 +83,18 @@ func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo)
 		repo.full); err != nil {
 		return err
 	}
-	_, err := r.pool.Exec(ctx, `
+	if _, err := r.pool.Exec(ctx, `
 		delete from merge_window_file_failures f where f.repo = $1
 			and not exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
-		repo.full)
+		repo.full); err != nil {
+		return err
+	}
+	_, err := r.pool.Exec(ctx, `
+		delete from merge_window_base_force_pushes p where p.repo = $1
+			and p.invalidated_at < clock_timestamp() - $2::interval
+			and not exists (select from pull_request_window_files f
+				where f.repo = p.repo and f.base_ref = p.base_ref and f.read_at <= p.invalidated_at)`,
+		repo.full, windowReplayHorizon)
 	return err
 }
 
@@ -221,7 +228,9 @@ func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo
 		where lower(h.repo) = lower($1) and h.number = any($2) and h.state = 'open'
 			and exists (select from pull_request_reviews r where r.repo = $1 and r.number = h.number and r.state = 'APPROVED' and r.write_access)
 			and not exists (select from pull_request_window_files f
-				where f.repo = $1 and f.number = h.number and f.head_sha = h.head_sha and f.base_ref = h.base_ref)
+				left join merge_window_base_force_pushes p on p.repo = f.repo and p.base_ref = f.base_ref
+				where f.repo = $1 and f.number = h.number and f.head_sha = h.head_sha and f.base_ref = h.base_ref
+					and (p.invalidated_at is null or f.read_at > p.invalidated_at))
 		order by h.number`, repo.full, numbers)
 	if err != nil {
 		return err
@@ -375,6 +384,12 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 			}
 		}
 	}()
+	// A force push during this read must fence the listing even if the head and base name
+	// match at confirmation. Use the same database clock as the invalidation.
+	var started time.Time
+	if err := r.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&started); err != nil {
+		return false, err
+	}
 	listed, err := ListPullRequestFiles(ctx, r.clock, r.github, repo.owner, repo.name, head.Number)
 	var tooLarge *githubapp.PullRequestFilesPageTooLargeError
 	pageTooLarge := errors.As(err, &tooLarge)
@@ -411,10 +426,10 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 	}
 	_, err = r.pool.Exec(ctx, `
 		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
-		values ($1, $2, $3, $4, $5, $6, clock_timestamp())
+		values ($1, $2, $3, $4, $5, $6, $7)
 		on conflict (repo, number) do update set head_sha = excluded.head_sha, base_ref = excluded.base_ref,
 			files = excluded.files, unread = excluded.unread, read_at = excluded.read_at`,
-		repo.full, head.Number, head.HeadSHA, head.BaseRef, append([]string{}, files...), unread)
+		repo.full, head.Number, head.HeadSHA, head.BaseRef, append([]string{}, files...), unread, started)
 	return unread != "", err
 }
 
@@ -436,19 +451,23 @@ func readWindowCodeOwners(ctx context.Context, q store.Queryer, read *WindowRead
 		byNumber[p.Head.Number] = i
 	}
 	rows, err := q.Query(ctx, `
-		select f.number, f.files, f.unread from pull_request_window_files f
+		select f.number, f.head_sha, f.base_ref, f.files, f.unread from pull_request_window_files f
 		join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
 			and h.head_sha = f.head_sha and h.base_ref = f.base_ref
-		where f.repo = $1`, repo)
+		left join merge_window_base_force_pushes p on p.repo = f.repo and p.base_ref = f.base_ref
+		where f.repo = $1 and (p.invalidated_at is null or f.read_at > p.invalidated_at)`, repo)
 	if err != nil {
 		return err
 	}
 	var number int
 	var files []string
-	var unread string
-	_, err = pgx.ForEachRow(rows, []any{&number, &files, &unread}, func() error {
+	var head, base, unread string
+	_, err = pgx.ForEachRow(rows, []any{&number, &head, &base, &files, &unread}, func() error {
 		if i, ok := byNumber[number]; ok {
 			p := &read.PullRequests[i]
+			if p.Head.HeadSHA != head || p.Head.BaseRef != base {
+				return nil
+			}
 			p.files, p.filesUnread, p.filesRead = slices.Clone(files), unread, true
 		}
 		return nil

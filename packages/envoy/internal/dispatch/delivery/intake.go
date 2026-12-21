@@ -341,6 +341,9 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	if len(in.windowRepos) != 0 {
 		formerBase, baseErr := windowFormerBase(ctx, in.pool, in.windowRepos, payload)
 		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields); windowErr != nil {
+			if errors.Is(windowErr, errWindowBasePushNotRecorded) {
+				return handled, errors.Join(err, windowErr)
+			}
 			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
 				"kind", kind, "error", windowErr)
 		}
@@ -767,6 +770,12 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	case errors.Is(err, errGitHubAuthorityNotApplied):
 		notStored = true
 		in.logGitHubAuthorityHandBack(msg, err, envelope.SourceEventID)
+		return
+	case errors.Is(err, errWindowBasePushNotRecorded):
+		notStored = in.notStoredHandBack(msg, err,
+			"dispatch delivery: base force push could not be recorded in the deliveries allowed; its file lists need repair",
+			"dispatch delivery: base force push was not recorded; handing the envelope back",
+			"delivery_guid", envelope.SourceEventID)
 		return
 	case errors.Is(err, errCheckStatesNotMarked):
 		notStored = in.notStoredHandBack(msg, err,

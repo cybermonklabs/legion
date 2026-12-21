@@ -30,7 +30,7 @@ The complete pass lists every open pull request but reads only those with an app
 There it reads every open pull request: each one the list answers, and each whose head row Dispatch holds open (`WindowReconcile.WithEveryPullRequest`).
 So at its cutover a repository's other pull requests hold no read of the check: in check mode the window takes the check as unread where the head's checks name a run of it, and the complete pass reads each of those.
 
-Roll the listener before Dispatch.
+When adding pull request draft or stack fields, roll their listener before Dispatch.
 The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
 A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
 With the window off, or for a repository outside it, the delivery intake does not decode a review or a checks settlement (`intakeKey`), so neither holds one of its in-flight slots.
@@ -72,8 +72,17 @@ A complete pass reads them for each repository whose read it completed, after ev
 It first chooses each repository's pull requests, within 10 seconds, and then reads until the later of the pass's four-minute deadline and 45 seconds after the choosing ends: neither the repositories' reads nor the choosing can leave the reads less, and a pass still ends before the next is due.
 It reads at most 100 pull requests a repository, first those whose own read never failed at their head and base, in number order, then the least recently failed (`merge_window_file_failures`).
 The refresh that confirms a pull request's approval reads them too.
-Each wakes the evaluator when it records any list, reads a list again only once that head or base changes, and records a list only where GitHub's pull request is still at that head and base after the listing; a pass's own stage before its record forgets the files and failed reads of a pull request that is no longer open.
-Each page of the list is read within 16 MiB, the bound of the other large GitHub listings; a page of 100 files past it is read again from the first page as pages of 10, and a successful page of 10 still past it is recorded as unread at that head and base, so it is not listed again until either changes.
+Each wakes the evaluator when it records any list.
+The window reads a list again if the pull request's head or base branch name changes, or if GitHub reports a forced push to that base branch.
+The force push makes lists that started before Dispatch recorded it unread, even if they finish after the event.
+The next pass or an approval refresh reads the missing list with the normal bounds.
+When enabling this behavior, roll Dispatch first and finish draining old Dispatch processes before deploying a listener that forwards the force flag.
+Older Dispatch processes do not use the invalidation time when they read or record a file list.
+Dispatch records a list only if GitHub still reports the expected head and base branch name after listing.
+A pass forgets the files and failed file reads of a pull request that is no longer open.
+Each page of the list is read within 16 MiB, the bound of the other large GitHub listings.
+A page of 100 files past that bound is read again from the first page as pages of 10.
+A successful page of 10 still past the bound is recorded as unread at that head and base.
 One pull request's file read, its pages and the read that confirms its head and base, takes at most 40 seconds, less than the file reads' least time, so the first read of every pass meets its own bound before their end; a read that bound cuts short records no list, so that pull request's code owners stay unread until a later read, and the reads go on to the next pull request.
 A read that fails on its own, its bound among the reasons, records its failure, which puts that pull request behind those whose read never failed there; a read the end of the file reads or a rate limit cut records none and keeps its place.
 The end of the file reads stops them where they stand and is no failure of the pass, so a backlog of file lists never keeps a repository's read from completing; a rate limit ends that repository's file reads and is a failure of the pass.
