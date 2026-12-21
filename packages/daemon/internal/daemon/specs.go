@@ -507,11 +507,17 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 
 // The default plan in force does not name a document until the owner gives a version. Only
 // that case needs a Dispatch read: the old planner blocks live in plan.md, not in the task rows.
+// An issue of another project, which an operator's spawn can launch an owner on, is that
+// project's daemon's: its plan rows are not read, and no hint is given (projectRecords.Issue).
 func (w *workflowRuntime) oldPlannerBlocks(ctx context.Context, issue string) (bool, error) {
 	read, cancel := context.WithTimeout(ctx, w.reads().attempt)
 	defer cancel()
 	var stored *record.StoredPlan
 	if err := store.TransactWith(read, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		owned, err := w.records.Issue(ctx, tx, issue)
+		if err != nil || owned == nil {
+			return err
+		}
 		plans, err := w.records.PlansOf(ctx, tx, []string{issue})
 		stored = plans[issue]
 		return err
