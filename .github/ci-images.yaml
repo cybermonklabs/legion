@@ -103,9 +103,8 @@ registry: ghcr.io/cybermonklabs/legion/ci
 images:
   # Postgres with pgvector, PostgreSQL 18.6 (the image's PG_VERSION is 18.6-1.pgdg12+2), an index
   # for linux/amd64 and linux/arm64: the base of .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-  # (the row below), the Postgres of scripts/e2e/role-profile-kind.sh,
-  # scripts/e2e/automatic-upgrade-kind.sh and scripts/e2e/claude-plugin-layout-kind.sh, and
-  # internal/ompsessions' owned PostgreSQL 18 opening and left-setting fixtures.
+  # (the row below), and the Postgres of scripts/e2e/role-profile-kind.sh,
+  # scripts/e2e/automatic-upgrade-kind.sh and scripts/e2e/claude-plugin-layout-kind.sh.
   - upstream: docker.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
     tag: pgvector-2358fcba
     digest: sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
@@ -119,22 +118,10 @@ images:
     tag: pgvector-textsearch-62290c15
     digest: sha256:62290c152baede4ad93807440b93898a358586f5bf1aec0a9e5f1927522c006a
 
-  # PgBouncer 1.25.2, the pool internal/ompsessions' TestEveryPoolPinsItsSearchPath starts with
-  # docker in transaction mode in front of its test Postgres: its PoolImage constant
-  # (packages/daemon/internal/ompsessions/searchpath_test.go) names this copy by digest, and
-  # ci.yaml's test-x86_64 legs pull it first. 1.25.2 refuses search_path as a startup parameter,
-  # and 1.26.0 and later accept it, so the row stays at 1.25.2 while a pool the session database
-  # is reached through does.
-  - upstream: docker.io/edoburu/pgbouncer:v1.25.2-p0
-    tag: pgbouncer-v1.25.2-p0-7d7a27d9
-    digest: sha256:7d7a27d9e90985cab5cf42256f5c13a3120baa4b055b69df37beb272b89b2340
-
-  # PostgreSQL 16.16, the legacy server that internal/ompsessions' session-client container tests
-  # start with docker: the left-setting matrix reaches it directly and behind the PgBouncer row
-  # above, and the physical-reopen and real-psql proofs reach it directly.
-  # 16.4 is the first 16 release with restrict_nonsystem_relation_kind, which every opening sets.
-  # Docker Hub's 16.16 tag has moved since, so the row names the digest alone. No test reads it
-  # through LEGION_TEST_PG_DSN; the daemon's tests use the pgvector-textsearch row above for that.
+  # PostgreSQL 16.16, which no test starts: packages/envoy/internal/dockercanary names it by its tag
+  # as an image no loader of //bazel/images loads, whose start the test Docker must refuse, and a tag
+  # the package holds makes that refusal the closed network's rather than a missing manifest's.
+  # Docker Hub's 16.16 tag has moved since, so the row names the digest alone.
   - upstream: docker.io/library/postgres@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
     tag: postgres-3950ad7c
     digest: sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
