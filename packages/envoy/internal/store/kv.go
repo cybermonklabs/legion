@@ -464,15 +464,14 @@ func (r *Registry) WatchErr() error {
 	return r.roleWatcher.Err()
 }
 
-// ReadErr is the interest watcher's reads that have not completed for its stale bound, else the
-// role claim watcher's, or nil (kvwatch.Watcher.ReadErr), as WatchErr answers for the two. Each
-// report names its own watcher and bucket, so one of the role claim watcher's is not read as the
-// interest bucket's.
+// ReadErr is the interest watcher's report that no read has completed for its stale bound since
+// one whose read of the newest record of its keys failed or timed out, or nil
+// (kvwatch.Watcher.ReadErr). It answers for the interest watcher alone, unlike WatchErr: the
+// listener's tests hand the registry to the listener as its interest cache (cmd/listener's
+// kvCache), and the listener leaves the role claim watcher's reads to the role claim view's and
+// repair's reports (RoleViewErr, RoleClaimRepair).
 func (r *Registry) ReadErr() error {
-	if err := r.watcher.ReadErr(); err != nil {
-		return err
-	}
-	return r.roleWatcher.ReadErr()
+	return r.watcher.ReadErr()
 }
 
 // StopWatch retires both watchers for a shutdown (kvwatch.Watcher.Stop).

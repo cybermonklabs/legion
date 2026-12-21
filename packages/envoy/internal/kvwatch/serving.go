@@ -77,8 +77,7 @@ var ErrReadIncomplete = errors.New("kvwatch: no read of the bucket completed")
 // wait expires, or the read's generation ends (a new watch, the watcher's own end, Stop).
 //
 // The error names the watcher and its bucket, how long the reads have not completed, and the run's
-// count and last error, and wraps ErrReadIncomplete. A cache that answers for two watchers
-// (store.Registry) reports the first one's, under that one's own name.
+// count and last error, and wraps ErrReadIncomplete.
 func (w *Watcher) ReadErr() error {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
