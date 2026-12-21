@@ -163,16 +163,18 @@ func (op ghPrivateOperation) commitAdditions(variables map[string]any) ([]Record
 		if !ok {
 			return false
 		}
-		if input["fileChanges"] == nil {
+		var changes map[string]any
+		switch value := input["fileChanges"].(type) {
+		case nil, ghMissingGraphQLVariable:
 			return true
-		}
-		changes, ok := input["fileChanges"].(map[string]any)
-		if !ok {
+		case map[string]any:
+			changes = value
+		default:
 			return false
 		}
 		var additions []any
 		switch value := changes["additions"].(type) {
-		case nil:
+		case nil, ghMissingGraphQLVariable:
 			return true
 		case []any:
 			additions = value

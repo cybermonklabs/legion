@@ -15,8 +15,7 @@ import (
 type ghPrivateGraphQL struct {
 	query, operation string
 	variables        map[string]any
-	// Records already scanned by GhCall are not repeated here.
-	extraRecords []Record
+	extraRecords     []Record
 	// gh can expand a typed value from the working directory after we read it.
 	unreadableVariables bool
 	// Some gh field shapes can be scanned without being able to prove which variable they set.

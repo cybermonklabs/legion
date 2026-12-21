@@ -296,9 +296,8 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			err = errors.New("the command is a gh alias that does not expand to a guarded write. Run the command it names instead")
 		}
 		args = expanded
-		if target.ExpandedEndpoint != "" {
-			args = slices.Clone(args)
-			args[target.EndpointIndex] = target.ExpandedEndpoint
+		if target.RewrittenArgs != nil {
+			args = target.RewrittenArgs
 		}
 		if status, ok := signalled(beforeGh); ok {
 			return status
@@ -504,7 +503,6 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	if status, ok := signalled(beforeGh); ok {
 		return status
 	}
-	// Help calls keep their original arguments and do not get a polling notice.
 	if call.command == "run watch" && !target.PrintsOnly {
 		var raised bool
 		if args, raised = ghRunWatchArgs(args); raised {
@@ -522,32 +520,33 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 
 // keepGhFiles gives gh the checked bytes through unlinked files rather than paths
 // another command can replace after the scan.
-func keepGhFiles(args []string, operands []ghroute.FileArgument, contents map[string]string) ([]string, []*os.File, error) {
+func keepGhFiles(args []string, operands []ghroute.FileArgument, contents map[string]string) (_ []string, _ []*os.File, err error) {
 	held := make([]*os.File, 0, len(contents))
+	defer func() {
+		if err != nil {
+			closeGhFiles(held)
+		}
+	}()
 	paths := make(map[string]string, len(contents))
 	out := slices.Clone(args)
 	for _, operand := range operands {
 		prefix, ok := strings.CutSuffix(out[operand.Index], operand.Path)
 		text, scanned := contents[operand.Path]
 		if !ok || !scanned {
-			closeGhFiles(held)
 			return nil, nil, errors.New("a file argument has no checked contents")
 		}
 		path, alreadyHeld := paths[operand.Path]
 		if !alreadyHeld {
 			file, err := unlinkedTemp("legion-gh-body-*")
 			if err != nil {
-				closeGhFiles(held)
 				return nil, nil, err
 			}
 			path = fmt.Sprintf("/dev/fd/%d", 3+len(held))
 			held = append(held, file)
 			if _, err := file.WriteString(text); err != nil {
-				closeGhFiles(held)
 				return nil, nil, err
 			}
 			if _, err := file.Seek(0, io.SeekStart); err != nil {
-				closeGhFiles(held)
 				return nil, nil, err
 			}
 			paths[operand.Path] = path

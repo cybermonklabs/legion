@@ -68,6 +68,9 @@ func TestPrivateNamesGraphQL(t *testing.T) {
 		{name: "fragments and variable default", args: []string{"-f", `query=mutation Add($target: ID! = "I_kwDOGhWrite1") { ...Write } fragment Write on Mutation { ... on Mutation { addComment(input: {subjectId: $target, body: "` + privateGraphQLFixture + `"}) { clientMutationId } } }`}, response: otherIssue, lookup: true},
 		{name: "id-like argument containing the fixture stays local", args: []string{"-f", `query=mutation { addComment(input: {subjectId: "I_kwDOGhWrite1", body: "I_` + privateGraphQLFixture + `"}) { clientMutationId } }`}, refuse: true},
 		{name: "secondary id also needs proof", args: []string{"-f", `query=mutation { createPullRequest(input: {repositoryId: "R_kwDOGhWrite1", headRepositoryId: "R_kwDOGhWrite2", baseRefName: "main", headRefName: "patch", title: "` + privateGraphQLFixture + `"}) { clientMutationId } }`}, response: `{"data":{"nodes":[{"__typename":"Repository","nameWithOwner":"owner/elsewhere"},null]}}`, lookup: true, refuse: true, ids: []string{"R_kwDOGhWrite1", "R_kwDOGhWrite2"}},
+		{name: "pull request base from a variable default is protected", args: []string{"-f", `query=mutation Create($base: ID! = "R_kwDOGhWrite1", $head: ID!) { createPullRequest(input: {repositoryId: $base, headRepositoryId: $head, baseRefName: "main", headRefName: "patch", title: "` + privateGraphQLFixture + `"}) { clientMutationId } }`, "-f", "head=R_kwDOGhWrite2"}, response: `{"data":{"nodes":[{"__typename":"Repository","nameWithOwner":"cybermonklabs/legion"},{"__typename":"Repository","nameWithOwner":"owner/elsewhere"}]}}`, lookup: true, refuse: true, ids: []string{"R_kwDOGhWrite1", "R_kwDOGhWrite2"}},
+		{name: "missing referenced head variable refuses", args: []string{"-f", `query=mutation Create($base: ID! = "R_kwDOGhWrite1", $head: ID) { createPullRequest(input: {repositoryId: $base, headRepositoryId: $head, baseRefName: "main", headRefName: "patch", title: "` + privateGraphQLFixture + `"}) { clientMutationId } }`}, response: otherRepository, refuse: true, ids: []string{"R_kwDOGhWrite1"}},
+		{name: "commit secondary id also needs proof", args: []string{"-f", `query=mutation Create($extra: String = "I_kwDOGhWrite2") { createCommitOnBranch(input: {branch: {id: "REF_kwDOGhWrite1"}, expectedHeadOid: "0123456789abcdef0123456789abcdef01234567", message: {headline: "` + privateGraphQLFixture + `"}, clientMutationId: $extra}) { clientMutationId } }`}, response: `{"data":{"nodes":[null,{"__typename":"Ref","repository":{"nameWithOwner":"owner/elsewhere"}}]}}`, lookup: true, refuse: true, ids: []string{"I_kwDOGhWrite2", "REF_kwDOGhWrite1"}},
 		{name: "one protected node refuses", args: []string{"-f", `query=mutation { one: addComment(input: {subjectId: "I_kwDOGhWrite1", body: "ordinary"}) { clientMutationId } two: addComment(input: {subjectId: "I_kwDOGhWrite2", body: "` + privateGraphQLFixture + `"}) { clientMutationId } }`}, response: `{"data":{"nodes":[{"__typename":"Issue","repository":{"nameWithOwner":"owner/elsewhere"}},{"__typename":"Issue","repository":{"nameWithOwner":"sjawhar/legion"}}]}}`, lookup: true, refuse: true, ids: []string{"I_kwDOGhWrite1", "I_kwDOGhWrite2"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -138,5 +141,21 @@ func TestPrivateNamesGraphQL(t *testing.T) {
 				t.Fatal("cleared file was not retained for replay")
 			}
 		})
+	}
+}
+
+func TestPrivateNamesDestinationCollectionIncludesRepositoryPairs(t *testing.T) {
+	t.Parallel()
+	// Exercise destination parsing independently of whether the server accepts an input field.
+	const document = `mutation Create($reference: RepositoryReference = {owner: "example", name: "also-needed"}) {
+	  createIssue(input: {repositoryId: "R_kwDOGhWrite1", title: "example", related: $reference}) { clientMutationId }
+	}`
+	op, ok := selectedPrivateOperation(document, "")
+	if !ok {
+		t.Fatal("could not parse the fixture operation")
+	}
+	targets, ok := op.destinations(nil)
+	if !ok || !slices.Equal(targets.ids, []string{"R_kwDOGhWrite1"}) || !slices.Equal(targets.repos, []string{"example/also-needed"}) {
+		t.Fatalf("destinations = %+v, complete = %t; want both the repository pair and the ID", targets, ok)
 	}
 }

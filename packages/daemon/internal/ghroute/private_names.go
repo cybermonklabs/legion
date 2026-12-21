@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 )
 
-func privateNamesWrite(command []string, parsed ghArgs, named []ghNamed) (protected, encodedHistory bool, err error) {
-	if slices.Equal(command, []string{"api"}) {
+func privateNamesWrite(cmd *ghCommand, parsed ghArgs, named []ghNamed) (protected, encodedHistory bool, err error) {
+	if cmd.isAPI() {
 		protected, encodedHistory := privateNamesRESTWrite(parsed, named)
 		if !protected {
 			return false, false, nil
@@ -26,6 +26,7 @@ func privateNamesWrite(command []string, parsed ghArgs, named []ghNamed) (protec
 		}
 		return true, encodedHistory, nil
 	}
+	command := cmd.path
 	if len(command) != 2 {
 		return false, false, nil
 	}
@@ -71,7 +72,7 @@ func privateNamesTarget(pr bool, parsed ghArgs, named []ghNamed) bool {
 	allURLs := len(parsed.positionals) != 0
 	for _, arg := range parsed.positionals {
 		u, err := url.Parse(arg)
-		if err != nil || !isWebURL(arg) || (pr && !ghPullRequestPath.MatchString(u.Path)) {
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || (pr && !ghPullRequestPath.MatchString(u.Path)) {
 			allURLs = false
 			continue
 		}
@@ -183,9 +184,9 @@ func privateNamesBranchEndpoint(parsed ghArgs, readBranch func() (string, error)
 	return ghBranchPlaceholder.ReplaceAllStringFunc(endpoint, func(string) string { return branch }), nil
 }
 
-func privateNamesGraphQLCandidate(command []string, parsed ghArgs, argv []string) bool {
-	if !slices.Equal(command, []string{"api"}) || len(parsed.positionals) != 1 ||
-		privateNamesAPIMethod(parsed) != http.MethodPost || graphQLQueryRead(argv) {
+func privateNamesGraphQLCandidate(cmd *ghCommand, parsed ghArgs, graphQLRead bool) bool {
+	if !cmd.isAPI() || len(parsed.positionals) != 1 ||
+		privateNamesAPIMethod(parsed) != http.MethodPost || graphQLRead {
 		return false
 	}
 	u, err := url.Parse(parsed.positionals[0])

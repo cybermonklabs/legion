@@ -260,8 +260,6 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 		}
 	}
 	g.step(StepRules)
-	// Extract the payload once for both rule sets. The caller's parse takes precedence over
-	// the argv's file and stdin tables (GhRequest.Sent).
 	call := readGhArgv(req.Args, req.PrivateNamesGraphQL || req.PrivateNamesEncodedHistory)
 	if call.endpoint.kind == ghEndpointStoredAsSent && call.fieldsAsBody {
 		// gh would send the fields as one JSON document, which GitHub stores as sent, two

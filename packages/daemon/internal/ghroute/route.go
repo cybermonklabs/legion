@@ -64,8 +64,7 @@ type Target struct {
 	PrivateNamesGraphQL        bool           // A GraphQL write whose repository may need a node lookup.
 	PrivateNamesEncodedHistory bool           // Contents and blob writes may carry base64 instead of text.
 	FileArguments              []FileArgument // For a protected write, the operands to replace with scanned copies.
-	ExpandedEndpoint           string
-	EndpointIndex              int
+	RewrittenArgs              []string       // Non-nil only when a protected endpoint was expanded.
 	PrintsOnly                 bool
 }
 
@@ -170,10 +169,13 @@ func sentFileValue(value string, use leakguard.StdinUse) (path, field string) {
 		return value, ""
 	}
 	field, path, ok := strings.Cut(value, "=")
-	if !ok || !strings.HasPrefix(path, "@") {
+	if !ok {
 		return "", ""
 	}
-	return path[1:], field
+	if path, ok = strings.CutPrefix(path, "@"); !ok {
+		return "", ""
+	}
+	return path, field
 }
 
 // CallerToken is the first of GH_TOKEN and GITHUB_TOKEN that env sets, in gh's own order, and
@@ -371,8 +373,9 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 		return Target{}, err
 	}
 	reads := writesNothing(argv, cmd.path)
+	graphQLRead := !reads && graphQLQueryRead(argv)
 	fallback := ""
-	if reads || graphQLQueryRead(argv) {
+	if reads || graphQLRead {
 		fallback = env["GH_CONFIG_DIR"]
 	}
 	dir, err := sel.dir(dirFor, fallback)
@@ -391,14 +394,14 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 				parsed.positionals[0] = expandedEndpoint
 			}
 		}
-		privateNames, encodedHistory, err = privateNamesWrite(cmd.path, parsed, sel.named)
+		privateNames, encodedHistory, err = privateNamesWrite(cmd, parsed, sel.named)
 		if err != nil {
 			return Target{}, err
 		}
 		if !privateNames {
 			expandedEndpoint = ""
 		}
-		graphQL = privateNamesGraphQLCandidate(cmd.path, parsed, argv)
+		graphQL = privateNamesGraphQLCandidate(cmd, parsed, graphQLRead)
 	}
 	sent := sentFiles(cmd.path, parsed, privateNames || graphQL)
 	if privateNames || graphQL {
@@ -410,11 +413,16 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	} else {
 		parsed.files = nil
 	}
+	var rewritten []string
+	if expandedEndpoint != "" {
+		rewritten = slices.Clone(argv)
+		rewritten[parsed.firstPositional+len(argv)-len(rest)] = expandedEndpoint
+	}
 	return Target{
 		Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path,
 		Sent: sent, WritesNothing: reads, PrivateNames: privateNames, PrivateNamesGraphQL: graphQL, FileArguments: parsed.files,
 		PrivateNamesEncodedHistory: encodedHistory,
-		ExpandedEndpoint:           expandedEndpoint, EndpointIndex: parsed.firstPositional + len(argv) - len(rest),
+		RewrittenArgs:              rewritten,
 	}, nil
 }
 

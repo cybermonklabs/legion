@@ -20,8 +20,7 @@ type ghArgv struct {
 	// call whose --input names either, or whose method is GET in any case, puts its fields in the
 	// URL's query string instead (cmd/legion/testdata/gh-help/api.txt: "To send the parameters as
 	// a `GET` query string instead, use `--method GET`").
-	fieldsAsBody bool
-	// Some checks need the API options before gh builds the request body.
+	fieldsAsBody    bool
 	retainAPIFields bool
 	apiFields       []ghAPIField
 	apiInput        string
@@ -606,7 +605,6 @@ func (argv *ghArgv) readOther(args []string) {
 // The zero GhSent has named nothing, which is the parse of a call that sends nothing beside its
 // argv.
 type GhSent struct {
-	// Files are the file inputs the call sends.
 	Files []GhFile
 	// AttachedText holds title and body values that the argv scan sees only with their flag prefix.
 	AttachedText []string

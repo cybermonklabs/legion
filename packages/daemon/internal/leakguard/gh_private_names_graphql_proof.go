@@ -66,7 +66,7 @@ func (c *gqlCursor) next() {
 			for i < len(s) && (gqlDigit(s[i]) || strings.ContainsRune(".eE+-", rune(s[i]))) {
 				i++
 			}
-			c.kind, c.text, c.rest = gqlNumber, s[:i], s[i:]
+			c.kind, c.rest = gqlNumber, s[i:]
 			return
 		case strings.HasPrefix(s, "..."):
 			c.kind, c.rest = gqlSpread, s[3:]
@@ -169,7 +169,6 @@ func selectedPrivateOperation(source, operation string) (ghPrivateOperation, boo
 	var selected ghPrivateOperation
 	c := gqlCursor{rest: source}
 	c.next()
-	definitions := 0
 	for c.kind != 0 {
 		kind, name := "query", ""
 		var defs gqlCursor
@@ -213,7 +212,6 @@ func selectedPrivateOperation(source, operation string) (ghPrivateOperation, boo
 			selected.fragments[name] = set
 			continue
 		}
-		definitions++
 		if operation == "" || name == operation {
 			if selected.kind != "" {
 				return ghPrivateOperation{}, false
@@ -221,7 +219,7 @@ func selectedPrivateOperation(source, operation string) (ghPrivateOperation, boo
 			selected.kind, selected.defs, selected.selection = kind, defs, set
 		}
 	}
-	return selected, selected.kind != "" && (operation != "" || definitions == 1)
+	return selected, selected.kind != ""
 }
 
 // privateGraphQLTargets lists mutations for which this guard knows the input's repository-bearing
@@ -265,23 +263,19 @@ func (op ghPrivateOperation) destinations(variables map[string]any) (ghPrivateDe
 			id, _ := branch["id"].(string)
 			repo, _ := branch["repositoryNameWithOwner"].(string)
 			name, _ := branch["branchName"].(string)
-			switch {
-			case privateGraphQLLooksLikeID(id) && branch["repositoryNameWithOwner"] == nil && branch["branchName"] == nil:
-				ids[id] = struct{}{}
-			case branch["id"] == nil && name != "" && privateGraphQLRepoOutsideLegion(repo):
-				repos[repo] = struct{}{}
-			default:
+			byID := privateGraphQLLooksLikeID(id) && branch["repositoryNameWithOwner"] == nil && branch["branchName"] == nil
+			byName := branch["id"] == nil && name != "" && repo != ""
+			if !byID && !byName {
 				return false
 			}
-			return true
+		} else {
+			target, known := privateGraphQLTargets[field]
+			id, _ := input[target].(string)
+			if !known || !privateGraphQLLooksLikeID(id) {
+				return false
+			}
 		}
-		target, known := privateGraphQLTargets[field]
-		id, _ := input[target].(string)
-		if !known || !privateGraphQLLooksLikeID(id) {
-			return false
-		}
-		collectPrivateGraphQLIDs(ids, args)
-		return true
+		return collectPrivateGraphQLDestinations(ids, repos, args)
 	})
 	if !ok || len(ids)+len(repos) == 0 {
 		return ghPrivateDestinations{}, false
@@ -299,8 +293,6 @@ func (op ghPrivateOperation) destinations(variables map[string]any) (ghPrivateDe
 	return targets, true
 }
 
-// visitFields resolves defaults and walks the selected operation's top-level fields,
-// including those reached through fragments.
 func (op ghPrivateOperation) visitFields(variables map[string]any, visit func(string, map[string]any) bool) bool {
 	c := op.defs
 	if c.take('(') {
@@ -422,6 +414,8 @@ func (c *gqlCursor) object(open, close byte, vars map[string]any, depth int) (ma
 	return fields, true
 }
 
+type ghMissingGraphQLVariable struct{}
+
 func (c *gqlCursor) value(vars map[string]any, depth int) (any, bool) {
 	if depth > privateGraphQLDepth {
 		return nil, false
@@ -434,7 +428,10 @@ func (c *gqlCursor) value(vars map[string]any, depth int) (any, bool) {
 	case '$':
 		c.next()
 		name := c.name()
-		return vars[name], name != ""
+		if value, known := vars[name]; known {
+			return value, true
+		}
+		return ghMissingGraphQLVariable{}, name != ""
 	case '{':
 		return c.object('{', '}', vars, depth)
 	case '[':
@@ -456,21 +453,50 @@ func (c *gqlCursor) value(vars map[string]any, depth int) (any, bool) {
 	}
 }
 
-func collectPrivateGraphQLIDs(ids map[string]struct{}, value any) {
+func collectPrivateGraphQLDestinations(ids, repos map[string]struct{}, value any) bool {
 	switch value := value.(type) {
+	case ghMissingGraphQLVariable:
+		return false
 	case string:
 		if privateGraphQLLooksLikeID(value) {
 			ids[value] = struct{}{}
 		}
 	case map[string]any:
-		for _, child := range value {
-			collectPrivateGraphQLIDs(ids, child)
+		if raw := value["repositoryNameWithOwner"]; raw != nil {
+			name, _ := raw.(string)
+			if !privateGraphQLRepoOutsideLegion(name) {
+				return false
+			}
+			repos[name] = struct{}{}
+		}
+		if owner, name := value["owner"], value["name"]; owner != nil && name != nil {
+			owner, _ := owner.(string)
+			name, _ := name.(string)
+			repo := owner + "/" + name
+			if !privateGraphQLRepoOutsideLegion(repo) {
+				return false
+			}
+			repos[repo] = struct{}{}
+		}
+		for key, child := range value {
+			// Encoded file text must not escape as a node lookup variable.
+			if key == "contents" {
+				if text, ok := child.(string); ok && privateGraphQLLooksLikeID(text) {
+					return false
+				}
+			}
+			if !collectPrivateGraphQLDestinations(ids, repos, child) {
+				return false
+			}
 		}
 	case []any:
 		for _, child := range value {
-			collectPrivateGraphQLIDs(ids, child)
+			if !collectPrivateGraphQLDestinations(ids, repos, child) {
+				return false
+			}
 		}
 	}
+	return true
 }
 
 // GitHub's modern IDs have an uppercase type prefix and an opaque base64url suffix. Its legacy
