@@ -247,6 +247,46 @@ func TestReviewPreparationStopsAtAnAsymmetricMergeBase(t *testing.T) {
 	}
 }
 
+func TestReviewPreparationStopsAtASideMergeAbovePackedHistory(t *testing.T) {
+	t.Parallel()
+	const commits = 400
+	h := newReviewHistoryFixture(t, commits, 1)
+	// D→O on the packed chain; C→D; S→O (a sibling of D). base merges C and S;
+	// head is a child of C. When C is found as the merge base, D is dominated but
+	// uncached; pruning must still mark O dominated through D so S's path stops.
+	o := h.fixture.Run(h.origin, h.git, "--git-dir="+h.origin, "rev-parse", h.tip+"~50")
+	d := addReviewOriginCommit(t, h, "refs/heads/side-d", o, "d", commits+10)
+	c := addReviewOriginCommit(t, h, "refs/heads/side-c", d, "c", commits+11)
+	s := addReviewOriginCommit(t, h, "refs/heads/side-s", o, "s", commits+12)
+	tree := h.fixture.Run(h.origin, h.git, "--git-dir="+h.origin, "rev-parse", c+"^{tree}")
+	base := h.fixture.Run(h.origin, h.git, "--git-dir="+h.origin,
+		"-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+		"commit-tree", tree, "-m", "base", "-p", c, "-p", s)
+	h.fixture.Run(h.origin, h.git, "--git-dir="+h.origin, "update-ref", "refs/heads/side-base", base)
+	head := addReviewOriginCommit(t, h, "refs/heads/side-head", c, "head", commits+13)
+	h.fixture.Run(h.ws.Clone, h.git, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", base, head)
+	gitDir := filepath.Join(h.ws.Clone, ".git")
+	pack := filepath.Join(gitDir, "objects", "pack")
+	control := filepath.Join(t.TempDir(), "full-history")
+	h.fixture.With("GIT_TRACE_PACK_ACCESS="+control).Run(h.ws.Clone, h.git, "--git-dir="+gitDir,
+		"-c", "core.commitGraph=false", "rev-list", "--quiet", "--objects", h.tip, "--")
+	if reads := packReads(t, control, pack); reads < commits {
+		t.Fatalf("full-history control read %d pack entries, want at least %d", reads, commits)
+	}
+	run := &reviewPackReads{Runner: h.run, dir: t.TempDir()}
+	if err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, base, head, ReviewOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	for i := range run.argv {
+		reads += packReads(t, run.trace(i), pack)
+	}
+	t.Logf("side_merge: preparation read %d old pack entries", reads)
+	if reads >= commits/2 {
+		t.Errorf("read %d old pack entries, want fewer than %d", reads, commits/2)
+	}
+}
+
 type reviewSlowSnapshot struct {
 	Runner
 	tip     string

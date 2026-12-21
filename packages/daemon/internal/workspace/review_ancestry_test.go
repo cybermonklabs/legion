@@ -263,6 +263,37 @@ func TestReviewPreparationDoesNotNeedAMissingParentBelowTheMergeBase(t *testing.
 	}
 }
 
+func TestReviewPreparationDoesNotNeedAMissingAncestorBelowAReadableCommonOne(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	// CL/CR→C→O, X→O, Y→O. base=(CL,X), head=(CR,Y). O is missing.
+	// C and O reach the common-first batch together. The batch reader
+	// must verify C even though O is absent, because C dominates O.
+	o := f.commit("o", map[string]string{"notes.txt": "o\n"})
+	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", o+"^{tree}")
+	c := reviewFixtureCommitTree(f, tree, "c", o)
+	x := reviewFixtureCommitTree(f, tree, "x", o)
+	y := reviewFixtureCommitTree(f, tree, "y", o)
+	cl := reviewFixtureCommitTree(f, tree, "cl", c)
+	cr := reviewFixtureCommitTree(f, tree, "cr", c)
+	base := reviewFixtureCommitTree(f, tree, "base", cl, x)
+	head := reviewFixtureCommitTree(f, tree, "head", cr, y)
+	f.checkout(head)
+	if got := f.fixture.Run(f.ws.Clone, f.git, "merge-base", base, head); got != c {
+		t.Fatalf("control: merge base = %s, want %s", got, c)
+	}
+	if err := os.Remove(f.loose(o)); err != nil {
+		t.Fatal(err)
+	}
+	run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, ReviewOrigin{}); err != nil {
+		t.Fatalf("prepare with the dominated common ancestor %s absent: %v", o, err)
+	}
+}
+
 func TestReviewMergeBaseTieCannotSelectAnOlderAncestorOnABypass(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)

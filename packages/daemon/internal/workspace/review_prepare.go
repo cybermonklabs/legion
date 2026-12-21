@@ -281,7 +281,12 @@ func (store *reviewObjectStore) fetchAbsentCommits(ctx context.Context, origin R
 	for _, id := range ids {
 		result, checkErr := store.gitRun(ctx, store.objects, "", "cat-file", "-e", id)
 		if checkErr != nil || result.ExitCode != 0 {
-			return err
+			if have == "" {
+				return err
+			}
+			// The offered tip may have prevented the transfer. Retry once
+			// without negotiation so the depth alone bounds the fetch.
+			return store.fetchAbsentCommits(ctx, origin, ids, "", depth)
 		}
 	}
 	return nil
@@ -321,13 +326,6 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	}
 	defer func() { _ = cred.remove() }()
 
-	if fetch.have != "" {
-		// An offered tip keeps its parents for negotiation. Depth limits the wanted
-		// history separately, so even a backdated want has a bounded connectivity check.
-		if _, err := store.gitOK(ctx, store.objects, "", "update-ref", "refs/legion/fetch/have", fetch.have); err != nil {
-			return err
-		}
-	}
 	args := make([]string, 0, len(reviewGit)+16+len(fetch.ids))
 	args = append(args, reviewGit...)
 	args = append(args, "--git-dir="+store.metadata, "-c", "core.hooksPath="+os.DevNull)

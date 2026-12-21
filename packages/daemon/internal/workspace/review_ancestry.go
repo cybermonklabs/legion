@@ -120,6 +120,12 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		if ancestry == reviewDominated {
 			marks[id] = prior | reviewDominated
 			dominated = append(dominated, id)
+			// Walk an unread dominated commit too: a one-sided frontier that reached its
+			// ancestry by a shorter path stops only where this mark meets it.
+			if _, verified := store.commits[id]; !verified && prior&reviewQueued == 0 {
+				pending = append(pending, id)
+				marks[id] |= reviewQueued
+			}
 			return
 		}
 		if prior&reviewQueued == 0 {
@@ -146,34 +152,76 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			prune()
 		}
 	}
+	undominated := func(id string) bool { return marks[id]&reviewDominated == 0 }
+	// A dominated commit the store lacks is below a common ancestor: it only ends that part of
+	// the dominated walk. Any other missing frontier commit stops the walk for a repair.
+	readFrontier := func(ids []string) error {
+		for len(ids) != 0 {
+			err := store.readReviewParents(ctx, ids)
+			var incomplete *reviewIncompleteObjects
+			if !errors.As(err, &incomplete) {
+				return err
+			}
+			if needed := slices.DeleteFunc(slices.Clone(incomplete.ids), func(id string) bool { return !undominated(id) }); len(needed) != 0 {
+				return &reviewIncompleteObjects{needed, errIncompleteReviewWalk}
+			}
+			ids = slices.DeleteFunc(ids, func(id string) bool {
+				_, verified := store.commits[id]
+				return verified || slices.Contains(incomplete.ids, id)
+			})
+		}
+		return nil
+	}
 	mark(left, reviewLeft)
 	mark(right, reviewRight)
-	for len(pending) != 0 {
+	// Git's paint_down_to_common stops once every queued commit is dominated, and so does this.
+	for slices.ContainsFunc(pending, undominated) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		visit, pending = pending, visit[:0]
-		// Read common commits first. Their parents are older than a common ancestor,
-		// so missing objects below that boundary cannot prevent this review.
+		// Read common commits first, so their dominated mark reaches what they reach.
 		unread = unread[:0]
 		for _, id := range visit {
 			if _, verified := store.commits[id]; !verified && marks[id]&^reviewQueued == reviewLeft|reviewRight {
 				unread = append(unread, id)
 			}
 		}
+		var commonMissing *reviewIncompleteObjects
 		if err := store.readReviewParents(ctx, unread); err != nil {
-			return nil, err
+			if !errors.As(err, &commonMissing) {
+				return nil, err
+			}
 		}
 		meet(visit)
+		if commonMissing != nil {
+			var still []string
+			for _, id := range commonMissing.ids {
+				// A missing entry that is itself a common ancestor (just found by meet)
+				// is needed. One dominated by another common ancestor is not.
+				if slices.Contains(common, id) || undominated(id) {
+					still = append(still, id)
+				}
+			}
+			if len(still) != 0 {
+				return nil, &reviewIncompleteObjects{still, errIncompleteReviewWalk}
+			}
+		}
 		unread = unread[:0]
 		for _, id := range visit {
-			if _, verified := store.commits[id]; !verified && marks[id]&reviewDominated == 0 {
+			if _, verified := store.commits[id]; !verified {
 				unread = append(unread, id)
 			}
 		}
-		if err := store.readReviewParents(ctx, unread); err != nil {
+		if err := readFrontier(unread); err != nil {
 			return nil, err
 		}
+		for _, id := range visit {
+			if _, verified := store.commits[id]; verified && !undominated(id) {
+				dominated = append(dominated, id)
+			}
+		}
+		prune()
 		for _, id := range visit {
 			ancestry := marks[id] &^ reviewQueued
 			marks[id] = ancestry
@@ -206,8 +254,8 @@ func (store *reviewObjectStore) readReviewParents(ctx context.Context, ids []str
 	if !errors.Is(err, errReviewObjectMissing) {
 		return err
 	}
-	// readEach stops at the first missing header. Collect the other missing frontier
-	// commits as well so a repair can request them with one fetch.
+	// readEach stopped at the first missing header. Identify all missing
+	// entries and read the rest so their verified parents are available.
 	result, checkErr := store.gitOK(ctx, store.objects, strings.Join(ids, "\n")+"\n", "cat-file", "--batch-check=%(objectname)")
 	if checkErr != nil {
 		return checkErr
@@ -216,18 +264,34 @@ func (store *reviewObjectStore) readReviewParents(ctx context.Context, ids []str
 	if len(lines) != len(ids) || result.Stderr != "" {
 		return err
 	}
-	var missing []string
+	var missing, present []string
 	for i, id := range ids {
+		if _, ok := store.commits[id]; ok {
+			continue
+		}
 		switch lines[i] {
 		case id:
+			present = append(present, id)
 		case id + " missing":
 			missing = append(missing, id)
 		default:
 			return err
 		}
 	}
+	if len(present) > 0 {
+		if readErr := store.readEach(ctx, "commit", present, false, func(i int, body []byte) error {
+			id := present[i]
+			parents, parseErr := reviewCommitParents(id, body)
+			if parseErr == nil {
+				store.commits[id] = parents
+			}
+			return parseErr
+		}); readErr != nil {
+			return readErr
+		}
+	}
 	if len(missing) == 0 {
-		return err
+		return nil
 	}
 	return &reviewIncompleteObjects{missing, errIncompleteReviewWalk}
 }

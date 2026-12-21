@@ -594,8 +594,8 @@ func TestAPodReviewersFetchReachesTheRecordedRepositoryUnderItsBase(t *testing.T
 		{gitBase, gitBase + "/" + f.ws.Repo.String()},
 	} {
 		run := &reviewFetchStub{Runner: NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})}
-		if err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, base, missing, tc.gitBase); err == nil || len(run.fetches) != 1 {
-			t.Fatalf("prepare of %s under base %q = %v after %d fetches, want one refused fetch", missing, tc.gitBase, err, len(run.fetches))
+		if err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, base, missing, tc.gitBase); err == nil || len(run.fetches) == 0 {
+			t.Fatalf("prepare of %s under base %q = %v after %d fetches, want a refused fetch", missing, tc.gitBase, err, len(run.fetches))
 		}
 		fetch := run.fetches[0]
 		if !slices.Contains(fetch.Argv, tc.url) || !slices.Contains(fetch.Argv, missing) {
@@ -1278,10 +1278,11 @@ func TestReviewPreparationDoesNotRetryUnrepairableFetchFailures(t *testing.T) {
 		name   string
 		result Result
 		err    error
+		calls  int
 	}{
-		{name: "timeout", result: Result{TimedOut: true, ExitCode: -1}},
-		{name: "start failure", err: errors.New("could not start")},
-		{name: "rejected without requested commit", result: Result{ExitCode: 128, Stderr: "fetch refused"}},
+		{name: "timeout", result: Result{TimedOut: true, ExitCode: -1}, calls: 1},
+		{name: "start failure", err: errors.New("could not start"), calls: 1},
+		{name: "rejected without requested commit", result: Result{ExitCode: 128, Stderr: "fetch refused"}, calls: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1294,8 +1295,8 @@ func TestReviewPreparationDoesNotRetryUnrepairableFetchFailures(t *testing.T) {
 			}
 			origin := ReviewOrigin{URL: "https://git.example.test/example/review", credential: func() (remote, error) { return remote{}, nil }}
 			err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, strings.Repeat("cd", 20), origin)
-			if err == nil || run.calls != 1 {
-				t.Fatalf("prepare = %v after %d fetches, want one failure without a retry", err, run.calls)
+			if err == nil || run.calls != tc.calls {
+				t.Fatalf("prepare = %v after %d fetches, want %d attempt(s) ending in failure", err, run.calls, tc.calls)
 			}
 		})
 	}
