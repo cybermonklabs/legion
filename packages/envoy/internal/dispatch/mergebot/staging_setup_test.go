@@ -244,7 +244,6 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		{"Write the build graph for this leg's tests that read it", true},
 		{"Read the service's settings back", true},
 		{"Check the service allows the tests' Dispatch processes", true},
-		{"Install the prepush strace recorder", true},
 		{"Stop when the queue no longer holds this run's group", true},
 		{"Run ./.github/actions/install-elan", true},
 		// The runner's closing steps, which no workflow names either.
@@ -262,6 +261,7 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		{"Keep the ordinary run's evidence", false},
 		// Steps of retired workflows and retired legs, which the bot's push run does not run.
 		{"Install pinned Quint for model replay", false},
+		{"Install the prepush strace recorder", false},
 		{"Upload the go test events", false},
 		{"Restore the previous build", false},
 		{"Run docker/login-action@dbcb813823bdd20940b903addbd779551569679f", false},

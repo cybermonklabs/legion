@@ -6,7 +6,8 @@
 #     validated empty part); host-go and buildx true for a part with a label on every route but
 #     pull_request, and false there, for an empty part and for the canary's empty part, with
 #     broken copies that read no route or never set them; go-envoy-infra and go-envoy-darwin-vet true only where
-#     host-go is and the part holds their readers; uv and docker-plugin true only where the
+#     host-go is and the part holds their readers; go-envoy-test true where host-go is on a
+#     test-x86_64 leg, and on a test-arm64 leg only for a part that holds core_natslive_test; uv and docker-plugin true only where the
 #     entry's env_inherit holds that tool's variable whole, and no output for Claude Code or
 #     Codex, which no leg installs; the leg numbers the manifest gives accepted and one it does
 #     not hold refused by name;
@@ -2357,8 +2358,8 @@ GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 2
 check "  and for the infra module's darwin vet" "$(has "$(cat "$temp/output-arm")" "go-envoy-infra=true")"
 
 # Every other test of the infra module reads nothing of the entry: a Bazel go_test, a test on the
-# declared Go SDK (go_vet_live) or on a provider Bazel built (plugin_schema), or on Envoy commands
-# Bazel built (core_natslive_test).
+# declared Go SDK (go_vet_live) or on a provider Bazel built (plugin_schema), or a host-go build of
+# the envoy module's commands, which go-envoy-test serves (core_natslive_test).
 new_case "restores writes go-envoy-infra=false for a part with no host-go reader of the entry"
 select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test", "//packages/envoy/infra:go_vet_live", "//packages/envoy/infra:plugin_schema", "//packages/envoy/infra/core:core_natslive_test", "//packages/envoy/infra/gcp:gcp_test", "//packages/envoy/infra/host:host_test", "//packages/envoy/infra:go_vet_darwin_extra", "//packages/envoy/infra/host:host_pulumilive_test_inner"]' '[]' '.route = "group"'
 GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1

@@ -52,7 +52,7 @@ of their keys.
 
 A dispatch with `only: bazel` runs the Bazel fill alone: the bazel-platforms, bazel-repository and bazel-superseded jobs, which save only the Bazel repository cache.
 It fills that cache on a branch other than main before a measured run of ci.yaml on that branch, such as a run that times the jobs Bazel selects on a scratch branch.
-Such a run must restore the go-* and elan entries from main, as a merge group does, so this fill saves none of them on the branch.
+Such a run must restore the go-* and elan entries from main, as a merge group does, so this fill saves none of them on the branch; saved there, they would also add their gigabytes to the repository's cache total, past which GitHub evicts main's entries.
 A push counts as `all`.
 Each job that runs on `all` alone carries `if: (inputs.only || 'all') == 'all'`, which a push's empty input meets.
 The Bazel jobs carry `inputs.only != 'dispatch-builds'`.
@@ -291,7 +291,7 @@ Job, infra8482-k4-cache-proof-rskhn, estimated it cold at 167.4 s against the 10
 go-envoy-test is filled on go-envoy's Go and runners, in a job of its own, so its restore comes
 before every build that writes what it restores: it restores its newest entry, then on x86_64
 builds the listener, natsd and fixturebuckets as the envoy job does and starts the test binary of
-every package, on arm64 builds the Dispatch server and spec-check alone
+every package, on arm64 builds the Dispatch server and listener alone
 (#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader), and saves. The x86_64 entry holds
 go-envoy's objects too, built in that job on its own entry: the pi-legion suite of the test-x86_64
 legs builds the listener and the Dispatch server with the host go, and the browser lane's jobs
@@ -456,7 +456,7 @@ reads its darwin objects from go-envoy-infra, and the daemon's compiles its own 
 
 A family of its own, because any entry that held these objects would carry them to each job that
 restores it: the envoy fill leaves them out of go-envoy for that reason, and go-envoy-test, which
-every test-x86_64 leg that runs a test restores, would carry them to each leg that runs no darwin vet. A directory of its
+every test-x86_64 leg that runs a test restores where `host-go` is true, would carry them to each leg that runs no darwin vet. A directory of its
 own, so the fill's restore of go-envoy puts nothing in what it saves, and the leg's restore unpacks
 into an empty directory and not over the entries that go-daemon and go-envoy-test extracted. Its
 restore-keys name the Go version, which the legs' go-daemon and go-envoy-test restores leave out:
@@ -618,7 +618,7 @@ would have to carry the same line or miss.
 
 ## Why a lookup's save takes the lookup's key
 
-go-envoy-infra and the two Dispatch builds are looked up first (`lookup-only`, and no
+go-envoy-infra, elan and the two Dispatch builds are looked up first (`lookup-only`, and no
 `restore-keys`: the question is whether that exact key exists, and the answer downloads nothing),
 and only a miss runs the build and saves what it left. Each of their keys carries a hash of the
 files that choose what the entry holds, and a run that finds its key builds nothing. Each save takes
@@ -1387,4 +1387,3 @@ The installer compiles with `CFLAGS=-O2` and no `-g`: debug info would record th
 The action's key holds the recipe and the archive, not the runner's compiler or C library: an output built on one runner image is served on the next.
 `tool_prepush_strace_test` and `tool_prepush_strace_x86_64_test` (`bazel/tools/tools.test.sh`) hold the built recorder to `source.json`'s version and to tracing a child's `execve` with the push rig's own flags.
 See [the recorder guide](../../docs/testing/prepush-strace-recorder.md).
-

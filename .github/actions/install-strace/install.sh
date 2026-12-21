@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Version 6.8 alone cannot identify the corrected recorder.
-# source.json's patches hold only the upstream C fix, so the parser sees no unrelated output changes.
+# source.json pins the upstream stop-handling and glibc compatibility fixes.
 #
 #   install.sh <dest-dir>                    download source.json's archive and build into dest-dir
 #   install.sh --archive <file> <dest-dir>   build from file, held to source.json's size and SHA-256,
