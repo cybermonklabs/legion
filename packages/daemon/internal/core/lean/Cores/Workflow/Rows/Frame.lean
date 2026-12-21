@@ -375,7 +375,7 @@ theorem takeMerge_tasks (st : Stepping) (t : Task) (step : LineStep) (claim : St
     (takeMerge st t step claim ended).s.tasks =
       putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying } := by
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, emit_tasks, tellEnded_tasks]
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, emit_tasks, tellEnded_tasks, forgetRunningAgent_tasks]
 
 /-- `enterReady` writes at most the task at its id's index, keeping its key. -/
 theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
@@ -472,10 +472,17 @@ private theorem waitMember_group (st : Stepping) (t : Task) (p : Int64) (step : 
     (since : Core.Time) : (waitMember st t p step o since).group = st.group :=
   mootAgentMember_group st t.id p Core.EntrySuperseded
 
+private theorem forgetRunningAgent_group (st : Stepping) (task : String) :
+    (forgetRunningAgent st task).group = st.group := by
+  unfold forgetRunningAgent
+  split
+  · rfl
+  · split <;> rfl
+
 private theorem takeMerge_group (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) :
     (takeMerge st t step claim ended).group = st.group := by
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, emit_group, tellEnded_group]
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, emit_group, tellEnded_group, forgetRunningAgent_group]
 
 theorem enterReady_group (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
