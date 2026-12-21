@@ -1072,7 +1072,13 @@ function startWatchingNamedWrite(press: NamedWritePress): void {
     }
     emit();
   };
-  const watch = draws.watchFrames(root, drawn, sample, true, NAMED_DRAW_ATTRIBUTES);
+  const watch = draws.watchFrames({
+    attributeFilter: NAMED_DRAW_ATTRIBUTES,
+    drawn,
+    root,
+    sample,
+    watchScroll: true,
+  });
   const timeout = setTimeout(cancel, untilBound(press.started));
   document.addEventListener("visibilitychange", onVisibilityChange);
   const watcher = {

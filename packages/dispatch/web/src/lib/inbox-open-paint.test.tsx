@@ -18,7 +18,7 @@ import { INBOX_OPEN_BODY_ATTRIBUTE, INBOX_OPEN_NAMING_ATTRIBUTE } from "./timing
 
 /** A frame of one of the timing modules, wherever it sits in a stack. */
 const TIMING_FRAME =
-  /\/(?:lib\/(?:inbox-open-paint|browser-timing-draws|browser-timings|inbox-open-end|inbox-open-watch)|features\/inbox\/inbox-open-timing)\.tsx?(?:\?[^:\s)]*)?:\d+/;
+  /\/(?:lib\/(?:inbox-open-paint|browser-timing-draws|browser-timings|inbox-open-end|inbox-open-watch|inbox-open-reader-watch)|features\/inbox\/inbox-open-timing)\.tsx?(?:\?[^:\s)]*)?:\d+/;
 
 /** Every page write happy-dom routes a change through: the node-changing calls, the attribute
  *  calls (a style, class or data write sets its attribute), the properties that replace a node's

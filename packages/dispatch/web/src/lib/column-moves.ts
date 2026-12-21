@@ -14,7 +14,7 @@ export interface ColumnMove {
  * write left it (`moveTheBox`, `thePageLeftItThere`). It starts from where the column stands now,
  * or from `at` for a column first heard of at a scroll. The Inbox's section hold reads the column
  * so (`holdsOn`, `features/inbox/pane-placement.ts`), and so does the open's timing, which names a
- * move of the column that nobody on the page wrote as the reader's (`browser-timing-draws.ts`).
+ * move of the column that nobody on the page wrote as the reader's (`inbox-open-reader-watch.ts`).
  */
 export function columnMoves(
   column: HTMLElement,
