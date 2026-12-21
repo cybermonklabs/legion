@@ -91,10 +91,9 @@ func run(pass *analysis.Pass) (any, error) {
 				held[site.Path]++
 				continue
 			}
-			report.Reportf(pass, statement.Expr.Pos(), "an insert of a row of events outside %s, the only file allowed one beside the fixture seeder %s: %q. "+
+			report.Reportf(pass, statement.Expr.Pos(), "an insert of a row of events outside eventinsert.Writers: %q. "+
 				"Append the event through events.Broker.Append, which takes its transaction id before the insert draws the event's id, as the safe horizon every reader of the log by id needs (events/horizon.go), "+
-				"and allocates the owner's seq under the owner's row lock",
-				"internal/dispatch/events/broker.go", "internal/dispatch/legion/legiontest/legiontest.go", statement.Text)
+				"and allocates the owner's seq under the owner's row lock", statement.Text)
 		}
 	}
 	within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")
