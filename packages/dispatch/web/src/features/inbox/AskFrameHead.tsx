@@ -17,6 +17,7 @@ import { PriorityControl, type PriorityUrgentMark } from "../../components/list/
 import { StatusGlyph } from "../../components/list/status";
 import { UrgencyHeadWord } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
+import { MenuSurface } from "../../components/MenuSurface";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -35,7 +36,6 @@ import {
   type DocumentOwner,
 } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
-import { roveFocus } from "../shell/roving";
 import { AskAssignWritesContext, useAskAssign } from "./AssignToMe";
 import { approvalAnswer } from "./ask-approval-answer";
 import { isDecisionAsk } from "./ask-decision";
@@ -379,25 +379,14 @@ export function AskMoreMenu({
       >
         <MoreIcon />
       </button>
-      <span
+      <MenuSurface
         aria-label={name}
+        as="span"
         className={`${pageMenu} right-0 gap-1 text-sm ${pageInkText}`}
         data-ask-more-menu=""
         hidden={!open}
         id={panelId}
-        onKeyDown={(event) => {
-          const { currentTarget, key, target } = event;
-          if (key !== "ArrowDown" && key !== "ArrowUp") return;
-          if (!(target instanceof HTMLElement) || !currentTarget.contains(target)) return;
-          event.preventDefault();
-          roveFocus(
-            [...currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')],
-            target,
-            key === "ArrowDown" ? 1 : -1
-          );
-        }}
         ref={panel}
-        role="menu"
       >
         {assign === undefined ? null : (
           <span className="flex px-2">
@@ -481,7 +470,7 @@ export function AskMoreMenu({
             )}
           </span>
         )}
-      </span>
+      </MenuSurface>
       <span
         className={`absolute top-full right-0 z-30 mt-1 rounded-md border px-2 py-1 text-xs whitespace-nowrap empty:hidden ${pageHairBorder} ${pagePaperBg}`}
         data-ask-copy-status=""
