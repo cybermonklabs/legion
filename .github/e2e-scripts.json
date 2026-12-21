@@ -185,7 +185,7 @@
       "omp": false,
       "evidence_variable": "ISSUE_CREATE_EVIDENCE_DIR",
       "timeout_minutes": 120,
-      "why_hosted": "The hosted pgvector service supplies the loopback database server. The proof builds real Dispatch and broker binaries, uses local OIDC/Kubernetes issuers, runs the repository CLI, and repeats the same process check under five independent source patches. It needs no outside credential or container.",
+      "why_hosted": "The hosted pgvector service supplies the loopback database server. The proof builds real Dispatch and broker binaries, uses local OIDC/Kubernetes issuers, runs the repository CLI, and repeats the same process check under seven independent source patches. It needs no outside credential or container.",
       "jj": false
     },
     {

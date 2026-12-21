@@ -31,11 +31,15 @@ const input = z
     registrarToken: z.string(),
     podEnrollment: z.string(),
     roleSubjectFile: z.string(),
+    controllerEnrollment: z.string(),
+    controllerSubjectFile: z.string(),
     setting: z.string().optional(),
   })
   .parse(await Bun.stdin.json());
 const cli = join(input.root, "packages/envoy-client/bin/dispatch.ts");
 const secretFile = join(input.private, "secrets.json");
+// A public project beside RCVR, which no credential of the proof names.
+const OTHER_PROJECT = "RCVO";
 const issueSchema = z.object({
   key: z.string(),
   title: z.string(),
@@ -127,16 +131,23 @@ function personEnvironment(): Env {
     [DEVICE_LOGIN_FILE_VAR]: join(input.private, "person-login.json"),
   };
 }
-function roleEnvironment(): Env {
+// A pod's role trades the token Kubernetes projects for its pod, proved with the role's own key.
+function podEnvironment(session: string, subjectFile: string, keyDirectory: string): Env {
   return {
-    ...environment("receiver-role"),
+    ...environment(session),
     DISPATCH_TOKEN_BROKER: "1",
     [BROKER_URL_VAR]: input.broker,
     [IDENTITY_VAR]: IDENTITY_KUBERNETES,
-    [MACHINE_TOKEN_FILE_VAR]: input.roleSubjectFile,
-    [KEY_DIR_VAR]: join(input.private, "role-key"),
+    [MACHINE_TOKEN_FILE_VAR]: subjectFile,
+    [KEY_DIR_VAR]: join(input.private, keyDirectory),
     [PERSON_TRADE_VAR]: "off",
   };
+}
+function roleEnvironment(): Env {
+  return podEnvironment("receiver-role", input.roleSubjectFile, "role-key");
+}
+function controllerEnvironment(): Env {
+  return podEnvironment("receiver-controller", input.controllerSubjectFile, "controller-key");
 }
 async function runCLI(args: string[], env: Env, approve?: (code: string) => Promise<void>) {
   const child = Bun.spawn([process.execPath, cli, ...args], {
@@ -209,7 +220,14 @@ async function authenticated(
     body
   );
 }
-async function introspect(client: BrokerTokenClient, label: string, expected: string[]) {
+// A pod's scopes are the behavior under test, not a precondition of the rest: a pod check records
+// its result with prerequisite false and the run goes on to the pod's creates.
+async function introspect(
+  client: BrokerTokenClient,
+  label: string,
+  expected: string[],
+  prerequisite = true
+) {
   const token = await client.token(AbortSignal.timeout(30_000));
   const response = await fetch(`${input.broker}/v1/oauth/introspect`, {
     method: "POST",
@@ -239,9 +257,14 @@ async function introspect(client: BrokerTokenClient, label: string, expected: st
     scopes,
     session: data.session,
   });
-  need(ok, `${label}-credential-prerequisite`);
+  if (prerequisite) need(ok, `${label}-credential-prerequisite`);
 }
-async function whoami(label: string, client?: BrokerTokenClient | string, expected?: string[]) {
+async function whoami(
+  label: string,
+  client?: BrokerTokenClient | string,
+  expected?: string[],
+  pod?: { project: string }
+) {
   const answer =
     client === undefined
       ? await browser("GET", "/api/v1/whoami")
@@ -253,24 +276,29 @@ async function whoami(label: string, client?: BrokerTokenClient | string, expect
       owner: z.string().nullable().optional(),
       scopes: z.array(z.string()),
       session: z.string().nullable().optional(),
+      project: z.string().nullable().optional(),
+      project_scope: z.string().nullable().optional(),
     })
     .parse(answer.data);
   const scopes = [...identity.scopes].sort();
   const samePerson = (identity.kind === "user" ? identity.login : identity.owner) === input.person;
   const exactScopes =
     expected === undefined || JSON.stringify(scopes) === JSON.stringify([...expected].sort());
-  const ok = answer.response.status === 200 && samePerson && exactScopes;
+  const ownProject = pod === undefined || identity.project === pod.project;
+  const ok = answer.response.status === 200 && samePerson && exactScopes && ownProject;
   record(`${label}-whoami`, ok, {
     status: answer.response.status,
     kind: identity.kind,
     person: identity.kind === "user" ? identity.login : identity.owner,
     scopes,
     session: identity.session,
+    project: identity.project,
+    project_scope: identity.project_scope,
   });
-  need(ok, `${label}-whoami-prerequisite`);
+  if (pod === undefined) need(ok, `${label}-whoami-prerequisite`);
 }
-async function listIssues() {
-  const { response, data } = await browser("GET", "/api/v1/issues?project=RCVR&limit=200");
+async function listIssues(project = "RCVR") {
+  const { response, data } = await browser("GET", `/api/v1/issues?project=${project}&limit=200`);
   const page = objectSchema.parse(data);
   need(
     response.status === 200 && page.issues && page.total !== undefined && page.total <= 200,
@@ -383,6 +411,13 @@ async function seed() {
     default_assignee: input.person,
   });
   need(project.response.status === 201, "real-api-create-public-project");
+  // A second public project: the controller's token may write there, but not create.
+  const other = await browser("POST", "/api/v1/projects", {
+    key: OTHER_PROJECT,
+    name: "Receiver proof, another project",
+    default_assignee: input.person,
+  });
+  need(other.response.status === 201, "real-api-create-other-public-project");
   const parent = await browser("POST", "/api/v1/issues", {
     project: "RCVR",
     title: "Receiver proof parent",
@@ -404,12 +439,41 @@ async function seed() {
   await privateJSON("parent.json", { key: parentIssue.key });
 
   stage = "real-issue-pod-registration";
-  const roleDirectory = join(input.private, "role-key");
-  await mkdir(roleDirectory, { mode: 0o700 });
+  await registerPod(
+    "role-key",
+    input.podEnrollment,
+    "receiver-role",
+    "real-broker-register-role-key"
+  );
+  const role = await brokerClient(roleEnvironment(), "receiver-role");
+  await introspect(role, "issue-pod", [], false);
+
+  stage = "real-controller-pod-registration";
+  await registerPod(
+    "controller-key",
+    input.controllerEnrollment,
+    "receiver-controller",
+    "real-broker-register-controller-key"
+  );
+  const controller = await brokerClient(controllerEnvironment(), "receiver-controller");
+  await introspect(controller, "controller", ["issue-create"], false);
+  await unrelatedPublicProjectRead();
+}
+
+// registerPod makes the role's own key in keyDirectory and registers the pod podToken names for
+// session, bound to that key's thumbprint, as the daemon registers each role it starts.
+async function registerPod(
+  keyDirectory: string,
+  podToken: string,
+  session: string,
+  assertion: string
+) {
+  const directory = join(input.private, keyDirectory);
+  await mkdir(directory, { mode: 0o700 });
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   await keepSecret(pem);
-  await writeFile(join(roleDirectory, ROLE_KEY_FILE), pem, { mode: 0o600 });
+  await writeFile(join(directory, ROLE_KEY_FILE), pem, { mode: 0o600 });
   const jwk = publicKey.export({ format: "jwk" });
   const thumbprint = createHash("sha256")
     .update(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y }))
@@ -418,29 +482,28 @@ async function seed() {
     `${input.broker}/v1/oauth/exchange/pod-sessions`,
     "POST",
     { Authorization: `Bearer ${input.registrarToken}` },
-    { pod_token: input.podEnrollment, session: "receiver-role", thumbprint, generation: 1 }
+    { pod_token: podToken, session, thumbprint, generation: 1 }
   );
-  need(
-    registered.response.status === 200 || registered.response.status === 201,
-    "real-broker-register-role-key"
-  );
-  const role = await brokerClient(roleEnvironment(), "receiver-role");
-  await introspect(role, "issue-pod", []);
-  await unrelatedPublicProjectRead();
+  need(registered.response.status === 200 || registered.response.status === 201, assertion);
 }
+
+type Row = { name: string; client: BrokerTokenClient | string; env: Env; session: string };
 
 async function matrix() {
   stage = "receiver-matrix";
   const person = await brokerClient(personEnvironment(), "receiver-person");
   const role = await brokerClient(roleEnvironment(), "receiver-role");
+  const controller = await brokerClient(controllerEnvironment(), "receiver-controller");
   await introspect(person, "person", ["person", "p0"]);
-  await introspect(role, "issue-pod", []);
+  await introspect(role, "issue-pod", [], false);
+  await introspect(controller, "controller", ["issue-create"], false);
   const personal = await readFile(join(input.private, "p0-token"), "utf8");
   await keepSecret(personal);
   await whoami("minting-browser");
   await whoami("consented-person", person, ["person", "p0"]);
   await whoami("personal-p0", personal, ["p0"]);
-  await whoami("issue-pod", role, []);
+  await whoami("issue-pod", role, [], { project: "RCVR" });
+  await whoami("controller", controller, ["issue-create"], { project: "RCVR" });
   const meta = tokenSchema.parse(
     JSON.parse(await readFile(join(input.private, "p0-token-metadata.json"), "utf8"))
   );
@@ -455,7 +518,13 @@ async function matrix() {
     .object({ key: z.string() })
     .parse(JSON.parse(await readFile(join(input.private, "parent.json"), "utf8"))).key;
   let serial = 0;
-  const rows = [
+  const controllerRow: Row = {
+    name: "controller",
+    client: controller,
+    env: controllerEnvironment(),
+    session: "receiver-controller",
+  };
+  const rows: Row[] = [
     { name: "person", client: person, env: personEnvironment(), session: "receiver-person" },
     {
       name: "p0-only",
@@ -467,85 +536,112 @@ async function matrix() {
       session: "receiver-personal",
     },
     { name: "issue-pod", client: role, env: roleEnvironment(), session: "receiver-role" },
+    controllerRow,
   ];
   for (const row of rows) {
     for (const path of ["v1", "v2", "cli-external"]) {
       for (const child of [false, true]) {
-        serial++;
-        const title = `Receiver ${input.setting} ${row.name} ${path} ${child ? "child" : "root"}`;
-        const [beforeList, beforeCounts] = await Promise.all([listIssues(), counts()]);
-        const want = input.setting === "on" && row.name !== "person" ? 403 : 201;
-        let wire: Wire;
-        let cliOK = true;
-        if (path === "cli-external") {
-          const mark = (await cliCreates()).length;
-          const args = [
-            "issue",
-            "--project",
-            "RCVR",
-            "--title",
-            title,
-            "--external",
-            `example/receiver#${input.setting === "unset" ? 100 : input.setting === "off" ? 200 : 300}${serial}`,
-            "--force",
-          ];
-          if (child) args.push("--parent", parent);
-          const ran = await runCLI(args, row.env);
-          const sent = (await cliCreates()).slice(mark);
-          wire = sent[0] ?? { status: 0, code: "", names_scope: false };
-          cliOK =
-            sent.length === 1 &&
-            (want === 201
-              ? ran.exit === 0
-              : ran.exit !== 0 &&
-                ran.text.includes("ISSUE_CREATE_SCOPE_REQUIRED") &&
-                ran.text.includes("issue-create"));
-        } else {
-          const body = {
-            project: "RCVR",
-            title,
-            force: true,
-            ...(child ? { parent } : {}),
-            actor: { kind: "session", id: row.session },
-          };
-          const sent = await authenticated(row.client, "POST", `/api/${path}/issues`, body);
-          const answer = objectSchema.parse(sent.data);
-          wire = {
-            status: sent.response.status,
-            code: answer.code ?? "",
-            names_scope: String(answer.error ?? answer.detail ?? "").includes("issue-create"),
-          };
-        }
-        // Always read after each operation, including unexpected success under a control.
-        const [afterList, afterCounts] = await Promise.all([listIssues(), counts()]);
-        const created = afterList.filter(
-          (issue) => !beforeList.some((before) => before.key === issue.key)
-        );
-        const untouched =
-          JSON.stringify(beforeList) === JSON.stringify(afterList) &&
-          JSON.stringify(beforeCounts) === JSON.stringify(afterCounts);
-        const outcome =
-          want === 201
-            ? created.length === 1 &&
-              created[0]?.title === title &&
-              created[0]?.parent === (child ? parent : null)
-            : wire.code === "ISSUE_CREATE_SCOPE_REQUIRED" && wire.names_scope && untouched;
-        record(
-          `${input.setting}-${row.name}-${path}-${child ? "child" : "root"}`,
-          wire.status === want && outcome && cliOK,
-          {
-            ...wire,
-            expected_status: want,
-            cli_ok: cliOK,
-            before_counts: beforeCounts,
-            after_counts: afterCounts,
-            issues_after: afterList,
-          }
-        );
+        const holdsCreate = row.name === "person" || row.name === "controller";
+        const want = input.setting === "on" && !holdsCreate ? 403 : 201;
+        await create(row, "RCVR", path, child ? parent : null, want, ++serial);
       }
     }
   }
+  // The controller's issue-create names RCVR alone: with enforcement on, it creates nowhere else,
+  // though its token may write in another public project.
+  for (const path of ["v1", "v2", "cli-external"]) {
+    const want = input.setting === "on" ? 403 : 201;
+    await create(controllerRow, OTHER_PROJECT, path, null, want, ++serial, "another project");
+  }
   await unrelatedPublicProjectRead();
+}
+
+// create makes one create as row in project through path (v1, v2 or the real CLI), under parent
+// where one is given, and records it. Want 201 adds exactly that issue to the project. Want 403
+// is refused ISSUE_CREATE_SCOPE_REQUIRED naming issue-create, with the project's issues and every
+// durable count unchanged, and with the words refusal in the reason where it is given.
+async function create(
+  row: Row,
+  project: string,
+  path: string,
+  parent: string | null,
+  want: 201 | 403,
+  serial: number,
+  refusal?: string
+) {
+  const where = project === "RCVR" ? "" : "-other-project";
+  const assertion = `${input.setting}-${row.name}${where}-${path}-${parent ? "child" : "root"}`;
+  const title = `Receiver ${assertion.replaceAll("-", " ")}`;
+  const [beforeList, beforeCounts] = await Promise.all([listIssues(project), counts()]);
+  let wire: Wire;
+  let cliOK = true;
+  let reason = "";
+  if (path === "cli-external") {
+    const mark = (await cliCreates()).length;
+    const prefix = input.setting === "unset" ? 100 : input.setting === "off" ? 200 : 300;
+    const args = [
+      "issue",
+      "--project",
+      project,
+      "--title",
+      title,
+      "--external",
+      `example/receiver#${prefix}${serial}`,
+      "--force",
+    ];
+    if (parent) args.push("--parent", parent);
+    const ran = await runCLI(args, row.env);
+    const sent = (await cliCreates()).slice(mark);
+    wire = sent[0] ?? { status: 0, code: "", names_scope: false };
+    reason = ran.text;
+    cliOK =
+      sent.length === 1 &&
+      (want === 201
+        ? ran.exit === 0
+        : ran.exit !== 0 &&
+          ran.text.includes("ISSUE_CREATE_SCOPE_REQUIRED") &&
+          ran.text.includes("issue-create"));
+  } else {
+    const body = {
+      project,
+      title,
+      force: true,
+      ...(parent ? { parent } : {}),
+      actor: { kind: "session", id: row.session },
+    };
+    const sent = await authenticated(row.client, "POST", `/api/${path}/issues`, body);
+    const answer = objectSchema.parse(sent.data);
+    reason = String(answer.error ?? answer.detail ?? "");
+    wire = {
+      status: sent.response.status,
+      code: answer.code ?? "",
+      names_scope: reason.includes("issue-create"),
+    };
+  }
+  // Always read after each operation, including unexpected success under a control.
+  const [afterList, afterCounts] = await Promise.all([listIssues(project), counts()]);
+  const created = afterList.filter(
+    (issue) => !beforeList.some((before) => before.key === issue.key)
+  );
+  const untouched =
+    JSON.stringify(beforeList) === JSON.stringify(afterList) &&
+    JSON.stringify(beforeCounts) === JSON.stringify(afterCounts);
+  const outcome =
+    want === 201
+      ? created.length === 1 && created[0]?.title === title && created[0]?.parent === parent
+      : wire.code === "ISSUE_CREATE_SCOPE_REQUIRED" &&
+        wire.names_scope &&
+        untouched &&
+        (refusal === undefined || reason.includes(refusal));
+  record(assertion, wire.status === want && outcome && cliOK, {
+    ...wire,
+    project,
+    expected_status: want,
+    cli_ok: cliOK,
+    before_counts: beforeCounts,
+    after_counts: afterCounts,
+    issues_after: afterList,
+  });
 }
 
 try {
