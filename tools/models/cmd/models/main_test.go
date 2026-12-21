@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -178,13 +179,33 @@ func TestRunAllOnEmptyManifest(t *testing.T) {
 
 func TestCancellationDuringManifestLoad(t *testing.T) {
 	catalog := strings.Replace(lockCatalog, `"faults":[]`, `"faults":[{"name":"break-mutex","patch":"model/fault.patch","violates":"mutex"}]`, 1)
-	root := runRepo(t, catalog)
-	patch := "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -1 +1 @@\n"
-	if err := os.WriteFile(filepath.Join(root, "model/fault.patch"), []byte(patch), 0o600); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"run", "validate", "list", "select", "job"} {
+		t.Run(name, func(t *testing.T) {
+			root := runRepo(t, catalog)
+			patch := "--- a/model/lock.qnt\n+++ b/model/lock.qnt\n@@ -1 +1 @@\n"
+			if err := os.WriteFile(filepath.Join(root, "model/fault.patch"), []byte(patch), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			interruptGit(t, "apply")
+			args := []string{name}
+			if name == "run" {
+				assertInterruptedRun(t, root, append(args, "lock", "--depth", "ci"))
+				return
+			}
+			switch name {
+			case "select":
+				args = append(args, "--depth", "ci", "--all")
+			case "job":
+				args = append(args, "lock", "--depth", "ci", "--stage", "exhaustive", "--image", "example-image")
+			}
+			ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGUSR1)
+			defer stop()
+			var stdout, stderr bytes.Buffer
+			if code := executeContext(ctx, root, args, &stdout, &stderr); code != 1 || stdout.Len() != 0 || stderr.String() != "models: interrupted\n" {
+				t.Fatalf("%v = (%d, %q, %q)", args, code, stdout.String(), stderr.String())
+			}
+		})
 	}
-	interruptGit(t, "apply")
-	assertInterruptedRun(t, root, []string{"run", "lock", "--depth", "ci"})
 }
 
 func TestCancellationDuringChangedSince(t *testing.T) {
@@ -271,6 +292,41 @@ func TestRunRejectsGroupWritableQuintTools(t *testing.T) {
 	want := "NORESULT lock tools: " + detail + " [backend=ci-tools manifest; bounds=none; seed=none; completed=no]\n" +
 		"## Formal models\n\n- `lock` (tools): **NORESULT** — " + detail + "\n- `lock` / `mutex`: not decided by this run.\n"
 	command(t, root, []string{"run", "lock", "--depth", "ci", "--stage", "typecheck"}, 1, want, "")
+}
+
+func TestRunExitBecomesProcessStatus(t *testing.T) {
+	const helper = "MODELS_TEST_RUN_MAIN"
+	if os.Getenv(helper) == "1" {
+		os.Args = []string{"models", "run", "lock", "--depth", "ci", "--stage", "exhaustive"}
+		main()
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunExitBecomesProcessStatus$")
+	catalog := strings.Replace(lockCatalog, `"steps":1}},`, `"steps":1},"exhaustive":{"workers":1,"heap":"1G"}},`, 1)
+	cmd.Dir = runRepo(t, catalog)
+	path := filepath.Join(cmd.Dir, ".github/scripts/ci-tools.sh")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("ci_tools_field() { echo 0.62.4; }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Env = append(os.Environ(), helper+"=1", "MODELS_TOOLS_DIR="+t.TempDir(), "MODELS_JAVA=0")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	wantJob := "go -C tools run ./models/cmd/models job lock --depth ci --stage exhaustive --image "
+	if err := cmd.Run(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 3 || unstamped(&stderr) != "" {
+		t.Fatalf("process = %v, %v; stdout %q, stderr %q", cmd.ProcessState, err, &stdout, &stderr)
+	}
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		if strings.HasPrefix(line, "NOTRUN lock mutex exhaustive:") {
+			if !strings.Contains(line, wantJob) || !strings.Contains(line, "| kubectl -n <the build namespace> create -f -") ||
+				!strings.Contains(line, `"Build Jobs" in tests/models/README.md`) || !strings.HasSuffix(line, "completed=no]") || strings.Contains(line, "; time=") {
+				t.Fatal(line)
+			}
+			return
+		}
+	}
+	t.Fatal(stdout.String())
 }
 
 func TestRunEnforceLimit(t *testing.T) {

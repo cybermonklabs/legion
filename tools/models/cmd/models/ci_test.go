@@ -146,3 +146,24 @@ func TestJobPrintsPackagesPlacementAndDeadline(t *testing.T) {
 		}
 	}
 }
+
+func TestJobRefusesDeepFamiliesWithOrWithoutAnExhaustiveProfile(t *testing.T) {
+	catalog := strings.Replace(ciCatalog(), `"inputs":[]`, `"inputs":[{"family":"approved","path":"shards/approved_{shard}.qnt","shards":16,"depth":"deep","use":"tlc-main","timeout":"75m"}]`, 1)
+	sha := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name, catalog string
+	}{
+		{"without exhaustive profile", catalog},
+		{"with exhaustive profile", strings.Replace(catalog, `"deep":{"simulate":{"samples":1,"steps":1}}`, `"deep":{"exhaustive":{"workers":1,"heap":"1G"}}`, 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := ciRepo(t, tc.catalog)
+			args := []string{"job", "lock", "--stage", "exhaustive", "--image", buildjob.Image, "--commit", sha, "--depth"}
+			command(t, root, append(slices.Clone(args), "deep"), 2, "", "job: families run in ci-results.yaml's formal-models job at the depth deep (its daily schedule on main, for each model a check of .dispatch/spec names)\n")
+			var stdout, stderr bytes.Buffer
+			if code := execute(root, append(args, "ci"), &stdout, &stderr); code != 0 || stderr.Len() != 0 || !json.Valid(stdout.Bytes()) {
+				t.Fatalf("ci = (%d, %q, %q)", code, &stdout, &stderr)
+			}
+		})
+	}
+}
