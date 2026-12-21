@@ -2728,6 +2728,18 @@ printf '%s\n' //image:Dockerfile //image:tool.sh //image:build.sh //image:notes.
 run_check "$root"
 check "a file beside it that the build does not read fails" "$(is "$status" 1)"
 check "  naming that file" "$(contains "$out" "holds image/notes.txt in its data")"
+# A file the args name that the build also reads (the worker image's step names its wrapper, which
+# the Dockerfile copies with its directory) stays a file the data must hold: the args name it, and
+# the data hold it, so the target passes, where a check that took it out of the data would refuse it.
+root=$(fixture image-target-named-read)
+printf '{"type":"RULE","rule":{"name":"//image:image","attribute":[{"name":"args","stringListValue":["image/tool.sh","--file","image/Dockerfile","image"]}]}}\n' \
+  > "$root/.standin/rules.jsonl"
+run_check "$root"
+check "a named file the build reads, held in the data, passes" "$(is "$status" 0)"
+printf '%s\n' //image:Dockerfile > "$root/.standin/data/__image_image"
+run_check "$root"
+check "the same file missing from the data fails" "$(is "$status" 1)"
+check "  naming it" "$(contains "$out" "image/tool.sh is no source file of the target's data")"
 
 echo "case: an image target under another directory reads its paths from there"
 root=$(fixture image-target-in)

@@ -342,12 +342,14 @@ def named_context_refusal(args: list[str]) -> str | None:
     return None
 
 
-def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
-    """(label, Dockerfile, context, the source files of its data) for each image target, and the
-    refusals of the targets and the queries this check could not read. The data are read but the
-    Bazel pins, the step's runner, what runs a requires-docker harness (HARNESS_RUNNERS, and the
-    harness, a file of the target's args other than its Dockerfile), the files a declared module
-    tree is made from (MODULE_TREE_KIND) and the data of each other image target among them."""
+def image_targets() -> tuple[list[tuple[str, str, str, set[str], set[str]]], list[str]]:
+    """(label, Dockerfile, context, the source files of its data, the files its args name) for
+    each image target, and the refusals of the targets and the queries this check could not read.
+    The data are read but the Bazel pins, the step's runner, what runs a requires-docker harness
+    (HARNESS_RUNNERS), the files a declared module tree is made from (MODULE_TREE_KIND) and the
+    data of each other image target among them. A file the args name other than the Dockerfile (a
+    harness's own file) may be in the data though the build does not read it; a build that does
+    read it (a COPY of its directory) still needs it there."""
     lines, error = bazel_query(IMAGE_TARGETS_QUERY, output="streamed_jsonproto")
     if lines is None:
         return [], [f"::error::`bazel query` of the image targets fails: {error}"]
@@ -391,7 +393,7 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
             continue
         directory, words = step_words(args)
         named = {posixpath.normpath(posixpath.join(directory, word)) for word in words} - {build[0], build[1]}
-        found.append((label, build[0], build[1], source_paths(sources) - named))
+        found.append((label, build[0], build[1], source_paths(sources), named))
     return found, refusals
 
 
@@ -1991,7 +1993,7 @@ if not images and not image_refusals:
         "targets, so it proves nothing of them; give each image build a step_test of `docker "
         "buildx build --file <Dockerfile> ...` (bazel/sh/defs.bzl)"
     )
-for label, dockerfile, context, declared in images:
+for label, dockerfile, context, declared, named in images:
     if not Path(dockerfile).is_file():
         problems.append(f"::error::{label} builds {dockerfile}, which is missing; add the Dockerfile, or "
                         f"correct the target's --file")
@@ -2012,6 +2014,7 @@ for label, dockerfile, context, declared in images:
     extra = sorted(
         path for path in declared
         if path not in read
+        and path not in named
         and posixpath.basename(path) not in {"BUILD", "BUILD.bazel"}
         and not any(path.startswith(directory + "/") for directory in copy_dirs)
     )
