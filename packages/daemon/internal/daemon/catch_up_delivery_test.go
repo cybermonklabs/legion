@@ -583,7 +583,7 @@ func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithh
 	w.runner.notices = listener
 
 	leased, queued := leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
-	_, key := queued.Published(leased.ID)
+	key := queued.PublishKey(leased)
 	lost := w.runner.notice(ctx, leased, queued)
 	if lost == nil {
 		t.Fatal("the delivery whose answer was lost finished, want it to fail so that the row retries")

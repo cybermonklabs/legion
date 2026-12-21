@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,6 +60,10 @@ type stateRig struct {
 	logged      *syncBuffer
 	stateURL    string
 	stateClient *http.Client
+	// created is the created_at of each state row a commit queued (commitIDs), read in its own
+	// transaction, since the lane deletes a row once it publishes it.
+	createdMu sync.Mutex
+	created   map[int64]time.Time
 }
 
 func newStateRig(t *testing.T) *stateRig {
@@ -130,18 +136,47 @@ type stateWrite func(ctx context.Context, tx pgx.Tx, records record.Store) error
 // committed state row has one (record.OutboxRow.StateSeq).
 func (r *stateRig) commitIDs(ctx context.Context, records record.Store, write stateWrite) ([]int64, error) {
 	var ids []int64
+	var created map[int64]time.Time
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		created = map[int64]time.Time{}
 		if err := write(ctx, tx, records); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `select id from outbox where kind = any($1) and state_seq is null order by id`, stateKindNames())
+		rows, err := tx.Query(ctx, `select id, created_at from outbox where kind = any($1) and state_seq is null order by id`, stateKindNames())
 		if err != nil {
 			return err
 		}
-		ids, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+		ids, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (int64, error) {
+			var id int64
+			var at time.Time
+			if err := row.Scan(&id, &at); err != nil {
+				return 0, err
+			}
+			created[id] = at
+			return id, nil
+		})
 		return err
 	})
+	if err == nil {
+		r.createdMu.Lock()
+		if r.created == nil {
+			r.created = map[int64]time.Time{}
+		}
+		maps.Copy(r.created, created)
+		r.createdMu.Unlock()
+	}
 	return ids, err
+}
+
+func (r *stateRig) key(t *testing.T, id int64) string {
+	t.Helper()
+	r.createdMu.Lock()
+	defer r.createdMu.Unlock()
+	at, ok := r.created[id]
+	if !ok {
+		t.Fatalf("state row %d was queued by no commit of the rig", id)
+	}
+	return record.OutboxPublishKey(id, at)
 }
 
 func (r *stateRig) commit(t *testing.T, records record.Store, write stateWrite) []int64 {
@@ -314,7 +349,7 @@ func stateIssue() record.Issue {
 // The project's state events are published on its state topic (notify.StateTopic, the project
 // token's legionStateSubject), one message for each committed transaction, in the order of their
 // sequences, which run on from transaction to transaction with no gap, each message under the key
-// of its transaction's first row (record.OutboxKey), so a message sent again is one the stream
+// of its transaction's first row (record.OutboxPublishKey), so a message sent again is one the stream
 // already holds. The lane runs as the daemon runs it: a write through the workflow's records wakes
 // the project's state lane as the write commits, and a row nothing woke is run by the next sweep.
 // A publish that fails is tried again on the outbox's backoff with the sequence it had, and holds
@@ -388,9 +423,9 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 	stop()
 	for i, state := range statesPublished(t, r.publisher, 0) {
 		seq := int64(i + 1)
-		if state.key != record.OutboxKey(heads[i]) || state.message.FirstSeq != seq || state.message.Seq != seq {
+		if state.key != r.key(t, heads[i]) || state.message.FirstSeq != seq || state.message.Seq != seq {
 			t.Fatalf("message %d went out under %q carrying %d-%d, want %q carrying %d alone: the sequence runs on across transactions with no gap",
-				i, state.key, state.message.FirstSeq, state.message.Seq, record.OutboxKey(heads[i]), seq)
+				i, state.key, state.message.FirstSeq, state.message.Seq, r.key(t, heads[i]), seq)
 		}
 		if state.message.Project != "LEGION" || state.message.Run != stateTestRun {
 			t.Fatalf("message %d names project %q and run %q, want LEGION and %s", i, state.message.Project, state.message.Run, stateTestRun)
@@ -404,8 +439,8 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 	held := one(r.commit(t, r.records, moveTo(phase.Reviewing)))
 	r.drain(t)
 	attempts := statesPublished(t, r.publisher, 4)
-	if len(attempts) != 1 || attempts[0].key != record.OutboxKey(failing) || attempts[0].message.FirstSeq != 5 || attempts[0].message.Seq != 5 {
-		t.Fatalf("the failing publish's attempts = %+v, want one attempt of sequence 5 alone under %q", attempts, record.OutboxKey(failing))
+	if len(attempts) != 1 || attempts[0].key != r.key(t, failing) || attempts[0].message.FirstSeq != 5 || attempts[0].message.Seq != 5 {
+		t.Fatalf("the failing publish's attempts = %+v, want one attempt of sequence 5 alone under %q", attempts, r.key(t, failing))
 	}
 	rows := r.stateRows(t)
 	if len(rows) != 2 || rows[0].id != failing || rows[0].seq != 5 || rows[0].attempts != 1 || rows[0].leaseToken != "" ||
@@ -421,8 +456,8 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 	clock.advance(time.Minute)
 	r.drain(t)
 	retried := statesPublished(t, r.publisher, 5)
-	if len(retried) != 2 || retried[0].key != record.OutboxKey(failing) || retried[0].message.FirstSeq != 5 || retried[0].message.Seq != 5 ||
-		retried[1].key != record.OutboxKey(held) || retried[1].message.FirstSeq != 6 || retried[1].message.Seq != 6 {
+	if len(retried) != 2 || retried[0].key != r.key(t, failing) || retried[0].message.FirstSeq != 5 || retried[0].message.Seq != 5 ||
+		retried[1].key != r.key(t, held) || retried[1].message.FirstSeq != 6 || retried[1].message.Seq != 6 {
 		t.Fatalf("the publishes after the backoff = %+v, want sequence 5 again under its own key, then 6", retried)
 	}
 	if rows := r.stateRows(t); len(rows) != 0 {
@@ -455,8 +490,8 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 	r.publisher.refuseWith(nil)
 	next := one(r.commit(t, r.records, moveTo(phase.Done)))
 	r.drain(t)
-	if after := statesPublished(t, r.publisher, 9); len(after) != 1 || after[0].key != record.OutboxKey(next) || after[0].message.FirstSeq != 9 || after[0].message.Seq != 9 {
-		t.Fatalf("the publishes after the refusals = %+v, want sequence 9 alone under %q, above the two refused rows' gap", after, record.OutboxKey(next))
+	if after := statesPublished(t, r.publisher, 9); len(after) != 1 || after[0].key != r.key(t, next) || after[0].message.FirstSeq != 9 || after[0].message.Seq != 9 {
+		t.Fatalf("the publishes after the refusals = %+v, want sequence 9 alone under %q, above the two refused rows' gap", after, r.key(t, next))
 	}
 	if failed := loggedLines(t, r.logged.String(), `"msg":"outbox row failed"`); len(failed) != 1 {
 		t.Fatalf("logged %d failed rows, want the refusals logged as refusals and not as failures", len(failed))
@@ -530,9 +565,9 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 			t.Fatalf("the transaction went out as %d messages %+v, want one", len(published), published)
 		}
 		message := published[0]
-		if message.key != record.OutboxKey(ids[0]) || message.message.FirstSeq != rows[0].seq || message.message.Seq != rows[2].seq ||
+		if message.key != r.key(t, ids[0]) || message.message.FirstSeq != rows[0].seq || message.message.Seq != rows[2].seq ||
 			message.message.At != rows[0].at.UTC().Format(stateAtLayout) || message.message.More {
-			t.Fatalf("the message = %+v, want %d-%d at %s under %q, with no more: the transaction fits in one", message, rows[0].seq, rows[2].seq, rows[0].at.UTC().Format(stateAtLayout), record.OutboxKey(ids[0]))
+			t.Fatalf("the message = %+v, want %d-%d at %s under %q, with no more: the transaction fits in one", message, rows[0].seq, rows[2].seq, rows[0].at.UTC().Format(stateAtLayout), r.key(t, ids[0]))
 		}
 		want := []stateEvent{
 			{Seq: rows[0].seq, Kind: "change", Issue: issue.Key, Changes: []record.StateFieldChange{
@@ -579,8 +614,8 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 			t.Fatalf("the release went out as %d messages %+v, want one", len(published), published)
 		}
 		message := published[0]
-		if message.key != record.OutboxKey(ids[0]) || message.message.FirstSeq != rows[0].seq || message.message.Seq != rows[1].seq {
-			t.Fatalf("the message = %+v, want %d-%d under %q", message, rows[0].seq, rows[1].seq, record.OutboxKey(ids[0]))
+		if message.key != r.key(t, ids[0]) || message.message.FirstSeq != rows[0].seq || message.message.Seq != rows[1].seq {
+			t.Fatalf("the message = %+v, want %d-%d under %q", message, rows[0].seq, rows[1].seq, r.key(t, ids[0]))
 		}
 		want := []stateEvent{
 			{Seq: rows[0].seq, Kind: "change", Issue: member.Key, Changes: []record.StateFieldChange{
@@ -629,11 +664,11 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 		var events []json.RawMessage
 		for i, state := range published {
 			first := rows[2*i]
-			if state.key != record.OutboxKey(first.id) || state.message.FirstSeq != first.seq || state.message.Seq != first.seq+1 ||
+			if state.key != r.key(t, first.id) || state.message.FirstSeq != first.seq || state.message.Seq != first.seq+1 ||
 				state.message.At != rows[0].at.UTC().Format(stateAtLayout) {
 				t.Fatalf("message %d went out under %q carrying %d-%d at %s, want %q carrying %d-%d at the transaction's %s",
 					i, state.key, state.message.FirstSeq, state.message.Seq, state.message.At,
-					record.OutboxKey(first.id), first.seq, first.seq+1, rows[0].at.UTC().Format(stateAtLayout))
+					r.key(t, first.id), first.seq, first.seq+1, rows[0].at.UTC().Format(stateAtLayout))
 			}
 			// Every message of the split transaction but its last says the transaction goes on in
 			// the next message, and the last says nothing: the key is absent from it, never false.
