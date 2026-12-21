@@ -268,21 +268,55 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		return false, err
 	}
 	var held *mergewindow.GitHubReadiness
-	if err := tx.QueryRow(ctx, `select github_readiness from pull_request_window_facts
-		where repo = $1 and number = $2 for update`, repo.full, p.Number).Scan(&held); err != nil {
+	var fence *windowReadinessFence
+	var invalidated *time.Time
+	var settlement []byte
+	var checkVersion *int64
+	checkHead := ""
+	if o != nil && o.HeadChecks != nil {
+		checkHead = o.Head
+	}
+	if err := tx.QueryRow(ctx, `
+		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version
+		from pull_request_window_facts f left join pull_request_window_checks c
+			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
+		where f.repo = $1 and f.number = $2 for update of f`,
+		repo.full, p.Number, checkHead).Scan(&held, &fence, &invalidated, &settlement, &checkVersion); err != nil {
 		return false, err
+	}
+	if invalidated != nil && !started.After(*invalidated) {
+		// The event explicitly marked this subject unread. Leave the old answer masked
+		// and let the event reader repair it without expiring repository coverage.
+		return true, nil
 	}
 	if held != nil && held.ReadAt.After(started) {
 		return o != nil && held.Head == o.Head && held.BaseRef == o.BaseRef && held.Base == o.Base && readinessSubjectCovered(p, held), nil
 	}
-	wrote, err := writeGitHubReadiness(ctx, tx, repo.full, p.Number, started, o)
-	if err != nil {
-		return false, err
+	if o != nil {
+		if fence != nil {
+			fence.apply(o)
+		}
+		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement) {
+			o.HeadChecks = nil
+		}
 	}
-	if !wrote {
-		// An event invalidated this exact subject after its read began. That is covered
-		// but unread, with event repair still owed; its old answer must not be stored.
-		return true, nil
+	// The join's snapshot can predate a check settlement that committed while the
+	// facts lock was contended. Recheck its version at the write's fresh snapshot.
+	// Do not take the checks lock here: its writer takes checks before facts.
+	var checksUnchanged bool
+	err = tx.QueryRow(ctx, `
+		with checks as materialized (
+			select $3 = '' or $4::bigint is not distinct from (
+				select version from pull_request_window_checks
+				where repo = $1 and number = $2 and head_sha = $3 and not unread) as unchanged
+		), written as (
+			update pull_request_window_facts f set github_readiness = $5, github_readiness_fence = $6
+			from checks where f.repo = $1 and f.number = $2 and checks.unchanged
+				and (f.github_readiness is distinct from $5 or f.github_readiness_fence is distinct from $6)
+		)
+		select unchanged from checks`, repo.full, p.Number, checkHead, checkVersion, o, fence).Scan(&checksUnchanged)
+	if err != nil || !checksUnchanged {
+		return false, err
 	}
 	return readinessSubjectCovered(p, o), tx.Commit(ctx)
 }

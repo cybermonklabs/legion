@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -584,5 +587,63 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 	if err := r.pool.QueryRow(ctx, `select github_readiness->>'base' from pull_request_window_facts
 		where repo=$1 and number=$2`, repo, member).Scan(&base); err != nil || base != "base-2" {
 		t.Fatalf("the staging member waited behind older repairs: base %q, %v", base, err)
+	}
+}
+
+func TestGitHubReadinessDoesNotWriteAcrossASettlementChange(t *testing.T) {
+	ctx := t.Context()
+	const repoName = "acme/widgets"
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	primeReadiness(t, r)
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+		values ($1,7,'head-7','{"check_runs":[]}','{}')`, repoName); err != nil {
+		t.Fatal(err)
+	}
+	observation := windowFactsOf(t, r, 7).Facts.GitHubReadiness
+	if observation == nil || observation.HeadChecks == nil {
+		t.Fatalf("test requires a readable head rollup: %+v", observation)
+	}
+	first := observation.ReadAt
+	started, err := r.windowClock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observation.ReadAt = started
+
+	// Commit an unread mark after the joined read, at the write boundary. This old-image
+	// operation can change the checks row without the application writing a readiness fence.
+	gate := storetest.NewStatementGate()
+	changed := make(chan error, 1)
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "with checks as materialized")
+	}, func(ctx context.Context, _ *pgx.Conn) {
+		tag, err := r.pool.Exec(ctx, `update pull_request_window_checks set unread=true
+			where repo=$1 and number=7 and head_sha='head-7'`, repoName)
+		if err == nil && tag.RowsAffected() != 1 {
+			err = fmt.Errorf("the control changed %d settlement rows", tag.RowsAffected())
+		}
+		changed <- err
+	})
+	pool, _ := windowChecksConnection(t, r.pool, gate)
+	writer := WindowReconcile{pool: pool}
+	repo, err := settingRepo(repoName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	covered, err := writer.storeReadinessSubject(ctx, repo, windowGitHubPull{Number: 7, State: "OPEN", Head: "head-7", Mergeable: "MERGEABLE"}, started, observation)
+	select {
+	case controlErr := <-changed:
+		if controlErr != nil {
+			t.Fatal(controlErr)
+		}
+	default:
+		t.Fatal("the control did not change the checks row between the read and write")
+	}
+	if err != nil || covered {
+		t.Fatalf("a changed settlement allowed the older observation to count as coverage: %t, %v", covered, err)
+	}
+	if got := windowFactsOf(t, r, 7).Facts.GitHubReadiness; got == nil || !got.ReadAt.Equal(first) {
+		t.Fatalf("the stale read replaced the previous observation: %+v", got)
 	}
 }

@@ -137,7 +137,6 @@ type windowTestGitHub struct {
 	nodeRefused map[int]string
 	omitDirect  map[int]bool // omit the alias entirely, without a GraphQL error
 	beforeQuery func()
-	beforeList  func()
 	beforeQueue func()
 	// beforeList, when set, is called as each page of the open pull request list arrives, outside
 	// the fake's lock, after the read took its start on the database's clock: an event it records
@@ -314,9 +313,6 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		}
 		if beforeQuery != nil {
 			beforeQuery()
-		}
-		if beforeList != nil && strings.Contains(body.Query, "pullRequests(states:OPEN") {
-			beforeList()
 		}
 		if beforeQueue != nil && strings.Contains(body.Query, "mergeQueue") {
 			beforeQueue()

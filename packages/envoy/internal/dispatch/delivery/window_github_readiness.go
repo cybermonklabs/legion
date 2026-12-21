@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -251,24 +249,4 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 		}
 	}
 	return true
-}
-
-func writeGitHubReadiness(ctx context.Context, tx pgx.Tx, repo string, number int, started time.Time, observation *mergewindow.GitHubReadiness) (bool, error) {
-	ok, err := fenceGitHubReadiness(ctx, tx, repo, number, started, observation)
-	if !ok || err != nil {
-		return false, err
-	}
-	if observation != nil {
-		var settlement []byte
-		if err := tx.QueryRow(ctx, `select (select c.settlement from pull_request_window_checks c
-			where c.repo = $1 and c.number = $2 and c.head_sha = $3 and not c.unread)`, repo, number, observation.Head).Scan(&settlement); err != nil {
-			return false, err
-		}
-		if !readinessChecksNotBehind(observation.HeadChecks, observation.Rules, settlement) {
-			observation.HeadChecks = nil
-		}
-	}
-	_, err = tx.Exec(ctx, `update pull_request_window_facts set github_readiness = $3
-		where repo = $1 and number = $2 and github_readiness is distinct from $3`, repo, number, observation)
-	return err == nil, err
 }

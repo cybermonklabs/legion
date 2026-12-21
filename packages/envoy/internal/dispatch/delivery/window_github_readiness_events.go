@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -69,6 +68,13 @@ func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness) {
 		}
 	}
 	f.Statuses = remaining
+	if !f.PolicyAt.IsZero() && o.Rules != nil {
+		if !o.Rules.ReadAt.After(f.PolicyAt) {
+			o.Rules = nil
+		} else {
+			f.PolicyAt = time.Time{}
+		}
+	}
 }
 
 func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSource) error {
@@ -199,32 +205,4 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	}
 	_, err = tx.Exec(ctx, `select pg_notify($1, $2), pg_notify($3, $2)`, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
 	return err
-}
-
-func fenceGitHubReadiness(ctx context.Context, tx pgx.Tx, repo string, number int, started time.Time, o *mergewindow.GitHubReadiness) (bool, error) {
-	var f *windowReadinessFence
-	var invalidated *time.Time
-	err := tx.QueryRow(ctx, `select github_readiness_fence, github_readiness_invalidated_at
-		from pull_request_window_facts where repo = $1 and number = $2 for update`, repo, number).Scan(&f, &invalidated)
-	if errors.Is(err, pgx.ErrNoRows) || err != nil {
-		return false, err
-	}
-	if invalidated != nil && !started.After(*invalidated) {
-		return false, nil
-	}
-	if o != nil && f != nil {
-		f.apply(o)
-		if !f.PolicyAt.IsZero() && o.Rules != nil {
-			if !o.Rules.ReadAt.After(f.PolicyAt) {
-				o.Rules = nil
-			} else {
-				f.PolicyAt = time.Time{}
-			}
-		}
-		if _, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness_fence = $3
-			where repo = $1 and number = $2`, repo, number, f); err != nil {
-			return false, err
-		}
-	}
-	return true, nil
 }
