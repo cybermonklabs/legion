@@ -388,7 +388,8 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
       -- The goal is the step's predicate, not yet applied, so it holds no projection to rewrite: open it first, and
       -- the receipt the marked return writes then shows as the evidence alone (`returnInput_marked_tasks`,
       -- `returnInput_marked_effects`).
-      simp only [P, returnInput_marked_tasks, returnInput_marked_effects]
+      simp only [P, returnInput_marked_tasks, returnInput_marked_effects, returnInput_marked_owed,
+        returnInput_marked_agentWaiters]
       refine ⟨hlen'.trans hblen, fun j hj => ?_, fun i => Nat.le_trans (hbs i) (hge i)⟩
       by_cases hj0' : j = j0
       · subst hj0'
