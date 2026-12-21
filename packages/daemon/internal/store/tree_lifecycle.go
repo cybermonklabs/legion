@@ -163,8 +163,11 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 
 // CheckLaunch rejects a delayed claim before it can persist StateLaunching or call a runtime after
 // the tree lifecycle reserved cleanup. The machine returns this named error directly, so outbox
-// retry preserves its claim and launch budget. The project controller's claim, on no tree, has no
-// cleanup to meet.
+// retry preserves its claim and launch budget. It also holds back every launch of a claim whose
+// issue is in Dispatch backlog, has an ancestor there, or still has its backlog stop open
+// (issues.backlog_at): a wait (supervise.ErrLaunchWaits) that charges the claim nothing, which the
+// start that asked for the launch, or the machine's own relaunch, tries again. The project
+// controller's claim, on no tree, has no cleanup to meet.
 func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		return nil
