@@ -444,7 +444,7 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
   have h : ∀ t ∈ s.tasks, Unheld t := fun t ht =>
     ⟨(hI.2.1.2.2.2.2.1 t ht).1, (hI.2.1.2.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.2.1 t ht).2.2.1⟩
   cases hw with
-  | readAnswer i inputs digest _ _ _ _ => exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))
+  | readAnswer i inputs digest compared _ _ _ _ => exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))
   | joinAnswer i head inputs _ => exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))
   | startRun r _ _ => exact Or.inl h
   | runEnd r _ _ => exact Or.inl h
