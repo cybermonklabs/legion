@@ -338,8 +338,6 @@ type Store interface {
 	PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error)
 	PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error)
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
-	PutTaskPullRequestAbsorption(ctx context.Context, tx pgx.Tx, receipt TaskPullRequestAbsorption) error
-	TaskPullRequestAbsorption(ctx context.Context, tx pgx.Tx, issue string, generation uint64, repo string, number int, headSHA string) (*TaskPullRequestAbsorption, error)
 	// MergeRunPullRequestRow is the row alone of the own pull request of the task of issue that
 	// merges as the run of that task's place names it at the issue's generation, open or ended
 	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or
@@ -378,11 +376,6 @@ type Store interface {
 	// repo compared without case, by issue: the pull requests one push onto that branch may have
 	// taken behind or dirty.
 	OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
-	// StackedMergesOnBase is every merged pull request of repo recorded on the base branch base as a
-	// merge into another issue's branch (PullRequest.MergedIntoIssueBase), repo compared without
-	// case, by issue: the stacked merges a merge of base carries on (workflow's
-	// closeOtherTasksCarriedBy).
-	StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
 	// PullRequestsOf is the pull request of each of issues' merge (MergePullRequest), by issue key;
 	// an issue the record holds no such pull request for has no entry, and no issues reads nothing.
 	// It is one query whatever the number of issues, for a caller that must name the pull request

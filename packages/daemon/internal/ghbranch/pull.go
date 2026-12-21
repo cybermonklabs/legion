@@ -96,8 +96,7 @@ func pullRefusal(body string) string {
 // not be made to run, are each an error, and nothing is sent. Nil rules are a deployment that names
 // no rule file, and no private-name rule runs. Either way the close reads no environment: the rules
 // are what its caller hands it, never a rule file its process's environment may point at.
-func ClosePullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, number int, comment string,
-	rules *leakguard.RuleSet, allow func(githubrest.PullRequest) (bool, error)) (bool, error) {
+func ClosePullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, number int, comment string, rules *leakguard.RuleSet) (bool, error) {
 	failed := func(err error) error {
 		return fmt.Errorf("close pull request #%d on %s: %w", number, repo, err)
 	}
@@ -112,15 +111,6 @@ func ClosePullRequest(ctx context.Context, github githubrest.Client, repo ghrepo
 	}
 	if pull.State != "open" {
 		return false, nil
-	}
-	if allow != nil {
-		ok, err := allow(pull)
-		if err != nil || !ok {
-			if err != nil {
-				return false, failed(err)
-			}
-			return false, nil
-		}
 	}
 	if err := github.Post(ctx, fmt.Sprintf("/issues/%d/comments", number), map[string]string{"body": comment}, nil); err != nil {
 		return false, failed(err)

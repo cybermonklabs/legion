@@ -965,10 +965,6 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // them once for each merge: a redelivered merge finds the pull request recorded merged and tells
 // nobody again.
 //
-// It then queues the close of each other open pull request of the issue's tasks where the merged
-// pull request is the one of the task that merges and merged into no other issue's branch
-// (closeOtherTaskPullRequests).
-//
 // A merge during a parent's wait on its children leaves the held start where it stands: the
 // return from that wait reads the merge and keeps the path of a merged pull request, back to the
 // very start it held (ReturnFromChildren, dispatch://INFRA-3320 R12).
@@ -1021,9 +1017,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.closeOtherTaskPullRequests(ctx, tx, *pr, *issue); err != nil {
-		return intake.Result{}, err
-	}
 	if err := e.tellBaseMerged(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
@@ -1063,9 +1056,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 	}
 	if pr.MergedIntoIssueBase {
-		// The path is read for an issue done before this merge too, whose carried close
-		// (closeOtherTasksOnceCarried below) needs it; its notice reads none of it
-		// (otherIssueBaseReason returns before the path for a done issue).
 		var path stackedCheckPath
 		if !pr.Linked {
 			path, err = e.stackedMergePath(ctx, tx, pr)
@@ -1075,11 +1065,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.PRMergedIntoBaseNotice, Role: claim.RoleArchitect,
 			Reason: otherIssueBaseReason(*issue, pr, path, e.checkRole() != "")}); err != nil {
-			return intake.Result{}, err
-		}
-		// A carrier recorded before this merge's own event (out of order) carries it now; a later
-		// carrier's merge finds it (closeOtherTasksCarriedBy, from openStackedChecks).
-		if err := e.closeOtherTasksOnceCarried(ctx, tx, *issue, pr.Branch, path); err != nil {
 			return intake.Result{}, err
 		}
 		if pr.Linked {
@@ -1155,90 +1140,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 	}
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
-}
-
-// closeOtherTaskPullRequests queues the close of each other open pull request of merged's issue
-// that a task of its plan holds. Only the pull request of the task that merges closes the others:
-// the one that task's run names where its place has one, ended or not, and before it the one the
-// record ranks (record.Store.MergeRunPullRequestRow); pull requests that no current task holds are
-// left as they are. The close GitHub reports for each is no close without a merge, and tells
-// nobody (closed, closedAfterMerge). A merge into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) closes none at its own merge: the work of the other
-// tasks has not reached the issue's base. It closes them once a later merge carries it to a branch
-// that is not another issue's (closeOtherTasksOnceCarried).
-func (e *Engine) closeOtherTaskPullRequests(ctx context.Context, tx pgx.Tx, merged record.PullRequest, issue record.Issue) error {
-	if merged.MergedIntoIssueBase {
-		return nil
-	}
-	own, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Issue)
-	if err != nil {
-		return fmt.Errorf("read the merge pull request of %s: %w", merged.Issue, err)
-	}
-	if own == nil || own.Number != merged.Number || !e.sameRepository(own.Repo, merged.Repo) {
-		return nil
-	}
-	return e.queueOtherTaskCloses(ctx, tx, merged, issue, merged)
-}
-
-// stackedMergeOfRun is the own pull request of the task that merges of issue
-// (record.Store.MergeRunPullRequestRow), where it merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) from branch: the stacked merge whose carrier closes the
-// other tasks' pull requests (closeOtherTasksOnceCarried). nil for any other.
-func (e *Engine) stackedMergeOfRun(ctx context.Context, tx pgx.Tx, issue, branch string) (*record.PullRequest, error) {
-	own, err := e.store.MergeRunPullRequestRow(ctx, tx, issue)
-	if err != nil {
-		return nil, fmt.Errorf("read the merge pull request of %s: %w", issue, err)
-	}
-	if own == nil || own.State != record.PullRequestMerged || !own.MergedIntoIssueBase || own.Branch != branch {
-		return nil, nil
-	}
-	return own, nil
-}
-
-// closeOtherTasksOnceCarried queues the close of the other tasks' open pull requests of issue, as
-// closeOtherTaskPullRequests does at a merge into the issue's base, where the stacked merge of its
-// task that merges, from branch (stackedMergeOfRun), has a carrier (stackedCheckPath.carrier): a
-// later merge took the change to a branch that is not another issue's. merged (closed's
-// closingMerge) then reads the close GitHub reports as Legion's own. A path with no carrier yet, or
-// a stranded one, queues none. It runs where a carrier is found, none of them by a stacked check
-// wait: at the carrier's merge (closeOtherTasksCarriedBy), at the stacked merge itself where its
-// carrier's merge was recorded first (merged), and at the issue's close (openChecksIfMerged), so a
-// row may be queued twice; the row closes only the pull requests GitHub still shows open (the
-// daemon's closeTaskPullRequests).
-func (e *Engine) closeOtherTasksOnceCarried(ctx context.Context, tx pgx.Tx, issue record.Issue, branch string, path stackedCheckPath) error {
-	if path.carrier == nil {
-		return nil
-	}
-	own, err := e.stackedMergeOfRun(ctx, tx, issue.Key, branch)
-	if err != nil || own == nil {
-		return err
-	}
-	return e.queueOtherTaskCloses(ctx, tx, *own, issue, *path.carrier)
-}
-
-// queueOtherTaskCloses sends same-repository task pull requests to the close executor.
-// The executor closes them only if their current GitHub head is in the carrier.
-func (e *Engine) queueOtherTaskCloses(ctx context.Context, tx pgx.Tx, merged record.PullRequest, issue record.Issue, carrier record.PullRequest) error {
-	if carrier.MergeSHA == "" || !e.sameRepository(merged.Repo, carrier.Repo) {
-		return nil
-	}
-	prs, err := e.store.TaskPullRequestRows(ctx, tx, merged.Issue)
-	if err != nil {
-		return fmt.Errorf("read the pull requests of the tasks of %s: %w", merged.Issue, err)
-	}
-	var open []int
-	for _, pr := range prs {
-		if pr.State == record.PullRequestOpen && pr.Task != "" && pr.Number != merged.Number &&
-			pr.Number != carrier.Number && e.sameRepository(pr.Repo, merged.Repo) {
-			open = append(open, pr.Number)
-		}
-	}
-	if len(open) == 0 {
-		return nil
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.TaskPullRequestsClose{Generation: issue.Generation, Candidates: open,
-		AbsorbedBy: &record.TaskMergeSource{Repo: merged.Repo, MergeNumber: merged.Number, CarrierNumber: carrier.Number, CarrierSHA: carrier.MergeSHA},
-		Comment:    fmt.Sprintf("Merged in #%d.", merged.Number)})
 }
 
 // basePullRequestRow is the own pull request of issue key on its branch under repo, open, merged
@@ -1378,14 +1279,10 @@ func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // which also tells the waiting issue's architect that the change is on the join branch
 // (strandedNotice).
 // Each wait is moved or spent on the row that holds it (StackedCheckWait.Branch), the issue's
-// merged pull request, and on no other task's. A merge first queues the close of the other tasks'
-// pull requests of each stacked merge it carries on (closeOtherTasksCarriedBy), which reads no wait.
+// merged pull request, and on no other task's.
 func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project string, merged *record.PullRequest) error {
 	if merged.Branch == "" || merged.Base == "" || merged.MergedAt.IsZero() {
 		return nil
-	}
-	if err := e.closeOtherTasksCarriedBy(ctx, tx, merged); err != nil {
-		return err
 	}
 	waits, err := e.store.StackedCheckWaits(ctx, tx, project, merged.Repo, merged.Branch)
 	if err != nil {
@@ -1441,60 +1338,6 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 		}
 		if err := e.openCheck(ctx, tx, *issue, e.carriedMerge(*issue, *path.carrier), wake); err != nil {
 			return err
-		}
-	}
-	return nil
-}
-
-// closeOtherTasksCarriedBy queues, at the merge of merged into a branch that is not another
-// issue's (a carrier), the close of the other tasks' open pull requests of each issue whose task
-// that merges merged into another issue's branch that merged's merge carries on: a merge into
-// merged's branch, or, through later bases, into the branch of such a merge
-// (record.Store.StackedMergesOnBase, walked down from merged's branch, each branch once), whose
-// stacked path's carrier is merged (stackedMergePath, closeOtherTasksOnceCarried). It reads no
-// stacked check wait, so it closes them whether or not the project checks production and whether
-// or not the issue is done. A merge into another issue's branch carries nothing on.
-func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged *record.PullRequest) error {
-	if merged.MergedIntoIssueBase {
-		return nil
-	}
-	repos := []string{merged.Repo}
-	if other, ok := e.cfg.RepositoryRenames.Partner(merged.Repo); ok {
-		repos = append(repos, other.String())
-	}
-	seen := map[string]bool{merged.Branch: true}
-	for frontier := []string{merged.Branch}; len(frontier) > 0; {
-		base := frontier[0]
-		frontier = frontier[1:]
-		for _, repo := range repos {
-			stacked, err := e.store.StackedMergesOnBase(ctx, tx, repo, base)
-			if err != nil {
-				return err
-			}
-			for at := range stacked {
-				pr := &stacked[at]
-				if !seen[pr.Branch] {
-					seen[pr.Branch] = true
-					frontier = append(frontier, pr.Branch)
-				}
-				path, err := e.stackedMergePath(ctx, tx, pr)
-				if err != nil {
-					return err
-				}
-				if path.carrier == nil || !e.samePullRequest(*path.carrier, *merged) {
-					continue
-				}
-				issue, err := e.store.Issue(ctx, tx, pr.Issue)
-				if err != nil {
-					return err
-				}
-				if issue == nil {
-					continue
-				}
-				if err := e.closeOtherTasksOnceCarried(ctx, tx, *issue, pr.Branch, path); err != nil {
-					return err
-				}
-			}
 		}
 	}
 	return nil
@@ -1857,11 +1700,6 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 // its updated_at (a webhook's), places it before the run (the link read places its close the same
 // way, linkReadChangedAt) and says whether it repeats the close the record holds. A close with no
 // clock is of the run.
-//
-// The close of another task's pull request after the own pull request of the task that merges has
-// merged, into no other issue's branch, is the close that merge queued, which Legion makes itself
-// (closeOtherTaskPullRequests, closingMerge): no close without a merge, so it tells nobody and
-// reads no branch (closedAfterMerge).
 func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -1910,57 +1748,10 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err != nil {
 		return intake.Result{}, err
 	}
-	closed := *pr
-	closed.HeadSHA = fact.HeadSHA
-	merging, err := e.closingMerge(ctx, tx, closed)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if merging != nil {
-		return intake.Result{}, e.closedAfterMerge(ctx, tx, issue, *pr, *merging, held)
-	}
 	if held {
 		return intake.Result{}, e.tellOthersOpen(ctx, tx, s, prName(pr.Repo, pr.Number), others)
 	}
 	return intake.Result{}, e.queueBranchRead(ctx, tx, s, *pr)
-}
-
-// A close belongs to a merge only if the executor proved that this exact head was absorbed.
-func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, closed record.PullRequest) (*record.PullRequest, error) {
-	if closed.Task == "" || closed.HeadSHA == "" {
-		return nil, nil
-	}
-	issue, err := e.store.Issue(ctx, tx, closed.Issue)
-	if err != nil || issue == nil {
-		return nil, err
-	}
-	receipt, err := e.store.TaskPullRequestAbsorption(ctx, tx, issue.Key, issue.Generation, closed.Repo, closed.Number, closed.HeadSHA)
-	if err == nil && receipt == nil && closed.Repo != issue.GitHubRepo && e.sameRepository(closed.Repo, issue.GitHubRepo) {
-		receipt, err = e.store.TaskPullRequestAbsorption(ctx, tx, issue.Key, issue.Generation, issue.GitHubRepo, closed.Number, closed.HeadSHA)
-	}
-	if err != nil || receipt == nil {
-		return nil, err
-	}
-	return &record.PullRequest{Repo: receipt.MergeRepo, Number: receipt.MergeNumber}, nil
-}
-
-// closedAfterMerge applies the close of closed, the pull request of another task of issue's plan,
-// after merging, the own pull request of the task that merges, merged (closingMerge): the work
-// closed holds merged in merging. It tells nobody of it and queues no read of the task branches,
-// which decide a close without a merge. Where no other open pull request of the set holds the
-// issue's close (held, openOthers), the wait of the issue's merge is judged again, as the last close
-// without a merge judges it (lastClosed): a pull request the issue links holds that wait while it
-// is open.
-func (e *Engine) closedAfterMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, closed, merging record.PullRequest, held bool) error {
-	name := prName(closed.Repo, closed.Number)
-	e.logOnCommit(ctx, "workflow: the pull request of another task closed after the merge of the task that merges; the work it holds merged there, so the close tells nobody",
-		"issue", issue.Key, "pullRequest", name, "task", closed.Task, "merged", prName(merging.Repo, merging.Number), "held", held)
-	if held {
-		return nil
-	}
-	_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("the pull request %s of task %q closed after its work merged in %s",
-		name, closed.Task, prName(merging.Repo, merging.Number)))
-	return err
 }
 
 // earlierRunChange applies to pr, a pull request whose merge or close (what: "merged" or "closed")
