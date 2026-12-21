@@ -913,24 +913,12 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 	return true
 }
 
-// staleClaim reports the process's contract. The daemon serves the adopted
-// process on that contract, including Ready. A replacement that has not
-// reached ready and still has the old plugin can be refused.
-// A failed plan read establishes no relaunch to wait for, so it refuses nothing. A caller that
-// hung up says nothing of the store; only a failed read under a live context is logged.
-func (s *server) staleClaim(ctx context.Context, c supervise.Claim) (int, bool) {
-	if supervise.SaidReady(c.State) || c.PluginRelaunchFor != DaemonAPIVersion() {
-		return c.PluginContract, false
-	}
-	stale, err := supervise.RelaunchReplacesStalePlugin(ctx, c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so the call is not refused as one from a stale plugin",
-				"claim", c.Token, "pluginContract", c.PluginContract, "daemonApiVersion", DaemonAPIVersion(), "error", err)
-		}
-		return c.PluginContract, false
-	}
-	return c.PluginContract, stale
+// staleClaim protects a new attempt that has not reached ready. An adopted
+// ready process can still use its existing calls while marked work is pending.
+func (s *server) staleClaim(_ context.Context, c supervise.Claim) (int, bool) {
+	required := c.PluginContractFloor()
+	replacing := c.Start.MinPluginContract > 0 || c.PluginRelaunchFor > 0
+	return c.PluginContract, replacing && !supervise.SaidReady(c.State) && c.NeedsPluginContract(required)
 }
 
 // logStaleRefusal is the one log line every stale-caller refusal writes: never the body,
@@ -949,7 +937,7 @@ func (s *server) refuseIfStaleClaim(w http.ResponseWriter, r *http.Request, c su
 		return false
 	}
 	s.logStaleRefusal(r, "claim", string(c.Token), got)
-	refusal := claim.StalePluginContract(got, DaemonAPIVersion())
+	refusal := claim.PluginWorkContract(got, c.PluginContractFloor())
 	s.writeAnswer(w, r, AnswerRefusal, refusal.Status, refusal)
 	return true
 }
@@ -962,7 +950,7 @@ func (s *server) refuseIfStaleClaimFailure(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	s.logStaleRefusal(r, "claim", string(c.Token), got)
-	s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", claim.StalePluginContract(got, DaemonAPIVersion()).Message)
+	s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", claim.PluginWorkContract(got, c.PluginContractFloor()).Message)
 	return true
 }
 

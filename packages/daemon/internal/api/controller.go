@@ -581,7 +581,7 @@ func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request,
 		return false
 	}
 	s.logStaleRefusal(r, "session", stored.Session, c.PluginContract)
-	refusal := claim.StalePluginContract(c.PluginContract, DaemonAPIVersion())
+	refusal := claim.PluginWorkContract(c.PluginContract, c.PluginContractFloor())
 	s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", refusal.Message)
 	return true
 }

@@ -149,6 +149,7 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 type Delivery struct {
 	ID   string
 	Task string
+	MinPluginContract int
 	// Branch names the task's working copy. Empty means the issue's own working copy.
 	Branch string
 	// WaitID identifies the declaration whose time produced this task.
@@ -1004,7 +1005,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		id = rand.Text()
 	}
 	role := m.claim.otherRole(request.Role)
-	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
+	d := Delivery{ID: id, Task: request.Task, MinPluginContract: request.MinPluginContract,
+		Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry, Role: role,
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
@@ -1440,8 +1442,8 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		if !sends {
 			return m.relaunchAfterDrop(ctx)
 		}
-		if m.raiseStaleTaskRelaunchFor(ctx, *p) {
-			return nil
+		if blocked, err := m.gatePluginTask(ctx, *p); blocked {
+			return err
 		}
 		return m.startSend(ctx, conn, commits)
 	}
@@ -1484,6 +1486,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	m.askFirst = false
 	if askAgent {
 		if streaming, _ := m.streaming(ctx, conn); streaming {
+			if m.claim.NeedsPluginContract(p.MinPluginContract) {
+				return m.recordAgentTurn(ctx, "the agent is in its own turn; the pending task needs a newer plugin")
+			}
 			// The agent's answer is the daemon's first word of the turn. The turn this claim is
 			// put in is dated and logged before the write that records it (startTurn,
 			// Claim.LastTurnStart), as turnStarted logs its own: a line written after the write
@@ -1495,11 +1500,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.confirmByQuestion(ctx, news)
 		}
 	}
-	// A task for a claim whose plugin is stale relaunches the claim instead of reaching the stale
-	// process (raiseStaleTaskRelaunchFor), once every drop, the reviewer's head and the restart's
-	// question have been decided: its ready sends the task, after adoption as every send.
-	if m.raiseStaleTaskRelaunchFor(ctx, *p) {
-		return nil
+	// Run the confirmed contract gate before the first side effect of a send.
+	if blocked, err := m.gatePluginTask(ctx, *p); blocked {
+		return err
 	}
 	// The roles of an issue can share a working copy, so a phase task that adopts its task's
 	// working copy waits while another claim of the issue is in a turn there, other than an

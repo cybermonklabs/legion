@@ -725,8 +725,8 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 	}
 	var dropReason string
 	if waiting.pluginMark != nil && m.refreshOverturned() {
-		dropReason = "supervise: this stale-plugin relaunch is dropped, since its claim speaks this daemon's contract or is in a turn; a claim in a turn keeps it, and moves to the current plugin at its next task, or when that turn ends with a task pending"
-	} else if waiting.kind == WakePluginRefresh {
+		dropReason = "supervise: this plugin refresh is dropped: the claim is in a turn or no longer needs a replacement for its work"
+	} else if waiting.pluginMark != nil {
 		holds, err := m.pendingWorkHolds(ctx)
 		if err != nil {
 			m.watchAgain()
@@ -735,13 +735,27 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 		if !holds {
 			dropReason = "supervise: this stale-plugin refresh is dropped because its claim no longer owes work"
 		}
+		if holds {
+			floor := m.claim.Pending.MinPluginContract
+			if canRefresh, err := m.pluginRefreshAvailable(ctx, floor); err != nil || !canRefresh {
+				dropReason = "supervise: this plugin refresh is dropped: a qualifying plugin is not available"
+				if err != nil {
+					dropReason = err.Error()
+				}
+			}
+		}
 	}
 	if dropReason != "" {
 		m.log.Info(dropReason,
 			"kind", waiting.kind, "state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
 		m.watchAgain()
 		if m.spendStart() {
-			return m.persistSpentStart(ctx)
+			if err := m.persistSpentStart(ctx); err != nil {
+				return err
+			}
+		}
+		if p := m.claim.Pending; p != nil && !m.claim.NeedsPluginContract(p.MinPluginContract) {
+			return m.sendPending(ctx)
 		}
 		return nil
 	}
@@ -1236,7 +1250,7 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 	m.log.Info("supervise: an operator's retry reached a claim whose paced launch waits over no process; that launch runs now",
 		"kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
 	dropped.leave()
-	m.claim.State, m.claim.Start = StateLaunching, StartWork{}
+	m.claim.State, m.claim.Start = StateLaunching, StartWork{MinPluginContract: m.claim.Start.MinPluginContract}
 	m.tellWaitEnded(m.deps.Clock.Now())
 	return true, m.runWake(ctx, dropped, false)
 }

@@ -183,18 +183,13 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The kept pod's plugin install", declares: []declarationSite{
 		{"internal/runtime/sandbox/plugins.go", "pluginCheckScript"},
 	}},
-	// An adopted process keeps its contract unless a replacement has been committed.
-	{row: "Stale claims", compares: []comparisonSite{
-		comparedIn("internal/supervise/plugin.go", "RelaunchReplacesStalePlugin", "c.PluginContract == daemonContract"),
-		comparedIn("internal/supervise/plugin.go", "Machine.refreshPlugin", "m.claim.PluginContract == m.deps.PluginContract"),
-		comparedIn("internal/supervise/plugin.go", "Machine.refreshOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
-		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "got == m.deps.PluginContract"),
-		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "m.claim.PluginRelaunchFor == m.deps.PluginContract"),
-		comparedIn("internal/api/claims.go", "server.staleClaim", "c.PluginRelaunchFor != DaemonAPIVersion()"),
-		comparedIn("internal/daemon/daemon_reconciliation.go", "staleForTheLane", "c.PluginContract == api.DaemonAPIVersion()"),
-		// A launch installs the current pair for a registered claim on another plugin, and for the
-		// fresh agent that replaces a resume the runtime refused for an unknown --resume-in-cwd.
+	{row: "Work requiring a plugin contract", compares: []comparisonSite{
+		comparedIn("internal/supervise/plugin.go", "Claim.NeedsPluginContract", "c.PluginContract < floor"),
+		comparedIn("internal/supervise/plugin.go", "Machine.checkLaunchPluginContract", "m.claim.PluginContract == m.deps.PluginContract"),
+		comparedIn("internal/supervise/plugin.go", "Machine.pluginRefreshAvailable", "m.deps.PluginContract < floor"),
+		comparedIn("internal/daemon/daemon_reconciliation.go", "supervision.refreshStalePlugins", "api.DaemonAPIVersion() < c.PluginContractFloor()"),
 		comparedIn("internal/daemon/specs.go", "specs.stalePluginInstall", "c.PluginContract == api.DaemonAPIVersion()"),
+		comparedIn("internal/daemon/specs.go", "specs.stalePluginInstall", "floor <= api.DaemonAPIVersion()"),
 		// A reviewer on a plugin other than this daemon's gets the launcher's supplementary read of
 		// the ordinary issue workspace when its own shim answers clean.
 		comparedIn("internal/runtime/sandbox/sandbox.go", "Runtime.claimWorkspaceWork", "held.PluginContract == r.contracts.Daemon"),
@@ -202,11 +197,10 @@ var contractComparisonRows = []contractComparisonRow{
 		{"internal/supervise/plugin.go", "Claim.PluginRefreshWanted"},
 		{"internal/daemon/daemon_reconciliation.go", "supervision.refreshStalePlugins"},
 	}},
-	{row: "A current registration", compares: []comparisonSite{
-		comparedIn("internal/supervise/table.go", "register", "r.PluginContract == m.deps.PluginContract"),
-		comparedIn("internal/supervise/table.go", "reregister", "r.PluginContract == m.deps.PluginContract"),
-		comparedIn("internal/supervise/table.go", "reregister", "r.PluginContract != m.deps.PluginContract"),
-		comparedIn("internal/supervise/table.go", "reregister", "m.claim.PluginRelaunchFor != m.deps.PluginContract"),
+	{row: "Registration work", declares: []declarationSite{
+		{"internal/supervise/table.go", "register"},
+		{"internal/supervise/table.go", "reregister"},
+		{"internal/api/claims.go", "server.staleClaim"},
 	}},
 	// The secret's refusal says whether the request named a contract at all, which is its second
 	// comparison.

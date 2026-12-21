@@ -68,6 +68,7 @@ type StartWork struct {
 	PlanTask   string
 	Agent      plan.AgentID
 	Obligation StartObligation
+	MinPluginContract int
 }
 
 // kept is the start as the claim keeps it, without its admission-only agent.

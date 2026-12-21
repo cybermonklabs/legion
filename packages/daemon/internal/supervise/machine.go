@@ -5424,7 +5424,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			// this one write with the process they name, so a claim that records that process always
 			// records them with it. The start's work is done with once its process runs: no later
 			// launch of the claim is that start's (Claim.Start).
-			m.claim.Locator, m.claim.Start = &loc, StartWork{}
+			m.claim.Locator = &loc
+			// Keep only the registration requirement until this process says ready.
+			m.claim.Start = StartWork{MinPluginContract: m.claim.Start.MinPluginContract}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
 			// The profile this try was built on is the claim's from here, the profile of its last
 			// launch that started a process, and this write carries it into the launch's row.
@@ -7587,7 +7589,7 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		// Only a hello or a live reading sends otherwise, and a stale process the runtime
 		// cannot read may give neither: its waiting task would never raise its relaunch. The
 		// pending task is asked first, since the rule can read the store.
-		if p := m.claim.Pending; p != nil && p.ConfirmedAt.IsZero() && m.relaunchReplacesStalePlugin(ctx) {
+		if m.claim.PluginRefreshWanted() {
 			return m.sendPending(ctx)
 		}
 		return nil
@@ -8471,15 +8473,14 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 		c.StepSuspended, changed = false, true
 	}
 	if c.Locator != nil && c.Start != (StartWork{}) {
-		// A rollback that did not run the way back of migration 20261130114611 (its header) keeps
-		// the start's columns, and a daemon of the release before never names them, so a row it
-		// writes over a process it started keeps the start this release wrote, and the next try of
-		// a relaunch after that process's death would be judged by it (launchTries). Cleared at the
-		// boot's read of the row (internal/daemon's restore) and at the machine's claim writes
-		// (stored), that start judges no launch after the process a row records. A row that
-		// release left launching with no process, in the middle of such a relaunch, records none,
-		// so it keeps the old start, and the boot's relaunch of it is judged by that start.
-		c.Start, changed = StartWork{}, true
+		// Only the floor pertains to the located attempt, and only before ready.
+		start := StartWork{}
+		if Unregistered(c.State) || c.State == StateRegistered {
+			start.MinPluginContract = c.Start.MinPluginContract
+		}
+		if start != c.Start {
+			c.Start, changed = start, true
+		}
 	}
 	if c.Locator == nil {
 		// The charge is of the process the claim records, so a claim that records none carries

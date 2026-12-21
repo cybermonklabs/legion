@@ -956,6 +956,7 @@ type RequestDeliver struct {
 	Claim  claim.Token
 	Task   string
 	ID     string
+	MinPluginContract int
 	Branch string
 	Phase  phase.Phase
 	// Generation is the issue generation the task belongs to, and is what a completion reported
@@ -1876,7 +1877,7 @@ func fillTable(t *builder) {
 	t.row(onDeliver, "queue the task and send it", deliverNow, []ClaimState{StateWorking}, prompted...)
 	t.row(onDeliver, "queue the task and resume the claim for it", deliverResuming,
 		[]ClaimState{StateLaunching, StateFailed}, StateSuspended)
-	t.ignore(onDeliver, failedClaim, StateFailed)
+	t.row(onDeliver, "keep the marked work that this launch could not run", deliverAfterIncompatibleLaunch, nil, StateFailed)
 	t.ignore(onDeliver, retiredClaim, StateRetired)
 
 	t.row(onExit, "the agent reported its exit: release a worker's claim, suspend the tree's root", exit,
@@ -3939,9 +3940,6 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.AgentResumeGeneration = 0
 	m.claim.CapabilityHash = bytes.Clone(r.CapabilityHash)
 	m.claim.PluginContract = r.PluginContract
-	if r.PluginContract == m.deps.PluginContract {
-		m.claim.PluginRelaunchFor = 0
-	}
 	m.claim.State = StateRegistered
 	m.disarm(TimerBoot)
 	m.armRegistration()
@@ -3949,9 +3947,8 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	m.registered(ctx)
-	// A stale registration's process is let go by its relaunch, so it is never enrolled: the
-	// refusal returns before the enrollment a current registration gets.
-	if err := m.staleRegistration(ctx, r.PluginContract); err != nil {
+	// Do not enroll an incompatible launch or give it work.
+	if err := m.checkLaunchPluginContract(ctx); err != nil {
 		return err
 	}
 	return m.ensureEnrolled(ctx)
@@ -3975,23 +3972,27 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.SessionFile = r.SessionFile
 	m.claim.CapabilityHash = bytes.Clone(r.CapabilityHash)
 	m.claim.PluginContract = r.PluginContract
-	if r.PluginContract == m.deps.PluginContract {
-		m.claim.PluginRelaunchFor = 0
-	}
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
 	m.registered(ctx)
-	if r.PluginContract != m.deps.PluginContract && m.claim.PluginRelaunchFor != m.deps.PluginContract && !m.launchWaits() {
-		return nil
+	if m.claim.State == StateRegistered && (m.claim.Start.MinPluginContract > 0 || m.claim.PluginRelaunchFor > 0) {
+		return m.checkLaunchPluginContract(ctx)
 	}
-	return m.staleRegistration(ctx, r.PluginContract)
+	return nil
 }
 
 // ready is the agent saying it can be prompted. The time is kept on the claim (Claim.LastReady),
 // since a death recorded before this ready (Claim.LastDeathAt) is one the agent running now has
 // survived (machine.go's Claim).
 func ready(m *Machine, ctx context.Context, _ Event) error {
+	if m.claim.Start.MinPluginContract > 0 || m.claim.PluginRelaunchFor > 0 {
+		if err := m.checkLaunchPluginContract(ctx); err != nil {
+			return err
+		}
+	}
+	m.claim.Start.MinPluginContract = 0
+	m.claim.PluginRelaunchFor = 0
 	m.keptPlace = wakepace.KeptPlace{}
 	m.claim.State = StateReady
 	// The cause of a forget is kept for the launches of the fresh agent until it comes up
@@ -4512,6 +4513,14 @@ func rootStopRefusal(state ClaimState, closable bool) error {
 
 func deliverLater(m *Machine, ctx context.Context, ev Event) error {
 	return m.queue(ctx, ev.(RequestDeliver))
+}
+
+func deliverAfterIncompatibleLaunch(m *Machine, ctx context.Context, ev Event) error {
+	d := ev.(RequestDeliver)
+	if m.claim.FailureCause != CauseStalePlugin || d.MinPluginContract <= 0 || d.Row == 0 || d.Row != m.claim.LastStartRow {
+		return &RefusedError{State: m.claim.State, Request: "deliver", Reason: failedClaim}
+	}
+	return m.queue(ctx, d)
 }
 
 func deliverNow(m *Machine, ctx context.Context, ev Event) error {

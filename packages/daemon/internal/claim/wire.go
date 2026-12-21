@@ -457,6 +457,12 @@ func staleContract(got, want int, remedy string) Refusal {
 		"pi-legion speaks daemon API contract %d; this daemon requires %d: %s", got, want, remedy)}
 }
 
+// PluginWorkContract refuses an attempt that cannot run its marked work.
+func PluginWorkContract(registered, required int) Refusal {
+	return Refusal{Status: http.StatusConflict, Message: fmt.Sprintf(
+		"plugin registered contract %d; the pending work requires contract %d", registered, required)}
+}
+
 // StalePluginRegistration refuses a registration whose plugin speaks a contract this daemon does
 // not: the daemon has recorded it and relaunches the process onto the current plugin now, so the
 // plugin's exit on this 409 costs the claim nothing when the relaunch is its first for this

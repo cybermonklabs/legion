@@ -358,17 +358,9 @@ func TestUnmarkedWorkReachesTheOlderAdoptedProcess(t *testing.T) {
 	assertAdopted()
 }
 
-// At a boot on a new plugin contract an idle session on an older plugin is relaunched by nothing
-// until the daemon hands it a task, and that task relaunches it: the relaunch's spawn spec installs
-// the daemon's plugin pair (specs.stalePluginInstall), the new process registers on the daemon's
-// contract, and its first prompt holds the relaunch's record and the task together. The session's
-// process says no hello to the booted daemon: the relaunch replaces that process, so the task
-// raises it with no connection to it. Until the task, the daemon serves that process's calls: its
-// activity report, which names a subagent running, so the relaunch's record tells the subagent's
-// end (supervise's recordEnd), its question of what it owes and its turn's outcome.
-// A second session can retry its adopted registration without a replacement.
-// An explicit stop and retry then starts a new launch of that session whose
-// first stale registration is refused with the existing 409 sentence.
+// The marked task replaces the adopted process even with no shim connection.
+// The replacement installs the plugin pair and gets the relaunch record and
+// task in one prompt. An unrelated retry can still register an older plugin.
 func TestATaskRelaunchesAnIdleStaleSessionWithTheRecordAndTheTaskInOnePrompt(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) {
@@ -449,19 +441,18 @@ func TestATaskRelaunchesAnIdleStaleSessionWithTheRecordAndTheTaskInOnePrompt(t *
 		BootToken: retry.BootToken, SessionID: registering.Session, OmpSessionFile: registering.SessionFile,
 		AgentID: "agent", PluginContract: registering.PluginContract,
 	}, false)
-	wantStaleRegistration(t, status, body, registering.PluginContract)
-	testwait.Eventually(t, "the registration's replacement of the explicitly retried launch", func() bool {
-		return len(r.rt.launchesOf(registering.Token)) == 2
-	})
-	if lines := r.linesOf(relaunched, registering.Token); len(lines) != 1 || lines[0]["trigger"] != "registration" {
-		t.Fatalf("the second session's refreshes = %v, want only the one its new launch's registration raised", lines)
+	if status != http.StatusOK || len(r.rt.launchesOf(registering.Token)) != 1 {
+		t.Fatalf("an unmarked launch's older registration = %d %s, launches %v; want acceptance with no replacement",
+			status, body, r.rt.launchesOf(registering.Token))
 	}
 	if launched := r.rt.launchesOf(idle.Token); len(launched) != 0 {
 		t.Fatalf("the idle session was launched %+v before its task, want nothing", launched)
 	}
 
 	const task = "review the pull request"
-	r.deliver(idle.Token, task)
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue, record.SuperviseRequest{
+		Op: "start", Tree: issue, Role: idle.Role, Generation: 1, Task: task, MinPluginContract: api.DaemonAPIVersion(),
+	}, time.Now().Add(-time.Minute)))
 
 	testwait.Eventually(t, "the task's relaunch of the idle session", func() bool {
 		return len(r.rt.launchesOf(idle.Token)) == 1

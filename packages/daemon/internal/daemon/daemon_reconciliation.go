@@ -103,7 +103,7 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 		if m, supervised := s.supervisor.Machine(c.Token); supervised {
 			c = m.Published()
 		}
-		if s.plan.pluginRelaunchable && (parked[c.Token] || !c.PluginRefreshWanted()) {
+		if parked[c.Token] || !c.PluginRefreshWanted() {
 			continue
 		}
 		stale, err := staleForTheLane(ctx, c, noInstall)
@@ -112,17 +112,17 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 				left = len(claims) - i
 				break
 			}
-			s.log.Warn("supervise: the stale-plugin pass could not read whether this claim's launch installs a plugin, so it decides nothing for the claim; the next sweep reads it again",
-				"claim", c.Token, "trigger", trigger, "pluginContract", c.PluginContract, "daemonApiVersion", api.DaemonAPIVersion(), "error", err)
+			s.log.Warn("supervise: the plugin refresh could not read which plugin this claim can install",
+				"claim", c.Token, "trigger", trigger, "registered", c.PluginContract, "required", c.PluginContractFloor(), "error", err)
 			continue
 		}
 		if !stale {
 			continue
 		}
-		if !s.plan.pluginRelaunchable {
+		if !s.plan.pluginRelaunchable || api.DaemonAPIVersion() < c.PluginContractFloor() {
 			if trigger == "boot" {
-				s.log.Error(supervise.NoPluginSourceMessage,
-					"claim", c.Token, "incarnation", c.Locator.Incarnation, "pluginContract", c.PluginContract, "daemonApiVersion", api.DaemonAPIVersion())
+				s.log.Error("supervise: the daemon cannot install a plugin that meets the claim's work",
+					"claim", c.Token, "registered", c.PluginContract, "required", c.PluginContractFloor())
 			}
 			continue
 		}
@@ -136,47 +136,10 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 	}
 }
 
-// staleForTheLane is the stale-plugin lane's own stale claim, in the five terms its two readers
-// read alike: a recorded session, a process that holds a capability, a recorded plugin contract
-// that is not this daemon's, no pod update round, and a launch that installs a plugin at all.
-// The readers are the pass that posts the lane's relaunches (refreshStalePlugins) and the count
-// of what the lane still has to do (claimsToRefresh), and they are one predicate because a term
-// added to one of them alone makes the count name work the lane never does or hide work it will
-// — which is the one thing the count exists not to do.
-//
-// A claim in a pod round is out of the set, whatever contract it records (InPodRound). That
-// round is carrying it, and the process is replaced when the round ends (reconcilePodUpdates),
-// so a StalePlugin post would relaunch mid-turn a claim the round is waiting on and take the
-// pod's replacement its answer; the count says the same, because a claim the pass will not
-// post is not work the lane has left.
-//
-// A claim in a plugin round is in the set, and the term is by round kind for that reason. The
-// boot's own de-round pass has posted such a claim its end a moment before the refresh pass
-// runs (endPluginRounds), and one machine's inbox is FIFO, so that end is decided ahead of the
-// post and the machine sees a claim in no round at all. What that pass reads is each claim as its
-// machine last published it, which still shows the round until the machine has decided that end,
-// and the count reads the claims the store holds, where the round stands until that end's own
-// write. So a term of "in any round" would pass over exactly the claims the de-round pass has just
-// freed and leave each of them a sweep behind
-// the rest of the fleet, and would have the count hide that work at the one moment it exists to
-// be read: a boot over a fleet an earlier daemon left mid-round. A claim whose plugin round is
-// somehow still standing when its machine takes the post is decided nothing wrong by it either:
-// refreshPlugin relaunches it, and no plugin round holds a relaunch back, since the ask that did
-// was deleted with the round. A claim that left its round at a registration speaking this
-// daemon's contract (supervise's endCurrentPluginRound) is no longer stale at all, and the
-// contract term above passes over it.
-//
-// noPluginInstall nil is every launch installing a plugin, which only a source a test builds by
-// hand holds: serve gives the state's source the rule over this deployment's configuration and
-// the lane's own pass builds a closure of it at every sweep, so no daemon reads this term as
-// nil, a tmux daemon included (noPluginInstall, serve, refreshStalePlugins). The install term is
-// read last, under ctx, once the cheap terms find c stale: it can read the plan of c's issue.
-//
-// A read of whether c's launch installs a plugin that fails is the error, and the claim is then
-// neither in the set nor out of it: each reader decides nothing of it and says why, the pass in a
-// line of its own and the count by ending the state's read with the error.
+// Both the sweep and its count exclude a process already covered by a pod
+// replacement, and read installation capability only for below-floor work.
 func staleForTheLane(ctx context.Context, c supervise.Claim, noPluginInstall func(context.Context, supervise.Claim) (bool, error)) (bool, error) {
-	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() {
+	if c.Session == "" || !c.PluginRefreshWanted() || c.InPodRound() {
 		return false, nil
 	}
 	return supervise.InstallsPlugin(ctx, c, noPluginInstall)
@@ -192,9 +155,6 @@ func staleForTheLane(ctx context.Context, c supervise.Claim, noPluginInstall fun
 func claimsToRefresh(ctx context.Context, claims []supervise.Claim, noPluginInstall func(context.Context, supervise.Claim) (bool, error)) (int, error) {
 	left := 0
 	for _, c := range claims {
-		if !c.PluginRefreshWanted() {
-			continue
-		}
 		stale, err := staleForTheLane(ctx, c, noPluginInstall)
 		if err != nil {
 			return 0, err

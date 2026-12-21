@@ -4348,6 +4348,15 @@ func startRetry(token claim.Token, payload record.SuperviseRequest, work supervi
 		Readmission: readmissionOf(payload), Start: work}
 }
 
+func keptPluginBlockedTask(machine *supervise.Machine, task *supervise.RequestDeliver, err error) bool {
+	var blocked *supervise.PluginContractUnavailable
+	if task == nil || !errors.As(err, &blocked) {
+		return false
+	}
+	pending := machine.Claim().Pending
+	return pending != nil && pending.ID == task.ID && pending.MinPluginContract == task.MinPluginContract
+}
+
 // readmissionOf is the person's re-admission a start row names (record.SuperviseRequest.Readmission)
 // as the machine reads it (supervise.Readmission), the zero value for a row that names none.
 func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
@@ -4888,7 +4897,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// The work this start brings its claim back for: the phase and run it was queued for, and
 		// the agent of its step (supervise.StartWork).
-		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask}
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent,
+			PlanTask: payload.PlanTask, MinPluginContract: payload.MinPluginContract}
 		if payload.Obligation != nil {
 			work.Obligation = supervise.StartObligation{
 				Project: issue.Project, Issue: issue.Key, Generation: payload.ObligationGeneration,
@@ -5010,7 +5020,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.RetroWake {
 				generation, id = 0, supervise.RetroWakeTaskID(id)
 			}
-			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: generation,
+			task = &supervise.RequestDeliver{Claim: token, Task: news.task, MinPluginContract: payload.MinPluginContract,
+				Phase: payload.Phase, Generation: generation,
 				Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				LookID:   payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun), Agent: agent,
@@ -5035,7 +5046,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim
 		// this row created has no older stop to fence, and recording it here rather than only for
 		// a claim that already existed keeps one rule instead of a special case.
-		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
+		if err := machine.StartedBy(ctx, row.ID, task); err != nil && !keptPluginBlockedTask(machine, task, err) {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
 		}
 		// A start whose wake carried an Envoy message marks its claim before it asks for the
@@ -5133,6 +5144,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			readmission := readmissionOf(payload)
 			releasedHold = !current.Readmissions.Took(readmission) && machine.Claim().Readmissions.Took(readmission)
 		case supervise.StateFailed:
+			if task != nil && work.MinPluginContract > 0 && current.FailureCause == supervise.CauseStalePlugin &&
+				((current.Start.MinPluginContract == work.MinPluginContract && row.ID == held.LastStartRow) ||
+					(current.Pending != nil && current.Pending.ID == task.ID)) {
+				// A direct launch can register before the outbox queues its task.
+				// Give this attempt the work it failed to run, without retrying it.
+				break
+			}
 			// A boot rule-resume that spent its launch budget is terminal for this row: retrying it
 			// with RequestRetry would reset that budget and launch forever. The failure's workflow
 			// fact and boot report name it. Other workflow starts retain their existing retry rule.
@@ -5298,7 +5316,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				r.beforeStartTask(ctx, row, payload)
 			}
 			if err := machine.Handle(ctx, *task); err != nil {
-				return fmt.Errorf("deliver to claim %s: %w", token, err)
+				if !keptPluginBlockedTask(machine, task, err) {
+					return fmt.Errorf("deliver to claim %s: %w", token, err)
+				}
+				r.log.Warn("outbox: the task remains owed because this process cannot run it", "row", row.ID, "claim", token, "error", err)
 			}
 			gave = true
 		}
