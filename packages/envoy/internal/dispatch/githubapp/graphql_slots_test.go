@@ -14,10 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -220,6 +223,75 @@ func TestFullGraphQLLaneReportsOnlyTheWaitingInstallation(t *testing.T) {
 				t.Errorf("metrics did not report %q: %s", want, scrape.Body)
 			}
 		})
+	}
+}
+
+func TestFullGraphQLLaneReportsWhileOneHolderIsUnlocking(t *testing.T) {
+	var logs logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
+	registry := metrics.New()
+	gate := storetest.NewStatementGate()
+	database := storetest.TracedStore(t, storetest.Open(t), gate)
+	pool := database.Pool
+	pool.RegisterGitHubGraphQLMetrics(registry)
+	ctx := testwait.Context(t)
+
+	var releaseFourth func()
+	for _, installation := range []int64{7, 8, 9, 10} {
+		release, err := pool.TakeGraphQLSlot(ctx, installation, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		releaseOnce := sync.OnceFunc(release)
+		t.Cleanup(releaseOnce)
+		releaseFourth = releaseOnce
+	}
+	unlocking, resume := make(chan struct{}), make(chan struct{})
+	resumeUnlock := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(resumeUnlock)
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.HasPrefix(data.SQL, "select pg_advisory_unlock(")
+	}, func(context.Context, *pgx.Conn) {
+		close(unlocking)
+		<-resume
+	})
+	released := make(chan struct{})
+	go func() {
+		releaseFourth()
+		close(released)
+	}()
+	testwait.Receive(t, "the fourth connection waiting to send its unlock", unlocking)
+
+	short, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	if release, err := pool.TakeGraphQLSlot(short, 11, false); !errors.Is(err, context.DeadlineExceeded) {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("fifth installation while the fourth connection is unlocking: %v; want a local wait", err)
+	}
+	resumeUnlock()
+	testwait.Receive(t, "the fourth connection returning to the lane pool", released)
+	if release, err := pool.TakeGraphQLSlot(ctx, 11, false); err != nil {
+		t.Fatalf("fifth installation after the unlock: %v", err)
+	} else {
+		release()
+	}
+
+	var full []map[string]any
+	for _, line := range logtest.JSONLines(t, logs.String()) {
+		if line["msg"] == "dispatch: GitHub GraphQL lane is full" {
+			full = append(full, line)
+		}
+	}
+	if len(full) != 1 || full[0]["lane"] != "targeted" || full[0]["installation"] != float64(11) ||
+		fmt.Sprint(full[0]["holding_installations"]) != "[7 8 9]" {
+		t.Errorf("lane wait logs %v; want one targeted wait for installation 11 with tracked holders 7, 8 and 9", full)
+	}
+	scrape := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := "envoy_dispatch_github_graphql_pool_waits_total{lane=\"targeted\"} 1\n"; !strings.Contains(scrape.Body.String(), want) {
+		t.Errorf("metrics did not report %q: %s", want, scrape.Body)
 	}
 }
 
