@@ -513,13 +513,10 @@ func runTransactionCase(t *testing.T, c transactionCase) []wayRun {
 // which leaves that read's failed record (observerReadPastLimit). That record is the observer's,
 // not the way's, so the check takes it and nothing else.
 func unwatchedFaults(lines []longtx.Line) []string {
-	var faults []string
-	for _, line := range lines {
-		if !observerReadPastLimit(line) {
-			faults = append(faults, fmt.Sprintf("logged %+v of a transaction the log leaves out", line))
-		}
+	if len(lines) > 0 {
+		return []string{fmt.Sprintf("logged %d lines of a transaction the log leaves out", len(lines))}
 	}
-	return faults
+	return nil
 }
 
 // observerReadPastLimit is whether line is the failed coverage record of a read for the
