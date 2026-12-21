@@ -4,6 +4,7 @@ import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
+import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
@@ -44,13 +45,29 @@ function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
 
 /** The body whole. A task form's comment draws as nothing: the tree serialized is the one
  *  `drawnTree` answers, which is `parsed` itself where nothing of it is hidden. */
-const paintBlock: PaintMarkdown = (element, parsed, serializer, taskComments, beforeAttach) => {
+const paintBlock: PaintMarkdown = (element, parsed, { serializer }, taskComments, beforeAttach) => {
   const fragment = serializer.serializeFragment(drawnTree(parsed, taskComments).content);
   beforeAttach?.(fragment);
   element.replaceChildren(fragment);
   finishBlock(element);
   markFirstTextBlock(element, element.getAttribute("elementtiming"));
 };
+
+/** Build a whole editor-shaped paint without unwrapping tight lists or drawing task boxes.
+ *  The caller serializes the visible tree and runs `beforeAttach` before adding any editor-only
+ *  links; this body owns attachment and the first-text timing mark. */
+export function editorMarkdownPaint(
+  serialize: (
+    tree: ProseMirrorNode,
+    engine: Parameters<PaintMarkdown>[2],
+    beforeAttach: BeforeMarkdownAttach | undefined
+  ) => DocumentFragment
+): PaintMarkdown {
+  return (element, parsed, engine, taskComments, beforeAttach) => {
+    element.replaceChildren(serialize(drawnTree(parsed, taskComments), engine, beforeAttach));
+    markFirstTextBlock(element, element.getAttribute("elementtiming"));
+  };
+}
 
 /**
  * One node into `parent`, yielding where the work can be cut: a node holding several block
@@ -178,8 +195,9 @@ function* replaceBlockInSlices(
 
 /** What every body draws from: the text, the reading of it the server sent, and what the
  *  surface drawing it says about it. One shape for the public body and for the painted one it
- *  hands its props to (`PaintedBody`). */
-interface MarkdownBodyProps {
+ *  hands its props to (`PaintedBody`). The editor variant uses the editor's boxes and the host's
+ *  paint, with no card below the text. The host loads the editor stylesheet before drawing. */
+type MarkdownBodyProps = {
   elementTiming?: string | undefined;
   /** The text this body holds: parsed and drawn where it has no `tree`, and written into the
    *  element as its literal characters where formatting fails (`useRenderedMarkdown`).
@@ -227,14 +245,16 @@ interface MarkdownBodyProps {
    *  which is why `reference-target.ts` and `markdown-engine.ts` still reach the browser parser
    *  for a stored text: that fallback is the two-builds case, not a defect. */
   tree?: DisplayTree;
-  variant?: "block" | "inline";
   /** Whether the text this body's references are read from (`referenceText`) is a whole stored
    *  text read from its start (`TextExtent.wholeText`) - a record's own body or field, a draft, a
    *  live turn - read past the one byte order mark it may start with, as the server reads it and
    *  as the parse that draws it drops it. Left out for a piece of a text - an excerpt, a quoted
    *  block, a heading cut from a decision - in which a leading U+FEFF is its first character. */
   wholeText?: boolean;
-}
+} & (
+  | { variant: "editor"; editorPaint: PaintMarkdown }
+  | { variant?: "block" | "inline"; editorPaint?: never }
+);
 
 /**
  * Renders Markdown text through Proof's own parser and schema, so every question, answer,
@@ -304,6 +324,7 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
 /** The body as a host that draws markup draws it: painted, with its references linked where the
  *  host links them, and the card under a body that is one reference and nothing else. */
 function PaintedBody({
+  editorPaint,
   elementTiming,
   markdown,
   namesScrollers = true,
@@ -323,17 +344,20 @@ function PaintedBody({
   const blockRoot = useRef<HTMLDivElement>(null);
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
+  const asEditor = variant === "editor";
   // Preserving paints build off-page, without the live root's timing attribute. Mark the built
   // text block before reconciliation attaches it, on both the small and sliced build paths.
   const markPreservedBlock = useCallback(
     (element: HTMLElement) => markFirstTextBlock(element, elementTiming ?? null),
     [elementTiming]
   );
-  const sliceOptions = inline
-    ? {}
-    : preservePaintedNodes
-      ? { buildInSlices: buildBlockInSlices }
-      : { paintInSlices: replaceBlockInSlices };
+  // The editor's own DOM is built in one piece, so its stand-in is too.
+  const sliceOptions =
+    inline || asEditor
+      ? {}
+      : preservePaintedNodes
+        ? { buildInSlices: buildBlockInSlices }
+        : { paintInSlices: replaceBlockInSlices };
   const reading = useTextReferences(
     resolveReferences ? referenceText : "",
     resolveReferences ? source : undefined,
@@ -350,10 +374,10 @@ function PaintedBody({
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
-    inline ? paintInlineMarkdown : paintBlock,
+    inline ? paintInlineMarkdown : (editorPaint ?? paintBlock),
     {
       decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
-      pictures: variant,
+      pictures: inline ? "inline" : "block",
       onRendered,
       ...sliceOptions,
       rawHtml: "text",
@@ -384,6 +408,24 @@ function PaintedBody({
       >
         {links}
       </span>
+    );
+  }
+  if (asEditor) {
+    // The editor draws no card under its document, so the body that stands in for it draws none.
+    return (
+      <div className={EDITOR_BOXES.root}>
+        <div className={EDITOR_BOXES.container}>
+          <div
+            className={EDITOR_BOXES.view}
+            data-markdown-fallback={isFallback || undefined}
+            data-markdown-pending={isPending || undefined}
+            {...{ elementtiming: elementTiming }}
+            ref={blockRoot}
+          >
+            {links}
+          </div>
+        </div>
+      </div>
     );
   }
   return (

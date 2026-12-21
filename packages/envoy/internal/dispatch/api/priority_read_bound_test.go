@@ -27,14 +27,26 @@ import (
 const (
 	prioritiesReadReads    = 200
 	prioritiesReadQuantile = 0.9
+	// prioritiesReadReferenceStatements and prioritiesReadReferenceRoundTrips are what resolving
+	// the corpus's description references adds to the full form (readPriorityReferences), as a
+	// run of this test measured them on PostgreSQL 18.6 (2026-12-18): the corpus cites issues
+	// alone, so the resolver reads the caller's projects (access.Resolve) and the cited issues
+	// (refs.TargetNames), a statement and a round trip each.
+	prioritiesReadReferenceStatements = 2
+	prioritiesReadReferenceRoundTrips = 2
 )
 
 // TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan reads GET /api/v1/priorities and GET
-// /api/v1/priorities?summary=true, with no project as the pages send them, on the corpus of
-// production's counts (seedPrioritiesReadCorpus), under each of the two plans a connection runs a
-// statement with: the generic plan and the plan made for its values, each forced on the one
-// connection of the server's pool (newPrioritiesReadServer), which runs with JIT off as
-// production's Cloud SQL does.
+// /api/v1/priorities?summary=true, with no project and with `Dispatch-Trees: 1` as the pages send
+// them, so every read gives each description its display tree and its references
+// (readPriorityTrees, readPriorityReferences), on the corpus of production's counts
+// (seedPrioritiesReadCorpus), under each of the two plans a connection runs a statement with: the
+// generic plan and the plan made for its values, each forced on the one connection of the server's
+// pool (newPrioritiesReadServer), which runs with JIT off as production's Cloud SQL does. The
+// corpus's descriptions cite issues, so the full form also pays for resolving them
+// (prioritiesReadReferenceStatements); the summary lists no priority and resolves none.
+// TestThePrioritiesReadResolvesItsDescriptionsReferencesInStatementsPerKind holds that cost to a
+// statement per kind of target however many references.
 //
 // For each form it first holds the answer to the counts the corpus was built to hold
 // (readCorpusAnswerFaults), because a time of a wrong answer shows nothing. Then it times 200
@@ -200,12 +212,13 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 	sources := prioritiesReadSources(t, corpus, served, form, target)
 	fmt.Printf("c-both-forms: shape: form=%s plan=%s statements=%d round_trips=%d event_probes=%.0f%s\n",
 		form.name, served.plan.name, len(statements), roundTrips, probes, sources.shape())
-	wantStatements := priorityBodyStatements
+	wantStatements := priorityBodyStatements + prioritiesReadReferenceStatements
+	wantRoundTrips := priorityReadRoundTrips + prioritiesReadReferenceRoundTrips
 	if form.summary {
-		wantStatements = prioritySummaryStatements
+		wantStatements, wantRoundTrips = prioritySummaryStatements, priorityReadRoundTrips
 	}
-	if len(statements) != wantStatements || roundTrips != priorityReadRoundTrips {
-		t.Errorf("%s sends %d statements in %d round trips, want %d in %d", form.called, len(statements), roundTrips, wantStatements, priorityReadRoundTrips)
+	if len(statements) != wantStatements || roundTrips != wantRoundTrips {
+		t.Errorf("%s sends %d statements in %d round trips, want %d in %d", form.called, len(statements), roundTrips, wantStatements, wantRoundTrips)
 	}
 	if probes != 0 {
 		t.Errorf("%s under %s probes %s %.0f times, want 0 in steady state", form.called, served.plan.called, newestEventIndex, probes)

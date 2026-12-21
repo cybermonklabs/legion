@@ -17,7 +17,7 @@ import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { borderDefault } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import { versionsNewestFirst } from "../artifacts/versions";
 import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";

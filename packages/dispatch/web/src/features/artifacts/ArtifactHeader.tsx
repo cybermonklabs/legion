@@ -38,15 +38,11 @@ import {
 import { FileView } from "./FileView";
 import { formatArtifactBytes } from "./file-words";
 import { artifactVersionUrl } from "./version-address";
+import { versionsNewestFirst } from "./versions";
 
 export function versionLabel(version: Version): string {
   // A version's summary, as its writer gave it: the reading list's `artifact-version-summary`.
   return `Version ${version.number}${version.summary === null ? "" : ` — ${version.summary}`}`;
-}
-
-/** A copy of `versions` ordered latest first, the order every version list and picker shows. */
-export function versionsNewestFirst(versions: readonly Version[] | null): Version[] {
-  return [...(versions ?? [])].sort((left, right) => right.number - left.number);
 }
 
 export function ArtifactHeader({

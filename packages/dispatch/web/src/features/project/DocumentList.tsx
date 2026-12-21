@@ -20,7 +20,6 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
   ArtifactUploadStatus,
@@ -28,6 +27,7 @@ import {
 } from "../artifacts/ArtifactUpload";
 import { CreateDocument } from "../artifacts/CreateDocument";
 import { formatArtifactBytes } from "../artifacts/file-words";
+import { versionsNewestFirst } from "../artifacts/versions";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";

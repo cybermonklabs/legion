@@ -54,13 +54,13 @@ import {
   secondaryButtonText,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
   ArtifactUploadRow,
   CLOSED_ISSUE_UPLOAD_REFUSAL,
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
+import { versionsNewestFirst } from "../artifacts/versions";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { recordShownDocument } from "../kept-edits/kept-rows";
