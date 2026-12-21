@@ -257,7 +257,7 @@ const (
 // queued after them keep theirs whenever the write phase runs, and gives the reads' earlier bound
 // back now, so the transaction's other statements and its lock waits keep theirs.
 func boundWholeVersionIndex(ctx context.Context, tx pgx.Tx) (end func() error, err error) {
-	if underWholeVersionBound(ctx) {
+	if true {
 		return func() error { return nil }, nil
 	}
 	keep := func(setting string) string {
