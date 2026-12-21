@@ -327,13 +327,14 @@ each state, and the first start of a release that appends it publishes one event
 those stored states. None of them is a change anybody made then, so each such event carries
 `quiet: true` in its payload and its envelope, and a session subscribed to the issue's topic is not
 shown it. A check's state of no result (`state: no`, `reason: no_result`) before any CI run of the
-check ended at the head carries `quiet: true` the same way where the head held no state, as each
-check of a push's new head does, or where the check already held a state of no result there: it
-tells a session of no change it can act on. A state of no result that replaces a pass, a fail or
-`unknown`, that follows a CI run that ended proving nothing (`neutral`, `skipped`, `cancelled`),
-or of a check added at a head that already holds states is not quiet, and neither is any other
-state that changes after that start. The stream keeps every one, so a reader that follows each
-issue's check states, such as the Legion daemon, reads them there.
+check ended at the head carries `quiet: true` the same way where the check held no state at the
+head, as each check of a push's new head does and as a check a version of the Verification
+document adds does at each open head, or where the check already held a state of no result there:
+it tells a session of no change it can act on. A state of no result that replaces a pass, a fail
+or `unknown`, or that follows a CI run that ended proving nothing (`neutral`, `skipped`,
+`cancelled`), is not quiet, and neither is any other state that changes after that start. The
+stream keeps every one, so a reader that follows each issue's check states, such as the Legion
+daemon, reads them there.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,

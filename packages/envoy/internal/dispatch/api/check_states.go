@@ -62,12 +62,12 @@ import (
 // every head they hold, none of them a change anybody made then, so the event of a backlog row
 // whose state is still the one stored is quiet (model.CheckStateChangedEventPayload.Quiet) and
 // reaches no follower of the issue as a card. The event of a state of no result before any CI run
-// of its check ended at the head (noResultYet) is quiet too where the head held no state, as each
-// check of a push's new head does, or where the check already held a state of no result there: it
-// tells a follower of no change it can act on. A state of no result that replaces a pass, a fail
-// or unknown, that follows a CI run that ended proving nothing, or of a check added at a head that
-// already holds states is not quiet. A row such a release stores after this process started
-// publishes as any other change.
+// of its check ended at the head (noResultYet) is quiet too where the check held no state at the
+// head, as each check of a push's new head does and as a check a version of the Verification
+// document adds does at each open head, or where the check already held a state of no result
+// there: it tells a follower of no change it can act on. A state of no result that replaces a
+// pass, a fail or unknown, or that follows a CI run that ended proving nothing, is not quiet. A
+// row such a release stores after this process started publishes as any other change.
 //
 // A settle whose row Postgres refuses for good, a check_violation or a data exception (SQLSTATE
 // class 22), would be refused again by every compute of the same data: so it stores nothing,
@@ -1208,9 +1208,9 @@ func noResultYet(state checkStateAt) bool {
 // first. Only the settler writes check_states and check_state_sets, under the issue's lease, so the
 // rows it reads here are the newest published. The event of a row the backlog holds as it is
 // (checkStatesBacklog), whose state the settle still computes, is quiet, and the commit drops the
-// issue from the backlog; so is the event of a state of no result yet (noResultYet) on a head that
-// held no state, or where the check's row already held no result. It answers the events, which
-// the caller publishes once the transaction has committed.
+// issue from the backlog; so is the event of a state of no result yet (noResultYet) where the
+// check held no state at the head, or where its row already held no result. It answers the
+// events, which the caller publishes once the transaction has committed.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
@@ -1259,13 +1259,13 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			// A row no event carried whose state the settle still computes, and that the backlog
 			// holds as it is, is the backlog's: its event tells nobody of a change.
 			backlog := held && row.eventSeq == 0 && row.sameState(state) && c.backlog.heldState(issue, key, row)
-			// A state of no result yet tells nobody of a change on a head that held no state (a
-			// push's new head, a pull request newly credited to the issue), or where the check
-			// already held a state of no result there. One that replaces a pass, a fail or unknown,
-			// that follows a CI run that ended proving nothing, or of a check added at a head that
-			// holds states, is shown.
+			// A state of no result yet tells nobody of a change where the check held no state at
+			// the head (a push's new head, a pull request newly credited to the issue, a check a
+			// version of the Verification document adds), or where it already held a state of no
+			// result there. One that replaces a pass, a fail or unknown, or that follows a CI run
+			// that ended proving nothing, is shown.
 			nothingYet := noResultYet(state) &&
-				(!setHeld || held && row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
+				(!held || row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
 			check, version, answer := state.check, state.version, state.state
 			seq, err := appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,

@@ -2313,11 +2313,12 @@ type CheckStateChangedEventPayload struct {
 	// Quiet marks an event that tells a follower of no change it can act on: a state a release
 	// that withheld check.state_changed stored before this process's settler started, unchanged
 	// since, the backlog the first start of a release that appends the event publishes (api's
-	// checkStatesBacklog); or a state of no result before any CI run of its check ended, on a head
-	// that held no state, such as each check of a push's new head, or after a state of no result
-	// there (api's noResultYet). events.Quiet reads it, so the event wakes nobody and no follower
-	// of the issue is shown it as a card; the stream, the event log and the Legion daemon read it
-	// as every other. Any other change of state never sets it.
+	// checkStatesBacklog); or a state of no result before any CI run of its check ended, where the
+	// check held no state at the head, such as each check of a push's new head or a check a version
+	// of the Verification document adds, or after a state of no result there (api's noResultYet).
+	// events.Quiet reads it, so the event wakes nobody and no follower of the issue is shown it as
+	// a card; the stream, the event log and the Legion daemon read it as every other. Any other
+	// change of state never sets it.
 	Quiet bool `json:"quiet,omitempty"`
 }
 

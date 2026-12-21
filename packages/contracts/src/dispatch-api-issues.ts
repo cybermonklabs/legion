@@ -499,8 +499,8 @@ export const CHECK_CI_CASES_NOT_ENDED = [
  *  reaches no follower of the issue as a card: a state a release that withheld the event stored
  *  before the publishing process started, unchanged since (the backlog the first start of a
  *  release that appends it publishes), or a state `no` for `no_result` before any CI run of its
- *  check ended, on a head that held no state (each check of a push's new head) or after a state
- *  of no result there.
+ *  check ended, where the check held no state at the head (each check of a push's new head, a
+ *  check a version of the Verification document adds) or after a state of no result there.
  *  `fixtures/dispatch-events/check-state-changed.json` holds both forms as Go writes them. */
 export const CheckStateChangedEventPayloadSchema = z
   .strictObject({

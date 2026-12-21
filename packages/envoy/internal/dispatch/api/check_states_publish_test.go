@@ -283,10 +283,10 @@ console.log("parsed " + payloads.length);`)
 // check_states_owe, a check added, a check removed, which publishes the head's new set of checks
 // in the set form, and a read of the record that failed, which publishes unknown for read_failed
 // and leaves one mark for a later read. It fails at a settler that appends no
-// check.state_changed. A state of no result that replaces a fail or a pass, that follows a CI run
-// that ended cancelled, or of a check added at a head that holds states is not quiet, and the first
-// state of a CI run at a new head is: those cases fail at an events.Quiet that reads every state
-// of no result quiet.
+// check.state_changed. A state of no result that replaces a fail or a pass, or that follows a CI
+// run that ended cancelled, is not quiet: those cases fail at an events.Quiet that reads every
+// state of no result quiet. The first state of a CI run at a new head, and the state of no result
+// of a check added at a head that holds states, are quiet: those fail at a settler that shows them.
 func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 	t.Parallel()
 	t.Run("recorded", func(t *testing.T) {
@@ -388,7 +388,22 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		if !slices.Equal(events[0].Payload.Checks, []string{"k1", "k2", "k3"}) {
 			t.Fatalf("k3's event names the checks %v, want [k1 k2 k3]", events[0].Payload.Checks)
 		}
-		wantQuiet(t, "k3 added", events, false)
+		wantQuiet(t, "k3 added", events, true)
+	})
+	t.Run("an added check CI proves, after its run ended cancelled", func(t *testing.T) {
+		t.Parallel()
+		rig := newCheckStatesRig(t, checkStatesTwoChecks)
+		owner, name, _ := strings.Cut(ciJobRepository, "/")
+		rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "cancelled", time.Now().UTC().Format(time.RFC3339))
+		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+		settleOwed(t, rig)
+		rig.upload(t, rig.issue, checkStatesWithCI)
+		events := settleOwed(t, rig)
+		wantEvents(t, "k3 added after its run ended cancelled", events, stateWant{"k3", eachHeadH1, "no", "no_result"})
+		if events[0].Payload.CICase != "cancelled" {
+			t.Fatalf("k3 added at H1 names ci_case %q, want cancelled", events[0].Payload.CICase)
+		}
+		wantQuiet(t, "k3 added after its run ended cancelled", events, false)
 	})
 	t.Run("a removed check", func(t *testing.T) {
 		t.Parallel()
