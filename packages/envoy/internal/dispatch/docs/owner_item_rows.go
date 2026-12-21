@@ -151,10 +151,15 @@ func queueOwnerItems(b *store.WriteBatch, issue string, titles map[string]string
 	if len(titles) == 0 {
 		return
 	}
+	// A check-in may address the block instead of the item ID. Its earlier revisions must
+	// stay stale even if that block ID now refers to a different item.
 	b.Queue("register new plan owner items", `
 		with changed as (
-			insert into plan_owner_items (issue_key, block_id, title, state, updated_at, updated_by)
-			select $1, t.block_id, t.title, 'open', $5, $6
+			insert into plan_owner_items (issue_key, block_id, title, state, revision, updated_at, updated_by)
+			select $1, t.block_id, t.title, 'open', coalesce((
+				select max(prior.revision) from plan_owner_items prior
+				where prior.issue_key = $1 and prior.block_id = t.block_id
+			), 0) + 1, $5, $6
 			from unnest($2::text[], $3::text[]) as t(block_id, title)
 			where not (t.block_id = any(coalesce($4::text[], '{}')))
 				and not exists (

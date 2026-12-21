@@ -283,3 +283,55 @@ func TestPlanCheckInCannotWriteLegionTaskState(t *testing.T) {
 		t.Fatalf("selected-plan probe missed a real selection change: %d %s", got.Code, got.Body)
 	}
 }
+
+func TestAcceptanceReusedBlockRefusesTheFormerItemsRevision(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	issue := createPlainIssue(t, rig.handler, brokerTestProject)
+	const original = ":::plan_task{#review}\nReview the draft.\n:::\n"
+	const replacement = ":::plan_task{#review}\nReview the published report.\n:::\n"
+	createIssueDocument(t, rig.handler, issue, "plan.md", original)
+	base := "/api/v2/issues/" + issue
+	read := func() planItem {
+		t.Helper()
+		got := rig.asPerson(t, http.MethodGet, base+"/items", nil)
+		if got.Code != http.StatusOK {
+			t.Fatalf("read items: %d %s", got.Code, got.Body)
+		}
+		items := decodeBody[issueItems](t, got).Items
+		if len(items) != 1 || items[0].BlockID != "review" || items[0].ItemID == "" {
+			t.Fatalf("did not read the review item: %s", got.Body)
+		}
+		return items[0]
+	}
+	before := read()
+	caller := newBrokerCaller(t)
+	rig.broker.Says("review-session", liveNamedToken(caller.jkt))
+	checkIn := func(key, field, selector string, revision int64, want int) {
+		t.Helper()
+		r := caller.presenting(t, http.MethodPost, base+"/plan-updates", "review-session", map[string]any{
+			"note": "The review passed.", "changes": []map[string]any{{field: selector, "revision": revision,
+				"state": "done", "evidence_url": "https://example.com/old-draft-review"}},
+		})
+		r.Header.Set(contracts.IdempotencyKeyHeader, key)
+		got := rig.serve(r)
+		if got.Code != want {
+			t.Fatalf("%s check-in: got HTTP %d, want %d: %s", key, got.Code, want, got.Body)
+		}
+	}
+	checkIn("initial", "item_id", before.ItemID, before.Revision, http.StatusOK)
+	for _, markdown := range []string{"No review is pending.\n", replacement} {
+		if got := issueDocumentUpload(t, rig.handler, issue, "plan.md", markdown); got.Code != http.StatusCreated {
+			t.Fatalf("write plan: %d %s", got.Code, got.Body)
+		}
+	}
+	after := read()
+	if after.ItemID == before.ItemID || after.State != "open" {
+		t.Fatalf("the fixture did not create distinct open work: %+v", after)
+	}
+	checkIn("old-item", "item_id", before.ItemID, before.Revision, http.StatusConflict)
+	checkIn("old-block", "block_id", before.BlockID, before.Revision, http.StatusConflict)
+	if item := read(); item.ItemID != after.ItemID || item.Revision != after.Revision || item.State != after.State {
+		t.Fatalf("the stale write modified the new item: before=%+v after=%+v", after, item)
+	}
+}
