@@ -949,19 +949,12 @@ const AgentThreadView = memo(function AgentThreadView({
       </QuotableText>
       {/* A session the live list no longer holds takes no message at all, so the thread shows
           what the live view shows and offers no composer, as the Agents page's "Replied, no
-          longer connected" rows do. A build from before the states read answers it as a route it
-          does not serve, which says nothing of the session: the pane says the release is under
-          way instead. */}
-      {agent !== undefined || live.isPending ? null : live.error ===
-        NO_ROUTE_ROLLING_RELEASE_MESSAGE ? (
-        <p className={`mt-2 text-xs ${textMutedOnCanvas}`} role="status">
-          {NO_ROUTE_ROLLING_RELEASE_MESSAGE}
-        </p>
-      ) : (
+          longer connected" rows do. */}
+      {agent === undefined && !live.isPending ? (
         <p className={`mt-2 text-xs ${textMutedOnCanvas}`} data-testid="agent-session-ended">
           {ENDED_SESSION_LINE}
         </p>
-      )}
+      ) : null}
     </>
   );
 });

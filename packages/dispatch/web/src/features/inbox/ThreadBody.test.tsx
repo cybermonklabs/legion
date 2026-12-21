@@ -3003,33 +3003,6 @@ test("a session the live list no longer holds says so and offers no composer", a
   expect(screen.getByTestId("inbox-thread-agent").textContent).toContain("Looked at it.");
 });
 
-// While a release rolls, a build from before the states read answers it as a route it does not
-// serve. That says nothing of the session, so the pane says the release is under way and keeps
-// the thread, never the line of a session the list no longer holds.
-test("a session whose states read an older build does not serve is not called ended", async () => {
-  await warmMarkdownRenderer();
-  restores.push(
-    spyOn(api, "listAgents").mockResolvedValue([session]),
-    spyOn(api, "listAgentStates").mockRejectedValue(notOfferedYetError())
-  );
-  spy("listAgentMessages", [
-    {
-      message: message("message-1", "Have a look at the build"),
-      replies: [
-        message("reply-1", "Looked at it.", {
-          author: { id: "planner", kind: "session" },
-          in_reply_to: "message-1",
-        }),
-      ],
-    } satisfies MessageRead,
-  ]);
-  renderCard(plannerAgentRow());
-
-  await screen.findByText(NO_ROUTE_ROLLING_RELEASE_MESSAGE);
-  expect(screen.queryByTestId("agent-session-ended")).toBeNull();
-  expect(screen.getByTestId("inbox-thread-agent").textContent).toContain("Looked at it.");
-});
-
 test("a listed session that advertises no delivery mode warns above its composer", async () => {
   listed([{ ...session, capabilities: [] }]);
   spy("listAgentMessages", [
