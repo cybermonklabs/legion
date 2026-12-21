@@ -249,6 +249,8 @@ type SettlementClaim struct {
 	Generation uint64 `json:"generation"`
 	ClaimedAt  int64  `json:"claimed_at"`
 	Verify     bool   `json:"verify,omitempty"`
+	// VerificationChanged orders a same-ID terminal update after this claim's settlement.
+	VerificationChanged bool `json:"verification_changed,omitempty"`
 }
 
 // sameHolder reports whether c is the claim of claimID and generation as its holder last wrote
@@ -1769,8 +1771,10 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // passed. It takes no claim away, starts no verify request, keeps SettledHash and publishes no
 // settlement again.
 //
-// A new completed verification run or a changed conclusion also re-arms a settled record
-// without invalidating its verify answer. A running verification check does not delay settlement.
+// A new completed verification run or a changed conclusion re-arms a settled record. On an
+// unsettled record, a new terminal conclusion at the same marked run ID advances the generation.
+// If the current generation has a claim, the advance waits for its publication. This preserves
+// the verification request and lets readers take the new conclusion at the next settlement.
 //
 // A change that moves the CI snapshot, such as replacing an unmarked run with a marked one,
 // re-arms the record (rearm) and clears SettledHash.
@@ -1856,8 +1860,12 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 			rearm(st)
 		} else if held && next.CheckRunID == current.CheckRunID {
 			// A reader can already have the unfinished run at this generation.
-			// Either App setting must give that reader a newer settlement identity.
-			bumpGeneration(st)
+			// Preserve a current claim, then supersede its settlement.
+			if st.Claim != nil && st.Claim.Generation == st.Generation {
+				st.Claim.VerificationChanged = true
+			} else {
+				bumpGeneration(st)
+			}
 		}
 		return true
 	}
@@ -2708,7 +2716,7 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 			} else {
 				state.SettledHash = ""
 			}
-			if settlementWakeRunsChanged(*state, published) {
+			if state.Claim.VerificationChanged || settlementWakeRunsChanged(*state, published) {
 				rearm(state)
 			}
 		}

@@ -33,21 +33,19 @@ import (
 // takes the claim away.
 //
 // The snapshot excludes the stored marks for the merge window, the merge bot and Dispatch
-// verification: a check that depends on CI cannot hold the claim that lets CI finish. The
-// answer publishes the newest runs in the record, including those checks. If one of the
-// window's runs or a new verification conclusion comes after a verified settlement, the
-// listener settles again without another request (resettles). The merge bot's run does not
-// need to wake a waiting merger because it comes after the group passes.
+// verification. If a marked window run or a new verification conclusion arrives after a
+// verified settlement, the listener settles the same snapshot again without another request.
+// A new terminal conclusion at the same marked run ID advances the generation on an unsettled
+// head with no claim of that generation. If a claim already stands, its settlement completes
+// and the listener then re-arms the head at a newer generation without asking again.
+// The merge bot's run does not need to wake a waiting merger because it comes after the group passes.
 //
-// An episode has that one request, however long Dispatch takes to answer it: the loop never writes
-// it again, so no answer is left below a newer request of the same episode. The listener adds no
-// GitHub reads by rewriting a waiting request; Dispatch keeps its own retries after failures and
-// while check suites run. Within a surviving claim ID, Generation, never the snapshot, says the
-// episode still stands: rearm moves it at the first change of the record but a merge window or
-// merge bot run while a claim of that generation is held. A record whose runs or statuses change
-// and come back, even within one millisecond, carries the claim no more, though its snapshot and
-// LastEventAt are what they were. A recreated record can repeat those fields and Generation, but
-// gets a new claim ID.
+// An episode has that one request, however long Dispatch takes to answer it. The listener never
+// rewrites a request of the same episode. Dispatch keeps its own retries after failures and
+// while check suites run. The generation, not just the snapshot, says whether a claim still
+// stands. A record whose runs or statuses change and come back can lose the claim although its
+// snapshot and LastEventAt are what they were. A recreated record can repeat those fields and
+// generation, but gets a new claim ID.
 //
 // A claim that runs out keeps its request. A claim is taken on a record, by ClaimSettlement or by
 // a takeover (TakeOverClaim), and waits on the bucket's request only where that request names the

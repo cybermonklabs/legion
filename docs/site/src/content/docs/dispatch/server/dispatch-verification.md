@@ -31,11 +31,12 @@ The setting does not change the CI snapshot or invalidate its verification.
 An unfinished run with a stored mark stays outside the CI groups and does not hold settlement, even with the list unset.
 When a stored marked run receives a new terminal conclusion, the record advances its generation without changing the snapshot.
 This lets the window pick up the conclusion even if it already read the unfinished run and the listener has not settled the head yet.
+If a settlement claim already stands, the listener lets it publish first and then publishes again at the newer generation without another verification request.
 
 With the list set, a marked run stays in `check_runs` with its conclusion but does not appear in any CI group.
 It cannot hold or fail CI settlement.
 A new completed run or a changed conclusion causes the listener to publish another settlement.
-If the CI snapshot was already verified and did not change, this does not require another verification request.
+If the head was already settled with a verified snapshot and that snapshot did not change, this does not require another verification request.
 
 The Legion daemon reads the marked run's own conclusion for merge readiness, not as a CI failure or cancellation.
 A new conclusion can wake the merger even when GitHub keeps the same run ID.

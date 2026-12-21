@@ -542,6 +542,49 @@ func TestAConclusionUpdateOfAMarkedVerificationRunSettlesAgain(t *testing.T) {
 	}
 }
 
+func TestAMarkedConclusionChangeKeepsTheClaimAndResettles(t *testing.T) {
+	h := claimVerificationHead(t, WithVerificationApps([]string{windowApp}))
+	run := verificationObservation(3, "in_progress", "", "2026-11-22T00:07:00Z", windowApp)
+	h.observe(t, run)
+	h.requireClaimStands(t, h.claimed, h.request, "the unfinished marked run")
+
+	run.Status, run.Conclusion = "completed", "failure"
+	if err := h.s.Record(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	waitHeadCached(t, func(st State) bool { return st.Checks[verificationName].Conclusion == "failure" }, h.s)
+	h.pass()
+	claim := h.claimed.Claim
+	_, held, err := h.s.ClaimStillHeld(verifyRecordKey, claim.Generation, claim.Hash, claim.ID, claim.ClaimedAt, 0, h.fake.Now().UnixMilli(), 0)
+	revision, requested := heldRequest(t, h.s)
+	if err != nil || !held || !requested || revision != h.request {
+		t.Fatalf("original verify claim held = %t (%v), request %d (present %t); want the original claim and request %d", held, err, revision, requested, h.request)
+	}
+	if h.pub.count() != 0 {
+		t.Fatal("the listener settled before Dispatch answered")
+	}
+
+	h.answer(t, h.request, h.ciOK, h.window, run)
+	h.pass()
+	if got := h.pub.count(); got != 1 || h.settlement(t).Generation != claim.Generation {
+		t.Fatalf("after answer: %d settlements; want one at generation %d", got, claim.Generation)
+	}
+	h.pass()
+	if got := h.pub.count(); got != 2 {
+		t.Fatalf("published %d settlements after the next pass, want a second at generation %d", got, claim.Generation+1)
+	}
+	got := h.settlement(t)
+	if got.Generation != claim.Generation+1 || got.Snapshot != claim.Hash ||
+		!slices.Contains(got.CheckRuns, CheckRunRef{Name: verificationName, ID: 3, Conclusion: "failure", AppID: 5341305}) {
+		t.Fatalf("second settlement = %+v; want the concluded run at generation %d on snapshot %s", got, claim.Generation+1, claim.Hash)
+	}
+	h.pass()
+	revision, requested = heldRequest(t, h.s)
+	if requested || h.pub.count() != 2 {
+		t.Fatalf("after re-settlement: request %d (present %t), settlements %d; want no request and still two settlements", revision, requested, h.pub.count())
+	}
+}
+
 func requireVerificationResettlement(t *testing.T, h *windowHead, before State, conclusion string) {
 	t.Helper()
 	if !before.SettledEmitted || before.SettledHash == "" || h.pub.count() != 1 {

@@ -258,6 +258,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 - **CI record fields across releases.**
   Each check keeps optional `app_id`, `merge_window`, `merge_bot` and `verification` fields.
   A settlement claim keeps an optional `id`, and the record keeps an optional `settled_hash` for its last verified settlement.
+  Its optional `verification_changed` bit keeps the newer generation owed until the current claim publishes.
   The writer takes the App from its observation and preserves each stored mark for the same `check_run_id`, including an absent mark.
   A claim keeps its `id` while it stands.
   A changed CI snapshot re-arms the head and clears `settled_hash`.
@@ -268,6 +269,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A marked window run can re-arm a settled head without changing its verified `settled_hash`.
   A marked `merge-bot` run re-arms nothing.
   A new completed run or changed conclusion of a marked `Dispatch verification` run re-arms a settled head and keeps the verified `settled_hash`.
+  On an unsettled head, a new terminal conclusion at the same marked run ID advances the generation without changing the snapshot.
+  If a claim already stands, the listener lets it publish first and uses the next generation for another settlement without a verification request.
   A running marked `Dispatch verification` run does not hold settlement.
   Replacing an unmarked run with a marked one changes the snapshot, re-arms the record and clears `settled_hash` (`cistore.Store.applyCheckRun`).
   Restoring `app_id` alone writes the App without changing the generation, claim, quiet period or settled hash.
