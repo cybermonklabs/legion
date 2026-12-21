@@ -369,6 +369,10 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
     (returnInput st id place why carried true).s.agentWaiters =
       (returnInput st id place why carried).s.agentWaiters := rfl
 
+@[simp] theorem returnInput_marked_lastEffect (st : Stepping) (id : String) (place : Int64) (why : FailedInput)
+    (carried : Handoff) :
+    (returnInput st id place why carried true).s.lastEffect = (returnInput st id place why carried).s.lastEffect := rfl
+
 /-- Go's `returnInputs`: each input of `ids` that is `revocable` (its steps passed: passed, verifying or done, and its
 work is not on main by its own pull request: a merge into another issue's branch is no merge of it, spec v105) and has
 an implementing place returns there (`returnInput`), its owed start carrying `base` with its id and passed head, and

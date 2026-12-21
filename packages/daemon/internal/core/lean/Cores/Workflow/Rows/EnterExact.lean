@@ -2573,6 +2573,11 @@ theorem returnInput_counts (st : Stepping) (id : String) (place : Int64) (why : 
   have o' : out.s.owed.length ≤ ow.length + 1 := o
   exact ⟨grows_trans gL g, by omega, by omega, w⟩
 
+/-- The marked return's starts are the return's: the receipt writes evidence alone (`returnInput_marked_effects`). -/
+theorem returnInput_marked_starts (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
+    (i : String) : starts i (returnInput st id place why carried true) = starts i (returnInput st id place why carried) :=
+  rfl
+
 /-- The Int64 bound of the ids the returns of `n` inputs mint from `st`: LastEffect at or above 0, and room below the
 largest Int64 for `n + 1` times a bound on the ids one return mints (a withdrawal per task owed and per held start,
 its start and its open, below `returnInput_counts`' bound), each return owing one task and holding one start more at
@@ -2598,12 +2603,12 @@ theorem toInt_next (L : Int64) (n : Nat) (h0 : 0 ≤ L.toInt) (h1 : L.toInt + n 
   dsimp only
   split <;> omega
 
-/-- `returnInputs`' loop, one input at a time. -/
+/-- `returnInputs`' loop, one input at a time: the marked return (`returnInput … true`), as the loop makes it. -/
 def returnStep (base : FailedInput) (carried : Handoff) (b : Stepping) (id : String) : Stepping :=
   if ((!revocable (b.s.tasks.getD (taskIndex b.s.tasks id).1 default)) ||
       lastImplementation (b.s.tasks.getD (taskIndex b.s.tasks id).1 default) == 0) = true then b
   else returnInput b id (lastImplementation (b.s.tasks.getD (taskIndex b.s.tasks id).1 default))
-    { base with input := id, head := (b.s.tasks.getD (taskIndex b.s.tasks id).1 default).passedHead } carried
+    { base with input := id, head := (b.s.tasks.getD (taskIndex b.s.tasks id).1 default).passedHead } carried true
 
 theorem returnInputs_foldl (st : Stepping) (ids : List String) (base : FailedInput) (carried : Handoff) :
     returnInputs st ids base carried = ids.foldl (returnStep base carried) st := by
@@ -2810,7 +2815,7 @@ theorem returnInputs_lifted (st : Stepping) (ids : List String) (base : FailedIn
         simpa using this)]
       simp
     have hG : G x a = if ((!revocable X0) || lastImplementation X0 == 0) = true then x
-        else returnInput x a (lastImplementation X0) { base with input := a, head := X0.passedHead } carried := by
+        else returnInput x a (lastImplementation X0) { base with input := a, head := X0.passedHead } carried true := by
       show returnStep base carried x a = _
       unfold returnStep
       rw [hidx, hxX0]
@@ -2874,7 +2879,15 @@ theorem returnInputs_lifted (st : Stepping) (ids : List String) (base : FailedIn
         { base with input := a, head := X0.passedHead } carried j0 hidx
         (by rw [hxlen]; exact hj0) (by rw [hxX0, hX0]) (by rw [hxX0]; exact ha) (by rw [hxX0]; exact hr)
         (by rw [hxX0]; exact hm)
+      -- The loop's step is the marked return; the receipt writes evidence alone, so each fact of the return holds of
+      -- it through the frames (`returnInput_marked_*`), which turn the return's projections into the marked one's.
+      simp only [← returnInput_marked_tasks, ← returnInput_marked_effects, ← returnInput_marked_owed,
+        ← returnInput_marked_agentWaiters, ← returnInput_marked_lastEffect, ← returnInput_marked_starts]
+        at r1 r2 r3 rB rN lG oG wG
+      unfold Grows at gG
+      simp only [← returnInput_marked_effects, ← returnInput_marked_lastEffect] at gG
       rw [← hG] at r1 r2 r3 rB rN gG lG oG wG
+      replace gG : Grows x (G x a) := gG
       simp only [hxX0] at rB rN lG
       have hgo : Goes (done ++ [a]) X0 := ⟨by rw [hX0]; simp, hc'.1, hc'.2⟩
       have hline : X0.line.length ≤ (st.s.tasks.map (·.line.length)).sum := le_sum_map (·.line.length) hX0mem

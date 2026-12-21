@@ -1452,12 +1452,12 @@ theorem approveAttestation_shape (st : Stepping) (t : Task) (row : Row) :
   · rename_i h1 h2
     have hloop : ∀ l : List Attestation, ∀ init : Stepping, EvidenceOnly st init →
         EvidenceOnly st (Id.run (forIn l init fun a st' => pure (ForInStep.yield
-          { st' with s.evidence := putAttestation st'.s.evidence a }))) := by
+          { st' with s.evidence := putAttestation st'.s.evidence (stampFail st'.s.tasks a) }))) := by
       intro l init h0
       refine forIn_invariant l init _ (fun st' => EvidenceOnly st st') h0 ?_
       rintro a st' ⟨he, hs⟩
       refine ⟨he, ?_⟩
-      show ({ st'.s with evidence := putAttestation st'.s.evidence a } : State) = _
+      show ({ st'.s with evidence := putAttestation st'.s.evidence (stampFail st'.s.tasks a) } : State) = _
       rw [hs]
       rfl
     refine bind_forIn_opt (c := (false, st)) (init := (none, []))
