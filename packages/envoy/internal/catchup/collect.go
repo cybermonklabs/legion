@@ -811,9 +811,7 @@ type retirementDating struct {
 // passed reports whether the retirement took effect more than deleteAge before now: by its record
 // where the pass found it; else when the head key's own last message is older than deleteAge; or,
 // once the record is proved gone, when the stream's first sequence is above restored_through + 1, so
-// the latest restore's first sourced record has left by age. A record the pass did not find and
-// did not prove gone may be one a read answered "no message" for, which the first sequence says
-// nothing of. Otherwise the head waits.
+// the latest restore's first sourced record has left by age. Otherwise the head waits.
 func (d retirementDating) passed(now time.Time, deleteAge time.Duration) bool {
 	switch {
 	case !d.record.IsZero():
@@ -825,7 +823,9 @@ func (d retirementDating) passed(now time.Time, deleteAge time.Duration) bool {
 }
 
 // retirementPassed reports whether the retirement in force took effect more than deleteAge ago
-// (retirementDating). It searches the head subject for the retirement's record from the
+// (retirementDating). A read that answers "no message" ends its search only where recordsEnded
+// proves no record after it; otherwise neither reading dates the retirement, and the head waits for
+// a later pass. It searches the head subject for the retirement's record from the
 // registration's pair mapped through ENVOY_NOTIFICATIONS's recovery chain, as the resolver's fourth
 // row maps it, or from sequence 1 when the chain does not reach the pair's registration_stream. A
 // collection record repeats the retirement and dates nothing; it, or any record at or above the
@@ -854,6 +854,9 @@ func (p *collectionPass) retirementPassed(ctx context.Context, conn *bus.Client,
 			return false, err
 		}
 		if !found {
+			if err := recordsEnded(ctx, conn, notifications, subject, from); err != nil {
+				return false, err
+			}
 			break
 		}
 		from = record.seq + 1
@@ -868,6 +871,25 @@ func (p *collectionPass) retirementPassed(ctx context.Context, conn *bus.Client,
 		}
 	}
 	return d.passed(now, p.c.deleteAge), nil
+}
+
+// recordsEnded proves that subject holds no message from from through the last sequence of
+// notifications, ENVOY_NOTIFICATIONS's state read before the search, for a search whose read from
+// from answered "no message", which a load error and a leader that lost its quorum answer too
+// (scanEnded). The stream's identity, read after that proof, must still be notifications's, since a
+// restore between gives its sequences to another stream. Any other answer proves nothing.
+func recordsEnded(ctx context.Context, conn *bus.Client, notifications bus.StreamStatus, subject string, from uint64) error {
+	if err := scanEnded(ctx, conn, bus.Stream, subject, from, notifications.LastSequence); err != nil {
+		return fmt.Errorf("the search for the retirement's record: %w", err)
+	}
+	after, err := conn.StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		return fmt.Errorf("read the state of %s after %s read as none from %d: %w", bus.Stream, subject, from, err)
+	}
+	if after.ID != notifications.ID {
+		return fmt.Errorf("%s read as none from %d under %s, after its search began under %s", subject, from, after.ID, notifications.ID)
+	}
+	return nil
 }
 
 // retirementSearchStart is where the search for the record of a retirement under the registration
@@ -889,8 +911,9 @@ func retirementSearchStart(chain listenerwire.RecoveryChain, reg listenerwire.Ca
 // that answers "no message" below that record fails, since "no message" proves no record absent.
 // Every commit writes the head key, so a head key whose own last message is older than deleteAge
 // holds no commit of that age, and needs no read. A record took effect as a commit by contextstate's
-// reducer: a change's own record, whatever change id the record before it names, never a
-// confirmation, a witness record, a collection record or another record that repeats a change.
+// reducer: the first record of a change identity other than the one in force, which is a
+// confirmation or a witness record where a restore dropped the change's own record, and never a
+// loss mark or a collection record.
 func (p *collectionPass) touched(ctx context.Context, conn *bus.Client, a *collection, now time.Time, keep map[string]bool) error {
 	if now.Sub(a.h.at) > p.c.deleteAge {
 		return nil
