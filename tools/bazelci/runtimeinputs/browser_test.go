@@ -44,7 +44,6 @@ func browserFixture(t *testing.T) (Browser, string) {
 		t.Fatal(err)
 	}
 	return Browser{
-		Lane:             "full",
 		Path:             root + "/tools",
 		Image:            browserImage,
 		ContainerOptions: "--user 1001 --ipc=host --init",
@@ -68,17 +67,6 @@ func browserIdentity(t *testing.T, b Browser) string {
 		t.Fatal(err)
 	}
 	return "images=" + string(imagesJSON) + "\nsettings=" + string(settingsJSON) + "\n"
-}
-
-func TestBrowserServiceIsTheSameOnEveryLane(t *testing.T) {
-	b, _ := browserFixture(t)
-	want := browserIdentity(t, b)
-	for _, lane := range BrowserLanes {
-		b.Lane = lane
-		if got := browserIdentity(t, b); got != want {
-			t.Errorf("lane %s reads other inputs than full:\n%s\nfull:\n%s", lane, got, want)
-		}
-	}
 }
 
 // The web dist, the stacks' binaries, the contracts bundle and the generated API documents are
@@ -148,8 +136,6 @@ func TestBrowserServiceRefusesMissingInputs(t *testing.T) {
 		change func(t *testing.T, b *Browser, root string)
 		want   string
 	}{
-		{"unknown lane", func(t *testing.T, b *Browser, root string) { b.Lane = "nightly" }, `unknown browser lane "nightly"`},
-		{"obsolete lane", func(t *testing.T, b *Browser, root string) { b.Lane = "references" }, `unknown browser lane "references": want full or pull-request`},
 		{"missing tool", func(t *testing.T, b *Browser, root string) { removeFixture(t, root+"/tools/weed") }, "browser runtime tool is missing: weed"},
 		{"missing PostgreSQL server", func(t *testing.T, b *Browser, root string) {
 			b.PostgreSQLBin = root + "/pg/missing"
