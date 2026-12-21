@@ -5042,14 +5042,15 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				}
 			}
 		}
-		// The launch gate reads the claim's row once more right before the start, after every wait
-		// above, and a try it refuses starts nothing and gives its issue pod's start on (admitTry).
-		if admitted, err := m.admitTry(starting, l); !admitted {
+		// The launch gate reads the claim's row once more right before the runtime is asked for the
+		// process, after every wait above and the build of the try's spec (start, gateTry): a try
+		// it refuses starts nothing and gives its issue pod's start on (admitTry).
+		loc, way, specRepository, err := m.start(starting, token, l)
+		if refused := (tryRefused{}); errors.As(err, &refused) {
 			m.awaitsPod = nil
 			m.podStartFailed(hold)
-			return err
+			return refused.err
 		}
-		loc, way, specRepository, err := m.start(starting, token)
 		// The try settles the wait for a pod's round that this launch may retry: a refusal for
 		// that round names the pod again (startWaitsForPodRound), and any other outcome ends the
 		// wait, whether it started a process or failed otherwise.
@@ -5757,7 +5758,7 @@ const (
 // hold could name for another claim's session. A resume by the id runs under the id and under the
 // id the file it finds is named for (holdByID). One another claim holds is refused here, as a
 // launch failure the caller charges, and nothing starts under it.
-func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+func (m *Machine) start(ctx context.Context, token string, l launchTry) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	launched := cmp.Or(m.claim.SessionRun.Profile, m.claim.LaunchProfile, runtime.LegacyRoleProfile)
 	spec, err := m.spawnSpec(ctx, token, false)
 	if err != nil {
@@ -5766,27 +5767,27 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	claude := runtime.Of(spec.Backend) == runtime.BackendClaude
 	switch {
 	case m.claim.SessionFile == "" && m.claim.Session == "":
-		loc, err := m.spawn(ctx, spec)
+		loc, err := m.spawn(ctx, l, spec)
 		return loc, wayNone, spec.Repository, err
 	case m.claim.SessionFile == "" && claude:
-		return m.startFresh(ctx, token, SessionLossClaudeNoFile, nil)
+		return m.startFresh(ctx, token, l, SessionLossClaudeNoFile, nil)
 	case m.claim.SessionFile == "":
-		return m.resumeByID(ctx, token, spec)
+		return m.resumeByID(ctx, token, l, spec)
 	}
 	if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
 		return runtime.Locator{}, wayFile, ghrepo.Repository{}, err
 	}
 	if profile := spec.RoleProfile(); claude && profile != launched {
-		return m.startFresh(ctx, token, SessionLossProfileChanged, nil,
+		return m.startFresh(ctx, token, l, SessionLossProfileChanged, nil,
 			"generation", m.claim.Generation, "sessionProfile", launched, "launchProfile", profile)
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
-	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
+	loc, err := m.resume(ctx, l, spec)
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
-		return m.startFresh(ctx, token, SessionLossGone, err)
+		return m.startFresh(ctx, token, l, SessionLossGone, err)
 	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
-		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
+		return m.startFresh(ctx, token, l, SessionLossResumeDirectoryUnknown, err)
 	}
 	return loc, wayFile, spec.Repository, err
 }
@@ -5820,30 +5821,30 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 // The mark is set only while it is 0, so it names one generation. A try through a pod since
 // replaced by one whose launcher can make the lookup resumes by the id through that launcher and
 // leaves the mark as it is, for that start's registration or a forget to clear.
-func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.SpawnSpec) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+func (m *Machine) resumeByID(ctx context.Context, token string, l launchTry, spec runtime.SpawnSpec) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	if err := m.holdByID(ctx, m.claim.Session); err != nil {
 		return runtime.Locator{}, wayID, ghrepo.Repository{}, err
 	}
 	spec.ResumeSession = m.claim.Session
-	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
+	loc, err := m.resume(ctx, l, spec)
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
-		return m.startFresh(ctx, token, SessionLossGone, err)
+		return m.startFresh(ctx, token, l, SessionLossGone, err)
 	case errors.Is(err, runtime.ErrResumeDirectoryUnknown):
-		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
+		return m.startFresh(ctx, token, l, SessionLossResumeDirectoryUnknown, err)
 	case !errors.Is(err, runtime.ErrSessionLookupUnavailable):
 		return loc, wayID, spec.Repository, err
 	case m.claim.AgentResumeGeneration != 0:
-		return m.startFresh(ctx, token, SessionLossNotResumedByID, err)
+		return m.startFresh(ctx, token, l, SessionLossNotResumedByID, err)
 	}
 	spec, err = m.spawnSpec(ctx, token, true)
 	if err != nil {
 		return runtime.Locator{}, wayAgentLookup, ghrepo.Repository{}, err
 	}
 	spec.ResumeSession, spec.ResumeByAgent = m.claim.Session, true
-	loc, err = m.deps.Runtime.Resume(ctx, m.previous, spec)
+	loc, err = m.resume(ctx, l, spec)
 	if errors.Is(err, runtime.ErrResumeDirectoryUnknown) {
-		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
+		return m.startFresh(ctx, token, l, SessionLossResumeDirectoryUnknown, err)
 	}
 	if err != nil {
 		return loc, wayAgentLookup, spec.Repository, err
@@ -5998,7 +5999,7 @@ var errForgetUnwritten = errors.New("the forget of a session another role profil
 // be gone then: a restart, or a rebuild after a refused locator write, would otherwise resume the
 // old profile's Claude Code transcript as a session of the new profile. A forget whose write did
 // not land starts nothing (errForgetUnwritten); its try ends as a try whose own write failed.
-func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+func (m *Machine) startFresh(ctx context.Context, token string, l launchTry, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	line, kept := forgetLine(cause), ""
 	fields = append([]any{"session", m.claim.Session, "sessionFile", m.claim.SessionFile}, fields...)
 	if answer != nil {
@@ -6021,7 +6022,7 @@ func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLos
 	if err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
 	}
-	loc, err := m.spawn(ctx, spec)
+	loc, err := m.spawn(ctx, l, spec)
 	return loc, wayNone, spec.Repository, err
 }
 
@@ -6111,10 +6112,23 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 
 // spawn starts a fresh agent for this launch, and so a session of its own: from here an answer of
 // an earlier launch answered a session the claim no longer has (sessionFrom), where a resume keeps
-// the session, and the answers of its earlier launches with it.
-func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+// the session, and the answers of its earlier launches with it. The launch gate is asked first
+// (gateTry), and a try it refuses spawns nothing.
+func (m *Machine) spawn(ctx context.Context, l launchTry, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := m.gateTry(ctx, l); err != nil {
+		return runtime.Locator{}, err
+	}
 	m.sessionFrom = m.claim.Generation
 	return m.deps.Runtime.Spawn(ctx, spec)
+}
+
+// resume has the runtime resume spec's session over the process this launch let go (previous),
+// once the launch gate admits the try (gateTry); a try it refuses resumes nothing.
+func (m *Machine) resume(ctx context.Context, l launchTry, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := m.gateTry(ctx, l); err != nil {
+		return runtime.Locator{}, err
+	}
+	return m.deps.Runtime.Resume(ctx, m.previous, spec)
 }
 
 // stopPrevious stops the process letGo moved into previous when a launch fails, when a try of it

@@ -49,10 +49,11 @@ type launchFrom struct {
 	startRow int64
 }
 
-// admitTry is the launch gate: every try of every launch passes it right before it starts its
-// process (launchTries, start), after the try's write, its backoff, the project's pause, its issue
-// pod's gate or that gate's grant, and the stop of the process it replaces. It reads the claim's
-// row once (Store.AdmitTry, on the claim-write bound) and lets the try start only where:
+// admitTry is the launch gate: every try of every launch passes it right before the runtime is
+// asked to start the try's process (gateTry, from spawn and resume), after the try's write, its
+// backoff, the project's pause, its issue pod's gate or that gate's grant, the stop of the process
+// it replaces, the build of its spec, and the hold of the names its session runs under. It reads
+// the claim's row once (Store.AdmitTry, on the claim-write bound) and lets the try start only where:
 //
 //   - the row is still launching at the try's generation: an end the store holds since the try was
 //     written, a stop during a pod-grant wait among them, leaves the row queued. Every origin is
@@ -118,4 +119,29 @@ func (m *Machine) tryUnread(starting context.Context, l launchTry, line string, 
 		m.relaunchAtProbe(l)
 	}
 	return storeUnanswered{err}
+}
+
+// tryRefused is a try the launch gate refused where the runtime was to be asked for its process
+// (gateTry): it started nothing, and err is the gate's answer, which launchTries answers.
+type tryRefused struct{ err error }
+
+func (r tryRefused) Error() string {
+	if r.err == nil {
+		return "the launch gate refused the try; it started nothing"
+	}
+	return r.err.Error()
+}
+
+func (r tryRefused) Unwrap() error { return r.err }
+
+// gateTry is the launch gate's read right before the runtime is asked to start the try's process
+// (spawn, resume): nil where the try may start, and tryRefused where it may not (admitTry). A
+// write that lands after this read, a move of the issue out of the workflow among them, is not
+// seen by it: the try starts its process, and the end that move writes (end_session) reaches the
+// claim behind it and stops that process (endSession).
+func (m *Machine) gateTry(ctx context.Context, l launchTry) error {
+	if ok, err := m.admitTry(ctx, l); !ok {
+		return tryRefused{err}
+	}
+	return nil
 }
