@@ -1071,6 +1071,7 @@ var identifierTreeOwnerGenerated = []identifierTreeGenerated{
 	{Column: "merge_bot_staging_pushes.sent_at", Kind: identifierTreeGeneratedTime, Source: "now() of a staging push's send (mergebot/mergebotstore/staging.go:251)"},
 	{Column: "merge_bot_staging_pushes.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of a staging push's completion (mergebot/mergebotstore/staging_completion.go:18)"},
 	{Column: "merge_bot_stagings.tested_at", Kind: identifierTreeGeneratedTime, Source: "now() of a staging's verdict (mergebot/mergebotstore/staging.go:305)"},
+	{Column: "merge_bot_staging_left.told_at", Kind: identifierTreeGeneratedTime, Source: "merge_bot_tells.told_at, now() of the tell, which the trigger merge_bot_mark_notice_told copies onto the departure (store/migrations/20261212234348_merge_bot_pending_walk_and_told_markers.up.sql:34)"},
 	{Column: "merge_bot_run_causes.at", Kind: identifierTreeGeneratedTime, Source: "now() of InFlightStaging's read (mergebot/mergebotstore/staging.go:26), the staging step's database clock (mergebot/staging.go:115) that a red run's cause takes as RunCause.At (mergebot/staging.go:552)"},
 	{Column: "merge_bot_stagings.ended_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a staging's end (mergebot/mergebotstore/discard.go:35, landing.go)"},
 	{Column: "merge_bot_stagings.discarded_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a staging's discard (mergebot/mergebotstore/discard.go:47)"},
@@ -1132,8 +1133,34 @@ func identifierTreeOwnerConfig(test string, b, h identifierTreeSide) identifierT
 		cfg.TakeOut = identifierTreeGuardWrite(1, b, h)
 	case strings.HasSuffix(test, identifierTreeGuardSkipRow):
 		cfg.TakeOut = identifierTreeGuardWrite(0, b, h)
+	case strings.HasSuffix(test, identifierTreeRefusalGuardTest):
+		cfg.Generated = slices.Concat(identifierTreeOwnerGenerated, identifierTreeRefusalGuardMigrationGenerated)
 	}
 	return cfg
+}
+
+// identifierTreeRefusalGuardMigrationGenerated are the time and transaction-id columns that the
+// RefuseMerge tree test's own migrations write. That test runs the migrations itself, through the
+// last one before 20261221010251 from a template its binary makes and the rest in the test, around
+// the refusal it seeds between the two, and opens its run window after them, so each value they
+// wrote was minted at or before the window opened, at a time that differs between B's run and H's.
+// Every other column of those rows compares by value; an ordinary owner test clones the shared
+// template both trees' runs clone, and takes no such binding.
+var identifierTreeRefusalGuardMigrationGenerated = []identifierTreeGenerated{
+	{Column: "schema_migrations.applied_at", Kind: identifierTreeGeneratedTemplateTime, Source: "now() of each migration the test's database ran before its run window opened"},
+	{Column: "graph_tuples.at", Kind: identifierTreeGeneratedTemplateTime, Source: "the graph tuple a migration of the test's database wrote before its run window opened"},
+	{Column: "graph_nodes.made_at", Kind: identifierTreeGeneratedTemplateTime, Source: "the graph node a migration of the test's database wrote before its run window opened"},
+	{Column: "issue_resolved_fill.completed_at", Kind: identifierTreeGeneratedTemplateTime, Source: "the end of the fill a migration of the test's database ran before its run window opened"},
+	{Column: "priority_members_fields_fill.completed_at", Kind: identifierTreeGeneratedTemplateTime, Source: "the end of the fill a migration of the test's database ran before its run window opened"},
+	{Column: "priority_members_fill.completed_at", Kind: identifierTreeGeneratedTemplateTime, Source: "the end of the fill a migration of the test's database ran before its run window opened"},
+	{Column: "priority_members_order_fill.completed_at", Kind: identifierTreeGeneratedTemplateTime, Source: "the end of the fill a migration of the test's database ran before its run window opened"},
+	{Column: "search_items_fill.completed_at", Kind: identifierTreeGeneratedTemplateTime, Source: "the end of the fill a migration of the test's database ran before its run window opened"},
+	{Column: "meaning_vectors_fill.progress_at", Kind: identifierTreeGeneratedTemplateTime, Source: "the fill's progress a migration of the test's database recorded before its run window opened"},
+	{Column: "embeddings_rate_limit.last_refill_at", Kind: identifierTreeGeneratedTemplateTime, Source: "now() of the rate limit's row a migration of the test's database wrote before its run window opened"},
+	{Column: "issue_resolved_fill.migration_xid", Kind: identifierTreeGeneratedID, Source: "the transaction id of the migration of the test's database that started the fill, before its run window opened"},
+	{Column: "priority_members_fields_fill.migration_xid", Kind: identifierTreeGeneratedID, Source: "the transaction id of the migration of the test's database that started the fill, before its run window opened"},
+	{Column: "priority_members_fill.migration_xid", Kind: identifierTreeGeneratedID, Source: "the transaction id of the migration of the test's database that started the fill, before its run window opened"},
+	{Column: "priority_members_order_fill.migration_xid", Kind: identifierTreeGeneratedID, Source: "the transaction id of the migration of the test's database that started the fill, before its run window opened"},
 }
 
 // identifierTreeSearchInputs checks search_coverage_issues.inputs, which
@@ -1267,10 +1294,13 @@ func identifierTreeRefusalGuard(b, h identifierTreeSide) func(table, leftKey str
 }
 
 // identifierTreeRefusalGuardRow holds a journal row's pair to the rule's outcome, from bCalls and
-// hCalls, each side's calls on the row in order: each side made the same calls, every guarded
-// call answered on B that the row cannot record it and on H nil, all of them with one stored
-// refusal, kind and reason; B's row holds the stored refusal and kind, and H's the reason with
-// each lone CR a line feed and the kind.
+// hCalls, each side's calls on the row in order. Each side made the same calls. A guarded call the
+// two sides answered alike made no difference and compares as recorded; at least one guarded call
+// was answered otherwise, and each such call answered on B that the row cannot record it and on H
+// nil, all of them with one stored refusal, kind and reason. B's row holds that stored refusal and
+// kind, and H's the call's reason with each lone CR a line feed and the call's kind. A later call
+// of another kind on a row whose kind was empty is guarded too, and H refuses it as B does, since
+// its first call set the kind.
 func identifierTreeRefusalGuardRow(bCalls, hCalls []identifierTreeRefusalCall, left, right map[string]any) error {
 	if len(bCalls) != len(hCalls) {
 		return fmt.Errorf("B made %d calls on the row and H %d", len(bCalls), len(hCalls))
@@ -1281,17 +1311,20 @@ func identifierTreeRefusalGuardRow(bCalls, hCalls []identifierTreeRefusalCall, l
 		if call.storedReason != other.storedReason || call.storedKind != other.storedKind || call.kind != other.kind || call.reason != other.reason {
 			return fmt.Errorf("call %d on the row differs: B %+v, H %+v", i+1, call, other)
 		}
-		if !call.guarded() {
+		if !call.guarded() || call.answer == other.answer {
 			continue
+		}
+		if want := identifierTreeCannotRecord(call.merge); call.answer != want || other.answer != "" {
+			return fmt.Errorf("guarded call %d answers %q on B and %q on H; the rule takes B's %q against H's nil", i+1, call.answer, other.answer, want)
 		}
 		if first == nil {
 			first = &bCalls[i]
 		} else if call.storedReason != first.storedReason || call.storedKind != first.storedKind || call.kind != first.kind || call.reason != first.reason {
 			return fmt.Errorf("the row's guarded calls %+v and %+v differ", *first, call)
 		}
-		if want := identifierTreeCannotRecord(call.merge); call.answer != want || other.answer != "" {
-			return fmt.Errorf("guarded call %d answers %q on B and %q on H; the rule takes B's %q against H's nil", i+1, call.answer, other.answer, want)
-		}
+	}
+	if first == nil {
+		return fmt.Errorf("no guarded call on the row was answered otherwise on B than on H")
 	}
 	if left["refused_reason"] != first.storedReason || left["refused_kind"] != first.storedKind {
 		return fmt.Errorf("B's row holds the refusal %q of kind %q, not the stored %q of kind %q", left["refused_reason"], left["refused_kind"], first.storedReason, first.storedKind)
@@ -1460,6 +1493,14 @@ var identifierTreeControls = []identifierTreeControl{
 		apply: identifierTreeGuardedRowChanged},
 	{name: "a call whose reason differs from the stored one beyond its line endings", want: ".refused_kind value mismatch", only: identifierTreeRefusalGuardTest,
 		apply: identifierTreeUnguardedCalls},
+	// The tell's time on a departure, merge_bot_staging_left.told_at, out of H's run window, on H's
+	// departure alone, or on a second departure of H's; and a time the RefuseMerge tree test's own
+	// migrations wrote moved into H's run window.
+	{name: "a departure's told_at outside H's run window", want: ".told_at generated times", apply: identifierTreeToldAtOutsideWindow},
+	{name: "a departure told on H alone", want: ".told_at", apply: identifierTreeToldOnHAlone},
+	{name: "a second told departure on H", want: "table:merge_bot_staging_left[", apply: identifierTreeSecondToldDeparture},
+	{name: "a time the test's own migrations wrote inside H's run window", want: ".applied_at generated times", only: identifierTreeRefusalGuardTest,
+		apply: identifierTreeMigrationTimeInsideWindow},
 }
 
 // identifierTreeLastVersion is the facts_versions row of the highest sequence among rows.
@@ -1779,6 +1820,68 @@ func identifierTreeUnguardedCalls(b, h *identifierTreeSide) bool {
 	return changed == 2
 }
 
+// identifierTreeToldAtOutsideWindow moves the told_at of a departure of H's that holds one to an
+// hour before H's run window.
+func identifierTreeToldAtOutsideWindow(_, h *identifierTreeSide) bool {
+	before := h.Dump.WindowStart.Add(-time.Hour).Format(time.RFC3339Nano)
+	return identifierTreeEditRows(h, "merge_bot_staging_left", func(rows []map[string]any) ([]map[string]any, bool) {
+		for _, row := range rows {
+			if _, ok := row["told_at"].(string); ok {
+				row["told_at"] = before
+				return rows, true
+			}
+		}
+		return rows, false
+	})
+}
+
+// identifierTreeToldOnHAlone takes the told_at off a departure of B's that holds one, so H's same
+// departure alone was told.
+func identifierTreeToldOnHAlone(b, _ *identifierTreeSide) bool {
+	return identifierTreeEditRows(b, "merge_bot_staging_left", func(rows []map[string]any) ([]map[string]any, bool) {
+		for _, row := range rows {
+			if _, ok := row["told_at"].(string); ok {
+				row["told_at"] = nil
+				return rows, true
+			}
+		}
+		return rows, false
+	})
+}
+
+// identifierTreeSecondToldDeparture gives H a copy of one of its told departures, of another pull
+// request, so H told one departure more than B.
+func identifierTreeSecondToldDeparture(_, h *identifierTreeSide) bool {
+	return identifierTreeEditRows(h, "merge_bot_staging_left", func(rows []map[string]any) ([]map[string]any, bool) {
+		for _, row := range rows {
+			if _, ok := row["told_at"].(string); !ok {
+				continue
+			}
+			number, err := strconv.ParseInt(identifierTreeScalar(row["number"]), 10, 64)
+			if err != nil {
+				return rows, false
+			}
+			second := maps.Clone(row)
+			second["number"] = json.Number(strconv.FormatInt(number+100, 10))
+			return append(rows, second), true
+		}
+		return rows, false
+	})
+}
+
+// identifierTreeMigrationTimeInsideWindow moves the applied_at of a migration H's database ran to
+// a second after H's run window opened.
+func identifierTreeMigrationTimeInsideWindow(_, h *identifierTreeSide) bool {
+	inside := h.Dump.WindowStart.Add(time.Second).Format(time.RFC3339Nano)
+	return identifierTreeEditRows(h, "schema_migrations", func(rows []map[string]any) ([]map[string]any, bool) {
+		if len(rows) == 0 {
+			return rows, false
+		}
+		rows[len(rows)-1]["applied_at"] = inside
+		return rows, true
+	})
+}
+
 // identifierTreeSyntheticMergeJournal names the synthetic pair of the merge journal: a merge the
 // bot refused and posted the failure of, and a stack of two layers it confirmed, each time minted
 // in its own side's run.
@@ -1962,16 +2065,36 @@ func identifierTreeSyntheticPairs(t *testing.T) map[string][2]identifierTreeSide
 			Role: role,
 			Dump: dump(role, map[string]storetest.DatabaseTable{
 				"merge_bot_merges": table([]string{"id"},
-					map[string]storetest.DatabaseColumn{"id": {Type: "bigint", Identity: "a"}, "action": text, "refused_kind": text, "refused_reason": text, "refused_at": timestamptz},
-					map[string]any{"id": 1, "action": "success_posted", "refused_kind": kind, "refused_reason": reason, "refused_at": nil},
-					map[string]any{"id": 2, "action": "success_posted", "refused_kind": mergebot.RefusedByGitHub, "refused_reason": given, "refused_at": nil},
+					map[string]storetest.DatabaseColumn{"id": {Type: "bigint", Identity: "a"}, "action": text, "refused_kind": text, "refused_reason": text,
+						"refused_at": timestamptz, "layers": jsonb},
+					map[string]any{"id": 1, "action": "success_posted", "refused_kind": kind, "refused_reason": reason, "refused_at": nil,
+						"layers": []any{map[string]any{"number": 1, "head": "head-1", "commit": ""}}},
+					map[string]any{"id": 2, "action": "success_posted", "refused_kind": mergebot.RefusedByGitHub, "refused_reason": given, "refused_at": nil,
+						"layers": []any{map[string]any{"number": 2, "head": "head-2", "commit": ""}}},
 				),
 				identifierTreeRefusalCalls: table([]string{"call"},
 					map[string]storetest.DatabaseColumn{"call": {Type: "bigint", Identity: "a"}, "merge_id": {Type: "bigint", References: "merge_bot_merges.id"},
 						"stored_reason": text, "stored_kind": text, "kind": text, "reason": text, "answer": text},
 					call(1, 1, "", mergebot.RefusedByGitHub, retry, answer),
 					call(2, 1, "", mergebot.RefusedByGitHub, retry, answer),
-					call(3, 2, mergebot.RefusedByGitHub, mergebot.RefusedByGitHub, stored, ""),
+					call(3, 1, "", mergebot.RefusedStackMergeFailed, retry, identifierTreeCannotRecord("1")),
+					call(4, 2, mergebot.RefusedByGitHub, mergebot.RefusedByGitHub, stored, ""),
+				),
+				"schema_migrations": table([]string{"version"},
+					map[string]storetest.DatabaseColumn{"version": bigint, "applied_at": {Type: "timestamp with time zone", Default: "now()"}, "name": text},
+					map[string]any{"version": 20261221001222, "applied_at": at(role, -time.Minute), "name": "20261221001222_meaning_vectors_fill_progress_at.up.sql"},
+				),
+			}),
+		}
+	}
+
+	departureTell := func(role string) identifierTreeSide {
+		return identifierTreeSide{
+			Role: role,
+			Dump: dump(role, map[string]storetest.DatabaseTable{
+				"merge_bot_staging_left": table([]string{"repo", "number"},
+					map[string]storetest.DatabaseColumn{"repo": text, "number": bigint, "test": text, "told_at": timestamptz},
+					map[string]any{"repo": "acme/widgets", "number": 1, "test": "#1's merge squash-1-of-1 is not one commit on base", "told_at": at(role, 2*time.Minute)},
 				),
 			}),
 		}
@@ -1982,5 +2105,6 @@ func identifierTreeSyntheticPairs(t *testing.T) map[string][2]identifierTreeSide
 		"synthetic/TestWindowReconcileRecordsAndLogsEachUnreadCause" + identifierTreeGuardSkipRow: {guardRow("B"), guardRow("H")},
 		identifierTreeSyntheticMergeJournal: {mergeJournal("B"), mergeJournal("H")},
 		identifierTreeSyntheticRefusalGuard: {refusalGuard("B"), refusalGuard("H")},
+		"synthetic/departure-tell":          {departureTell("B"), departureTell("H")},
 	}
 }
