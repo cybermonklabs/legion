@@ -2468,6 +2468,21 @@ class SelectionSnapshot(unittest.TestCase):
         self.assertEqual(sorted(set(snapshot["not_selected"]) & {"//a:external_test", *IMAGE}),
                          sorted(["//a:external_test", *IMAGE]))
 
+    def test_staging_push_snapshot_includes_group_only_tests(self):
+        graph = Graph()
+        result = graph.run(["select", "--route", "group", "--base", graph.base, "--out", str(graph.out)],
+                           event="push", ref="refs/heads/automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1",
+                           extra=self.PRODUCER)
+        self.assertEqual(result.returncode, 0, graph.stderr)
+        snapshots = self.snapshot(graph)
+        self.assertEqual(len(snapshots or []), 1, "a staging push must write one selection snapshot")
+        snapshot = snapshots[0]
+        self.assertEqual((snapshot["tested_tree"], snapshot["base"]), (SHA, graph.base))
+        self.assertIn("//a:external_test", snapshot["reached"])
+        self.assertNotIn("//a:external_test", snapshot["not_selected"])
+        self.assertNotIn("//a:graph_audit_test", snapshot["reached"])
+        self.assertIn("//a:graph_audit_test", snapshot["not_selected"])
+
     def test_no_snapshot_off_a_pull_request_or_with_nothing_selected_or_no_check_run(self):
         for name, kwargs in (
                 ("group", {"route": "group", "event": "merge_group", "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),

@@ -1,6 +1,7 @@
 package cireports
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
@@ -53,5 +54,43 @@ func TestStateAtNamesTheDecidingReport(t *testing.T) {
 	}
 	if !answer.RecordedAt.Equal(newerAt) {
 		t.Fatalf("the answer was recorded at %s, want the deciding report's %s (the older report's is %s)", answer.RecordedAt, newerAt, olderAt)
+	}
+}
+
+func TestEvidenceAtKeepsTheStagingReportMembers(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const label = "//x:y"
+	const memberList = `[{"number":30,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"number":12,"head":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]`
+	report := targetReport(widgets, headCommit, 201, "staging", "", label)
+	selection := selectionHeader(widgets, headCommit, "", 202)
+	for _, header := range []*citarget.Header{&report.Header, &selection} {
+		if err := json.Unmarshal([]byte(`{"members":`+memberList+`}`), header); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appended(t, database, report)
+	selected(t, database, selection, baseCommit, []citarget.SelectedTarget{{Label: label, Selected: true, Tags: []string{}}})
+	evidence, _, err := EvidenceAt(t.Context(), database.Pool, widgets, headCommit, label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evidence.Reports) != 1 || len(evidence.Selections) != 1 {
+		t.Fatalf("read %d reports and %d selections, want one of each", len(evidence.Reports), len(evidence.Selections))
+	}
+	for _, row := range []any{evidence.Reports[0], evidence.Selections[0]} {
+		body, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Members json.RawMessage `json:"members"`
+		}
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatal(err)
+		}
+		if string(got.Members) != memberList {
+			t.Errorf("%T members = %s, want %s", row, got.Members, memberList)
+		}
 	}
 }
