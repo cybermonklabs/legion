@@ -73,6 +73,7 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 // answered beside it, so no return here has to carry the heads or keep a fact out of a failed read.
 func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock) (mergebot.IssueResults, error) {
 	var applicable []string
+	var stale *mergebot.StaleHead
 	known := false
 	if slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool { return check.When == docs.CheckWhenBeforeMerge }) {
 		heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{})
@@ -90,6 +91,9 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		}
 		row := heads[index]
 		known = row.Open && strings.EqualFold(row.HeadSHA, head)
+		if !known {
+			stale = &mergebot.StaleHead{Stored: row.HeadSHA, Asked: head}
+		}
 		applicable = checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks(atHead)), row.Repo, row.HeadRef)
 	}
 	required, passed, err := g.acceptanceAt(ctx, issueKey, head, repo, base)
@@ -97,6 +101,9 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		return mergebot.IssueResults{}, err
 	}
 	results := gateResultsOf(atHead, applicable, known)
+	if len(results.Failing) > 0 {
+		results.StaleHead = stale
+	}
 	results.AcceptanceRequired, results.AcceptancePassed = required, passed
 	return results, nil
 }
@@ -186,7 +193,9 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 // commit, a read that failed, a run the window's snapshot cannot decide, a run that has not
 // finished (not_completed) and a head the gate read no run at (not_derived_at, no_head) are no
 // part of it. A head that is not the pull request's stored open head fails every applicable check
-// and marks none: a stale head is no missing result.
+// and marks none: a stale head is no missing result. A check whose `ci_repo` Dispatch cannot read
+// is no part of it either, since the one applicability rule holds it failed at every pull request
+// until it is fixed: UnreadableCIRepo names it with that value.
 func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool) mergebot.IssueResults {
 	results := mergebot.IssueResults{Read: true}
 	interim := !slices.ContainsFunc(atHead, namesBranches)
@@ -204,7 +213,11 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		}
 		if answer != model.PassStandsYes {
 			results.Failing = append(results.Failing, check.BlockID)
-			if interim && answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult &&
+			_, readable := checkapply.RepoScope(check.CIRepo)
+			if !readable {
+				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
+			}
+			if interim && readable && answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult &&
 				(check.CI == nil || check.CI.Case == ciCaseAbsent) {
 				results.NoBranchNoResult = append(results.NoBranchNoResult, check.BlockID)
 			}

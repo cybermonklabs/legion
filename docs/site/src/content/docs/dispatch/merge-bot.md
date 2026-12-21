@@ -171,9 +171,10 @@ check that names no branch keeps no pull request out where its answer at the hea
 and either CI proves no part of it or the CI read of it at the head is the case `absent`. This is
 the owner's interim of INFRA-7964, until checks name their branches. A fail at the head, a pass
 and a fail at one commit, a read that failed, a CI run that has not finished, a run the window's
-snapshot cannot decide, and a head at which Dispatch read no run of the check still keep the pull
-request out. The interim ends for an issue once any of its checks names branches. The results
-routes still answer such a check.
+snapshot cannot decide, a head at which Dispatch read no run of the check, a head that is not the
+pull request's stored open head, and a check whose `ci_repo` Dispatch cannot read as `owner/repo`
+still keep the pull request out. The interim ends for an issue once any of its checks names
+branches. The results routes still answer such a check.
 
 In stage and land mode the issue's design gate is a readiness fact as well, until main's ruleset
 requires `Legion verification`: that check carries the gate once it is required, and the bot then
@@ -213,7 +214,11 @@ The bot requires at a pull request only the checks that apply to it. It takes th
 branch from the issue's stored pull request heads, with no read of GitHub: a check that names
 branches applies to the pull requests on them, and one that names none to the pull requests on
 branches no check names. A pull request Dispatch holds no head of is left out as its results not
-read, and a head that is not the pull request's stored open head fails every check that applies to it.
+read, and a head that is not the pull request's stored open head fails every check that applies to it, and the interim waives none of them.
+Where the answer names such a head, or a check whose `ci_repo` Dispatch cannot read, the bot logs
+`dispatch: merge bot: the issue's results fail checks no result can pass` with `stored_head` and
+`asked_head`, or `unreadable_ci_repo` as the check's id and its value, since the group's record
+keeps reason codes alone.
 The routes, `?at=` included, read check runs from GitHub.
 
 Each step that read results for the window's judgements logs

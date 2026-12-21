@@ -39,6 +39,12 @@ const LegionVerificationCheck = "Legion verification"
 // DesignGateNotOpen is the stage- and land-mode design gate read before those results
 // (Bot.readIssue): set, it leaves the results unread. A gate read that fails does not set it:
 // readIssue answers the read's error instead.
+// StaleHead and UnreadableCIRepo say why the gate fails a check no result could pass, so the bot's
+// log names what an operator fixes (Bot.readIssue); no readiness rule reads them, and the interim
+// waives none of the checks they fail. StaleHead is set where the bot asked at a head that is not
+// the pull request's stored open head and a check applies there: every applicable check fails.
+// UnreadableCIRepo names each applicable check whose `ci_repo` Dispatch cannot read as
+// owner/repo, with the value it holds: such a check fails at every pull request.
 type IssueResults struct {
 	Read               bool
 	AcceptanceRequired bool
@@ -47,6 +53,19 @@ type IssueResults struct {
 	NoBranchNoResult   []string
 	CIHeads            int
 	DesignGateNotOpen  bool
+	StaleHead          *StaleHead
+	UnreadableCIRepo   []UnreadableCIRepo
+}
+
+// StaleHead is the pull request's head Dispatch stores (Stored) beside the head the bot asked at
+// (Asked), where they differ or the stored pull request is no longer open.
+type StaleHead struct {
+	Stored, Asked string
+}
+
+// UnreadableCIRepo is a check, by its block id, and the `ci_repo` value Dispatch cannot read.
+type UnreadableCIRepo struct {
+	Check, Value string
 }
 
 // Readiness is Ready's answer: whether the bot takes the pull request into a group, and, where it
