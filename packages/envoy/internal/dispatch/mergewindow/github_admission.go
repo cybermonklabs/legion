@@ -3,23 +3,21 @@ package mergewindow
 import (
 	"fmt"
 	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 // AdmissionProducer is the check the caller will publish after admission. App identifies
 // that producer, not the App that reads the pull request. No source is exempt when App is zero.
 type AdmissionProducer struct {
-	App int64
-	Bot bool
+	App   int64
+	Check string
+	Bot   bool
 }
 
 func (p AdmissionProducer) ownsName(name string) bool {
-	if p.App <= 0 {
-		return false
-	}
-	if p.Bot {
-		return name == BotCheckRunName
-	}
-	return name == CheckRunName || name == OrderCheckRunName
+	return p.App > 0 && p.Check != "" && name == p.Check
 }
 
 // WindowReadiness applies the GitHub rule without withdrawing a confirmed queue entry.
@@ -179,8 +177,8 @@ func gitHubCheckRefusal(check GitHubCheckEvidence) string {
 	if check.State != "COMPLETED" {
 		return "is still running"
 	}
-	switch check.Conclusion {
-	case "SUCCESS", "SKIPPED", "NEUTRAL":
+	switch cievidence.Conclusion(strings.ToLower(check.Conclusion)).Class() {
+	case cievidence.ClassPass, cievidence.ClassNoResult:
 		return ""
 	default:
 		return "has no passing run"

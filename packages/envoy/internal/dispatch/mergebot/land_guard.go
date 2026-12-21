@@ -1,10 +1,6 @@
 package mergebot
 
-import (
-	"slices"
-
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 
 // MergeBotApp is the GitHub App Dispatch posts merge-bot from, legion-implementer: the cutover's
 // ruleset takes merge-bot from this App alone (its integration_id).
@@ -18,7 +14,8 @@ const MergeBotApp int64 = 5341240
 // mode posts no merge-bot check and merges nothing, whatever the order of the mode change and the
 // write. Rules no read recorded are not cut over.
 func rulesetCutOver(s mergewindow.Snapshot) bool {
-	return s.Rules.Read && !s.Rules.MergeQueue && slices.Contains(s.Rules.CheckApps[mergewindow.BotCheckRunName], MergeBotApp)
+	apps := s.Rules.CheckApps[mergewindow.BotCheckRunName]
+	return s.Rules.Read && !s.Rules.MergeQueue && len(apps) == 1 && apps[0] == MergeBotApp
 }
 
 // landingAllowed is whether land mode may post a merge-bot check or merge in repo now: the rules of

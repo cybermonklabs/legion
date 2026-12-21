@@ -106,7 +106,7 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 	if every {
 		query = a.windowClaimsQuery
 	}
-	read, err := readWindow(ctx, tx, query, repo, mergewindow.ApprovalCheck{}, every, true)
+	read, err := readWindow(ctx, tx, query, repo, every)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}

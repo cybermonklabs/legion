@@ -14,12 +14,9 @@ import (
 // head, the checks its rules require, its open pull requests the window reads (LoadWindowSnapshot
 // in delivery), the heads of its open merge groups, its merge queue as the last read of the queue
 // found it, front first, with QueueUnread naming the queue where no read of it is recorded ("" where
-// one is), the repository's queue cap (QueueCaps.Apply; 0 for none), the deployment's approval
-// check as LoadWindowSnapshot in delivery loads it (Attributor.WithApprovalCheck; Name "" for
-// none), which with RequiredChecks decides the repository's approval source
-// (ApprovalCheck.CheckMode, Ready), and, in Unread, why its GitHub facts cannot be trusted as a
-// whole ("" when they can). GiveWay is whether GitHubReadBound has passed with no complete read
-// (BuildSnapshot, GiveWayUnreadSince): every subject not queued then gives way (GivesWay).
+// one is), the queue cap (QueueCaps.Apply), and the route's check producer.
+// Unread says why the GitHub facts cannot be trusted as a whole. After the
+// coverage bound, a native window gives way to non-queued subjects.
 // Published is, of the heads of the pull requests whose queue move waits for a read, those at
 // which a merge-window run is published (merge_window_verdicts), which a keep needs
 // (keptAsRecorded); the evaluator fills it. Rules is what the last complete read of the default
@@ -29,9 +26,7 @@ type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
 	Rules                        BranchRules       `json:",omitzero"`
-	BotHeadChecks                bool              `json:",omitempty"`
 	Producer                     AdmissionProducer `json:",omitzero"`
-	ApprovalCheck                ApprovalCheck
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
 	Queue                        []QueueEntry
@@ -442,7 +437,24 @@ func (w *window) subject(i int) bool {
 	if w.s.Bot != nil {
 		return !p.Draft
 	}
-	return w.mayLandOnDefault(i) && (p.Queued || (!p.Draft && (w.readiness[i].Ready || w.readiness[i].Unread != "")))
+	if !w.mayLandOnDefault(i) {
+		return false
+	}
+	if p.Queued {
+		return true
+	}
+	if p.Draft {
+		return false
+	}
+	if w.readiness[i].Ready || w.readiness[i].Unread != "" {
+		return true
+	}
+	// A GitHub-reviewed candidate still gets a verdict when another gate
+	// refuses it. Publication does not grant a hold or a queue place.
+	// At this point admission verified the observation's head and base.
+	o := p.GitHubReadiness
+	return o != nil && (o.Review == "APPROVED" ||
+		o.Review == "NONE" && o.Rules != nil && o.Rules.Reviews.Approvals == 0)
 }
 
 // mayLandOnDefault is whether pull request i lands on the default branch or a trunk not read.

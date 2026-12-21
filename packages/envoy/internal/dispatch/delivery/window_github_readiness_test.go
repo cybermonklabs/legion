@@ -436,7 +436,7 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	due, more, err := r.windowRepairsDue(ctx, repo, false)
+	due, more, err := r.windowRepairsDue(ctx, repo)
 	if err != nil || more || len(due) != 0 {
 		t.Fatalf("one push to main created per-head repairs: %v, %v, %v", due, more, err)
 	}

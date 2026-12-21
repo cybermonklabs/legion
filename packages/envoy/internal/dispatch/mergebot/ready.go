@@ -86,7 +86,7 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	case mergewindow.QueuePlaceUnread(pr):
 		return notRead(LeftOutFactQueue)
 	}
-	if r := mergewindow.GitHubAdmission(pr, base, mergewindow.AdmissionProducer{App: MergeBotApp, Bot: true}); !r.Ready {
+	if r := mergewindow.GitHubAdmission(pr, base, mergewindow.AdmissionProducer{App: MergeBotApp, Check: mergewindow.BotCheckRunName, Bot: true}); !r.Ready {
 		switch {
 		case r.Fact != "":
 			return notRead(r.Fact)

@@ -198,6 +198,31 @@ func precedingChecksMark(t *testing.T, r *WindowReconcile, number int, head stri
 	}
 }
 
+// requireWindowUnread checks both the fact rendered for the current head and its stored reason.
+func requireWindowUnread(t *testing.T, r *WindowReconcile, number int, fact string, unread bool, cause string) {
+	t.Helper()
+	pull := windowOpenPullOf(t, r, number)
+	if pull.Facts == nil || slices.Contains(pull.Facts.Unread, fact) != unread || pull.Facts.UnreadCauses[fact] != cause {
+		t.Fatalf("#%d at %s: facts %+v; want %s unread %t with cause %q", number, pull.Head.HeadSHA, pull.Facts, fact, unread, cause)
+	}
+	key := fact
+	if fact == mergewindow.UnreadChecks {
+		key += "@" + pull.Head.HeadSHA
+	}
+	stored := storedUnreadCause(t, r, number, key)
+	if cause == "" && stored != nil || cause != "" && (stored == nil || *stored != cause) {
+		t.Fatalf("#%d's stored cause for %s = %v, want %q (no key for no cause)", number, key, windowValue(stored), cause)
+	}
+}
+
+func requireWindowHeads(t *testing.T, r *WindowReconcile, number int, head, factsHead string) {
+	t.Helper()
+	pull := windowOpenPullOf(t, r, number)
+	if pull.Head.HeadSHA != head || pull.Facts == nil || pull.Facts.HeadSHA != factsHead {
+		t.Fatalf("#%d: head %s, facts %+v; want head %s and facts at %s", number, pull.Head.HeadSHA, pull.Facts, head, factsHead)
+	}
+}
+
 func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 	t.Parallel()
 	for _, way := range windowUnreadWays() {
@@ -210,25 +235,10 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 				t.Fatalf("#%d has no facts after the read", way.number)
 			}
 			for fact, answer := range way.facts {
-				if stored := cmp.Or(way.stored[fact], answer); !slices.Contains(facts.Unread, fact) || facts.UnreadCauses[fact] != stored {
-					t.Errorf("#%d's %s after the read: unread %v, answer %q; want it unread for %q", way.number, fact, facts.Unread, facts.UnreadCauses[fact], stored)
-				}
+				requireWindowUnread(t, r, way.number, fact, true, cmp.Or(way.stored[fact], answer))
 			}
 			if way.number == 44 {
-				pull := windowFactsOf(t, r, 44)
-				if pull.Head.HeadSHA != "head-44" || pull.Facts.HeadSHA != "head-44b" {
-					t.Fatalf("the refused repair did not leave the two heads apart: head=%s, facts=%s", pull.Head.HeadSHA, pull.Facts.HeadSHA)
-				}
-			}
-			if cause, ok := way.facts[mergewindow.UnreadState]; ok {
-				if ready := windowReadinessOf(t, r, way.number); ready.Cause != cause {
-					t.Errorf("state readiness lost its failure: %+v, want %q", ready, cause)
-				}
-			}
-			if cause, ok := way.facts[mergewindow.UnreadChecks]; ok {
-				if ready := windowReadinessOf(t, r, way.number); ready.Unread != "the checks of #7 at head-7" || ready.Cause != cause {
-					t.Errorf("checks readiness = %+v, want the unread checks and %q", ready, cause)
-				}
+				requireWindowHeads(t, r, 44, "head-44", "head-44b")
 			}
 			for fact := range facts.UnreadCauses {
 				if _, ok := way.facts[fact]; !ok {
@@ -240,6 +250,9 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 				t.Fatalf("the read logged #%d %d times, want once: %s", way.number, len(lines), logs.String())
 			}
 			unread, _ := lines[0]["unread"].(map[string]any)
+			if len(unread) != len(way.facts) {
+				t.Errorf("#%d's log names %v, want only %v", way.number, unread, way.facts)
+			}
 			for fact, answer := range way.facts {
 				if unread[fact] != answer {
 					t.Errorf("the log's answer for #%d's %s = %v, want %q", way.number, fact, unread[fact], answer)
@@ -255,16 +268,12 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 				answers := way.again(t, r, fake, ci, id)
 				fake.mu.Unlock()
 				way.leave(t, r)
-				later := windowOpenFactsOf(t, r, way.number)
 				for fact, answer := range answers {
 					want := cmp.Or(way.againStored[fact], answer)
 					if first := cmp.Or(way.stored[fact], way.facts[fact]); want == first {
 						t.Fatalf("the way's later failure of #%d's %s is no other reason than its first, %q", way.number, fact, first)
 					}
-					if !slices.Contains(later.Unread, fact) || later.UnreadCauses[fact] != want {
-						t.Errorf("#%d's %s after later read %d (request %s): unread %v, answer %q; want it unread for %q",
-							way.number, fact, i+1, id, later.Unread, later.UnreadCauses[fact], want)
-					}
+					requireWindowUnread(t, r, way.number, fact, true, want)
 					left[fact] = answer
 				}
 				lines := windowUnreadLines(t, logs, way.number)
@@ -272,6 +281,9 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 					t.Fatalf("%d reads logged #%d %d times, want once each: %s", i+2, way.number, len(lines), logs.String())
 				}
 				unread, _ := lines[i+1]["unread"].(map[string]any)
+				if len(unread) != len(answers) {
+					t.Errorf("later read %d's log of #%d names %v, want only %v", i+1, way.number, unread, answers)
+				}
 				for fact, answer := range answers {
 					if unread[fact] != answer {
 						t.Errorf("later read %d's log answer for #%d's %s = %v, want %q", i+1, way.number, fact, unread[fact], answer)
@@ -285,11 +297,11 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatalf("the pass whose reads GitHub answers: %v", err)
 			}
-			after := windowOpenFactsOf(t, r, way.number)
 			for fact := range left {
-				if slices.Contains(after.Unread, fact) || after.UnreadCauses[fact] != "" {
-					t.Errorf("#%d's %s after the pass that answers it: unread %v, answers %v; want it read with no answer", way.number, fact, after.Unread, after.UnreadCauses)
-				}
+				requireWindowUnread(t, r, way.number, fact, false, "")
+			}
+			if lines := windowUnreadLines(t, logs, way.number); len(lines) != 3 {
+				t.Errorf("the clean pass added an unread warning for #%d: %s", way.number, logs.String())
 			}
 		})
 	}
@@ -300,16 +312,18 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if ready := windowReadinessOf(t, r, 7); ready.Cause != "the read of its head's CI record failed: an older head's CI read failed" {
-			t.Fatalf("readiness at the failed head = %+v", ready)
-		}
+		const failure = "the read of its head's CI record failed: an older head's CI read failed"
+		requireWindowHeads(t, r, 7, "head-7", "head-7")
+		requireWindowUnread(t, r, 7, mergewindow.UnreadChecks, true, failure)
 		if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{
 			Repo: "acme/widgets", Number: 7, HeadSHA: "head-7b", HeadRef: "branch-7", BaseRef: "main", State: "open",
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if facts := windowOpenFactsOf(t, r, 7); facts.UnreadCauses[mergewindow.UnreadChecks] != "" {
-			t.Errorf("a new head inherited the older head's CI failure: %+v", facts)
+		requireWindowHeads(t, r, 7, "head-7b", "head-7")
+		requireWindowUnread(t, r, 7, mergewindow.UnreadChecks, true, "")
+		if cause := storedUnreadCause(t, r, 7, "checks@head-7"); cause == nil || *cause != failure {
+			t.Errorf("the head move changed the old head's stored CI failure to %v, want %q", windowValue(cause), failure)
 		}
 		fake.mu.Lock()
 		fake.pulls = []map[string]any{windowTestPullAt(7, "main", "head-7b")}
@@ -318,8 +332,10 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if ready := windowReadinessOf(t, r, 7); !ready.Ready || ready.Cause != "" {
-			t.Errorf("readiness after the successful new-head read = %+v", ready)
+		requireWindowHeads(t, r, 7, "head-7b", "head-7b")
+		requireWindowUnread(t, r, 7, mergewindow.UnreadChecks, false, "")
+		if facts := windowOpenFactsOf(t, r, 7); facts.ChecksHead != "head-7b" {
+			t.Errorf("the successful CI read did not store a settlement at the new head: %+v", facts)
 		}
 		var stored map[string]string
 		if err := r.pool.QueryRow(t.Context(), `select unread_causes from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&stored); err != nil {
@@ -334,59 +350,51 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 		way := windowDirectNotFoundWay(21)
 		r, _, _, _ := way.start(t)
 		way.leave(t, r)
-		if ready := windowReadinessOf(t, r, 21); ready.Cause != way.facts[mergewindow.UnreadState] {
-			t.Fatalf("state readiness after the failed read = %+v", ready)
-		}
+		requireWindowUnread(t, r, 21, mergewindow.UnreadState, true, way.facts[mergewindow.UnreadState])
 		recordWindowPayload(t, t.Context(), r.pool, map[string]any{
 			"kind": "pr", "action": "ready_for_review", "number": "21", "head_sha": "head-21", "base_ref": "main",
 		})
-		facts := windowOpenFactsOf(t, r, 21)
-		if slices.Contains(facts.Unread, mergewindow.UnreadState) || facts.UnreadCauses[mergewindow.UnreadState] != "" {
-			t.Fatalf("the event did not answer the state: %+v", facts)
-		}
-		if cause := storedUnreadCause(t, r, 21, mergewindow.UnreadState); cause != nil {
-			t.Errorf("the answering event kept the stored state failure: %q", *cause)
-		}
+		requireWindowUnread(t, r, 21, mergewindow.UnreadState, false, "")
 		if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{
 			Repo: "acme/widgets", Number: 21, HeadSHA: "head-21b", HeadRef: "branch-21", BaseRef: "main", State: "open",
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if ready := windowReadinessOf(t, r, 21); ready.Unread != "the state of #21 at head-21" || ready.Cause != "" {
-			t.Errorf("readiness after the later head move = %+v, want unread state with no earlier failure", ready)
-		}
+		requireWindowHeads(t, r, 21, "head-21b", "head-21")
+		requireWindowUnread(t, r, 21, mergewindow.UnreadState, false, "")
 	})
 	t.Run("an earlier build's answer, a head move and its mark again show no earlier answer", func(t *testing.T) {
 		t.Parallel()
 		way := windowDirectNotFoundWay(21)
-		r, _, _, _ := way.start(t)
+		r, fake, _, _ := way.start(t)
+		// Give #21 an unrelated stack failure before the direct read fails to answer its state.
+		fake.mu.Lock()
+		fake.pulls, fake.stackRefused = []map[string]any{windowTestPull(21, "main")}, true
+		fake.mu.Unlock()
+		if err := r.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		const stackRefused = "GitHub answered FORBIDDEN: Resource not accessible by integration"
+		requireWindowUnread(t, r, 21, mergewindow.UnreadStack, true, stackRefused)
+		fake.mu.Lock()
+		fake.pulls, fake.stackRefused = []map[string]any{windowTestPull(7, "main")}, false
+		fake.mu.Unlock()
 		way.leave(t, r)
-		notFound := way.facts[mergewindow.UnreadState]
-		if ready := windowReadinessOf(t, r, 21); ready.Cause != notFound {
-			t.Fatalf("state readiness before the earlier build's answer = %+v, want %q", ready, notFound)
-		}
+		requireWindowUnread(t, r, 21, mergewindow.UnreadState, true, way.facts[mergewindow.UnreadState])
 		precedingReadyForReview(t, r, 21, "head-21")
-		if cause := storedUnreadCause(t, r, 21, mergewindow.UnreadState); cause != nil {
-			t.Errorf("the earlier build's answer of the state kept its failure: %q", *cause)
-		}
-		if facts := windowOpenFactsOf(t, r, 21); slices.Contains(facts.Unread, mergewindow.UnreadState) || facts.UnreadCauses[mergewindow.UnreadReviews] != notFound {
-			t.Errorf("after the earlier build's answer of the state = %+v, want the state read and the reviews unread for %q", facts, notFound)
-		}
+		requireWindowUnread(t, r, 21, mergewindow.UnreadState, false, "")
+		requireWindowUnread(t, r, 21, mergewindow.UnreadStack, true, stackRefused)
 		if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{
 			Repo: "acme/widgets", Number: 21, HeadSHA: "head-21b", HeadRef: "branch-21", BaseRef: "main", State: "open",
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if ready := windowReadinessOf(t, r, 21); ready.Unread != "the state of #21 at head-21" || ready.Cause != "" {
-			t.Errorf("readiness after the head move = %+v, want the state unread with no earlier failure", ready)
-		}
-		precedingMarkUnread(t, r, 21, mergewindow.UnreadState, mergewindow.UnreadReviews)
-		if ready := windowReadinessOf(t, r, 21); ready.Unread != "the state of #21 at head-21" || ready.Cause != "" {
-			t.Errorf("readiness after the earlier build's mark again = %+v, want the state unread with no earlier failure", ready)
-		}
-		if facts := windowOpenFactsOf(t, r, 21); facts.UnreadCauses[mergewindow.UnreadState] != "" || facts.UnreadCauses[mergewindow.UnreadReviews] != notFound {
-			t.Errorf("answers after the earlier build's mark again = %v, want the reviews' alone, %q", facts.UnreadCauses, notFound)
-		}
+		requireWindowHeads(t, r, 21, "head-21b", "head-21")
+		requireWindowUnread(t, r, 21, mergewindow.UnreadState, false, "")
+		precedingMarkUnread(t, r, 21, mergewindow.UnreadState, mergewindow.UnreadStack)
+		requireWindowHeads(t, r, 21, "head-21b", "head-21")
+		requireWindowUnread(t, r, 21, mergewindow.UnreadState, true, "")
+		requireWindowUnread(t, r, 21, mergewindow.UnreadStack, true, stackRefused)
 		precedingReadyForReview(t, r, 24, "head-24")
 		precedingMarkUnread(t, r, 24, mergewindow.UnreadState)
 		var none bool
@@ -403,18 +411,13 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 			t.Parallel()
 			r, _, _, _ := way.start(t)
 			way.leave(t, r)
+			requireWindowUnread(t, r, 7, mergewindow.UnreadChecks, true, failedWindowChecksRead)
 			precedingChecksAnswer(t, r, 7, "head-7b")
-			if ready := windowReadinessOf(t, r, 7); ready.Unread != "the checks of #7 at head-7" || ready.Cause != failedWindowChecksRead {
-				t.Errorf("readiness after the earlier build's answer at another head = %+v, want head-7's checks unread for %q", ready, failedWindowChecksRead)
-			}
+			requireWindowUnread(t, r, 7, mergewindow.UnreadChecks, true, failedWindowChecksRead)
 			precedingChecksAnswer(t, r, 7, "head-7")
-			if cause := storedUnreadCause(t, r, 7, "checks@head-7"); cause != nil {
-				t.Errorf("the earlier build's answer of the checks at head-7 kept the failure: %q", *cause)
-			}
+			requireWindowUnread(t, r, 7, mergewindow.UnreadChecks, false, "")
 			precedingChecksMark(t, r, 7, "head-7")
-			if ready := windowReadinessOf(t, r, 7); ready.Unread != "the checks of #7 at head-7" || ready.Cause != "" {
-				t.Errorf("readiness after the earlier build's mark again = %+v, want the checks unread with no earlier reason", ready)
-			}
+			requireWindowUnread(t, r, 7, mergewindow.UnreadChecks, true, "")
 		})
 	}
 	testWindowChecksOrders(t)
@@ -443,53 +446,32 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 		if cause := storedUnreadCause(t, r, 7, "checks@head-7"); cause == nil || *cause != failedWindowChecksRead {
 			t.Errorf("head-7's stored reason after its failed read = %v, want %q", windowValue(cause), failedWindowChecksRead)
 		}
-		facts := windowOpenFactsOf(t, r, 7)
-		if !slices.Contains(facts.Unread, mergewindow.UnreadChecks) || facts.UnreadCauses[mergewindow.UnreadChecks] != "" {
-			t.Errorf("facts at the pushed head = %+v, want its checks unread with no reason of head-7's read", facts)
-		}
-		if ready := windowReadinessOf(t, r, 7); ready.Cause == failedWindowChecksRead {
-			t.Errorf("readiness at the pushed head = %+v, names head-7's read reason", ready)
-		}
+		requireWindowHeads(t, r, 7, "head-7b", "head-7")
+		requireWindowUnread(t, r, 7, mergewindow.UnreadChecks, true, "")
 	})
-	for _, moved := range []struct {
-		way  windowUnreadWay
-		fact string
-	}{
-		{windowApprovalCheckElsewhereWay(), mergewindow.UnreadApprovalCheck},
-		{windowStackRefusedWay(), mergewindow.UnreadStack},
-	} {
-		t.Run("a push takes out the "+moved.fact+" reason of the head it leaves, and an event at that head keeps it", func(t *testing.T) {
-			t.Parallel()
-			r, _, _, _ := moved.way.start(t)
-			moved.way.leave(t, r)
-			n := moved.way.number
-			before := storedUnreadCause(t, r, n, moved.fact)
-			if before == nil {
-				t.Fatalf("#%d's %s holds no reason before the push", n, moved.fact)
-			}
-			recordWindowPayload(t, t.Context(), r.pool, map[string]any{
-				"kind": "pr", "action": "labeled", "number": strconv.Itoa(n), "head_sha": fmt.Sprintf("head-%d", n), "base_ref": "main",
-			})
-			if cause := storedUnreadCause(t, r, n, moved.fact); cause == nil || *cause != *before {
-				t.Errorf("an event at #%d's head left its %s reason %v, want %q", n, moved.fact, windowValue(cause), *before)
-			}
-			pushed := fmt.Sprintf("head-%db", n)
-			recordWindowPayload(t, t.Context(), r.pool, map[string]any{
-				"kind": "pr", "action": "synchronize", "number": strconv.Itoa(n), "head_sha": pushed, "base_ref": "main",
-			})
-			if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{
-				Repo: "acme/widgets", Number: n, HeadSHA: pushed, HeadRef: fmt.Sprintf("branch-%d", n), BaseRef: "main", State: "open",
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if cause := storedUnreadCause(t, r, n, moved.fact); cause != nil {
-				t.Errorf("the push kept the %s reason of #%d's earlier head: %q", moved.fact, n, *cause)
-			}
-			if facts := windowOpenFactsOf(t, r, n); !slices.Contains(facts.Unread, moved.fact) || facts.UnreadCauses[moved.fact] != "" {
-				t.Errorf("#%d at %s = %+v, want its %s unread with no reason", n, pushed, facts, moved.fact)
-			}
+	t.Run("a push clears an earlier head's stack failure but a same-head event keeps it", func(t *testing.T) {
+		t.Parallel()
+		way := windowStackRefusedWay()
+		r, _, _, _ := way.start(t)
+		way.leave(t, r)
+		n := way.number
+		requireWindowUnread(t, r, n, mergewindow.UnreadStack, true, way.facts[mergewindow.UnreadStack])
+		recordWindowPayload(t, t.Context(), r.pool, map[string]any{
+			"kind": "pr", "action": "labeled", "number": strconv.Itoa(n), "head_sha": fmt.Sprintf("head-%d", n), "base_ref": "main",
 		})
-	}
+		requireWindowUnread(t, r, n, mergewindow.UnreadStack, true, way.facts[mergewindow.UnreadStack])
+		pushed := fmt.Sprintf("head-%db", n)
+		recordWindowPayload(t, t.Context(), r.pool, map[string]any{
+			"kind": "pr", "action": "synchronize", "number": strconv.Itoa(n), "head_sha": pushed, "base_ref": "main",
+		})
+		if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{
+			Repo: "acme/widgets", Number: n, HeadSHA: pushed, HeadRef: fmt.Sprintf("branch-%d", n), BaseRef: "main", State: "open",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		requireWindowHeads(t, r, n, pushed, pushed)
+		requireWindowUnread(t, r, n, mergewindow.UnreadStack, true, "")
+	})
 	for _, queue := range []struct {
 		name    string
 		entries []any
@@ -527,18 +509,24 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a read an event fences off keeps and logs only the facts it marked", func(t *testing.T) {
+	t.Run("a fenced alias failure is not stored or logged but its neighbour's is", func(t *testing.T) {
 		t.Parallel()
-		// In check mode, #19's direct read leaves its approval check unread too (no last commit is
-		// answered), which the fenced write does not mark; the refused page of its reviews marks
-		// them over the event.
-		r, fake := newApprovalCheckReconcile(t)
-		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 19, "main")
-		recordWindowApproval(t, r, "bob", 19, 19)
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		fake.mu.Lock()
+		seedObservedWindowPulls(t, r, fake, "APPROVED", 19, 20)
+		fake.pulls = []map[string]any{windowTestPull(19, "main"), windowTestPull(20, "main")}
+		fake.mu.Unlock()
+		if err := r.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		requireWindowUnread(t, r, 19, mergewindow.UnreadState, false, "")
+		requireWindowUnread(t, r, 20, mergewindow.UnreadState, false, "")
 		logs := &logtest.Buffer{}
 		r.logger = slog.New(slog.NewJSONHandler(logs, nil))
 		fake.mu.Lock()
-		fake.direct[19], fake.reviewsRefused = withReviewPage(windowTestPull(19, "main"), windowMorePages()), true
+		fake.pulls = []map[string]any{windowTestPull(7, "main")}
+		clear(fake.initialReads)
+		fake.nodeRefused = map[int]string{19: "mergeable", 20: "mergeable"}
 		fake.beforeDirect = sync.OnceFunc(func() {
 			if _, err := RecordWindowEnvelope(context.Background(), r.pool, []string{"acme/widgets"},
 				`{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"19","head_sha":"head-19","base_ref":"main"}`); err != nil {
@@ -546,20 +534,27 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 			}
 		})
 		fake.mu.Unlock()
-		_ = r.Pass(t.Context())
-		const refused = "the read of page 2 of its reviews failed: window GraphQL FORBIDDEN: Resource not accessible by integration"
-		if cause := storedUnreadCause(t, r, 19, mergewindow.UnreadReviews); cause == nil || *cause != refused {
-			t.Errorf("#19's stored reviews reason = %v, want the read's own %q", windowValue(cause), refused)
+		if err := r.Pass(t.Context()); err == nil {
+			t.Fatal("the pass accepted the refused aliases")
 		}
-		if cause := storedUnreadCause(t, r, 19, mergewindow.UnreadApprovalCheck); cause != nil {
-			t.Errorf("the fenced write stored #19's approval check reason %q", *cause)
+		fake.mu.Lock()
+		fencedReads, neighbourReads := fake.initialReads[19], fake.initialReads[20]
+		fake.mu.Unlock()
+		if fencedReads != 1 || neighbourReads != 1 {
+			t.Fatalf("the pass read fenced #19 %d times and neighbouring #20 %d times, want once each", fencedReads, neighbourReads)
 		}
-		lines := windowUnreadLines(t, logs, 19)
+		const refused = "GitHub answered FORBIDDEN: Resource not accessible by integration"
+		requireWindowUnread(t, r, 19, mergewindow.UnreadState, false, "")
+		requireWindowUnread(t, r, 20, mergewindow.UnreadState, true, refused)
+		if lines := windowUnreadLines(t, logs, 19); len(lines) != 0 {
+			t.Errorf("the fenced alias logged #19 %d times, want none: %s", len(lines), logs.String())
+		}
+		lines := windowUnreadLines(t, logs, 20)
 		if len(lines) != 1 {
-			t.Fatalf("the pass logged #19 %d times, want once: %s", len(lines), logs.String())
+			t.Fatalf("the pass logged #20 %d times, want once: %s", len(lines), logs.String())
 		}
-		if unread, _ := lines[0]["unread"].(map[string]any); len(unread) != 1 || unread[mergewindow.UnreadReviews] != refused {
-			t.Errorf("the log's unread facts of #19 = %v, want its reviews alone, for %q", unread, refused)
+		if unread, _ := lines[0]["unread"].(map[string]any); len(unread) != 1 || unread[mergewindow.UnreadState] != refused {
+			t.Errorf("the log's unread facts of #20 = %v, want its state alone, for %q", unread, refused)
 		}
 	})
 	t.Run("GitHub's parts of an answer that change on each request leave the stored reason as it was", func(t *testing.T) {

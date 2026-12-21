@@ -1,31 +1,35 @@
 package delivery
 
 import (
-	"slices"
+	"errors"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// A newly discovered approved pull request still gets a Not judged verdict when
-// its review list exceeds the bound. No review event has created its facts row.
-func TestAReviewPageBoundKeepsANewSubjectWithUnreadReviews(t *testing.T) {
-	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	pull := windowTestPull(7, "main")
-	pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-0"}
-	fake.mu.Lock()
-	fake.pulls, fake.reviewsPastBound = []map[string]any{pull}, true
-	fake.mu.Unlock()
-	if err := r.Pass(t.Context()); err != nil {
-		t.Fatalf("the complete pass over the new subject: %v", err)
+func TestAnUnreadReviewDecisionDoesNotLoseANewSubject(t *testing.T) {
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	r, fake := newReadinessTestReconcile(t)
+	p := readinessTestPull("MERGEABLE", "base")
+	delete(p, "reviewDecision")
+	fake.pulls = []map[string]any{p}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
 	}
-	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) {
+		t.Fatalf("the sweep treated a missing review decision as complete: %v", err)
+	}
+	s, err := NewAttributor().LoadEveryWindowSnapshot(ctx, r.pool, repo, r.clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
-	if i < 0 || read.PullRequests[i].Facts == nil || !slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews) {
-		t.Fatalf("the approved pull request whose reviews exceeded the bound vanished: ReadWindow=%+v, facts=%q; want #7 with unread reviews", read.PullRequests, factsRow(t, r, 7))
+	if len(s.PullRequests) != 1 || s.PullRequests[0].Number != 7 || s.PullRequests[0].Head != "head-7" {
+		t.Fatalf("the observation gap lost the open head: %+v", s.PullRequests)
+	}
+	for _, got := range mergewindow.Evaluate(s, nil).Admissions {
+		if got.Number == 7 && got.Kind == mergewindow.Free {
+			t.Fatalf("the open head received an admission without a review decision: %+v", got)
+		}
 	}
 }

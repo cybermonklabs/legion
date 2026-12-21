@@ -75,15 +75,23 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 	}
 	primeReadiness(t, r)
 
-	// Validate the audit against the real legacy reader, not a synthetic SQL string.
+	// Inspect the real rollback tables through the same transaction wrapper.
 	audit := &eligibilityAuditStore{windowStore: r.pool}
 	tx, err := audit.BeginTx(ctx, windowSnapshotTx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadWindow(ctx, tx, repo); err != nil {
-		_ = tx.Rollback(ctx)
-		t.Fatal(err)
+	for _, query := range []string{
+		`select count(*) from pull_request_reviews where repo=$1`,
+		`select count(approval_check_name) from pull_request_window_facts where repo=$1`,
+		`select count(*) from merge_window_code_owners where repo=$1`,
+		`select count(*) from pull_request_window_files where repo=$1`,
+	} {
+		var rows int
+		if err := tx.QueryRow(ctx, query, repo).Scan(&rows); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)

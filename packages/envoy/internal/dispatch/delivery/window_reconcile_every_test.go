@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -17,7 +16,7 @@ import (
 func windowTestUnapprovedPull(number int, base, head string) map[string]any {
 	pull := windowTestPull(number, base)
 	pull["headRefOid"] = head
-	pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
+	pull["reviewDecision"] = "REVIEW_REQUIRED"
 	return pull
 }
 
@@ -48,7 +47,7 @@ func windowHeadAndDraft(t *testing.T, ctx context.Context, pool *store.Pool, num
 // a repository whose merge bot is on reads it (readWindow's every, Attributor.LoadEveryWindowSnapshot).
 func everyWindowSelection(t *testing.T, ctx context.Context, pool *store.Pool) []int {
 	t.Helper()
-	read, err := readWindow(ctx, pool, windowPullRequests, "acme/widgets", mergewindow.ApprovalCheck{}, true, true)
+	read, err := readWindow(ctx, pool, windowPullRequests, "acme/widgets", true)
 	if err != nil {
 		t.Fatalf("readWindow: %v", err)
 	}
@@ -85,9 +84,6 @@ func TestABotRepositorysPassReadsAnUnapprovedPullRequestNoEventReached(t *testin
 		{"a repository whose merge bot is on", func(t *testing.T) (*WindowReconcile, *windowTestGitHub) {
 			return newWindowTestReconcile(t, &windowTestCI{present: true})
 		}, true, "head=head-9b draft=true", "head-9b", "closed",
-			map[string]int{"acme/widgets#9": 1, "acme/widgets#10": 1}, 1, []int{7}},
-		{"a repository whose merge bot is on, in check mode", newApprovalCheckReconcile, true,
-			"head=head-9b draft=true", "head-9b", "closed",
 			map[string]int{"acme/widgets#9": 1, "acme/widgets#10": 1}, 1, []int{7}},
 		{"a repository whose merge bot is off", func(t *testing.T) (*WindowReconcile, *windowTestGitHub) {
 			return newWindowTestReconcile(t, &windowTestCI{present: true})

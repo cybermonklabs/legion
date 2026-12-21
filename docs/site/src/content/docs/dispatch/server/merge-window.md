@@ -217,8 +217,8 @@ An empty installation ID means the client did not know it, and status `0` means 
 
 ### The `merge-window` check run
 
-The evaluator posts the window's check on open merge-group commits and on eligible,
-queued, or unread pull request heads that may land on the default branch.
+The evaluator posts the window's check on open merge-group commits and on queued,
+GitHub-reviewed, or unread pull request heads that may land on the default branch.
 In a repository whose bot mode is not `off`, it publishes a verdict for each open,
 non-draft pull request, including a pull request without a Dispatch issue.
 It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and five minutes after a pass at most (`mergewindow.PassInterval`); a pass is also due at the moment a repository turns unread and the window gives way on it (below).
@@ -250,9 +250,9 @@ effective rule requires no general approval, and it never proves code-owner appr
 Every App named by a required check's rules needs a passing run. A same-name commit
 status or a run from another App does not satisfy a pin. For an unpinned context, each
 source's latest result must pass. An optional check does not block a pull request.
-On a native queue route, the window omits its own `merge-window` or `Legion merge order`
-check from its own App. On the merge bot route, it omits only `merge-bot` from that bot's App.
-Neither exemption removes a GitHub requirement from enqueue or merge.
+On a native queue route, the window omits the exact context its App publishes:
+`merge-window` before the writer rename, `Legion merge order` after it. On the bot
+route, it omits only `merge-bot` from that bot's App. GitHub still enforces its rules.
 
 A confirmed queue entry keeps its `Queued` readiness. A head with stale or unread
 readiness facts gains no new hold or slot.

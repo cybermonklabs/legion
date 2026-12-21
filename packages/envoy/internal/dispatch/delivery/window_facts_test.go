@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -160,7 +158,7 @@ func TestReadWindowStepsOntoNoForksBranch(t *testing.T) {
 		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(pr.number),
 			"head_sha": sha, "head_ref": pr.head, "base_ref": pr.base, "head_repo": pr.from, "draft": "false"})
 	}
-	seedWriterApproval(t, ctx, pool, 30, "alice", "head-30")
+	seedWindowObservation(t, ctx, pool, 30, "head-30")
 	if _, err := pool.Exec(ctx, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
@@ -383,156 +381,25 @@ func windowCurrentChecks(t *testing.T, ctx context.Context, pool *store.Pool) st
 	return ""
 }
 
-// seedApprovedSeven writes #7's head row at head and alice's approval of it as a writers-only read
-// of GitHub answers one, so ReadWindow answers #7.
+// seedApprovedSeven writes #7's head, ordinary state, and a GitHub review observation.
 func seedApprovedSeven(t *testing.T, ctx context.Context, pool *store.Pool, head string) {
 	t.Helper()
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: head, HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
 		t.Fatal(err)
 	}
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "synchronize", "number": "7", "head_sha": head, "base_ref": "main", "draft": "false"})
-	seedWriterApproval(t, ctx, pool, 7, "alice", head)
+	seedWindowObservation(t, ctx, pool, 7, head)
 }
 
-// seedWriterApproval writes reviewer's approval of acme/widgets#number at commit as the
-// reconcile's writers-only read of GitHub writes one (WindowReconcile.writePull): with write
-// access, so it counts.
-func seedWriterApproval(t *testing.T, ctx context.Context, pool *store.Pool, number int, reviewer, commit string) {
+// seedWindowObservation supplies a reviewed, possible holder for ordinary retained-head reads.
+// Only the independent readiness-reader tests exercise the producer.
+func seedWindowObservation(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
 	t.Helper()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
+	if _, err := pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
+		values ('acme/widgets', $1, $2, jsonb_build_object('head', $2::text, 'base_ref', 'main',
+			'base', 'base', 'review', 'APPROVED', 'conflict', 'MERGEABLE'))
+		on conflict (repo, number) do update set github_readiness = excluded.github_readiness`, number, head); err != nil {
 		t.Fatal(err)
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := writeWindowReview(ctx, tx, PullRequestReview{Repo: "acme/widgets", Number: number, Reviewer: reviewer, ReviewID: int64(number),
-		State: "APPROVED", CommitSHA: commit, SubmittedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// readWindowQueryer calls between before its second Query, which reads reviews after the head
-// rows (readWindowPullRequests).
-type readWindowQueryer struct {
-	store.Queryer
-	queries int
-	between func()
-}
-
-func (q *readWindowQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if q.queries++; q.queries == 2 {
-		q.between()
-	}
-	return q.Queryer.Query(ctx, sql, args...)
-}
-
-// ReadWindow reads the open head rows and their reviews in two statements. The test reads
-// through a pool, outside the production callers' REPEATABLE READ transaction, so each
-// statement has a snapshot of its own. #8, whose approval Dispatch kept while it was closed,
-// reopens between them, so its review is in the second read and its head row is not in the
-// first: the review is left out with #8, never filed under another pull request. Beside #7 open
-// in the first read, #7 reads its own approval alone; with no pull request open in the first
-// read, the read answers none rather than failing.
-func TestReadWindowFilesEachReviewUnderItsOwnPullRequest(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		seven bool // whether #7 is open in the first read
-		want  string
-	}{
-		{"beside an open pull request", true, "#7 alice"},
-		{"with no pull request open in the first read", false, ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			if row.seven {
-				seedApprovedSeven(t, ctx, pool, "head-7")
-			}
-			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 8, HeadSHA: "head-8", HeadRef: "branch-8", BaseRef: "main", State: "closed"}); err != nil {
-				t.Fatal(err)
-			}
-			seedWriterApproval(t, ctx, pool, 8, "bob", "head-8")
-			q := &readWindowQueryer{Queryer: pool, between: func() {
-				if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'open' where repo = 'acme/widgets' and number = 8`); err != nil {
-					t.Error(err)
-				}
-			}}
-			read, err := ReadWindow(ctx, q, "acme/widgets")
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for _, p := range read.PullRequests {
-				for _, review := range p.Reviews {
-					got = append(got, fmt.Sprintf("#%d %s", p.Head.Number, review.Reviewer))
-				}
-			}
-			if strings.Join(got, ", ") != row.want {
-				t.Fatalf("ReadWindow's reviews with #8 reopened between its two reads = %q, want %q", got, row.want)
-			}
-			if q.queries < 2 {
-				t.Fatalf("ReadWindow made %d queries, so #8 never reopened between the head rows and the reviews", q.queries)
-			}
-		})
-	}
-}
-
-// ReadWindow reads the head rows and the reviews in two statements. The test reads through a
-// pool, outside the production callers' REPEATABLE READ transaction, so each statement has a
-// snapshot of its own. Before the hook, #7 has either alice's confirmed approval and a facts
-// row, or neither. Between the statements, a review event records her later approval, which
-// proves no write access. The head-row statement reads no reviews and can miss the facts row the
-// event writes. The review statement classifies the approval from its own snapshot. ReadWindow
-// answers #7 with her approval counted or with its reviews unread, never with neither, which
-// would leave #7 out of the window. Each row first checks the stored state before the hook and
-// that the replacement came between the two statements.
-// Negative control: a ReadWindow that marks an unconfirmed approval in the head rows' statement
-// alone, and leaves it out of the reviews' statement, answers no #7.
-func TestReadWindowKeepsAnApprovalReplacedBetweenItsReads(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name   string
-		facts  bool   // whether #7 has a facts row and alice's counted approval before the hook
-		before string // #7's stored review rows before the hook
-	}{
-		{"over an approval a writers-only read returned", true, "review alice 7 APPROVED head-7 writer"},
-		{"with no facts row in the first read", false, ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			if row.facts {
-				seedApprovedSeven(t, ctx, pool, "head-7")
-			} else if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "head-7", HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
-				t.Fatal(err)
-			}
-			var factsBefore bool
-			var reviewsBefore, reviewsAfter string
-			q := &readWindowQueryer{Queryer: pool, between: func() {
-				factsBefore = strings.Contains(windowRows(t, ctx, pool), "facts head=")
-				reviewsBefore = windowReviewRows(t, ctx, pool)
-				recordWindowPayload(t, ctx, pool, map[string]any{"kind": "review", "action": "submitted", "number": "7", "author": "alice", "review_id": "99",
-					"state": "approved", "commit_id": "head-7", "head_sha": "head-7", "submitted_at": "2026-01-02T00:00:00Z"})
-				reviewsAfter = windowReviewRows(t, ctx, pool)
-			}}
-			read, err := ReadWindow(ctx, q, "acme/widgets")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if q.queries < 2 || factsBefore != row.facts || reviewsBefore != row.before || reviewsAfter != "review alice 99 APPROVED head-7" {
-				t.Fatalf("the replacement did not come between ReadWindow's reads as planned: %d queries, a stored facts row before the hook %t, reviews %q before and %q after",
-					q.queries, factsBefore, reviewsBefore, reviewsAfter)
-			}
-			i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
-			counted := i >= 0 && slices.ContainsFunc(read.PullRequests[i].Reviews, func(r PullRequestReview) bool { return r.Reviewer == "alice" && r.State == "APPROVED" })
-			unread := i >= 0 && read.PullRequests[i].Facts != nil && slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews)
-			if !counted && !unread {
-				t.Fatalf("ReadWindow with alice's approval of #7 replaced between its reads answered %+v, want #7 with her approval counted or its reviews unread", read.PullRequests)
-			}
-		})
 	}
 }
 
@@ -641,8 +508,8 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 				t.Fatalf("ReadWindow answered no #7: %+v", read.PullRequests)
 			}
 			pr := windowPullRequest(read.PullRequests[i])
-			if ready := mergewindow.Ready(pr, []string{"ci-ok"}, mergewindow.ApprovalCheck{}); ready.Ready || ready.Reason != "the required check ci-ok has no passing run at h1" {
-				t.Fatalf("Ready(#7) = %+v, want no passing ci-ok run", ready)
+			if !slices.Contains(pr.Unread, mergewindow.UnreadChecks) && len(pr.SuccessfulChecks) != 0 {
+				t.Fatalf("the recorded action-required run manufactured passing evidence: %+v", pr)
 			}
 		}, "checks=h1 failed=[] passed=[] running=[] unread=false"},
 	} {
@@ -756,7 +623,7 @@ func TestWindowSelectsOneInRepositoryLayer(t *testing.T) {
 		}
 		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(pr.number),
 			"head_sha": sha, "head_ref": pr.head, "base_ref": pr.base, "head_repo": pr.from, "draft": "false"})
-		seedWriterApproval(t, ctx, pool, pr.number, "alice", sha)
+		seedWindowObservation(t, ctx, pool, pr.number, sha)
 	}
 	read, err := ReadWindow(ctx, pool, "acme/widgets")
 	if err != nil {

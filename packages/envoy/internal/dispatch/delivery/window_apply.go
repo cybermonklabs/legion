@@ -396,7 +396,7 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 		return nil
 	}
 	queueAt := windowQueueMoveAt(ctx, in.github, in.windowLog(), source)
-	err = applyWindowSource(ctx, in.pool, in.windowCI, in.attributor.approvalCheck, in.windowLog(), source, queueAt)
+	err = applyWindowSource(ctx, in.pool, in.windowCI, in.windowLog(), source, queueAt)
 	if errors.Is(err, errWindowMalformed) {
 		return in.parkWindowSource(ctx, source, windowRepairMalformed, err)
 	}
@@ -431,7 +431,7 @@ func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.
 // then, unless the delivery applied it before, its facts and journal rows (writeWindowSource), and
 // the repository's stream position. A malformed event's error is errWindowMalformed, which the
 // caller parks; any other failure is errWindowNotRecorded.
-func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
+func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, log *slog.Logger, source windowSource, queueAt *time.Time) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
@@ -444,7 +444,7 @@ func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, chec
 	if !claimed {
 		return nil
 	}
-	if err := writeWindowSource(ctx, tx, ci, check, log, source, queueAt); err != nil {
+	if err := writeWindowSource(ctx, tx, ci, log, source, queueAt); err != nil {
 		if errors.Is(err, errWindowMalformed) {
 			return err
 		}
@@ -462,7 +462,7 @@ func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, chec
 // writeWindowSource writes source's effects on tx: what a marker or a merge_conflict owes, or the
 // facts (recordWindowFields), the journal's rows (windowJournal) and what the event shows the
 // window owes beside them (oweWindowOverdue).
-func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
+func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, log *slog.Logger, source windowSource, queueAt *time.Time) error {
 	if source.owes != "" || source.readinessStatus != nil || source.p["kind"] == "policy" {
 		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
 			return err
@@ -477,7 +477,7 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 	if err != nil {
 		return err
 	}
-	if _, err := recordWindowFields(ctx, tx, repos, check, source.p, source.fields); err != nil {
+	if _, err := recordWindowFields(ctx, tx, repos, source.p, source.fields); err != nil {
 		return err
 	}
 	if err := invalidateWindowReadiness(ctx, tx, source); err != nil {

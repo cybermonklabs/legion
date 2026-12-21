@@ -21,7 +21,7 @@ import (
 func windowQueueBasis(t *testing.T, r *WindowReconcile, n int) string {
 	t.Helper()
 	facts := windowFactsOf(t, r, n).Facts
-	ready := mergewindow.Ready(mergewindow.PullRequest{Number: n, Head: fmt.Sprintf("head-%d", n), FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
+	ready := mergewindow.WindowReadiness(mergewindow.PullRequest{Number: n, Head: fmt.Sprintf("head-%d", n), FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, "base", mergewindow.AdmissionProducer{})
 	return fmt.Sprintf("queued=%t unread=%t basis=%q", facts.Queued, slices.Contains(facts.Unread, mergewindow.UnreadQueue), ready.Basis)
 }
 
@@ -76,7 +76,7 @@ func TestAReconciledRetargetInvalidatesTheLastQueuePlace(t *testing.T) {
 				}
 				wrote, err := r.writePull(t.Context(), repo, windowGitHubPull{
 					Number: 7, Head: "head-7", BaseRef: base, StackUnread: stackUnread,
-				}, true, started, nil, false)
+				}, true, started)
 				if err != nil || !wrote {
 					t.Fatalf("record the pull at base %q: wrote=%t, %v", base, wrote, err)
 				}
@@ -119,7 +119,7 @@ func TestAQueueEntryWithNoPullRequestMarksTheQueuedRowsUnread(t *testing.T) {
 		t.Fatalf("after a partial queue: repository %+v, groups %v, %v; want the read recorded and group-9", read.Repository, read.MergeGroups, err)
 	}
 	facts := windowFactsOf(t, r, 8).Facts
-	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 8, Head: "head-8", FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
+	ready := mergewindow.WindowReadiness(mergewindow.PullRequest{Number: 8, Head: "head-8", FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, "base", mergewindow.AdmissionProducer{})
 	if !facts.Queued || !slices.Contains(facts.Unread, mergewindow.UnreadQueue) || ready.Ready || ready.Unread == "" {
 		t.Fatalf("#8 after a partial queue read = %+v, Ready %+v; want prior membership unread and not ready", facts, ready)
 	}
@@ -383,10 +383,10 @@ func TestAQueueRefreshKeepsTheWindowsGraphQLPace(t *testing.T) {
 		t.Fatalf("%d rows still wait for a queue read (%v), want none", waiting, err)
 	}
 	fake.mu.Lock()
-	reads, direct, reviews := fake.queueReads, fake.directReads, fake.reviewPages
+	reads, direct := fake.queueReads, fake.directReads
 	fake.mu.Unlock()
-	if reads != 1 || direct != 0 || reviews != 0 || !slices.Equal(waits, []time.Duration{2 * took}) {
-		t.Fatalf("two refreshes after three moves read the queue %d times, %d direct pages and %d review pages, with waits %v; want one read of the queue, no other pages and a wait of %s", reads, direct, reviews, waits, 2*took)
+	if reads != 1 || direct != 0 || !slices.Equal(waits, []time.Duration{2 * took}) {
+		t.Fatalf("two refreshes after three moves read the queue %d times and %d direct pages, with waits %v; want one queue read and a wait of %s", reads, direct, waits, 2*took)
 	}
 }
 

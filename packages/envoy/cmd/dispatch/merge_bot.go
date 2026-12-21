@@ -41,9 +41,9 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 			}
 			snapshot, err := load(ctx, pool, repo, now)
 			if mode != mergebot.ModeOff {
-				snapshot.Producer = mergewindow.AdmissionProducer{App: mergebot.MergeBotApp, Bot: true}
+				snapshot.Producer = mergewindow.AdmissionProducer{App: mergebot.MergeBotApp, Check: mergewindow.BotCheckRunName, Bot: true}
 			} else if snapshot.Rules.MergeQueue {
-				snapshot.Producer = mergewindow.AdmissionProducer{App: gitHub.AppID()}
+				snapshot.Producer = mergewindow.AdmissionProducer{App: gitHub.AppID(), Check: mergewindow.CheckRunName}
 			}
 			return snapshot, err
 		},

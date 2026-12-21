@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -695,14 +694,11 @@ func resolvedCandidatesQuery() string {
 // NewAttributor builds its statements once. cmd/dispatch's main builds one Attributor and gives
 // it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and the merge window
 // (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
-// (api.NewDeps). mergeWindow is the repositories the merge window runs for (WithMergeWindow),
-// none by default, approvalCheck the window's approval check (WithApprovalCheck), none by
-// default, and waits the clock its own reads wait on between a page's tries (WithPageWaits), the
-// real clock by default.
+// (api.NewDeps). WithMergeWindow selects the repositories the window observes.
+// WithPageWaits sets the clock used between page read attempts.
 type Attributor struct {
 	mergeWindow        []string
 	mergeBotClaims     []string
-	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
 	candidatesQuery    string
 	batchQuery         string
@@ -721,8 +717,8 @@ func NewAttributor() *Attributor {
 		batchQuery:        attributionBatchQuery(),
 		resolvedQuery:     resolvedCandidatesQuery(),
 		headQuery:         headAttributedQuery(),
-		windowQuery:       windowPullRequestsQuery("case when h.issue_key is null then merge_bot_linked_issue(h.url) end", "null::text", false),
-		windowClaimsQuery: windowPullRequestsQuery("null::text", "merge_bot_claimed_issue(h)", false),
+		windowQuery:       windowPullRequestsQuery("case when h.issue_key is null then merge_bot_linked_issue(h.url) end", "null::text"),
+		windowClaimsQuery: windowPullRequestsQuery("null::text", "merge_bot_claimed_issue(h)"),
 		mergeInRead:       mergeInRead(),
 		waits:             clock.Real(),
 	}
@@ -756,17 +752,6 @@ func (a *Attributor) readsMergeBotClaims(repo string) bool {
 // (askGitHubPage). waits is a clock, never nil. It answers a.
 func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
 	a.waits = waits
-	return a
-}
-
-// WithApprovalCheck gives a the merge window's approval check: the boot's
-// DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID where the window
-// runs, and none where it does not. The window's snapshot reads each pull request's approval by it
-// in a repository whose rules require it (LoadWindowSnapshot), and the intake asks the window's
-// reconcile for a read of it where a settlement names a run of it (Intake.route,
-// recordWindowChecks). It answers a.
-func (a *Attributor) WithApprovalCheck(check mergewindow.ApprovalCheck) *Attributor {
-	a.approvalCheck = check
 	return a
 }
 

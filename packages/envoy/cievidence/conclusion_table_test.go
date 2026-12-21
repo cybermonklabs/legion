@@ -52,6 +52,7 @@ var passedOver = map[string]string{
 		"failure or success: a create of a success holds its head until it can no longer become a run; it reads no conclusion GitHub gave",
 	"internal/dispatch/mergewindow/evaluator.go planPosts if chain v.Conclusion": "the conclusion the merge window writes on its own check run, failure or success; " +
 		"it reads no conclusion GitHub gave",
+	"internal/dispatch/mergewindow/github_admission.go gitHubCheckRefusal switch check.State": "a commit status state, not a check run conclusion",
 }
 
 // namedSites are the stored sets of conclusions that a delivery column accepts: no class, but a
@@ -70,7 +71,7 @@ var classUsers = []string{
 	"internal/dispatch/delivery/measures/measures.go cancelled",
 	"internal/dispatch/delivery/model.go ProofOfCheckRun",
 	"internal/dispatch/delivery/measures/pipeline.go OutcomeOf",
-	"internal/dispatch/mergewindow/ready.go checkApproval",
+	"internal/dispatch/mergewindow/github_admission.go gitHubCheckRefusal",
 	"internal/dispatch/delivery/model.go passed",
 	"internal/dispatch/delivery/window_checks.go windowCheckResults",
 	"internal/dispatch/mergebot/landing.go Bot.sweepHeads",
