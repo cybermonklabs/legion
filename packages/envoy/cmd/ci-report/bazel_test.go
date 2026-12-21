@@ -884,7 +884,7 @@ func TestTheBazelModesArguments(t *testing.T) {
 		{slices.Concat([]string{"--bazel-results", ""}, results[2:]), "--bazel-results is required"},
 		{slices.Concat([]string{"--bazel-results", "", "--bazel-results", recordedInvocation}, results[2:]), "--bazel-results names no directory"},
 		{slices.Concat(results, []string{"--bazel-results", "elsewhere/ordinary"}), `--bazel-results gives two directories of the invocation "ordinary", ` + recordedInvocation + " and elsewhere/ordinary"},
-		{slices.Concat(results[:4], []string{"--commit", "HEAD", "--project", "ACME"}), `--commit is a commit of 40 lowercase hex characters, not "HEAD"`},
+		{slices.Concat(results[:4], []string{"--commit", "HEAD", "--project", "ACME"}), `--commit is a full commit id (40 lowercase hex characters, or 64 for a SHA-256 repository), not "HEAD"`},
 		{[]string{"--dir", ".dispatch/spec", "--job", job, "--report", "report.jsonl", "--project", "ACME", "--unit", recordedUnit}, "--unit goes only with --bazel-results or --bazel-selection"},
 		{[]string{"--dir", ".dispatch/spec", "--job", job, "--report", "report.jsonl", "--project", "ACME", "--deadline", "2026-12-10T15:04:05Z"}, "--deadline goes only with --bazel-results or --bazel-selection"},
 	} {

@@ -20,7 +20,7 @@
 // to no job makes no call and prints no line, with a line on standard error that says why, and
 // exits 0.
 //
-// The commit is --commit, 40 lowercase hex characters, which the checkout must hold, else the one
+// The commit is --commit, a full Git commit ID the checkout must hold, else the one
 // `git rev-parse HEAD` names in its working directory, the checkout; it is never read from
 // GITHUB_SHA, which it prints beside it. The action gives --commit the head_sha of the job's check
 // run, the commit Dispatch's results route takes a result of a job's own GitHub Actions token
@@ -189,13 +189,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf16"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/checkrunjob"
@@ -255,9 +255,6 @@ Exit status:
 // prefix is the fixed text that starts every line the command prints but the usage and the JSON
 // lines.
 const prefix = "ci-report: "
-
-// commitSHA is the form of the commit a result is for, as Dispatch takes it: 40 lowercase hex.
-var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // checkLine is the JSON line printed for one check. Stored is set on the line of each check due a
 // call, so a reader tells a failed call that exited 0 from a write that landed with its id
@@ -326,8 +323,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	fromOutcomes := *outcomesFlag != ""
-	if *commitFlag != "" && !commitSHA.MatchString(*commitFlag) {
-		say(stderr, "--commit is a commit of 40 lowercase hex characters, not %q", *commitFlag)
+	if *commitFlag != "" && !commitid.Valid(*commitFlag) {
+		say(stderr, "--commit is a full commit id (%s), not %q", commitid.Words, *commitFlag)
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
@@ -529,8 +526,8 @@ func headCommit() (string, error) {
 		return "", err
 	}
 	commit := strings.TrimSpace(string(out))
-	if !commitSHA.MatchString(commit) {
-		return "", fmt.Errorf("git rev-parse HEAD printed %q, not a commit of 40 lowercase hex characters", commit)
+	if !commitid.Valid(commit) {
+		return "", fmt.Errorf("git rev-parse HEAD printed %q, not a commit of "+commitid.Words, commit)
 	}
 	return commit, nil
 }

@@ -325,7 +325,8 @@ runs:
         job_workflow_ref=$(jq -r '.job_workflow_ref // empty' <<<"$claims")
         job_workflow_sha=$(jq -r '.job_workflow_sha // empty' <<<"$claims")
         [[ $check_run =~ ^[1-9][0-9]*$ ]] || fail "the job's token names no check run ($check_run)"
-        [[ $job_workflow_sha =~ ^[0-9a-f]{40}$ ]] || fail "the job's token names no commit of its workflow file ($job_workflow_sha)"
+        commit_id='^([0-9a-f]{40}|[0-9a-f]{64})$'
+        [[ $job_workflow_sha =~ $commit_id ]] || fail "the job's token names no commit of its workflow file ($job_workflow_sha)"
         workflow_path=$(repo_file "$job_workflow_ref") || fail "the job's workflow file, $job_workflow_ref, is no file of $GITHUB_REPOSITORY"
         # Dispatch takes the results of a run that entered through ci.yaml at the run's own ref: a
         # run of any other file that calls the job's file stops here, before any build, install or
@@ -340,7 +341,7 @@ runs:
           <<<"Authorization: Bearer $GITHUB_TOKEN") || fail "GitHub's API refused the read of check run $check_run: $run"
         name=$(jq -r '.name // empty' <<<"$run")
         commit=$(jq -r '.head_sha // empty' <<<"$run")
-        [ -n "$name" ] && [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "GitHub's API gives check run $check_run no name and head_sha: $run"
+        [ -n "$name" ] && [[ $commit =~ $commit_id ]] || fail "GitHub's API gives check run $check_run no name and head_sha: $run"
         # build builds packages/envoy's command $1 into $work/bin through build-envoy-command.sh, the
         # build of this repository's actions' envoy commands, with the job's module and build
         # caches: it builds in packages/envoy outside the root workspace, so the job's step files

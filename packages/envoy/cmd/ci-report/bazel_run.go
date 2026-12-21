@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
@@ -359,8 +360,8 @@ func (d *bazelDirs) Set(path string) error {
 // bazelArgs is the Bazel-mode run the parsed flags give, given naming each flag the arguments
 // gave, or false after one line that says why and the usage: both modes at once, a flag the mode
 // does not take, a required flag left out or empty, an empty --bazel-results, two directories of
-// one invocation (one base name), a --commit that is no 40 lowercase hex, or a --deadline that is
-// no RFC 3339 time. --commit is only format-checked: the reports read no file through git.
+// one invocation (one base name), an invalid commit ID, or a --deadline that is not an RFC 3339
+// time. --commit is only format-checked: the reports read no file through git.
 func bazelArgs(flags *flag.FlagSet, given map[string]bool, stderr io.Writer) (bazelReport, bool) {
 	refuse := func(format string, args ...any) (bazelReport, bool) {
 		say(stderr, format, args...)
@@ -403,8 +404,8 @@ func bazelArgs(flags *flag.FlagSet, given map[string]bool, stderr io.Writer) (ba
 			invocations[invocation] = directory
 		}
 	}
-	if !commitSHA.MatchString(report.commit) {
-		return refuse("--commit is a commit of 40 lowercase hex characters, not %q", report.commit)
+	if !commitid.Valid(report.commit) {
+		return refuse("--commit is a full commit id (%s), not %q", commitid.Words, report.commit)
 	}
 	if deadline := value("deadline"); deadline != "" {
 		var err error

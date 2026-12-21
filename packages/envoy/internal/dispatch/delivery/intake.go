@@ -39,6 +39,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1037,18 +1038,13 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
 	switch payload["action"] {
 	case "synchronize":
-		if given := payload["before"]; isCommit(given) && given != deletedRef {
+		if given := payload["before"]; commitid.Valid(given) && !commitid.Zero(given) {
 			return given, false
 		}
 	case "reopened":
 		return "", true
 	}
 	return "", false
-}
-
-// isCommit reports whether text is a commit as GitHub names one: 40 lowercase hex digits.
-func isCommit(text string) bool {
-	return len(text) == 40 && strings.Trim(text, "0123456789abcdef") == ""
 }
 
 // completePullRequest finishes writing one merged pull request's complete row -- session
