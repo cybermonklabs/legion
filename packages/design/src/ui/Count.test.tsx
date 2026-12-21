@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import { Count } from "./Count";
 
-test("a count is muted, and in the attention colour for what waits on the reader", () => {
+test("a normal count is muted and an attention count uses warning text shades", () => {
   render(
     <>
       <Count value={3} />
@@ -10,5 +10,7 @@ test("a count is muted, and in the attention colour for what waits on the reader
     </>
   );
   expect(screen.getByText("3").className).toContain("text-text-muted");
-  expect(screen.getByText("2").className).toContain("text-attention");
+  const attention = screen.getByText("2").classList;
+  expect(attention.contains("text-amber-800")).toBe(true);
+  expect(attention.contains("dark:text-amber-300")).toBe(true);
 });

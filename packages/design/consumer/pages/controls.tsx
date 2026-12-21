@@ -106,7 +106,7 @@ export function Page() {
         <div className={CONTROL_ROW} data-row="labels">
           <Badge>requirement</Badge>
           <Count value={3} />
-          <Count attention value={2} />
+          <Count attention value={12} />
           <Kbd>J</Kbd>
         </div>
       </Section>
