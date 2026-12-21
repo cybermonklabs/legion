@@ -323,12 +323,24 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	})
 	if lateFrame {
 		// Keep an epoch-1 delivery inside the stand-in's callback, before it enters
-		// two.frames. Re-registration recreates the deleted consumer, as a lost
-		// consumer followed by a session heartbeat does.
+		// two.frames. A lost consumer followed by a session heartbeat recreates the consumer
+		// once the relay has met the loss: before that, an unchanged heartbeat writes only the
+		// session's entry (causeConsumerMissing), so the heartbeat waits for the relay's pause.
 		holdFrame.Store(true)
+		before := len(listener.Output.String())
 		if err := publisher.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, s2.id), natsgo.Context(ctx)); err != nil {
 			t.Fatalf("delete the consumer of %s: %v", s2.id, err)
 		}
+		pausedLine := []string{`"msg":"session relay paused: the session has no consumer; its next registration creates one"`, `"session_id":"` + s2.id + `"`}
+		testwait.Until(t, "the relay to pause "+s2.id+" for its deleted consumer", func() (string, bool) {
+			output := listener.Output.String()[before:]
+			for line := range strings.SplitSeq(output, "\n") {
+				if !slices.ContainsFunc(pausedLine, func(field string) bool { return !strings.Contains(line, field) }) {
+					return line, true
+				}
+			}
+			return output, false
+		})
 		registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-1"))
 		testwait.Receive(t, "an epoch-1 frame held before the stand-in queues it", frameHeld)
 	}
