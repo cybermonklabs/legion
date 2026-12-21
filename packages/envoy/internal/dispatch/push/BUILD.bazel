@@ -1,8 +1,18 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "push",
     srcs = ["doc.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/push",
     visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "push_test",
+    srcs = ["encrypt_test.go"],
+    deps = [
+        "//packages/envoy/internal/dispatch/push/webpush",
+        "//packages/envoy/internal/dispatch/push/webpush/webpushtest",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+    ],
 )
