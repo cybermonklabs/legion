@@ -7,7 +7,7 @@
 // logs its counts, the gauge of its clock's skew against the servers'
 // (envoy_fanout_clock_skew_seconds), the count of the expect-empty guard's unreadable subjects
 // of each stream it guards (envoy_unreadable_subject_total), which it exports at 0 from its start,
-// and each source each of its owners decides (logDecision).
+// and, while its decision trace is on, each source each of its owners decides (decisionTrace).
 package main
 
 import (
@@ -19,9 +19,12 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -64,7 +67,7 @@ func main() {
 // and answers its exit code: 2 when its arguments or settings are refused, before it dials
 // anything; 1 when its NATS connection cannot be made, its arm stopped on its own, or its drain did
 // not end within the table's drain limit; and 0 after a drain that ended within it. parent's end
-// begins the drain.
+// begins the drain. While it runs, SIGUSR1 turns its decision trace on and SIGUSR2 off.
 func run(parent context.Context, args, environ []string, stdout, stderr io.Writer) int {
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 	slog.SetDefault(logger)
@@ -89,6 +92,11 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		logger.Error("fan-out prototype settings refused", "error", err)
 		return 2
 	}
+	// Until this registration the runtime ignores SIGUSR1 and SIGUSR2, so it comes before the dial:
+	// a switch sent while the replica starts waits here for the loop below.
+	switches := make(chan os.Signal, 2)
+	signal.Notify(switches, syscall.SIGUSR1, syscall.SIGUSR2)
+	defer signal.Stop(switches)
 	conn, err := dial(v, logger)
 	if err != nil {
 		logger.Error("fan-out prototype connection failed", "setting", credentialsFileSetting, "error", err)
@@ -101,12 +109,14 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		return 1
 	}
 	registry, unreadable := unreadableCounter()
-	arm, err := newArm(conn, v, js, logger, unreadable)
+	trace := &decisionTrace{logger: logger}
+	arm, err := newArm(conn, v, js, logger, unreadable, trace)
 	if err != nil {
 		logger.Error("fan-out prototype settings refused", "error", err)
 		return 2
 	}
 	logger.Info("fan-out prototype started", "layout", v.layout, "holder", v.holder, "partitions", v.partitions, unreadableSeries(registry))
+	trace.set(v.decisionTrace)
 
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -128,6 +138,8 @@ wait:
 			break wait
 		case <-counts.C:
 			logCounts(logger, arm, registry)
+		case sig := <-switches:
+			trace.set(sig == syscall.SIGUSR1)
 		}
 	}
 	// The drain: the arm's loops end, then each owner commits through its last settled source and
@@ -152,8 +164,8 @@ wait:
 }
 
 // newArm is the arm of v's layout on conn, configured by armConfig.
-func newArm(conn *nats.Conn, v values, js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter) (layoutArm, error) {
-	cfg := armConfig(v, js, logger, unreadable)
+func newArm(conn *nats.Conn, v values, js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, trace *decisionTrace) (layoutArm, error) {
+	cfg := armConfig(v, js, logger, unreadable, trace)
 	if v.layout == layoutRouter {
 		a, err := router.New(conn, router.Config{Config: cfg})
 		if err != nil {
@@ -285,8 +297,8 @@ func dial(v values, logger *slog.Logger) (*nats.Conn, error) {
 // the contracts' scope predicate with the private projects bucket's visibility; every interval the
 // store's and the arm's own constant. Each owner reads envoy_context_records through the store's
 // head-record adapter, from the first epoch of the bucket's source, counts the guard's unreadable
-// subjects on unreadable, and logs each source it decides on logger.
-func armConfig(v values, js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter) scan.Config {
+// subjects on unreadable, logs on logger, and hands each source it decides to trace.
+func armConfig(v values, js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, trace *decisionTrace) scan.Config {
 	return scan.Config{
 		Partitions:      v.partitions,
 		Holder:          v.holder,
@@ -302,7 +314,28 @@ func armConfig(v values, js jetstream.JetStream, logger *slog.Logger, unreadable
 		},
 		Logger:     logger,
 		Unreadable: unreadable,
-		OnDecided:  func(d scan.Decision) { logDecision(logger, d) },
+		OnDecided:  trace.decided,
+	}
+}
+
+// decisionTrace is whether the replica logs each source its owners decide (logDecision): its
+// setting from the start, then on at each SIGUSR1 and off at each SIGUSR2 (run). The arm's hook
+// stays set and reads it at each decision, so the arm runs the same code with the trace on or off.
+type decisionTrace struct {
+	logger *slog.Logger
+	on     atomic.Bool
+}
+
+// set turns t on or off and logs which, the line a reader of the log takes t's state from.
+func (t *decisionTrace) set(on bool) {
+	t.on.Store(on)
+	t.logger.Info("fan-out decision trace", "on", on)
+}
+
+// decided logs d while t is on.
+func (t *decisionTrace) decided(d scan.Decision) {
+	if t.on.Load() {
+		logDecision(t.logger, d)
 	}
 }
 

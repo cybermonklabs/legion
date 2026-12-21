@@ -34,13 +34,20 @@ go_binary(
 
 go_test(
     name = "fanoutproto_test",
-    srcs = ["settings_live_test.go"],
+    srcs = [
+        "decision_trace_live_test.go",
+        "settings_live_test.go",
+    ],
     embed = [":fanoutproto_lib"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )
