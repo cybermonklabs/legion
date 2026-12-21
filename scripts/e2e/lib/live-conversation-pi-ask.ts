@@ -10,6 +10,7 @@ import type { ConversationPage, FormQuestion } from "./live-conversation-browser
 import {
   type Check,
   checkPhase,
+  type Failure,
   failureStatus,
   type Report,
   windowReport,
@@ -125,36 +126,64 @@ export type AskPage = {
  * call drawn other than failed; while the ask is open (`askOpen`), no question notice that holds
  * every question and choice of `asked`, or the ask drawn completed or failed; once answered, the
  * ask drawn other than completed. A reading taken while the session does not hold what it reads
- * for fails too.
+ * for fails too, as `unseen`: the session, not the page, failed it.
  */
 export function askPageProblems(
   page: AskPage,
   session: { failed: boolean; answered: boolean },
   askOpen: boolean,
   asked: readonly FormQuestion[]
-): string[] {
-  const problems: string[] = [];
-  if (!session.failed) problems.push("the session holds no failed result of the failing bash call");
-  if (askOpen && session.answered) problems.push("the ask's form was answered before this reading");
-  if (page.fail === null) problems.push("the failing bash call has no card on the head's page");
-  else if (page.fail.status !== "failed") {
-    problems.push(`the failing bash call is drawn ${page.fail.status}, not failed`);
+): Failure[] {
+  const problems: Failure[] = [];
+  const drawn = (text: string) => problems.push({ text });
+  if (!session.failed) {
+    problems.push({
+      text: "the session holds no failed result of the failing bash call",
+      class: "unseen",
+    });
   }
-  if (page.ask === null) problems.push("the ask call has no card on the head's page");
+  if (askOpen && session.answered) {
+    problems.push({ text: "the ask's form was answered before this reading", class: "unseen" });
+  }
+  if (page.fail === null) drawn("the failing bash call has no card on the head's page");
+  else if (page.fail.status !== "failed") {
+    drawn(`the failing bash call is drawn ${page.fail.status}, not failed`);
+  }
+  if (page.ask === null) drawn("the ask call has no card on the head's page");
   else if (askOpen) {
     const words = asked.flatMap(({ question, choices }) => [question, ...choices]);
     if (!page.questions.some((notice) => words.every((word) => notice.includes(word)))) {
-      problems.push(
-        "no question notice on the head's page holds the open ask's questions and choices"
-      );
+      drawn("no question notice on the head's page holds the open ask's questions and choices");
     }
     if (page.ask.status === "completed" || page.ask.status === "failed") {
-      problems.push(`the open ask is drawn ${page.ask.status}`);
+      drawn(`the open ask is drawn ${page.ask.status}`);
     }
   } else if (page.ask.status !== "completed") {
-    problems.push(`the answered ask is drawn ${page.ask.status}, not completed`);
+    drawn(`the answered ask is drawn ${page.ask.status}, not completed`);
   }
   return problems;
+}
+
+/** The report of a reading of the head's page at `stage`, which failed on `problems`
+ *  (`askPageProblems`) and read `read`, each failure's class kept for the verdict. */
+export function askPageReport(
+  stage: string,
+  problems: readonly Failure[],
+  read: Record<string, unknown>
+): Report {
+  const failureClasses = Object.fromEntries(
+    problems.flatMap(({ text, class: of }) => (of === undefined ? [] : [[text, of] as const]))
+  );
+  return {
+    baseline: "shown",
+    evidence: read,
+    failures: problems.map(({ text }) => text),
+    ...(Object.keys(failureClasses).length > 0 && { failureClasses }),
+    kind: `page reading, ${stage}`,
+    operation: "read the head's page for the open ask's question notice and each call's state",
+    phase,
+    ...(problems.length === 0 && { verdict: "shown" as const }),
+  };
 }
 
 /** The head's page as `AskPage` reads it, for the calls `failId` and `askId`. */
@@ -304,7 +333,7 @@ export async function piAskScenario(
 
     const reading = async (stage: string, askOpen: boolean): Promise<Report> => {
       const read: Record<string, unknown> = { stage };
-      let problems: string[] = [];
+      let problems: Failure[] = [];
       try {
         await waitFor(
           `the head's page to draw the calls, ${stage}`,
@@ -337,18 +366,10 @@ export async function piAskScenario(
       } catch (error) {
         if (!(error instanceof WaitTimeout)) {
           signal.throwIfAborted();
-          problems.push(`page reading: ${failureStatus(error)}`);
+          problems.push({ text: `page reading: ${failureStatus(error)}` });
         }
       }
-      return {
-        baseline: "shown",
-        evidence: read,
-        failures: problems,
-        kind: `page reading, ${stage}`,
-        operation: "read the head's page for the open ask's question notice and each call's state",
-        phase,
-        ...(problems.length === 0 && { verdict: "shown" as const }),
-      };
+      return askPageReport(stage, problems, read);
     };
     reports.push(await reading("form open, as checked", true));
     await view.reload();

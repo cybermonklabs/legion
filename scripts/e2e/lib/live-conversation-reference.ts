@@ -356,8 +356,10 @@ function pagePairProblems(
  * The pairs of the page's rows that are no Send's, in `main`'s order, whose words `pageProblems`
  * does not compare (`wordsUncompared`), as observation `when` drew them: each with each view's
  * frame id and drawn words, for a person to judge. A row the head's web restyles on purpose is
- * judged by its case's event check instead. A Send row's words are always compared: by its frame's
- * words where both views hold it, one frame of one session, else by its drawn words.
+ * judged by its case's event check instead. A Send row is not printed: its words are compared by
+ * its drawn words where either view holds no frame of it, else as a case's row's are
+ * (`otherWords`), so a pair whose two frames hold different words, where neither row holds its own
+ * frame's words, is neither compared nor printed.
  */
 export function pageUnjudgedWords(
   when: string,

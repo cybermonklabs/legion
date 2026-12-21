@@ -71,8 +71,9 @@ The printed `kill -USR2 <pid>` restarts only Oh My Pi: a SIGKILL, then `omp --re
 The grace is `shim.DefaultGrace`, which the run reads from this checkout's `shim.go` at setup, the grace `legion worker-shim` runs with (`workerShimGrace` in `packages/daemon/cmd/legion/worker_shim.go`).
 Before the SIGTERM the run counts the records the transcript holds; once `omp` has ended it looks after them for the `session_exit` record Oh My Pi appends as it exits (`#recordSessionExit` in the pinned release's `session/agent-session.ts`), which it writes once the session holds an assistant reply or a call left pending.
 So an earlier stop's `session_exit` never counts, and this stop's counts whatever record follows it.
+A count it cannot read, as where the SQL session's row cannot be read, fails the run with the reason before the SIGTERM, since a count of none would let an earlier stop's `session_exit` pass for this one's.
 Then it resumes the session as the kill path does.
-It is done at `Oh My Pi clean restart complete:`, which says how `omp` ended, its exit status and seconds or that it outlived the grace, and quotes the data of the `session_exit` this stop wrote, or says it wrote none and names how many records came since and the type of the last.
+It is done at `Oh My Pi clean restart complete:`, which says how `omp` ended, its exit status and seconds or that it outlived the grace, and quotes the data of the `session_exit` this stop wrote, or says it wrote none and names how many records came since and the type of the last, or that the transcript could not be read after the SIGTERM.
 Under `--conversation-fixtures`, each restart, a clean one too, writes `conversation.json` again, with the restarted session's new logs, the bridge's inbox and each session's launch count, which a driver waits on.
 A Claude Code restart names the new bridge's inbox and never again a socket an earlier bridge left behind; an Oh My Pi restart leaves the bridge running and names its inbox unchanged.
 

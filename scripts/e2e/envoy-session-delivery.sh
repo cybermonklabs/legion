@@ -2236,23 +2236,27 @@ clean_stop_omp() {
   unset "pid[$label]"
 }
 # stored_records LABEL: the Oh My Pi session LABEL's stored transcript, one record a line, blank
-# lines left out: its file for pi, its row's pi_sql_text for pi-sql.
+# lines left out: its file for pi, its row's pi_sql_text for pi-sql. It fails where the read fails,
+# and an empty transcript is no records.
 stored_records() {
   if [[ "$1" == pi-sql ]]; then
     pi_sql_psql "select $pi_sql_text from omp_session_files t where t.path = '${transcript[pi-sql]//\'/\'\'}'"
   else
     cat -- "${transcript[$1]}"
-  fi | grep -v '^$'
+  fi | { grep -v '^$' || true; }
 }
 # exit_record LABEL MARK: prints whether the Oh My Pi session LABEL's stored transcript holds,
 # after its first MARK records (what it held before the restart's SIGTERM), a session_exit record,
 # the one Oh My Pi appends as it exits (#recordSessionExit, session/agent-session.ts at the pin),
 # quoting the newest such record's data, or else how many records came after MARK and the last of
-# them; returns 1 for the latter. A session_exit an earlier stop wrote lies within MARK, and one
-# this stop wrote counts wherever a later record follows it.
+# them, or that it could not read the transcript; returns 1 for those two. A session_exit an earlier
+# stop wrote lies within MARK, and one this stop wrote counts wherever a later record follows it.
 exit_record() {
   local after found seen count
-  after=$(stored_records "$1" | tail -n "+$(($2 + 1))") || true
+  if ! after=$(stored_records "$1" | tail -n "+$(($2 + 1))"); then
+    printf 'its stored transcript could not be read after the SIGTERM\n'
+    return 1
+  fi
   found=$(jq -cR 'fromjson? | select(.type == "custom" and .customType == "session_exit") | .data' <<<"$after" |
     tail -n 1)
   if [[ -n "$found" ]]; then
@@ -2273,9 +2277,11 @@ restart_omp() {
   previous=$(instance_id "$label") ||
     fail "could not read the client instance ID for $2 session ${sid[$label]}"
   if [[ "${3:-}" == clean ]]; then
-    mark=$(stored_records "$label" | grep -c .) || true
+    # A mark it cannot read would let a session_exit an earlier stop wrote pass for this stop's.
+    mark=$(stored_records "$label" | wc -l) ||
+      fail "could not read the stored transcript of $2 session ${sid[$label]} before its clean restart, to tell its session_exit from an earlier stop's"
     clean_stop_omp "$label"
-    exit_seen=$(exit_record "$label" "${mark:-0}") || true
+    exit_seen=$(exit_record "$label" "$mark") || true
   else
     kill_label "$label" KILL
   fi

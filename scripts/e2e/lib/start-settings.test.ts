@@ -2319,7 +2319,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "isolated_exec in envoy-session-delivery.sh exports each setting before its -- (`export \"${1?}\"`), then execs the remaining words (`exec \"$@\"`). The word that reads as a shell is bash, the name of Oh My Pi's tool in start_omp's `--tools bash`, which start_omp passes to omp after `-- setsid \"$omp\"`: an argument of omp, not a program. The settings reach the process through the export, not its arguments; this exception covers the forwarding site, not arbitrary programs run through it.",
+        why: 'isolated_exec in envoy-session-delivery.sh exports each setting before its -- (`export "${1?}"`), then execs the remaining words (`exec "$@"`). The word that reads as a shell is bash, the name of Oh My Pi\'s tool in start_omp\'s `--tools bash`, which start_omp passes to omp after `-- setsid "$omp"`: an argument of omp, not a program. The settings reach the process through the export, not its arguments; this exception covers the forwarding site, not arbitrary programs run through it.',
         // No line number: the match drops it (withoutLines), and isolated_exec moves with every
         // edit above it in the script.
         refused: [

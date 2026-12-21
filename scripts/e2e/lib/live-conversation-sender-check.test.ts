@@ -116,6 +116,7 @@ import {
   readObject,
   type TranscriptRow,
   text,
+  WaitTimeout,
   watchPaneInputs,
 } from "./live-conversation-runtime";
 import {
@@ -466,6 +467,92 @@ test("A tool card is judged by the header that names its call, the case's kind a
   for (const frame of [turn(undefined, "Print hi"), turn("execute")]) {
     expect(judge(frame, older, { olderWeb: true })).toEqual(wrong);
   }
+});
+
+test("A subagent call's case is judged by the row of the one subagent it started, which names the call and says Subagent and the subagent's title, with the call's result under the row's own control", () => {
+  const argsText = JSON.stringify({ description: "Count the files" }, null, 2);
+  const sent: Fields = {
+    v: 1,
+    kind: "message",
+    seq: 2,
+    publishedAt: 1794614360000,
+    message: {
+      id: "a1",
+      at: 1794614355037,
+      order: 2,
+      role: "assistant",
+      streaming: false,
+      model: "anthropic/model-a",
+      parts: [
+        {
+          type: "tool-call",
+          toolCallId: "call-1",
+          toolName: "Task",
+          argsText,
+          kind: "subagent",
+          title: "Count the files",
+        },
+      ],
+    },
+  };
+  const started = "Started 1 subagent.";
+  const answered: Fields = {
+    v: 1,
+    kind: "tool-result",
+    seq: 3,
+    publishedAt: 1794614360001,
+    result: { toolCallId: "call-1", toolName: "Task", at: 1794614355040, output: started },
+  };
+  const tool = {
+    id: "call-1",
+    kind: "result" as const,
+    name: "Task",
+    output: started,
+    title: "Count the files",
+    toolKind: "subagent" as const,
+  };
+  const judge = (card: Row["tools"][number]) =>
+    wordsOf(
+      problems(
+        assess(
+          {
+            baseline: "shown",
+            kind: "tool result",
+            operation: "Task",
+            testId: "agent-message-assistant",
+          },
+          { row: { line: 1, type: "message" }, tool },
+          [
+            {
+              ...row("a1", ""),
+              model: "anthropic/model-a",
+              testId: "agent-message-assistant",
+              text: [],
+              tools: [card],
+            },
+          ],
+          { messages: new Map([["a1", sent]]), results: new Map([["call-1", answered]]) },
+          "shown",
+          new Set(),
+          false,
+          webOf(false)
+        ),
+        "shown"
+      )
+    );
+  // As `ConversationPage.rows` reads the subagent's row once its `result` control is open.
+  const drawn = {
+    callId: "call-1",
+    name: "Subagent",
+    title: "Count the files",
+    args: argsText,
+    output: started,
+    form: [],
+  };
+  expect(judge(drawn)).toEqual([]);
+  // The word of the old view's card for its subagents' list.
+  expect(judge({ ...drawn, name: "Subagents" })).toEqual([wrongShape]);
+  expect(judge({ ...drawn, output: "" })).toEqual([wrongShape]);
 });
 
 test("Literal terminal tags stay in their own native row and reject other tags, including a 1,000,000-character row within 1,000 ms", () => {
@@ -4363,6 +4450,29 @@ test("On main's web a failed reply's notice is an event row under Oh My Pi right
   ).toEqual([wrongShape]);
 });
 
+test("A case that starts folded passes opened from a notice's fold, which drew none of its body, or from a long event's preview, and fails where the read never found it folded or it stayed folded", () => {
+  const notice = { ...failedReplyNotice(cutOperation), foldInitially: true };
+  const misses = (drawn: Row, web: Web = webOf(false)) =>
+    assess(
+      notice,
+      { row: notice.select?.(cutJournal()) },
+      cutPage.map((shown) => (shown === noticeRow ? drawn : shown)),
+      capturedOf(cutFrames),
+      "shown",
+      new Set(),
+      false,
+      web
+    ).misses ?? [];
+  const opened: Row = { ...noticeRow, event: { ...noticeRow.event, expanded: "true" } };
+  expect(misses({ ...opened, foldedBody: "" })).toEqual([]);
+  // `main`'s web folds a long event to a preview of its body, ending in an ellipsis.
+  expect(misses({ ...opened, foldedBody: "Error: ECONNRESET…" }, withEventRows)).toEqual([]);
+  expect(misses(opened)).toEqual(["opened from folded"]);
+  expect(
+    misses({ ...opened, event: { ...opened.event, expanded: "false" }, foldedBody: "" })
+  ).toEqual(["opened from folded"]);
+});
+
 /** A journal of `records`, one a line, in a file of the test's own. */
 function cutJournalFile(name: string, records: readonly Fields[]): Journal {
   const file = join(temporary(), name);
@@ -4385,8 +4495,14 @@ function judgeCut(journal: Journal, page: Row[] = cutPage, sent: Fields[] = cutF
 }
 
 /** That case judged again in the earlier turns, behind one of the 201 visible cards that push
- *  the turn out of the replay, which the replay draws, the pages drawing `page` from `sent`. */
-function judgeCutEarlier(journal: Journal, page: Row[] = cutPage, sent: Fields[] = cutFrames) {
+ *  the turn out of the replay, which the replay draws, the pages drawing `page` from `sent`; with
+ *  `reloads` false, the page's reload never draws. */
+function judgeCutEarlier(
+  journal: Journal,
+  page: Row[] = cutPage,
+  sent: Fields[] = cutFrames,
+  reloads = true
+) {
   const padId = "c1797759700000:pad";
   const padding: Reading = {
     rows: [row(padId, "Envoy message from conversation-driver: pad")],
@@ -4400,6 +4516,18 @@ function judgeCutEarlier(journal: Journal, page: Row[] = cutPage, sent: Fields[]
     { cases: [failedReplyNotice(cutOperation)], scope: (rows) => rows, failed: new Map() },
   ]);
   if (check === undefined) throw new Error("the phase gave no case");
+  const view = Object.assign(
+    snapshotView([
+      { opening: padding, earlier: pages },
+      { opening: structuredClone(padding), earlier: structuredClone(pages) },
+    ]),
+    withEventRows
+  );
+  if (!reloads) {
+    view.reload = async () => {
+      throw new WaitTimeout("the reloaded page never drew");
+    };
+  }
   return checkPhase({
     baseline: false,
     cases: [check.check],
@@ -4408,13 +4536,7 @@ function judgeCutEarlier(journal: Journal, page: Row[] = cutPage, sent: Fields[]
     pages: 1,
     phase: "Oh My Pi, Load earlier turns",
     scope: (rows) => rows,
-    view: Object.assign(
-      snapshotView([
-        { opening: padding, earlier: pages },
-        { opening: structuredClone(padding), earlier: structuredClone(pages) },
-      ]),
-      withEventRows
-    ),
+    view,
   });
 }
 
@@ -4446,13 +4568,37 @@ test("The failed-reply notice is judged on main's web live, after a reload and i
   expect(report?.failureClasses).toEqual({ [unseen]: "unseen" });
 }, 90_000);
 
-test("The step-2 control's row in its table is what the checker reports of a head whose plugin sends no failed-reply notice, so that run ends control failed as expected, exit 3", async () => {
+test("The step-2 control's row in its table is what the checker reports of a head whose plugin sends no failed-reply notice, its missing frame unseen and its observations that did not settle unsettled, so that run ends control failed as expected, exit 3", async () => {
   const journal = cutJournalFile("pi.jsonl", cutTurn);
   const page = cutPage.filter((drawn) => drawn !== noticeRow);
   const sent = cutFrames.filter((each) => each !== noticeFrame);
   const reports = (
     await Promise.all([judgeCut(journal, page, sent), judgeCutEarlier(journal, page, sent)])
   ).flat();
+  // The classes the verdict reads: beside main's view a missing frame leaves the run invalid
+  // rather than drawn otherwise, and main's own unsettled observation keeps it from standing.
+  const settle = {
+    "the live observation did not settle while failed-reply notice failed": "unsettled",
+    "the reload observation did not settle while failed-reply notice failed": "unsettled",
+  } as const;
+  expect(reports.map(({ phase, kind, failureClasses }) => [phase, kind, failureClasses])).toEqual([
+    [
+      "Oh My Pi continuation",
+      "failed-reply notice",
+      { "live: no matching frame": "unseen", "reload replay: no matching frame": "unseen" },
+    ],
+    ["Oh My Pi continuation", "settled conversation", settle],
+    [
+      "Oh My Pi, Load earlier turns",
+      "failed-reply notice",
+      {
+        "opening replay and its pages: no matching frame": "unseen",
+        "reload replay and its pages: no matching frame": "unseen",
+      },
+    ],
+    ["Oh My Pi, Load earlier turns", "settled conversation", settle],
+    ["Oh My Pi, Load earlier turns", "earlier turns", undefined],
+  ]);
   const control = await readStepTwoControl(
     OLD_CLIENTS_STEP2_CONTROLS,
     "old-clients-step2-no-failed-reply-notice"
@@ -4460,6 +4606,78 @@ test("The step-2 control's row in its table is what the checker reports of a hea
   expect(
     runVerdict({ cases: reports, failures: [], browserErrors: [], proves: "head passed", control })
   ).toEqual({ verdict: "control failed as expected", exitCode: 3, failures: [] });
+}, 90_000);
+
+test("A phase whose reload never drew fails its case and its earlier turns unseen, with no observation, and its settle report unsettled", async () => {
+  const reports = await judgeCutEarlier(
+    cutJournalFile("pi.jsonl", cutTurn),
+    cutPage,
+    cutFrames,
+    false
+  );
+  expect(
+    reports.map(({ kind, failures, failureClasses }) => [kind, failures, failureClasses])
+  ).toEqual([
+    [
+      "failed-reply notice",
+      ["reload replay and its pages: no observation"],
+      { "reload replay and its pages: no observation": "unseen" },
+    ],
+    [
+      "settled conversation",
+      ["the reload observation did not settle"],
+      { "the reload observation did not settle": "unsettled" },
+    ],
+    [
+      "earlier turns",
+      ["reload replay: no observation"],
+      { "reload replay: no observation": "unseen" },
+    ],
+  ]);
+}, 90_000);
+
+test("Beside main's view, a case whose frame never reached the head's page fails unseen, so the run is invalid proof, exit 2, and not drawn otherwise than main", async () => {
+  const file = join(temporary(), "claude.jsonl");
+  writeFileSync(file, `${JSON.stringify({ type: "attachment", uuid: "a1" })}\n`);
+  const date = "Claude Code date context";
+  const dated = claudeEvent("model-facing attachment (date)", date, 1);
+  const notice = "Legion workspace notice";
+  const sent = [
+    eventFrame("e:a1", date, "Today's date is 2026-12-20."),
+    eventFrame("e:n1", notice, "The notice."),
+  ];
+  const noticeDrawn = eventDrawn("e:n1", notice, "The notice.");
+  const main = Object.assign(
+    drawnTwice([eventDrawn("e:a1", date, "Today's date is 2026-12-20."), noticeDrawn], sent, sent),
+    { errors: [] }
+  );
+  main.olderDispatch = true;
+  main.recordsReference = true;
+  const lacking = sent.slice(1);
+  const view = drawnTwice([noticeDrawn], lacking, lacking);
+  view.beside = main;
+  const reports = await checkPhase({
+    baseline: true,
+    cases: [dated],
+    journal: new Journal(file),
+    mode: "frame",
+    phase: "Claude Code native inputs",
+    scope: (taken) => taken,
+    view,
+  });
+  expect(reports.find(({ kind }) => kind === dated.kind)?.failureClasses).toEqual({
+    "live: no matching frame": "unseen",
+    "reload replay: no matching frame": "unseen",
+  });
+  expect(
+    runVerdict({
+      cases: reports,
+      failures: [],
+      browserErrors: [],
+      main: { view: main, log: "" },
+      proves: "drawn as main draws",
+    })
+  ).toEqual({ verdict: "invalid proof", exitCode: 2, failures: [] });
 }, 90_000);
 
 test("Dispatch's log refuses errors, agent warnings and 4xx or 5xx answers", () => {
@@ -4842,6 +5060,7 @@ test("An image piece fetched beside a history page is not the page that Load ear
 const happyDom: {
   Window: new () => {
     document: Document;
+    Element: typeof Element;
     HTMLElement: typeof HTMLElement;
     happyDOM: { close: () => Promise<void> };
   };
@@ -4968,8 +5187,8 @@ test("A turn the window drew after the browser's clicks looked, with a fold the 
   const globals = globalThis as { HTMLElement?: typeof HTMLElement };
   globals.HTMLElement = window.HTMLElement;
   try {
-    // Two long event rows drawn with their folds closed: the read opens e:1's, a case's, and
-    // leaves e:2's, which no case reads.
+    // Two long event rows drawn with their folds closed, e:1 a case's: the read opens each, as it
+    // opens every event's fold, once it has kept what each closed fold drew.
     const event = (id: string) =>
       `<div data-message-id="${id}" data-testid="agent-message-event"><p data-testid="agent-event-source">Claude Code skill list change:</p><div data-testid="agent-event-body">${id} preview…</div><button data-testid="agent-event-toggle" aria-expanded="false"><span>Show full event</span></button></div>`;
     document.body.innerHTML = `<div data-testid="agent-thread">${event("e:1")}${event("e:2")}</div>`;
@@ -4990,7 +5209,7 @@ test("A turn the window drew after the browser's clicks looked, with a fold the 
     const thread = {
       evaluate: (read: (root: Element, arg: unknown) => unknown, arg: unknown) => read(root, arg),
       // The browser's clicks found no closed fold: the window drew both rows after they looked.
-      getByTestId: () => ({ and: () => ({ count: async () => 0, evaluateAll: async () => [] }) }),
+      getByTestId: () => ({ and: () => ({ count: async () => 0 }) }),
       locator: () => ({}),
     };
     const view = new ConversationPage(
@@ -5004,12 +5223,277 @@ test("A turn the window drew after the browser's clicks looked, with a fold the 
       rows.map(({ id, event, foldedBody }) => [id, event.body, event.expanded, foldedBody])
     ).toEqual([
       ["e:1", "e:1 whole body", "true", "e:1 preview…"],
-      ["e:2", "e:2 preview…", "false", undefined],
+      ["e:2", "e:2 whole body", "true", "e:2 preview…"],
     ]);
   } finally {
     delete globals.HTMLElement;
     await window.happyDOM.close();
   }
+});
+
+/**
+ * The rows `ConversationPage.rows` reads, with `expandTools` and `eventIds`, of a thread drawn as
+ * `html` on happy-dom's DOM, with what the page's `hidden` hides drawn as Chromium draws it, with
+ * no client rects; the thread as it stands after the read is `after`. A press of a fold does what
+ * the view's does: a run's toggle shows the boxes it controls, an event's draws the body its
+ * `data-body` holds in the element it controls, a call's `result` control draws its `data-result`
+ * and the raw arguments' toggle, whose press draws the control's `data-args`. The pointer finds
+ * the fold last scrolled into view, and `bound` is the read's bound in ms.
+ */
+async function readDrawn(
+  html: string,
+  expandTools: boolean,
+  eventIds: ReadonlySet<string>,
+  bound = 5000
+): Promise<{ rows: Row[]; after: string }> {
+  const window = new happyDom.Window();
+  const { document } = window;
+  const globals = globalThis as { HTMLElement?: typeof HTMLElement };
+  globals.HTMLElement = window.HTMLElement;
+  const elements = window.Element.prototype;
+  const rects = elements.getClientRects;
+  elements.getClientRects = function (this: Element) {
+    return this.closest("[hidden]") === null ? rects.call(this) : ([] as unknown as DOMRectList);
+  };
+  let pointed: Element | null = null;
+  elements.scrollIntoView = function (this: Element) {
+    pointed = this;
+  };
+  Object.assign(document, { elementFromPoint: () => pointed });
+  try {
+    document.body.innerHTML = html;
+    const root = document.querySelector('[data-testid="agent-thread"]') as HTMLElement;
+    root.addEventListener("click", (event) => {
+      const target = event.target;
+      const fold = target instanceof window.HTMLElement ? target.closest("button") : null;
+      if (fold === null || fold.getAttribute("aria-expanded") !== "false") return;
+      fold.setAttribute("aria-expanded", "true");
+      const controlled = (fold.getAttribute("aria-controls") ?? "")
+        .split(" ")
+        .flatMap((id) => document.getElementById(id) ?? []);
+      switch (fold.getAttribute("data-testid")) {
+        case "agent-tool-group-toggle":
+          for (const box of controlled) box.removeAttribute("hidden");
+          break;
+        case "agent-event-toggle":
+          for (const body of controlled) {
+            body.setAttribute("data-testid", "agent-event-body");
+            body.textContent = fold.getAttribute("data-body");
+          }
+          break;
+        case "agent-tool-result-toggle": {
+          const answer = document.createElement("div");
+          answer.setAttribute("data-testid", "agent-tool-result");
+          answer.textContent = fold.getAttribute("data-result");
+          const raw = document.createElement("button");
+          raw.setAttribute("aria-expanded", "false");
+          raw.setAttribute("data-args", fold.getAttribute("data-args") ?? "");
+          raw.setAttribute("data-testid", "agent-tool-raw-toggle");
+          raw.textContent = "Show raw arguments";
+          const args = document.createElement("div");
+          args.setAttribute("data-slot", "tool-fallback-args");
+          args.append(raw);
+          const opened = document.createElement("div");
+          opened.setAttribute("data-slot", "tool-fallback-content");
+          opened.append(answer, args);
+          fold.closest('[data-testid="agent-tool-call"]')?.append(opened);
+          break;
+        }
+        case "agent-tool-raw-toggle": {
+          const args = document.createElement("pre");
+          args.textContent = fold.getAttribute("data-args");
+          fold.after(args);
+          break;
+        }
+      }
+    });
+    // The browser's clicks find no closed fold here: the page's own open each.
+    const none = { count: async () => 0 };
+    const thread = {
+      evaluate: (read: (root: Element, arg: unknown) => unknown, arg: unknown) => read(root, arg),
+      getByTestId: () => ({ and: () => none, locator: () => none }),
+      locator: () => ({}),
+    };
+    const view = new ConversationPage(
+      Object.assign(new EventEmitter(), { getByTestId: () => thread }) as unknown as Page,
+      "http://127.0.0.1:41867",
+      new AbortController().signal
+    );
+    const budget = { signal: new AbortController().signal, remaining: () => bound };
+    const rows = await view.rows(budget, expandTools, eventIds);
+    return { rows, after: root.innerHTML };
+  } finally {
+    delete globals.HTMLElement;
+    await window.happyDOM.close();
+  }
+}
+
+/** A subagent's row as `activity-rows.tsx` draws it, its words a press that opens its transcript,
+ *  and after them `after`. */
+const subagentRow = (id: string, title: string, state: string, word: string, after = "") =>
+  `<div data-state="${state}" data-subagent-id="${id}" data-testid="agent-subagent-row"><button type="button"><svg aria-hidden="true"></svg><span class="shrink-0 font-semibold">Subagent</span> <span class="truncate" title="${title}">${title}</span> <span data-state="${state}" data-testid="agent-subagent-state"><svg aria-hidden="true"></svg>${word}</span> <span aria-hidden="true">›</span></button>${after}</div>`;
+
+/** A call's own `result` control, which opens `result` and the call's raw arguments `args`. */
+const resultControl = (result: string, args: string) =>
+  ` <button aria-expanded="false" data-args='${args}' data-result="${result}" data-testid="agent-tool-result-toggle">result<span><svg aria-hidden="true"></svg></span></button>`;
+
+test("A to-do update's row and a subagent start's rows are read by their own test ids, each naming its call, what calls it and what it did, and the result its own control opens", async () => {
+  const call = (id: string, kind: string, status: string, row: string) =>
+    `<div data-kind="${kind}" data-status="${status}" data-testid="agent-tool-call" data-tool-call-id="${id}">${row}</div>`;
+  const planRow = (words: string) =>
+    `<div data-testid="agent-plan-row"><svg aria-hidden="true"></svg><span class="shrink-0"><span class="font-semibold">To-do</span> ·</span> ${words}</div>`;
+  const html = [
+    '<div data-testid="agent-thread"><div data-message-id="a1" data-testid="agent-message-assistant">',
+    call(
+      "p1",
+      "plan",
+      "completed",
+      planRow('<span class="truncate" title="Read the notes done">"Read the notes" done</span>')
+    ),
+    call(
+      "p2",
+      "plan",
+      "failed",
+      planRow(
+        `<span class="shrink-0">failed</span>${resultControl("Error: no such entry", '{"todos":[]}')}`
+      )
+    ),
+    call(
+      "s1",
+      "subagent",
+      "completed",
+      subagentRow(
+        "c1",
+        "Count the files",
+        "running",
+        "running",
+        resultControl("Started 1 subagent.", '{"description":"Count the files"}')
+      )
+    ),
+    call(
+      "s2",
+      "subagent",
+      "completed",
+      `<div data-testid="agent-subagent-call"><svg aria-hidden="true"></svg><span class="min-w-0"><span class="font-semibold">task</span> · started 2 subagents</span>${resultControl("Started 2 subagents.", '{"tasks":2}')}</div><div class="flex flex-col pl-6">${subagentRow("c2", "Read the notes", "completed", "done")}${subagentRow("c3", "Count the files", "running", "running")}</div>`
+    ),
+    "</div></div>",
+  ].join("");
+  const { rows } = await readDrawn(html, true, new Set());
+  expect(rows.map(({ id, tools }) => [id, tools])).toEqual([
+    [
+      "a1",
+      [
+        {
+          callId: "p1",
+          name: "To-do",
+          title: '"Read the notes" done',
+          args: "",
+          output: "",
+          form: [],
+        },
+        {
+          callId: "p2",
+          name: "To-do",
+          title: "failed",
+          args: '{"todos":[]}',
+          output: "Error: no such entry",
+          form: [],
+        },
+        {
+          callId: "s1",
+          name: "Subagent",
+          title: "Count the files",
+          args: '{"description":"Count the files"}',
+          output: "Started 1 subagent.",
+          form: [],
+        },
+        {
+          callId: "s2",
+          name: "task",
+          title: "started 2 subagents",
+          args: '{"tasks":2}',
+          output: "Started 2 subagents.",
+          form: [],
+        },
+      ],
+    ],
+  ]);
+});
+
+/** A thread whose run of two subagent calls, across two turns, holds a notice tied to one of its
+ *  children, folded, and a notice outside the run after it, as the view draws them. */
+const foldedRun = [
+  '<div data-testid="agent-thread">',
+  '<div data-message-id="a1" data-testid="agent-message-assistant"><div data-slot="tool-group" data-testid="agent-tool-group"><button aria-controls="run-0 run-1 run-2" aria-expanded="false" data-testid="agent-tool-group-toggle">Started 2 subagents · 1 notice from Oh My Pi background result<span><svg aria-hidden="true"></svg></span></button><span>1 running · 1 done</span></div>',
+  `<div data-slot="tool-group-content" hidden id="run-0"><div data-kind="subagent" data-testid="agent-tool-call" data-tool-call-id="s1">${subagentRow("c1", "Count the files", "running", "running")}</div></div></div>`,
+  `<div data-message-id="a2" data-testid="agent-message-assistant"><div data-slot="tool-group-content" hidden id="run-1"><div data-kind="subagent" data-testid="agent-tool-call" data-tool-call-id="s2">${subagentRow("c2", "Read the notes", "completed", "done")}</div></div></div>`,
+  '<div data-event-kind="notice" data-message-id="e:n1" data-testid="agent-message-event"><div data-slot="tool-group-content" hidden id="run-2"><div><span data-testid="agent-event-source">Oh My Pi background result:</span><span class="truncate">Read the notes: 3 files</span><button aria-controls="b1" aria-expanded="false" data-body="Read the notes: 3 files&#10;notes/a.md" data-testid="agent-event-toggle">Show notice</button></div><div id="b1"></div></div></div>',
+  '<div data-event-kind="notice" data-message-id="e:n2" data-testid="agent-message-event"><div><span data-testid="agent-event-source">Oh My Pi runtime:</span><span class="truncate">The system prompt changed.</span><button aria-controls="b2" aria-expanded="false" data-body="The system prompt changed." data-testid="agent-event-toggle">Show notice</button></div><div id="b2"></div></div>',
+  "</div>",
+].join("");
+
+test("A member of a folded run is read in its place by its id, with its run and its own folds left closed, while the read opens a notice outside it, whose words the view draws only behind its fold", async () => {
+  const { rows, after } = await readDrawn(foldedRun, false, new Set(), 2000);
+  expect(
+    rows.map(({ id, event, foldedBody, tools }) => [
+      id,
+      event,
+      foldedBody,
+      tools.map(({ callId, name }) => [callId, name]),
+    ])
+  ).toEqual([
+    ["a1", { source: null, body: null, expanded: null }, undefined, [["s1", ""]]],
+    ["a2", { source: null, body: null, expanded: null }, undefined, [["s2", ""]]],
+    ["e:n1", { source: null, body: null, expanded: "false" }, undefined, []],
+    [
+      "e:n2",
+      { source: "Oh My Pi runtime:", body: "The system prompt changed.", expanded: "true" },
+      "",
+      [],
+    ],
+  ]);
+  expect(after).toContain('aria-expanded="false" data-testid="agent-tool-group-toggle"');
+});
+
+test("A read of a case's event opens the runs that can hide it first, so a notice a folded run holds is read whole, from a fold that drew none of its body", async () => {
+  const { rows } = await readDrawn(foldedRun, false, new Set(["e:n1"]), 2000);
+  expect(
+    rows.map(({ id, event, foldedBody, tools }) => [
+      id,
+      event,
+      foldedBody,
+      tools.map(({ callId, name, title }) => [callId, name, title]),
+    ])
+  ).toEqual([
+    [
+      "a1",
+      { source: null, body: null, expanded: null },
+      undefined,
+      [["s1", "Subagent", "Count the files"]],
+    ],
+    [
+      "a2",
+      { source: null, body: null, expanded: null },
+      undefined,
+      [["s2", "Subagent", "Read the notes"]],
+    ],
+    [
+      "e:n1",
+      {
+        source: "Oh My Pi background result:",
+        body: "Read the notes: 3 files\nnotes/a.md",
+        expanded: "true",
+      },
+      "",
+      [],
+    ],
+    [
+      "e:n2",
+      { source: "Oh My Pi runtime:", body: "The system prompt changed.", expanded: "true" },
+      "",
+      [],
+    ],
+  ]);
 });
 
 /** A picture's state as the web draws it (`AgentImage`): its `img` still loading, its bytes still

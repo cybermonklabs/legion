@@ -275,18 +275,19 @@ const personRow = "agent-message-user";
 
 const LEGACY_TASK = "<task-notification>";
 const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
-/** What this checkout's web calls each kind of tool call in the call's header (`KIND_WORDS` in
+/** What this checkout's web calls each kind of tool call in the call's header, and a to-do
+ *  update's or one subagent's row in its line (`KIND_WORDS` in
  *  `packages/dispatch/web/src/features/agent-view/parts/tool-parts.tsx`). */
 const KIND_WORDS: Readonly<Record<AgentStreamToolKind, string>> = {
   edit: "Edit",
   execute: "Run",
   fetch: "Fetch",
   other: "Tool",
-  plan: "To-do list",
+  plan: "To-do",
   question: "Question from the agent",
   read: "Read",
   search: "Search",
-  subagent: "Subagents",
+  subagent: "Subagent",
 };
 const asText = (parts: Fields[]) =>
   parts.filter((part) => part.type === "text").map((part) => text(part.text));
@@ -852,15 +853,18 @@ export function assess(
   const first = wireText[0];
   const displayBody = body?.join("\n") || null;
   const preview = dom?.foldedBody;
+  // Opened from a fold that drew none of the body, as a notice's, or a preview of it that ends in
+  // an ellipsis, as a long event's.
   const openedFromFolded =
     dom?.event.expanded === "true" &&
     preview !== undefined &&
-    preview.endsWith("…") &&
-    preview.length > 1 &&
     displayBody !== null &&
-    preview.length < displayBody.length &&
-    displayBody.startsWith(preview.slice(0, -1)) &&
-    !preview.includes(piLongTail);
+    (preview === "" ||
+      (preview.endsWith("…") &&
+        preview.length > 1 &&
+        preview.length < displayBody.length &&
+        displayBody.startsWith(preview.slice(0, -1)) &&
+        !preview.includes(piLongTail)));
   // Whether the frame is the event's exact frame: its source heading, then its body, or a Pi
   // Envoy card's single part. Only the branches of a row drawn from an event read it.
   const isEventFrame = (): boolean => {
@@ -2367,8 +2371,8 @@ async function preparePhase({
   // own place for a Send, so no check of the head's Send placement holds it there; c-send-order
   // and c-shown-local prove that placement at the head.
   const sendPlacement = baseline || !view.olderDispatch;
-  // The browser opens each case's event row where this web draws one (`drawnAsEvent`); the mode
-  // cases' own rows are the head's alone.
+  // The cases this web draws as event rows (`drawnAsEvent`), which a folded run of subagent calls
+  // can hide, so the browser opens runs to read them; the mode cases' own rows are the head's alone.
   const eventIds = new Set<string>();
   const modeIds = new Set<string>();
   for (const [index, check] of cases.entries()) {
@@ -2430,7 +2434,7 @@ async function preparePhase({
         "the browser to draw this phase's settled rows",
         async (budget) => {
           const frames = currentFrames(view.frames, transport, liveReplay);
-          // Event IDs come from native rows, so the browser opens only disclosures under test.
+          // Every event's fold opens; runs, which can hide a case's event row, open for its read.
           const rows = await view.rows(budget, expandTools, eventIds);
           drawn = rows;
           if (globalGuards.length > 0) {

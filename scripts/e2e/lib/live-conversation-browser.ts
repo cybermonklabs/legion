@@ -224,9 +224,12 @@ export type Row = {
   testId: string;
   text: string[];
   /**
-   * Each call's card: the call it names (`data-tool-call-id`), what its header calls it and the
-   * title its header shows after that, its raw arguments, what it answered or printed, and the
-   * questions an opened question card draws above its answer, each with its list of choices.
+   * Each call's card or row: the call it names (`data-tool-call-id`), what its header or its row
+   * calls it and the title it shows after that, its raw arguments, what it answered or printed,
+   * and the questions an opened question card draws above its answer, each with its list of
+   * choices. A to-do update's row and a subagent start's row have no header: their row's own line
+   * calls the call "To-do", "Subagent", or by its tool's name where it started several, and its
+   * title is what the line says after that, with the result under the row's `result` control.
    * `main`'s older card names no call (`callId` null) and names its tool in its button, with no
    * title.
    */
@@ -1258,24 +1261,31 @@ export class ConversationPage {
   }
 
   /**
-   * The thread's rows in its order, each with its folds open. Once "Load earlier turns" has added
-   * pages to more than a replay of turns, the thread draws only the turns around the reader and
-   * holds every other one in its place undrawn; each such turn is scrolled into view, read once it
-   * has drawn there, and never read as a row while held. A held turn that does not draw, or that
-   * draws away from its placeholder's place among the thread's turns, fails the read with its id.
-   * Its folds open with a click in the page, and so do those of a drawn turn whose fold the read
-   * opens is still closed, as a turn the window drew after the browser's clicks looked: before each
-   * click the read makes the checks Playwright waits on before its own click, that the fold is
-   * visible, is enabled and takes the pointer, and a fold that still fails one at the read's bound
-   * fails the read with its turn's id and that check. Such a turn is read once each picture it
-   * draws has loaded or failed, and one still loading at the read's bound fails the read with its id.
+   * The thread's rows in its order, each with its folds open: each reasoning part's, each event's,
+   * a notice's among them, whose words the view draws only while its fold is open, and where the
+   * read reads calls (`expandTools`) each call's. What an event's closed fold drew of its body,
+   * none for a notice, is kept as its row's `foldedBody`, from the first read that found it
+   * closed. A member of a folded run keeps its turn's element and id while hidden, so it is read in
+   * its place, by its id, with its run left folded and none of its folds waited on, unless the read
+   * reads calls or a case's event (`eventIds`), which a run can hide: it opens the runs first.
+   * Once "Load earlier turns" has added pages to more than a replay of turns, the thread draws
+   * only the turns around the reader and holds every other one in its place undrawn; each such
+   * turn is scrolled into view, read once it has drawn there, and never read as a row while held.
+   * A held turn that does not draw, or that draws away from its placeholder's place among the
+   * thread's turns, fails the read with its id. Its folds open with a click in the page, and so do
+   * those of a drawn turn whose fold the read opens is still closed, as a turn the window drew
+   * after the browser's clicks looked, and every event's: before each click the read makes the
+   * checks Playwright waits on before its own click, that the fold is visible, is enabled and
+   * takes the pointer, and a fold that still fails one at the read's bound fails the read with its
+   * turn's id and that check. Such a turn is read once each picture it draws has loaded or failed,
+   * and one still loading at the read's bound fails the read with its id.
    */
   async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {
     const thread = this.page.getByTestId("agent-thread");
     for (;;) {
       await this.#openFolds(thread, budget, expandTools, eventIds);
       const read = await thread.evaluate(
-        async (root, { drawMs, ms, openEvents, openTools }) => {
+        async (root, { drawMs, ms, openRuns, openTools }) => {
           const visibleText = (element: Element | null) =>
             element instanceof HTMLElement && element.getClientRects().length > 0
               ? element.innerText
@@ -1311,6 +1321,40 @@ export class ConversationPage {
               tools: Array.from(
                 node.querySelectorAll('[data-testid="agent-tool-call"]'),
                 (card) => {
+                  const output = visibleText(
+                    card.querySelector('[data-testid="agent-tool-result"]')
+                  );
+                  // A to-do update's row and a subagent start's rows (packages/dispatch/web/src/
+                  // features/agent-view/parts/activity-rows.tsx) have no header: their line names
+                  // the call in the first span of its lead and says what it did after that, and the
+                  // call's result opens under the row's own `result` control.
+                  const line = card.querySelector(
+                    ':scope > [data-testid="agent-plan-row"], :scope > [data-testid="agent-subagent-call"], :scope > [data-testid="agent-subagent-row"]'
+                  );
+                  if (line !== null) {
+                    const kind = line.getAttribute("data-testid");
+                    // One subagent's words are its row's first element, the press that opens the
+                    // subagent's transcript.
+                    const words = kind === "agent-subagent-row" ? line.firstElementChild : line;
+                    const [lead = null, next = null] = Array.from(
+                      words?.querySelectorAll(":scope > span") ?? []
+                    );
+                    const name = visibleText(lead?.querySelector(":scope > span") ?? lead);
+                    return {
+                      callId: card.getAttribute("data-tool-call-id"),
+                      args: visibleText(card.querySelector('[data-slot="tool-fallback-args"] pre')),
+                      name,
+                      // A call that started several subagents says so in its lead, after its name.
+                      title:
+                        kind === "agent-subagent-call"
+                          ? visibleText(lead)
+                              .slice(name.length)
+                              .replace(/^\s*·\s*/u, "")
+                          : visibleText(next),
+                      output,
+                      form: [],
+                    };
+                  }
                   const header = card.querySelector('[data-testid="agent-tool-header"]');
                   if (header === null) {
                     return {
@@ -1318,7 +1362,7 @@ export class ConversationPage {
                       args: visibleText(card.querySelector("pre")),
                       name: visibleText(card.querySelector("button > span:first-child")),
                       title: "",
-                      output: visibleText(card.querySelector('[data-testid="agent-tool-result"]')),
+                      output,
                       form: [],
                     };
                   }
@@ -1369,26 +1413,33 @@ export class ConversationPage {
               return { id, key: `${nth} ${id}`, node };
             });
           };
-          const events = new Set(openEvents);
+          // A fold inside a folded run is hidden with the run's box (`RunMemberBox`, packages/
+          // dispatch/web/src/features/agent-view/parts/tool-group.tsx), which keeps the member's
+          // turn in the page under its id: a read that leaves runs folded reads that turn in its
+          // place and waits on none of its folds.
+          const inFoldedRun = '[data-slot="tool-group-content"][hidden]';
           const eventFold = 'button[data-testid="agent-event-toggle"][aria-expanded="false"]';
           const folds = [
             '[data-testid="agent-reasoning-toggle"][aria-expanded="false"]',
-            ...(openTools
-              ? [
-                  'button[data-testid="agent-tool-group-toggle"][aria-expanded="false"]',
-                  '[data-testid="agent-tool-call"] button[aria-expanded="false"]',
-                ]
+            // A notice draws its words only while its fold is open, and a long event its whole
+            // words, so every event's fold opens.
+            eventFold,
+            ...(openRuns
+              ? ['button[data-testid="agent-tool-group-toggle"][aria-expanded="false"]']
               : []),
+            ...(openTools ? ['[data-testid="agent-tool-call"] button[aria-expanded="false"]'] : []),
           ].join(", ");
-          // Each fold of drawn turn `node` that the read opens and that is still closed: its
-          // event's (`event`), where the read opens that, among them.
-          const closedFolds = (id: string, node: Element) => {
-            const event = events.has(id) ? node.querySelector(eventFold) : null;
-            return {
-              event,
-              all: [...node.querySelectorAll(folds), ...(event === null ? [] : [event])],
-            };
+          // Each fold of drawn turn `node` that the read opens and that is still closed, and its
+          // event's (`event`) among them.
+          const closedFolds = (node: Element) => {
+            const all = Array.from(node.querySelectorAll(folds)).filter(
+              (fold) => openRuns || fold.closest(inFoldedRun) === null
+            );
+            return { event: all.find((fold) => fold.matches(eventFold)) ?? null, all };
           };
+          // Whether drawn turn `node` holds a member of a run still folded where the read opens
+          // runs: it is read once its run, whose fold can stand in an earlier turn, has opened.
+          const runFolded = (node: Element) => openRuns && node.querySelector(inFoldedRun) !== null;
           const opening = turns().filter(
             ({ node }) => held(node) || node.getClientRects().length > 0
           );
@@ -1396,9 +1447,12 @@ export class ConversationPage {
           const places = new Map(order.map((key, index) => [key, index]));
           const rows = new Map<string, Row>();
           const pending = new Set<string>();
-          for (const { id, key, node } of opening) {
-            if (held(node) || closedFolds(id, node).all.length > 0) pending.add(key);
-            else rows.set(key, rowOf(node));
+          for (const { key, node } of opening) {
+            if (held(node) || runFolded(node) || closedFolds(node).all.length > 0) {
+              pending.add(key);
+            } else {
+              rows.set(key, rowOf(node));
+            }
           }
           const previews: [string, string][] = [];
           if (pending.size === 0) {
@@ -1492,8 +1546,12 @@ export class ConversationPage {
                     pending.delete(drawnKey);
                     continue;
                   }
-                  const { event: eventClosed, all: closed } = closedFolds(id, node);
+                  const { event: eventClosed, all: closed } = closedFolds(node);
                   if (closed.length === 0) {
+                    if (runFolded(node)) {
+                      opened = true;
+                      continue;
+                    }
                     // The window draws a picture again from its cached bytes each time it draws
                     // the turn, and the picture loads a moment later: a reader sees it then. Each
                     // pass looks at the element the window draws the turn as now, so a turn it
@@ -1507,9 +1565,13 @@ export class ConversationPage {
                     pending.delete(drawnKey);
                     continue;
                   }
-                  const preview = node.querySelector('[data-testid="agent-event-body"]');
-                  if (eventClosed !== null && preview !== null) {
-                    previews.push([id, preview.textContent ?? ""]);
+                  // What an event's closed fold draws of its body is read before the fold opens:
+                  // none of it, for a notice or a compaction.
+                  if (eventClosed !== null) {
+                    previews.push([
+                      id,
+                      node.querySelector('[data-testid="agent-event-body"]')?.textContent ?? "",
+                    ]);
                   }
                   for (const fold of closed) {
                     // A fold an earlier click took out of the turn, or opened, is not one to click
@@ -1546,7 +1608,7 @@ export class ConversationPage {
         {
           drawMs: WINDOWED_TURN_DRAW_MS,
           ms: budget.remaining(),
-          openEvents: [...eventIds],
+          openRuns: expandTools || eventIds.size > 0,
           openTools: expandTools,
         },
         { timeout: budget.remaining() }
@@ -1587,50 +1649,32 @@ export class ConversationPage {
     }
   }
 
-  /** Open the collapsed cards of the turns the thread draws, each with the browser's click, all
-   *  on one deadline. */
+  /** Open with the browser's clicks, all on one deadline, the folded runs where the read reads a
+   *  call or a case's event, either of which a run can hide, then each collapsed fold of a call
+   *  where it reads calls. Every event's fold opens in the page instead (`rows`), once the read
+   *  has taken what that fold draws while closed. */
   async #openFolds(
     thread: Locator,
     budget: Budget,
     expandTools: boolean,
     eventIds: ReadonlySet<string>
   ): Promise<void> {
-    if (expandTools) {
-      // A run of calls of one kind hides each call, and its own fold, until the run opens.
+    if (expandTools || eventIds.size > 0) {
+      // A run of calls of one kind hides each call, and its own fold, until the run opens, and a
+      // run of subagent calls hides the notices it holds.
       const runs = thread
         .getByTestId("agent-tool-group-toggle")
         .and(thread.locator('button[aria-expanded="false"]'));
       await openEach(runs, budget);
-      // A card's header opens its result, and then its raw arguments' toggle and an execute
-      // call's lines past its terminal's first twenty each open their own.
+    }
+    if (expandTools) {
+      // A card's header opens its result, and so does a to-do or subagent row's `result` control,
+      // and then its raw arguments' toggle and an execute call's lines past its terminal's first
+      // twenty each open their own.
       const collapsed = thread
         .getByTestId("agent-tool-call")
         .locator('button[aria-expanded="false"]');
       await openEach(collapsed, budget);
-    }
-    if (eventIds.size > 0) {
-      const collapsed = thread
-        .getByTestId("agent-event-toggle")
-        .and(thread.locator('button[aria-expanded="false"]'));
-      // A row's preview is read in the pass that finds its fold closed: a compaction draws no
-      // body until its fold opens, so it has none to wait for.
-      const folded = await collapsed.evaluateAll((buttons) =>
-        buttons.map((button) => {
-          const row = button.closest("[data-message-id]");
-          return {
-            id: row?.getAttribute("data-message-id"),
-            preview: row?.querySelector('[data-testid="agent-event-body"]')?.textContent ?? null,
-          };
-        })
-      );
-      for (const { id, preview } of folded) {
-        if (!id || !eventIds.has(id)) continue;
-        if (preview !== null && !this.foldedBodies.has(id)) this.foldedBodies.set(id, preview);
-        await thread
-          .locator(`[data-message-id=${JSON.stringify(id)}]`)
-          .getByTestId("agent-event-toggle")
-          .click({ timeout: budget.remaining() });
-      }
     }
     // A finished reasoning part draws its words only while its toggle is open. A web that never
     // folds one draws no toggle, so there is none to open.

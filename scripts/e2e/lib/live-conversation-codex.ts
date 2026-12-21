@@ -1097,8 +1097,7 @@ async function settledRows(view: ConversationPage): Promise<Row[]> {
   await waitFor(
     "the thread's rows to settle",
     async (budget) => {
-      const ids = new Set((await view.rows(budget, false, new Set())).map(({ id }) => id));
-      rows = await view.rows(budget, true, ids);
+      rows = await view.rows(budget, true, new Set());
       const projection = JSON.stringify(rows.map((row) => [row.id, rowWords(row)]));
       const now = performance.now();
       if (projection !== previous) {

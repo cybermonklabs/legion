@@ -3,11 +3,12 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { FormQuestion } from "./live-conversation-browser";
-import type { Report } from "./live-conversation-check";
+import type { Failure, Report } from "./live-conversation-check";
 import {
   type AskPage,
   askMainViewFailures,
   askPageProblems,
+  askPageReport,
   piAskPhases,
 } from "./live-conversation-pi-ask";
 import { startPiTerminal } from "./live-conversation-pi-terminal";
@@ -90,53 +91,88 @@ test("A --pi-ask run whose main's view draws every case of the ask cleanly is ju
   }
 });
 
+/** The questions of the ask the page readings read, and the page of an open ask whose every
+ *  call the head draws as the session holds it. */
+const asked: FormQuestion[] = [
+  { question: "Which colour?", choices: ["Red", "Blue"] },
+  { question: "Which size?", choices: ["Small", "Large"] },
+];
+const card = (status: string) => ({ status, state: null, text: "" });
+const notice = "Which colour? Red Blue Which size? Small Large";
+const open: AskPage = {
+  ask: card("pending"),
+  fail: card("failed"),
+  questions: ["another notice", notice],
+  thread: "",
+};
+const held = { failed: true, answered: false };
+
 test("The head's page reading of the ask fails where the page draws the failing call other than failed, the open ask with no question notice of its every question and choice or as finished, or the answered ask other than completed", () => {
-  const asked: FormQuestion[] = [
-    { question: "Which colour?", choices: ["Red", "Blue"] },
-    { question: "Which size?", choices: ["Small", "Large"] },
-  ];
-  const card = (status: string) => ({ status, state: null, text: "" });
-  const notice = "Which colour? Red Blue Which size? Small Large";
-  const open: AskPage = {
-    ask: card("pending"),
-    fail: card("failed"),
-    questions: ["another notice", notice],
-    thread: "",
-  };
+  const said = (problems: Failure[]) => problems.map(({ text }) => text);
   const answered: AskPage = { ...open, ask: card("completed"), questions: [] };
-  const held = { failed: true, answered: false };
   expect(askPageProblems(open, held, true, asked)).toEqual([]);
   expect(askPageProblems(answered, { ...held, answered: true }, false, asked)).toEqual([]);
-  expect(askPageProblems(open, { failed: false, answered: true }, true, asked)).toEqual([
-    "the session holds no failed result of the failing bash call",
-    "the ask's form was answered before this reading",
-  ]);
-  expect(askPageProblems({ ...open, fail: null, ask: null }, held, true, asked)).toEqual([
+  expect(said(askPageProblems({ ...open, fail: null, ask: null }, held, true, asked))).toEqual([
     "the failing bash call has no card on the head's page",
     "the ask call has no card on the head's page",
   ]);
-  expect(askPageProblems({ ...open, fail: card("completed") }, held, true, asked)).toEqual([
+  expect(said(askPageProblems({ ...open, fail: card("completed") }, held, true, asked))).toEqual([
     "the failing bash call is drawn completed, not failed",
   ]);
   const noNotice =
     "no question notice on the head's page holds the open ask's questions and choices";
-  expect(askPageProblems({ ...open, questions: [] }, held, true, asked)).toEqual([noNotice]);
+  expect(said(askPageProblems({ ...open, questions: [] }, held, true, asked))).toEqual([noNotice]);
   expect(
-    askPageProblems({ ...open, questions: [notice.replace("Large", "")] }, held, true, asked)
+    said(askPageProblems({ ...open, questions: [notice.replace("Large", "")] }, held, true, asked))
   ).toEqual([noNotice]);
   for (const status of ["completed", "failed"]) {
-    expect(askPageProblems({ ...open, ask: card(status) }, held, true, asked)).toEqual([
+    expect(said(askPageProblems({ ...open, ask: card(status) }, held, true, asked))).toEqual([
       `the open ask is drawn ${status}`,
     ]);
   }
   expect(
-    askPageProblems(
-      { ...answered, ask: card("pending") },
-      { ...held, answered: true },
-      false,
-      asked
+    said(
+      askPageProblems(
+        { ...answered, ask: card("pending") },
+        { ...held, answered: true },
+        false,
+        asked
+      )
     )
   ).toEqual(["the answered ask is drawn pending, not completed"]);
+});
+
+test("A page reading of the ask that fails on what the session holds is unseen, so the run beside main's view is invalid proof, and one that fails on what the page draws is drawn otherwise than main", () => {
+  const recorded = [
+    report(piAskPhases.open, "ask call"),
+    report(piAskPhases.answered, "ask result"),
+  ];
+  const stage = "form open, as checked";
+  const sessionFacts = askPageReport(
+    stage,
+    askPageProblems(open, { failed: false, answered: true }, true, asked),
+    {}
+  );
+  const facts = [
+    "the session holds no failed result of the failing bash call",
+    "the ask's form was answered before this reading",
+  ];
+  expect(sessionFacts.failures).toEqual(facts);
+  expect(sessionFacts.failureClasses).toEqual(
+    Object.fromEntries(facts.map((fact) => [fact, "unseen"]))
+  );
+  expect(verdict([sessionFacts], recorded, [])).toEqual({
+    verdict: "invalid proof",
+    exitCode: 2,
+    failures: [],
+  });
+  const drawnFault = askPageReport(
+    stage,
+    askPageProblems({ ...open, fail: card("completed") }, held, true, asked),
+    {}
+  );
+  expect(drawnFault.failureClasses).toBeUndefined();
+  expect(verdict([drawnFault], recorded, []).verdict).toBe("drawn otherwise than main");
 });
 
 test("An interactive Oh My Pi runs its built-in tools only where it is started with them", async () => {
