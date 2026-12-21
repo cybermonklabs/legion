@@ -390,10 +390,11 @@ func lockPatchOwners(ctx context.Context, tx pgx.Tx, key string, named ...string
 	return err
 }
 
-// Lock the current parent when this write can append its child event. Lock the whole chain
-// when it determines status authority or when reopening can also change an ancestor.
-func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainOnReopen, wholeChain bool, named ...string) ([]string, error) {
-	checkChain := chainOnReopen || wholeChain
+// Lock the current parent when this write can append its child event. Lock the issues above it in
+// its own project when they decide its status authority (authorityChain), and every issue above it
+// when it is closed and reopening can change an ancestor.
+func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainOnReopen, authorityChain bool, named ...string) ([]string, error) {
+	checkChain := chainOnReopen || authorityChain
 	rows := make([]string, 0, len(named)+2)
 	for range parentLockAttempts {
 		var parent *string
@@ -401,7 +402,7 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		var chain []string
 		var err error
 		if checkChain {
-			parent, closed, chain, err = readLockChain(ctx, tx, key, wholeChain)
+			parent, closed, chain, err = readLockChain(ctx, tx, key, authorityChain)
 		} else {
 			err = tx.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&parent)
 		}
@@ -409,12 +410,12 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 			return nil, err
 		}
 		rows = append(rows[:0], named...)
-		lockedWholeChain := wholeChain || closed
-		switch {
-		case lockedWholeChain:
-			rows = append(rows, chain...)
-		case parent != nil:
+		if parent != nil {
 			rows = append(rows, *parent)
+		}
+		chainLocked := authorityChain || closed
+		if chainLocked {
+			rows = append(rows, chain...)
 		}
 		attempt, err := tx.Begin(ctx)
 		if err != nil {
@@ -425,7 +426,7 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		var lockedChain []string
 		if checkChain {
 			if err = lockIssueWriteOwners(ctx, attempt, append(rows, key)); err == nil {
-				lockedParent, lockedClosed, lockedChain, err = readLockChain(ctx, attempt, key, wholeChain)
+				lockedParent, lockedClosed, lockedChain, err = readLockChain(ctx, attempt, key, authorityChain)
 			}
 		} else {
 			lockedParent, err = lockIssueOwners(ctx, attempt, key, rows...)
@@ -434,8 +435,8 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 			_ = attempt.Rollback(ctx)
 			return nil, err
 		}
-		needsWholeChain := wholeChain || lockedClosed
-		chainHeld := !needsWholeChain || (lockedWholeChain && slices.Equal(chain, lockedChain))
+		chainNeeded := authorityChain || lockedClosed
+		chainHeld := !chainNeeded || (chainLocked && slices.Equal(chain, lockedChain))
 		if stringPointersEqual(parent, lockedParent) && chainHeld {
 			return lockedChain, attempt.Commit(ctx)
 		}
@@ -453,15 +454,33 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 		key, parentLockAttempts)
 }
 
+// issueLockChainSQL reads an issue's parent, whether it is closed, and the chain lockPatchOwnersAndParent
+// locks: every issue above a closed issue, else with $2 the issues above it in its own project.
 var issueLockChainSQL = `select i.parent_key, i.closed_at is not null,
-	case when $2 or i.closed_at is not null then ` + refs.IssueAncestorsTerm("i.parent_key") + ` end
+	case when i.closed_at is not null then ` + refs.IssueAncestorsTerm("i.parent_key") + `
+		when $2 then ` + sameProjectAncestorsTerm("i.parent_key", "i.project_key") + ` end
 	from issues i where i.key = $1`
 
-func readLockChain(ctx context.Context, q queryer, key string, wholeChain bool) (*string, bool, []string, error) {
+// sameProjectAncestorsTerm is the chain above the issue whose parent's key is parent, parent first,
+// cut where it leaves project, as an array: the issues whose labels and role holders decide a
+// child's status authority (issueChainSQL walks the same issues).
+func sameProjectAncestorsTerm(parent, project string) string {
+	return `(with recursive ancestors as (
+			select p.key, p.parent_key, 1 as depth
+			from issues p where p.key = ` + parent + ` and p.project_key = ` + project + `
+			union
+			select n.key, n.parent_key, a.depth + 1
+			from issues n join ancestors a on n.key = a.parent_key
+			where n.project_key = ` + project + ` and a.depth < ` + parentDepthCapSQL + `
+		)
+		select coalesce(array_agg(key order by depth), '{}') from ancestors)`
+}
+
+func readLockChain(ctx context.Context, q queryer, key string, authorityChain bool) (*string, bool, []string, error) {
 	var parent *string
 	var closed bool
 	var chain []string
-	err := q.QueryRow(ctx, issueLockChainSQL, key, wholeChain).Scan(&parent, &closed, &chain)
+	err := q.QueryRow(ctx, issueLockChainSQL, key, authorityChain).Scan(&parent, &closed, &chain)
 	return parent, closed, chain, err
 }
 

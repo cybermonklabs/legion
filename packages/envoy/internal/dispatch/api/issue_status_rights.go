@@ -124,9 +124,12 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 	}
 	child := (step.parentBefore != nil && before.managed) || (parent != nil && after.managed)
 	protected := child || (status == "backlog" && (before.managed || after.managed))
+	// A reopen of a closed child is the parent-status rule's reopen gate's to judge: its writer is
+	// named as the controller from that gate's own check (decidePatchReopen), not read here again.
+	reopensClosedChild := step.parentBefore != nil && step.statusBefore == "done"
 	if !protected {
 		// A controller's unprotected transition still names the owner of the requested work.
-		if attribute {
+		if attribute && !reopensClosedChild {
 			authorization.controller, err = readStatusController(ctx, q, writer, step.project)
 		}
 		return authorization, err
@@ -135,19 +138,18 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 	if personOrStatusRepair(writer) {
 		return authorization, nil
 	}
-	usesParentRuleReopenGate := step.parentBefore != nil && step.statusBefore == "done"
 	if writer.provesProjectDaemon(step.project) {
-		if usesParentRuleReopenGate ||
+		if reopensClosedChild ||
 			(child && (step.statusBefore == "todo" || slices.Contains(model.IssueStatusesInFlight, step.statusBefore)) &&
 				!slices.Contains(model.IssueStatusesParked, status) && status != model.IssueStatusTriage) {
 			return authorization, nil
 		}
 		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: the daemon cannot move it to %s; use its managing architect, a person or the project's controller.", step.key, step.statusBefore, status))
 	}
-	if !usesParentRuleReopenGate || attribute {
-		authorization.controller, err = readStatusController(ctx, q, writer, step.project)
+	if reopensClosedChild {
+		return authorization, nil
 	}
-	if err != nil || usesParentRuleReopenGate {
+	if authorization.controller, err = readStatusController(ctx, q, writer, step.project); err != nil {
 		return authorization, err
 	}
 	if authorization.controller {
