@@ -237,6 +237,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 			}
 		}
 		read, err := r.readRepository(ctx, full, whole, through, &cost)
+		read.whole = whole // PLANTED FAULT: a read the base move promoted is not reported to the pass
 		if read.whole {
 			colds++
 		}
