@@ -264,6 +264,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.Settle = boot.SettleDelay
 	built.MarkWait = boot.MarkWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
+	built.RoomQueryDeadline = boot.RoomQueryDeadline
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
@@ -392,6 +393,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.DefineBound = boot.DefineBound
 	built.GoingFrozenSearch = boot.GoingFrozenSearch
+	built.GoingRunEvents = api.NewGoingRunEventSignal()
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached

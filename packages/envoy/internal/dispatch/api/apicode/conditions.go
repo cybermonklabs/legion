@@ -607,6 +607,20 @@ var (
 	CredentialNamesNobody = Condition{"going credential names nobody"}
 	// GoingWordsBlank is a going request whose words are blank.
 	GoingWordsBlank = Condition{"going words blank"}
+	// GoingStreamsFull is an event stream beyond the per-process limit for a run or its author.
+	GoingStreamsFull = Condition{"going streams full"}
+	// RunCredentialNotPersonal is a run start under a credential that cannot act for the person.
+	RunCredentialNotPersonal = Condition{"run credential is not personal"}
+	// GoingRunModeUnknown is an unrecognized mode on a run start.
+	GoingRunModeUnknown = Condition{"going run mode unknown"}
+	// GoingRunMissing names a run that is missing or not the caller's.
+	GoingRunMissing = Condition{"going run missing"}
+	// GoingRunPredecessorNotLatest is a follow-up naming an older run of its conversation.
+	GoingRunPredecessorNotLatest = Condition{"going run predecessor not latest"}
+	// GoingRunPredecessorNotEnded is a follow-up whose predecessor has not ended.
+	GoingRunPredecessorNotEnded = Condition{"going run predecessor not ended"}
+	// GoingRunQueueAtLimit is a start after the person filled their queue.
+	GoingRunQueueAtLimit = Condition{"going run queue at limit"}
 	// BodyProjectMalformed is a project a request's body names that is no project key: POST
 	// /api/v2/going-requests.
 	BodyProjectMalformed = Condition{"body project malformed"}
@@ -668,7 +682,7 @@ var (
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
 	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
 	// CIVerificationQueryInvalid is a CI verification read whose query names no issue key, no
-	// GitHub repository, no positive pull-request number or no 40-character lowercase hex commit.
+	// GitHub repository, no positive pull-request number or no whole commit id (commitid.Valid).
 	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
 	// CIVerificationNotFound is a CI verification read of an issue the caller cannot see, of an
 	// issue whose effective repository is another one, or of a head the CI bucket holds no record of.

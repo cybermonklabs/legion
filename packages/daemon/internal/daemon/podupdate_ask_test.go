@@ -53,7 +53,7 @@ func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]stri
 func askRow(t *testing.T, id int64, role claim.Role) record.OutboxRow {
 	t.Helper()
 	row := mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: role, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now())
-	row.ID = id
+	row.ID, row.CreatedAt = id, time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC).Add(time.Duration(id)*time.Microsecond)
 	return row
 }
 
@@ -83,9 +83,9 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 				t.Fatalf("the ask went as %#v, want %q on %s", got, askedText, topic)
 			}
 			other := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-			if key := published[0].key; key != record.UpdateAskKey(token, row.ID) || !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(other, key) {
+			if key := published[0].key; key != record.UpdateAskKey(token, row.ID, row.CreatedAt) || !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(other, key) {
 				t.Fatalf("the ask went under the key %q, want the %s's update-ask key of row %d, %q, which the implementer's claim does not read as its own",
-					key, role, row.ID, record.UpdateAskKey(token, row.ID))
+					key, role, row.ID, record.UpdateAskKey(token, row.ID, row.CreatedAt))
 			}
 			lines := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`)
 			if len(lines) != 1 {
