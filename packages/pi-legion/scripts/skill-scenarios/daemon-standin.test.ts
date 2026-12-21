@@ -107,14 +107,19 @@ test("a controller route the stand-in does not serve answers 404 and is logged",
 
 // Catches: a controller's read-back of a daemon notice by its key answered with anything but the
 // notice the launch published under that key, as the daemon answers it (api/controller_notice.go):
-// a key the launch published nothing under, a key that is no outbox key, or a grant the stand-in
-// never minted, each answered as the daemon refuses it; or the notice read before the launch
-// wrote its answer, since `--notices` names a file the launch writes after the stand-in starts.
+// a key the launch published nothing under, a key that is no outbox key, a key that names the row
+// with another time, or a grant the stand-in never minted, each answered as the daemon refuses it;
+// or the notice read before the launch wrote its answer, since `--notices` names a file the launch
+// writes after the stand-in starts. A key names the row's id and its created_at
+// (`legion-outbox:<id>:<µs>`), or the id alone, as a release before published it, which reads the
+// row of that id.
 test("a controller's read-back answers the notice its launch published under the key, and the daemon's refusals otherwise", async () => {
   const dir = freshDir();
   const answer = path.join(dir, "launch-answer.json");
   const key = "legion-outbox:18";
   const notice = { kind: "tick", origin: "daemon", class: "wake", key };
+  const timedKey = "legion-outbox:20:1797665400123456";
+  const timed = { kind: "tick", origin: "daemon", class: "wake", key: timedKey };
   await withStandin(dir, [...CONTROLLER_ARGS, "--notices", answer], async (standin) => {
     const claim = await registerController(standin);
     const grantId = await grant(standin, claim);
@@ -131,6 +136,13 @@ test("a controller's read-back answers the notice its launch published under the
             issue: CONTROLLER_PROJECT,
             notice,
           },
+          {
+            topic: "notifications.role.legion-w123456789-controller",
+            message: `tick on ${CONTROLLER_PROJECT}`,
+            key: timedKey,
+            issue: CONTROLLER_PROJECT,
+            notice: timed,
+          },
         ],
       })
     );
@@ -139,6 +151,14 @@ test("a controller's read-back answers the notice its launch published under the
       status: 200,
       body: { issue: CONTROLLER_PROJECT, notice },
     });
+    for (const asked of [timedKey, "legion-outbox:20"]) {
+      const read = await post(standin, "/legion/v1/controller/notice", { grantId, key: asked });
+      expect({ asked, status: read.status, body: await read.json() }).toEqual({
+        asked,
+        status: 200,
+        body: { issue: CONTROLLER_PROJECT, notice: timed },
+      });
+    }
     const other = await post(standin, "/legion/v1/controller/notice", {
       grantId,
       key: "legion-outbox:19",
@@ -150,9 +170,10 @@ test("a controller's read-back answers the notice its launch published under the
       status: 404,
       code: "NOTICE_NOT_FOUND",
     });
-    // A key the daemon's parse refuses (record.ParseOutboxKey: a positive int64, written as
-    // strconv.FormatInt writes it) is INVALID_KEY, as the daemon answers it, never
-    // NOTICE_NOT_FOUND; the greatest int64 is a key, under which nothing was published.
+    // A key the daemon's parse refuses (record.ParseOutboxKey: a positive int64, and after it a
+    // positive int64 of microseconds, each written as strconv.FormatInt writes it) is INVALID_KEY,
+    // as the daemon answers it, never NOTICE_NOT_FOUND; the greatest int64 is a key, under which
+    // nothing was published, and so is a key naming a published row with another time.
     const codeOf = async (asked: string) => {
       const response = await post(standin, "/legion/v1/controller/notice", { grantId, key: asked });
       return {
@@ -161,18 +182,31 @@ test("a controller's read-back answers the notice its launch published under the
       };
     };
     const invalid = { status: 400, code: "INVALID_KEY" };
+    const notFound = { status: 404, code: "NOTICE_NOT_FOUND" };
     expect({
       malformed: await codeOf("outbox-18"),
       leadingZero: await codeOf("legion-outbox:018"),
       zero: await codeOf("legion-outbox:0"),
       greatestInt64: await codeOf("legion-outbox:9223372036854775807"),
       pastInt64: await codeOf("legion-outbox:9223372036854775808"),
+      anotherTime: await codeOf("legion-outbox:20:1797665400123457"),
+      aTimeTheOldKeyNeverHad: await codeOf("legion-outbox:18:1797665400123456"),
+      timeLeadingZero: await codeOf("legion-outbox:20:01797665400123456"),
+      timeZero: await codeOf("legion-outbox:20:0"),
+      timeEmpty: await codeOf("legion-outbox:20:"),
+      timePastInt64: await codeOf("legion-outbox:20:9223372036854775808"),
     }).toEqual({
       malformed: invalid,
       leadingZero: invalid,
       zero: invalid,
-      greatestInt64: { status: 404, code: "NOTICE_NOT_FOUND" },
+      greatestInt64: notFound,
       pastInt64: invalid,
+      anotherTime: notFound,
+      aTimeTheOldKeyNeverHad: notFound,
+      timeLeadingZero: invalid,
+      timeZero: invalid,
+      timeEmpty: invalid,
+      timePastInt64: invalid,
     });
     const unminted = await post(standin, "/legion/v1/controller/notice", {
       grantId: randomUUID(),
@@ -183,7 +217,7 @@ test("a controller's read-back answers the notice its launch published under the
       logLines(standin)
         .filter((line) => line.path === "/legion/v1/controller/notice")
         .map((line) => line.status)
-    ).toEqual([200, 404, 400, 400, 400, 404, 400, 403]);
+    ).toEqual([200, 200, 200, 404, 400, 400, 400, 404, 400, 404, 404, 400, 400, 400, 400, 403]);
   });
 });
 

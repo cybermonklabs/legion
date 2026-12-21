@@ -34,7 +34,7 @@ const markedChunk = keptRewrites((source) => {
 
 /** Capture the receiver of an actual setMarkdown call without replacing the parser or its result.
  *  Dispose of the chunk rewrite route once the page has retained that receiver. */
-export async function keepMarkdownHandle(
+async function keepMarkdownHandle(
   page: Page
 ): Promise<{ sites: () => number; dispose: () => Promise<void> }> {
   let sites = 0;

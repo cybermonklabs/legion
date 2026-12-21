@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // IssueComment is a comment on a GitHub issue or pull request.
@@ -129,7 +130,7 @@ func (c *Client) SquashMergePullRequest(ctx context.Context, token, owner, repo 
 		SHA    string `json:"sha"`
 		Merged bool   `json:"merged"`
 	}
-	if err := json.Unmarshal(body, &answer); err != nil || !answer.Merged || !commitSHA.MatchString(answer.SHA) {
+	if err := json.Unmarshal(body, &answer); err != nil || !answer.Merged || !commitid.Valid(answer.SHA) {
 		return "", fmt.Errorf("merge of %s/%s#%d: GitHub answered 200 with no merge commit (%v)", owner, repo, number, err)
 	}
 	return answer.SHA, nil

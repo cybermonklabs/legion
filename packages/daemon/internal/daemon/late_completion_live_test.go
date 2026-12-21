@@ -11,10 +11,9 @@
 // completed has its completion taken, and the daemon writes its review record.
 // scripts/e2e/late-completion.sh builds this driver with `-tags e2e`, starts the nats-server it
 // runs against and takes the PostgreSQL its caller names (LEGION_TEST_PG_DSN); its `--claude`
-// opt-in runs TestLateCompletionsThroughTheRealClaudeLegionToolLive the same way. CI's
-// step-models-chain job selects that Claude Code test through Bazel with no script: with
-// LEGION_E2E_NATS_URL unset it takes the package's own broker (workflowNATS), and the job's
-// PostgreSQL service is its store.
+// opt-in runs TestLateCompletionsThroughTheRealClaudeLegionToolLive the same way. The Bazel
+// step-models chain runs the Claude Code test on the target's own NATS and PostgreSQL, with
+// LEGION_E2E_NATS_URL unset.
 //
 // The unit tests already hold each half: pi-shared's handoff-record.test.ts the commit the tool
 // sends for a phase its claim has left, and internal/api's handoff_test.go and
@@ -199,8 +198,13 @@ func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
 }
 
 func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the process environment, including LEGION_OMP_PATH, with t.Setenv.
-	fixtureenv.Live(t)
+	// Not parallel: fixtureenv.Live restores the script's environment outside Bazel, and the
+	// proof can set LEGION_E2E_DAEMON_LOG with t.Setenv. Outside Bazel that environment can name
+	// LEGION_OMP_PATH; the Bazel run keeps TestMain's guard and its gh stand-in instead of
+	// restoring the runner's.
+	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "" {
+		fixtureenv.Live(t)
+	}
 	proveLateCompletionPairing(t, runtime.BackendClaude)
 }
 

@@ -36,13 +36,19 @@ Each item below names a function, then what it does.
   With HEAD_SOURCE the build stamps each binary with the commit it is built from (`-ldflags "-X main.buildCommit=<sha>"`): the base with `base_sha`, and the head with HEAD_SOURCE, built from this checkout (which the caller has checked is that commit and clean), or from the base tree again where HEAD_SOURCE is `base_sha`.
   Without it neither binary is stamped, so the registry names both processes one build, `commit unstamped` (`processes.Process.Build`)
 
-- `two_builds_identity`
+- `two_builds_identity`, `two_builds_hold NAME PORT_VAR`
 
-  sets `agent_token`, `signin_key`, `base_url` and `head_url`: one agent token good against either build, and one sign-in key, since a process with a key of its own is refused registration by the one already live
+  sets `agent_token`, `signin_key`, `base_url` and `head_url`: one agent token good against either build, and one sign-in key, since a process with a key of its own is refused registration by the one already live.
+  It holds each build's port the caller left empty with `two_builds_hold`, which starts a [`lib/held-port.py`](./held-port.md) keeper (`keep_port`, [`lib/rig.sh`](./rig.md#librigsh)) that holds one listening socket on a port the kernel chose for the whole run and assigns PORT_VAR its number.
+  No client socket of the run can take that port, and a restart of the build serves the same one; between two servers the port still listens and nothing answers, so every poll of it carries a timeout, as `await_start`'s `curl --max-time 2` does.
+  `two_builds_fake_envoy` does the same for the fake Envoy without a keeper: with `envoy_port` empty the fake binds port 0, and its own line (`fake envoy listener on 127.0.0.1:<port>`) sets `envoy_port` ([`lib/report-port.sh`](./report-port.md)).
+  A port the caller set is used as given: `two_builds_prerequisites` refuses it when something answers on it or when it lies inside the machine's ephemeral port range ([`lib/port-range.sh`](./port-range.md)), where a client socket of the run itself can hold it (a gVisor pod's range is 16000–65535)
 
 - `start_server NAME BINARY PORT [VAR=VALUE…]`
 
-  starts one build through [`lib/rig.sh`](./rig.md#librigsh)'s `start_with_settings`, with the run's own settings as its environment and nothing else of the caller's, so the database password and the agent token are in no process's arguments, taking any extra variable the proof needs — which is how only the search proof passes `DISPATCH_DEV_EMBEDDER=1`.
+  starts one build with the run's own settings as its environment and nothing else of the caller's, so the database password and the agent token are in no process's arguments, taking any extra variable the proof needs — which is how only the search proof passes `DISPATCH_DEV_EMBEDDER=1`.
+  On a port `two_builds_hold` holds, it starts the build through [`lib/rig.sh`](./rig.md#librigsh)'s `start_kept` on a copy of the keeper's socket (`DISPATCH_LISTEN_FD`), and the build binds nothing; otherwise through `start_with_settings`, and the build binds the port itself.
+  A build older than `DISPATCH_LISTEN_FD` (legion-envoy-v18.5.0 adopted it) binds a held port itself and fails with "address already in use": give such a `--base-commit` a set port.
   Each build presents `packages/dispatch/e2e/fake-listener-account-token` as its identity at the fake listener, which checks no bearer, as `packages/dispatch/e2e/run-server.sh` does, since a Dispatch with no identity refuses every send before it calls the listener
 
 - `call METHOD PATH [BODY]`, `json_field FIELD`, `cleanup RC`

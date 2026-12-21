@@ -18,7 +18,6 @@ go_library(
 go_test(
     name = "explaintest_test",
     srcs = [
-        "bitmap_recheck_test.go",
         "explaintest_test.go",
         "scan_reads_test.go",
         "verbose_buffers_test.go",

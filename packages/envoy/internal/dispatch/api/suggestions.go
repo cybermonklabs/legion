@@ -838,7 +838,12 @@ func (s *server) relatedMeaningSearch(
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	// The flag is read only where it can change the statement, as search reads it
 	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
-	filled := project != "" && s.embeddingProjectKeysFilled(ctx, tx)
+	filled := false
+	if project != "" {
+		if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+	}
 	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded,
 		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 }
