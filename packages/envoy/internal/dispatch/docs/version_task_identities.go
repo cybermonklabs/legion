@@ -41,6 +41,8 @@ func AddVersionTaskIdentities(ctx context.Context, q store.Queryer, artifactID, 
 // task that began recently reads one page, and a long run reads about twice the text it needs.
 const firstHistoryPage = 8
 
+// The block index can omit intermediate versions. Read consecutive stored versions to detect
+// when a slug was absent or named a block of a different type.
 func extendTaskRunsFromStoredVersions(ctx context.Context, q store.Queryer, artifactID string, selected int, starts map[string]int) error {
 	for highest, page := selected-1, firstHistoryPage; highest >= 1; highest, page = highest-page, page*2 {
 		lowest := max(highest-page+1, 1)

@@ -1956,6 +1956,11 @@ type artifactVersionOptions struct {
 // answers do not change (a file keeps its bare stored hash, a download carries no ETag, and
 // neither reads If-None-Match). A document version's JSON on /api/v2 is tagged by the
 // conditional-read layer (tagAnswers).
+// When the answer carries a file name, the read checks whether a newer version follows to
+// decide whether to put the version number in that name (versionName, newerVersionProbe).
+//
+// Only a read with task identities needs the earlier versions' text: the graph address alone
+// does not distinguish tasks that reused a slug.
 func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, options artifactVersionOptions, missing error) {
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	refuse := func(err error) {

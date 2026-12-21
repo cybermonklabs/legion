@@ -686,6 +686,9 @@ type artifactChangesQuery struct {
 // /api/v1/projects/{key}/artifacts/{slug}/versions/{number} and GET
 // /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}. None answers as_of.
 // GET /api/v1/artifacts/{id}/versions/{number} does (artifactVersionAsOfQuery).
+//
+// TaskIdentities adds block_id to plan tasks in a JSON response with blocks=true. The suffix is
+// the first version of the task's uninterrupted run up to the version requested.
 type artifactVersionQuery struct {
 	// Download, `true`, answers a download: `Content-Disposition: attachment` with the file's
 	// name, `Cache-Control: private, no-cache`, and a document as its Markdown rather than the
@@ -701,6 +704,9 @@ type artifactVersionQuery struct {
 	TaskIdentities bool `query:"task-identities"`
 }
 
+// artifactVersionAsOfQuery is GET /api/v1/artifacts/{id}/versions/{number}'s query:
+// artifactVersionQuery's keys and as_of. TaskIdentities has the same meaning as in
+// artifactVersionQuery.
 type artifactVersionAsOfQuery struct {
 	// Download is artifactVersionQuery's Download.
 	Download bool `query:"download"`
