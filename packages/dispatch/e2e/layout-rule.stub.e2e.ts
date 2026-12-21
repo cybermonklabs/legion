@@ -11,7 +11,9 @@
  *  and `e2e/layout-sockets.ts` answers the sockets from the frames the recording run kept.
  *
  *  A row fails on any breach a reading finds, on a group the route must mark and the page does
- *  not, and on a page that drew too little. Each reading prints one `LAYOUT …` line to stdout.
+ *  not, on a page that drew too little, and on a reading after a count of document loads its
+ *  place does not make, which holds where each state is read (`expectedDocumentLoads`). Each
+ *  reading prints one `LAYOUT …` line to stdout.
  *  Re-record after a change to the stress layer or to what a page reads:
  *  `bun run e2e:stub:record -- layout-rule.stub`. */
 import { expectTimeout } from "./expect-timeout";
@@ -34,8 +36,9 @@ for (const route of layoutRoutes) {
   const widths = layoutWidthsOf(route);
   const fills = route.fillsWidth === true ? " and its column fills the width" : "";
   // SLOW(>=2s): a drawn page at each of its widths, loaded fresh at each or resized above
-  // 1280 px, and loaded again for each of its states after the first, each settled and measured.
-  test(`${route.name} breaks no layout rule${fills} from ${widths[0]} to ${widths.at(-1)} px @pr`, async ({
+  // 1280 px, and loaded again for each of its states after the first that does not continue the
+  // state before it, each settled and measured.
+  test(`${route.name} breaks no layout rule${fills} from ${widths[0]} to ${widths.at(-1)} px`, async ({
     page,
     scene,
   }, testInfo) => {

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -28,7 +29,7 @@ import (
 const storeStepWait = 20 * time.Second
 
 // TestEveryApiStoreWriterTakesTheStoreLockOrder is this package's half of the check
-// c-lock-order. graphstore's TestEveryStoreWriteCallSiteIsListed lists every call site of the node
+// c-lock-order. The storewriters analyzer holds the register that lists every call site of the node
 // and tuple store's writers, beside the test that drives each site's lock steps. Twenty-three of
 // them live here, and this test drives them all:
 //
@@ -78,12 +79,12 @@ const storeStepWait = 20 * time.Second
 //     it, and so before the version whose insert writes the fence row, which names that row.
 //
 // The order they are held to is the one written on api/inbox_read.go's markInboxReadThreads, which
-// graphstore's TestEveryStoreWriteTakesOneLockOrder reads: the owner's lock comes first; a node's
-// graph_nodes row is written before any projection row whose foreign key names it; the event is
-// appended before the tuples whose cause it is; a write of several nodes takes them in ascending
-// (kind, id); and a writer under the revision fence takes the document's document_block_versions
-// row before it writes any of the document's block statement. Each path lists the steps it takes
-// in the order it takes them, and that list is checked against the order
+// the code-rule analyzer lockorderdoc (internal/lint/lockorderdoc) reads: the owner's lock comes first; a
+// node's graph_nodes row is written before any projection row whose foreign key names it; the
+// event is appended before the tuples whose cause it is; a write of several nodes takes them in
+// ascending (kind, id); and a writer under the revision fence takes the document's
+// document_block_versions row before it writes any of the document's block statement. Each path
+// lists the steps it takes in the order it takes them, and that list is checked against the order
 // (requireTheWrittenOrderAdmits). A path that takes fewer steps than the order lists declares only
 // the steps it takes. Then each step is held, with one run of the path per step: another
 // transaction holds what the step takes, and once the path's own backend has queued behind it the
@@ -1694,6 +1695,10 @@ func firstTakers(steps []storeStep) map[tableLock]int {
 type storeWriterRig struct {
 	handler  http.Handler
 	database *store.Store
+	// broker decides a broker-issued token a request presents (ciphertokentest), so a test can
+	// write as a project's proven Legion daemon (asProjectDaemon), the one caller the outage
+	// route takes.
+	broker *ciphertokentest.StubBroker
 	// call serves the routes, and direct calls the delivery steps, on callStore's one connection.
 	call      http.Handler
 	direct    *server
@@ -1731,11 +1736,14 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	// The issue's spec and the project document settle an hour on, never inside the test: a
 	// settlement locks its owner's row and writes its blocks' nodes, and one that ran under a hold
 	// would stand in front of the write under test.
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour})
+	broker := ciphertokentest.NewStubBroker(t)
+	handler, database, deps := newTestServer(t, testServerOptions{
+		envoyURL: listener.URL, settle: time.Hour, brokerTokens: stubBrokerTokens(t, broker),
+	})
 	issue := createInteractionIssue(t, handler, "LOCK", "The store writers' lock steps", "# Spec\n\nWhat the writers write.\n")
 	document := createProjectDocument(t, handler, "LOCK", "Lock steps", "# Lock steps\n\nWhat the writers write.\n")
 	rig := &storeWriterRig{
-		handler: handler, database: database,
+		handler: handler, database: database, broker: broker,
 		project: "LOCK", issue: issue.Key, spec: issue.PrimaryArtifactID, document: document.ID,
 	}
 

@@ -17,17 +17,16 @@
 #                          digits. Deletes every other entry of REF of the family whose key is KEEP
 #                          but for that hash, whatever its age: the same runner, Go or platform,
 #                          other inputs, the hashless key included.
-#   build                  dispatch-builds-superseded: KEEP is a Dispatch build's key, the build,
-#                          the runner's OS and architecture, the script's 64-hex hash and the
-#                          40-hex commit it built. With main's head read as a commit, deletes
-#                          every entry of that build, OS and architecture on any other ref,
-#                          whatever its age. Where that head is SHA, it also deletes REF's entries
-#                          created before KEEP's whose build commit is KEEP's, an ancestor of
-#                          KEEP's, or unreadable from the key, and keeps a later or diverged
-#                          commit's and one whose order cannot be read, since two runs at one head
-#                          can build two releases. ROLLBACK_KEEP retains the fixed rollback
-#                          entry on REF across normal previous-release cache pruning. Main's head
-#                          and the order of two build commits come from git, not GitHub's API:
+#   build                  dispatch-builds-superseded: KEEP is a Dispatch build's key, the build
+#                          (previous or first-rollout), the runner's OS and architecture, the
+#                          script's 64-hex hash and the 40-hex commit it built. With main's head
+#                          read as a commit, deletes every entry of that build, OS and architecture
+#                          on any other ref, whatever its age. Where that head is SHA, it also
+#                          deletes REF's entries created before KEEP's whose build commit is KEEP's,
+#                          an ancestor of KEEP's, or unreadable from the key, and keeps a later or
+#                          diverged commit's and one whose order cannot be read, since two runs at
+#                          one head can build two releases. Main's head and the order of two
+#                          build commits come from git, not GitHub's API:
 #                          `git ls-remote` reads the head, and `git merge-base --is-ancestor` the
 #                          order, over main's commits without their trees, fetched into a bare
 #                          repository of the run's own when the first entry needs an order. A
@@ -132,7 +131,7 @@ case "$mode" in
   build)
     : "${SHA:?"SHA must name this run's commit (github.sha)"}"
     # KEEP's shape, which an entry's key needs for its last 40 hex to be the commit it built.
-    shape='^dispatch-(previous|first-rollout|base|rank-first)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-'
+    shape='^dispatch-(previous|first-rollout)-build-[A-Za-z0-9]+-[A-Za-z0-9]+-'
     shape+='[0-9a-f]{64}-[0-9a-f]{40}$'
     if ! [[ $KEEP =~ $shape ]]; then
       echo "::error::the kept key does not have the shape dispatch-builds gives it, so nothing is deleted"
@@ -195,8 +194,12 @@ case "$mode" in
       order=unread
       if [ "$fetched" = no ]; then
         fetched=failed
+        # No automatic maintenance: a fetch can start it in the background, writing into the
+        # repository after the fetch returns, and a write that overlaps the EXIT trap's removal can
+        # make the removal fail, which then replaces the run's exit code.
         if git init --quiet --bare "$history" &&
           git -C "$history" config remote.origin.url "$remote" &&
+          git -C "$history" config maintenance.auto false &&
           fetch refs/heads/main:refs/heads/main && held "$keep_commit"; then
           fetched=yes
         fi
@@ -221,9 +224,8 @@ case "$mode" in
     # jq's `$` also matches before a final newline, so a key of KEEP's shape ending in one would
     # split its record: the newline guard stands beside the anchored test for that reason.
     jq -r --arg keep "$KEEP" --arg ref "$REF" --arg prefix "$prefix" --arg shape "$shape" \
-      --arg keep_commit "$keep_commit" --arg rollback_keep "${ROLLBACK_KEEP:-}" --argjson own "$own" "$INDEXED"'
+      --arg keep_commit "$keep_commit" --argjson own "$own" "$INDEXED"'
       | select((.key | startswith($prefix)) and (.ref != $ref or ($own and $at > $kept)))
-      | select(.ref != $ref or .key != $rollback_keep)
       | (.id | if type == "number" then tostring else "invalid" end) as $id
       | if .ref == $ref and $id != "invalid" and (.key | (contains("\n") | not) and test($shape))
           and .key[-40:] != $keep_commit

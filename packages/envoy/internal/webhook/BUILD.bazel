@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "webhook",
     srcs = [
-        "budget.go",
         "ci_lane.go",
         "config.go",
         "github.go",
@@ -14,6 +13,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/webhook",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
@@ -37,6 +37,7 @@ go_test(
         "github_delivery_key_test.go",
         "github_identity_bounds_test.go",
         "github_log_lines_test.go",
+        "github_merge_state_test.go",
         "github_payload_digest_test.go",
         "github_test.go",
         "main_test.go",
@@ -54,6 +55,7 @@ go_test(
     ],
     embed = [":webhook"],
     deps = [
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",

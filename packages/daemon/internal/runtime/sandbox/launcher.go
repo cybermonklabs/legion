@@ -17,10 +17,10 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -351,11 +351,25 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads b
 	return r.launcherWorkspaceWork(ctx, issue, pod, allHeads, mergedHeads)
 }
 
-// launcherWorkspaceWork is PodWorkspaceWork's read of pod, the issue's pod the caller chose: every
-// answer, an error's included, names pod. It reads through the pod's reading launcher
+// launcherWorkspaceWork is PodWorkspaceWork's read of pod, the issue's pod the caller chose, and
+// a launch's read of the pod it replaces: every answer, an error's included, names pod. It reads
+// through the pod's reading launcher (launcherWorkspaceRead), and weighs a read that lists work
+// against what origin holds now (leaveOutOriginHeld), which reads through the launcher again, in
+// the same scope, where origin holds a listed commit.
+func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	work, err := r.launcherWorkspaceRead(ctx, issue, pod, allHeads, mergedHeads)
+	if err != nil {
+		return work, err
+	}
+	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
+		return r.launcherWorkspaceRead(ctx, issue, pod, allHeads, heads)
+	}), nil
+}
+
+// launcherWorkspaceRead is launcherWorkspaceWork's read through pod's reading launcher
 // (launchers.podLaunchers, launcherRead), and a pod with none is noLauncherRead's answer for it,
 // with no evidence of a shim and no shim left unasked.
-func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session == nil {
 		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
@@ -943,7 +957,7 @@ func (r *Runtime) bindLauncherSecrets(ctx context.Context, s *sandbox, roles []c
 			if err == nil {
 				break
 			}
-			if !apierrors.IsConflict(err) || retried {
+			if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
 				return fmt.Errorf("bind launcher secret %s to pod UID: %w", name, err)
 			}
 			if secret, err = read(); err != nil {
@@ -990,7 +1004,7 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 		name := roleSecretName(s.Name, role)
 		secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{})
 		switch {
-		case apierrors.IsNotFound(err):
+		case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
 			return unboundLaunchers, nil
 		case err != nil:
 			return "", fmt.Errorf("read launcher secret %s: %w", name, err)

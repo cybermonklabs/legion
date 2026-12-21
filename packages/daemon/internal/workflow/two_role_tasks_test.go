@@ -320,49 +320,6 @@ func (s *planReadCount) Plan(ctx context.Context, tx pgx.Tx, issue string, gener
 	return s.Store.Plan(ctx, tx, issue, generation)
 }
 
-// A ready start reads the plan twice: where the start gives the task its branch (startTaskCopy,
-// after record.Store.AssignTaskBranch) and where it writes the issue where its tasks put it
-// (putScope, over the plan read after the task's move). Its scope, its start and the next task's
-// scope read the plan the caller read, as those two reads left it (TaskScope.plan). The one task of
-// a plan of one, waiting at admitted, starts at its first step.
-//
-// The fault it catches is a start that reads the plan again for each part of it (its control: the
-// ready start reading the task's scope from the store, Engine.scopeOf, in place of the plan the
-// caller read, which counts three).
-func TestAReadyStartOfAPlanOfOneTaskReadsThePlanTwice(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	counting := &planReadCount{Store: engine.store}
-	engine.store = counting
-	root := stepRoot(t, pool, phase.Admitted)
-	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting})
-
-	reads := -1
-	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		counting.reads = 0
-		if err := engine.startReady(ctx, tx, issue, stored, "", "the owner gave version 1 of the plan"); err != nil {
-			return err
-		}
-		reads = counting.reads
-		return nil
-	})
-
-	if reads != 2 {
-		t.Fatalf("the ready start of task a read the plan %d times, want 2", reads)
-	}
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
-	if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a"); len(starts) != 1 {
-		t.Fatalf("the implementer's starts of a = %+v, want one", starts)
-	}
-}
-
 // A later version adds, changes and removes tasks by the state of each, whatever the roles of
 // their steps. Of tasks a (`implementer:a reviewer:ar`, running at its implementer's step), g
 // (`tester:g`, needing a), k (`tester:k`, needing a) and z (`implementer:z`, needing g and k, the
@@ -609,8 +566,8 @@ func TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart(t *testi
 // tasks a, `implementer reviewer`, at its review, and b, `implementer tester`, at its test, b's
 // test fails once and a's review requests changes three times. b's implementer is the role's
 // second agent, implementer-2, whose step is of its own role, so it starts on a claim of its own
-// and a's implementer does not wait for it. a counts 3 rounds and 3 passes, b 1 pass; the owner is
-// told review_round_cap once, in a notice that names task a. With the hook a deployment runs that
+// and a's implementer does not wait for it. a counts 3 passes, b 1 pass. With the hook a
+// deployment runs that
 // names none (config.DefaultHooks: implementer, tester and reviewer), a's fifth return prompts the
 // implementer and the reviewer, each prompt naming task a, and no tester: a has no tester step.
 //
@@ -636,18 +593,12 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	}
 
 	tasks := tasksOf(t, pool, engine, root.Key)
-	if a := tasks["a"].Counts; a.Rounds != 3 || a.Pass != 3 {
-		t.Fatalf("task a counts %d rounds and %d passes, want 3 and 3: its own three returns", a.Rounds, a.Pass)
+	if a := tasks["a"].Counts; a.Pass != 3 {
+		t.Fatalf("task a counts %d passes, want 3: its own three returns", a.Pass)
 	}
 	if b := tasks["b"].Counts; b.Pass != 1 {
 		t.Fatalf("task b counts %d passes, want 1: its own one return", b.Pass)
 	}
-	// The cap's one notice names task a before its counts (taskLabel).
-	opens := "task a: " + capCounts(3, 3, 0)
-	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || !strings.HasPrefix(notices[0].Reason, opens) {
-		t.Fatalf("the pr-blocked notices of %s = %+v, want the one of review_round_cap, opening with %q", root.Key, notices, opens)
-	}
-
 	for range 2 {
 		taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 		taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)

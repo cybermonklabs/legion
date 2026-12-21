@@ -19,6 +19,9 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
+# python3 by its own path, read under the caller's HOME: a version manager's shim of it finds its
+# tool through HOME, which the next line replaces.
+python3_bin=$(python3 -I -c 'import sys; print(sys.executable)')
 export GIT_CONFIG_NOSYSTEM=1 HOME="$work/home"
 mkdir -p "$HOME" "$work/bin"
 git config --global user.email ci@example.com
@@ -207,7 +210,7 @@ run_held workflow_dispatch "refs/heads/$train"
 check "it exits 1" "$(is "$status" 1)"
 check "the error names the train's branch" "$(contains "$out" "^::error::the merge queue no longer holds this run's group: $train was absent")"
 
-echo "case: the merge bot's dispatch on a queue branch whose group is gone: gone"
+echo "case: a dispatch on a queue branch whose group is gone (a named replacement dispatch): gone"
 fresh
 run_held workflow_dispatch "refs/heads/$queue"
 check "it exits 1" "$(is "$status" 1)"
@@ -302,7 +305,7 @@ check "it prints the usage" "$(contains "$out" '^::error::usage: group-held.sh \
 # after a stop.
 # wiring prints one fault a line, nothing when every step is in place.
 wiring() {
-  python3 - "$1" <<'PY'
+  "$python3_bin" - "$1" <<'PY'
 import re, sys, yaml
 
 ci = yaml.safe_load(open(sys.argv[1]))
@@ -380,13 +383,13 @@ PY
 workflows="$repo_root/.github/workflows"
 copy() {
   mkdir -p "$work/wf"
-  cp "$workflows/ci.yaml" "$work/wf/"
+  cp "$workflows/ci.yaml" "$work/wf/" && chmod u+w "$work/wf/ci.yaml"
 }
 run_wiring() { out=$(wiring "$work/wf/ci.yaml"); }
 
 # mutate <file> <python statement over document d>: rewrites the copy with the statement applied.
 mutate() {
-  python3 - "$work/wf/$1" "$2" <<'PY'
+  "$python3_bin" - "$work/wf/$1" "$2" <<'PY'
 import sys, yaml
 path, statement = sys.argv[1], sys.argv[2]
 d = yaml.safe_load(open(path))

@@ -7,34 +7,33 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// check_states.go settles the state of each `before_merge` check of an issue at each open head of
-// the issue's open pull requests, and at each former head of an open pull request, and stores each
-// change of a state. A former head is a head a pull request left while it stays open
-// (pull_request_former_heads, which the `synchronize` pushes write): the tester may have tested
-// that head while the pull request moved on, so a result recorded there after the move still
-// changes its state there. A head's states stop, and its rows go, once no open pull request is or
-// was at it.
-//
-// This release appends no check.state_changed event for a change, in either form (publish): it
-// withholds the event, as it withholds the marked document delete and restore, because its rollback
-// target, legion-envoy-v37.0.0, knows no such type. A page of that build answered one live offers
-// its reload banner, and its Activity tab fails on one stored before a rollback. A release may
-// append the event again once its rollback target knows the type, as this release's pages do.
+// check_states.go publishes the state of each `before_merge` check of an issue at each open head
+// of the issue's open pull requests, and at each former head of an open pull request: one
+// check.state_changed event on the issue for each change of a state. A former head is a head a
+// pull request left while it stays open (pull_request_former_heads, which the `synchronize` pushes
+// write): the tester may have tested that head while the pull request moved on, so a result
+// recorded there after the move still publishes its state there. A head's states stop, and its
+// rows go, once no open pull request is or was at it.
 //
 // A write that can change a state publishes nothing itself: a trigger on each table a state is
 // computed from marks the issue owed in the writer's own transaction (check_states_owe and the
@@ -47,14 +46,57 @@ import (
 // the marks that are due, computes the states from what Dispatch stores alone (the check blocks,
 // their results and retractions, the stored pull request heads and former heads) and from the
 // listener's CI record of each head (checkStatesCIAt), with no call to GitHub, compares each state
-// with the one it stored last (check_states), and in one transaction under the issue's owner lock
-// stores each difference and deletes the marks it read. Changes that land between two computes
-// count as one change, and the row holds the state the settle computed then.
+// with the one it published last (check_states), and in one transaction under the issue's owner
+// lock appends one event for each difference, stores what it published and deletes the marks it
+// read. Changes that land between two computes count as one change, and the event carries the
+// state the settle computed then.
+//
+// A row of check_states or check_state_sets whose event_seq is 0 holds a state no event carried: a
+// release that withheld check.state_changed stored it, before this release first ran, beside it
+// during a rolling deploy, or after a rollback to that release. The settler takes such a row for a
+// state it has yet to publish. A pass settles each issue that holds one (owedIssues), with no mark
+// needed, so a process's pass at start publishes what such a release left; and a settle appends the
+// event for each such row, carrying the state it computes then, even where that state is the row's.
+// The rows such a release left before this process's settler started are its backlog
+// (checkStatesBacklog): the first start of this release publishes one event for each check of
+// every head they hold, none of them a change anybody made then, so the event of a backlog row
+// whose state is still the one stored is quiet (model.CheckStateChangedEventPayload.Quiet) and
+// reaches no follower of the issue as a card. The event of a state of no result before any CI run
+// of its check ended at the head (noResultYet) is quiet too where the head held no state, as each
+// check of a push's new head does, or where the check already held a state of no result there: it
+// tells a follower of no change it can act on. A state of no result that replaces a pass, a fail
+// or unknown, that follows a CI run that ended proving nothing, or of a check added at a head that
+// already holds states is not quiet. A row such a release stores after this process started
+// publishes as any other change.
+//
+// A settle whose row Postgres refuses for good, a check_violation or a data exception (SQLSTATE
+// class 22), would be refused again by every compute of the same data: so it stores nothing,
+// deletes the marks it read and logs the issue, the repository, the head, the check and the
+// constraint at ERROR (dropRefused); the process then computes the issue only for a due mark,
+// until a settle of it stores (refusedIssues). A unique_violation or an exclusion_violation, which
+// two writers racing can raise, fails the round as any other error does and keeps its marks for
+// the next pass.
 //
 // The settler holds no server and no GitHub client: its fields are the pool, the event broker,
 // the document service, the reader of the CI record and the reader of the heads. The state of a
 // check at a head is the results route's rule for one subject (subjectState, passAndFailCommits),
 // over results placed by stored data alone (checkStatesPlacement).
+// The results route (GET /api/v1/issues/{key}/results, which `dispatch results` reads) reads a
+// check CI proves from GitHub (readCIRuns), where a settle reads the listener's record: so where
+// GitHub and the record differ at a head, `dispatch results` and the stored state can name two
+// states of one check there, and the stored state follows the record.
+// Both read a run of ci-ok's (ci-ok, or ci-ok (<why>)) that started at or after
+// contracts.CIOKEvidenceEnd as no run, the case absent, since a check names the job or the test
+// target that proves it, and ci-ok, which judges every job of its run, names neither; of a head's
+// runs of ci-ok's, the newest that started before then decides, whatever later run of the name the
+// head holds. The route compares GitHub's started_at, and a settle the run's start as the
+// listener's record holds it (cistore.Check.StartedAt, from the webhook's and the CI reconcile's
+// started_at); a record a listener or Dispatch of an earlier release wrote holds none, and a settle
+// then compares the time the record last observed the run, its completion for a completed run,
+// which is never before its start. The record keeps the newest completed run of ci-ok's that began
+// before the instant beside a later run of the name (cistore.Check.BeforeCIOKEnd); taking it
+// re-arms the record, and a listener or Dispatch of an earlier release drops it at its next write,
+// after which a settle reads the check as having no run (checkStatesCIAt).
 
 // CheckStatesOwedChannel is the Postgres channel check_states_owe notifies each time it marks an
 // issue's check states owed, and the trigger check_states_owed_notify_later (migration
@@ -89,9 +131,6 @@ var checkStatesProduction = checkStatesSchedule{
 type checkStatesHooks struct {
 	afterMarks   func(issue string) // the due marks are read, the compute has not started
 	afterCompute func(issue string) // the compute is done, the transaction has not begun
-	// stored is told, once the settle's transaction has committed, each change it stored, in the
-	// form check.state_changed would carry it, which this release appends nowhere (publish).
-	stored func(issue string, changes []model.CheckStateChangedEventPayload)
 	// waiting is the loop's duty.WokenLoop.Waiting: told each time the loop is about to wait, so a
 	// test knows when a pass has ended.
 	waiting func(at time.Time, ok bool)
@@ -112,6 +151,60 @@ type checkStatesSettler struct {
 	leases            duty.Leases
 	schedule          checkStatesSchedule
 	hooks             checkStatesHooks
+	// backlog is what run read at its start (readBacklog); nil before, and then no event is quiet.
+	backlog *checkStatesBacklog
+	// buildCommit is the commit this process serves (Deps.BuildCommit): a settle of an issue the
+	// backlog holds waits until every live process serves it (fleetServesThisBuild).
+	buildCommit string
+	// refused is the issues whose last settle Postgres refused for good (dropRefused).
+	refused refusedIssues
+}
+
+// refusedIssues is the issues of a process whose last settle Postgres refused for good
+// (checkStateRefusal). Such a settle deletes the marks it read, but an issue that holds a state no
+// event published is owed with no mark (owedIssues, holdsUnpublishedStates), and the same compute is
+// refused again: so a round with no due mark leaves a refused issue alone, and owedIssues names it
+// only by a due mark. A settle of it that stores what it computes releases it. The set is the
+// process's own, so each process tries such an issue once before it holds it, and a restart once
+// more.
+type refusedIssues struct {
+	mu     sync.Mutex
+	issues map[string]bool
+}
+
+// hold adds issue to the set.
+func (r *refusedIssues) hold(issue string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.issues == nil {
+		r.issues = map[string]bool{}
+	}
+	r.issues[issue] = true
+}
+
+// release takes issue out of the set.
+func (r *refusedIssues) release(issue string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.issues, issue)
+}
+
+// holds reports whether issue is in the set.
+func (r *refusedIssues) holds(issue string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.issues[issue]
+}
+
+// list is the set's issues, in no order.
+func (r *refusedIssues) list() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	issues := make([]string, 0, len(r.issues))
+	for issue := range r.issues {
+		issues = append(issues, issue)
+	}
+	return issues
 }
 
 // newCheckStatesSettler is the settler of a server of deps, on leases, the process's reservation
@@ -120,7 +213,7 @@ func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSc
 	settler := &checkStatesSettler{
 		events: deps.Events, docs: deps.Docs, ciRecords: deps.CIRecords, heads: deps.Attributor,
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry, leases: leases,
-		schedule: schedule, hooks: hooks,
+		schedule: schedule, hooks: hooks, buildCommit: deps.BuildCommit,
 	}
 	if deps.Store != nil {
 		settler.pool = deps.Store.Pool
@@ -137,24 +230,190 @@ func (s *server) runCheckStates(ctx context.Context, leases duty.Leases, wake <-
 }
 
 // run is a woken loop (duty.RunWoken) with no lease of its own, since each issue has its lease. It
-// runs a pass at start, which settles what a process that stopped left owed, every mark written
-// before this process listened, and at its first start every issue the backfill migration marked;
-// one on each wake; and one at each due time a pass answers. A notification sent while the hub has
-// no connection reaches no process, and the hub's wake after its next LISTEN earns the pass that
-// settles its mark, so the loop needs no periodic pass: with nothing owed and no mark held for
-// later it holds no timer and sends the database nothing. The passes run on this goroutine, under
-// the issues' leases, so the loop needs one connection of the lease pool and no more.
+// first reads the backlog (readBacklog), again each retry while the read fails, so that no settle
+// runs before the backlog is known. It then runs a pass at start, which settles what a process that
+// stopped left owed, every mark written before this process listened, and at its first start every
+// issue the backfill migration marked; one on each wake; and one at each due time a pass answers. A
+// notification sent while the hub has no connection reaches no process, and the hub's wake after
+// its next LISTEN earns the pass that settles its mark, so the loop needs no periodic pass: with
+// nothing owed and no mark held for later it holds no timer and sends the database nothing. The
+// passes run on this goroutine, under the issues' leases, so the loop needs one connection of the
+// lease pool and no more.
 func (c *checkStatesSettler) run(ctx context.Context, wake <-chan struct{}) {
 	ctx = poolguard.WithTransactionTracking(ctx)
+	for {
+		err := c.readBacklog(ctx)
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		slog.Warn("dispatch: read the check states no event carried", "error", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(c.schedule.retry):
+		}
+	}
 	duty.RunWoken(ctx, duty.WokenLoop{Wake: wake, MinGap: c.schedule.minGap, Waiting: c.hooks.waiting, Pass: c.pass})
 }
 
-// pass settles up to batch issues that hold a due mark, the issue of the oldest mark first, each
-// under its own lease, and answers when the loop next runs with no wake: minGap from now where it
-// skipped an issue another process held, read a full batch or left a due mark after an issue's
-// last round; retry from now where a settle failed; else the earliest due time of a mark it did
-// not settle, now where one fell due while it ran; and the zero time, no next pass, where no mark
-// is held.
+// checkStatesBacklog is each row of check_states and check_state_sets that no event carried
+// (event_seq 0) when this process's settler started, by issue, as it was stored then: what a
+// release that withheld check.state_changed left. A settle marks quiet the event of such a row
+// whose state, or set of checks, is still the one stored then and still the one it computes, and
+// once its transaction commits drops the issue, whose every row then names an event: a row such a
+// release stores after that, or after this process started, is no part of it.
+type checkStatesBacklog struct {
+	mu     sync.Mutex
+	issues map[string]*issueBacklog
+}
+
+// issueBacklog is the backlog of one issue: each state by check and head, each set by head.
+type issueBacklog struct {
+	states map[checkStateKey]publishedCheckState
+	sets   map[checkSetKey][]string
+}
+
+// readBacklog reads the backlog (checkStatesBacklog), through the partial indexes
+// check_states_unpublished and check_state_sets_unpublished, which hold those rows alone.
+func (c *checkStatesSettler) readBacklog(ctx context.Context) error {
+	backlog := &checkStatesBacklog{issues: map[string]*issueBacklog{}}
+	of := func(issue string) *issueBacklog {
+		held := backlog.issues[issue]
+		if held == nil {
+			held = &issueBacklog{states: map[checkStateKey]publishedCheckState{}, sets: map[checkSetKey][]string{}}
+			backlog.issues[issue] = held
+		}
+		return held
+	}
+	rows, err := c.pool.Query(ctx, `
+		select issue_key, repo, head_sha, check_block_id, state, reason, roles, ci_case
+		from check_states where event_seq = 0`)
+	if err != nil {
+		return fmt.Errorf("read the check states no event carried: %w", err)
+	}
+	for rows.Next() {
+		var issue string
+		var key checkStateKey
+		var row publishedCheckState
+		if err := rows.Scan(&issue, &key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase); err != nil {
+			rows.Close()
+			return fmt.Errorf("read the check states no event carried: %w", err)
+		}
+		of(issue).states[key] = row
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the check states no event carried: %w", err)
+	}
+	setRows, err := c.pool.Query(ctx, `select issue_key, repo, head_sha, checks from check_state_sets where event_seq = 0`)
+	if err != nil {
+		return fmt.Errorf("read the sets of checks no event carried: %w", err)
+	}
+	for setRows.Next() {
+		var issue string
+		var key checkSetKey
+		var checks []string
+		if err := setRows.Scan(&issue, &key.repo, &key.head, &checks); err != nil {
+			setRows.Close()
+			return fmt.Errorf("read the sets of checks no event carried: %w", err)
+		}
+		of(issue).sets[key] = checks
+	}
+	setRows.Close()
+	if err := setRows.Err(); err != nil {
+		return fmt.Errorf("read the sets of checks no event carried: %w", err)
+	}
+	c.backlog = backlog
+	return nil
+}
+
+// heldState reports whether row, a row no event carried, is the state the backlog holds at key of
+// issue: one stored before this process's settler started and unchanged since.
+func (b *checkStatesBacklog) heldState(issue string, key checkStateKey, row publishedCheckState) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	held, ok := b.issues[issue]
+	if !ok {
+		return false
+	}
+	stored, ok := held.states[key]
+	return ok && stored.state == row.state && stored.reason == row.reason && stored.ciCase == row.ciCase &&
+		sameStringSet(stored.roles, row.roles)
+}
+
+// heldSet reports whether checks, the set of a row no event carried, is the set the backlog holds
+// at key of issue.
+func (b *checkStatesBacklog) heldSet(issue string, key checkSetKey, checks []string) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	held, ok := b.issues[issue]
+	if !ok {
+		return false
+	}
+	stored, ok := held.sets[key]
+	return ok && sameStringSet(stored, checks)
+}
+
+// drop forgets issue, whose every row a settle's commit left naming an event.
+func (b *checkStatesBacklog) drop(issue string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.issues, issue)
+}
+
+// holds reports whether the backlog holds a row of issue; with issue "", whether it holds any.
+func (b *checkStatesBacklog) holds(issue string) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if issue == "" {
+		return len(b.issues) > 0
+	}
+	_, held := b.issues[issue]
+	return held
+}
+
+// fleetServesThisBuild reports whether every live server process (processes.Live) serves this
+// process's commit. The outbox's publisher marks an event quiet on the wire by its own build's
+// events.Quiet, and a build that withholds check.state_changed reads no Quiet of the event, so
+// while a process of another build lives, it may hold the outbox and send a backlog's quiet event
+// to every follower of its issue as a card.
+func (c *checkStatesSettler) fleetServesThisBuild(ctx context.Context) (bool, error) {
+	live, err := processes.Live(ctx, c.pool)
+	if err != nil {
+		return false, err
+	}
+	for _, process := range live {
+		if process.Commit != c.buildCommit {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// pass settles up to batch issues that hold a due mark or a state no event published (owedIssues),
+// each under its own lease, and answers when the loop next runs with no wake: minGap from now where
+// it skipped an issue another process held or the backlog holds, read a full batch or left a due
+// mark after an issue's last round; retry from now where a settle failed; else the earliest due
+// time of a mark it did not settle, now where one fell due while it ran; and the zero time, no next
+// pass, where no mark is held. While the backlog holds an issue and a live process serves another
+// build, it leaves that issue for a later pass (fleetServesThisBuild), its due marks with it, so a
+// rolling deploy delays such an issue's states by the deploy and sends none of its backlog as a
+// card.
 func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	issues, err := c.owedIssues(ctx)
 	if err != nil {
@@ -166,7 +425,22 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	}
 	soon := len(issues) >= c.schedule.batch
 	failed := false
+	holdBacklog := false
+	if c.backlog.holds("") {
+		uniform, err := c.fleetServesThisBuild(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return time.Time{}
+			}
+			slog.Warn("dispatch: read whether every server process serves this build", "error", err)
+		}
+		holdBacklog = !uniform
+	}
 	for _, issue := range issues {
+		if holdBacklog && c.backlog.holds(issue) {
+			soon = true
+			continue
+		}
 		ran, settleFailed, owed := c.settle(ctx, issue)
 		if ctx.Err() != nil {
 			return time.Time{}
@@ -194,11 +468,24 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 	return time.Now().Add(wait)
 }
 
-// owedIssues is up to batch issues that hold a due mark, the issue of the oldest mark first.
+// owedIssues is up to batch issues to settle: those that hold a due mark, the issue of the oldest
+// mark first, then those that hold a row of check_states or check_state_sets no event published
+// (event_seq 0), in key order. Such a row needs no mark: a release that withheld the event stored
+// it, and its settle may have deleted the mark that a process of this release was woken for while
+// the row's issue was under that settle's lease, so a pass after it finds the issue by its row. An
+// issue whose last settle Postgres refused for good (refusedIssues) is named by a due mark alone,
+// so it holds no place of the batch that another issue's unpublished row could take. The partial
+// indexes check_states_unpublished and check_state_sets_unpublished hold those rows alone.
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	rows, err := c.pool.Query(ctx, `
-		select issue_key from check_states_owed where due_at <= now()
-		group by issue_key order by min(id) limit $1`, c.schedule.batch)
+		select issue_key from (
+			select issue_key, min(id) as first from check_states_owed where due_at <= now() group by issue_key
+			union all
+			select issue_key, null from check_states where event_seq = 0 and not issue_key = any($2)
+			union all
+			select issue_key, null from check_state_sets where event_seq = 0 and not issue_key = any($2)
+		) owed
+		group by issue_key order by min(first) nulls last, issue_key limit $1`, c.schedule.batch, c.refused.list())
 	if err != nil {
 		return nil, fmt.Errorf("read the issues whose check states are owed: %w", err)
 	}
@@ -228,8 +515,9 @@ func (c *checkStatesSettler) nextDue(ctx context.Context) (time.Duration, bool, 
 // settle runs the rounds of one issue under its lease, at most rounds of them. ran is false where
 // the lease was not taken: another process holds it and settles the issue, and the wake of the
 // same commit earns this process another pass. failed is true where a round failed before its
-// commit, which keeps every mark it read; owed is true where a due mark is left after the last
-// round.
+// commit, which keeps every mark it read; a round whose row Postgres refused for good
+// (checkStateRefusal) drops its marks instead and is no failure. owed is true where a due mark is
+// left after the last round.
 func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, failed, owed bool) {
 	ran = duty.Exclusive(ctx, nil, c.leases, checkStatesLeasePrefix+issue, time.Time{}, 0, func(ctx context.Context) {
 		for range c.schedule.rounds {
@@ -251,14 +539,29 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 }
 
 // settleRound is one round of a settle: it reads the issue's due marks, computes the issue's
-// states, stores each change in one transaction that deletes the marks it read, and answers
-// whether a due mark is left. A mark is drawn its id at its insert and not at its commit, so a
-// mark of a lower id can commit after the round read: the round deletes the marks it read by id,
-// never a range of ids, and a mark it did not read stays for the next round.
+// states, publishes each change in one transaction that deletes the marks it read, and answers
+// whether a due mark is left. A round with no due mark runs where the issue holds a state no event
+// published (holdsUnpublishedStates), and does nothing otherwise. A mark is drawn its id at its
+// insert and not at its commit, so a mark of a lower id can commit after the round read: the round
+// deletes the marks it read by id, never a range of ids, and a mark it did not read stays for the
+// next round. Where Postgres refuses a row the compute made for good (checkStateRefusal), the next
+// compute makes the same row and is refused again, so the round deletes the marks it read, logs the
+// refused row at ERROR, stores nothing, and holds the issue as refused (refusedIssues): no round
+// with no due mark computes it again, though it holds a state no event published, until a write
+// marks it anew or a mark left due later falls due.
 func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (more bool, err error) {
 	marks, failures, err := dueMarksOf(ctx, c.pool, issue)
-	if err != nil || len(marks) == 0 {
+	if err != nil {
 		return false, err
+	}
+	if len(marks) == 0 {
+		if c.refused.holds(issue) {
+			return false, nil
+		}
+		unpublished, err := holdsUnpublishedStates(ctx, c.pool, issue)
+		if err != nil || !unpublished {
+			return false, err
+		}
 	}
 	if c.hooks.afterMarks != nil {
 		c.hooks.afterMarks(issue)
@@ -267,7 +570,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 	if err := c.pool.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&exists); err != nil {
 		return false, fmt.Errorf("read whether %s exists: %w", issue, err)
 	}
-	var changed int
+	var published []model.Event
 	if !exists {
 		// An issue nobody has any more has no state to publish, and its marks settle nothing;
 		// its published rows went with its row (on delete cascade).
@@ -287,11 +590,40 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if err := c.recordCIExpiry(ctx, &computed); err != nil {
 			return false, err
 		}
-		if changed, err = c.publish(ctx, issue, marks, failures, computed); err != nil {
+		published, err = c.publish(ctx, issue, marks, failures, computed)
+		if refusal := (*checkStateRefusal)(nil); errors.As(err, &refusal) {
+			return c.dropRefused(ctx, issue, marks, refusal)
+		}
+		if err != nil {
 			return false, err
 		}
+		c.refused.release(issue)
+		for _, event := range published {
+			c.events.Publish(event)
+		}
 	}
-	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "changes", changed)
+	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "events", len(published))
+	return c.dueMarkLeft(ctx, issue)
+}
+
+// dropRefused ends a round whose row Postgres refused for good (checkStateRefusal): it deletes the
+// marks the round read, holds the issue as refused (refusedIssues), logs the refused row at ERROR,
+// and answers whether a due mark is left.
+func (c *checkStatesSettler) dropRefused(ctx context.Context, issue string, marks []int64, refusal *checkStateRefusal) (more bool, err error) {
+	if _, err := c.pool.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
+		return false, fmt.Errorf("delete the marks of %s, whose check states Postgres refused: %w", issue, err)
+	}
+	c.refused.hold(issue)
+	slog.Error("dispatch: Postgres refused the check states of an issue for good; the settle's marks are dropped",
+		"issue", issue, "repo", refusal.key.repo, "head", refusal.key.head, "check", refusal.key.check,
+		"constraint", refusal.pg.ConstraintName, "code", refusal.pg.Code, "marks", len(marks), "error", refusal.err)
+	return c.dueMarkLeft(ctx, issue)
+}
+
+// dueMarkLeft reports whether issue holds a due mark after a round, which earns the settle another
+// round.
+func (c *checkStatesSettler) dueMarkLeft(ctx context.Context, issue string) (bool, error) {
+	var more bool
 	if err := c.pool.QueryRow(ctx, `select exists (select 1 from check_states_owed where issue_key = $1 and due_at <= now())`, issue).Scan(&more); err != nil {
 		return false, fmt.Errorf("read the marks of %s left: %w", issue, err)
 	}
@@ -311,6 +643,27 @@ func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, i
 		return nil, 0, fmt.Errorf("read the due marks of %s: %w", issue, err)
 	}
 	return marks, failures, nil
+}
+
+func holdsUnpublishedStates(ctx context.Context, q queryer, issue string) (bool, error) {
+	var held bool
+	if err := q.QueryRow(ctx, `
+		select exists (select 1 from check_states where issue_key = $1 and event_seq = 0)
+			or exists (select 1 from check_state_sets where issue_key = $1 and event_seq = 0)`, issue).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether %s holds a check state no event published: %w", issue, err)
+	}
+	return held, nil
+}
+
+// checkStatesSerial is issue's check states serial: how many check.state_changed events it holds,
+// 0 before its first. A settle counts on from it in the transaction that appends the events
+// (publish), under the issue's owner lock.
+func checkStatesSerial(ctx context.Context, q queryer, issue string) (int64, error) {
+	var serial int64
+	if err := q.QueryRow(ctx, `select coalesce((select serial from check_state_serials where issue_key = $1), 0)`, issue).Scan(&serial); err != nil {
+		return 0, fmt.Errorf("read the check states serial of %s: %w", issue, err)
+	}
+	return serial, nil
 }
 
 // headStates is what the settler computed at one head of an issue, open or former: the head's
@@ -800,12 +1153,21 @@ type checkSetKey struct {
 	repo, head string
 }
 
-// publishedCheckState is one row of check_states as the settler compares it.
+// publishedCheckState is one row of check_states as the settler compares it. eventSeq is the seq
+// of the event that carried its state, 0 where no event did (check_states.go's header).
 type publishedCheckState struct {
-	state  string
-	reason string
-	roles  []string
-	ciCase string
+	state    string
+	reason   string
+	roles    []string
+	ciCase   string
+	eventSeq int64
+}
+
+// publishedCheckSet is one row of check_state_sets as the settler compares it: the head's set of
+// checks, and the seq of the event that carried it, 0 where no event did.
+type publishedCheckSet struct {
+	checks   []string
+	eventSeq int64
 }
 
 // sameState reports whether the published row holds the state computed: a change of the state,
@@ -816,108 +1178,128 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 		sameStringSet(p.roles, state.roles)
 }
 
-// publish stores each state of computed that differs from the one stored at that head, in
-// check_states, and the set of checks of each head whose set moved, in check_state_sets, in one
-// transaction under the issue's owner lock; deletes the rows of heads it computed no state at (no
-// open pull request is or was at them) and of checks no longer in a head's set; and deletes the
-// marks the round read, by id. It answers how many changes it stored. Where a test's stored hook
-// is set (checkStatesHooks.stored), it tells the hook, once the transaction has committed, each of
-// them in the form check.state_changed carries: a check's state, and the set form for a head whose
-// set of checks moved with no check's state to carry it. With no hook it builds none of them:
-// production reads the count alone. A head that names no repository is refused, and the whole
-// transaction rolls back with every mark kept and the hook told nothing.
+// noResultYet reports whether state is no for no result while no CI run of its check has ended at
+// the head (cicase.Ended): an ordinary check's, or that of a check CI proves whose run has not
+// concluded or is absent. A run that ended and proved nothing (neutral, skipped, cancelled) is a
+// change a follower acts on.
+func noResultYet(state checkStateAt) bool {
+	return state.state == model.PassStandsNo && state.reason == model.PassSubjectReasonNoResult && !cicase.Ended(state.ciCase)
+}
+
+// publish appends one check.state_changed event for each state of computed that differs from the
+// one published at that head, or whose row no event carried (event_seq 0), and the set form for
+// each head whose set of checks moved, or whose row no event carried, with no check's event to
+// carry it, in one transaction under the issue's owner lock: it raises the issue's serial by one
+// for each event, stores what each event published, in check_states for a check and in
+// check_state_sets for a head's set of checks, deletes the rows of heads it computed no state at
+// (no open pull request is or was at them) and of checks no longer in a head's set, with no event,
+// and deletes the marks the round read, by id. A head that names no repository is refused before
+// it takes a serial, and the whole transaction rolls back with every mark kept, so the next settle
+// numbers on with no gap.
 //
-// It appends no check.state_changed, in either form, and raises no serial: this release withholds
-// the event (check_states.go's header says why), so every row it writes names no event, event_seq
-// 0, and check_state_serials keeps what a release that appended left, none on a database no such
-// release served. A release that appends the event again compares each computed state with these
-// rows and finds no change in a state this release stored, so before it relies on the events it
-// has to publish the rows whose event_seq is 0, or delete them and mark their issues owed. The
-// transaction still takes the issue's owner lock, as the release that appends does, so the gate
-// changes what a settle writes and not what it waits for.
-//
-// Where a read of the CI record failed in a way a later read may mend (computed.retry), the states
-// it read are stored unknown for read_failed, the marks read are deleted all the same, and one new
-// mark is left, due as retryAfter answers, with one more failure than the marks read counted.
+// Where a read of the CI record failed in a way a later read may mend (computed.retry), the
+// states it read publish unknown for read_failed, the marks read are deleted all the same, and one
+// new mark is left, due as retryAfter answers, with one more failure than the marks read counted.
 // Where a record no write will mark once it leaves the bucket was read (computed.expiresAt), one
 // mark is left due a second after it goes, unless one is already due by then. Each of those marks
 // notifies CheckStatesOwedChannel at the commit, through the trigger
 // check_states_owed_notify_later, so the settler of every process reads its due time (nextDue)
 // and holds a timer for it, and the mark is settled when it falls due though this process stops
 // first. Only the settler writes check_states and check_state_sets, under the issue's lease, so the
-// rows it reads here are the newest stored.
-func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (int, error) {
+// rows it reads here are the newest published. The event of a row the backlog holds as it is
+// (checkStatesBacklog), whose state the settle still computes, is quiet, and the commit drops the
+// issue from the backlog; so is the event of a state of no result yet (noResultYet) on a head that
+// held no state, or where the check's row already held no result. It answers the events, which
+// the caller publishes once the transaction has committed.
+func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("begin the settle of %s: %w", issue, err)
+		return nil, fmt.Errorf("begin the settle of %s: %w", issue, err)
 	}
 	defer tx.Rollback(ctx)
 	owner := issueOwner(issue)
 	if err := c.events.LockOwners(ctx, tx, owner.event(model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
-		return 0, err
+		return nil, err
 	}
 	published, sets, err := publishedCheckStates(ctx, tx, issue)
 	if err != nil {
-		return 0, err
+		return nil, err
+	}
+	serial, err := checkStatesSerial(ctx, tx, issue)
+	if err != nil {
+		return nil, err
 	}
 	artifact := computed.artifact
-	observed := c.hooks.stored != nil
-	changed := 0
-	var changes []model.CheckStateChangedEventPayload
-	// change counts one change at head: state's, or the set form where state is nil. Only where
-	// the stored hook is set does it build the change's payload.
-	change := func(head *headStates, state *checkStateAt) error {
-		if head.repo == "" {
-			return fmt.Errorf("store check states for %s at %s: the head names no repository", issue, head.head)
+	var events []model.Event
+	appendState := func(payload model.CheckStateChangedEventPayload) (int64, error) {
+		if payload.Repo == "" {
+			return 0, fmt.Errorf("publish check states for %s at %s: the head names no repository", issue, payload.Head)
 		}
-		changed++
-		if !observed {
-			return nil
+		serial++
+		payload.Serial = serial
+		event, err := c.events.Append(ctx, tx, owner.event(model.CheckStateChangedEventType, model.CheckStatesActor, payload))
+		if err != nil {
+			return 0, err
 		}
-		payload := model.CheckStateChangedEventPayload{
-			Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
-			PullRequests: head.pullRequests, Checks: head.checks,
-		}
-		if state != nil {
-			check, version, answer := state.check, state.version, state.state
-			payload.Check, payload.CheckVersion, payload.State = &check, &version, &answer
-			payload.Reason, payload.Roles, payload.Results, payload.CICase = state.reason, state.roles, state.results, state.ciCase
-		}
-		changes = append(changes, payload)
-		return nil
+		events = append(events, event)
+		return int64(event.Seq), nil
 	}
 	kept, keptSets := map[checkStateKey]bool{}, map[checkSetKey]bool{}
 	for _, head := range computed.heads {
-		stateMoved := false
+		var setEventSeq int64
+		set := checkSetKey{head.repo, head.head}
+		setRow, setHeld := sets[set]
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
 			kept[key] = true
-			if row, held := published[key]; held && row.sameState(state) {
+			row, held := published[key]
+			if held && row.eventSeq != 0 && row.sameState(state) {
 				continue
 			}
-			if err := change(&head, &state); err != nil {
-				return 0, err
+			// A row no event carried whose state the settle still computes, and that the backlog
+			// holds as it is, is the backlog's: its event tells nobody of a change.
+			backlog := held && row.eventSeq == 0 && row.sameState(state) && c.backlog.heldState(issue, key, row)
+			// A state of no result yet tells nobody of a change on a head that held no state (a
+			// push's new head, a pull request newly credited to the issue), or where the check
+			// already held a state of no result there. One that replaces a pass, a fail or unknown,
+			// that follows a CI run that ended proving nothing, or of a check added at a head that
+			// holds states, is shown.
+			nothingYet := noResultYet(state) &&
+				(!setHeld || held && row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
+			check, version, answer := state.check, state.version, state.state
+			seq, err := appendState(model.CheckStateChangedEventPayload{
+				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
+				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
+				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
+				Quiet: backlog || nothingYet,
+			})
+			if err != nil {
+				return nil, err
 			}
-			stateMoved = true
-			if err := upsertCheckState(ctx, tx, issue, key, artifact, state); err != nil {
-				return 0, err
+			setEventSeq = seq
+			if err := upsertCheckState(ctx, tx, issue, key, artifact, state, seq); err != nil {
+				return nil, err
 			}
 		}
-		set := checkSetKey{head.repo, head.head}
 		keptSets[set] = true
-		if checks, held := sets[set]; held && sameStringSet(checks, head.checks) {
+		if setHeld && setRow.eventSeq != 0 && sameStringSet(setRow.checks, head.checks) {
 			continue
 		}
-		// The head's set of checks moved, or the head is new. A check's change at this head carries
-		// the new set; with none, the set form tells it, so a reader can tell a head with no check
-		// from a head no settle has reached yet.
-		if !stateMoved {
-			if err := change(&head, nil); err != nil {
-				return 0, err
+		// The head's set of checks moved, the head is new, or no event carried the set stored. A
+		// check's event at this head carries the new set; with none, the set form tells it, so a
+		// reader can tell a head with no check from a head no event has reached yet. The set form
+		// of a set the backlog holds as it is, still the head's set, is quiet as a state's is.
+		if setEventSeq == 0 {
+			backlog := setHeld && setRow.eventSeq == 0 && sameStringSet(setRow.checks, head.checks) && c.backlog.heldSet(issue, set, setRow.checks)
+			if setEventSeq, err = appendState(model.CheckStateChangedEventPayload{
+				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
+				PullRequests: head.pullRequests, Checks: head.checks, Quiet: backlog,
+			}); err != nil {
+				return nil, err
 			}
 		}
-		if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head); err != nil {
-			return 0, err
+		if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, setEventSeq); err != nil {
+			return nil, err
 		}
 	}
 	for key := range published {
@@ -926,7 +1308,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		if _, err := tx.Exec(ctx, `delete from check_states where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = $4`,
 			issue, key.repo, key.head, key.check); err != nil {
-			return 0, fmt.Errorf("delete the published state of %s at %s of %s: %w", key.check, key.head, issue, err)
+			return nil, fmt.Errorf("delete the published state of %s at %s of %s: %w", key.check, key.head, issue, err)
 		}
 	}
 	for set := range sets {
@@ -935,17 +1317,24 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		if _, err := tx.Exec(ctx, `delete from check_state_sets where issue_key = $1 and repo = $2 and head_sha = $3`,
 			issue, set.repo, set.head); err != nil {
-			return 0, fmt.Errorf("delete the published set of checks at %s of %s: %w", set.head, issue, err)
+			return nil, fmt.Errorf("delete the published set of checks at %s of %s: %w", set.head, issue, err)
+		}
+	}
+	if len(events) > 0 {
+		if _, err := tx.Exec(ctx, `
+			insert into check_state_serials (issue_key, serial) values ($1, $2)
+			on conflict (issue_key) do update set serial = excluded.serial`, issue, serial); err != nil {
+			return nil, fmt.Errorf("store the check states serial of %s: %w", issue, err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
-		return 0, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
+		return nil, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
 	}
 	if computed.retry {
 		if _, err := tx.Exec(ctx, `
 			insert into check_states_owed (issue_key, due_at, failures) values ($1, now() + make_interval(secs => $2), $3)`,
 			issue, c.retryAfter(failures).Seconds(), failures+1); err != nil {
-			return 0, fmt.Errorf("leave a mark of %s to read its CI record again: %w", issue, err)
+			return nil, fmt.Errorf("leave a mark of %s to read its CI record again: %w", issue, err)
 		}
 	}
 	if !computed.expiresAt.IsZero() {
@@ -957,16 +1346,15 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				select 1 from check_states_owed owed
 				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at)`,
 			issue, computed.expiresAt); err != nil {
-			return 0, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
+			return nil, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit the settle of %s: %w", issue, err)
+		return nil, fmt.Errorf("commit the settle of %s: %w", issue, err)
 	}
-	if observed {
-		c.hooks.stored(issue, changes)
-	}
-	return changed, nil
+	// Every row of the issue now names an event, so none of it is the backlog's any more.
+	c.backlog.drop(issue)
+	return events, nil
 }
 
 // retryAfter is how long the mark a failed read of the CI record leaves waits: retry, doubled for
@@ -982,11 +1370,11 @@ func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
 	return min(wait, c.schedule.retryMax)
 }
 
-// publishedCheckStates is every row of check_states of issue, and the set of checks of each row of
-// check_state_sets of issue, by head, read under its owner lock.
-func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[checkStateKey]publishedCheckState, map[checkSetKey][]string, error) {
+// publishedCheckStates is every row of check_states of issue, and each row of check_state_sets of
+// issue, by head, read under its owner lock.
+func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[checkStateKey]publishedCheckState, map[checkSetKey]publishedCheckSet, error) {
 	rows, err := tx.Query(ctx, `
-		select repo, head_sha, check_block_id, state, reason, roles, ci_case
+		select repo, head_sha, check_block_id, state, reason, roles, ci_case, event_seq
 		from check_states where issue_key = $1`, issue)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
@@ -995,7 +1383,7 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	for rows.Next() {
 		var key checkStateKey
 		var row publishedCheckState
-		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase); err != nil {
+		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase, &row.eventSeq); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 		}
@@ -1005,19 +1393,19 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 	}
-	setRows, err := tx.Query(ctx, `select repo, head_sha, checks from check_state_sets where issue_key = $1`, issue)
+	setRows, err := tx.Query(ctx, `select repo, head_sha, checks, event_seq from check_state_sets where issue_key = $1`, issue)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the published sets of checks of %s: %w", issue, err)
 	}
 	defer setRows.Close()
-	sets := map[checkSetKey][]string{}
+	sets := map[checkSetKey]publishedCheckSet{}
 	for setRows.Next() {
 		var key checkSetKey
-		var checks []string
-		if err := setRows.Scan(&key.repo, &key.head, &checks); err != nil {
+		var row publishedCheckSet
+		if err := setRows.Scan(&key.repo, &key.head, &row.checks, &row.eventSeq); err != nil {
 			return nil, nil, fmt.Errorf("read the published sets of checks of %s: %w", issue, err)
 		}
-		sets[key] = checks
+		sets[key] = row
 	}
 	if err := setRows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("read the published sets of checks of %s: %w", issue, err)
@@ -1025,34 +1413,55 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	return published, sets, nil
 }
 
-// upsertCheckState stores the state of a check at a head, naming no event: event_seq 0, since this
-// release appends none (publish). The column is not null and refers to no event.
-func upsertCheckState(ctx context.Context, tx pgx.Tx, issue string, key checkStateKey, artifact *string, state checkStateAt) error {
+// checkStateRefusal is a row of check_states or check_state_sets that Postgres refused for good,
+// named by its key: the head's repository and commit, and the check, "" for the head's set of
+// checks. A compute of the same stored data makes the same row and is refused again, so the settle
+// drops its marks rather than read them again (settleRound).
+type checkStateRefusal struct {
+	key checkStateKey
+	pg  *pgconn.PgError
+	err error
+}
+
+func (r *checkStateRefusal) Error() string { return r.err.Error() }
+func (r *checkStateRefusal) Unwrap() error { return r.err }
+
+// refusedForGood is err, the failed write of the row at key, as a checkStateRefusal where Postgres
+// refused the row for good: a check_violation (23514) or a data exception (class 22). Any other
+// error is answered as it is, a unique_violation (23505) and an exclusion_violation (23P01) among
+// them, which two writers racing can raise, so the settle keeps its marks and a later pass tries
+// again.
+func refusedForGood(err error, key checkStateKey) error {
+	if state := store.ReadSQLState(err); state.Is(pgerrcode.CheckViolation) || state.DataException() {
+		return &checkStateRefusal{key: key, pg: state.PgError(), err: err}
+	}
+	return err
+}
+
+func upsertCheckState(ctx context.Context, tx pgx.Tx, issue string, key checkStateKey, artifact *string, state checkStateAt, seq int64) error {
 	if _, err := tx.Exec(ctx, `
 		insert into check_states (issue_key, repo, head_sha, check_block_id, check_artifact_id, check_version, state,
 			reason, roles, ci_case, event_seq)
-		values ($1, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10, 0)
+		values ($1, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10, $11)
 		on conflict (issue_key, repo, head_sha, check_block_id) do update set
 			check_artifact_id = excluded.check_artifact_id, check_version = excluded.check_version,
 			state = excluded.state, reason = excluded.reason, roles = excluded.roles, ci_case = excluded.ci_case,
 			event_seq = excluded.event_seq`,
-		issue, key.repo, key.head, key.check, artifact, state.version, state.state, state.reason, nonNilStrings(state.roles), state.ciCase); err != nil {
-		return fmt.Errorf("store the published state of %s at %s of %s: %w", key.check, key.head, issue, err)
+		issue, key.repo, key.head, key.check, artifact, state.version, state.state, state.reason, nonNilStrings(state.roles), state.ciCase, seq); err != nil {
+		return refusedForGood(fmt.Errorf("store the published state of %s at %s of %s: %w", key.check, key.head, issue, err), key)
 	}
 	return nil
 }
 
-// upsertCheckStateSet stores the set of checks, and the pull requests, at a head, naming no event:
-// event_seq 0, as upsertCheckState does.
-func upsertCheckStateSet(ctx context.Context, tx pgx.Tx, issue string, set checkSetKey, artifact *string, head headStates) error {
+func upsertCheckStateSet(ctx context.Context, tx pgx.Tx, issue string, set checkSetKey, artifact *string, head headStates, seq int64) error {
 	if _, err := tx.Exec(ctx, `
 		insert into check_state_sets (issue_key, repo, head_sha, check_artifact_id, checks, pull_requests, event_seq)
-		values ($1, $2, $3, $4::uuid, $5, $6, 0)
+		values ($1, $2, $3, $4::uuid, $5, $6, $7)
 		on conflict (issue_key, repo, head_sha) do update set
 			check_artifact_id = excluded.check_artifact_id, checks = excluded.checks,
 			pull_requests = excluded.pull_requests, event_seq = excluded.event_seq`,
-		issue, set.repo, set.head, artifact, nonNilStrings(head.checks), nonNilInts(head.pullRequests)); err != nil {
-		return fmt.Errorf("store the published set of checks at %s of %s: %w", set.head, issue, err)
+		issue, set.repo, set.head, artifact, nonNilStrings(head.checks), nonNilInts(head.pullRequests), seq); err != nil {
+		return refusedForGood(fmt.Errorf("store the published set of checks at %s of %s: %w", set.head, issue, err), checkStateKey{repo: set.repo, head: set.head})
 	}
 	return nil
 }

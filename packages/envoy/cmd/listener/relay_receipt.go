@@ -62,9 +62,9 @@ const (
 // relayReceiptDeliveries times in all, however many of those were the receipt's tries, the next
 // failure is counted not_stored, logged at WARN, and the frame acknowledged.
 //
-// It runs off the reply callback (onReply), counted in lines, so a publish that waits holds up no
-// other session's reply, and a stop waits for it.
-func (m *sessionRelays) settleOwedReceipt(frame *relayFrame) {
+// The reply callback runs it in a separate goroutine. A pause probe runs it before rewinding
+// and uses the returned retry deadline so a new consumer cannot bypass NAK's delay.
+func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFrame) time.Time {
 	sessionID := frame.run.sessionID
 	receipt, msgID, daemon := keptRoleReceipt(frame.receipt, frame.item, sessionID, frame.storedAt, m.clk().Now())
 	attrs := []slog.Attr{slog.String("role", frame.receipt.Role), slog.String("event_id", frame.item.EventID),
@@ -75,7 +75,7 @@ func (m *sessionRelays) settleOwedReceipt(frame *relayFrame) {
 		err = deadLetterRefusal(frame.item.SourceSession, receipt)
 	}
 	if daemon && err == nil {
-		ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), relayReceiptPublishBound)
+		ctx, cancel := clock.WithShownTimeout(m.clk(), parent, relayReceiptPublishBound)
 		err = m.cfg.publishDeadLetter(ctx, receipt.Topic, receipt, msgID)
 		cancel()
 		switch {
@@ -83,21 +83,24 @@ func (m *sessionRelays) settleOwedReceipt(frame *relayFrame) {
 			m.cfg.roleReceipts.Inc([2]string{"result", "stored"})
 			m.logger.Info(roleReceiptStoredLine, attrs...)
 			m.answerConsumer(frame, relayReplyDone, frame.acker.Ack())
-			return
+			return time.Time{}
 		case !forwardRefused(err) && frame.delivered < relayReceiptDeliveries:
 			m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
-			m.answerConsumer(frame, relayReplyNak, frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered)))
-			return
+			delay := relayNakDelayFor(m.nakDelay, frame.delivered)
+			until := m.clk().Now().Add(delay)
+			m.answerConsumer(frame, relayReplyNak, frame.acker.NakWithDelay(delay))
+			return until
 		case !forwardRefused(err):
 			m.cfg.roleReceipts.Inc([2]string{"result", "not_stored"})
 			m.logger.Warn(roleReceiptNotStoredLine, append(attrs, slog.String("error", err.Error()))...)
 			m.answerConsumer(frame, relayReplyDone, frame.acker.Ack())
-			return
+			return time.Time{}
 		}
 	}
 	m.cfg.roleReceipts.Inc([2]string{"result", "refused"})
 	m.logger.Error(roleReceiptRefusedLine, append(attrs, slog.String("error", err.Error()))...)
 	m.answerConsumer(frame, relayReplyDone, frame.acker.Ack())
+	return time.Time{}
 }
 
 // answerConsumer logs err, the consumer's refusal of the answer reply sent for frame, as onReply

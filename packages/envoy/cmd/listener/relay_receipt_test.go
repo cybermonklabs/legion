@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -65,6 +67,94 @@ func requireReceipt(t *testing.T, rig *relayRig, item contracts.Envelope, id, ke
 	if !strings.Contains(receipt.Payload, "Session "+holder+", which holds role "+role) || !strings.Contains(receipt.Payload, "Envoy stored the message for session "+holder+" at ") {
 		t.Fatalf("the receipt's text %q names neither the session that took the message and its role, nor when the stream stored it for that session", receipt.Payload)
 	}
+}
+
+func TestADoneForARetainedProbeSendsTheRoleReceipt(t *testing.T) {
+	t.Parallel()
+	const holder, role, key = "ses_relay_receipt_probe", "relay-receipt-probe", "legion-outbox:26"
+	rig, fake := newRelayRigUnownedOnFakeClock(t)
+	rig.relays.setOwned(true)
+	session := startSessionStandIn(t, rig.url, holder, nil)
+	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
+	seq := storeOwed(t, rig, holder, item, header)
+	requireFrames(t, session.receive(t, 1), item)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
+	expireReceiptWait(t, fake)
+	backoff := fake.Now().Add(relayPauseFirst)
+	fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	fake.Set(backoff)
+	probe := session.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{probe}, item)
+	if reports := reportsOn(t, rig.harness.client, receiptReports); len(reports) != 0 {
+		t.Fatalf("the daemon holds %+v before the session answered the probe, want nothing", reports)
+	}
+	session.reply(probe, relayReplyDone)
+	awaitAcked(t, rig.consumers, holder, seq)
+	requireReceipt(t, rig, item, id, key, holder, role)
+}
+
+func TestARetainedProbeWaitsForTheReceiptRetryDelayBeforeRewind(t *testing.T) {
+	t.Parallel()
+	const holder, role, key = "ses_relay_probe_retry", "relay-probe-retry", "legion-outbox:27"
+	const firstDelay = 137 * time.Millisecond
+	var calls atomic.Int32
+	rig, fake := newRelayRigUnownedOnFakeClock(t)
+	rig.relays.nakDelay = firstDelay
+	rig.relays.cfg.publishDeadLetter = countingPublish(&calls, 1)(rig.relays.cfg.publishDeadLetter)
+	rig.relays.setOwned(true)
+	session := startSessionStandIn(t, rig.url, holder, nil)
+	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
+	seq := storeOwed(t, rig, holder, item, header)
+	requireFrames(t, session.receive(t, 1), item)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
+	expireReceiptWait(t, fake)
+	backoff := fake.Now().Add(relayPauseFirst)
+	fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	fake.Set(backoff)
+	probe := session.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{probe}, item)
+
+	ctx := testwait.Context(t)
+	before, err := rig.consumers.Info(ctx, holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retryAt := fake.Now().Add(firstDelay)
+	session.reply(probe, relayReplyDone)
+	requirePending := func() {
+		t.Helper()
+		after, err := rig.consumers.Info(ctx, holder)
+		if err != nil {
+			t.Fatalf("read the pending consumer before the receipt retry delay elapsed: %v", err)
+		}
+		if after.Name != before.Name || !after.Created.Equal(before.Created) || after.NumAckPending != 1 {
+			t.Fatalf("the relay rewound or acknowledged the probe before the receipt's %s retry delay: consumer %s (%s) became %s (%s), %d pending",
+				firstDelay, before.Name, before.Created, after.Name, after.Created, after.NumAckPending)
+		}
+	}
+	testwait.Until(t, "the failed receipt's retry delay to guard the rewind", func() ([]time.Time, bool) {
+		requirePending()
+		armed := fake.Armed()
+		return armed, calls.Load() == 1 && slices.ContainsFunc(armed, retryAt.Equal)
+	})
+	fake.Set(retryAt.Add(-time.Nanosecond))
+	requirePending()
+	requireRelayStillPaused(t, fake, retryAt, session)
+
+	fake.Set(retryAt)
+	retry := session.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{retry}, item)
+	if retry.seq != seq || retry.msg.Reply == probe.msg.Reply {
+		t.Fatalf("want a fresh delivery of sequence %d after rewind, got %d on %s", seq, retry.seq, retry.msg.Reply)
+	}
+	if reports := reportsOn(t, rig.harness.client, receiptReports); len(reports) != 0 {
+		t.Fatalf("the daemon holds %+v before the session answered the retry, want nothing", reports)
+	}
+	session.reply(retry, relayReplyDone)
+	awaitAcked(t, rig.consumers, holder, seq)
+	requireReceipt(t, rig, item, id, key, holder, role)
 }
 
 // TestARelaySendsTheReceiptAFrameOwesWhenItsSessionAnswersDone: a frame that owes its sender a
@@ -268,4 +358,75 @@ func TestADoneAnswerForAWithheldFrameSendsNoReceipt(t *testing.T) {
 			requireReceipt(t, rig, item, id, "legion-outbox:26", holder, "relay-receipt-withheld")
 		})
 	}
+}
+
+func TestADoneDuringTheProbesClaimReadKeepsTheReceiptRetry(t *testing.T) {
+	t.Parallel()
+	const holder, next, role, key = "ses_probe_claim", "ses_probe_next", "probe-claim", "legion-outbox:28"
+	var calls atomic.Int32
+	rig, fake := newRelayRigUnownedOnFakeClock(t)
+	rig.relays.cfg.publishDeadLetter = countingPublish(&calls, 1)(rig.relays.cfg.publishDeadLetter)
+	rig.relays.setOwned(true)
+	session := startSessionStandIn(t, rig.url, holder, nil)
+	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+	item, header, id := owedFrame(role, receiptDaemon, holder, key, true)
+	seq := storeOwed(t, rig, holder, item, header)
+	original := session.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{original}, item)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
+	expireReceiptWait(t, fake)
+	backoff := fake.Now().Add(relayPauseFirst)
+	fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+
+	reading, resume := make(chan struct{}), make(chan struct{})
+	block := sync.OnceFunc(func() {
+		close(reading)
+		<-resume
+	})
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release)
+	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayClaimRead: func(string) error {
+		block()
+		return nil
+	}})
+	fake.Set(backoff)
+	testwait.Receive(t, "the probe to reach the role claim read", reading)
+	claim := func(sessionID string) {
+		t.Helper()
+		if _, err := rig.harness.registry.SetRole(sessionID, rig.harness.config.machineID, role, false); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := rig.harness.registry.RoleHolder(role); err != nil || got != sessionID {
+			t.Fatalf("%s is held by %q (%v), want %s", role, got, err, sessionID)
+		}
+	}
+	claim(next)
+	before := rig.sessionConsumer(t, holder)
+	var run *relayRun
+	withHeldRelayFrame(t, rig, original, func(frame *relayFrame) { run = frame.run })
+	session.reply(original, relayReplyDone)
+	testwait.Eventually(t, "the relay to accept the original done during the claim read", run.answered.Load)
+	release()
+
+	testwait.Until(t, "the accepted done to attempt its receipt", func() (int32, bool) {
+		n := calls.Load()
+		if copies := copiesOf(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)), item.EventID); copies != 0 {
+			t.Fatalf("takeover copied the frame %d times after the relay accepted done; the receipt retry still needs that delivery", copies)
+		}
+		return n, n == 1
+	})
+	retryAt := fake.Now().Add(relayNakDelay)
+	fake.AwaitArmedAt(t, "the failed receipt's retry delay", retryAt)
+	after := rig.sessionConsumer(t, holder)
+	requireSameConsumer(t, "the failed receipt", before, after)
+	if after.NumAckPending != 1 || after.AckFloor.Stream >= seq {
+		t.Fatalf("the failed receipt lost sequence %d: %d pending, floor %d", seq, after.NumAckPending, after.AckFloor.Stream)
+	}
+	claim(holder)
+	fake.Set(retryAt)
+	retry := session.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{retry}, item)
+	session.reply(retry, relayReplyDone)
+	awaitAcked(t, rig.consumers, holder, seq)
+	requireReceipt(t, rig, item, id, key, holder, role)
 }

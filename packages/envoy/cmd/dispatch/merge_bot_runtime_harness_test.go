@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,13 +17,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -68,15 +73,40 @@ func (r *runtimeRecorder) all() []runtimeHTTP {
 	return slices.Clone(r.requests)
 }
 
+// runtimePull is a pull request of the stand-in: Merged once a merge the stand-in took squashed it
+// onto main as MergeCommit, at MergedAt.
 type runtimePull struct {
 	Number        int
 	Head, BaseRef string
 	Files         []string
+	Merged        bool
+	MergeCommit   string
+	MergedAt      time.Time
 }
-type runtimeQueueEntry struct {
-	Number      int
-	Head, Group string
+
+// runtimePullFile is the one file pull request number edits, which the base commit adds:
+// pkg/one.go, pkg/two.go and pkg/three.go for the first three, which the staging scenarios name,
+// and pkg/p<number>.go for each later one.
+func runtimePullFile(number int) string {
+	if number <= 3 {
+		return []string{"pkg/one.go", "pkg/two.go", "pkg/three.go"}[number-1]
+	}
+	return fmt.Sprintf("pkg/p%d.go", number)
 }
+
+// runtimeStackMerge is an asynchronous merge of a GitHub stack the stand-in took: ID is the
+// request's id, Top its top layer at Head, and Layers the stack's pull requests bottom first.
+// The stand-in merges nothing at its 202: it squashes the layers at the request's first read,
+// which still answers pending (Reads counts them), and answers Status from the read after.
+type runtimeStackMerge struct {
+	ID              string
+	Top             int
+	Head            string
+	Layers          []int
+	Reads           int
+	Status, Message string
+}
+
 type runtimeRun struct {
 	ID                                            int64
 	SHA, Branch, Event, Title, Status, Conclusion string
@@ -103,10 +133,27 @@ type runtimeScenario struct {
 	ReRun                     bool
 	NoRetrySetting            bool
 	HoldCI                    bool
+	HoldStaging               bool
 	Members                   int
-	MissingPrivate            int
+	FailedTitle               int
 	Stacked                   bool
-	DispatchCI                bool // dispatch CI mode for a scenario whose name does not say it
+	Repo                      string
+	BeforeChecks              func(*mergeBotRuntime)
+	BeforePublish             func(*mergeBotRuntime)
+	// Gates is the open verdict published for a member's issue, by pull-request number; every other
+	// member's issue publishes an open gate, as its Legion daemon would.
+	Gates map[int]bool
+	// Pulls is how many pull requests the scenario opens, 3 where it is 0, each editing a file of
+	// its own (runtimePullFile).
+	Pulls int
+	// OneIssue titles every pull request for ACME-1, so all of them are that issue's.
+	OneIssue bool
+	// Verification is ACME-1's Verification document, which the real CLI writes once the server
+	// is healthy and before any pull request is published; none where it is "".
+	Verification string
+	// ExtraChecks are, by pull request number, more check names and their conclusions in that
+	// pull request's CI record at its head.
+	ExtraChecks map[int]map[string]string
 }
 type mergeBotRuntime struct {
 	t                                                                      *testing.T
@@ -116,27 +163,23 @@ type mergeBotRuntime struct {
 	database                                                               *store.Store
 	process                                                                *dispatchProcess
 	worker                                                                 *cmdtest.Process
+	broker                                                                 *accountsessiontest.Rig // the secrets broker and its airlock proxy
 	publisher                                                              *bus.Client
 	processes                                                              []*dispatchProcess
 	pulls                                                                  []runtimePull
 	jobNames                                                               []string
 	visible                                                                int
 	mode                                                                   string
-	fast                                                                   bool // DISPATCH_TEST_MERGE_BOT_FAST
 	scenario                                                               runtimeScenario
 	recorder, workerRecorder                                               runtimeRecorder
 	mu                                                                     sync.Mutex
 	runs                                                                   map[int64]runtimeRun
-	runByRef                                                               map[string]int64
 	checks                                                                 []runtimeCheck
-	queue                                                                  []runtimeQueueEntry
+	stackMerges                                                            []runtimeStackMerge
 	nextCheck                                                              int64
-	dispatches                                                             int
-	treeDispatches                                                         int // accepted dispatches on a merge group's ref
-	declared                                                               map[string]bool
-	accepted                                                               chan struct{}
-	release                                                                chan struct{}
-	once                                                                   sync.Once
+	pushRuns                                                               int               // push runs started, which number them
+	pushed                                                                 map[string]string // each bot branch's commit a push run started at
+	pushBranches                                                           []string          // the branch patterns ci.yaml's push trigger names
 	ciComplete                                                             bool
 	sequence                                                               int
 	lastPublished                                                          uint64
@@ -152,9 +195,26 @@ type runtimeAssertion struct {
 	Observed string   `json:"observed"`
 }
 
+func (h *mergeBotRuntime) repo() string {
+	if h.scenario.Repo != "" {
+		return h.scenario.Repo
+	}
+	return runtimeRepo
+}
+
+// writerApp is the App GitHub names as the actor of the bot's writes: in a mode that writes, the
+// broker's App, whose token its profiles hold; else the stand-in's own App, the one the reads see.
+func (h *mergeBotRuntime) writerApp() (int64, string) {
+	switch h.mode {
+	case mergebot.ModeStage, mergebot.ModeLand, mergebot.ModeDrain:
+		return brokertokens.WriterAppID, brokertokens.WriterAppSlug
+	}
+	return 1, "runtime"
+}
+
 // runtimeSource is the checkout's root, which the staging proof builds its server and worker from
-// with the host go, stamps with the checkout's commit, and runs the dispatch command and the
-// merge-group script of: under Bazel, the checkout the runfiles link to (testcheckout).
+// with the host go, stamps with the checkout's commit, and runs the dispatch command of: under
+// Bazel, the checkout the runfiles link to (testcheckout).
 func runtimeSource(t *testing.T) string {
 	t.Helper()
 	dir, err := testcheckout.Find()
@@ -162,14 +222,6 @@ func runtimeSource(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return filepath.Clean(filepath.Join(dir, "../../../.."))
-}
-
-// runtimeFiles is the repository's root as the test's declared files hold it, for a row that only
-// reads files the staging proof reads or mutates: four directories up from the working directory,
-// this package's directory of the checkout under go test and of the runfiles under Bazel, so such a
-// row reads no file its target does not declare.
-func runtimeFiles() string {
-	return filepath.Join("..", "..", "..", "..")
 }
 
 func runtimeJSON(t *testing.T, value any) []byte {
@@ -205,12 +257,20 @@ func runtimeZip(name string, data []byte) []byte {
 	return buffer.Bytes()
 }
 
-func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, fast bool) *mergeBotRuntime {
+// startMergeBotRuntime starts a whole-process case on the bot's test intervals
+// (DISPATCH_TEST_MERGE_BOT_FAST, mergebot.FastIntervals): every case's holds, verdicts, landings and
+// recoveries need repeated polls, and mergebot's own tests hold the deployment's intervals
+// (intervals_test.go, staging_intervals_test.go, staging_recovery_test.go).
+func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *mergeBotRuntime {
 	t.Helper()
-	h := &mergeBotRuntime{t: t, root: runtimeSource(t), mode: mode, scenario: scenario, fast: fast, runs: map[int64]runtimeRun{}, runByRef: map[string]int64{}, nextCheck: 5000, ciComplete: !scenario.HoldCI, ready: make(chan struct{})}
+	h := &mergeBotRuntime{t: t, root: runtimeSource(t), mode: mode, scenario: scenario, runs: map[int64]runtimeRun{}, pushed: map[string]string{}, nextCheck: 5000, ciComplete: !scenario.HoldCI, ready: make(chan struct{})}
+	pulls := scenario.Pulls
+	if pulls == 0 {
+		pulls = 3
+	}
 	h.visible = scenario.Members
 	if h.visible == 0 {
-		h.visible = 3
+		h.visible = pulls
 	}
 	jobBytes, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"))
 	if err != nil {
@@ -231,8 +291,8 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	if err := os.MkdirAll(h.trace, 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("runtime traces: %s (fast=%t)", h.trace, fast)
-	h.declared = h.declaredDispatchInputs()
+	t.Logf("runtime traces: %s", h.trace)
+	h.pushBranches = h.ciPushBranches()
 	t.Cleanup(func() {
 		for i, p := range h.processes {
 			runtimeWrite(t, filepath.Join(h.trace, fmt.Sprintf("dispatch-%d.log", i)), []byte(p.Output.String()))
@@ -243,21 +303,31 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		runtimeWrite(t, filepath.Join(h.trace, "github.json"), runtimeJSON(t, h.recorder.all()))
 		runtimeWrite(t, filepath.Join(h.trace, "worker-http.json"), runtimeJSON(t, h.workerRecorder.all()))
 		runtimeWrite(t, filepath.Join(h.trace, "commands.json"), runtimeJSON(t, h.commands))
-		runtimeWrite(t, filepath.Join(h.trace, "assertions.json"), runtimeJSON(t, map[string]any{"control": *mergeBotRuntimeControl, "scenario": scenario.Name, "fast_intervals": fast, "fast_reason": "staging holds, red verdicts, tree checks and recovery need repeated polls. Production intervals are tested separately.", "assertions": h.assertions, "controls": runtimeControls, "moved_to_ci_tree": []string{"refs: remote-cache.sh decide accepts a two-level staging ref and refuses the one-level pattern"}}))
+		runtimeWrite(t, filepath.Join(h.trace, "assertions.json"), runtimeJSON(t, map[string]any{"control": *mergeBotRuntimeControl, "scenario": scenario.Name, "assertions": h.assertions, "controls": runtimeControls, "moved_to_ci_tree": []string{"refs: remote-cache.sh decide accepts a two-level staging ref and refuses the one-level pattern"}}))
 	})
 	h.origin = mergewindowtest.NewOrigin(t)
 	h.work = h.origin.Clone(t)
 	serverRoot := strings.TrimPrefix(h.origin.URL(), "file://")
-	if err := os.MkdirAll(filepath.Join(serverRoot, runtimeOwner), 0700); err != nil {
+	owner, name, ok := strings.Cut(h.repo(), "/")
+	if !ok {
+		t.Fatalf("invalid runtime repo %q", h.repo())
+	}
+	if err := os.MkdirAll(filepath.Join(serverRoot, owner), 0700); err != nil {
 		t.Fatal(err)
 	}
-	h.bare = filepath.Join(serverRoot, runtimeOwner, runtimeName+".git")
-	if err := os.Symlink(filepath.Join(serverRoot, "o", "r.git"), h.bare); err != nil {
+	h.bare = filepath.Join(serverRoot, owner, name+".git")
+	if err := os.Symlink(h.origin.Repository(), h.bare); err != nil {
 		t.Fatal(err)
 	}
-	h.base = h.origin.Commit(t, h.work, h.origin.SHA("main"), "runtime base", map[string]string{"pkg/one.go": "one\n", "pkg/two.go": "two\n", "pkg/three.go": "three\n", "pkg/unrelated.go": "unchanged\n", "pkg/BUILD.bazel": "# fixture package\n"})
+	baseFiles := map[string]string{"pkg/unrelated.go": "unchanged\n", "pkg/BUILD.bazel": "# fixture package\n"}
+	for number := 1; number <= pulls; number++ {
+		file := runtimePullFile(number)
+		baseFiles[file] = strings.TrimSuffix(strings.TrimPrefix(file, "pkg/"), ".go") + "\n"
+	}
+	h.base = h.origin.Commit(t, h.work, h.origin.SHA("main"), "runtime base", baseFiles)
 	h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
-	for i, file := range []string{"pkg/one.go", "pkg/two.go", "pkg/three.go"} {
+	for i := range pulls {
+		file := runtimePullFile(i + 1)
 		parent, baseRef := h.base, "main"
 		if scenario.Stacked && i == 1 {
 			parent, baseRef = h.pulls[0].Head, "feature-1"
@@ -265,16 +335,30 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		head := h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
 		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
 	}
+	if scenario.BeforeChecks != nil {
+		scenario.BeforeChecks(h)
+	}
 	h.database = storetest.Open(t)
-	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_queue_journal(action text not null)`); err != nil {
+	if _, err := h.database.Pool.Exec(t.Context(), `create table runtime_merge_journal(action text not null)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,default_repo) values('ACME','Runtime','alice','`+runtimeRepo+`');
-		insert into issues(key,project_key,number,title,created_by,rank) values
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,default_repo) values('ACME','Runtime','alice',$1)`, h.repo()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into issues(key,project_key,number,title,created_by,rank) values
 		('ACME-1','ACME',1,'First member','{"kind":"user","id":"alice"}','A'),
 		('ACME-2','ACME',2,'Second member','{"kind":"user","id":"alice"}','B'),
 		('ACME-3','ACME',3,'Third member','{"kind":"user","id":"alice"}','C')`); err != nil {
 		t.Fatal(err)
+	}
+	for number := 1; number <= 3; number++ {
+		open, given := scenario.Gates[number]
+		if !given {
+			open = true
+		}
+		if _, err := h.database.Pool.Exec(t.Context(), `insert into design_gate_publications(issue,published_at,open,open_present) values($1,now(),$2,true)`, fmt.Sprintf("ACME-%d", number), open); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if mode == "off" || mode == "print" {
 		h.seedInactiveIntents()
@@ -284,11 +368,21 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	t.Cleanup(ci.StopWatch)
 	for _, p := range h.pulls {
 		checks := []string{"ci-ok", "pr-title"}
-		if p.BaseRef == "main" && p.Number != scenario.MissingPrivate {
+		if p.BaseRef == "main" {
 			checks = append(checks, "private-names")
 		}
+		for _, name := range slices.Sorted(maps.Keys(scenario.ExtraChecks[p.Number])) {
+			checks = append(checks, name)
+		}
 		for i, check := range checks {
-			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+			conclusion := "success"
+			if check == "pr-title" && p.Number == scenario.FailedTitle {
+				conclusion = "failure"
+			}
+			if extra, held := scenario.ExtraChecks[p.Number][check]; held {
+				conclusion = extra
+			}
+			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: owner, Repo: name, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -296,9 +390,17 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	_, h.pem = githubtest.Key(t)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: h.serveGitHub})
 	h.githubURL = github.URL
+	// The bot's writes reach the stand-in through the broker's airlock proxy, which swaps each
+	// grant's placeholder for its profile's token.
+	h.broker = accountsessiontest.NewProcessRig(t, brokertokens.Account)
+	h.broker.Upstream(strings.TrimPrefix(github.URL, "http://"), http.HandlerFunc(h.serveGitHub))
 	worker := cmdtest.BuildCommand(t, cmdtest.Command{Name: "merge-window-runtime", Dir: "../merge-window", Flags: h.overlayFlags("worker")})
 	cmd := exec.Command(worker)
 	cmd.Env = append(h.origin.Environment(), "PATH="+os.Getenv("PATH"), "GOMAXPROCS=4", "MERGE_WINDOW_ORIGIN="+h.origin.URL(), "MERGE_WINDOW_GIT_DIR="+t.TempDir(), "MERGE_WINDOW_LISTEN=127.0.0.1:0", "MERGE_WINDOW_PARALLEL=2")
+	// The worker leads a process group of its own, so the test's end kills with it the git
+	// receive-pack of a push whose cancelled request killed the push alone, which otherwise keeps
+	// writing into the origin while t.TempDir removes it (cmdtest.Start, procgroup.Leads).
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	h.worker = cmdtest.Start(t, "real conflict worker", cmd)
 	var address string
 	testwait.Until(t, "worker to report its bound port", func() (string, bool) {
@@ -349,27 +451,23 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	flags := []string{"-ldflags", "-X main.buildCommit=" + h.origin.Git(t, h.root, "rev-parse", "HEAD")}
 	flags = append(flags, h.overlayFlags("server")...)
 	h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-merge-bot-runtime", Flags: flags})
-	// The case's one Dispatch process slot (dispatchSlots), reserved before the pacing claim below
-	// is written: the cases run beside other tests, and a start that then waited for a slot could
-	// let the claim come due before the server's startup step, whose empty window snapshot would
-	// take the first staging poll. The restart case's second start takes this slot again once its
-	// first process has exited.
+	// The case's one Dispatch process slot (dispatchSlots), reserved before the server starts: the
+	// cases run beside other tests, and the server's start waits for no slot.
 	dispatchSlots.reserve(t, 1)
-	// Resume a real pacing claim so the startup's empty window snapshot cannot consume
-	// the first staging poll. This changes no interval or transition in the executable.
-	claimAge := 61 * time.Second
-	if fast {
-		claimAge = time.Second
-	}
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-$2::bigint*interval '1 microsecond')`, runtimeRepo, claimAge.Microseconds()); err != nil {
+	// A pacing claim aged one second: the first staging poll comes due a second after this insert,
+	// and whichever step takes it, the next follows within the bot's two-second test staging
+	// interval. This changes no interval or transition in the executable.
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-$2::bigint*interval '1 microsecond')`, h.repo(), time.Second.Microseconds()); err != nil {
 		t.Fatal(err)
 	}
 	h.startServer()
-	publisher, err := bus.Connect([]string{h.nats})
-	if err != nil {
-		t.Fatal(err)
+	if scenario.Verification != "" {
+		h.cli("artifact", "--issue", "ACME-1", "--name", "verification.md", "--content", scenario.Verification)
 	}
-	t.Cleanup(publisher.Close)
+	if scenario.BeforePublish != nil {
+		scenario.BeforePublish(h)
+	}
+	publisher := connectEventPublisher(t, h.nats)
 	h.publisher = publisher
 	testwait.Until(t, "delivery intake to bind", func() (string, bool) {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
@@ -392,13 +490,30 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	return h
 }
 
+// seedInactiveIntents journals the writes a live bot owes, which an inactive one must not make:
+// the send of a staging's intended push through the staging worker, and merge-bot failure on the
+// head of an earlier landing's merge that neither merged nor had its success reset
+// (resetUnmergedChecks).
 func (h *mergeBotRuntime) seedInactiveIntents() {
 	t := h.t
 	st := mergebotstore.New(h.database.Pool)
+	earlier := uuid.Must(uuid.NewV7())
+	started, err := st.StartStaging(t.Context(), mergebot.Staging{Repo: runtimeRepo, ID: earlier, Group: earlier, BaseSHA: h.base, Members: []mergebot.Member{{Number: 2, Head: h.pulls[1].Head}}})
+	if err != nil || !started {
+		t.Fatalf("seed the earlier landing's staging: %t %v", started, err)
+	}
+	if discarded, err := st.DiscardStaging(t.Context(), runtimeRepo, earlier, "the runtime's earlier landing stopped"); err != nil || !discarded {
+		t.Fatalf("end the earlier landing: %t %v", discarded, err)
+	}
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_merges(repo,staging,action,main_before,layers)
+		values($1,$2,'success_posted',$4,jsonb_build_array(jsonb_build_object('number',2,'head',$3::text,'commit','')))`,
+		runtimeRepo, earlier, h.pulls[1].Head, h.base); err != nil {
+		t.Fatalf("seed the earlier landing's unsettled merge: %v", err)
+	}
 	id := uuid.Must(uuid.NewV7())
 	head := h.pulls[0].Head
 	tree := h.origin.Git(t, h.bare, "rev-parse", head+"^{tree}")
-	started, err := st.StartStaging(t.Context(), mergebot.Staging{Repo: runtimeRepo, ID: id, Group: id, BaseSHA: h.base, Members: []mergebot.Member{{Number: 1, Head: head}}})
+	started, err = st.StartStaging(t.Context(), mergebot.Staging{Repo: runtimeRepo, ID: id, Group: id, BaseSHA: h.base, Members: []mergebot.Member{{Number: 1, Head: head}}})
 	if err != nil || !started {
 		t.Fatalf("seed inactive staging: %t %v", started, err)
 	}
@@ -408,32 +523,12 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 	if intended, err := st.IntendPush(t.Context(), runtimeRepo, id, 0, 0, mergebot.StagingPush{N: 1, Ref: "automation/merge-bot/" + id.String() + "/1", Reason: mergebot.PushFirst}); err != nil || !intended {
 		t.Fatalf("seed inactive push: %t %v", intended, err)
 	}
-	// In dispatch CI mode the next write a live bot owes is the sent push's CI dispatch.
-	if h.dispatchCI() {
-		if sent, err := st.MarkPushSent(t.Context(), runtimeRepo, id, 1); err != nil || !sent {
-			t.Fatalf("seed inactive sent push: %t %v", sent, err)
-		}
-	}
-	for i, state := range []string{"post_intended", "ci_intended"} {
-		_, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_tree_checks
-			(repo,id,kind,head_sha,head_ref,base_sha,verdict,state,check_run)
-			values ($1,$2,'merge_group',$3,$4,$5,'runs_ci',$6,$7)`,
-			runtimeRepo, fmt.Sprintf("019404f0-0000-7000-8000-%012d", i+2), h.pulls[i].Head,
-			fmt.Sprintf("refs/heads/gh-readonly-queue/main/pr-%d-%s", i+1, h.base), h.base, state, 9000+i)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
 }
 func (h *mergeBotRuntime) startServer() {
-	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h"}
+	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": h.repo(), "DISPATCH_MERGE_BOT_MODES": h.repo() + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": h.repo() + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
+		"DISPATCH_BROKER_URL": h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
+		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
 	env["GOMAXPROCS"] = "4"
-	if h.fast {
-		env["DISPATCH_TEST_MERGE_BOT_FAST"] = "1"
-	}
-	if h.dispatchCI() {
-		env["DISPATCH_MERGE_BOT_CI"] = "dispatch"
-	}
 	if !h.scenario.NoRetrySetting {
 		env["DISPATCH_MERGE_BOT_RETRY_RECORD"] = "on"
 	}
@@ -442,39 +537,10 @@ func (h *mergeBotRuntime) startServer() {
 	h.process.waitHealthy(h.t)
 }
 
-// dispatchCI is whether the scenario runs the bot in dispatch CI mode, the shipping route.
-func (h *mergeBotRuntime) dispatchCI() bool {
-	return h.scenario.DispatchCI || strings.HasPrefix(h.scenario.Name, "dispatch-")
-}
-
-// declaredDispatchInputs is the set of workflow_dispatch inputs the stand-in admits, the inputs
-// .github/workflows/ci.yaml declares, since GitHub refuses a dispatch with any other. In dispatch
-// CI mode that is main's own ci.yaml at the head, with a "workflow" control's mutation applied.
-// Staging CI mode is not used before the graph-CI move, so its cases read the inputs of the CI
-// it will run with: testdata/merge-bot-runtime/ci-9174-staging-ci-131e84c0-dispatch-inputs.json.
-func (h *mergeBotRuntime) declaredDispatchInputs() map[string]bool {
+// ciPushBranches is the branch patterns ci.yaml's push trigger names, on which GitHub starts a push
+// run: main's own ci.yaml at the head, with a "workflow" control's mutation applied.
+func (h *mergeBotRuntime) ciPushBranches() []string {
 	t := h.t
-	declared := map[string]bool{}
-	if !h.dispatchCI() {
-		b, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/ci-9174-staging-ci-131e84c0-dispatch-inputs.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var fixture struct {
-			GraphCI   struct{ Inputs []string } `json:"graph_ci"`
-			Task7Adds struct{ Inputs []string } `json:"task_7_adds"`
-		}
-		if err := json.Unmarshal(b, &fixture); err != nil {
-			t.Fatal(err)
-		}
-		for _, name := range append(fixture.GraphCI.Inputs, fixture.Task7Adds.Inputs...) {
-			declared[name] = true
-		}
-		if len(fixture.GraphCI.Inputs) == 0 {
-			t.Fatal("the #9174 dispatch-inputs fixture declares no graph CI input")
-		}
-		return declared
-	}
 	path := ".github/workflows/ci.yaml"
 	b, err := os.ReadFile(filepath.Join(h.root, path))
 	if err != nil {
@@ -492,28 +558,34 @@ func (h *mergeBotRuntime) declaredDispatchInputs() map[string]bool {
 	}
 	var workflow struct {
 		On struct {
-			WorkflowDispatch struct {
-				Inputs map[string]yaml.Node `yaml:"inputs"`
-			} `yaml:"workflow_dispatch"`
+			Push struct {
+				Branches []string `yaml:"branches"`
+			} `yaml:"push"`
 		} `yaml:"on"`
 	}
 	if err := yaml.Unmarshal([]byte(text), &workflow); err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	for name := range workflow.On.WorkflowDispatch.Inputs {
-		declared[name] = true
-	}
-	if len(declared) == 0 {
-		t.Fatalf("%s declares no workflow_dispatch input: the stand-in would refuse every dispatch", path)
-	}
-	return declared
+	return workflow.On.Push.Branches
+}
+
+// pushTriggers reports whether ci.yaml's push trigger names branch: a pattern's `/**` matches every
+// branch under its prefix, and any other pattern the branch itself.
+func (h *mergeBotRuntime) pushTriggers(branch string) bool {
+	return slices.ContainsFunc(h.pushBranches, func(pattern string) bool {
+		if prefix, ok := strings.CutSuffix(pattern, "/**"); ok {
+			return strings.HasPrefix(branch, prefix+"/")
+		}
+		return branch == pattern
+	})
 }
 func (h *mergeBotRuntime) publishPull(p runtimePull) {
 	h.publishPullAction(p, "opened")
 }
 
 func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
-	repo := map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}}
+	owner, name, _ := strings.Cut(h.repo(), "/")
+	repo := map[string]any{"full_name": h.repo(), "name": name, "owner": map[string]any{"login": owner}}
 	base := h.base
 	for _, lower := range h.pulls {
 		if p.BaseRef == fmt.Sprintf("feature-%d", lower.Number) {
@@ -521,8 +593,63 @@ func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 			break
 		}
 	}
-	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": fmt.Sprintf("ACME-%d: Runtime member", p.Number), "body": "", "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
+	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": "", "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
 }
+
+// publishApproval publishes alice's approval of p at its head as GitHub delivers a submitted
+// review, with the id the stand-in's review list gives it (700 + its number), so the window's
+// refresh reads it on that event's wake (delivery's recordWindowReview) rather than at the next
+// complete pass, up to five minutes on (delivery.WindowReconcileInterval).
+func (h *mergeBotRuntime) publishApproval(p runtimePull) {
+	owner, name, _ := strings.Cut(h.repo(), "/")
+	h.publish("pull_request_review", map[string]any{
+		"action": "submitted", "repository": map[string]any{"full_name": h.repo(), "name": name, "owner": map[string]any{"login": owner}},
+		"review":       map[string]any{"id": 700 + p.Number, "state": "approved", "submitted_at": h.day.Add(-time.Hour), "commit_id": p.Head, "user": map[string]any{"login": "alice"}},
+		"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number)}, "base": map[string]any{"ref": "main"}},
+	})
+}
+
+// awaitStagingClaims waits for n staging claims of the repository, each newer than the one before,
+// from the one it holds now. A claim precedes each serialized staging step, so n newer claims are
+// n-1 complete staging steps after the call, with no timed sleep.
+func (h *mergeBotRuntime) awaitStagingClaims(n int) {
+	h.t.Helper()
+	var claim time.Time
+	if err := h.database.Pool.QueryRow(h.t.Context(), `select claimed_at from merge_bot_staging_claims where repo=$1`, h.repo()).Scan(&claim); err != nil {
+		h.t.Fatal(err)
+	}
+	for range n {
+		after := claim
+		testwait.Until(h.t, "the next staging decision opportunity", func() (withOutput[string], bool) {
+			err := h.database.Pool.QueryRow(h.t.Context(), `select claimed_at from merge_bot_staging_claims where repo=$1`, h.repo()).Scan(&claim)
+			return readWith(fmt.Sprintf("claim=%v after=%v err=%v", claim, after, err), h.process.Output), err == nil && claim.After(after)
+		})
+	}
+}
+
+// pullTitle is the title of pull request number, which attributes it to its issue: ACME-<number>,
+// or ACME-1 where the scenario opens every pull request for one issue (runtimeScenario.OneIssue).
+func (h *mergeBotRuntime) pullTitle(number int) string {
+	if h.scenario.OneIssue {
+		return fmt.Sprintf("ACME-1: Runtime member %d", number)
+	}
+	return fmt.Sprintf("ACME-%d: Runtime member", number)
+}
+
+// listings is how many times the GitHub stand-in was asked to list a commit's check runs, whatever
+// the query names (a check's name, a filter, a page): the read a results read of a check CI proves
+// makes at each head it lists (githubapp.CommitCheckRuns).
+func (h *mergeBotRuntime) listings() int {
+	listed := 0
+	for _, request := range h.recorder.all() {
+		path, _, _ := strings.Cut(request.URL, "?")
+		if request.Method == http.MethodGet && strings.Contains(path, "/commits/") && strings.HasSuffix(path, "/check-runs") {
+			listed++
+		}
+	}
+	return listed
+}
+
 func (h *mergeBotRuntime) publish(event string, body map[string]any) {
 	h.sequence++
 	id := fmt.Sprintf("runtime-%s-%d", event, h.sequence)
@@ -544,14 +671,14 @@ func (h *mergeBotRuntime) publish(event string, body map[string]any) {
 	}
 }
 func (h *mergeBotRuntime) stagings() []mergebot.Staging {
-	rows, err := mergebotstore.New(h.database.Pool).DayStagings(h.t.Context(), runtimeRepo, h.day)
+	rows, err := mergebotstore.New(h.database.Pool).DayStagings(h.t.Context(), h.repo(), h.day)
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	// A scenario can start before midnight and write its staging after it.
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	if !today.Equal(h.day) {
-		current, err := mergebotstore.New(h.database.Pool).DayStagings(h.t.Context(), runtimeRepo, today)
+		current, err := mergebotstore.New(h.database.Pool).DayStagings(h.t.Context(), h.repo(), today)
 		if err != nil {
 			h.t.Fatal(err)
 		}
@@ -596,18 +723,9 @@ func (h *mergeBotRuntime) command(name string, command *exec.Cmd) (int, string) 
 func (h *mergeBotRuntime) cli(args ...string) string {
 	h.t.Helper()
 	home := h.t.TempDir()
-	bun, err := exec.LookPath("bun")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
 		h.t.Fatal(err)
-	}
-	// Resolve mise's shim before the child is given a home with no tool configuration.
-	if strings.Contains(bun, "shims") {
-		c := exec.Command("mise", "which", "bun")
-		out, err := c.Output()
-		if err != nil {
-			h.t.Fatal(err)
-		}
-		bun = strings.TrimSpace(string(out))
 	}
 	command := exec.CommandContext(testwait.Context(h.t), bun, append([]string{filepath.Join(h.root, "packages/envoy-client/bin/dispatch.ts")}, args...)...)
 	command.Dir = home

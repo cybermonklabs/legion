@@ -14,14 +14,19 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/natsversion"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -48,16 +53,15 @@ const (
 )
 
 // boundedReadsPerFact is the most bounded reads one fact's handling makes, each of them bounded
-// at AckWait. A review makes three — whether its pull request is recorded (recordedPullRequest),
-// its truncated body (resolveReviewBody) and its author's repository permission
-// (resolveReviewPermission) — and handleMessage makes them one after another, so they add up
-// rather than overlap. A Dispatch fact makes at most two windows: its read-back from Dispatch
-// (readDispatchFact, ConsumerSpec.ReadDispatchEvent or ReadDispatchProjectEvent), then its preparation
-// (prepareRepository or prepareArtifact), if needed. Rank cues need no preparation.
-// Every other fact makes one read or none. The operator's sentence for the limit names the review's three reads
-// (daemon.IntakeHandlerLimitLine), written by hand there, so a read added here has to be named
-// there by hand too.
-const boundedReadsPerFact = 3
+// at AckWait. A review makes two — whether its pull request is recorded (recordedPullRequest)
+// and its author's repository permission (resolveReviewPermission) — and handleMessage makes them
+// one after another, so they add up rather than overlap. A Dispatch fact makes at most two
+// windows too: its read-back from Dispatch (readDispatchFact, ConsumerSpec.ReadDispatchEvent or
+// ReadDispatchProjectEvent), then its preparation (prepareRepository or prepareArtifact), if
+// needed. Rank cues need no preparation. Every other fact makes one read or none. The operator's
+// sentence for the limit names the review's two reads (daemon.IntakeHandlerLimitLine), written by
+// hand there, so a read added here has to be named there by hand too.
+const boundedReadsPerFact = 2
 
 // HandlerLimitCeiling is the derived limit above which a wedged handler's message no longer
 // returns to the stream within one operator's look, which is what the limit is for. Nothing
@@ -79,17 +83,17 @@ const WindowsPerLimit = boundedReadsPerFact + 1
 // lifted the limit above that floor. boundedReadsPerFact of those windows are the bounded reads
 // one fact may make, each of which handleMessage bounds at ackWait; the one window more is for
 // what nothing bounds, ApplyFact's wait on the one advisory lock plus the transaction itself.
-// So the bounded reads never take more than three quarters of the limit.
+// So the bounded reads never take more than two thirds of the limit.
 //
 // That one window of headroom is a judgement, and what it is a judgement about is the lock wait:
 // ApplyFact's wait on pg_advisory_xact_lock(hashtext('legion.apply_fact')) cannot be derived from
 // the window at all, because Run works three durable consumers at once and the daemon's own
 // lifecycle writes take the same lock, so what a fact waits for is what else is applying, not how
-// long a read is given. The limit therefore states a share — a quarter of it left for the
+// long a read is given. The limit therefore states a share — a third of it left for the
 // unbounded part — instead of a duration.
 //
-// The floor is there so that every window at or below 2m30s keeps the ten minutes this daemon has
-// always had, which leaves every existing caller and the default configuration unchanged. An
+// The floor is there so that every window at or below 3m20s keeps the ten minutes this daemon has
+// always had, which leaves the default configuration unchanged. An
 // ackWait of zero or less, which normalizedSpec has defaulted away before it asks, derives a
 // bound at or below zero and so yields the floor too.
 func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) {
@@ -116,7 +120,8 @@ type ConsumerSpec struct {
 	// `watched_workflows` (config.Project.WatchedWorkflows). The GitHub consumer hears the
 	// default-branch subject of each event of each entry, also for a repository it hears nothing
 	// else of (watchedRuns.filters), and each completed run there that failed goes to Alerts
-	// (watchedRunAlert): never a fact, and never a notice of the controller. None watches none.
+	// as the alert of its workflow it shares (watchedRunAlert), and a successful one ends that
+	// sharing: never a fact, and never a notice of the controller. None watches none.
 	WatchedWorkflows []config.WatchedWorkflow
 	// watched is WatchedWorkflows as normalizedSpec indexes it (newWatchedRuns).
 	watched watchedRuns
@@ -129,7 +134,7 @@ type ConsumerSpec struct {
 	Alerts *alertline.Route
 	// WatchedRunReplaced answers whether a newer run of a cancelled watched run's workflow, on the
 	// same branch and of an event its entry names, started before the cancelled run ended, which
-	// makes the cancelled run quiet (watchedRunAlert). None alerts every cancelled run, naming the
+	// makes the cancelled run quiet (watchedRunNote). None alerts every cancelled run, naming the
 	// read it did not make.
 	WatchedRunReplaced func(ctx context.Context, run WatchedRun) (bool, error)
 	AckWait            time.Duration
@@ -231,9 +236,10 @@ type ConsumerSpec struct {
 	//     server/consumer.go).
 	HandlerLimit time.Duration
 	Logger       *slog.Logger
-	// Now is the clock Consumers reads when it records a consumer opened or a message handled,
-	// and when Lag measures a stall and the oldest waiting message's age; nil is time.Now.
-	Now func() time.Time
+	// Clock is the consumers' clock: the time they record and judge lag and expiry by, and the
+	// clock their lag and position reads are bounded on, so a test can move both by hand. Nil is
+	// clock.Real.
+	Clock Clock
 	// ReviewPermission answers whether review's author has write access or higher to its
 	// repository, which is what lets a review decide a review round
 	// (PullRequestReview.AuthorCanWrite). The workflow decides inside a transaction and performs no
@@ -247,16 +253,6 @@ type ConsumerSpec struct {
 	// with a permission nobody read. No resolver (a test, or a daemon without one) leaves every
 	// review's AuthorCanWrite false, so only the review App's own reviews decide.
 	ReviewPermission func(ctx context.Context, review PullRequestReview) (bool, error)
-	// ReviewBody restores a review-App review's full body from GitHub when Envoy's normalizer
-	// capped it (PullRequestReview.BodyTruncated), since the capped body can cut the trailing
-	// Legion footer the workflow reads to tell the reviewer's review from any other review-App
-	// session's (PullRequestReview.LegionSession). It is read here, before the fact is applied,
-	// within AckWait, the same bound on the one read rather than on the delivery (ReviewPermission),
-	// and only for a review the review App submitted, with an id and a truncated body
-	// (resolveReviewBody); a failed read is returned, and the message is retried the same way a
-	// failed ReviewPermission read is. No resolver (a test, or a daemon without one) leaves every
-	// truncated review's body capped.
-	ReviewBody func(ctx context.Context, review PullRequestReview) (string, error)
 	// PrepareRepository readies what the workflow reads in memory of the repository a Dispatch
 	// issue event resolves to (DispatchIssue.ResolvedRepo), before the fact is applied, within
 	// AckWait, which bounds this one preparation rather than the delivery (ReviewPermission), and
@@ -287,7 +283,7 @@ type ConsumerSpec struct {
 	// takes the place of the delivered one, and a fact of an event Dispatch does not store applies
 	// nothing (readDispatchFact). The read is made within AckWait, before any preparation
 	// (PrepareRepository or PrepareArtifact). With a preparation, handling makes two bounded
-	// windows, one fewer than a review (boundedReadsPerFact). A foreign rank cue needs only the
+	// windows, as a review does (boundedReadsPerFact). A foreign rank cue needs only the
 	// read-back. A read that fails is retried after the nak delay (nakDelay) and given
 	// up at the bound, as a failed preparation is. OpenConsumers refuses a spec with none: a
 	// consumer that applied the envelope unread would apply what no Dispatch stores, and one that
@@ -300,10 +296,24 @@ type ConsumerSpec struct {
 	ReadDispatchProjectEvent func(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
 	// KeptSweepTicks, when not nil, is the moments the deletion pass of kept facts runs at, one pass
 	// for each moment received and none else (sweepKeptFacts), in place of its ticker: a
-	// whole-daemon test sends one to run one pass when it chooses, on the daemon's clock (Now). With
+	// whole-daemon test sends one to run one pass when it chooses, on the daemon's clock (Clock). With
 	// an unbuffered channel, a send returns once the pass before it has ended. nil, in production,
 	// is the ticker.
 	KeptSweepTicks <-chan time.Time
+	// Names is how the three durables are named (config.Config.ConsumerNames, legion.yaml's
+	// `consumer_names`): "" and consumernames.ModeFixed are the fixed names
+	// legion-go-<project>-<kind>, opened on the fixed names (openConsumer) once the database's
+	// cutover marker is not "done" (refuseConvertedStore), and consumernames.ModeFresh a fresh
+	// physical name at each creation behind the selection record of intake_consumers
+	// (durable_names.go). Any other value is refused.
+	Names consumernames.Mode
+	// Connect opens a NATS connection named name, as the daemon's own connection is opened (its
+	// URLs, its user and its reconnect policy). On fresh names every call on a physical consumer
+	// name goes on a connection of that name's own, named GenerationConnection(physical), which
+	// carries that consumer's calls alone (durable_names.go); fresh names refuse a spec with none.
+	// Connect may ignore ctx: the consumers stop waiting for a dial when their context ends and
+	// close the connection it makes late. Fixed names never call it.
+	Connect func(ctx context.Context, name string) (*nats.Conn, error)
 }
 
 // RetryLater is an error that asks for the delivery to be nacked with a delay of After, whole, or
@@ -358,6 +368,9 @@ type Consumers struct {
 	// ended is sent back and applied again after its delay (RetryLater, Waiting), and one
 	// that finds its claim released wakes it.
 	wake jetstream.Consumer
+	// names is how the three durables are reached, chosen once by ConsumerSpec.Names: fixedNaming
+	// on the fixed names, durableNames on fresh ones.
+	names consumerNaming
 
 	progress struct{ dispatch, github, wake *consumerProgress }
 
@@ -373,6 +386,32 @@ type Consumers struct {
 	links *linkIndex
 }
 
+// consumerNaming is how Consumers reaches its three durables, each named by its fixed name, which
+// is its logical name on fresh names: fixedNaming (fixed_names.go) or durableNames
+// (durable_names.go).
+type consumerNaming interface {
+	// open settles config's durable, whose Durable is its fixed name, and returns the consumer to
+	// read, with this boot's configuration.
+	open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error)
+	// info is the info of the durable whose fixed name is name, read fresh, creating nothing.
+	info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
+	// watch runs beside Run until ctx ends; an error it returns ends Run.
+	watch(ctx context.Context) error
+	// close closes what the naming opened of its own.
+	close()
+}
+
+// Pool is the pool the fresh names need of the one OpenConsumers opens on: the transactions facts
+// are applied and positions kept in, and the read-only one a checkpoint is read in (store.TxPool,
+// durableNames.missingRecord), and the one-statement reads and writes of the selection records
+// outside any transaction (pgstore.Querier, durable_names.go). The fixed names need store.TxPool
+// alone, since they read the cutover marker in a read-only transaction (refuseConvertedStore). The
+// daemon's guarded pool (store.Pool) is a Pool.
+type Pool interface {
+	store.TxPool
+	pgstore.Querier
+}
+
 // OpenConsumers creates or updates this project's Dispatch, GitHub and listener-wake durable
 // consumers. A consumer created here for the first time starts at the next message, so a first
 // daemon on a stream that already holds history (production keeps 72 hours of it) does not replay
@@ -381,9 +420,17 @@ type Consumers struct {
 // while the listing is read. A consumer that exists keeps its position and the policy that created
 // it, and takes the rest of this boot's configuration. A consumer that applied messages before and
 // is now missing starts at the last one it applied (openConsumer). pool is required: it is where
-// facts are applied and positions kept. Both ReadDispatchEvent and ReadDispatchProjectEvent are
-// required for read-back before a Dispatch fact applies. A missing reader is refused by name,
-// before any consumer opens.
+// facts are applied, positions kept and the durables' names read. Both ReadDispatchEvent and
+// ReadDispatchProjectEvent are required for read-back before a Dispatch fact applies. A missing
+// reader is refused by name, before any consumer opens.
+//
+// On fresh names (ConsumerSpec.Names) each durable is the consumer its selection record selects,
+// opened the same way but never under its fixed name: one the record does not select yet is
+// created at a fresh name, at the next message for a new project, and one the record selects and
+// the stream no longer holds is created again at the start the record proves, never by time
+// (durable_names.go). Each boot writes each consumer's floor into its record. On fixed names the
+// boot reads the cutover marker before any consumer call, and refuses a store the operator's
+// convert has converted (refuseConvertedStore).
 //
 // Once the three are open, it deletes the consumers its earlier releases made for this project and
 // this one no longer opens (deletePreviousConsumers, previousConsumerNames). A delete that fails,
@@ -411,28 +458,34 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if spec.ReadDispatchProjectEvent == nil {
 		return nil, errors.New("intake consumers need ConsumerSpec.ReadDispatchProjectEvent, the reader project updates are read back by before they apply")
 	}
-	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
-		return nil, fmt.Errorf("open the intake consumers: %w", err)
-	}
 	spec, err := normalizedSpec(spec)
 	if err != nil {
 		return nil, err
 	}
-	stream, err := js.Stream(ctx, notificationStream)
-	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", notificationStream, err)
-	}
-
 	remade := &remadeFailures{}
-	dispatch, err := openConsumer(ctx, js, stream, pool, spec, remade, dispatchConsumerConfig(spec, nil))
+	stream, names, err := openConsumerNaming(ctx, js, pool, spec, remade, dispatchConsumerName(spec.Project))
+	if err != nil {
+		return nil, err
+	}
+	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, maxAge: stream.CachedInfo().Config.MaxAge,
+		created: stream.CachedInfo().Created, remade: remade, sweepEvery: failureSweepEvery,
+		repos: slices.Clone(spec.Repositories), links: newLinkIndex(spec.Renames), names: names}
+	opened := false
+	defer func() {
+		if !opened {
+			consumers.Close()
+		}
+	}()
+
+	consumers.dispatch, err = consumers.open(ctx, dispatchConsumerConfig(spec, nil))
 	if err != nil {
 		return nil, fmt.Errorf("open the Dispatch durable consumer: %w", err)
 	}
-	github, err := openConsumer(ctx, js, stream, pool, spec, remade, githubConsumerConfig(spec, spec.Repositories))
+	consumers.github, err = consumers.open(ctx, githubConsumerConfig(spec, spec.Repositories))
 	if err != nil {
 		return nil, fmt.Errorf("open the GitHub durable consumer: %w", err)
 	}
-	wake, err := openConsumer(ctx, js, stream, pool, spec, remade, jetstream.ConsumerConfig{
+	consumers.wake, err = consumers.open(ctx, jetstream.ConsumerConfig{
 		Durable:       WakeConsumerName(spec.Project),
 		FilterSubject: legionWakeSubject,
 		AckPolicy:     jetstream.AckExplicitPolicy,
@@ -441,15 +494,67 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, fmt.Errorf("open the listener wake durable consumer: %w", err)
 	}
-	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, dispatch: dispatch, github: github, wake: wake,
-		maxAge: stream.CachedInfo().Config.MaxAge, created: stream.CachedInfo().Created, remade: remade, sweepEvery: failureSweepEvery,
-		repos: slices.Clone(spec.Repositories), links: newLinkIndex(spec.Renames)}
-	opened := spec.Now()
-	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: opened}
-	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: opened}
-	consumers.progress.wake = &consumerProgress{name: WakeConsumerName(spec.Project), opened: opened}
+	now := spec.Clock.Now()
+	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: now}
+	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: now}
+	consumers.progress.wake = &consumerProgress{name: WakeConsumerName(spec.Project), opened: now}
 	deletePreviousConsumers(ctx, stream, spec)
+	opened = true
 	return consumers, nil
+}
+
+// openConsumerNaming applies the same version and cutover gates to every daemon durable, including
+// the separately opened hand-off consumer. logical identifies a failed fresh-name step in the log.
+func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, logical string) (jetstream.Stream, consumerNaming, error) {
+	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
+		return nil, nil, fmt.Errorf("open the intake consumers: %w", err)
+	}
+	if spec.Names == consumernames.ModeFixed {
+		if err := refuseConvertedStore(ctx, pool, spec.Project); err != nil {
+			return nil, nil, err
+		}
+	}
+	stream, err := js.Stream(ctx, notificationStream)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open %s: %w", notificationStream, err)
+	}
+	if spec.Names == consumernames.ModeFixed {
+		return stream, newFixedNaming(js, stream, pool, spec, remade), nil
+	}
+	records, ok := pool.(Pool)
+	if !ok {
+		return nil, nil, errors.New("intake consumers on fresh names need a pool that also reads one row outside a transaction (Pool), where their selection records are read and written: the daemon's guarded pool (store.Pool) is one")
+	}
+	names, err := newDurableNames(js, records, spec, remade)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := names.requireStreamID(ctx, logical); err != nil {
+		names.close()
+		return nil, nil, err
+	}
+	return stream, names, nil
+}
+
+// Close closes the connections Consumers opened of its own: on fresh names, each generation's
+// (ConsumerSpec.Connect). The daemon's own connection, the one OpenConsumers was handed, is the
+// caller's. It may be called more than once, and from any goroutine.
+func (c *Consumers) Close() {
+	if c != nil && c.names != nil {
+		c.names.close()
+	}
+}
+
+// open opens config's durable, whose Durable is its fixed name, through the naming the boot chose.
+func (c *Consumers) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	return c.names.open(ctx, config)
+}
+
+// consumerInfo is the info of the durable whose fixed name is name, read fresh through a handle of
+// its own: the fixed name itself on fixed names, and the consumer its selection record selects on
+// fresh ones.
+func (c *Consumers) consumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	return c.names.info(ctx, name)
 }
 
 // previousConsumerDeleteBound bounds the delete of one earlier release's consumer
@@ -477,13 +582,14 @@ func deletePreviousConsumers(ctx context.Context, stream jetstream.Stream, spec 
 		deleting, cancel := context.WithTimeout(ctx, previousConsumerDeleteBound)
 		err := stream.DeleteConsumer(deleting, name)
 		cancel()
+		failure := fault.NATS(fault.NATSConsumerDelete, err)
 		switch {
 		case err == nil:
 			spec.Logger.Info("intake: an earlier release's durable consumer is deleted", "consumer", name)
-		case errors.Is(err, jetstream.ErrConsumerNotFound):
+		case failure.Class == fault.Gone:
 		case errors.Is(ctx.Err(), context.Canceled):
 			return
-		case errors.Is(err, context.DeadlineExceeded):
+		case failure.RecognizedTransient():
 			spec.Logger.Warn("intake: an earlier release's durable consumer's delete was not answered in time, and the daemon starts: NATS does not answer a delete the daemon's NATS user lacks the grant for, and a NATS that is only slow may still delete the consumer; the next start sends the delete again",
 				"consumer", name, "subject", consumerDeleteSubject(name), "bound", previousConsumerDeleteBound, "error", err)
 		default:
@@ -527,7 +633,7 @@ func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) erro
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	dispatch, err := openConsumer(ctx, c.js, c.stream, c.pool, c.spec, c.remade, dispatchConsumerConfig(c.spec, projects))
+	dispatch, err := c.open(ctx, dispatchConsumerConfig(c.spec, projects))
 	if err != nil {
 		return fmt.Errorf("update the Dispatch durable consumer's rank projects: %w", err)
 	}
@@ -566,7 +672,7 @@ func (c *Consumers) SetRepositories(ctx context.Context, repositories []ghrepo.R
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	github, err := openConsumer(ctx, c.js, c.stream, c.pool, c.spec, c.remade, githubConsumerConfig(c.spec, repositories))
+	github, err := c.open(ctx, githubConsumerConfig(c.spec, repositories))
 	if err != nil {
 		return fmt.Errorf("update the GitHub durable consumer's repositories: %w", err)
 	}
@@ -601,7 +707,7 @@ func (c *Consumers) Records() Records {
 // position starts at the next message.
 func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	existing, err := stream.Consumer(ctx, config.Durable)
-	if errors.Is(err, jetstream.ErrConsumerNotFound) {
+	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
 		return createConsumer(ctx, js, stream, pool, spec, remade, config)
 	}
 	if err != nil {
@@ -747,11 +853,10 @@ func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosi
 // the store read's error when the counts said idle and the store could not confirm it
 // (unconfirmed, in which case position.Idle is the counts').
 func (c *Consumers) dispatchPosition(ctx context.Context) (position DispatchConsumerPosition, unconfirmed, err error) {
-	consumer, err := c.stream.Consumer(ctx, dispatchConsumerName(c.spec.Project))
+	info, err := c.consumerInfo(ctx, dispatchConsumerName(c.spec.Project))
 	if err != nil {
 		return DispatchConsumerPosition{}, nil, fmt.Errorf("read Dispatch consumer info: %w", err)
 	}
-	info := consumer.CachedInfo()
 	position = DispatchConsumerPosition{
 		AckFloorStream: int64(info.AckFloor.Stream),
 		Idle:           info.NumPending == 0 && info.NumAckPending == 0,
@@ -759,7 +864,7 @@ func (c *Consumers) dispatchPosition(ctx context.Context) (position DispatchCons
 	if !position.Idle {
 		return position, nil, nil
 	}
-	read, cancel := context.WithTimeout(ctx, consumerOldestBound)
+	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
 	waiting, err := c.firstStoredAfter(read, info, info.Delivered.Stream)
 	if err != nil {
@@ -770,6 +875,13 @@ func (c *Consumers) dispatchPosition(ctx context.Context) (position DispatchCons
 	}
 	position.Idle = waiting == nil
 	return position, nil, nil
+}
+
+// Clock is the time Consumers reads, and the clock Lag's reads and the Dispatch position's store
+// read are bounded on (ConsumerSpec.Clock): a narrowing of clock.Clock.
+type Clock interface {
+	Now() time.Time
+	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 const (
@@ -784,8 +896,9 @@ const (
 	// count and stalled flag the info gave are still the consumer's answer.
 	consumerOldestBound = time.Second
 	// consumerStallAfter is how long a consumer with messages waiting may go without handling one
-	// before Lag calls it stalled: a healthy consumer handles a message in well under a second, and
-	// a stalled one holds every event behind the message it is stuck on.
+	// before Lag calls it stalled: a healthy consumer handles a message in well under a second. A
+	// stalled consumer is stuck in a handler, or every message it has waiting keeps failing: a
+	// message it naks holds up none stored after it, which the consumer hands on as it reaches them.
 	consumerStallAfter = 60 * time.Second
 )
 
@@ -799,8 +912,10 @@ const (
 // message could not be read. LastHandledAt is when this daemon last handled a message of the
 // consumer — acknowledged it, or terminated it once a give-up record of it committed, with
 // JetStream taking either — and is zero before the first; a nak is not handled. Stalled is true
-// when messages wait and none was handled
-// for consumerStallAfter, counted from the consumer's open while none has been.
+// when messages wait and none was handled for consumerStallAfter, counted from the consumer's open
+// while none has been. OldestAt and OldestAge of a consumer whose oldest waiting message keeps
+// failing are that message's own: they say nothing of the messages stored after it, which the
+// consumer hands on meanwhile.
 //
 // Unavailable names what NATS did not answer or refused: `read the consumer's info: <error>` when
 // CONSUMER.INFO failed, and then Waiting is 0 and Stalled false, since neither is known; `read the
@@ -864,27 +979,26 @@ func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
 // lagOf reads one consumer's lag (Lag) within consumerLagBound, its oldest waiting message within
 // consumerOldestBound of the info's answer.
 func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) ConsumerLag {
-	ctx, cancel := context.WithTimeout(ctx, consumerLagBound)
+	ctx, cancel := c.spec.Clock.WithTimeout(ctx, consumerLagBound)
 	defer cancel()
 	handled := progress.lastHandled()
 	lag := ConsumerLag{Name: progress.name, LastHandledAt: handled}
-	consumer, err := c.stream.Consumer(ctx, progress.name)
+	info, err := c.consumerInfo(ctx, progress.name)
 	if err != nil {
 		lag.Unavailable = "read the consumer's info: " + err.Error()
 		return lag
 	}
-	info := consumer.CachedInfo()
 	lag.Waiting = info.NumPending + uint64(info.NumAckPending)
 	if lag.Waiting == 0 {
 		return lag
 	}
-	now := c.spec.Now()
+	now := c.spec.Clock.Now()
 	since := handled
 	if since.IsZero() {
 		since = progress.opened
 	}
 	lag.Stalled = now.Sub(since) >= consumerStallAfter
-	read, cancelRead := context.WithTimeout(ctx, consumerOldestBound)
+	read, cancelRead := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancelRead()
 	oldest, err := c.oldestWaiting(read, info)
 	if err != nil {
@@ -920,7 +1034,7 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 	var first *jetstream.RawStreamMsg
 	for _, filter := range filters {
 		message, err := c.stream.GetMsg(ctx, after+1, jetstream.WithGetMsgSubject(filter))
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
 			continue
 		}
 		if err != nil {
@@ -942,11 +1056,13 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 // until the bound gives the message up, a message that does not decode is given up at its first
 // delivery, and a committed refusal is logged then acknowledged; a give-up is terminated once its
 // record commits (consumeMessage). Beside the consumers it runs the failure sweep every
-// sweepEvery (failureSweep), and the deletion pass of kept facts on the same period
-// (sweepKeptFacts). Each message acknowledged or terminated is recorded as its consumer's
-// last handled (Lag). The Dispatch consumer's own position, and admission's hold on it, are the
-// daemon's boot-owned concern (workflowRuntime.pollHoldRelease), not intake's: this loop knows
-// nothing about either.
+// sweepEvery (failureSweep), the deletion pass of kept facts on the same period
+// (sweepKeptFacts), and the naming's watch: on fixed names, a read of the cutover marker again
+// after each reconnect of the daemon's connection, and a store found converted ends Run with its
+// refusal, which stops the daemon. Each message acknowledged or terminated is recorded as its
+// consumer's last handled (Lag). The Dispatch consumer's own position, and admission's hold on it,
+// are the daemon's boot-owned concern (workflowRuntime.pollHoldRelease), not intake's: this loop
+// knows nothing about either.
 func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	c.mu.Lock()
 	dispatch, github := c.dispatch, c.github
@@ -967,17 +1083,18 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	group.Go(func() error {
 		return c.sweepKeptFacts(consumeContext)
 	})
+	group.Go(func() error { return c.names.watch(consumeContext) })
 	return group.Wait()
 }
 
 // consumeConsumer works through one durable consumer's messages, asking JetStream for
 // consumerFetchBatch of them at a time (jetstream.PullMaxMessages), which is what leaves each
 // message's acknowledgement window to that message's own work; the constant says why. Each
-// message handled is recorded in progress at spec.Now. A message's metadata is parsed once here,
-// for the lag watch and the handling both: the parse tokenizes the acknowledgement subject and
-// allocates.
+// message handled is recorded in progress at spec.Clock's time, and the lag watch reads that
+// clock too. A message's metadata is parsed once here, for the lag watch and the handling both:
+// the parse tokenizes the acknowledgement subject and allocates.
 func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, handlers []Handler) error {
-	lag := &lagWatch{consumer: consumer.CachedInfo().Name, logger: c.spec.Logger, now: time.Now}
+	lag := &lagWatch{consumer: progress.name, logger: c.spec.Logger, now: c.spec.Clock.Now}
 	names := &issueNames{}
 	refused := NewRecentKeys[string](DroppedSettlementsKept)
 	applied := newAppliedEvents()
@@ -990,7 +1107,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
 			remade: c.remade, refused: refused, applied: applied}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
-			progress.handle(c.spec.Now())
+			progress.handle(c.spec.Clock.Now())
 		}
 	}, jetstream.PullMaxMessages(consumerFetchBatch))
 	if err != nil {
@@ -1136,14 +1253,18 @@ const (
 	consumerLagEvery = time.Minute
 )
 
-// lagWatch tells, at most once every consumerLagEvery, that its durable consumer is handling a
-// message JetStream stored more than consumerLagWarn before: how far behind the consumer is, how
-// many messages still wait behind that one, and how many times this one was delivered, since a
-// message retried after a failure keeps the time it was first stored. Every event a consumer has
-// not reached waits for it - a pull request's opened or synchronize, a Dispatch status change - so
-// the line is the operator's sign that the daemon acts on old news. Nothing else watches the GitHub
-// consumer's position; the Dispatch consumer's is watched only while admission holds roots for it.
-// JetStream's Consume calls its handler for one message at a time, so observe takes no lock.
+// lagWatch tells, at most once every consumerLagEvery, that its durable consumer is handling the
+// first delivery of a message JetStream stored more than consumerLagWarn before: how far behind the
+// consumer is and how many messages still wait behind that one. Its `delivered` field is always 1;
+// the readers of the line parse it. Every event a consumer has not reached waits for it - a pull
+// request's opened or synchronize, a Dispatch status change - so the line is the operator's sign
+// that the daemon acts on old news. A message delivered again (after a nak, a lapsed acknowledgement
+// window or a reconnect) keeps the time it was first stored, so its age is its own and not the
+// consumer's: the consumer hands on the messages after it meanwhile. So lagWatch says nothing of it;
+// nakResolve's line of each of its failures names it with its delivery count. Nothing else watches
+// the GitHub consumer's position; the Dispatch consumer's is watched only while admission holds
+// roots for it. JetStream's Consume calls its handler for one message at a time, so observe takes
+// no lock.
 type lagWatch struct {
 	consumer string
 	logger   *slog.Logger
@@ -1152,9 +1273,9 @@ type lagWatch struct {
 }
 
 // observe reads metadata, the message's own, which consumeConsumer parsed; nil, metadata that did
-// not parse, says nothing.
+// not parse, and a message delivered again say nothing.
 func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
-	if metadata == nil {
+	if metadata == nil || metadata.NumDelivered > 1 {
 		return
 	}
 	now := l.now()
@@ -1233,12 +1354,17 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// bound is reached (consumerRun.failed). A route with no topic (alertline.ErrNoTopic) is no
 	// such failure: no redelivery reaches a person while the daemon runs with no topic, and a
 	// give-up would tell the controller of the run, so the run is acknowledged below, the route's
-	// alert line and its line at ERROR saying it reached no one.
-	if failed, ok := spec.watched.failedRun(message.Subject(), message.Data()); ok {
+	// alert line and its line at ERROR saying it reached no one. A successful run is recorded
+	// (watchedFolds.end), so the workflow's next failed run alerts anew.
+	completed, watched := spec.watched.completedRun(message.Subject(), message.Data())
+	if watched && completed.Conclusion == "success" {
+		spec.watched.folds.end(completed, spec.Clock.Now)
+	}
+	if watched && completed.failed() {
 		work, cancel := context.WithTimeout(ctx, spec.HandlerLimit)
 		stop := keepInProgress(work, message, spec.AckWait/3, spec.Logger)
 		var err error
-		if alert, alerts := watchedRunAlert(work, spec, failed); alerts {
+		if alert, alerts := watchedRunAlert(work, spec, completed); alerts {
 			err = spec.Alerts.Deliver(work, alert)
 		}
 		stop()
@@ -1278,7 +1404,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 			"event_id", decoded.EventID, "branch", foreign.branch, "head_repo", foreign.headRepo)
 	}
 	if decoded.LegacyName {
-		if count, due := run.names.legacyRead(spec.Now()); due {
+		if count, due := run.names.legacyRead(spec.Clock.Now()); due {
 			logMessage(spec.Logger, slog.LevelInfo, "an issue event named in the old form", message, "legacy_count", count)
 		}
 	}
@@ -1395,7 +1521,7 @@ func acknowledged(ctx context.Context, message jetstream.Msg, metadata *jetstrea
 	}
 	switch {
 	case mayHaveFailed && deleted:
-		run.remade.forget(metadata.Consumer, metadata.Sequence.Stream)
+		run.remade.forget(logicalConsumer(metadata), metadata.Sequence.Stream)
 	case mayHaveFailed:
 		run.cleared(ctx, metadata)
 	}
@@ -1509,11 +1635,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	}
 	decoded.Fact = prepared
 	if recorded {
-		withBody, err := resolveReviewBody(work, spec, decoded.Fact)
-		if err != nil {
-			return nakOutcome("restore the review's truncated body", "nak the review body restore", err)
-		}
-		fact, err := resolveReviewPermission(work, spec, withBody)
+		fact, err := resolveReviewPermission(work, spec, decoded.Fact)
 		if err != nil {
 			return nakOutcome("read the reviewer's repository permission", "nak the reviewer's permission read", err)
 		}
@@ -1740,11 +1862,11 @@ func consumerOf(metadata *jetstream.MsgMetadata) string {
 // (ghrepo.Under, ConsumerSpec.Renames), as the workflow reads the row: a pull request already open
 // when its repository was transferred is recorded under the name it moved from, while the fact
 // names the one it moved to. It is one read-only transaction per name within the one AckWait, made
-// before the review's GitHub reads (resolveReviewBody, resolveReviewPermission), so a review of a
-// pull request the daemon does not record costs no GitHub read: it is kept with none (kept.go), and
-// the path that records its pull request reads the pull request's reviews from GitHub. A pull
-// request recorded after this read and before the review's transaction is found there, and the
-// review is applied again on its next delivery, which reads it (errWaitForRecording).
+// before the review's GitHub read (resolveReviewPermission), so a review of a pull request the
+// daemon does not record costs no GitHub read: it is kept with none (kept.go), and the path that
+// records its pull request reads the pull request's reviews from GitHub. A pull request recorded
+// after this read and before the review's transaction is found there, and the review is applied
+// again on its next delivery, which reads it (errWaitForRecording).
 func recordedPullRequest(ctx context.Context, spec ConsumerSpec, pool store.TxPool, fact Fact) (bool, error) {
 	review, ok := fact.(PullRequestReview)
 	if !ok {
@@ -1819,28 +1941,6 @@ func ResolveAuthorCanWrite(ctx context.Context, review PullRequestReview, permis
 	return review, nil
 }
 
-// resolveReviewBody restores a truncated review-App review's body from GitHub
-// (ConsumerSpec.ReviewBody), before the fact enters its transaction and before
-// resolveReviewPermission reads its author's permission, since a restored body carries the Legion
-// footer the workflow needs. Only a review the normalizer capped (BodyTruncated), with an id to
-// look it up by and an author, is read: one with no id (a listener that predates it) keeps its
-// capped body and BodyTruncated true, so the workflow sets it aside as footer-less rather than
-// guessing at a footer it cannot restore (restoreReviewBody). Every other fact, and a review the
-// normalizer did not cap, passes through untouched.
-func resolveReviewBody(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
-	review, ok := fact.(PullRequestReview)
-	if !ok {
-		return fact, nil
-	}
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	restored, err := restoreReviewBody(read, review, spec.ReviewBody)
-	if err != nil {
-		return nil, err
-	}
-	return restored, nil
-}
-
 // nakResolve naks message, whose delivery delivered failed as outcome says, at the delay that
 // delivery earns (retryDelay: the doubled nak delay, or a longer RetryLater wait in outcome.err),
 // logging outcome.what, the delay and the delivery count at warn, and outcome.nakWhat at error if
@@ -1913,13 +2013,23 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 	if spec.Logger == nil {
 		spec.Logger = slog.Default()
 	}
-	if spec.Now == nil {
-		spec.Now = time.Now
+	if spec.Clock == nil {
+		spec.Clock = clock.Real()
 	}
 	spec.watched = newWatchedRuns(spec.WatchedWorkflows)
 	if spec.Alerts == nil {
 		// A route with no topic is never refused.
 		spec.Alerts, _ = alertline.NewRoute(context.Background(), spec.Logger, spec.Project, "")
+	}
+	switch spec.Names {
+	case "":
+		spec.Names = consumernames.ModeFixed
+	case consumernames.ModeFixed, consumernames.ModeFresh:
+	default:
+		return ConsumerSpec{}, fmt.Errorf("intake consumer naming mode %q is neither %q nor %q", spec.Names, consumernames.ModeFixed, consumernames.ModeFresh)
+	}
+	if spec.Names == consumernames.ModeFresh && spec.Connect == nil {
+		return ConsumerSpec{}, errors.New("intake consumers on fresh names need Connect: each generation's calls go on a connection of its own")
 	}
 	return spec, nil
 }

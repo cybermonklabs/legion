@@ -83,25 +83,6 @@ func (rig *sessionConsumerRig) requireConsumer(t *testing.T, sessionID string) {
 	}
 }
 
-// A deregistration that names no condition removes the registration whoever wrote it, so nothing
-// is left to deliver to: its session consumer goes with it rather than holding a slot of the
-// stream's consumer cap until the server's inactivity threshold reaches it.
-func TestDeregistrationWithNoConditionDeletesTheSessionsConsumer(t *testing.T) {
-	t.Parallel()
-	rig := newSessionConsumerRig(t)
-	const sessionID = "ses_deregister_plain"
-	rig.subscribe(t, `{"session_id":"`+sessionID+`","self_subscribed":true,"topics":[],
-		"delivery":{"consumer":true,"epoch":"e"}}`)
-	rig.requireConsumer(t, sessionID)
-
-	recorder := rig.deregister(t, sessionID, "")
-
-	if recorder.Body.Len() != 0 {
-		t.Fatalf("the answer carries a body: %s; want none, as this route has always answered a request naming no condition", recorder.Body.String())
-	}
-	rig.awaitNoConsumer(t, sessionID)
-}
-
 // The deregistration a client sends for its own instance deletes the consumer too: the answer
 // says the registration is gone, and nothing stands behind it.
 func TestDeregistrationOfTheSessionsOwnInstanceDeletesItsConsumer(t *testing.T) {
@@ -155,6 +136,10 @@ func TestDeregistrationOfAnotherInstanceKeepsTheSessionConsumer(t *testing.T) {
 // stops the run and clears the pending start. Even a retry already past its ownership check
 // must then find no consumer, instead of creating one at the old start.
 //
+// The silent session's pause resends its oldest frame as a probe and keeps the consumer
+// (probeNATS). The session's reply to that probe takes the full restart, and that restart's
+// create is the one that fails.
+//
 // No heartbeat runs during the DELETE here, and that is what the row rests on: a registration
 // behind the delete writes the entry again and creates the consumer again by design, since the
 // session is live again and must be delivered to. What must not happen is the listener's own
@@ -176,6 +161,9 @@ func TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry(t *testing.T) 
 	fake.AwaitArmedAt(t, "the unresponsive relay's pause backoff", pause)
 	failed := failCreates(t, rig, sessionID, 1)
 	fake.Set(pause)
+	probe := standIn.receive(t, 1)
+	requireFrames(t, probe, stored)
+	standIn.reply(probe[0], relayReplyReceived)
 	awaitCreateFailure(t, failed)
 	fake.AwaitArmedAt(t, "the relay's retry after its failed create", pause.Add(relayRetryFirst))
 

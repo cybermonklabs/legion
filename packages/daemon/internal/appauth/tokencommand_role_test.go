@@ -85,7 +85,7 @@ func ownersRoles(runs []roleRun) []string {
 func TestTokenModeNamesTheRole(t *testing.T) {
 	recorder := newRoleRecorder(t)
 	apps := RoleApps{Types: DeploymentTypes{claim.RoleMerger: "", claim.RoleTester: plan.TypeImplementation}}
-	bundles := GitHubBundles(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, nil, quietBundleLog())()
+	bundles := GitHubBundles(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, quietBundleLog())()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleMerger, claim.RoleReviewer, claim.RoleTester}
 	for _, role := range roles {
 		if _, err := bundles.Bundle(context.Background(), "LEGION-1", role, ghrepo.MustParse("acme/widgets")); err != nil {
@@ -136,7 +136,7 @@ func TestTokenModeNamesADeploymentRoleByItsType(t *testing.T) {
 		{"prober", "architect"},
 	} {
 		recorder := newRoleRecorder(t)
-		credential := GitHubCredential(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, nil, quietBundleLog())
+		credential := GitHubCredential(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, quietBundleLog())
 		if _, err := credential(context.Background(), "LEGION-43", tc.role, ghrepo.MustParse("acme/widgets")); err != nil {
 			t.Fatalf("the %s's bundle: %v", tc.role, err)
 		}
@@ -154,8 +154,8 @@ func TestTokenModeGivesNoTokenToADeploymentRoleOfNoKnownType(t *testing.T) {
 	recorder := newRoleRecorder(t)
 	deployed := DeploymentApps{"untyped": Review, "nothing": Review, "auditor": Implement}
 	apps := RoleApps{Deployed: deployed, Types: DeploymentTypes{"untyped": "", "nothing": "none", "auditor": "security"}}
-	credential := GitHubCredential(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, nil, quietBundleLog())
-	keyed := GitHubCredential(sourceOf(ownerTokens{}, installedEverywhere("acme/widgets")), servesOneOf("acme/widgets"), ghrepo.Renames{}, nil, nil, apps, nil, quietBundleLog())
+	credential := GitHubCredential(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, quietBundleLog())
+	keyed := GitHubCredential(sourceOf(ownerTokens{}, installedEverywhere("acme/widgets")), servesOneOf("acme/widgets"), ghrepo.Renames{}, nil, nil, apps, quietBundleLog())
 	for role := range deployed {
 		bundle, err := credential(context.Background(), "LEGION-1", role, ghrepo.MustParse("acme/widgets"))
 		if !errors.Is(err, ErrUnknownRoleType) || !strings.Contains(err.Error(), string(role)) || len(bundle.Dirs) != 0 {
@@ -184,10 +184,10 @@ func TestTokenModeNamesNoRoleForTheDaemonsOwnCalls(t *testing.T) {
 	if _, err := recorder.tokens.InstalledOwners(ctx, Implement); err != nil {
 		t.Fatalf("InstalledOwners: %v", err)
 	}
-	if _, err := recorder.tokens.ReadToken(ctx, Implement, "acme", []string{"widgets"}); err != nil {
+	if _, err := recorder.tokens.ReadToken(ctx, Implement, "acme"); err != nil {
 		t.Fatalf("ReadToken: %v", err)
 	}
-	if _, err := recorder.tokens.Token(ctx, Review, "acme", []string{"widgets"}); err != nil {
+	if _, err := recorder.tokens.Token(ctx, Review, "acme"); err != nil {
 		t.Fatalf("Token: %v", err)
 	}
 	runs := recorder.runs(t)

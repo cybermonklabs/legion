@@ -15,6 +15,7 @@ import {
 } from "./api";
 import { expectUncovered } from "./layout";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { PHONE_WIDTH } from "./reading-pane";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { answeredPost, holdPosts, refusePosts, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -99,6 +100,33 @@ async function openThread(page: Page, commentId: string): Promise<Locator> {
 async function leaveThread(page: Page): Promise<void> {
   await threadView(page).getByRole("button", { name: "Back" }).click();
   await expect(threadView(page)).toHaveCount(0);
+}
+
+/**
+ * Sets the viewport to `size`, on the other side of the phone layout's width from where it was, and
+ * returns once the page has taken the change in. `setViewportSize` returns before that: the page
+ * reads a new width in its next rendering step, which fires the `change` event of each width query
+ * whose answer changed, oldest query first (HTML, "evaluate media queries and report changes").
+ * The query this wait makes is newer than the app's (`useMediaQuery`), so its event comes after
+ * theirs and after the microtask checkpoint that follows each of their listeners, where React
+ * renders the state they set (an update from a native `change` event is synchronous) and runs that
+ * render's effects. One page timer more is what the wait adds for anything those queue.
+ */
+async function resizeAcrossPhoneWidth(
+  page: Page,
+  size: { readonly height: number; readonly width: number }
+): Promise<void> {
+  // The phone layout's query as the app writes it (`PHONE_VIEWPORT_QUERY`, `(max-width: 767px)`).
+  const query = `(max-width: ${PHONE_WIDTH - 1}px)`;
+  // A handle on an object, not on the promise, which `evaluateHandle` would wait for.
+  const change = await page.evaluateHandle((query) => {
+    const list = window.matchMedia(query);
+    const seen = Promise.withResolvers<void>();
+    list.addEventListener("change", () => setTimeout(seen.resolve, 0), { once: true });
+    return { list, seen: seen.promise };
+  }, query);
+  await page.setViewportSize(size);
+  await change.evaluate(({ seen }) => seen);
 }
 
 /** The page's network, taken away and given back. While it is away every opening of the live
@@ -594,7 +622,11 @@ test("on a phone, a thread's own reply out when the viewport widens keeps its th
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(field).toBeDisabled();
 
-    await page.setViewportSize({ height: 900, width: 1280 });
+    // The send must still be out when the page takes in the new width: a widening it takes in with
+    // no send out closes the view, as Back does (`usePhoneThread`'s `outlived`). The three checks
+    // below hold at the phone width too, so they cannot tell whether it has, and without the wait
+    // the refusal can reach the page first.
+    await resizeAcrossPhoneWidth(page, { height: 900, width: 1280 });
     await expect(thread).toBeVisible();
     await expect(field).toHaveValue("Reply through a widening");
     await expect(back).toBeDisabled();

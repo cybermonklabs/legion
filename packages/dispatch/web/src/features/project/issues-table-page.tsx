@@ -217,7 +217,7 @@ type ToolbarPanel = "flags" | "view";
 
 /**
  * The control bar the List's controls sit in (`ControlRow`), handed each control as its props:
- * the search box, **Filters** over the three flags, with
+ * the search box, **Filter** over the three flags, with
  * **Clear filters** beside it, the chips of every narrowing that is on - the issues a link names
  * (`only=`), the flags, and every column's filter - the columns menu, and the display menu
  * carrying the grouping. The trigger's panel lists those chips at its top, the column filters
@@ -393,7 +393,6 @@ export function IssueTableToolbar({
             </>
           ),
           count: flagged.length + columned.length,
-          label: "Filters",
           onOpenChange: (open) => setOpenPanel(open ? "flags" : undefined),
           open: openPanel === "flags",
           stacked: true,
