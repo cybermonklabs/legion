@@ -2991,8 +2991,8 @@ boots the binary against `DATABASE_URL` with the command bar's model group
 (`DISPATCH_COMMAND_BAR_MODEL_*`) pointed at that model, reads `GET /api/v1/going/capability` and
 refuses anything but `{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"}}`,
 seeds a project and an issue whose own text is worth citing through the API as the identity
-header's person, asks a question of that issue over `POST /api/v1/going/requests` and prints the
-run's id and `ends_at`, then prints every frame of `GET /api/v1/going/requests/{id}/stream` as
+header's person, asks a question of that issue over `POST /api/v2/going-requests` and prints the
+run's id and `ends_at`, then prints every frame of `GET /api/v2/going-requests/{id}/stream` as
 `<elapsed ms> <event> <data>` as it arrives, so two builds' runs diff, with the first `text`
 frame's arrival on a line of its own. It ends `going-smoke: OK` only when the stream carried at
 least one `text` frame, exactly one `item` frame naming the seeded issue and exactly one terminal

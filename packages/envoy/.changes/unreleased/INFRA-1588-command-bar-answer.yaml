@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  With a command bar model configured, Ctrl-K or Cmd-K streams a read-only answer above the search hits. Stop cancels the answer, and Enter still opens the highlighted result. Answer request and stream callers now use `/api/v2/going-requests` and `/api/v2/going-requests/{id}/stream`.
+time: 2026-12-21T06:45:28Z
+custom:
+    Issue: INFRA-1588

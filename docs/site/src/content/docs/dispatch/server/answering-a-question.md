@@ -6,11 +6,12 @@ title: Answering a question
 The model the server answers with is the command bar's model group, the `DISPATCH_COMMAND_BAR_MODEL_*` settings (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)): an Anthropic Messages service, asked for no reasoning, whose calls carry cache marks.
 `GET /api/v1/going/capability` answers `{"model_configured": <bool>, "answer": {"configured": <bool>, "model": <id>}}`, naming the group's model so an operator compares deployments, and `GET /api/v2/settings/text-model` answers `{"model_configured": <bool>}` alone; neither names an endpoint or a credential.
 
-`POST /api/v1/going/requests` takes a question and the project to ask it of, records the run and answers `201` with it;
-the answer itself arrives on `GET /api/v1/going/requests/{id}/stream` as server-sent events, each frame carrying `id:` its sequence, `event:` its name (`text`, `item`, `cut`, `changed`, `none`, `replace`, `wait`, `end`, `error`) and `data:` that frame's own JSON (`packages/contracts/src/going.ts` declares the vocabulary once, for this server and for the page that reads it).
+`POST /api/v2/going-requests` takes a question, the project to ask it of, and optional page context. It records the request and returns `201`.
+`GET /api/v2/going-requests/{id}/stream` streams the answer. Each server-sent event carries `id:` for the sequence, `event:` for the frame type, and `data:` for the frame's JSON. `packages/contracts/src/going.ts` defines the frame types.
 The two are separate requests because the server wraps this keyed `POST` in its [idempotency layer](/legion/dispatch/server/keyed-writes/) and that layer holds a whole answer rather than streaming it, and because a deployment of more than one pod spreads two requests across pods:
 the run's frames are rows of `going_events`, so any pod serves any reader, and a reader that drops resumes with `Last-Event-ID` after the last sequence it saw.
 A repeat of the `POST` under one `Idempotency-Key` answers the first run's id, and its stream replays the same stored frames.
+`POST /api/v2/going-requests/{id}/cancel` stops an answer for the credential that asked it. The bar uses `stopped` when a person presses Stop and `superseded` when a new question replaces it. An answer that already ended keeps that ending.
 A run belongs to the credential that asked it, which the stream compares its reader with, so the `POST` refuses a credential that names nobody
 — the deployment's shared token, which resolves as `{}` — with `403 GOING_ASKER_NAMES_NOBODY` and records nothing:
 no reader of such a run could ever be served it.
@@ -67,6 +68,6 @@ Read these descriptions in the same checkout, or generate the reference pages fr
 A write on a context with no run appends none, so the block-index reconciliation tick, which indexes a version of more than 2,000 blocks or one with no rendering out of its request, names no run.
 A document's settlement carries no run either (`docs.Service.settleRoomWithin`), even the one an issue's close runs on the closer's context before it closes (`settleIssueBeforeClose`): it saves what the room's writers left in it, so the asks it retracts or restores and the blocks it indexes name no run.
 
-The delete of a comment or an issue message whose text a run gave its model ends that run's stream for every reader after it, as the stream route's description in `GET /api/v1` says (`goingWithdrawal`, `internal/dispatch/api/going.go`).
+Deleting a comment or an issue message whose text the run gave its model withdraws the answer for every later reader of the stream (`goingWithdrawal`, `internal/dispatch/api/going.go`).
 A read of the run's own address answers the same as the node's `frames`: the one withdrawal frame the stream writes, `error` with `ANSWER_WITHDRAWN`, at the sequence of the run's ending, or at the sequence its ending would take where the run has stored none, and none of the frames the run stored; the read writes nothing, and the two read one test of the delete (`graphstore.RunWithdrawnSQL`, `interactionFrames` in `internal/dispatch/refs/interaction_nodes.go`).
 
