@@ -177,7 +177,7 @@ func TestPrivateNamesDestinationCollectionIncludesRepositoryPairs(t *testing.T) 
 	const document = `mutation Create($reference: RepositoryReference = {owner: "example", name: "also-needed"}) {
 	  createIssue(input: {repositoryId: "R_kwDOGhWrite1", title: "example", related: $reference}) { clientMutationId }
 	}`
-	op, ok := SelectGhGraphQLOperation(document, "")
+	op, ok := selectedPrivateOperation(document, "")
 	if !ok {
 		t.Fatal("could not parse the fixture operation")
 	}

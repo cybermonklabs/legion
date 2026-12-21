@@ -48,7 +48,7 @@ func privateGraphQLRequest(sent *GhSent, stdin *string, files map[string]string)
 		if !ok {
 			return ghPrivateGraphQL{}, false
 		}
-		fields, ok = DecodeGhGraphQLJSONBody(text)
+		fields, ok = privateGraphQLJSON(text)
 		if !ok {
 			return ghPrivateGraphQL{}, false
 		}
@@ -144,7 +144,7 @@ func privateGraphQLRequest(sent *GhSent, stdin *string, files map[string]string)
 			variables = value
 		case string:
 			// A server can decode JSON carried in a variables string. Scan the decoded strings, too.
-			variables, ok = DecodeGhGraphQLJSONBody(value)
+			variables, ok = privateGraphQLJSON(value)
 			if !ok {
 				return ghPrivateGraphQL{}, false
 			}
@@ -275,9 +275,9 @@ func privateGraphQLArrayObject(fields map[string]any, name, property string) (ma
 
 const privateGraphQLDepth = 128
 
-// DecodeGhGraphQLJSONBody keeps the last value of repeated keys as GitHub's GraphQL endpoint does.
+// privateGraphQLJSON keeps the last value of repeated keys as GitHub's GraphQL endpoint does.
 // The separate text scan still checks every value sent to GitHub.
-func DecodeGhGraphQLJSONBody(text string) (map[string]any, bool) {
+func privateGraphQLJSON(text string) (map[string]any, bool) {
 	return decodeGhJSONBody(text, true)
 }
 

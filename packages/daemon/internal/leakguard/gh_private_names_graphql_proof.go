@@ -148,18 +148,17 @@ func (c *gqlCursor) directives() bool {
 	return true
 }
 
-// GhGraphQLOperation is the selected definition, with its kind and name as sent to GitHub.
-type GhGraphQLOperation struct {
-	Kind, Name      string
+type ghPrivateOperation struct {
+	kind            string
 	defs, selection gqlCursor
 	fragments       map[string]gqlCursor
 }
 
-// SelectGhGraphQLOperation identifies the operation GitHub will execute. A read may carry a
+// selectedPrivateOperation identifies the operation GitHub will execute. A read may carry a
 // mutation elsewhere in the document, but only an unambiguous operation name can select a read
 // from a multi-operation document.
-func SelectGhGraphQLOperation(source, operation string) (GhGraphQLOperation, bool) {
-	var selected GhGraphQLOperation
+func selectedPrivateOperation(source, operation string) (ghPrivateOperation, bool) {
+	var selected ghPrivateOperation
 	c := gqlCursor{rest: source}
 	c.next()
 	for c.kind != 0 {
@@ -173,46 +172,46 @@ func SelectGhGraphQLOperation(source, operation string) (GhGraphQLOperation, boo
 				if c.kind == '(' {
 					defs = c
 					if !c.group(0) {
-						return GhGraphQLOperation{}, false
+						return ghPrivateOperation{}, false
 					}
 				}
 			case "fragment":
 				name = c.name()
 				if name == "" || c.name() != "on" || c.name() == "" {
-					return GhGraphQLOperation{}, false
+					return ghPrivateOperation{}, false
 				}
 			default:
-				return GhGraphQLOperation{}, false
+				return ghPrivateOperation{}, false
 			}
 			if !c.directives() {
-				return GhGraphQLOperation{}, false
+				return ghPrivateOperation{}, false
 			}
 		}
 		if c.kind != '{' {
-			return GhGraphQLOperation{}, false
+			return ghPrivateOperation{}, false
 		}
 		set := c
 		if !c.group(0) {
-			return GhGraphQLOperation{}, false
+			return ghPrivateOperation{}, false
 		}
 		if kind == "fragment" {
 			if selected.fragments == nil {
 				selected.fragments = make(map[string]gqlCursor)
 			}
 			if _, exists := selected.fragments[name]; exists {
-				return GhGraphQLOperation{}, false
+				return ghPrivateOperation{}, false
 			}
 			selected.fragments[name] = set
 			continue
 		}
 		if operation == "" || name == operation {
-			if selected.Kind != "" {
-				return GhGraphQLOperation{}, false
+			if selected.kind != "" {
+				return ghPrivateOperation{}, false
 			}
-			selected.Kind, selected.Name, selected.defs, selected.selection = kind, name, defs, set
+			selected.kind, selected.defs, selected.selection = kind, defs, set
 		}
 	}
-	return selected, selected.Kind != ""
+	return selected, selected.kind != ""
 }
 
 // privateGraphQLTargets lists mutations for which this guard knows the input's repository-bearing
@@ -242,7 +241,7 @@ type ghPrivateDestinations struct {
 	repos []string
 }
 
-func (op GhGraphQLOperation) destinations(variables map[string]any) (ghPrivateDestinations, bool) {
+func (op ghPrivateOperation) destinations(variables map[string]any) (ghPrivateDestinations, bool) {
 	var targets ghPrivateDestinations
 	repos := make(map[string]struct{})
 	ids := make(map[string]struct{})
@@ -286,7 +285,7 @@ func (op GhGraphQLOperation) destinations(variables map[string]any) (ghPrivateDe
 	return targets, true
 }
 
-func (op GhGraphQLOperation) visitFields(variables map[string]any, visit func(string, map[string]any) bool) bool {
+func (op ghPrivateOperation) visitFields(variables map[string]any, visit func(string, map[string]any) bool) bool {
 	c := op.defs
 	if c.take('(') {
 		for !c.take(')') {

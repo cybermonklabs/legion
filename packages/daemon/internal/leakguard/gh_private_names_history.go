@@ -146,7 +146,7 @@ func privateNamesHistoryContent(api *GhAPIRequest, stdin *string, files map[stri
 	return []Record{{Label: "the gh call's decoded history content", Text: decoded}}, nil
 }
 
-func (op GhGraphQLOperation) commitAdditions(variables map[string]any, unprovenVariables bool) ([]Record, error) {
+func (op ghPrivateOperation) commitAdditions(variables map[string]any, unprovenVariables bool) ([]Record, error) {
 	var records []Record
 	ok := op.visitFields(variables, func(field string, args map[string]any) bool {
 		if field != ghCreateCommitOnBranch {
