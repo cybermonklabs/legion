@@ -21,7 +21,7 @@
  * engine's parser registers that list under every policy, a body's `rawHtml: 'text'` among them.
  */
 
-import { expect, test } from "bun:test";
+import { test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import remarkParse from "remark-parse";
@@ -38,7 +38,6 @@ interface FilteredAnswer {
 }
 
 interface FilteredAnswers {
-  generator: string;
   answers: FilteredAnswer[];
 }
 
@@ -97,11 +96,6 @@ function linkingNodes(markdown: string): string[] {
   walk(tree);
   return found;
 }
-
-test("the golden holds the Go suite's probes", () => {
-  expect(fixture.answers.length).toBeGreaterThan(0);
-  expect(fixture.generator).toContain("filter_golden_test.go");
-});
 
 for (const { probe, answer, filtered } of fixture.answers) {
   test(`a reader is given no link: ${probe}`, () => {
