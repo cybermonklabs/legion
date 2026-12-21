@@ -194,12 +194,11 @@ daemon_go_modules() {
 }
 # daemon_go_nats_copy <file>: builds at <file>, a path that ends in /nats-server, the nats-server
 # of the tested tree's packages/envoy/go.mod and go.sum (nats_tree) with lib/daemon-go-job-run.sh's
-# daemon_go_nats_build, in a shell of its own so the runner's functions stay out of this one, and
-# with no cgo.
+# daemon_go_nats_build, in a shell of its own so the runner's functions stay out of this one.
 # shellcheck disable=SC2329 # run by daemon_go_shared
 daemon_go_nats_copy() {
   [ "${1##*/}" = nats-server ] || return 1
-  (cd "$nats_tree" && CGO_ENABLED=0 bash -c '. "$1" && daemon_go_nats_build "$2"' _ "$here/lib/daemon-go-job-run.sh" "${1%/*}")
+  (cd "$nats_tree" && bash -c '. "$1" && daemon_go_nats_build "$2"' _ "$here/lib/daemon-go-job-run.sh" "${1%/*}")
 }
 if [ "$dry" = false ]; then
   # The run pack carries the history this checkout holds, and the Job's checkout has no shallow
@@ -238,18 +237,23 @@ if [ "$dry" = false ]; then
   prepush_strace=$(jq -cn --arg object "$input/prepush-strace" --arg generation "$strace_gen" --arg sha256 "$strace_sha" --arg inputs "$strace_inputs" \
     '{object:$object,generation:$generation,sha256:$sha256,inputs:$inputs}')
   # The Job's nats-server is the build of the nats-server the tested tree's packages/envoy/go.mod
-  # names, made here by lib/daemon-go-job-run.sh's daemon_go_nats_build, which the Job runs itself
-  # where it has no copy. The client runs on x86_64 Linux, as the build nodes do, and builds with no
-  # cgo, so the binary runs on the worker image whatever its C library. The bucket keeps one copy
-  # per build: the key hashes the build function's text and that go.mod and go.sum.
+  # names, made here by daemon_go_nats_copy with lib/daemon-go-job-run.sh's daemon_go_nats_build,
+  # which the Job runs itself where it has no copy. The client runs on x86_64 Linux, as the build
+  # nodes do, and the build uses no cgo, so the binary runs on the worker image whatever its C
+  # library. The bucket keeps one copy per build, and the key hashes all that shapes it: the text
+  # of the two functions, the Go release the build selects in that tree (`go env GOVERSION` there
+  # with no workspace, as the build runs, so go.mod's toolchain line and this machine's Go both
+  # count), and that go.mod and go.sum.
   if [ "$nats" = true ]; then
     [ "$(uname -m)" = x86_64 ] || refuse "the build nodes are x86_64, and this $(uname -m) machine would build another nats-server"
     nats_tree=$work/nats-tree
     GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$nats_tree/" -- packages/envoy/go.mod packages/envoy/go.sum ||
       refuse 'the tree the Job tests holds no packages/envoy/go.mod and go.sum to build its nats-server from'
-    nats_recipe=$(bash -c '. "$1" && declare -f daemon_go_nats_build' _ "$here/lib/daemon-go-job-run.sh") ||
+    nats_recipe=$({ declare -f daemon_go_nats_copy; bash -c '. "$1" && declare -f daemon_go_nats_build' _ "$here/lib/daemon-go-job-run.sh"; }) ||
       refuse "lib/daemon-go-job-run.sh defines no daemon_go_nats_build"
-    nats_key=$({ printf '%s\n' "$nats_recipe"; cat "$nats_tree/packages/envoy/go.mod" "$nats_tree/packages/envoy/go.sum"; } | sha256sum | cut -d ' ' -f1)
+    nats_go=$(GOWORK=off go -C "$nats_tree/packages/envoy" env GOVERSION) ||
+      refuse "go could not name the Go release that builds nats-server from the tested tree's packages/envoy/go.mod (go's error is above)"
+    nats_key=$({ printf '%s\n%s\n' "$nats_recipe" "$nats_go"; cat "$nats_tree/packages/envoy/go.mod" "$nats_tree/packages/envoy/go.sum"; } | sha256sum | cut -d ' ' -f1)
     nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_key/nats-server"
     nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" daemon_go_nats_copy) ||
       refuse "no copy of nats-server at $nats_object"

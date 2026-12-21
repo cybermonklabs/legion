@@ -938,26 +938,6 @@ test("a history walk limited to a path reads no object from GitHub", () => {
   expect(walked.stdout.toString().trim().split("\n")).toEqual([v2, v1]);
 });
 
-/** The key the client keeps its build of the Job's nats-server under in `repo`: the text bash
- *  prints of the runner's daemon_go_nats_build, then the tested tree's packages/envoy/go.mod and
- *  go.sum, as the client hashes them. */
-function natsCopyKey(repo: string, goMod: string, goSum: string): string {
-  const recipe = Bun.spawnSync(
-    [
-      "bash",
-      "-c",
-      '. "$1" && declare -f daemon_go_nats_build',
-      "_",
-      join(repo, "scripts/e2e/lib/daemon-go-job-run.sh"),
-    ],
-    { stdout: "pipe", stderr: "pipe" }
-  );
-  if (recipe.exitCode !== 0) throw new Error(`declare -f: ${recipe.stderr.toString()}`);
-  return new Bun.CryptoHasher("sha256")
-    .update(`${recipe.stdout.toString().replace(/\n+$/, "")}\n${goMod}${goSum}`)
-    .digest("hex");
-}
-
 /** The client's arguments for one step of packages/daemon with NATS on, its output at `out`. */
 function natsClientArgs(out: string): string[] {
   return [
@@ -974,19 +954,20 @@ function natsClientArgs(out: string): string[] {
   ];
 }
 
-// The copy's key is read from the tree the Job tests, so a go.mod the checkout changed and did not
-// commit moves no key.
-test("the client keys its nats-server copy by the build and the tested tree's packages/envoy go.mod and go.sum, and names that copy in the Job's configuration", () => {
-  const dir = scratch();
-  const repo = checkout(dir);
-  writeFileSync(join(repo, "packages/envoy/go.mod"), `${fixtureEnvoyMod}// not committed\n`);
-  const key = natsCopyKey(repo, fixtureEnvoyMod, fixtureEnvoySum);
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const calls = join(dir, "calls");
-  writeFileSync(join(bin, "go"), `#!/bin/sh\nprintf 'go %s\\n' "$*" >> "$CALLS"\nexit 1\n`, {
-    mode: 0o755,
-  });
+/** Runs the client of `repo` with NATS on, in a directory of its own under `dir`, up to its read of
+ *  the nats-server copy, which the fixture bucket holds, and stops it where the run pack's upload
+ *  fails. Its go is natsBuild's, with `release` as the Go release `go env GOVERSION` names, and the
+ *  caller's GOWORK is auto. Returns the key in the copy's object name, the configuration the run
+ *  wrote, and the directory natsBuild keeps its record in. */
+function natsCopyRun(dir: string, repo: string, release: string) {
+  const run = join(dir, `copy-run-${readdirSync(dir).filter((name) => name.startsWith("copy-run-")).length}`);
+  const bin = join(run, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash\n${natsBuild(run, { version: "v2.15.4" })}\necho "the stand-in answers no go $*" >&2\nexit 2\n`,
+    { mode: 0o755 }
+  );
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash
@@ -999,67 +980,150 @@ ${straceAnswers}
 `,
     { mode: 0o755 }
   );
-  const result = client(repo, natsClientArgs(join(dir, "out")), {
+  const calls = join(run, "calls");
+  const result = client(repo, natsClientArgs(join(run, "out")), {
     LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
     CALLS: calls,
+    GO_RELEASE: release,
+    GOWORK: "auto",
     PATH: `${bin}:${process.env.PATH}`,
   });
-  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toMatchObject({ code: 3 });
-  const made = readFileSync(calls, "utf8").split("\n");
-  const described = made.filter((line) => line.includes("/nats-server/"));
-  expect(described).toHaveLength(1);
-  expect(described[0]).toContain(`objects describe gs://`);
-  expect(described[0]).toContain(`/nats-server/${key}/nats-server `);
-  expect(made.filter((line) => line.startsWith("go "))).toEqual([]);
-  const config = JSON.parse(readFileSync(join(dir, "out/config.json"), "utf8"));
-  expect(config.nats_server).toMatchObject({ generation: "7", sha256: "c".repeat(64) });
-  expect(config.nats_server.object).toEndWith(`/nats-server/${key}/nats-server`);
-});
+  if (result.exitCode !== 3) {
+    throw new Error(`the client ended ${result.exitCode}, not at the run pack's upload:\n${result.stderr}`);
+  }
+  const read = readFileSync(calls, "utf8")
+    .split("\n")
+    .filter((line) => line.includes("/nats-server/"));
+  const key =
+    read.length === 1
+      ? /objects describe gs:\/\/\S+\/nats-server\/([0-9a-f]{64})\/nats-server /.exec(read[0])?.[1]
+      : undefined;
+  if (!key) throw new Error(`the client read no one nats-server copy:\n${read.join("\n")}`);
+  return {
+    key,
+    config: JSON.parse(readFileSync(join(run, "out/config.json"), "utf8")),
+    record: join(run, "nats-build"),
+  };
+}
 
-/** A `go` stand-in for the client's build of the Job's nats-server: `go mod edit -json` prints the
- *  fixture go.mod's require, `go version -m` the build information of the release, and the build
- *  records its environment and the go.mod it read in BUILD_RECORD, then fails where BUILD_FAILS is
- *  set and writes a stand-in server at its -o path otherwise. */
-const natsClientGo = `#!/bin/bash
-case "$1 $2" in
-  "mod edit")
-    echo '{"Module":{"Path":"example.test/envoy"},"Require":[{"Path":"github.com/nats-io/nats-server/v2","Version":"v2.15.4"}]}'
-    exit 0;;
-  "version -m")
-    printf '%s: go1.27.3\\n\\tmod\\tgithub.com/nats-io/nats-server/v2\\tv2.15.4\\th1:release=\\n' "$3"
-    exit 0;;
-esac
-if [ "$1" = -C ] && [ "$3" = build ]; then
-  out='' modfile=''
-  while [ "$#" -gt 0 ]; do
-    case $1 in -o) out=$2; shift ;; -modfile=*) modfile=\${1#-modfile=} ;; esac
-    shift
-  done
-  printf 'CGO_ENABLED=%s GOWORK=%s GOFLAGS=%s\\n' "\${CGO_ENABLED-unset}" "\${GOWORK-unset}" "\${GOFLAGS-unset}" > "$BUILD_RECORD"
-  cat "$modfile" >> "$BUILD_RECORD"
-  if [ -n "\${BUILD_FAILS-}" ]; then echo 'go: the fixture build fails' >&2; exit 1; fi
-  printf '#!/bin/sh\\necho "nats-server: v2.15.4"\\n' > "$out"
-  chmod +x "$out"
-  exit 0
-fi
-echo "the stand-in answers no go $*" >&2
-exit 2
-`;
+/** Runs `measure` with the first `from` in `file` replaced by `to`, and puts the file back after. */
+function withEdit<T>(file: string, from: string, to: string, measure: () => T): T {
+  const text = readFileSync(file, "utf8");
+  if (!text.includes(from)) throw new Error(`${file} holds no ${JSON.stringify(from)}`);
+  writeFileSync(file, text.replace(from, to));
+  try {
+    return measure();
+  } finally {
+    writeFileSync(file, text);
+  }
+}
 
-/** Runs the client with NATS on where the bucket holds no copy of the nats-server: gcloud records
- *  each call in CALLS, answers the first read of the copy as absent and a read after an upload with
- *  the uploaded file's digest, keeps the uploaded file, and fails the run pack's upload, so the run
- *  ends once config.json is written. The caller's CGO_ENABLED, GOWORK and GOFLAGS are other values
- *  than the build's, so the build's own show in what it records. */
+/** Runs `measure` at a commit of `repo` whose `path` holds `body`, then commits `path` as it was. */
+function withCommitted<T>(repo: string, path: string, body: string, measure: () => T): T {
+  const text = readFileSync(join(repo, path), "utf8");
+  const commit = (content: string, message: string) => {
+    writeFileSync(join(repo, path), content);
+    fixtureGit(repo, ["add", path]);
+    fixtureGit(repo, ["commit", "-qm", message]);
+  };
+  commit(body, `${path} moved`);
+  try {
+    return measure();
+  } finally {
+    commit(text, `${path} back`);
+  }
+}
+
+// Each thing that shapes the client's build of the Job's nats-server is in the copy's key: the text
+// of the client's daemon_go_nats_copy and of the runner's daemon_go_nats_build, the Go release that
+// build selects, and the tested tree's packages/envoy go.mod and go.sum. A change to any of them
+// names another copy. A run that changes none of them names the same copy, and so does one that
+// changes go.mod only in the working tree, which the Job does not test.
+test("the key of the client's nats-server copy moves with each thing that shapes the copy's build, and with nothing else", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const runner = join(repo, "scripts/e2e/lib/daemon-go-job-run.sh");
+  const wrapper = join(repo, "scripts/e2e/daemon-go-job.sh");
+  const keyAt = (release = "go1.27.3") => natsCopyRun(dir, repo, release).key;
+  const first = natsCopyRun(dir, repo, "go1.27.3");
+  const keys = {
+    "the Go release": keyAt("go1.27.4"),
+    "daemon_go_nats_build's text": withEdit(
+      runner,
+      "daemon_go_nats_build() {\n",
+      "daemon_go_nats_build() {\n  : another build\n",
+      () => keyAt()
+    ),
+    "daemon_go_nats_copy's text": withEdit(
+      wrapper,
+      "daemon_go_nats_copy() {\n",
+      "daemon_go_nats_copy() {\n  : another wrapper\n",
+      () => keyAt()
+    ),
+    "the tested go.mod": withCommitted(
+      repo,
+      "packages/envoy/go.mod",
+      `${fixtureEnvoyMod}require example.test/other v1.0.0\n`,
+      () => keyAt()
+    ),
+    "the tested go.sum": withCommitted(
+      repo,
+      "packages/envoy/go.sum",
+      `${fixtureEnvoySum}example.test/other v1.0.0/go.mod h1:other=\n`,
+      () => keyAt()
+    ),
+    "go.mod in the working tree alone": withEdit(
+      join(repo, "packages/envoy/go.mod"),
+      fixtureEnvoyMod,
+      `${fixtureEnvoyMod}// not committed\n`,
+      () => keyAt()
+    ),
+    nothing: keyAt(),
+  };
+  expect(
+    Object.fromEntries(Object.entries(keys).map(([what, key]) => [what, key === first.key]))
+  ).toEqual({
+    "the Go release": false,
+    "daemon_go_nats_build's text": false,
+    "daemon_go_nats_copy's text": false,
+    "the tested go.mod": false,
+    "the tested go.sum": false,
+    "go.mod in the working tree alone": true,
+    nothing: true,
+  });
+  // The run names the copy it read in the Job's configuration and builds none. It reads the Go
+  // release where the build selects it: in the tested tree's packages/envoy, with no workspace.
+  expect(first.config.nats_server).toEqual({
+    object: expect.stringMatching(new RegExp(`/nats-server/${first.key}/nats-server$`)),
+    generation: "7",
+    sha256: "c".repeat(64),
+  });
+  expect(existsSync(join(first.record, "args"))).toBe(false);
+  const releaseReads = join(first.record, "release-reads");
+  expect(existsSync(releaseReads) ? readFileSync(releaseReads, "utf8") : "").toMatch(
+    /^\/\S+\/nats-tree\/packages\/envoy GOWORK=off\n$/
+  );
+}, 120_000);
+
+/** Runs the client with NATS on where the bucket holds no copy of the nats-server: its go is
+ *  natsBuild's, which keeps its record in `dir`/nats-build and fails the build where `buildFails`;
+ *  gcloud records each call in CALLS, answers the first read of the copy as absent and a read
+ *  after an upload with the uploaded file's digest, keeps the uploaded file, and fails the run
+ *  pack's upload, so the run ends once config.json is written. The caller's CGO_ENABLED, GOWORK
+ *  and GOFLAGS are other values than the build's, so the build's own show in what it records. */
 function runNatsBuildClient(buildFails: boolean) {
   const dir = scratch();
   const repo = checkout(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
   const calls = join(dir, "calls");
-  const record = join(dir, "build-record");
   const uploaded = join(dir, "uploaded-nats-server");
-  writeFileSync(join(bin, "go"), natsClientGo, { mode: 0o755 });
+  const fails = `if [ "$1" = -C ] && [ "$3" = build ]; then echo 'go: the fixture build fails' >&2; exit 1; fi\n`;
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash\n${buildFails ? fails : ""}${natsBuild(dir, { version: "v2.15.4" })}\necho "the stand-in answers no go $*" >&2\nexit 2\n`,
+    { mode: 0o755 }
+  );
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash
@@ -1079,34 +1143,35 @@ ${straceAnswers}
   const result = client(repo, natsClientArgs(join(dir, "out")), {
     LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
     CALLS: calls,
-    BUILD_RECORD: record,
     UPLOADED: uploaded,
-    ...(buildFails ? { BUILD_FAILS: "1" } : {}),
     CGO_ENABLED: "1",
     GOWORK: "auto",
     GOFLAGS: "-mod=readonly",
     PATH: `${bin}:${process.env.PATH}`,
   });
-  return { dir, repo, result, calls, record, uploaded };
+  return { dir, result, calls, record: join(dir, "nats-build"), uploaded };
 }
 
 test("the client builds the nats-server the tested tree's packages/envoy/go.mod names where the bucket holds no copy, with no cgo, and uploads it under its key", () => {
-  const { dir, repo, result, calls, record, uploaded } = runNatsBuildClient(false);
+  const { dir, result, calls, record, uploaded } = runNatsBuildClient(false);
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toMatchObject({ code: 3 });
-  expect(readFileSync(record, "utf8")).toBe(
-    `CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod\n${fixtureEnvoyMod}`
+  expect(readFileSync(join(record, "env"), "utf8")).toBe(
+    "CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod\n"
   );
-  const key = natsCopyKey(repo, fixtureEnvoyMod, fixtureEnvoySum);
+  expect(readFileSync(join(record, "go.mod"), "utf8")).toBe(fixtureEnvoyMod);
   const digest = new Bun.CryptoHasher("sha256").update(readFileSync(uploaded)).digest("hex");
-  const uploads = readFileSync(calls, "utf8")
-    .split("\n")
-    .filter((line) => line.includes("storage cp") && line.includes("/nats-server/"));
+  const made = readFileSync(calls, "utf8").split("\n");
+  const uploads = made.filter((line) => line.includes("storage cp") && line.includes("/nats-server/"));
   expect(uploads).toHaveLength(1);
   expect(uploads[0]).toContain(`--if-generation-match=0 --custom-metadata=sha256=${digest} `);
-  expect(uploads[0]).toEndWith(`/nats-server/${key}/nats-server`);
+  const object = uploads[0].split(" ").at(-1) ?? "";
+  expect(object).toMatch(/\/nats-server\/[0-9a-f]{64}\/nats-server$/);
+  // The two reads of the copy, before the build and after the upload, name the object it uploaded.
+  const read = made.filter((line) => line.includes("objects describe") && line.includes("/nats-server/"));
+  expect(read).toHaveLength(2);
+  expect(read.every((line) => line.includes(`${object} `))).toBe(true);
   const config = JSON.parse(readFileSync(join(dir, "out/config.json"), "utf8"));
-  expect(config.nats_server).toMatchObject({ generation: "7", sha256: digest });
-  expect(config.nats_server.object).toEndWith(`/nats-server/${key}/nats-server`);
+  expect(config.nats_server).toEqual({ object, generation: "7", sha256: digest });
   expect(result.stderr.toString()).toContain(
     "nats-server: v2.15.4, built from packages/envoy/go.mod: github.com/nats-io/nats-server/v2 v2.15.4\n"
   );
@@ -2497,13 +2562,15 @@ function envoyCheckout(dir: string, pin: NatsPin) {
  * sets <module>'s require in <file> to <version>, adding one where <file> has none; each writes its
  * arguments as a line of edits.
  * `go -C <module> build -modfile=<file> -o <path> <package>` writes its arguments to args, its
- * GOWORK and GOFLAGS to env, the path -modfile names to modfile, that file and the go.sum beside
- * it, as the build found them, to go.mod and go.sum, and the version that file requires
- * nats-server at to version. It then adds a line to each file, as -mod=mod adds a requirement and
- * its sum, and writes at <path> a stand-in server. The server answers --version with the version
- * the build read; started, it writes its own path to started and prints the lines the runner reads
- * its readiness and ports from. `go version -m <path>` prints the build information Go records in a
- * server built from that version, replaced as `pin` says.
+ * CGO_ENABLED, GOWORK and GOFLAGS to env, the path -modfile names to modfile, that file and the
+ * go.sum beside it, as the build found them, to go.mod and go.sum, and the version that file
+ * requires nats-server at to version. It then adds a line to each file, as -mod=mod adds a
+ * requirement and its sum, and writes at <path> a stand-in server. The server answers --version
+ * with the version the build read; started, it writes its own path to started and prints the lines
+ * the runner reads its readiness and ports from. `go version -m <path>` prints the build
+ * information Go records in a server built from that version, replaced as `pin` says.
+ * `go -C <dir> env GOVERSION` prints GO_RELEASE, go1.27.3 where it is unset, and adds
+ * `<dir> GOWORK=<GOWORK>` to release-reads.
  */
 function natsBuild(dir: string, pin: NatsPin): string {
   const record = join(dir, "nats-build");
@@ -2533,7 +2600,11 @@ exec sleep 30
       "",
     ].join("\n")
   );
-  return `if [ "\${1-}" = version ] && [ "\${2-}" = -m ]; then printf '%s: go1.27.3\\n' "$3"; sed "s/@VERSION@/$(cat ${at("version")})/" ${at("build-info")}; exit 0; fi
+  return `if [ "\${1-}" = -C ] && [ "\${3-}" = env ] && [ "\${4-}" = GOVERSION ] && [ "$#" -eq 4 ]; then
+  printf '%s GOWORK=%s\\n' "$2" "\${GOWORK-unset}" >> ${at("release-reads")}
+  printf '%s\\n' "\${GO_RELEASE:-go1.27.3}"; exit 0
+fi
+if [ "\${1-}" = version ] && [ "\${2-}" = -m ]; then printf '%s: go1.27.3\\n' "$3"; sed "s/@VERSION@/$(cat ${at("version")})/" ${at("build-info")}; exit 0; fi
 if [ "\${1-}" = mod ] && [ "\${2-}" = edit ] && [ "$#" -eq 4 ]; then
   printf '%s\\n' "$*" >> ${at("edits")}
   case $3 in
@@ -2556,7 +2627,7 @@ if [ "\${1-}" = mod ] && [ "\${2-}" = edit ] && [ "$#" -eq 4 ]; then
 fi
 if [ "\${1-}" = -C ] && [ "\${3-}" = build ]; then
   printf '%s\\n' "$*" > ${at("args")}
-  printf 'GOWORK=%s GOFLAGS=%s\\n' "\${GOWORK-unset}" "\${GOFLAGS-unset}" > ${at("env")}
+  printf 'CGO_ENABLED=%s GOWORK=%s GOFLAGS=%s\\n' "\${CGO_ENABLED-unset}" "\${GOWORK-unset}" "\${GOFLAGS-unset}" > ${at("env")}
   out='' modfile=''
   while [ "$#" -gt 0 ]; do
     case $1 in -o) out=$2; shift ;; -modfile=*) modfile=\${1#-modfile=} ;; esac
@@ -2942,7 +3013,9 @@ test("the runner builds the nats-server packages/envoy/go.mod names from a copy 
   expect(readFileSync(join(record, "args"), "utf8")).toBe(
     `-C packages/envoy build -modfile=${modfile} -o ${server} github.com/nats-io/nats-server/v2\n`
   );
-  expect(readFileSync(join(record, "env"), "utf8")).toBe("GOWORK=off GOFLAGS=-mod=mod\n");
+  expect(readFileSync(join(record, "env"), "utf8")).toBe(
+    "CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod\n"
+  );
   // The build read a copy of the module's two files, outside the checkout, which the runner
   // removed after the build.
   expect(modfile.startsWith(`${ref}/`)).toBe(false);

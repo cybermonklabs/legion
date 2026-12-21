@@ -68,9 +68,11 @@ daemon_go_nats_server() {
 # copy (GOFLAGS=-mod=mod), because the go.sum of a REF whose go.mod does not name nats-server as a
 # tool need not hold the sum of every module the server's command imports; the checkout's own
 # files stay as they are. GOWORK=off, which -modfile needs, also keeps go.work's other modules out
-# of the build. Where the build succeeds, it prints one line: the binary's --version, the module
-# and version `go version -m` reads in it, and the require it raised where it raised one. Where it
-# fails, the build's output and a line saying so go to standard error.
+# of the build. The build uses no cgo (CGO_ENABLED=0), so the binary runs on the worker image
+# whatever its C library, and the client's copy and a node's own build are the same build. Where
+# the build succeeds, it prints one line: the binary's --version, the module and version
+# `go version -m` reads in it, and the require it raised where it raised one. Where it fails, the
+# build's output and a line saying so go to standard error.
 daemon_go_nats_build() {
   local dir=$1 module=github.com/nats-io/nats-server/v2 stock=v2.15.4 copy older='' said='' status=0 version built from
   case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
@@ -89,7 +91,7 @@ daemon_go_nats_build() {
       | ([.Require[]? | select(.Path == $module) | .Version] | first // "none")
       | select(if . == "none" then true else release < ($stock | release) end)') &&
     { [ -z "$older" ] || go mod edit -require="$module@$stock" "$copy/go.mod"; } &&
-    said=$(GOWORK=off GOFLAGS=-mod=mod go -C packages/envoy build -modfile="$copy/go.mod" \
+    said=$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod go -C packages/envoy build -modfile="$copy/go.mod" \
       -o "$dir/nats-server" "$module" 2>&1) ||
     status=$?
   rm -rf "$copy"
