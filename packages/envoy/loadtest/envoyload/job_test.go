@@ -207,7 +207,7 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 	if _, ok := pod["runtimeClassName"]; ok {
 		t.Error("the pod names a runtimeClassName")
 	}
-	if sel := pod["nodeSelector"]; !reflect.DeepEqual(sel, map[string]any{"cloud.google.com/compute-class": "build-nosandbox-c4d"}) {
+	if sel := pod["nodeSelector"]; !reflect.DeepEqual(sel, map[string]any{"cloud.google.com/compute-class": "build-timing-c4d"}) {
 		t.Errorf("nodeSelector %v", sel)
 	}
 	for _, v := range pod["volumes"].([]any) {

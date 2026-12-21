@@ -2134,3 +2134,49 @@ func TestTheJudgeAcceptsOnlyRegisteredControlExits(t *testing.T) {
 		})
 	}
 }
+
+// The judge takes a native run's record only where its launcher's admission record shows the run's
+// Job on a C4D node: it refuses one whose Job's node has another machine type, naming the node and
+// its machine type, and one that holds no admission, whatever the clauses read. A listener run's
+// record, which holds no admission, is judged as before.
+func TestTheJudgeRefusesANativeRecordOfANodeOutsideC4D(t *testing.T) {
+	t.Parallel()
+	const check = "h-v-job"
+	m, _ := CheckClauseManifest(check)
+	reg := newJudgeRegistry()
+	reg.addCheck(check, SideA, passingJudge(m, SideA, "", ClausePass))
+	admission := func(machine string) jobj {
+		return jobj{"submitted_at": jt(0), "bound_s": 1800, "read_at": jt(3 * time.Minute), "within_bound": true, "jobs": []any{jobj{
+			"name": "envoy-harness-" + judgeTestRun + "-abcde", "role": "driver", "created_at": jt(0), "admitted_at": jt(time.Second),
+			"ready_at": jt(2 * time.Minute), "pod": "envoy-harness-" + judgeTestRun + "-abcde-xyz", "node": "gk3-timing-node-1", "zone": "us-west1-b",
+			"compute_class": "build-timing-c4d", "machine_type": machine}}}
+	}
+	native := func(admission any) jobj {
+		rec := judgeBase(check)
+		rec["run"].(jobj)["effective"] = jobj{"driver": DriverNative}
+		rec["cluster"] = jobj{"native_jobs": jobj{"admission": admission}}
+		return rec
+	}
+	for _, row := range []struct {
+		name    string
+		record  jobj
+		refusal string
+	}{
+		{"a native run on a C4D node", native(admission("c4d-highmem-96-lssd")), ""},
+		{"a listener run", judgeBase(check), ""},
+		{"a native run on an N4D node", native(admission("n4d-highmem-48")),
+			`envoy-harness-` + judgeTestRun + `-abcde's pod's node "gk3-timing-node-1" has machine type "n4d-highmem-48": a timing run measures only on C4D`},
+		{"a native run with no admission", native(nil), "no admission"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			report, err := reg.judge(context.Background(), check, judgeRecordOf(t, row.record), JudgeOptions{})
+			if row.refusal == "" && (err != nil || !report.Passed) {
+				t.Errorf("the record reads %s (%v, %s), want a pass", report.Status, err, report.Error)
+			}
+			if row.refusal != "" && (err == nil || !strings.Contains(err.Error(), row.refusal) || report.Passed) {
+				t.Errorf("the judge answers %v and passed %t, want a refusal naming %q", err, report.Passed, row.refusal)
+			}
+		})
+	}
+}

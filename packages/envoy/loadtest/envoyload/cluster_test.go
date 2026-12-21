@@ -257,8 +257,9 @@ func TestTheRouteGateHoldsEachLinksMedianToProductionsReading(t *testing.T) {
 // fails: the route delay with production's reading of it, the pod, and
 // whether the run was gate-only, with production's reading as the launcher wrote it, null where it
 // wrote none, and the launcher's admission of the pod, with its node's class and machine type,
-// null where it wrote none. The gate refuses a run with no reading of production, and one whose
-// NATS version is not the one production serves, naming both versions.
+// null where it wrote none, which fails the record's end, since no machine type shows the run
+// measured on C4D. The gate refuses a run with no reading of production, and one whose NATS
+// version is not the one production serves, naming both versions.
 func TestANativeRecordHoldsItsReadingsWhenTheGateFails(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -268,11 +269,12 @@ func TestANativeRecordHoldsItsReadingsWhenTheGateFails(t *testing.T) {
 		Settings: NativeSettings{MailboxesMaxBytes: 1000000000, NotificationsMaxBytes: 2000000000}}},
 		opts: WorkloadRuntimeOptions{ClusterFolder: store}, nativePod: pod}
 	w.startNativeCluster()
-	finish := func() (map[string]any, NativeJobsRecord) {
+	finish := func(wantFailure string) (map[string]any, NativeJobsRecord) {
 		t.Helper()
 		var load LoadSections
-		if failures := w.finishNativeRecord(ctx, &load); len(failures) != 0 {
-			t.Fatalf("the record's end fails %v", failures)
+		failures := w.finishNativeRecord(ctx, &load)
+		if wantFailure == "" && len(failures) != 0 || wantFailure != "" && (len(failures) != 1 || !strings.Contains(failures[0].Detail, wantFailure)) {
+			t.Fatalf("the record's end fails %v, want one failure naming %q, or none where that is empty", failures, wantFailure)
 		}
 		var cluster map[string]any
 		if err := json.Unmarshal(load.Cluster, &cluster); err != nil || cluster == nil {
@@ -299,7 +301,7 @@ func TestANativeRecordHoldsItsReadingsWhenTheGateFails(t *testing.T) {
 	if err := w.readNativeProduction(ctx); err == nil || !strings.Contains(err.Error(), "production") {
 		t.Errorf("a gate with no reading of production answers %v, want a refusal naming it", err)
 	}
-	_, got := finish()
+	_, got := finish("no admission")
 	if got.Production != nil || got.Admission != nil || got.Pod != pod || !got.GateOnly || got.ProductionRouteRTT == nil ||
 		len(got.ProductionRouteRTT.Links) != 6 || got.ProductionRouteRTT.Servers["nats-2"] != "envoy-nats-2" || got.ProductionRouteRTT.Query != nativeTestRouteRTT.Query {
 		t.Errorf("the record of a run with no reading of production is %s", workloadRaw(got))
@@ -319,15 +321,15 @@ func TestANativeRecordHoldsItsReadingsWhenTheGateFails(t *testing.T) {
 	submitted := production.ReadAt.Add(time.Second)
 	admission := AdmissionRecord{SubmittedAt: submitted, BoundS: 1800, ReadAt: submitted.Add(3 * time.Minute), WithinBound: true,
 		Jobs: []JobAdmission{{Name: pod.Job, Role: "driver", CreatedAt: new(submitted), AdmittedAt: new(submitted.Add(time.Second)),
-			ReadyAt: new(submitted.Add(2 * time.Minute)), Pod: pod.Name, Node: pod.Node, Zone: "us-west1-b", ComputeClass: "build-nosandbox-c4d", MachineType: "c4d-highmem-32"}}}
+			ReadyAt: new(submitted.Add(2 * time.Minute)), Pod: pod.Name, Node: pod.Node, Zone: "us-west1-b", ComputeClass: "build-timing-c4d", MachineType: "c4d-highmem-96-lssd"}}}
 	if _, err := store.InsertOnce(ctx, admissionObject, "application/json", workloadRaw(admission)); err != nil {
 		t.Fatal(err)
 	}
-	cluster, got := finish()
+	cluster, got := finish("")
 	if p := got.Production; p == nil || len(p.NATS) != 3 || p.NATS[2].Version != "2.15.4" {
 		t.Errorf("the record's production reading is %+v, want the launcher's", p)
 	}
-	if a := got.Admission; a == nil || len(a.Jobs) != 1 || a.Jobs[0].MachineType != "c4d-highmem-32" || a.Jobs[0].ComputeClass != "build-nosandbox-c4d" || !a.Jobs[0].ReadyAt.Equal(submitted.Add(2*time.Minute)) {
+	if a := got.Admission; a == nil || len(a.Jobs) != 1 || a.Jobs[0].MachineType != "c4d-highmem-96-lssd" || a.Jobs[0].ComputeClass != "build-timing-c4d" || !a.Jobs[0].ReadyAt.Equal(submitted.Add(2*time.Minute)) {
 		t.Errorf("the record's admission is %s, want the launcher's with the node's class and machine type", workloadRaw(a))
 	}
 	if _, ok := cluster["servers"]; !ok {
@@ -340,5 +342,51 @@ func TestANativeRecordHoldsItsReadingsWhenTheGateFails(t *testing.T) {
 	w.native.run.NATSVersion = "2.15.4"
 	if err := w.readNativeProduction(ctx); err != nil {
 		t.Errorf("a run of production's version is refused: %v", err)
+	}
+}
+
+// A native run's record is a timing measurement only where the launcher's admission record shows
+// the run's Job on a C4D node: the end of a record whose Job's node has another machine type fails,
+// naming the node and its machine type, and the record still holds the admission as written.
+func TestANativeRecordOfANodeOutsideC4DFailsItsEnd(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	pod := NativePod{Name: "envoy-harness-run-1-abcde-xyz12", UID: "uid-1", Node: "gk3-node-1", Job: "envoy-harness-run-1-abcde"}
+	for _, row := range []struct{ name, machine, wantFailure string }{
+		{"a C4D node", "c4d-highmem-96-lssd", ""},
+		{"an N4D node", "n4d-highmem-48", `envoy-harness-run-1-abcde's pod's node "gk3-node-1" has machine type "n4d-highmem-48": a timing run measures only on C4D`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			store := newMemoryStore()
+			submitted := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+			admission := AdmissionRecord{SubmittedAt: submitted, BoundS: 1800, ReadAt: submitted.Add(3 * time.Minute), WithinBound: true,
+				Jobs: []JobAdmission{{Name: pod.Job, Role: "driver", CreatedAt: new(submitted), AdmittedAt: new(submitted.Add(time.Second)),
+					ReadyAt: new(submitted.Add(2 * time.Minute)), Pod: pod.Name, Node: pod.Node, Zone: "us-west1-b", ComputeClass: "build-timing-c4d", MachineType: row.machine}}}
+			if _, err := store.InsertOnce(ctx, admissionObject, "application/json", workloadRaw(admission)); err != nil {
+				t.Fatal(err)
+			}
+			w := &loadWorkload{oc: &ObserverContext{WorkDir: t.TempDir()}, native: &nativeWorkload{run: &EffectiveNative{NATSVersion: "2.15.4", RouteRTT: nativeTestRouteRTT,
+				Settings: NativeSettings{MailboxesMaxBytes: 1000000000, NotificationsMaxBytes: 2000000000}}},
+				opts: WorkloadRuntimeOptions{ClusterFolder: store}, nativePod: pod}
+			w.startNativeCluster()
+			var load LoadSections
+			failures := w.finishNativeRecord(ctx, &load)
+			if row.wantFailure == "" && len(failures) != 0 {
+				t.Errorf("the end of a record of a C4D node fails %v", failures)
+			}
+			if row.wantFailure != "" && (len(failures) != 1 || !strings.Contains(failures[0].Detail, row.wantFailure)) {
+				t.Errorf("the end of a record of an %s node fails %v, want one failure naming %q", row.machine, failures, row.wantFailure)
+			}
+			var record struct {
+				Jobs NativeJobsRecord `json:"native_jobs"`
+			}
+			if err := json.Unmarshal(load.Cluster, &record); err != nil {
+				t.Fatal(err)
+			}
+			if a := record.Jobs.Admission; a == nil || len(a.Jobs) != 1 || a.Jobs[0].MachineType != row.machine || a.Jobs[0].Node != pod.Node {
+				t.Errorf("the record's admission is %s, want the launcher's with node %s of machine type %s", workloadRaw(a), pod.Node, row.machine)
+			}
+		})
 	}
 }

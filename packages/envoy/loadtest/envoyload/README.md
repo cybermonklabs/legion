@@ -75,7 +75,8 @@ The build farm's heavy-work procedure, which the deployment repository documents
   Tools the image lacks run pinned through `go run`: `github.com/google/go-containerregistry/cmd/crane@v0.22.1` for `crane export`, and `github.com/nats-io/natscli/nats@v0.5.2` for the spike's stream backup and restore capture (`spike.sh`).
   Prometheus comes from the release archive that the `promtool` row of `.github/ci-tools.yaml` names, checked against that row's digest: the harness sets no second pin.
 
-- **An unsandboxed class.**
+- **The timing class.**
+  The pod selects the compute class `build-timing-c4d`, whose one machine type is an on-demand `c4d-highmem-96-lssd` and which scales up no other, so a run waits for that machine rather than fall back to another family: a timing run measures only on C4D, since the benchmark compares its runs' times, which another family's processors and disks would change ("The machine type").
   The pod runs unsandboxed, so each NATS container and each replica's container has cgroup v2 files of its own (`memory.current`, `memory.stat`, `memory.max`, `memory.events`, `cpu.max`, `cpu.stat`) and the drives see real kernel socket queues.
   It runs on demand, so no reclaim cuts a timed run.
 
@@ -98,7 +99,7 @@ The build farm's heavy-work procedure, which the deployment repository documents
   Each server's JetStream `max_file_store` follows the clustered hub's rule for the run's stream byte limits (`infra/gcp/clusteredhub.go`): ⌈(1.1 × the sum of ENVOY_NOTIFICATIONS' and ENVOY_MAILBOXES' limits + 1 GiB) / 1 GiB⌉, 5 GiB for limits of 2e9 and 1e9 bytes, in place of the chart's 2 GiB, which cannot hold both streams; the pod's work volume holds the three stores beside the driver's 16 GiB, and each NATS container's ephemeral storage, request and limit, its store beside its own 4 GiB; the record holds all three (`cluster.native_storage`).
   Each replica's container runs at 2 CPU and `8Gi`, with no ephemeral storage and no `GOMEMLIMIT`, which the inputs do not name; the run measures each layout against 60% of these limits, and a layout above that mark is the run's result, never a reason to raise them.
   The `route-proxies` container runs at 2 CPU and `1Gi`, request equal to limit, a provisional size until a run's measured CPU of the container (`processes[].proxy_container`) sizes it.
-  The pod's containers request 25 CPU and 119 GiB with two replicas: the driver's 4 and `6Gi`, three NATS containers' 15 and `96Gi`, the route proxies' 2 and `1Gi`, two replicas' 4 and `16Gi`, every request equal to its limit, which both node types of the build class seen so far hold: a `c4d-standard-64` node allocates 63.77 CPU, and a `c4d-highmem-32` node 31.85 by GKE's reservation (6% of the first core, 1% of the second, 0.5% of the next two and 0.25% of each above four, which gives the 63.77 and the `c4d-highmem-48`'s 47.81 read from the nodes), less about 0.66 CPU of the node's own daemons; the manager's server dry run and the launcher's admission record show whether the class admits it.
+  The pod's containers request 25 CPU and 119 GiB with two replicas: the driver's 4 and `6Gi`, three NATS containers' 15 and `96Gi`, the route proxies' 2 and `1Gi`, two replicas' 4 and `16Gi`, every request equal to its limit, which the timing class's `c4d-highmem-96-lssd` holds: it allocates 95.69 CPU by GKE's reservation (6% of the first core, 1% of the second, 0.5% of the next two and 0.25% of each above four, which gives the 63.77 of a `c4d-standard-64` and the 47.81 of a `c4d-highmem-48` read from nodes), less about 0.66 CPU of the node's own daemons; the manager's server dry run and the launcher's admission record show whether the class admits it.
 
 - **A native run's NATS image and delays.**
   A native run's servers run `testnats.HubImage` by default, the clustered hub's next image, `nats:2.15.4-alpine`, on which the fence proof runs too (`-nats-image` and `-nats-version` override it); the launcher and the driver refuse a run whose version is not the one each of production's hub servers runs, read at the run, and the record holds that reading beside the version the run ran (`cluster.native_jobs.production`).
@@ -122,6 +123,8 @@ The build farm's heavy-work procedure, which the deployment repository documents
 - **The machine type.**
   The pod reads no node label.
   The submitter reads the node's machine type from outside while the pod runs, with the two commands in `r8.yaml`'s header, and records it with the run's result.
+  A native run's launcher reads the node's compute class and machine type once the pod is Ready, and the record keeps them (`cluster.native_jobs.admission`).
+  A timing run measures only on C4D, whose machine types start `c4d-` (`timingMachineErr`): the launcher fails, naming the node and its machine type, where the node's is another; the driver fails the end of a record whose admission record is missing or names such a node, so the record is no complete measurement; and the judge refuses such a record, since a Job runs the driver of its own harness commit while the judge runs from the operator's checkout.
 
 ## Inputs no committed file names
 
@@ -254,7 +257,7 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
    ```
 
    It runs the issue pod's plain `kubectl`, with no `KUBECONFIG` of its own, which reads production's pods and their nodes in the cluster the pod runs in, and sends the Job's create and its Workload's reads to the manager and the reads of the admitted Job's pod and node to the worker that runs them.
-   It writes `cluster/production.json` and `cluster/admission.json` under the run's folder with the identity of the metadata server, prints the Job's times, node, zone, compute class and machine type, and fails, naming the Job, where it was not admitted or not Ready within 30 minutes of the submission.
+   It writes `cluster/production.json` and `cluster/admission.json` under the run's folder with the identity of the metadata server, prints the Job's times, node, zone, compute class and machine type, and fails, naming the Job, where it was not admitted or not Ready within 30 minutes of the submission, and naming the node and its machine type where that is not C4D ("The machine type").
 
 3. Find the worker cluster that admitted the Job, as the heavy-work procedure's `job-where` step does.
    While the pod runs, watch its pods and follow the `driver` container's log there, and read the node's machine type.
@@ -274,7 +277,7 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
    ```
 
    The judge reads storage with the issue pod's metadata credential, never from the worker after the Job ends.
-   It refuses a Job record that is still active or that names another run.
+   It refuses a Job record that is still active or that names another run, and a native run's record whose admission record is missing or shows its Job on a node that is not C4D ("The machine type").
    It prints a verdict for every clause of the check and exits 0 only when every required clause passes, or when the control's exact expected-failure set fails and every other clause passes.
    `-record <file>` judges a committed record in place of a run; `-copy <kind>` judges a registered copy of a run's record.
 

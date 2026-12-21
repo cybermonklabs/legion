@@ -9,10 +9,12 @@ import (
 )
 
 // productionTestKubectl answers the issue pod's reads of production: the hub's NATS pods and the
-// listener's in namespace envoy, each on its node, and each node's zone.
+// listener's in namespace envoy, each on its node, and each node's zone, with the timing class and
+// the machine type machines names for it, c4d-highmem-96-lssd where it names none.
 type productionTestKubectl struct {
 	natsImage string
 	zones     map[string]string
+	machines  map[string]string
 	reads     [][]string
 }
 
@@ -35,7 +37,11 @@ func (k *productionTestKubectl) run(_ context.Context, _ []byte, args ...string)
 		if !ok {
 			return nil, fmt.Errorf("node %s not found", args[2])
 		}
-		return fmt.Appendf(nil, `{"metadata":{"labels":{"topology.kubernetes.io/zone":%q,"cloud.google.com/compute-class":"build-nosandbox-c4d","node.kubernetes.io/instance-type":"c4d-highmem-32"}}}`, zone), nil
+		machine, ok := k.machines[args[2]]
+		if !ok {
+			machine = "c4d-highmem-96-lssd"
+		}
+		return fmt.Appendf(nil, `{"metadata":{"labels":{"topology.kubernetes.io/zone":%q,"cloud.google.com/compute-class":"build-timing-c4d","node.kubernetes.io/instance-type":%q}}}`, zone, machine), nil
 	}
 	return nil, fmt.Errorf("kubectl %v: not a read of production", args)
 }

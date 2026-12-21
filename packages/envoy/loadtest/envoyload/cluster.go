@@ -136,6 +136,33 @@ type JobAdmission struct {
 	MachineType  string     `json:"machine_type"`
 }
 
+// timingMachineFamily is the prefix of the machine types of C4D, the one family a timing run
+// measures on: the benchmark compares its runs' times, which another family's processors and disks
+// would change, so the Job's class (job.yaml.tmpl) holds no other family, and a record of a node of
+// another is no measurement.
+const timingMachineFamily = "c4d-"
+
+// timingMachineErr refuses a Job whose pod's node has no C4D machine type, or none read.
+func (j JobAdmission) timingMachineErr() error {
+	if strings.HasPrefix(j.MachineType, timingMachineFamily) {
+		return nil
+	}
+	return fmt.Errorf("%s's pod's node %q has machine type %q: a timing run measures only on C4D", j.Name, j.Node, j.MachineType)
+}
+
+// timingMachineErr refuses an admission record that is missing or holds no Job, so shows no
+// machine type, or that holds a Job of a node of no C4D machine type.
+func (a *AdmissionRecord) timingMachineErr() error {
+	if a == nil || len(a.Jobs) == 0 {
+		return errors.New("the record holds no admission of the run's Job, so no machine type it ran on: a timing run measures only on C4D")
+	}
+	var errs []error
+	for _, j := range a.Jobs {
+		errs = append(errs, j.timingMachineErr())
+	}
+	return errors.Join(errs...)
+}
+
 // readAdmission reads the launcher's record from store, the cluster folder; nil where it wrote
 // none.
 func readAdmission(ctx context.Context, store ObjectReader) (*AdmissionRecord, error) {
@@ -215,8 +242,9 @@ func (w *loadWorkload) readNativeProduction(ctx context.Context) error {
 
 // finishNativeRecord fills the record's cluster.native_jobs with the launcher's admission record
 // and its reading of production where the run read none, into load where the run has its
-// sections. A read that fails fails the finalization without holding the rest of it. A run whose
-// servers its runtime options give, as a test's are, has no cluster folder and reads neither.
+// sections. A read that fails fails the finalization without holding the rest of it, and so does
+// an admission record that does not show the run's Job on a C4D node (timingMachineErr). A run
+// whose servers its runtime options give, as a test's are, has no cluster folder and reads neither.
 func (w *loadWorkload) finishNativeRecord(ctx context.Context, load *LoadSections) []FailureRecord {
 	var failures []FailureRecord
 	fail := func(err error) {
@@ -227,6 +255,8 @@ func (w *loadWorkload) finishNativeRecord(ctx context.Context, load *LoadSection
 		var err error
 		if admission, err = readAdmission(ctx, w.opts.ClusterFolder); err != nil {
 			fail(err)
+		} else if err := admission.timingMachineErr(); err != nil {
+			fail(fmt.Errorf("the run is no timing measurement: %w", err))
 		}
 		w.recordMu.Lock()
 		read := w.production != nil

@@ -202,17 +202,18 @@ func renderJobsForTest(t *testing.T, opts JobRenderOptions) []map[string]any {
 }
 
 // With its inputs, the render of each arm's run file writes one Job, pinned to the run's worker by
-// its pod template's annotation, with Kueue's wait-for-pods-ready annotation at the pod's Ready
-// bound, no queue label and no node affinity. The Job stages the measured profiles file whole with
-// its SHA-256, the benchmark commit as the fanoutproto build's, the image and version as the
-// nats-server build's, and production's route round trip. Its one pod holds every container, each
-// with requests equal to limits: the driver; each NATS server at the deciding run's recorded NATS
-// limits under the hub's GOMEMLIMIT for them, running the nats-server the driver fetched and no
-// delay proxy; one route-proxies container at its own 2 CPU and 1Gi, whose supervisor runs every
-// server's route delay proxies from its control directory, so no proxy spins inside a server's
-// limits; and each replica of the measured count at the deciding run's recorded replica limits,
-// under the supervisor that starts its program on the driver's request. Each container carries a
-// size annotation of its own, and the pod requests 25 CPU.
+// its pod template's annotation, in the compute class build-timing-c4d alone, whose one machine
+// type is C4D, with Kueue's wait-for-pods-ready annotation at the pod's Ready bound, no queue label
+// and no node affinity. The Job stages the measured profiles file whole with its SHA-256, the
+// benchmark commit as the fanoutproto build's, the image and version as the nats-server build's,
+// and production's route round trip. Its one pod holds every container, each with requests equal
+// to limits: the driver; each NATS server at the deciding run's recorded NATS limits under the
+// hub's GOMEMLIMIT for them, running the nats-server the driver fetched and no delay proxy; one
+// route-proxies container at its own 2 CPU and 1Gi, whose supervisor runs every server's route
+// delay proxies from its control directory, so no proxy spins inside a server's limits; and each
+// replica of the measured count at the deciding run's recorded replica limits, under the supervisor
+// that starts its program on the driver's request. Each container carries a size annotation of its
+// own, and the pod requests 25 CPU.
 func TestANativeRenderIsOnePodOfEveryContainer(t *testing.T) {
 	t.Parallel()
 	for _, name := range nativeTestRunFiles {
@@ -266,6 +267,9 @@ func TestANativeRenderIsOnePodOfEveryContainer(t *testing.T) {
 			}
 			if pin := yamlAt(t, job, "spec", "template", "metadata", "annotations", "example.com/cluster"); pin != "worker-1" {
 				t.Errorf("the Job is pinned to %v, want the run's worker", pin)
+			}
+			if sel := yamlAt(t, job, "spec", "template", "spec", "nodeSelector"); !reflect.DeepEqual(sel, map[string]any{"cloud.google.com/compute-class": "build-timing-c4d"}) {
+				t.Errorf("the native pod's nodeSelector is %v, want the timing class build-timing-c4d alone", sel)
 			}
 			for _, meta := range []any{yamlAt(t, job, "metadata"), yamlAt(t, job, "spec", "template", "metadata")} {
 				for key := range yamlAt(t, meta, "labels").(map[string]any) {

@@ -94,7 +94,9 @@ func (k *launchTestKubectl) run(ctx context.Context, stdin []byte, args ...strin
 // its pod's Ready time, node, the node's zone, class and machine type until the pod is Ready, and
 // writes them under the run's cluster folder, where the driver reads them into the record. Where
 // the Job is not admitted within the bound, it still writes what it read, says the run was not
-// within the bound, and fails naming the Job.
+// within the bound, and fails naming the Job. Where the pod's node is not C4D, it still writes the
+// node's class and machine type, and fails naming the node and its machine type, since a timing run
+// measures only on C4D.
 func TestTheLauncherSubmitsTheRunsJobAndRecordsItsAdmission(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -110,15 +112,18 @@ func TestTheLauncherSubmitsTheRunsJobAndRecordsItsAdmission(t *testing.T) {
 		name      string
 		image     string
 		admitted  bool
+		machine   string
 		wantError string
 	}{
-		{"the Job admitted and Ready", served, true, ""},
-		{"the Job never admitted", served, false, name},
-		{"production serves another version", "mirror.gcr.io/library/nats:2.15.4-alpine@sha256:" + strings.Repeat("fa", 32), false, "2.15.4"},
+		{"the Job admitted and Ready on a C4D node", served, true, "c4d-highmem-96-lssd", ""},
+		{"the Job admitted and Ready on an N4D node", served, true, "n4d-highmem-48",
+			fmt.Sprintf(`%s's pod's node %q has machine type "n4d-highmem-48": a timing run measures only on C4D`, name, name+"-node")},
+		{"the Job never admitted", served, false, "c4d-highmem-96-lssd", name},
+		{"production serves another version", "mirror.gcr.io/library/nats:2.15.4-alpine@sha256:" + strings.Repeat("fa", 32), false, "c4d-highmem-96-lssd", "2.15.4"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			kubectl := &launchTestKubectl{t: t, uids: map[string]string{}, admit: map[string]time.Time{}, ready: map[string]time.Time{}, podReads: map[string]int{},
-				production: &productionTestKubectl{natsImage: row.image, zones: zones}}
+				production: &productionTestKubectl{natsImage: row.image, zones: zones, machines: map[string]string{name + "-node": row.machine}}}
 			if row.admitted {
 				go func() {
 					time.Sleep(50 * time.Millisecond)
@@ -175,8 +180,8 @@ func TestTheLauncherSubmitsTheRunsJobAndRecordsItsAdmission(t *testing.T) {
 				t.Errorf("%s's admission is %+v", job.Name, job)
 			}
 			if row.admitted && (!job.AdmittedAt.Equal(at) || !job.ReadyAt.Equal(at.Add(time.Second)) || job.Pod != name+"-pod" || job.Node != name+"-node" ||
-				job.Zone != "us-west1-b" || job.ComputeClass != "build-nosandbox-c4d" || job.MachineType != "c4d-highmem-32") {
-				t.Errorf("%s's times and place are %s, want node %s of class build-nosandbox-c4d and machine type c4d-highmem-32", job.Name, workloadRaw(job), name+"-node")
+				job.Zone != "us-west1-b" || job.ComputeClass != "build-timing-c4d" || job.MachineType != row.machine) {
+				t.Errorf("%s's times and place are %s, want node %s of class build-timing-c4d and machine type %s", job.Name, workloadRaw(job), name+"-node", row.machine)
 			}
 			raw, err := json.Marshal(written)
 			if err != nil || !strings.Contains(string(raw), `"admitted_at"`) || !strings.Contains(string(raw), `"machine_type"`) {

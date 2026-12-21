@@ -49,8 +49,8 @@ type launchJob struct {
 // time and node on the worker until the pod is Ready or the bound has passed, and the node's zone,
 // compute class and machine type, and writes what it read under the cluster folder
 // (admissionObject), where the driver reads it into the run's record before its end. It fails,
-// naming the Job, where it was not admitted or not Ready within the bound, and names a node it
-// could not read.
+// naming the Job, where it was not admitted or not Ready within the bound, names a node it could
+// not read, and names the node and its machine type where that is not C4D (timingMachineErr).
 func LaunchJobs(ctx context.Context, o LaunchOptions) (AdmissionRecord, error) {
 	job, bucket, folder, run, version, err := launchManifest(o.Manifest)
 	if err != nil {
@@ -106,10 +106,12 @@ func LaunchJobs(ctx context.Context, o LaunchOptions) (AdmissionRecord, error) {
 	var errs []error
 	if job.admission.Node != "" {
 		labels, err := nodeLabels(ctx, o.Kubectl, job.admission.Node)
+		job.admission.Zone, job.admission.ComputeClass, job.admission.MachineType = labels[zoneLabel], labels[computeClassLabel], labels[machineTypeLabel]
 		if err != nil {
 			errs = append(errs, fmt.Errorf("envoy-job launch: %s's node: %w", job.name, err))
+		} else if err := job.admission.timingMachineErr(); err != nil {
+			errs = append(errs, fmt.Errorf("envoy-job launch: %w", err))
 		}
-		job.admission.Zone, job.admission.ComputeClass, job.admission.MachineType = labels[zoneLabel], labels[computeClassLabel], labels[machineTypeLabel]
 	}
 	a := job.admission
 	record.ReadAt, record.Jobs = time.Now().UTC(), []JobAdmission{a}
