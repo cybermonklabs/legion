@@ -166,12 +166,18 @@ ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
 # lines of git's standard error from its first error-looking line on, which it dropped: the lines
 # the pre-push hook prints last (packages/daemon/docker/githooks/pre-push and its step,
 # prepush-check) are such lines.
+# A colocated `jj workspace add`, and `jj git colocation enable` in a child workspace, leave the
+# worktree's path style to git's own `worktree.useRelativePaths`, which defaults to absolute paths:
+# under `worktree.useRelativePaths=true` a git 2.48 or later sets `extensions.relativeWorktrees` in
+# the repository's shared config, and a git 2.47 or older, such as the runtime base's, then cannot
+# open that repository or any of its worktrees.
 # A later pin must retain these fixes, or one jj command on a large pack fills an issue pod again,
 # a role's merge silently reverts work, a fresh workspace's import
 # takes about an hour, a large tree's checkout takes two to five times as long again, a checkout
-# or merge in a partial clone stops again on an object the clone lacks, or a push hides the lines
-# the hook printed last.
-ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261219-140953
+# or merge in a partial clone stops again on an object the clone lacks, a push hides the lines
+# the hook printed last, or one `jj workspace add` leaves a shared clone this image's git cannot
+# read.
+ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261221-085801
 ARG GH_TOOL=gh@2.98.0
 # github/gh-stack, the `gh stack` extension (GitHub's stacked pull requests), at the release this
 # pin names, as a `github:<owner>/<repo>@<version>` pin the tools stage reads as it reads .omp-pin.
@@ -188,7 +194,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
 # Oh My Pi's was read at its 18.18.6-sami.20261219-064046 pin, jj's at its
-# 0.46.0-sami.20261219-140953 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
+# 0.46.0-sami.20261221-085801 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
 # gh's is also its line in the release's gh_<version>_checksums.txt, and `gh attestation verify
@@ -197,10 +203,10 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
 # cybermonklabs/oh-my-pi`). The jj archive verifies against the fork's sami-build.yml workflow
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
-# cb136db6b2e7178b16f4eb0ebcb63c883da2299c --source-ref refs/heads/sami
+# 47b1479f30b024a5d0e04f83d211bdd25ebe0515 --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
 ARG OMP_SHA256=15d1d8be6aafdcd2af81809f1675f0697c0bdfa033fb76cfb7ce0cbb9029d665
-ARG JJ_SHA256=3b749f30c14898361357e8403f1a0f2c53f6a9e8ea310a656b6b1433049739d4
+ARG JJ_SHA256=50ad40054edc7e95d0f8048847befd703f920c0a867a8bd025b527024af59f90
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
 # ships bare binaries, `linux-amd64`, no archive). Read on 2026-11-22 as the `digest` GitHub's API
