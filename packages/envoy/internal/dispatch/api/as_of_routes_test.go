@@ -125,6 +125,9 @@ func asOfProbe(route apiRoute, query string) *http.Request {
 		target += "?" + query
 	}
 	request := httptest.NewRequest(route.Method, target, strings.NewReader(routeProbeBody(route)))
+	if route.RequiresSeenProject {
+		request.SetPathValue("key", "TEST")
+	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "alice")
 	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
@@ -330,7 +333,9 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // both versions, so a walk that skipped a row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
-	_, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	seedExec(t, database, "public route inventory project", `insert into projects (key, name, default_assignee)
+		values ('TEST', 'Public route inventory project', 'alice')`)
 	mounted := len(served.routeIndex) + len(served.routeIndexV2)
 	const (
 		asOf    = "2026-01-02T03:04:05.123456789Z"

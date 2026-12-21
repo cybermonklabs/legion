@@ -335,6 +335,7 @@ func (tally *readOnlyTally) count(want string) {
 func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
+	seedProject(t, rig, "TEST", "Public route inventory project")
 	caller := newBrokerCaller(t)
 	tokens := readOnlyWalkTokens(t, rig, caller)
 	table := readOnlyTable()
@@ -350,7 +351,11 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			}
 			response := httptest.NewRecorder()
-			rig.served.routeHandler(route).ServeHTTP(response, token.probe(t, caller, route))
+			probe := token.probe(t, caller, route)
+			if route.RequiresSeenProject {
+				probe.SetPathValue("key", "TEST")
+			}
+			rig.served.routeHandler(route).ServeHTTP(response, probe)
 			want := readOnlyAnswer(route, token)
 			switch want {
 			case "":

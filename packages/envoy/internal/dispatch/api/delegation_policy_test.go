@@ -87,7 +87,13 @@ func delegationInventoryProbe(t *testing.T, caller *brokerCaller, route apiRoute
 			body = json.RawMessage(`{"body":"Text alone."}`)
 		}
 	}
+	if route.RequiresSeenProject {
+		path = strings.Replace(path, "/projects/TEST/", "/projects/ACME/", 1)
+	}
 	request := caller.presenting(t, route.Method, path, token, body)
+	if route.RequiresSeenProject {
+		request.SetPathValue("key", "ACME")
+	}
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	return request
 }
