@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -68,7 +69,7 @@ func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {
 	if len(told) != 1 || !strings.Contains(told[0].Reason, "goes back to the start it held by itself, on a task") {
 		t.Fatalf("the awaiting-children notices = %+v, want one that says the parent goes back to the start it held", told)
 	}
-	refused := applyFacts(t, pool, engine)("stop", ownersStop(t, waiting, "a"))
+	refused := applyFacts(t, pool, engine)("sign-off", intake.SignOff{Issue: waiting.Key, By: claim.Token(treeRoleToken(t, waiting.Key, claim.RoleArchitect))})
 	refusedWith(t, refused, waitingOnChildren, "goes back to reviewing, the start it holds, by itself")
 	testers := len(roleStartsOf(t, pool, waiting.Key, claim.RoleTester))
 
@@ -159,85 +160,6 @@ func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T)
 	}
 }
 
-// The owner's stop_task of a parent waiting in awaiting_children is refused WAITING_ON_CHILDREN,
-// naming its open children and ending with the architect's levers over them, as its sign-off and
-// its move back are (waitingRefusal, dispatch://INFRA-3320 R11), and writes nothing: no hold is
-// from awaiting_children (issues_held_from_check), so the stop's hold could not stand there. The
-// task keeps running at the place of the start the parent holds, and the outbox is as it was.
-func TestAStopOfAWaitingParentsTaskIsRefused(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	waiting := waitsOnItsChild(t, pool, engine, "implementer", "tester")
-	outbox := outboxRowsOf(t, pool, waiting.Key)
-
-	result := applyFacts(t, pool, engine)("stop", ownersStop(t, waiting, "a"))
-
-	message := refusedWith(t, result, waitingOnChildren, cwChild+" (todo)")
-	for _, want := range []string{
-		"It stands in no phase that stop_task acts on, so this stop_task changed nothing",
-		"goes back to testing, the start it holds, by itself",
-		record.StatusNotTakenYet + " " + record.EndChildRule,
-	} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the refusal %q does not say %q", message, want)
-		}
-	}
-	assertWalksAt(t, pool, engine, waiting.Key, phase.AwaitingChildren, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
-	if got := outboxRowsOf(t, pool, waiting.Key); got != outbox {
-		t.Fatalf("the refused stop wrote %d outbox rows, want none", got-outbox)
-	}
-}
-
-// A restart of a stopped task at its first step is a phase start like any other
-// (dispatch://INFRA-3320 R9): a person's todo on a root held for its stopped task, with a Dispatch
-// child of the root open, moves the task to step 1 and the root to awaiting_children holding the
-// start of implementing, step 1's phase, with the task its worker would have been given, and
-// starts nobody. Dispatch is written the status of awaiting_children over the todo, and the
-// architect is told once. When the child is done the return starts the implementer on the task
-// the restart held, which names why.
-func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stoppedAtTesting(t, pool, engine)
-	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-	implementers, statuses := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)), len(statusWrites(t, pool, root.Key))
-
-	if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-		t.Fatalf("the todo was refused: %+v", result.Refusal)
-	}
-
-	waiting := issueOf(t, pool, engine, root.Key)
-	if waiting.Phase != phase.AwaitingChildren || waiting.Hold != nil || waiting.ChildrenWait == nil ||
-		waiting.ChildrenWait.Start != phase.Implementing || !strings.Contains(waiting.ChildrenWait.Task, restartedBy) {
-		t.Fatalf("%s after the todo stands in %s (hold %+v) holding %+v, want awaiting_children holding implementing on a task that holds %q",
-			root.Key, waiting.Phase, waiting.Hold, waiting.ChildrenWait, restartedBy)
-	}
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.StoppedReason != "" ||
-		task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-		t.Fatalf("task a after the todo is %s (%q) at %+v, want running at step 1 with no stop reason", task.State, task.StoppedReason, task.Place)
-	}
-	if got := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)); got != implementers {
-		t.Fatalf("the todo started the implementer %d times, want never while the child is open", got-implementers)
-	}
-	if got := statusWrites(t, pool, root.Key)[statuses:]; len(got) != 1 || got[0] != record.OrdinaryStatusWrite("in_progress", "todo", "") {
-		t.Fatalf("the todo queued the status writes %+v, want the one of awaiting_children over the todo Dispatch shows", got)
-	}
-	if told := noticesOfKind(t, pool, root.Key, AwaitingChildrenNoticeKind); len(told) != 1 || told[0].Phase != phase.Testing ||
-		!strings.Contains(told[0].Reason, "holding the start of implementing: the issue was set to todo while its task was stopped.") {
-		t.Fatalf("the awaiting-children notices = %+v, want one of the restart held, from testing", told)
-	}
-
-	returnsFromChildren(t, pool, engine, root.Key)
-
-	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-	started := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
-	if len(started) != implementers+1 || !strings.Contains(started[len(started)-1].Task, restartedBy) {
-		t.Fatalf("the implementer's starts = %+v, want one more, on the task the restart held, which holds %q", started, restartedBy)
-	}
-}
-
 // A start of a step of a role the deployment defines is work before the retro, so an open child
 // holds it as it holds the starts of planning through accepting (record.OpenChildHolds). The plan
 // `implementer checker` moves on from the implementer's completion to the checker's step, whose
@@ -299,7 +221,7 @@ func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
 // checker's step 2, the first step after the implementer's, which runs as step too. So the wait
 // goes back to another place than the start it holds, and each text says so by the steps' roles:
 // the architect's notice carries the return clause naming the checker's step, and a refused
-// stop_task and the checker's return task each name both steps, the checker's, which the return
+// sign-off and the checker's return task each name both steps, the checker's, which the return
 // goes back to, before the linter's, the start it holds. The names are the test's own: a text that
 // swapped the two steps names the linter's step first, a comparison of the two phases reads the
 // return as the held start itself, and a name of the phase alone names neither role.
@@ -353,8 +275,9 @@ func TestAWaitAtADeploymentStepNamesTheStepItGoesBackTo(t *testing.T) {
 	if !strings.Contains(clause, checkerStep) || len(told) != 1 || !strings.Contains(told[0].Reason, clause) {
 		t.Fatalf("the awaiting-children notices = %+v; want one whose reason carries the return clause %q, which names %s", told, clause, checkerStep)
 	}
-	refusal := refusedWith(t, applyFacts(t, pool, engine)("stop", ownersStop(t, waiting, "a")), waitingOnChildren, checkerStep, linterStep)
-	backFirst("the refusal of stop_task", refusal, goesBack(returns))
+	refusal := refusedWith(t, applyFacts(t, pool, engine)("sign-off", intake.SignOff{Issue: waiting.Key, By: claim.Token(treeRoleToken(t, waiting.Key, claim.RoleArchitect))}),
+		waitingOnChildren, checkerStep, linterStep)
+	backFirst("the refusal of the sign-off", refusal, goesBack(returns))
 
 	returnsFromChildren(t, pool, engine, root.Key)
 

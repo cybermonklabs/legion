@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -401,8 +400,8 @@ func TestAPlanGivenAtGenerationZeroForAnIssueOfTheGroupDefaultIsJudgedByItsRunsP
 // An issue of no group runs as it did before any experiment set how an issue is done: an issue
 // the daemon recorded before any experiment set how an issue is done holds no row, and one whose
 // rows name no plan — the `memory` experiment's alone here — is of no group either. Each takes the
-// plan its owner gives, a plan an earlier owner gave is told as it always was (tellPassedOver), and
-// its owner stops a task of it.
+// plan its owner gives, and a plan an earlier owner gave is told as it always was
+// (tellPassedOver).
 func TestAnIssueWithNoGroupRunsAsBuilt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -436,54 +435,6 @@ func TestAnIssueWithNoGroupRunsAsBuilt(t *testing.T) {
 				!strings.Contains(told[0].Reason, "give it again with register_plan as your own.") {
 				t.Fatalf("the plan-not-taken notices = %+v, want the one notice of an earlier owner's plan, as built", told)
 			}
-			stop := intake.TaskStopped{Issue: child, Task: "a", By: owner, Generation: 1}
-			if result := applyFacts(t, pool, engine)("stop", stop); result.Refusal != nil {
-				t.Fatalf("the owner's stop of a = %+v, want it taken", result.Refusal)
-			}
-			if got := walkStandingOf(t, pool, engine, child, 1).state; got != record.TaskStopped {
-				t.Fatalf("task a after its owner's stop is %s, want stopped", got)
-			}
 		})
 	}
-}
-
-// Legion takes no stop of its tasks from the owner of an issue whose group runs the project's
-// default steps: its stop_task is answered 409 PLAN_NOT_TAKEN with the sentence that names the
-// group and that reason, and the task goes on running. The control is the
-// same issue drawn into the arm whose owner gives the plan, whose owner gave none: it runs the
-// default task, which its owner did not write, and its owner's stop of that task is taken.
-func TestTheGroupDefaultStopsNoTask(t *testing.T) {
-	t.Parallel()
-	t.Run("the group default refuses the stop, and the task runs on", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Admitted)
-		drawnInto(t, pool, root.Key, "planning", "b", "default")
-		firstStep(t, pool, engine, root.Key)
-
-		result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, plan.DefaultTask))
-		want := &intake.Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: inPlanningB(root.Key) +
-			" Legion takes no stop of its tasks from its owner. This stop changed nothing."}
-		if !reflect.DeepEqual(result.Refusal, want) {
-			t.Fatalf("the owner's stop of default = %+v, want the refusal %+v", result.Refusal, want)
-		}
-		if got := walkStandingOf(t, pool, engine, root.Key, root.Generation); got.state != record.TaskRunning || got.phase != phase.Planning {
-			t.Fatalf("%s after the refused stop stands at %+v, want default running at planning", root.Key, got)
-		}
-	})
-
-	t.Run("the control: the group owner stops its task", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Admitted)
-		drawnInto(t, pool, root.Key, "planning", "a", "owner")
-		firstStep(t, pool, engine, root.Key)
-
-		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, plan.DefaultTask)); result.Refusal != nil {
-			t.Fatalf("the owner's stop of default = %+v, want it taken", result.Refusal)
-		}
-		if got := walkStandingOf(t, pool, engine, root.Key, root.Generation).state; got != record.TaskStopped {
-			t.Fatalf("default after its owner's stop is %s, want stopped", got)
-		}
-	})
 }

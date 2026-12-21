@@ -95,11 +95,9 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 			}
 			first := startReview(1, "a", tc.firstType, stepCommitW, "implementer", "critic:one")
 			reportsAtEntry(t, pool, engine, "first-review", root.Key, root.Generation, "critic", "fail", stepCommitX, first.Entry)
-			mustTake(t, "stop before changing agents", applyFacts(t, pool, engine)("stop-first", ownersStop(t, root, "a")))
 			latest := startReview(2, tc.secondTask, plan.TypeReview, stepCommitY, tc.secondSteps...)
 			if tc.thirdSteps != nil {
 				reportsAtEntry(t, pool, engine, "second-review", root.Key, root.Generation, "critic", "fail", stepCommitY, latest.Entry)
-				mustTake(t, "stop before returning an agent", applyFacts(t, pool, engine)("stop-second", ownersStop(t, root, tc.secondTask)))
 				latest = startReview(3, tc.secondTask, plan.TypeReview, stepCommitY, tc.thirdSteps...)
 			}
 			if latest.ReviewedHead != tc.wantOwn {
@@ -269,7 +267,6 @@ func TestLegacyReviewHistoryWithoutHistoricalProvenanceIsUncredited(t *testing.T
 		if stored := roleEntryOf(t, pool, engine, root.Key, "critic"); stored.Entry.Task != first.Entry.Task {
 			t.Fatalf("composing new work rewrote the in-flight task: %q, want %q", stored.Entry.Task, first.Entry.Task)
 		}
-		mustTake(t, "stop before a new entry", applyFacts(t, pool, engine)("stop-unknown", ownersStop(t, root, "a")))
 		give(2)
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
 		reportsAtEntry(t, pool, engine, "implement-second", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitY, 0)

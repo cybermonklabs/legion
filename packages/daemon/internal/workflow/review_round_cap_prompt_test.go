@@ -240,8 +240,7 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 
 	t.Run("a deployment's own role of the type testing is prompted, and the owner's acceptance is not", func(t *testing.T) {
 		pool := migratedPool(t)
-		// The deployment defines the checker (deploymentRoles), as a plan of a role the deployment
-		// does not define stops its task at that step (stopLostRole).
+		// The deployment defines the checker (deploymentRoles).
 		engine := withDeployment(stepEngine(nil))
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker", "reviewer", "acceptance:owner")
@@ -263,8 +262,7 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 
 	t.Run("a deployment's own role of the type implementation is prompted", func(t *testing.T) {
 		pool := migratedPool(t)
-		// The deployment defines the coder as a role of the type implementation, as a plan of a role
-		// the deployment does not define stops its task at that step (stopLostRole).
+		// The deployment defines the coder as a role of the type implementation.
 		engine := stepEngine(nil)
 		coder := deploymentRoles()
 		coder.Roles["coder"] = plan.RoleDef{Name: "coder", Type: plan.TypeImplementation}

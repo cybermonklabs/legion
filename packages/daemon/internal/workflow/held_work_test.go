@@ -13,12 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// heldWork is one issue a path that resumes work is read against: a task its owner stopped, held
-// from testing (record.HoldTaskStopped), a parent whose plan has no acceptance step, held for the
-// open issue beneath it in place of its retro (record.HoldForChildren), and the twin of each, an
-// issue on today's plan (seedAt) standing in the phase that hold is from, which each path resumes
-// as today. The twins are the control: a path that gave no issue work would pass the held ones
-// too.
+// heldWork is one issue a path that resumes work is read against: a parent whose plan has no
+// acceptance step, held for the open issue beneath it in place of its retro
+// (record.HoldForChildren), and the twin of each phase, an issue on today's plan (seedAt) standing
+// in the phase that parent stands at, which each path resumes as today. The twins are the control:
+// a path that gave no issue work would pass the held one too.
 type heldWork struct {
 	name   string
 	from   phase.Phase
@@ -26,7 +25,6 @@ type heldWork struct {
 }
 
 var heldWorks = []heldWork{
-	{name: "a stopped task", from: phase.Testing, reason: record.HoldTaskStopped},
 	{name: "a parent held for its children", from: phase.Retro, reason: record.HoldForChildren},
 	{name: "an issue on today's plan in testing, as today", from: phase.Testing},
 	{name: "an issue on today's plan in retro, as today", from: phase.Retro},
@@ -37,16 +35,16 @@ var heldWorks = []heldWork{
 // beneath it in the workflow, and the last one's leave starts the retro.
 const heldBeneath = "LEGION-210"
 
+// held says whether h's work is kept from its issue: it is held for its children.
 func (h heldWork) held() bool { return h.reason != "" }
 
 // role is the role whose work the hold keeps from the issue, the role of its phase on today's line
 // for a twin (recordtest.LineRole).
 func (h heldWork) role() claim.Role { return recordtest.LineRole(h.from) }
 
-// stand writes issue as h stands: a twin in h.from on today's plan (seedAt); a held issue with the
-// plan `implementer tester` of task a, its task stopped at step 2 by its owner or held for its
-// children at its retro, which the hold stands in place of, with heldBeneath in implementing
-// beneath it (seedAt over that plan).
+// stand writes issue as h stands: a twin in h.from on today's plan (seedAt); otherwise with the
+// plan `implementer tester` of task a, held for its children at its retro, which the hold stands
+// in place of, with heldBeneath in implementing beneath it (seedAt over that plan).
 func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) record.Issue {
 	t.Helper()
 	issue.Phase, issue.Hold = h.from, nil
@@ -165,7 +163,6 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 	t.Parallel()
 	const beneath = heldBeneath
-	stopped := intake.Refusal{Status: 409, Code: "TASK_STOPPED", Message: "task a of LEGION-208 was stopped by its owner; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing."}
 	waiting := intake.Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: "LEGION-208 waits before its retro while these issues beneath it are still in the workflow: " + beneath + ". " +
 		retroHeldStarts + " This retry changed nothing."}
 	for _, h := range heldWorks {
@@ -201,12 +198,8 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 				issue := issueOf(t, pool, engine, root.Key)
 				starts, held := superviseRowsOf(t, pool, root.Key, "start"), noticesOf(t, pool, root.Key, "held")
 				if h.held() {
-					refusal := stopped
-					if h.reason == record.HoldForChildren {
-						refusal = waiting
-					}
-					if result.Refusal == nil || result.Refusal.Status != refusal.Status || result.Refusal.Code != refusal.Code || result.Refusal.Message != refusal.Message {
-						t.Fatalf("the %s of %s = %+v, want %+v", release.name, h.name, result.Refusal, refusal)
+					if result.Refusal == nil || result.Refusal.Status != waiting.Status || result.Refusal.Code != waiting.Code || result.Refusal.Message != waiting.Message {
+						t.Fatalf("the %s of %s = %+v, want %+v", release.name, h.name, result.Refusal, waiting)
 					}
 					if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != want || len(starts) != 0 || len(held) != 0 {
 						t.Fatalf("the refused %s changed %s: %s with hold %+v, starts %+v, held notices %+v; want held %+v still, nothing started, nobody told",

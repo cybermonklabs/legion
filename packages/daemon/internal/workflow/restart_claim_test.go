@@ -83,14 +83,11 @@ func TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks(t *testing.T) {
 		})
 	}
 
-	t.Run("a retry naming a claim of an issue held from admitted for a stopped task", func(t *testing.T) {
+	t.Run("a retry naming a claim of an issue whose task has not started", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-		}
 		result := applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Claim: keyed})
 		if result.Refusal == nil || result.Refusal.Code == "PHASE_NOT_RESTARTED" {
 			t.Fatalf("the retry = %+v, want the plan hold's own refusal, before any claim is read", result.Refusal)
@@ -98,8 +95,8 @@ func TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks(t *testing.T) {
 		if starts := superviseRowsOf(t, pool, root.Key, "start"); len(starts) != 0 {
 			t.Fatalf("the refused retry queued %+v, want nothing: no step runs at admitted", starts)
 		}
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held {
-			t.Fatalf("%s stands in %s, want it still held for its stopped task", root.Key, issue.Phase)
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Admitted || issue.Hold != nil {
+			t.Fatalf("%s stands in %s (hold %+v), want admitted with no hold, its task waiting", root.Key, issue.Phase, issue.Hold)
 		}
 	})
 }

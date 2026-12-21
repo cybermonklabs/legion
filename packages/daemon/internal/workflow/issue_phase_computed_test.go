@@ -348,7 +348,7 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 // function ranks it. A hold of no phase the record knows, which the table holds to a task at no act
 // (plan_tasks_hold_origin_unknown_check), stands the issue held from no phase, at no step. The
 // fault it catches is a gate that ranks the tasks otherwise than issuePhaseOfTasks, that breaks a
-// tie of rank in another order than the plan's read, that reads a held or stopped task while another
+// tie of rank in another order than the plan's read, that reads a held task while another
 // task runs, a hold for the children as a hold from step, or the owner of the wait on open children
 // as a task that stands where its row puts it (each its own case's control: the case reads checker
 // where the function puts the issue at another phase, or none where it puts the issue at step).
@@ -360,9 +360,6 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		return func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
 			return records.HoldTask(ctx, tx, task, reason)
 		}
-	}
-	stop := func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
-		return records.StopTask(ctx, tx, task, "the owner stopped it")
 	}
 	// originUnknown holds a, at no act, from no phase the record knows, as the step-run upgrade
 	// writes the hold of an issue the release before held with no phase (plan_tasks.hold_origin_unknown,
@@ -405,8 +402,6 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 			at: phase.Step, want: "checker"},
 		{name: "a held from its checker's step", a: checker, then: hold(""), at: phase.Held, want: "checker"},
 		{name: "a held for the children at its checker's step", a: checker, then: hold(record.HoldForChildren), at: phase.Held},
-		{name: "a stopped at its checker's step while b implements", a: checker, b: implementer, then: stop, at: phase.Implementing},
-		{name: "a stopped at its checker's step", a: checker, then: stop, at: phase.Held, want: "checker"},
 		{name: "a, the owner of the children wait, at its checker's step running alone", a: checker, waits: phase.Step, at: phase.AwaitingChildren},
 		{name: "a, the owner of the children wait, implementing beside b at its checker's step", a: implementer, b: checker, waits: phase.Implementing,
 			at: phase.Step, want: "checker"},

@@ -246,7 +246,7 @@ func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 // the release, with no plan rows, is refused with that earlier release's text.
 func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 	t.Parallel()
-	t.Run("the default task running refuses it, and stopped takes it", func(t *testing.T) {
+	t.Run("the default task running refuses it", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		apply := applyFacts(t, pool, engine)
@@ -259,17 +259,6 @@ func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 		reason := plan.RunningTaskChanged(plan.DefaultTask).Reason
 		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, version1), &intake.Refusal{Status: 409, Code: "PLAN_REFUSED",
 			Message: "Legion refused this plan and recorded nothing: " + reason, Reasons: []plan.Refusal{{Task: plan.DefaultTask, Reason: reason}}}, before)
-
-		if result := apply("stop", ownersStop(t, root, plan.DefaultTask)); result.Refusal != nil {
-			t.Fatalf("the owner's stop of default was refused: %+v", result.Refusal)
-		}
-		mustTake(t, "version 1 given again after the stop", apply(id, version1))
-
-		want := walkStanding{phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning, []string{"0 default", "1 owner"},
-			[]string{"implementer/implementation", "reviewer/review"}}
-		if got := walkStandingOf(t, pool, engine, key, gen); !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s after version 1 stands at %+v, want %+v", key, got, want)
-		}
 	})
 
 	t.Run("the twin: an issue recorded past admitted with no plan rows is refused with StartedBeforePlans", func(t *testing.T) {

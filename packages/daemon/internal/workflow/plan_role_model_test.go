@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // listingModels is returnEngine under a deployment that lists models, and defines no prober: the
@@ -49,7 +50,7 @@ func proberAtStep2(t *testing.T, pool *pgxpool.Pool, model string) record.Issue 
 		t.Fatalf("the implementer's pass was refused: %+v", result.Refusal)
 	}
 	if task := taskOf(t, pool, before, root.Key); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
-		t.Fatalf("task a after the implementer's pass = %s at %+v (%q), want running at the prober's step", task.State, task.Place, task.StoppedReason)
+		t.Fatalf("task a after the implementer's pass = %s at %+v, want running at the prober's step", task.State, task.Place)
 	}
 	return root
 }
@@ -80,11 +81,10 @@ models: ` + models + `
 
 // A typo in `models` refuses the whole file at load, naming the entry, so no daemon boots on it
 // and the store keeps every task as it stood. A loader that took the file, leaving the entry out,
-// would list no model, and the boot on it would stop each task whose plan role runs on m-a or
-// m-b; fixing the file would start none of them again. The release before refuses the key
-// `models` itself, so no file an earlier release took holds one, and no warning release is owed.
-// The control is the file with its comma: it loads, and the daemon booted on it stops no task,
-// since it lists m-a, the model of the running prober.
+// would list no model, and each step of a plan role on m-a or m-b would fail to start. The release
+// before refuses the key `models` itself, so no file an earlier release took holds one, and no
+// warning release is owed. The control is the file with its comma: it loads, and the daemon booted
+// on it leaves the running prober's task running.
 func TestATypoInModelsRefusesTheLoadAndStopsNoTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -112,93 +112,48 @@ func TestATypoInModelsRefusesTheLoadAndStopsNoTask(t *testing.T) {
 	booted.cfg.Deployment = cfg.Deployment()
 	applyRefusingNothing(t, pool, booted, intake.DaemonBooted{Boot: 1})
 	if task := taskOf(t, pool, booted, root.Key); task.State != record.TaskRunning {
-		t.Fatalf("task a after the boot on models: [m-a, m-b] = %s (%q), want running: the settings list m-a", task.State, task.StoppedReason)
+		t.Fatalf("task a after the boot on models: [m-a, m-b] = %s, want running: the settings list m-a", task.State)
 	}
 }
 
 // A daemon that restarts with settings whose `models` no longer lists the model of a role the
-// plan in force defines, while a step of that role is still to run, stops that task at its boot as
-// it stops one whose role the deployment no longer defines: the prober running at step 2 on m-b
-// is stopped (step_stop), the task stops with the reason that names the step, the role and the
-// model, and the owner is told once, in a task-stopped notice that names the prober. A restart
-// whose settings still list m-b stops nothing.
-func TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists(t *testing.T) {
+// plan in force defines, while a step of that role is still to run, stops nothing at its boot
+// (design row 3): the prober running at step 2 on m-b keeps its task running, and no suspend of it
+// is queued. Its next start fails for the model
+// (TestAStepWhoseRoleOrModelTheDeploymentLostStartsAndItsFailureTellsTheController).
+func TestABootUnderSettingsThatNoLongerListAPlanRolesModelStopsNoTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := proberAtStep2(t, pool, "m-b")
 	after := listingModels("m-a")
 	applyRefusingNothing(t, pool, after, intake.DaemonBooted{Boot: 1})
 
-	const why = "step 2 names the role prober, whose model m-b the deployment no longer lists; it lists m-a"
-	if task := taskOf(t, pool, after, root.Key); task.State != record.TaskStopped || task.StoppedReason != why {
-		t.Fatalf("task a after the boot = %s stopped with %q, want stopped with %q", task.State, task.StoppedReason, why)
+	if task := taskOf(t, pool, after, root.Key); task.State != record.TaskRunning || task.Place != stepPlace(2) {
+		t.Fatalf("task a after the boot = %s at %+v, want running at step 2", task.State, task.Place)
 	}
-	if stops := superviseRequests(t, pool, "step_stop"); stops[root.Key+"/prober"] != 1 {
-		t.Fatalf("step_stop rows %v, want one for the running prober", stops)
-	}
-	stopped := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(stopped) != 1 || stopped[0].Role != "prober" || stopped[0].Reason != "task a of "+root.Key+" was stopped: "+why {
-		t.Fatalf("the task-stopped notices = %+v, want exactly one, the prober's, with the reason", stopped)
-	}
-
-	kept := migratedPool(t)
-	listed := proberAtStep2(t, kept, "m-b")
-	applyRefusingNothing(t, kept, listingModels("m-b"), intake.DaemonBooted{Boot: 1})
-	if task := taskOf(t, kept, after, listed.Key); task.State != record.TaskRunning {
-		t.Fatalf("task a under settings that list m-b = %s (%q) after the boot, want running", task.State, task.StoppedReason)
-	}
-	if stops := superviseRequests(t, kept, "step_stop"); len(stops) != 0 {
-		t.Fatalf("step_stop rows under settings that list m-b = %v, want none", stops)
+	if suspends := superviseRowsOf(t, pool, root.Key, "suspend"); len(suspends) != 0 {
+		t.Fatalf("the boot queued the suspends %+v, want none", suspends)
 	}
 }
 
-// The move into a step of a role the plan in force defines on a model the deployment no longer
-// lists starts no role and stops the task, as a move into the step of a role the deployment lost
-// does (lostAt): the root stands in admitted before its first step, so opening its gate into
-// `prober implementer` starts no prober on m-b. The task stops naming step 1, the role and the
-// model, and the owner is told once.
-func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	root := stepRoot(t, pool, phase.Admitted)
-	planProbedOnModel(t, pool, listingModels("m-a", "m-b"), root, "m-b", "prober", "implementer")
-	after := listingModels("m-a")
-
-	move(t, pool, after, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-
-	if starts := roleStartsOf(t, pool, root.Key, "prober"); len(starts) != 0 {
-		t.Fatalf("the gate's opening started the prober %+v, want none: the deployment no longer lists its model", starts)
-	}
-	const why = "step 1 names the role prober, whose model m-b the deployment no longer lists; it lists m-a"
-	if task := taskOf(t, pool, after, root.Key); task.State != record.TaskStopped || task.StoppedReason != why {
-		t.Fatalf("task a = %s stopped with %q, want stopped with %q", task.State, task.StoppedReason, why)
-	}
-	stopped := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(stopped) != 1 || stopped[0].Role != "prober" || stopped[0].Reason != "task a of "+root.Key+" was stopped: "+why {
-		t.Fatalf("the task-stopped notices = %+v, want exactly one, the prober's, with the reason", stopped)
-	}
-}
-
-// Task-stop notices use the same safe configured list as plan refusals.
-func TestATaskStopWithholdsTokenShapedConfiguredModels(t *testing.T) {
+// An unavailable-role notice uses the failure reported by the launch. It reads no configured
+// model names into that notice, including token-shaped names.
+func TestALostModelsNoticeWithholdsTokenShapedConfiguredModels(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := proberAtStep2(t, pool, "m-b")
 	pasted := "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"
 	after := listingModels("m-a", pasted)
-	applyRefusingNothing(t, pool, after, intake.DaemonBooted{Boot: 1})
-	const why = "step 2 names the role prober, whose model m-b the deployment no longer lists; it lists m-a, models entry 2"
-	task := taskOf(t, pool, after, root.Key)
-	if task.State != record.TaskStopped || task.StoppedReason != why {
-		t.Fatalf("the stopped task = %+v, want reason %q", task, why)
-	}
-	stopped := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(stopped) != 1 || stopped[0].Reason != "task a of "+root.Key+" was stopped: "+why {
-		t.Fatalf("the task-stopped notices = %+v, want the redacted reason", stopped)
+	const refusal = "the deployment no longer lists model m-b for role prober"
+	applyRefusingNothing(t, pool, after, intake.ClaimFailed{Issue: root.Key, Role: "prober",
+		Cause: supervise.CauseRoleUnavailable, Reason: refusal})
+	reasons := outboxStrings(t, pool, `select payload->>'reason' from outbox where kind = 'controller_notice' and issue = $1`, root.Key)
+	if len(reasons) != 1 || !strings.Contains(reasons[0], refusal) {
+		t.Fatalf("the controller reasons = %v, want one failed-start notice", reasons)
 	}
 	for i := 0; i+8 <= len(pasted); i++ {
-		if strings.Contains(task.StoppedReason+stopped[0].Reason, pasted[i:i+8]) {
-			t.Fatal("the task stop printed part of the fake token-shaped configured model")
+		if strings.Contains(strings.Join(reasons, " "), pasted[i:i+8]) {
+			t.Fatal("the controller's notice printed part of the fake token-shaped configured model")
 		}
 	}
 }

@@ -968,20 +968,9 @@ func heldParentReaders() []heldParentReader {
 				h.r.written(t, key, h.r.applying(laterPlan(t, generation, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")))),
 			}
 		}},
-		{"workflow startAtFirstStep: the owner's stop of the held parent, then a person's todo on the stopped root (releaseHeldRoot) or a later version of the plan that changes the stopped task (afterVersion)", func(t *testing.T, h heldParent) any {
-			issue := h.issue(t)
-			stop := h.r.applying(ownersStop(t, issue, "a"))
-			return []string{
-				h.r.written(t, key, stop, h.r.applying(h.r.moved(t, key, "todo", ""))),
-				h.r.written(t, key, stop, h.r.applying(laterPlan(t, issue.Generation, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")))),
-			}
-		}},
-		{"workflow merged and closeMerged: GitHub's merge of the held parent's pull request, and of the pull request of the parent its owner then stopped", func(t *testing.T, h heldParent) any {
+		{"workflow merged and closeMerged: GitHub's merge of the held parent's pull request", func(t *testing.T, h heldParent) any {
 			merged := h.r.applying(intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"})
-			return []string{
-				h.r.written(t, key, merged),
-				h.r.written(t, key, h.r.applying(ownersStop(t, h.issue(t), "a")), merged),
-			}
+			return []string{h.r.written(t, key, merged)}
 		}},
 		{"workflow tellChecks: the roles a settlement of the head's checks tells, in a rig of its own (heldParentOn)", func(t *testing.T, h heldParent) any {
 			p := heldParentOn(t, h.onOldLine())
