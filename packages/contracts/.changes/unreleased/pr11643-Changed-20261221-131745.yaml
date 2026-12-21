@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The merge bot staging departure response adds `group_check_failed` for an unproved
+  issue check, `refused` for an unmet review requirement on the refused head, and
+  `selection_missing` when the staging did not report a selection.
+time: 2026-12-21T13:17:45Z
+custom:
+  Issue: pr11643

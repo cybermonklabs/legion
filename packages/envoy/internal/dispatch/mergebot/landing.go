@@ -313,7 +313,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 				return false, "", err
 			}
 			if !complete {
-				return false, "", l.fail(ctx, fmt.Sprintf("run %d has no complete selection for member #%d at %s", run, m.Number, m.Head))
+				return false, "", l.failWithoutSelection(ctx, m, run)
 			}
 			if len(checks) != 0 {
 				unproved = append(unproved, stagingLeft(l.s, m, LeftGroupCheckFailed, run, strings.Join(checks, ", ")))
@@ -725,6 +725,16 @@ func (l *landing) fail(ctx context.Context, reason string, departures ...Staging
 		return err
 	}
 	return l.rollback(ctx, found.waiting, reason)
+}
+
+func (l *landing) failWithoutSelection(ctx context.Context, member Member, run int64) error {
+	const reason = "the staging run sent no selection report for this pull request"
+	l.b.log().ErrorContext(ctx, "dispatch: merge bot: "+reason, "repo", l.s.Repo, "staging", l.s.ID, "number", member.Number, "head", member.Head, "run", run)
+	left := make([]StagingLeft, 0, len(l.s.Members))
+	for _, m := range l.s.Members {
+		left = append(left, stagingLeft(l.s, m, LeftSelectionMissing, run, ""))
+	}
+	return l.fail(ctx, reason, left...)
 }
 
 func (l *landing) failFor(ctx context.Context, member Member, reason string) error {

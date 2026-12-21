@@ -276,6 +276,7 @@ const (
 	LeftOwnFailure       = "own_failure"
 	LeftGroupCheckFailed = "group_check_failed"
 	LeftRefused          = "refused"
+	LeftSelectionMissing = "selection_missing"
 	LeftCancelledThrice  = "cancelled_three_times"
 	LeftConflict         = "conflict"
 	LeftUnknown          = "unknown"

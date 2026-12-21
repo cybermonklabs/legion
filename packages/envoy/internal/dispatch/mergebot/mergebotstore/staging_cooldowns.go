@@ -13,7 +13,7 @@ const stagingCooldownUntil = `(s.ended_at+case when s.cooldown_count<=1 then int
 const stagingCooldownMatch = ` from merge_bot_stagings s where s.repo=$1 and s.ended_at is not null
  and jsonb_path_query_array(s.members,'$[*].number')=to_jsonb($2::int[])
  and jsonb_path_query_array(s.members,'$[*].head')=to_jsonb($3::text[])`
-const stagingCooldownSelect = `select s.verdict,` + stagingCooldownUntil + `,` + stagingCooldownUntil + `>now()`
+const stagingCooldownSelect = `select s.verdict,s.cooldown_count,` + stagingCooldownUntil + `,` + stagingCooldownUntil + `>now()`
 const stagingCooldownOrder = ` order by s.ended_at desc,s.id desc limit 1`
 const stagingCooldownQuery = stagingCooldownSelect + stagingCooldownMatch + stagingCooldownOrder
 const stagingUnitCooldownQuery = stagingCooldownSelect + stagingCooldownMatch + ` and s.unit_count=1` + stagingCooldownOrder
@@ -33,11 +33,13 @@ func readStagingCooldown(ctx context.Context, q stagingQuerier, repo string, mem
 		return mergebot.StagingCooldown{}, rows.Err()
 	}
 	var verdict mergebot.StagingVerdict
+	var count int
 	var cooldown mergebot.StagingCooldown
-	if err := rows.Scan(&verdict, &cooldown.Until, &cooldown.Active); err != nil {
+	if err := rows.Scan(&verdict, &count, &cooldown.Until, &cooldown.Active); err != nil {
 		return cooldown, err
 	}
-	if verdict != mergebot.StagingStalled && verdict != mergebot.StagingCancelledThrice {
+	// A landing without selection defers only the whole group, not a unit in another group.
+	if count == 0 || unitOnly && verdict == mergebot.StagingNotReady {
 		return mergebot.StagingCooldown{}, nil
 	}
 	return cooldown, nil
@@ -60,7 +62,7 @@ func nextStagingCooldownCount(ctx context.Context, tx pgx.Tx, repo string, id uu
 	if err != nil {
 		return 0, err
 	}
-	rows, err := tx.Query(ctx, `select s.verdict,s.cooldown_count`+stagingCooldownMatch+stagingCooldownOrder, repo, numbers, heads)
+	rows, err := tx.Query(ctx, `select s.cooldown_count`+stagingCooldownMatch+stagingCooldownOrder, repo, numbers, heads)
 	if err != nil {
 		return 0, err
 	}
@@ -68,13 +70,9 @@ func nextStagingCooldownCount(ctx context.Context, tx pgx.Tx, repo string, id uu
 	if !rows.Next() {
 		return 1, rows.Err()
 	}
-	var verdict mergebot.StagingVerdict
 	var count int
-	if err := rows.Scan(&verdict, &count); err != nil {
+	if err := rows.Scan(&count); err != nil {
 		return 0, err
 	}
-	if verdict == mergebot.StagingStalled || verdict == mergebot.StagingCancelledThrice {
-		return min(4, count+1), nil
-	}
-	return 1, nil
+	return min(4, count+1), nil
 }

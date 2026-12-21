@@ -150,6 +150,9 @@ Disable it before you roll Dispatch back to a reader that cannot store them.
 The relay cannot fail the workflow or the staging test verdict.
 Before the bot posts `merge-bot`, it still needs results for the issue checks the staging run reached.
 The selection and target reports let the merge bot read the results for each member separately.
+Set `DISPATCH_STAGING_MEMBERS=true` before the bot enters land mode.
+If the variable is off, the bot cannot land a staging that contains a member with a Bazel target check.
+Take the bot out of land mode before disabling the variable.
 `targets` references the remote cache's secrets, so it sends nothing itself: a job that also referenced `DISPATCH_RESULTS` would have GitHub mask its lines and skip its outputs.
 Dispatch takes a snapshot only from the `selection-report` job, and only where the check run it names is the `targets` job of that same run and attempt, as GitHub records it.
 A check that names a target this run did not select then reads that target's result at the base, and a target the run selected but did not report has no result: a missing report is never read as a nonselection.

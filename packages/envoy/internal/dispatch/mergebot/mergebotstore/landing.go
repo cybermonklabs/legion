@@ -273,10 +273,18 @@ func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID,
 	if err != nil {
 		return err
 	}
+	cooldownCount := 0
 	if previous != "" {
 		reason = previous
+	} else if slices.ContainsFunc(departures, func(left mergebot.StagingLeft) bool {
+		return left.Reason == mergebot.LeftSelectionMissing
+	}) {
+		cooldownCount, err = nextStagingCooldownCount(ctx, tx, repo, staging)
+		if err != nil {
+			return err
+		}
 	}
-	if _, err := tx.Exec(ctx, `update merge_bot_stagings set landing_failure=$3 where repo=$1 and id=$2`, repo, staging, reason); err != nil {
+	if _, err := tx.Exec(ctx, `update merge_bot_stagings set landing_failure=$3,cooldown_count=greatest(cooldown_count,$4) where repo=$1 and id=$2`, repo, staging, reason, cooldownCount); err != nil {
 		return err
 	}
 	if err := revokeStagingTx(ctx, tx, repo, staging, reason); err != nil {

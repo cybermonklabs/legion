@@ -20,7 +20,8 @@
         "failed_alone",
         "layer_below_left",
         "group_check_failed",
-        "refused"
+        "refused",
+        "selection_missing"
       ],
       "type": "string"
     },

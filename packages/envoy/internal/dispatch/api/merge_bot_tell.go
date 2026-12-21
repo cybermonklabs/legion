@@ -94,6 +94,8 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		reason = "the staging run did not prove a required check of this pull request's issue"
 	case mergebot.LeftRefused:
 		reason = "GitHub refused the merge and reported an unmet review requirement at this head"
+	case mergebot.LeftSelectionMissing:
+		reason = "the staging run sent no selection report for this pull request"
 	case mergebot.LeftCancelledThrice:
 		reason = "the staging work was cancelled 3 times"
 	case mergebot.LeftConflict:
@@ -139,9 +141,11 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftNotReady:
 		body += mergeBotTellRunLine(left) + "Not ready:\n"
 	case mergebot.LeftGroupCheckFailed:
-		body += mergeBotTellRunLine(left) + "Unproved check:\n"
+		body += mergeBotTellRunLine(left) + "The merge bot holds this head until a new head.\nUnproved check:\n"
 	case mergebot.LeftRefused:
 		body += mergeBotTellRunLine(left) + "The merge bot holds this head until a new review event or a new head.\nGitHub review decision:\n"
+	case mergebot.LeftSelectionMissing:
+		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left)
 	case mergebot.LeftFailedAlone:
 		body += mergeBotTellRunLine(left) + "The merge bot holds these heads until a head of this unit changes.\nFailed tests:\n"
 	case mergebot.LeftLayerBelow:
@@ -156,7 +160,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 			suffix = "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests."
 		}
 	}
-	if left.Reason == mergebot.LeftStaleStack {
+	if left.Reason == mergebot.LeftStaleStack || left.Reason == mergebot.LeftSelectionMissing {
 		return body + suffix, nil
 	}
 	room := contracts.DispatchBlockUnits - itemblocks.Units16(body) - itemblocks.Units16(suffix)

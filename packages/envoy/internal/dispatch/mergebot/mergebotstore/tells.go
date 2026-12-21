@@ -33,7 +33,10 @@ func StagingModeTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (s
 
 // Both arms start at partial indexes of unacknowledged work, not tell history.
 const untoldLeftQuery = `with departures as materialized(
- select * from merge_bot_staging_left where repo=$1 and told_at is null order by staging,number limit $2
+ select l.* from merge_bot_staging_left l where l.repo=$1 and l.told_at is null
+ and (l.reason<>'selection_missing' or exists (
+ select 1 from merge_bot_stagings s where s.repo=l.repo and s.id=l.staging and s.ended_at is not null))
+ order by l.staging,l.number limit $2
 ), units as materialized(
  select * from merge_bot_stagings where repo=$1 and verdict in ('unknown','stalled')
  and cardinality(told_members)<case when jsonb_typeof(members)='array' then jsonb_array_length(members) else 0 end
@@ -46,7 +49,7 @@ from(
  from jsonb_array_elements(s.members) with ordinality as ordered(m,position)
  where coalesce(m->'order_holders','[]'::jsonb) @> jsonb_build_array(l.number)
  and coalesce(m->>'order_link','') <> '' order by position limit 1),'') else '' end as detail,0 as unknown_count,
- case when l.reason='cancelled_three_times' then ` + stagingCooldownUntil + ` else null end as retry_after
+ case when l.reason in ('cancelled_three_times','selection_missing') then ` + stagingCooldownUntil + ` else null end as retry_after
  from departures l left join merge_bot_stagings s on s.repo=l.repo and s.id=l.staging
  union all
  select s.repo,s.id,(m->>'number')::int,m->>'head',coalesce(m->'rank'->>'issue_key',''),s.verdict,

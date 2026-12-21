@@ -818,6 +818,9 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 				if err != nil || !cooldown.Active || cooldown.Until.Sub(r.first(t).EndedAt) != 30*time.Minute {
 					t.Fatalf("missing selection cooldown = %+v (%v), want 30 minutes", cooldown, err)
 				}
+				if !strings.Contains(r.logs.String(), `level=ERROR msg="dispatch: merge bot: the staging run sent no selection report`) {
+					t.Fatalf("the blocked landing did not log the missing selection as an error: %s", r.logs.String())
+				}
 				heads, err := r.s.ExcludedHeads(t.Context(), stagingRepo, st.Members)
 				if err != nil || len(heads) != 0 || slices.ContainsFunc(recoveryLeft(t, r), func(left mergebot.StagingLeft) bool {
 					return left.Reason == mergebot.LeftGroupCheckFailed

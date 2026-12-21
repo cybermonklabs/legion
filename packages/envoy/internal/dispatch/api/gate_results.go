@@ -304,7 +304,7 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot
 			}
 		}
 		attributes := docs.CheckAttributesOfBlock(check)
-		if attributes.CITarget != "" && docs.CICheckRule(attributes) == "" {
+		if attributes.CITarget != "" && validCICheck(check, len(check.Results) > 0) {
 			results.GroupChecks = append(results.GroupChecks, mergebot.GroupTargetCheck{
 				Block: check.BlockID, Target: attributes.CITarget, Test: attributes.CITest, Config: attributes.CIConfig,
 			})
