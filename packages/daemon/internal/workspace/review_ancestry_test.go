@@ -178,8 +178,7 @@ func TestReviewDiffTakesNoParentFromAForgedCommitGraph(t *testing.T) {
 	}
 }
 
-// reviewListingRunner runs each command through Runner, and hands back the lines of each
-// `rev-list --topo-order` listing with edit applied.
+// reviewListingRunner changes the candidate commits Git returns to the verified ancestry walk.
 type reviewListingRunner struct {
 	Runner
 	edit   func(lines []string) []string
@@ -188,7 +187,7 @@ type reviewListingRunner struct {
 
 func (r *reviewListingRunner) Run(ctx context.Context, command Command) (Result, error) {
 	result, err := r.Runner.Run(ctx, command)
-	if err != nil || !slices.Contains(command.Argv, "--topo-order") {
+	if err != nil || !slices.Contains(command.Argv, "--missing=print") {
 		return result, err
 	}
 	lines := strings.Split(strings.TrimSuffix(result.Stdout, "\n"), "\n")
@@ -199,9 +198,8 @@ func (r *reviewListingRunner) Run(ctx context.Context, command Command) (Result,
 	return result, nil
 }
 
-// Git's listing orders the ancestry walk, and only the verified commit headers decide ancestry: a
-// listing that leaves out a commit the merge base dominates, or lists it after its parent, gives
-// the true merge base or a refusal, never the older common ancestor the dominated commit leads to.
+// Only checked parents decide ancestry. An incomplete or reversed Git listing must not make
+// the reader pick an older common ancestor instead of the best one.
 func TestReviewMergeBaseIsNoOlderCommitWhereGitsListingMissesADominatedOne(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
@@ -235,12 +233,9 @@ func TestReviewMergeBaseIsNoOlderCommitWhereGitsListingMissesADominatedOne(t *te
 		edit func([]string) []string
 	}{
 		{"a listing that leaves M out", withoutM},
-		{"a listing that puts M after Y", func(lines []string) []string {
-			if !slices.Contains(lines, h.m) {
-				return lines
-			}
-			lines = withoutM(lines)
-			return slices.Insert(lines, slices.Index(lines, h.y)+1, h.m)
+		{"a listing in reverse order", func(lines []string) []string {
+			slices.Reverse(lines)
+			return lines
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

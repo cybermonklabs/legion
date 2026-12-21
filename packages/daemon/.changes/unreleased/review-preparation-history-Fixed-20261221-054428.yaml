@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  Reviewers no longer have to scan old commit history before launch. If the shared clone lacks
+  a recorded commit, Legion fetches it without first walking the other commit's history. If a
+  file is missing from a snapshot under review, Legion fetches that snapshot instead of its
+  entire history.
+time: 2026-12-21T05:44:28Z
+custom:
+    Issue: INFRA-9233

@@ -976,9 +976,110 @@ func TestAReviewFillReadsNoHistoryTheClonesHeadReaches(t *testing.T) {
 	}
 }
 
-// A missing file in the held base makes the fetch repair both recorded commits instead of
-// offering that base in negotiation.
-func TestAReviewFillRefetchesABaseWhoseOwnFileTheStoreLacks(t *testing.T) {
+func TestReviewPreparationWithBothCommitsReadsNoOldAncestry(t *testing.T) {
+	t.Parallel()
+	const commits = 1000
+	h := newReviewHistoryFixture(t, commits, 1)
+	h.fixture.Run(h.ws.Clone, h.git, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", h.head)
+
+	gitDir := filepath.Join(h.ws.Clone, ".git")
+	pack := filepath.Join(gitDir, "objects", "pack")
+	control := filepath.Join(t.TempDir(), "whole-ancestry")
+	h.fixture.With("GIT_TRACE_PACK_ACCESS="+control).Run(h.ws.Clone, h.git, "--git-dir="+gitDir,
+		"-c", "core.commitGraph=false", "-c", "core.multiPackIndex=false",
+		"rev-list", "--topo-order", "--max-count=2", h.base, h.head, "--")
+	whole := packReads(t, control, pack)
+	if whole < commits {
+		t.Fatalf("control read %d packed objects for a topological listing, want at least %d", whole, commits)
+	}
+
+	run := &reviewPackReads{Runner: h.run, dir: t.TempDir()}
+	if err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, h.base, h.head, ReviewOrigin{}); err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	for i := range run.argv {
+		reads += packReads(t, run.trace(i), pack)
+	}
+	t.Logf("prepare read %d packed objects; the topological control read %d", reads, whole)
+	if reads >= whole/4 {
+		t.Errorf("prepare read %d packed objects for two adjacent commits, want fewer than %d", reads, whole/4)
+	}
+}
+
+type reviewSlowTip struct {
+	Runner
+	tip     string
+	hits    int
+	fetches [][]string
+}
+
+func (r *reviewSlowTip) Run(ctx context.Context, command Command) (Result, error) {
+	args := command.Argv
+	if slices.Contains(args, "rev-list") && slices.Equal(args[len(args)-3:], []string{"--no-walk", r.tip, "--"}) {
+		r.hits++
+		return Result{TimedOut: true, ExitCode: -1}, nil
+	}
+	if slices.Contains(args, "fetch") {
+		r.fetches = append(r.fetches, args)
+	}
+	return r.Runner.Run(ctx, command)
+}
+
+func TestReviewPreparationFetchesMissingBaseWhenHeldHeadProbeTimesOut(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 5, 1)
+	// Swap the fixture's recorded roles: base is missing, head is present.
+	base, head := h.head, h.base
+	run := &reviewSlowTip{Runner: h.run, tip: head}
+	err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, base, head, h.originRead())
+	if err != nil {
+		t.Fatalf("prepare after timeout checking the held head = %v; want the missing base fetched", err)
+	}
+	if run.hits != 1 || len(run.fetches) != 1 {
+		t.Fatalf("timed out %d probes and ran %d fetches, want one of each", run.hits, len(run.fetches))
+	}
+	fetch := run.fetches[0]
+	if !slices.Contains(fetch, base) || slices.Contains(fetch, head) || slices.Contains(fetch, "--refetch") ||
+		slices.ContainsFunc(fetch, func(arg string) bool { return strings.HasPrefix(arg, "--negotiation-tip=") }) {
+		t.Errorf("fetch ran %q, want only the missing base and no negotiation tip", fetch)
+	}
+	if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, h.git, h.ws.Dir, base, "review.txt"); err != nil || string(data) != "reviewed\n" {
+		t.Fatalf("file from fetched base = %q, %v; want its recorded contents", data, err)
+	}
+}
+
+func TestReviewPreparationLimitsRefetchToTheIncompleteSnapshot(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 20, 1)
+	h.fixture.Run(h.ws.Clone, h.git, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", h.head)
+	blob := h.fixture.Run(h.ws.Clone, h.git, "rev-parse", h.head+":review.txt")
+	if err := os.Remove(filepath.Join(h.ws.Clone, ".git", "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatalf("remove the head's loose blob: %v", err)
+	}
+	if _, err := h.fixture.Try(h.ws.Clone, h.git, "cat-file", "-e", blob); err == nil {
+		t.Fatal("fixture still holds the missing blob")
+	}
+	run := &reviewCommandLog{Runner: h.run}
+	if err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, h.base, h.head, h.originRead()); err != nil {
+		t.Fatal(err)
+	}
+	var fetches [][]string
+	for _, argv := range run.argv {
+		if slices.Contains(argv, "fetch") {
+			fetches = append(fetches, argv)
+		}
+	}
+	if len(fetches) != 1 || !slices.Contains(fetches[0], "--depth=1") ||
+		!slices.Contains(fetches[0], h.head) || slices.Contains(fetches[0], h.base) {
+		t.Errorf("fetches = %q, want only the head's snapshot with no history", fetches)
+	}
+	if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, h.git, h.ws.Dir, h.head, "review.txt"); err != nil || string(data) != "reviewed\n" {
+		t.Fatalf("file from repaired head = %q, %v; want its recorded contents", data, err)
+	}
+}
+
+func TestAReviewFillDoesNotOfferABaseWhoseOwnFileIsMissing(t *testing.T) {
 	t.Parallel()
 	h := newReviewHistoryFixture(t, 3, 2)
 	blob := h.fixture.Run(h.ws.Clone, h.git, "rev-parse", h.base+":d00/notes.txt")
@@ -1008,9 +1109,9 @@ func TestAReviewFillRefetchesABaseWhoseOwnFileTheStoreLacks(t *testing.T) {
 		t.Fatalf("the preparation ran %d fetches %q, want one", len(fetches), fetches)
 	}
 	fetch := fetches[0]
-	offers := slices.ContainsFunc(fetch, func(arg string) bool { return strings.HasPrefix(arg, "--negotiation-tip=") })
-	if offers || !slices.Contains(fetch, "--refetch") || !slices.Contains(fetch, h.base) || !slices.Contains(fetch, h.head) {
-		t.Errorf("the fetch ran %q, want a refetch of %s and %s that offers nothing", fetch, h.base, h.head)
+	if !slices.Contains(fetch, "--negotiation-tip="+h.tip) || slices.Contains(fetch, "--refetch") ||
+		slices.Contains(fetch, h.base) || !slices.Contains(fetch, h.head) {
+		t.Errorf("the fetch ran %q, want only the missing head %s, offering the complete tip %s", fetch, h.head, h.tip)
 	}
 	if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, h.git, h.ws.Dir, h.base, "d00/notes.txt"); err != nil || string(data) != "base\n" {
 		t.Fatalf("the base's d00/notes.txt reads %q (%v), want the base's file", data, err)
@@ -1073,21 +1174,22 @@ func TestReviewPreparationRepairsMissingMergeBaseFile(t *testing.T) {
 	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, originRead); err != nil {
 		t.Fatalf("prepare with missing merge-base file: %v", err)
 	}
-	marked := false
+	var fetches [][]string
 	for _, argv := range run.argv {
-		if slices.Contains(argv, "update-ref") && slices.Contains(argv, reviewFetchRefs+"tip") {
-			marked = true
+		if slices.Contains(argv, "fetch") {
+			fetches = append(fetches, argv)
 		}
-		if slices.Contains(argv, "fetch") && !marked {
-			t.Errorf("repair fetch ran without the checked tip: %q", argv)
-		}
+	}
+	if len(fetches) != 1 || !slices.Contains(fetches[0], "--depth=1") ||
+		!slices.Contains(fetches[0], ancestor) || slices.Contains(fetches[0], base) || slices.Contains(fetches[0], head) {
+		t.Errorf("fetches = %q, want only the missing merge-base snapshot %s", fetches, ancestor)
 	}
 	if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, ancestor, "notes.txt"); err != nil || string(data) != "ancestor\n" {
 		t.Errorf("merge-base file after preparation = %q, %v; want restored ancestor", data, err)
 	}
 }
 
-func TestReviewPreparationRepairsRejectedNegotiationWithMissingAncestry(t *testing.T) {
+func TestReviewPreparationRepairsAncestryMissingBelowTheNegotiationTip(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
 	initial := f.commit("initial", map[string]string{"initial.txt": "initial\n"})
@@ -1116,6 +1218,11 @@ func TestReviewPreparationRepairsRejectedNegotiationWithMissingAncestry(t *testi
 		}
 	}
 	refs := f.fixture.Out(f.ws.Clone, f.git, "for-each-ref")
+	shallow := filepath.Join(f.ws.Clone, ".git", "shallow")
+	before, err := os.ReadFile(shallow)
+	if err != nil {
+		t.Fatal(err)
+	}
 	run := &reviewCommandLog{Runner: NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})}
 	originRead := ReviewOrigin{URL: origin, credential: func() (remote, error) { return remote{}, nil }}
 	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, base, head, originRead); err != nil {
@@ -1127,15 +1234,25 @@ func TestReviewPreparationRepairsRejectedNegotiationWithMissingAncestry(t *testi
 			fetches = append(fetches, argv)
 		}
 	}
-	if len(fetches) != 2 || !slices.Contains(fetches[0], "--negotiation-tip="+base) ||
-		!slices.Contains(fetches[1], "--refetch") || !slices.Contains(fetches[1], base) || !slices.Contains(fetches[1], head) {
-		t.Errorf("fetches = %q; want negotiation from %s followed by a refetch of both commits", fetches, base)
+	if len(fetches) == 0 || !slices.Contains(fetches[0], "--negotiation-tip="+base) || !slices.Contains(fetches[0], head) {
+		t.Fatalf("fetches = %q; want a fetch of the missing head from the checked base %s", fetches, base)
+	}
+	for _, fetch := range fetches[1:] {
+		if !slices.Contains(fetch, "--depth=1") || !slices.Contains(fetch, fork) || slices.Contains(fetch, base) || slices.Contains(fetch, head) {
+			t.Errorf("repair fetch = %q; want only the missing ancestor %s", fetch, fork)
+		}
+	}
+	if diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, base, head, ""); err != nil || diff.From != fork {
+		t.Errorf("review found merge base %s, %v; want restored ancestor %s", diff.From, err, fork)
 	}
 	if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, head, "review.txt"); err != nil || string(data) != "reviewed\n" {
 		t.Errorf("head file after preparation = %q, %v", data, err)
 	}
 	if got := f.fixture.Out(f.ws.Clone, f.git, "for-each-ref"); got != refs {
 		t.Errorf("preparation moved shared refs: before %q, after %q", refs, got)
+	}
+	if after, err := os.ReadFile(shallow); err != nil || !bytes.Equal(after, before) {
+		t.Errorf("shared shallow boundary = %q, %v; want unchanged %q", after, err, before)
 	}
 }
 
@@ -1183,38 +1300,6 @@ func TestReviewPreparationDoesNotRetryUnrepairableFetchFailures(t *testing.T) {
 	}
 }
 
-// reviewRepairConnectivity runs the fetch's connectivity walk once more after a successful
-// repair, while the fetch's temporary refs and object directory are still in place.
-type reviewRepairConnectivity struct {
-	Runner
-	trace, tips string
-	fetches     int
-	probeErr    error
-}
-
-func (r *reviewRepairConnectivity) Run(ctx context.Context, command Command) (Result, error) {
-	result, err := r.Runner.Run(ctx, command)
-	if !slices.Contains(command.Argv, "fetch") {
-		return result, err
-	}
-	r.fetches++
-	if err != nil || result.ExitCode != 0 || result.TimedOut {
-		return result, err
-	}
-	if !slices.Contains(command.Argv, "--refetch") {
-		r.probeErr = fmt.Errorf("repair fetch lacks --refetch: %q", command.Argv)
-		return result, err
-	}
-	argv := append(slices.Clone(reviewGit), "rev-list", "--objects", "--stdin", "--not",
-		"--exclude-hidden=fetch", "--all", "--quiet", "--alternate-refs")
-	probe, probeErr := r.Runner.Run(ctx, Command{
-		Argv: argv, Env: append(slices.Clone(command.Env), "GIT_TRACE_PACK_ACCESS="+r.trace),
-		Dir: command.Dir, Stdin: r.tips, Timeout: command.Timeout,
-	})
-	_, r.probeErr = checkedResult(argv, probe, probeErr)
-	return result, err
-}
-
 func TestReviewRepairConnectivityDoesNotWalkTheClonesHistory(t *testing.T) {
 	t.Parallel()
 	const commits = 2000
@@ -1239,18 +1324,20 @@ func TestReviewRepairConnectivityDoesNotWalkTheClonesHistory(t *testing.T) {
 	if whole < commits*3 {
 		t.Fatalf("full-history control read %d entries, want at least %d", whole, commits*3)
 	}
-	trace := filepath.Join(t.TempDir(), "connectivity")
-	run := &reviewRepairConnectivity{Runner: h.run, trace: trace, tips: h.base + "\n" + h.head + "\n"}
+	run := &reviewPackReads{Runner: h.run, dir: t.TempDir()}
 	if err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, h.base, h.head, h.originRead()); err != nil {
 		t.Fatalf("repair the head's missing blob: %v", err)
 	}
-	if run.probeErr != nil {
-		t.Fatalf("the post-fetch connectivity probe failed: %v", run.probeErr)
+	reads, fetches := 0, 0
+	for i, argv := range run.argv {
+		if slices.Contains(argv, "fetch") {
+			reads += packReads(t, run.trace(i), pack)
+			fetches++
+		}
 	}
-	reads := packReads(t, trace, pack)
-	t.Logf("repair connectivity walk read %d pack entries; full history read %d", reads, whole)
-	if run.fetches != 1 || reads == 0 || reads >= whole/4 {
-		t.Errorf("repair ran %d fetches; connectivity read %d entries, want one fetch and some reads under a quarter of %d", run.fetches, reads, whole)
+	t.Logf("repair fetch read %d entries from the old pack; the full-history control read %d", reads, whole)
+	if fetches != 1 || reads >= whole/4 {
+		t.Errorf("repair ran %d fetches and read %d old pack entries, want one fetch and fewer than %d reads", fetches, reads, whole/4)
 	}
 	if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, h.git, h.ws.Dir, h.head, "review.txt"); err != nil || string(data) != "reviewed\n" {
 		t.Errorf("head file after repair = %q, %v", data, err)

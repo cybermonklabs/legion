@@ -195,18 +195,14 @@ func (store *reviewObjectStore) own() string {
 	return filepath.Join(store.metadata, "objects")
 }
 
-// env is the Git environment of each command the store runs, over whatever the runner's own
-// environment holds: no system, global or workspace configuration or attributes, the read's own
-// Git directory as both its own and its common directory, and objects from objects alone. So the
-// shallow file, the info/grafts and the replace refs Git would take a commit's parents from are
-// the read's own, of which it makes none, and Git takes no replace ref and fetches no missing
-// object from a promisor either. reviewGit says which files of objects Git is kept from reading,
-// and which it still reads.
+// A review takes no parent edges from a clone's shallow file, grafts or replace refs, and does not
+// ask the clone's promisor for any missing object. Only a fetch may use the read's own shallow file.
 func (store *reviewObjectStore) env(objects string) []string {
 	return []string{
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ATTR_NOSYSTEM=1",
 		"HOME=" + store.metadata, "XDG_CONFIG_HOME=" + store.metadata,
 		"GIT_DIR=" + store.metadata, "GIT_COMMON_DIR=" + store.metadata,
+		"GIT_SHALLOW_FILE=" + filepath.Join(store.metadata, "shallow"),
 		"GIT_CEILING_DIRECTORIES=" + store.metadata, "GIT_DEFAULT_HASH=sha1",
 		"GIT_OBJECT_DIRECTORY=" + objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES=",
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1",

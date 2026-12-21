@@ -20,18 +20,11 @@ const (
 	reviewVisited
 )
 
-const (
-	// reviewWalkFirst is the most commits the first ancestry walk lists; each walk that ends
-	// short of an answer lists sixteen times more, up to reviewLimits.readObjects.
-	reviewWalkFirst = 4096
-	// reviewWalkWindow is the commits the walk reads and verifies at a time.
-	reviewWalkWindow = 1024
-)
+// A nearby merge base should not need a large prefix. Each incomplete prefix grows until it
+// covers the answer or reaches the review's object limit.
+const reviewWalkFirst = 16
 
-var (
-	errIncompleteReviewWalk = errors.New("incomplete review ancestry")
-	errReviewWalkDone       = errors.New("review walk done")
-)
+var errIncompleteReviewWalk = errors.New("incomplete review ancestry")
 
 // mergeBase is the verified merge base of left and right: their one best common ancestor, or, of
 // several, the one Git chooses. Git's choice is taken only where it is one of the verified best
@@ -120,27 +113,30 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	}
 }
 
-// walk is one ancestry walk over at most limit commits, visited in the order Git lists them
-// (rev-list --topo-order). Git's listing orders the visits and adds no edge: the edges are the
-// verified commit headers alone. A visited commit passes its marks to its parents, and a commit
-// listed after its parent is refused, so each visited commit carries every mark a path of visited
-// commits brings it. A common commit marks its parents dominated: no ancestor of a common commit
-// is a best one. The walk ends once it has visited every marked commit that is not dominated
-// (remaining). No commit on a path from a tip to a best common ancestor is dominated, so common
-// then holds every best common ancestor, and each commit in common is a verified ancestor of both
-// tips. Git's own order lists every commit before its parents, and there common holds no other
-// commit; but where the listing leaves a dominated commit out, or lists it after its parent, the
-// mark does not reach that commit's ancestors, and an ancestor of a best one can join common
-// (bestCommonAncestors drops it). listed is whether Git listed limit commits and the walk needs
-// more to answer.
+// A common commit marks its parents dominated: no ancestor of a common commit is a best one.
+// Once every marked, undominated commit has been visited, the walk has reached every best
+// common ancestor. A listing can omit a dominated commit and so leave an older ancestor
+// marked common; bestCommonAncestors removes those using their verified parent edges.
 func (store *reviewObjectStore) walk(ctx context.Context, left, right string, limit int) (common []string, listed bool, err error) {
-	result, err := store.gitRun(ctx, store.objects, "", "rev-list", "--topo-order", "--max-count="+strconv.Itoa(limit), left, right, "--")
+	// --topo-order can read all ancestors before printing its first line without a trusted
+	// commit graph. Git supplies only a bounded list of candidates; the ordering below uses
+	// the checked commit objects, not dates or metadata from the shared clone.
+	result, err := store.gitRun(ctx, store.objects, "", "rev-list", "--max-count="+strconv.Itoa(limit), "--missing=print", left, right, "--")
 	if err != nil {
 		return nil, false, err
 	}
-	var order []string
-	if out := strings.TrimSuffix(result.Stdout, "\n"); out != "" {
-		order = strings.Split(out, "\n")
+	var order, missing []string
+	for line := range strings.Lines(result.Stdout) {
+		id := strings.TrimSuffix(line, "\n")
+		if oid, ok := strings.CutPrefix(id, "?"); ok {
+			missing = append(missing, oid)
+		} else {
+			order = append(order, id)
+		}
+	}
+	order, err = store.orderReviewCommits(ctx, order)
+	if err != nil {
+		return nil, false, err
 	}
 
 	marks := make(map[string]uint8)
@@ -176,41 +172,14 @@ func (store *reviewObjectStore) walk(ctx context.Context, left, right string, li
 			}
 			marks[parent] = next
 		}
-		if remaining == 0 {
-			return errReviewWalkDone
-		}
 		return nil
 	}
-	for start := 0; remaining > 0 && start < len(order); start += reviewWalkWindow {
-		window := order[start:min(start+reviewWalkWindow, len(order))]
-		for from := 0; remaining > 0 && from < len(window); {
-			if parents, verified := store.commits[window[from]]; verified {
-				if err := visit(window[from], parents); err != nil && !errors.Is(err, errReviewWalkDone) {
-					return nil, false, err
-				}
-				from++
-				continue
-			}
-			to := from + 1
-			for to < len(window) {
-				if _, verified := store.commits[window[to]]; verified {
-					break
-				}
-				to++
-			}
-			err := store.readEach(ctx, "commit", window[from:to], false, func(i int, body []byte) error {
-				oid := window[from+i]
-				parents, err := reviewCommitParents(oid, body)
-				if err != nil {
-					return err
-				}
-				store.commits[oid] = parents
-				return visit(oid, parents)
-			})
-			if err != nil && !errors.Is(err, errReviewWalkDone) {
-				return nil, false, err
-			}
-			from = to
+	for _, oid := range order {
+		if err := visit(oid, store.commits[oid]); err != nil {
+			return nil, false, err
+		}
+		if remaining == 0 {
+			break
 		}
 	}
 	switch {
@@ -219,7 +188,68 @@ func (store *reviewObjectStore) walk(ctx context.Context, left, right string, li
 	case result.ExitCode == 0 && len(order) == limit:
 		return nil, true, nil
 	}
+	if result.ExitCode == 0 {
+		missing = slices.DeleteFunc(missing, func(oid string) bool {
+			return marks[oid] == 0 || marks[oid]&(reviewDominated|reviewVisited) != 0
+		})
+		if len(missing) != 0 {
+			return nil, false, &reviewIncompleteObjects{missing, errIncompleteReviewWalk}
+		}
+	}
 	return nil, false, fmt.Errorf("%w for %s and %s: %s", errIncompleteReviewWalk, left, right, strings.TrimSpace(result.Stderr))
+}
+
+// Only checked parent edges can order the prefix. Ordering it in memory lets Git stop after
+// reading a small prefix even where a commit's date precedes its parent's.
+func (store *reviewObjectStore) orderReviewCommits(ctx context.Context, ids []string) ([]string, error) {
+	children := make(map[string]int, len(ids))
+	var unread []string
+	for _, id := range ids {
+		if _, exists := children[id]; exists {
+			return nil, fmt.Errorf("duplicate review commit walk entry %q", id)
+		}
+		children[id] = 0
+		if _, verified := store.commits[id]; !verified {
+			unread = append(unread, id)
+		}
+	}
+	if err := store.readEach(ctx, "commit", unread, false, func(i int, body []byte) error {
+		id := unread[i]
+		parents, err := reviewCommitParents(id, body)
+		if err == nil {
+			store.commits[id] = parents
+		}
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		for _, parent := range store.commits[id] {
+			if n, ok := children[parent]; ok {
+				children[parent] = n + 1
+			}
+		}
+	}
+	order := ids[:0]
+	for _, id := range ids {
+		if children[id] == 0 {
+			order = append(order, id)
+		}
+	}
+	for i := 0; i < len(order); i++ {
+		for _, parent := range store.commits[order[i]] {
+			if n, ok := children[parent]; ok {
+				children[parent] = n - 1
+				if n == 1 {
+					order = append(order, parent)
+				}
+			}
+		}
+	}
+	if len(order) != len(ids) {
+		return nil, errors.New("review commit walk contains a cycle")
+	}
+	return order, nil
 }
 
 // reviewCommitParents is the parents of the verified commit oid as Git reads them from its object
