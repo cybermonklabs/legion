@@ -140,10 +140,11 @@ func TestTheManualCompactionMigrationPassesOverADatabaseWithoutTheIndexes(t *tes
 }
 
 // What the migration's header says it locks: SHARE UPDATE EXCLUSIVE on each of the nine indexes,
-// and nothing on search_items above the ACCESS SHARE a name lookup takes, read in pg_locks while its
-// statements' transaction is open. While it holds those locks, a writer takes the search items lock,
-// writes a row and commits, and a search reads search_items_bm25_comment, each on a session whose
-// lock waits end at 2 s, so a migration that blocked either fails the test.
+// beside the ACCESS SHARE its opening of the index takes, and nothing on search_items above ACCESS
+// SHARE, read in pg_locks while its statements' transaction is open. While it holds those locks, a
+// writer takes the search items lock, writes a row and commits, and a search reads
+// search_items_bm25_comment, each on a session whose lock waits end at 2 s, so a migration that
+// blocked either fails the test.
 func TestTheManualCompactionMigrationBlocksNoWriteOrSearch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -190,12 +191,13 @@ func TestTheManualCompactionMigrationBlocksNoWriteOrSearch(t *testing.T) {
 			t.Errorf("the migration holds %s on search_items; want nothing above AccessShareLock", mode)
 		}
 	}
+	t.Logf("the migration's open transaction holds %v on search_items", locks["search_items"])
 	for _, name := range searchBM25IndexNames() {
-		if !slices.Equal(locks[name], []string{"ShareUpdateExclusiveLock"}) {
-			t.Errorf("the migration holds %v on %s; want ShareUpdateExclusiveLock alone", locks[name], name)
+		held := slices.Sorted(slices.Values(locks[name]))
+		if !slices.Equal(held, []string{"AccessShareLock", "ShareUpdateExclusiveLock"}) {
+			t.Errorf("the migration holds %v on %s; want ShareUpdateExclusiveLock and the AccessShareLock of its opening, nothing else", held, name)
 		}
 	}
-	t.Logf("the migration's open transaction holds %v", locks)
 	if err := writeSearchItem(ctx, probe, 1); err != nil {
 		t.Fatalf("a writer beside the migration: %v", err)
 	}

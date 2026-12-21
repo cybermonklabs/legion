@@ -8,9 +8,9 @@
 -- migration's version row last, so the next boot of a release that carries 20261221050122 sets the
 -- option again. Run it with `psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`.
 --
--- Each reset takes SHARE UPDATE EXCLUSIVE on its index and none on search_items, as the up file's
--- statements do, so it waits for no read and no write of the table, and rewrites nothing. An index
--- that is not there is passed over.
+-- Each reset takes the locks the up file's statements take, SHARE UPDATE EXCLUSIVE on its index and
+-- nothing on search_items above ACCESS SHARE, so it waits for no read and no write of the table, and
+-- rewrites nothing. An index that is not there is passed over.
 alter index if exists search_items_name_bm25_issue reset (compaction);
 alter index if exists search_items_name_bm25_document reset (compaction);
 alter index if exists search_items_name_bm25 reset (compaction);

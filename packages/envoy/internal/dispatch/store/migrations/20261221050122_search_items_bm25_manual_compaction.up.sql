@@ -27,12 +27,13 @@
 -- image of this repository builds 1.5.1, the version production runs.
 --
 -- Lock and cost. ALTER INDEX ... SET takes SHARE UPDATE EXCLUSIVE on the index it names, the lock
--- pg_textsearch registers for the option (src/mod.c), and none on search_items. That lock conflicts
--- with no read and no write of the table: a scan takes ACCESS SHARE on the index and a write ROW
+-- pg_textsearch registers for the option (src/mod.c), beside the ACCESS SHARE its opening of the
+-- index takes, and nothing on search_items above ACCESS SHARE
+-- (TestTheManualCompactionMigrationBlocksNoWriteOrSearch reads them in pg_locks). Neither conflicts
+-- with a read or a write of the table: a scan takes ACCESS SHARE on the index and a write ROW
 -- EXCLUSIVE, and neither waits for it, nor does a compaction pass (ROW EXCLUSIVE) or an autovacuum
--- (ROW EXCLUSIVE on each index). It waits only for another SHARE UPDATE EXCLUSIVE on the same index:
--- a REINDEX CONCURRENTLY of it, or another ALTER of it. It rewrites nothing; it changes nine
--- rows of pg_class, in milliseconds.
+-- (ROW EXCLUSIVE on each index). It waits only for a REINDEX, a DROP INDEX or another ALTER of the
+-- same index. It rewrites nothing; it changes nine rows of pg_class, in milliseconds.
 --
 -- Rollback. The release before this one has no compactor, and the option stays on the indexes when
 -- its image is rolled back to: its writes would spill without compacting and nothing would compact,
