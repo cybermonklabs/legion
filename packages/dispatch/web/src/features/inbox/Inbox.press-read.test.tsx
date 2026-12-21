@@ -27,6 +27,7 @@ import type {
   InboxRow,
   IssueDetails,
   Message,
+  MyAnswerRow,
   MyReplyRow,
 } from "../../api/types";
 import type { ElementPaint } from "../../lib/browser-timing-draws";
@@ -41,6 +42,7 @@ import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { decisionReadinessQuery } from "./decision-readiness";
+import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import {
   inboxIssue,
@@ -51,6 +53,7 @@ import {
   selectedIds,
   shortRow,
 } from "./inbox-page-fixture";
+import { layDismissedRows } from "./inbox-window-fixture";
 import { useAskThreadRead } from "./useAskThreadRead";
 
 beforeAll(warmMarkdownRenderer);
@@ -179,6 +182,31 @@ function serve(row: MyReplyRow, asks: InboxRow[] = []) {
   return states;
 }
 
+/** Done's reads, with none of the Inbox's own open asks: the dismissed threads `dismissed` and the
+ *  answers `entries`, with no Agree marks, and Done's list laid out. Answers the spy of the
+ *  registry's read. */
+function serveDone(entries: readonly MyAnswerRow[], dismissed: readonly MyReplyRow[] = []) {
+  restores.push(layDismissedRows("inbox-list", false));
+  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
+  const mocks = [
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "2026-10-12T02:00:00Z",
+      limit: 200,
+      offset: 0,
+      rows: [...dismissed],
+      total: dismissed.length,
+    }),
+    spyOn(api, "listMyAgreements").mockResolvedValue({ limit: 200, offset: 0, rows: [], total: 0 }),
+    spyOn(api, "listMyAnswers").mockResolvedValue(answersPage(entries)),
+    spyOn(api, "listAgents").mockResolvedValue([]),
+    states,
+    mockIssueReads(),
+  ];
+  restores.push(...mocks.map((mock) => () => mock.mockRestore()));
+  return states;
+}
+
 function timedVisit() {
   const url = location.href;
   const visibility = elementTimingObserver();
@@ -210,7 +238,7 @@ function press(row: HTMLElement, trusted = true) {
   act(() => row.dispatchEvent(event));
 }
 
-function threadRead(row: ReadCase, refusals = 0) {
+function threadRead(row: Pick<ReadCase, "answer" | "path" | "words">, refusals = 0) {
   const response = Promise.withResolvers<Response>();
   const sent: { beforeCommit: boolean; headers: Headers }[] = [];
   const transport = createApiClient(async (url, init) => {
@@ -218,7 +246,7 @@ function threadRead(row: ReadCase, refusals = 0) {
       return Response.json({ code: "NOT_FOUND", error: "Not this row's thread." }, { status: 404 });
     }
     sent.push({
-      beforeCommit: !selectedIds().some((id) => id.endsWith(`:${root}`)),
+      beforeCommit: !selectedIds().some((id) => id === root || id.endsWith(`:${root}`)),
       headers: new Headers(init?.headers),
     });
     if (sent.length <= refusals) {
@@ -420,6 +448,83 @@ test("a pressed question sends the registry's read of its asker before the selec
     client.clear();
   }
 });
+
+/** The reader's answer to another ask, the row Done opens on. */
+const otherAnswer = answerEntry({
+  ask_id: "ask-other",
+  at: "2026-10-08T02:00:00Z",
+  event_id: 102,
+  question: "Another question?",
+  ref: "/issues/CORE-1/asks/ask-other",
+});
+
+/** Done's answers: the reader's answer to the ask `root`, and to another ask. */
+const doneAnswers = [
+  answerEntry({ ask_id: root, ref: `/issues/CORE-1/asks/${root}` }),
+  otherAnswer,
+];
+
+/** The read of the ask `root` that Done's row of it opens with. */
+const doneRead = {
+  answer: askRead(answeredAsk({ id: root, options: [] })),
+  path: `/asks/${root}`,
+  words: "Which release path?",
+};
+
+/** Waits for the reading column's card of the ask `root`, and answers it. */
+const doneCard = () =>
+  waitFor(() => {
+    const card = document.querySelector<HTMLElement>(
+      `#inbox-pane :is([data-ask-card="${root}"], [data-ask-record="${root}"])`
+    );
+    if (card === null) throw new Error("The card of the ask is not drawn yet.");
+    return card;
+  });
+
+// Done's row of an ask opens the ask's own card, read from the ask, with the thread the reader
+// dismissed where the row carries it: the press sends that read, as a Reply row's on an ask does,
+// rather than leave it to the card once the selection has committed.
+for (const done of [
+  { dismissed: [], id: root, kind: "Done row" },
+  {
+    dismissed: [dismissedAskThread(root, "2026-10-12T01:00:00Z")],
+    id: `reply:${root}`,
+    kind: "Done row carrying the thread the reader dismissed",
+  },
+]) {
+  test(`a cold ${done.kind} sends its ask's timed read and the registry's read of the sessions it names before the selection commits, and the card joins the read`, async () => {
+    restores.push(movableReadingPaneWidth(1440).restore);
+    const states = serveDone(doneAnswers, done.dismissed);
+    const visit = timedVisit();
+    const read = threadRead(doneRead);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    const { unmount } = renderInbox("/?show=done&item=ask-other", { client, main: true });
+    // The dismissed thread's newest reply is the session s1's (`replyRow`).
+    const namesReplier = () => states.mock.calls.filter(([sessions]) => sessions.includes("s1"));
+    try {
+      await waitFor(() => expect(rowIds()).toContain(done.id));
+      expect(read.sent).toEqual([]);
+      expect(namesReplier()).toEqual([]);
+      press(shortRow(done.id));
+      const timing = visit.lastPress();
+      if (timing?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
+      expect(read.sent.map((request) => request.beforeCommit)).toEqual([true]);
+      expect(read.reads.getAsk).toHaveBeenCalledWith(root, timing);
+      expect(read.sent[0]?.headers.get(DISPATCH_TIMING_HEADER)).toBe("1");
+      expect(timing.requestOut).toBe(DISPATCH_TIMING_GET_ROUTES.ask);
+      expect(namesReplier()).toHaveLength(done.dismissed.length);
+      await waitFor(() => expect(selectedIds()).toEqual([done.id]));
+      await read.answer(doneCard);
+      expect(client.getQueryData<object>(["ask-thread", root])).toEqual(doneRead.answer);
+      expect(read.sent).toHaveLength(1);
+    } finally {
+      unmount();
+      client.clear();
+    }
+  });
+}
 
 for (const state of ["cached", "in flight"] as const) {
   test(`a ${state} thread gets no extra press read or timing attribution`, async () => {
@@ -650,11 +755,11 @@ const decisionRow = replyRow(decisionRoot, {
   ref: `/issues/CORE-7/asks/${decisionRoot}`,
 });
 
-/** The decision block's Reply row served beside two others, its ask's read held until `answer`,
- *  and each read of its document counted: its issue's, its block's readiness and the document
- *  itself, the last two held out. */
-function serveDecision() {
-  serve(decisionRow);
+/** The decision block's thread listed as `serveRows` lists it, by default its Reply row beside two
+ *  others, its ask's read held until `answer`, and each read of its document counted: its issue's,
+ *  its block's readiness and the document itself, the last two held out. */
+function serveDecision(serveRows = () => serve(decisionRow)) {
+  serveRows();
   const ask = Promise.withResolvers<AskRead>();
   const reads = {
     artifact: spyOn(api, "getArtifact").mockImplementation(() => new Promise(() => {})),
@@ -684,41 +789,66 @@ function serveDecision() {
   };
 }
 
-test("a pressed decision block's Reply row sends its document's issue and readiness reads as its ask answers, before the column draws the ask, and the column reads each once", async () => {
-  restores.push(movableReadingPaneWidth(1440).restore);
-  const decision = serveDecision();
-  timedVisit();
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+/** The decision block's rows, each with the address that lists it beside a row already open: its
+ *  Reply row, and Done's row of the decision carrying that thread, which the reader dismissed. */
+const decisionListings = [
+  { address: "/?item=reply:not-opened", kind: "Reply row", serveRows: () => serve(decisionRow) },
+  {
+    address: "/?show=done&item=ask-other",
+    kind: "Done row carrying its dismissed thread",
+    serveRows: () =>
+      serveDone(
+        [
+          answerEntry({
+            ask_id: decisionRoot,
+            ask_kind: "decision",
+            owner: { issue: { key: "CORE-7", title: "Ship it" } },
+            ref: decisionRow.ref,
+          }),
+          otherAnswer,
+        ],
+        [{ ...decisionRow, dismissed_at: "2026-10-12T01:00:00Z" }]
+      ),
+  },
+];
+
+for (const listing of decisionListings) {
+  test(`a pressed decision block's ${listing.kind} sends its document's issue and readiness reads as its ask answers, before the column draws the ask, and the column reads each once`, async () => {
+    restores.push(movableReadingPaneWidth(1440).restore);
+    const decision = serveDecision(listing.serveRows);
+    timedVisit();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    const { unmount } = renderInbox(listing.address, { client, main: true });
+    try {
+      const id = `reply:${decisionRoot}`;
+      await waitFor(() => expect(rowIds()).toContain(id));
+      press(shortRow(id));
+      await waitFor(() => expect(selectedIds()).toEqual([id]));
+      expect(decision.issueReads()).toBe(0);
+      expect(decision.reads.readiness).not.toHaveBeenCalled();
+      // No observer hears the ask's answer while TanStack holds its notifications, so the column
+      // has not drawn the ask: whatever reads go out now went out from the answer itself.
+      const held = holdNotifications();
+      restores.push(held.tell);
+      await decision.answer();
+      expect(decision.issueReads()).toBe(1);
+      expect(
+        decision.reads.readiness.mock.calls.map(([artifact, block]) => [artifact, block])
+      ).toEqual([["artifact-7", "ship_it"]]);
+      held.tell();
+      await waitFor(() =>
+        expect(document.querySelector('[data-inbox-pane-body="ask"]')).not.toBeNull()
+      );
+      expect(decision.issueReads()).toBe(1);
+      expect(decision.reads.readiness).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount();
+      client.clear();
+    }
   });
-  const { unmount } = renderInbox("/?item=reply:not-opened", { client, main: true });
-  try {
-    const id = `reply:${decisionRoot}`;
-    await waitFor(() => expect(rowIds()).toContain(id));
-    press(shortRow(id));
-    await waitFor(() => expect(selectedIds()).toEqual([id]));
-    expect(decision.issueReads()).toBe(0);
-    expect(decision.reads.readiness).not.toHaveBeenCalled();
-    // No observer hears the ask's answer while TanStack holds its notifications, so the column
-    // has not drawn the ask: whatever reads go out now went out from the answer itself.
-    const held = holdNotifications();
-    restores.push(held.tell);
-    await decision.answer();
-    expect(decision.issueReads()).toBe(1);
-    expect(
-      decision.reads.readiness.mock.calls.map(([artifact, block]) => [artifact, block])
-    ).toEqual([["artifact-7", "ship_it"]]);
-    held.tell();
-    await waitFor(() =>
-      expect(document.querySelector('[data-inbox-pane-body="ask"]')).not.toBeNull()
-    );
-    expect(decision.issueReads()).toBe(1);
-    expect(decision.reads.readiness).toHaveBeenCalledTimes(1);
-  } finally {
-    unmount();
-    client.clear();
-  }
-});
+}
 
 test("a pressed decision block's Reply row whose tab goes hidden before its ask answers sends its document's issue and readiness reads while it is selected", async () => {
   restores.push(movableReadingPaneWidth(1440).restore);
@@ -1144,6 +1274,46 @@ for (const gathered of gatheredCases) {
     }
   });
 }
+
+// A decision block's footer reads its ask's thread in the page's held reads, under the key Done's
+// card of that ask reads: a press on Done's row of the ask sends its own read, timed, as a Reply
+// row's press does.
+test("a pressed Done row whose ask's read waits in a document's held reads sends that read itself, timed, and the document's reads go without it", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  serveDone(doneAnswers);
+  const visit = timedVisit();
+  const read = threadRead(doneRead);
+  const page = documentReads(<DecisionFooter id={root} />);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  const { unmount } = renderInbox("/?show=done&item=ask-other", {
+    beside: page.beside,
+    client,
+    main: true,
+  });
+  try {
+    await waitFor(() => expect(rowIds()).toContain(root));
+    expect(client.getQueryState(["ask-thread", root])?.fetchStatus).toBe("fetching");
+    expect(page.sent()).toEqual([]);
+    press(shortRow(root));
+    const timing = visit.lastPress();
+    if (timing?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
+    expect(read.sent.map((request) => request.beforeCommit)).toEqual([true]);
+    expect(read.reads.getAsk).toHaveBeenCalledWith(root, timing);
+    expect(timing.requestOut).toBe(DISPATCH_TIMING_GET_ROUTES.ask);
+    await read.answer(doneCard);
+    expect(page.sent()).toEqual([]);
+    expect(timing.answeredRequestStart).toBe(timing.requestStartedAt);
+    page.letGo();
+    await waitFor(() => expect(page.sent()).toEqual([["/api/v1/comments/linked-comment"]]));
+    expect(read.sent).toHaveLength(1);
+  } finally {
+    unmount();
+    client.clear();
+    await page.gone();
+  }
+});
 
 const approvalId = "pressed-approval";
 
