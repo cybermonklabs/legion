@@ -36,6 +36,18 @@
 --   covered_at, covered_delivery
 --                        the publish time and message id of the cover answer.
 --
+-- ci_lane_head_holds: each head held as a whole after an activation by evidence a later fact would
+-- otherwise hide: the intake writes a row when it replaces a head's stored newest status whose
+-- GitHub created_at is not more than 5 minutes after the latest activation's time, or unknown, in
+-- the transaction of that replacement. An older status that decides nothing (the stored newest is
+-- newer) writes none. One row per activation and head; only a cover of that activation
+-- (ci_lane_covers) ends the hold.
+--   generation           the activation.
+--   repo, head_sha       the head, the repository lower case.
+--   held_at              the database's clock at the write.
+--   cause_kind, cause_delivery
+--                        the kind and message id of the message whose apply wrote the row.
+--
 -- ci_check_runs.check_suite_created_at: GitHub's created_at of the run's check suite, from the
 -- run's own delivery (check_run.check_suite.created_at), never the run's started_at, which the App
 -- that creates the run may set. ci_check_suites.created_at: the suite's GitHub created_at. Each is
@@ -63,6 +75,16 @@ create table ci_lane_covers (
     head_sha text not null,
     covered_at timestamptz not null,
     covered_delivery text not null,
+    primary key (generation, repo, head_sha)
+);
+
+create table ci_lane_head_holds (
+    generation bigint not null references ci_lane_controls (generation),
+    repo text not null,
+    head_sha text not null,
+    held_at timestamptz not null,
+    cause_kind text not null,
+    cause_delivery text not null,
     primary key (generation, repo, head_sha)
 );
 

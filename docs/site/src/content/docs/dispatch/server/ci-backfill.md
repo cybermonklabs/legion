@@ -18,6 +18,8 @@ Run it:
 
 Run one backfill at a time, and start none within 60 minutes of the previous run's last call, which its last line names (`last call`).
 
+The command refuses to start, full or `--statuses-only`, before the CI lane's first activation, while the lane is suspended, and until the database's clock is more than 10 minutes past the latest activation's time ([CI lane](/legion/dispatch/server/ci-lane/)), so its listing includes the heads pushed within the activation's 5-minute margin. It exits 2 and names the time after which it starts.
+
 ## Starting a run
 
 [`ci-backfill-job.jq`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/ci-backfill-job.jq) writes the Job from the Deployment of Dispatch's app, so the run reaches the database, NATS and GitHub as the app does:
@@ -88,7 +90,7 @@ Every request it sends carries `User-Agent: envoy-dispatch-ci-backfill`, and Dis
 Once the CI intake has applied every answer the run published, the command reads each head again and prints its last line:
 
 ```
-ci-backfill: started <RFC 3339>, last call <RFC 3339>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads of the lane's start covered, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: reading <core_used>, limit <limit>, allowance <allowance>
+ci-backfill: started <RFC 3339>, last call <RFC 3339>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads covered after the activation, <h> open heads still held, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: reading <core_used>, limit <limit>, allowance <allowance>
 ```
 
 `<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them the run read: the others read whole when the run listed them, or by the time it reached them (`<s>`).
@@ -96,6 +98,10 @@ ci-backfill: started <RFC 3339>, last call <RFC 3339>, <l> heads listed, <n> hea
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
 The status list is read until every context the record holds at the head has been seen, or to its end where it holds none, and at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
 
-A head open when the CI lane first started (the CI intake's first stored position) reads not whole, with the gap `lane_start`, until a full run's read made after that start covers it: the run reads such a head's check runs, suites and workflow runs, and its status list to the list's end (no next page) within 10 pages, whatever contexts the record holds, and then publishes one `lane_start_cover` answer naming every answer it published for the head. The CI intake clears the gap once each of those answers is applied. A list cut at 10 pages, a failed page or a failed read publishes no cover and leaves the head not whole; `<v>` counts the heads covered. A live delivery and `--statuses-only` never clear it. The first full run after the lane starts must end with `<w>` at 0.
+After an activation of the CI lane, the record holds what it cannot prove was made after the activation (INFRA-7179 spec v26). A stored fact counts as made after only when GitHub's time for it is more than 5 minutes past the activation's time: a status's `created_at`, a check run's suite's `created_at` (never the run's `started_at`, which its App sets), a suite's `created_at`, and a workflow run or job's own attempt's `run_started_at`; a fact with no such time counts as before.
+
+- A name or context whose newest stored fact was made before reads `before_activation` until a newer fact of it made after arrives, or a full run covers its head.
+- The head of such a fact, or of a status a newer one replaced, is held as a whole (`head_before_activation`, which touches every name) until a full run made after the activation covers it: the run reads the head's check runs, suites and workflow runs, and its status list to the list's end (no next page; a last page of exactly 100 statuses with no next page is the end) within 10 pages, whatever contexts the record holds, and then publishes one `lane_start_cover` answer, after every other answer of the head, naming each of them. The CI intake records the cover once each of those answers is applied. A list cut at 10 pages, a failed page or a failed read publishes no cover, and the head stays held; `--statuses-only` covers none. `<v>` counts the heads covered.
+- `<h>` counts the open pull requests' current heads still held after the run, those the run did not list among them, such as a head whose pull request reached Dispatch after the run listed its heads: each reads `unread`, with the rule named, until a later run reads it or a newer fact clears it. Run the backfill again while `<h>` is not 0.
 Of each context the run publishes its newest status alone, the first status of it the list names, with that status's creator.
 An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.

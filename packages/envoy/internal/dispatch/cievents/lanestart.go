@@ -125,13 +125,15 @@ func applyLaneControl(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 const activationMargin = 5 * time.Minute
 
 // laneState is the lane as a read of one head needs it: the latest control's op ("" before any),
-// the latest activation's generation and time (0 and nil before one), and whether a complete
-// backfill read made after that activation covered the head.
+// the latest activation's generation and time (0 and nil before one), whether a complete backfill
+// read made after that activation covered the head, and whether the intake wrote a hold of the
+// head for that activation (ci_lane_head_holds).
 type laneState struct {
 	op          string
 	activation  int64
 	activatedAt *time.Time
 	covered     bool
+	heldRow     bool
 }
 
 // readLaneState reads the lane's state for head $2 of repository $1.
@@ -139,12 +141,40 @@ const readLaneState = `with latest as (
 		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1)
 	select coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
 		coalesce((select generation from latest), 0), (select recorded_at from latest),
-		exists (select 1 from ci_lane_covers c, latest l where c.generation = l.generation and c.repo = lower($1) and c.head_sha = $2)`
+		exists (select 1 from ci_lane_covers c, latest l where c.generation = l.generation and c.repo = lower($1) and c.head_sha = $2),
+		exists (select 1 from ci_lane_head_holds h, latest l where h.generation = l.generation and h.repo = lower($1) and h.head_sha = $2)`
 
 func laneOf(ctx context.Context, q store.Queryer, repo, sha string) (laneState, error) {
 	var l laneState
-	err := q.QueryRow(ctx, readLaneState, repo, sha).Scan(&l.op, &l.activation, &l.activatedAt, &l.covered)
+	err := q.QueryRow(ctx, readLaneState, repo, sha).Scan(&l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow)
 	return l, err
+}
+
+// holdOnReplace writes the hold of head $2 of repository $1 for the latest activation where the
+// lane is active, the head is not covered for it, and the stored newest fact the apply replaces
+// has GitHub source time $3 not more than activationMargin after the activation's time, or none.
+const holdOnReplace = `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)
+	select l.generation, lower($1), $2, clock_timestamp(), $4, $5 from (
+		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1) l
+	where (select op from ci_lane_controls order by generation desc limit 1) = 'activate'
+		and ($3::timestamptz is null or $3::timestamptz <= l.recorded_at + interval '5 minutes')
+		and not exists (select 1 from ci_lane_covers c where c.generation = l.generation and c.repo = lower($1) and c.head_sha = $2)
+	on conflict do nothing`
+
+// sameInstant reports whether a and b are both unknown or the same instant.
+func sameInstant(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
+}
+
+// holdReplacedHead writes, in the apply's transaction, the hold of the head whose stored newest
+// fact, made at replaced (nil: unknown), the apply of msg replaces (holdOnReplace): the head then
+// reads held as a whole until a cover of the activation, though the newer fact clears its name.
+func holdReplacedHead(ctx context.Context, tx pgx.Tx, repo, sha string, replaced *time.Time, msg Message) error {
+	_, err := tx.Exec(ctx, holdOnReplace, repo, sha, replaced, msg.Kind, msg.ID)
+	return err
 }
 
 // cutoff is the time a fact's GitHub source time must be after to prove it was made after the

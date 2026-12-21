@@ -221,6 +221,7 @@ type storedRun struct {
 	Delivery                            string
 	Stub                                bool
 	ListedAttempt                       *int16
+	SuiteCreatedAt                      *time.Time
 }
 
 // stored is run id's row, and whether the record holds one.
@@ -243,7 +244,7 @@ func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
 		&r.OutputSummary, &r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt,
 		&r.FirstDeliveryAt, &r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase,
 		&r.ReadBoundary, &r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery,
-		&r.Stub, &r.ListedAttempt); err != nil {
+		&r.Stub, &r.ListedAttempt, &r.SuiteCreatedAt); err != nil {
 		t.Fatal(err)
 	}
 	return r, true

@@ -94,6 +94,14 @@ func applyStatus(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 			return unchanged, nil
 		}
 		applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: !found || next.served() != held.served()}
+		// A newer status replacing the stored newest one hides when the head's evidence was made:
+		// where the replaced status was made before the latest activation, the head stays held as a
+		// whole (holdReplacedHead). An older status that decides nothing replaces nothing.
+		if found && held.State != nil && !sameInstant(held.CreatedAt, next.CreatedAt) {
+			if err := holdReplacedHead(ctx, tx, in.repo, in.sha, held.CreatedAt, msg); err != nil {
+				return Applied{}, fmt.Errorf("cievents: hold %s@%s after its status %q was replaced: %w", in.repo, in.sha, in.context, err)
+			}
+		}
 		if !found || !statusRowsEqual(*next, held) {
 			tag, err := tx.Exec(ctx, upsertStatus, append(next.values(), found)...)
 			if err != nil {

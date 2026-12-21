@@ -79,6 +79,7 @@ type ciBackfillRun struct {
 	installations map[string]*backfillInstallation
 	listed        int
 	covered       int
+	stillHeld     int
 	wholeBefore   int
 	published     int
 	unreached     int
@@ -103,6 +104,10 @@ type backfillRead struct {
 // refused or stopped or a head's read failed, else 0.
 func (r *ciBackfillRun) run(ctx context.Context) int {
 	ctx = githubrate.WithCaller(ctx, ciBackfillCaller)
+	if err := laneAdmits(ctx, r.pool); err != nil {
+		fmt.Fprintf(r.err, "ci-backfill: %v\n", err)
+		return 2
+	}
 	r.started = r.pace.clock.Now().UTC()
 	heads, listed, err := listBackfillHeads(ctx, r.pool, r.statusesOnly, r.started)
 	r.listed = listed
@@ -186,6 +191,12 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 			noCI++
 		}
 	}
+	held, err := stillHeld(ctx, r.pool)
+	if err != nil {
+		fmt.Fprintf(r.err, "ci-backfill: count the open heads still held: %v\n", err)
+		return 1
+	}
+	r.stillHeld = held
 	r.writeLastLine(len(reads), notWhole, running, noCI)
 	for _, inst := range r.installations {
 		if inst.refused || inst.stopped() != nil {
@@ -388,6 +399,65 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	return read
 }
 
+// ciBackfillWait is how long after the latest activation's time a run may start, by the database's
+// clock, strictly (INFRA-7179 spec v26): so its listing includes the heads pushed within the
+// activation's 5-minute margin.
+const ciBackfillWait = 10 * time.Minute
+
+// laneAdmits refuses a run, full or --statuses-only, before the CI lane's first activation, while
+// its latest control is a suspension, and until the database's clock is more than ciBackfillWait
+// past the latest activation's time.
+func laneAdmits(ctx context.Context, pool *store.Pool) error {
+	var op string
+	var activated *time.Time
+	var now time.Time
+	err := pool.QueryRow(ctx, `select coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
+		(select recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1), clock_timestamp()`).
+		Scan(&op, &activated, &now)
+	switch {
+	case err != nil:
+		return fmt.Errorf("read the CI lane's state: %w", err)
+	case activated == nil:
+		return errors.New("no activation of the CI lane is recorded: record one with `envoy-dispatch ci-lane activate` first")
+	case op == contracts.LaneSuspend:
+		return errors.New("the CI lane is suspended: record its activation with `envoy-dispatch ci-lane activate` first")
+	case !now.After(activated.Add(ciBackfillWait)):
+		return fmt.Errorf("the CI lane was activated at %s by the database's clock, which reads %s; a run starts more than %s after the activation, after %s",
+			activated.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), ciBackfillWait, activated.Add(ciBackfillWait).UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+// stillHeld counts the open pull requests' current heads that the lane's activation rule still
+// holds (cievents.GapHeadBeforeActivation or GapBeforeActivation), whether the run listed them or
+// not: each reads unread with the rule named until a later run reads it or a newer fact clears it.
+func stillHeld(ctx context.Context, pool *store.Pool) (int, error) {
+	rows, err := pool.Query(ctx, `select distinct lower(repo), head_sha from pull_request_heads where state = 'open'`)
+	if err != nil {
+		return 0, err
+	}
+	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (backfillHead, error) {
+		var h backfillHead
+		return h, row.Scan(&h.repo, &h.sha)
+	})
+	if err != nil {
+		return 0, err
+	}
+	held := 0
+	for _, h := range heads {
+		head, err := cievents.Read(ctx, pool, h.repo, h.sha)
+		if err != nil {
+			return 0, err
+		}
+		if slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
+			return gap.Reason == cievents.GapHeadBeforeActivation || gap.Reason == cievents.GapBeforeActivation
+		}) {
+			held++
+		}
+	}
+	return held, nil
+}
+
 // laneStartOwed answers the generation of the latest activation where an activation marked h and no
 // backfill read has covered it (cievents.GapLaneStart), and 0 otherwise: before any activation,
 // while the lane is suspended, or where h holds no uncovered mark. It reads the generation before
@@ -401,7 +471,9 @@ func laneStartOwed(ctx context.Context, pool *store.Pool, h backfillHead) (int64
 	if err != nil {
 		return 0, err
 	}
-	if !slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool { return gap.Reason == cievents.GapBeforeActivation }) {
+	if !slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
+		return gap.Reason == cievents.GapBeforeActivation || gap.Reason == cievents.GapHeadBeforeActivation
+	}) {
 		return 0, nil
 	}
 	return activation, nil
@@ -505,10 +577,10 @@ func (r *ciBackfillRun) writeLastLine(read, notWhole, running, noCI int) {
 		last = at.UTC().Format(time.RFC3339)
 	}
 	fmt.Fprintf(r.out, "ci-backfill: started %s, last call %s, %d heads listed, %d heads read, %d heads whole before read, "+
-		"%d heads of the lane's start covered, %d objects published, %d GitHub calls, "+
+		"%d heads covered after the activation, %d open heads still held, %d objects published, %d GitHub calls, "+
 		"%d heads still not whole, %d heads whose only gaps are suites running now, %d heads GitHub holds no CI for, "+
 		"%d status contexts the list did not reach, %d heads whose status list stopped at %d pages; window %s",
-		r.started.Format(time.RFC3339), last, r.listed, read, r.wholeBefore, r.covered, r.published, r.calls(),
+		r.started.Format(time.RFC3339), last, r.listed, read, r.wholeBefore, r.covered, r.stillHeld, r.published, r.calls(),
 		notWhole, running, noCI, r.unreached, r.capped, backfillStatusPages, r.pace.window)
 	for _, owner := range r.owners() {
 		inst := r.installations[owner]

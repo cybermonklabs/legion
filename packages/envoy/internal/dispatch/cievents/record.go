@@ -68,6 +68,12 @@ const (
 	// made after supersedes it, and a complete backfill read made after the activation clears every
 	// such gap of the head (ci_lane_covers).
 	GapBeforeActivation = "before_activation"
+	// GapHeadBeforeActivation: the head as a whole is held after the latest activation (INFRA-7179
+	// spec v26): it holds a fact made before the activation by its GitHub source time, or held one
+	// that a newer fact replaced (ci_lane_head_holds), so deliveries of it may have been lost before
+	// the activation. It touches every name, and only a complete backfill read made after the
+	// activation (ci_lane_covers) clears it.
+	GapHeadBeforeActivation = "head_before_activation"
 )
 
 // Gap is one entry of Head.Missing: what keeps the names it touches from reading as passed.
@@ -96,6 +102,9 @@ type Head struct {
 	Known      bool
 	Missing    []Gap
 	Generation uint64
+
+	laneHolds []Gap // the lane's name holds, added to Missing after the record's own gaps (Read)
+	anyBefore bool  // a stored fact of the head was made before the latest activation, by its source time
 }
 
 // Suite is one check suite as the record holds it (plan D4): the fields check_suite owns; its
@@ -321,6 +330,13 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	if err := head.readGaveUp(ctx, q, repo, sha, held); err != nil {
 		return Head{}, fmt.Errorf("cievents: read the given-up repairs of %s@%s: %w", repo, sha, err)
 	}
+	// The lane's holds follow the record's own gaps, so a name's own gap is the one Touched answers,
+	// and the lane's own gap comes last.
+	if ruled && (lane.heldRow || head.anyBefore || len(head.laneHolds) > 0) {
+		head.laneHolds = append(head.laneHolds, Gap{Reason: GapHeadBeforeActivation})
+	}
+	head.Missing = append(head.Missing, head.laneHolds...)
+	head.laneHolds, head.anyBefore = nil, false
 	if gap, ok := lane.gap(); ok {
 		head.Missing = append(head.Missing, gap)
 	}
@@ -405,7 +421,8 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 		created[r.ID] = r.CreatedAt
 		newest.see(r.StreamEpoch, r.StreamSeq)
 		if ruled && (!madeAfter(r.CreatedAt, cutoff) || !newestAttemptsAfter(bySuite[r.ID], cutoff)) {
-			marks = append(marks, Gap{SuiteID: r.ID, Reason: GapBeforeActivation})
+			h.laneHolds = append(h.laneHolds, Gap{SuiteID: r.ID, Reason: GapBeforeActivation})
+			h.anyBefore = true
 		}
 		if r.BodyOmitted {
 			marks = append(marks, Gap{SuiteID: r.ID, Reason: GapBodyOmitted})
@@ -528,6 +545,9 @@ func (h *Head) readRunSources(ctx context.Context, q store.Queryer, held []runRo
 		if started, ok := jobStarted[r.ID]; ok && !madeAfter(started, cutoff) {
 			made = false
 		}
+		if !made {
+			h.anyBefore = true
+		}
 		switch {
 		case made:
 			after[r.Name] = true
@@ -538,7 +558,7 @@ func (h *Head) readRunSources(ctx context.Context, q store.Queryer, held []runRo
 	}
 	for _, name := range order {
 		if !after[name] {
-			h.Missing = append(h.Missing, before[name])
+			h.laneHolds = append(h.laneHolds, before[name])
 		}
 	}
 	return nil

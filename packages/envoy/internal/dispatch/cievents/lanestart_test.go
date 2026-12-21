@@ -180,6 +180,18 @@ func statusAt(t *testing.T, pool *store.Pool, sha, context string, id int64, cre
 		1, time.Now(), seq))
 }
 
+// nameHeld reports whether Read at sha holds name by the lane's name hold (GapBeforeActivation).
+func nameHeld(t *testing.T, pool *store.Pool, sha, name string) bool {
+	t.Helper()
+	return slices.ContainsFunc(laneHead(t, pool, sha).Missing, func(gap Gap) bool { return gap.Reason == GapBeforeActivation && gap.Name == name })
+}
+
+// headHeld reports whether Read at sha holds the head as a whole (GapHeadBeforeActivation).
+func headHeld(t *testing.T, pool *store.Pool, sha string) bool {
+	t.Helper()
+	return slices.Contains(reasonsAt(t, pool, sha), GapHeadBeforeActivation)
+}
+
 // latestActivation is the latest activation's time.
 func latestActivation(t *testing.T, pool *store.Pool) time.Time {
 	t.Helper()
@@ -218,9 +230,11 @@ func TestNoHeadReadsWholeBeforeTheFirstActivationOrWhileSuspended(t *testing.T) 
 
 // A fact proves it was made after the activation only where its GitHub source time is more than 5
 // minutes after the activation's time: a status created exactly 5 minutes after reads incomplete,
-// one created a microsecond later does not, and a status of the same context made after supersedes
-// an older one.
-// Mutants: the margin taken as at-or-after; no margin; the newer status not superseding.
+// its head held as a whole, and one created a second later reads whole (GitHub's created_at counts
+// whole seconds). A status of the same context made after clears the context's hold, and the head
+// stays held as a whole (ci_lane_head_holds) until a complete read covers it.
+// Mutants: the margin taken as at-or-after; no margin; the newer status not superseding; no hold
+// written on the replacement.
 func TestAStatusIsMadeAfterOnlyMoreThanFiveMinutesAfterTheActivation(t *testing.T) {
 	pool, _ := bareTestPool(t)
 	if err := control(t, pool, contracts.LaneActivate, 1, "first", 1); err != nil {
@@ -229,16 +243,19 @@ func TestAStatusIsMadeAfterOnlyMoreThanFiveMinutesAfterTheActivation(t *testing.
 	activated := latestActivation(t, pool)
 	exact, later := headSHA(20), headSHA(21)
 	statusAt(t, pool, exact, "ci/x", 200, activated.Add(5*time.Minute), 2)
-	statusAt(t, pool, later, "ci/x", 201, activated.Add(5*time.Minute+time.Microsecond), 3)
-	if reason := touchedBy(t, pool, exact, "ci/x"); reason != GapBeforeActivation {
-		t.Errorf("a status created exactly 5 minutes after reads %q, want %q", reason, GapBeforeActivation)
+	statusAt(t, pool, later, "ci/x", 201, activated.Add(5*time.Minute+time.Second), 3)
+	if !nameHeld(t, pool, exact, "ci/x") || !headHeld(t, pool, exact) {
+		t.Errorf("a status created exactly 5 minutes after reads %v, want ci/x and the head held", reasonsAt(t, pool, exact))
 	}
-	if reason := touchedBy(t, pool, later, "ci/x"); reason != "" {
-		t.Errorf("a status created 5 minutes and 1µs after reads %q, want no gap", reason)
+	if reasons := reasonsAt(t, pool, later); len(reasons) != 0 {
+		t.Errorf("a status created 5 minutes and 1 s after reads %v, want whole", reasons)
 	}
 	statusAt(t, pool, exact, "ci/x", 202, activated.Add(10*time.Minute), 4)
-	if reason := touchedBy(t, pool, exact, "ci/x"); reason != "" {
-		t.Errorf("after a newer status made after, ci/x reads %q, want no gap", reason)
+	if nameHeld(t, pool, exact, "ci/x") {
+		t.Errorf("after a newer status made after, ci/x is still held: %v", reasonsAt(t, pool, exact))
+	}
+	if !headHeld(t, pool, exact) {
+		t.Errorf("after a newer status replaced one made before, the head reads %v, want it held as a whole until a cover", reasonsAt(t, pool, exact))
 	}
 }
 
@@ -268,8 +285,8 @@ func TestACheckRunIsDatedByItsSuitesCreationNotItsStart(t *testing.T) {
 	before, after := newTestRun(31), newTestRun(32)
 	applyEach(t, pool, runAt(t, before, early, late, 2), runAt(t, after, late, early, 3))
 	name := storedName(t, pool, before.id)
-	if reason := touchedBy(t, pool, before.sha, name); reason != GapBeforeActivation {
-		t.Errorf("a run whose suite was created before reads %q, want %q, whatever its started_at", reason, GapBeforeActivation)
+	if !nameHeld(t, pool, before.sha, name) {
+		t.Errorf("a run whose suite was created before reads %v, want %s held, whatever its started_at", reasonsAt(t, pool, before.sha), name)
 	}
 	for _, gap := range laneHead(t, pool, after.sha).Missing {
 		if gap.Reason == GapBeforeActivation {
@@ -319,20 +336,20 @@ func TestAJobIsDatedByItsOwnAttemptsStart(t *testing.T) {
 	run := newTestRun(41)
 	applyEach(t, pool, runAt(t, run, late, late, 2), jobDeliveryOf(t, run.id, 4100, 1, run.sha, "completed", late, 3))
 	name := storedName(t, pool, run.id)
-	if reason := touchedBy(t, pool, run.sha, name); reason != GapBeforeActivation {
-		t.Errorf("a job whose attempt the record lacks reads %q, want %q", reason, GapBeforeActivation)
+	if !nameHeld(t, pool, run.sha, name) {
+		t.Errorf("a job whose attempt the record lacks reads %v, want %s held", reasonsAt(t, pool, run.sha), name)
 	}
 	w := &world{t: t, pool: pool}
 	w.attempt(attemptSeed{run: 4100, attempt: 1, suite: run.suite, sha: run.sha, status: "completed", startedAt: &late})
-	if reason := touchedBy(t, pool, run.sha, name); reason == GapBeforeActivation {
-		t.Errorf("after its own attempt arrived started after, the job's run reads %q", reason)
+	if nameHeld(t, pool, run.sha, name) {
+		t.Errorf("after its own attempt arrived started after, the job's run reads %v", reasonsAt(t, pool, run.sha))
 	}
 	older := newTestRun(42)
 	applyEach(t, pool, runAt(t, older, late, late, 4), jobDeliveryOf(t, older.id, 4200, 1, older.sha, "completed", late, 5))
 	w.attempt(attemptSeed{run: 4200, attempt: 1, suite: older.suite, sha: older.sha, status: "completed", startedAt: &early})
 	w.attempt(attemptSeed{run: 4200, attempt: 2, suite: older.suite, sha: older.sha, status: "completed", startedAt: &late})
-	if reason := touchedBy(t, pool, older.sha, storedName(t, pool, older.id)); reason != GapBeforeActivation {
-		t.Errorf("a job of attempt 1 that started before, beside an attempt 2 that started after, reads %q, want %q", reason, GapBeforeActivation)
+	if !nameHeld(t, pool, older.sha, storedName(t, pool, older.id)) {
+		t.Errorf("a job of attempt 1 that started before, beside an attempt 2 that started after, reads %v, want its name held", reasonsAt(t, pool, older.sha))
 	}
 }
 
@@ -445,5 +462,34 @@ func TestACoverClearsOnlyItsActivationWhenCompleteAndEveryAnswerIsApplied(t *tes
 	}
 	if _, err := applyCover(t, pool, coverOf(t, sha, 3, testEpoch, 80, true, []string{"answer-1"}, 83)); err != nil || before() {
 		t.Errorf("a cover naming the second activation, read after it: %v; the head reads a gap %t, want covered", err, before())
+	}
+}
+
+// The head hold is written only where a deciding fact replaces one made before the activation: an
+// older status of a context that arrives after a newer one made after decides nothing, writes no
+// hold, and the head stays whole; a head whose stored facts were all made before the activation
+// and that no message touches since reads held as a whole.
+// Mutants: a hold written by an older status that decides nothing (the whole head held; fails);
+// the head hold read from the hold rows alone (the untouched head reads whole; fails).
+func TestAnOlderStatusThatDecidesNothingHoldsNoHead(t *testing.T) {
+	pool, _ := bareTestPool(t)
+	untouched := headSHA(60)
+	statusAt(t, pool, untouched, "ci/x", 600, time.Now().Add(-time.Hour), 1)
+	if err := control(t, pool, contracts.LaneActivate, 1, "first", 2); err != nil {
+		t.Fatal(err)
+	}
+	activated := latestActivation(t, pool)
+	if !headHeld(t, pool, untouched) {
+		t.Errorf("a head whose one status was made before the activation reads %v, want it held as a whole", reasonsAt(t, pool, untouched))
+	}
+	sha := headSHA(61)
+	statusAt(t, pool, sha, "ci/x", 610, activated.Add(10*time.Minute), 3)
+	statusAt(t, pool, sha, "ci/x", 609, activated.Add(-time.Hour), 4)
+	if reasons := reasonsAt(t, pool, sha); len(reasons) != 0 {
+		t.Errorf("after an older status that decides nothing, the head reads %v, want whole", reasons)
+	}
+	var holds int
+	if err := pool.QueryRow(t.Context(), `select count(*) from ci_lane_head_holds where head_sha = $1`, sha).Scan(&holds); err != nil || holds != 0 {
+		t.Errorf("an older status that decides nothing wrote %d holds (%v), want none", holds, err)
 	}
 }
