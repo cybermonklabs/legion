@@ -1234,8 +1234,10 @@ const ConsumerDrillInbox = ReplyRoot + "._consumer_drill"
 // delete clickhouse-drill on the notification stream and read that stream's info and stored
 // messages. It has no direct notification publish, pull or ack subjects, and cannot manage other
 // consumers. NATS checks request subjects, not bodies: a stored-message get can read message
-// bodies, and a consumer create can set a delivery subject. As with other JetStream API grants,
-// the client can also choose where the server sends its API reply (see operatorReleased).
+// bodies, and the drill can create a push consumer that sends copies to another subscriber
+// or to a stream that captures its chosen delivery subject (see Edge). Delete lets it
+// recreate that consumer at any time. It can also choose where the server sends an API
+// reply (see operatorReleased).
 func ConsumerDrill() Permissions {
 	const durable = bus.Stream + ".clickhouse-drill"
 	return Permissions{
@@ -1416,13 +1418,15 @@ func otherDeclaredStreams() []string {
 // durable is absent, can create it as a push
 // consumer that hands each notification the durable's filters admit to a deliver subject it
 // chooses (OSSVFindConsumers' comment; Edge's comment, "What the lists do not hold back", says
-// which deliver subjects each nats-server version takes and what such a delivery reaches). Edge
-// holds no DIRECT.GET of the buckets it writes, but can publish a notification and have it stored
-// elsewhere through its pull of any consumer, as Daemon can, and hand a record or a notification
-// on through a push consumer it creates (Edge's comment). A push consumer delivers only while some
-// client subscribes its deliver subject (Operator's comment).
-// Every other principal can store only a server JSON document, this list's among them;
-// Operator(held) writes keys by design. Session grants hold no $JS.API. publish. So no record the
+// which deliver subjects each nats-server version takes and what such a delivery reaches).
+// ConsumerDrill can delete and recreate its own notification durable as a push consumer
+// at any time. Edge holds no DIRECT.GET of the buckets it writes, but can publish a notification
+// and have it stored elsewhere through its pull of any consumer, as Daemon can, and hand a record
+// or a notification on through a push consumer it creates (Edge's comment). A push consumer delivers
+// only while some client subscribes its deliver subject (Operator's comment). Topology can set
+// a republish or source on the streams it creates or updates (Topology's comment).
+// This released operator grant can store only a server JSON document; Operator(held) writes
+// keys by design. Session grants hold no $JS.API. publish. So no
 // hold trusts for completion is in NATS (the broker's cutover record in Postgres decides), and
 // every reader of a bucket value decodes strictly and fails closed on a value that is not an exact
 // record of its key's kind.
