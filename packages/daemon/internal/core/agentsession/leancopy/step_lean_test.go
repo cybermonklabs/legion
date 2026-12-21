@@ -335,7 +335,7 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			}
 		}
 	}
-	legacy, err := os.ReadFile("../testdata/slice-a-state.bin")
+	legacy, err := os.ReadFile("testdata/slice-a-state.bin")
 	if err != nil {
 		t.Fatal(err)
 	}

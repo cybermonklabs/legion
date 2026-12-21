@@ -13,15 +13,10 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
 )
 
-exports_files(
-    ["testdata/slice-a-state.bin"],
-    visibility = ["//packages/daemon/internal/core/agentsession/leancopy:__pkg__"],
-)
-
 go_test(
     name = "agentsession_test",
     srcs = ["step_test.go"],
-    data = ["testdata/slice-a-state.bin"],
+    data = ["//packages/daemon/internal/core/agentsession/leancopy:testdata/slice-a-state.bin"],
     embed = [":agentsession"],
 )
 

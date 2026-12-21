@@ -114,7 +114,7 @@ func TestOneTurnRoot(t *testing.T) {
 }
 
 func TestInitReadsSliceAState(t *testing.T) {
-	b, err := os.ReadFile("testdata/slice-a-state.bin")
+	b, err := os.ReadFile("leancopy/testdata/slice-a-state.bin")
 	if err != nil {
 		t.Fatal(err)
 	}
