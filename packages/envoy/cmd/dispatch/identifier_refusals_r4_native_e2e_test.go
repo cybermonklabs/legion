@@ -1473,12 +1473,14 @@ func r4NativeObserveWindowAnswer(obs *r4Observation, name string, observed ident
 }
 
 // r4NativeSetupSend sends req, a step a case takes before what it compares, inside an R4 window of
-// its own (r4NativeSendObserved), and fails t, naming the step, where the answer's status is not
-// want: the case goes on only from the state it set up. The case compares the answer whole beside
-// its others, and its window binds the ids the step drew.
+// its own on its route in the identifier inventory (r4NativeSendRouted, famReplayPattern), and
+// fails t, naming the step, where the answer's status is not want: the case goes on only from the
+// state it set up. The case compares the answer whole beside its others, its window binds the ids
+// the step drew, and the compatibility list chooses its entries by its request as for the case's
+// own answers.
 func r4NativeSetupSend(t *testing.T, s *identifierRoleStack, name string, want int, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer) {
 	t.Helper()
-	ans, observed, _ := r4NativeSendObserved(t, s, req)
+	ans, observed, _ := r4NativeSendRouted(t, s, req, famReplayPattern(req.Method, req.Path, actorRowLoadInventory()))
 	if err := r4NativeSetupStatus(s.Role, name, ans.status, want); err != nil {
 		t.Fatal(err)
 	}
