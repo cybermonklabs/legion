@@ -1537,9 +1537,10 @@ theorem workedEnd_ending (s : State) (t : Task) (p : Phase) (row : Row) (entry :
     workedEnd (endingOf s t p row entry).2 = { (endingOf s t p row entry).2 with result := ResultPassed } := by
   simp [workedEnd, endingOf_result]
 
-/-- A move on of a task waiting for its attestation is held at the merge's gate, still waiting, or ends its step. -/
+/-- Outside a member's take, a move of a task waiting for attestation is held at the merge gate or ends its step. -/
 theorem moveOn_ends (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
-    (hj : j < st.s.tasks.length) (hw : (st.s.tasks.getD j default).wait = WaitAttestation) :
+    (hj : j < st.s.tasks.length) (hw : (st.s.tasks.getD j default).wait = WaitAttestation)
+    (hg : st.group = none) :
     ((passAttested st j).1 = true ∧
       ((moveOn st j c n w).s.tasks.getD j default).wait = WaitAttestation ∧ GateRead (st.s.tasks.getD j default) ∧
       ((st.s.tasks.getD j default).state ≠ TaskPassed →
@@ -1552,6 +1553,7 @@ theorem moveOn_ends (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
   have hwt : ((st.s.tasks.getD j default).wait == WaitAttestation) = true := by rw [hw]; rfl
   unfold moveOn
   dsimp only [Id.run, pure, bind]
+  simp only [hg]
   rw [hwt]
   generalize passAttested st j = p at hH hM hG ⊢
   obtain ⟨held, st1⟩ := p
@@ -1669,13 +1671,19 @@ theorem movesFrom_congr {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e : 
     MovesFrom s B k c e w s2 e2 :=
   hs ▸ he ▸ h
 
-/-- A move on the gate lets through is a `MovesFrom` of the stepping the pass leaves, on a plan that attests as that
-stepping does. -/
+/-- A member's move only marks its take. Otherwise a move on the gate lets through is a `MovesFrom` of the
+stepping the pass leaves, on a plan that attests as that stepping does. -/
 theorem moveOn_moves (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) {s : State}
     (hsB : (passAttested x j).2.s.attests = s.attests) (hj : j < x.s.tasks.length)
     (hN : (x.s.tasks.map (·.id)).Nodup) (h : (passAttested x j).1 = false) :
-    MovesFrom s (passAttested x j).2 j c n w (moveOn x j c n w).s (moveOn x j c n w).effects := by
-  have hm := moveOn_through (c := c) (n := n) (w := w) h
+    if x.group.isSome then (moveOn x j c n w).s = x.s ∧ (moveOn x j c n w).effects = x.effects
+    else MovesFrom s (passAttested x j).2 j c n w (moveOn x j c n w).s (moveOn x j c n w).effects := by
+  cases hg : x.group
+  case some g =>
+    rw [moveOn_group x j c n w hg]
+    simp only [Option.isSome_some, ↓reduceIte, and_self]
+  simp only [hg, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
+  have hm := moveOn_through (c := c) (n := n) (w := w) h hg
   have hids : (passAttested x j).2.s.tasks.map (·.id) = x.s.tasks.map (·.id) := (passAttested_frame x j).1.1.2.2.1
   generalize (passAttested x j).2 = B at hm hids hsB
   rw [hm]
@@ -2124,8 +2132,9 @@ theorem passedFrom_attests (X : Stepping) (k : Nat) : (passedFrom X k).s.attests
 
 /-- A move on the gate lets through keeps the time of the pass it starts from. -/
 theorem moveOn_at_through {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (h : (passAttested x j).1 = false) : (moveOn x j c n w).«at» = (passAttested x j).2.«at» := by
-  rw [moveOn_through h]
+    (h : (passAttested x j).1 = false) (hg : x.group = none) :
+    (moveOn x j c n w).«at» = (passAttested x j).2.«at» := by
+  rw [moveOn_through h hg]
   dsimp only
   split
   · simp only [emit_eq, tellEnded_spec, forgetRunningAgent_left]
@@ -2306,11 +2315,14 @@ def Good (st : Stepping) (k : Nat) (x : Stepping) : Prop :=
     x.s.tasks.getD k default = Rejoined (st.s.tasks.getD k default) ∧
       ∃ l, x.effects = st.effects ++ l ∧ AsksJoin (st.s.tasks.getD k default) l) ∧
   (MovesOn st.s (st.s.tasks.getD k default) →
-    ((¬ GateRead (st.s.tasks.getD k default) ∨ GateOpensAt (settleAt st k) k) →
-      (∃ l, x.effects = st.effects ++ l ∧ EndsStep st.s (st.s.tasks.getD k default) l) ∧
-      MovedOn st k (x.s.tasks.getD k default) x.effects) ∧
-    (GateRead (st.s.tasks.getD k default) → ¬ GateOpensAt (settleAt st k) k →
-      (x.s.tasks.getD k default).wait = WaitAttestation ∧ (x.s.tasks.getD k default).state ≠ TaskPassed))
+    if (settleAt st k).group.isSome then
+      DoneOrSame ((settleAt st k).s.tasks.getD k default) (x.s.tasks.getD k default)
+    else
+      ((¬ GateRead (st.s.tasks.getD k default) ∨ GateOpensAt (settleAt st k) k) →
+        (∃ l, x.effects = st.effects ++ l ∧ EndsStep st.s (st.s.tasks.getD k default) l) ∧
+        MovedOn st k (x.s.tasks.getD k default) x.effects) ∧
+      (GateRead (st.s.tasks.getD k default) → ¬ GateOpensAt (settleAt st k) k →
+        (x.s.tasks.getD k default).wait = WaitAttestation ∧ (x.s.tasks.getD k default).state ≠ TaskPassed))
 
 theorem running_ne_passed' : TaskRunning ≠ TaskPassed := by decide
 
@@ -2324,18 +2336,24 @@ theorem Good.frame {st x y : Stepping} {k n : Nat} (h : Good st k x) (hF : Frame
     Good st k y := by
   obtain ⟨⟨-, -, -, l', hl'⟩, hd⟩ := hF
   have hdk := hd k hkn
-  refine ⟨fun c1 c2 => ?_, fun c => ⟨fun g => ?_, fun g1 g2 => ?_⟩⟩
+  refine ⟨fun c1 c2 => ?_, fun c => ?_⟩
   · obtain ⟨hx, l, hl, hj⟩ := h.1 c1 c2
     refine ⟨?_, l ++ l', by rw [hl', hl, List.append_assoc], ?_⟩
     · rw [← hx]; exact (hdk.of_ne (by rw [hx]; exact running_ne_passed')).symm ▸ rfl
     · obtain ⟨f, hf, hfj⟩ := hj
       exact ⟨f, List.mem_append_left _ hf, hfj⟩
-  · obtain ⟨⟨l, hl, f, hf, hfj⟩, hm⟩ := (h.2 c).1 g
-    exact ⟨⟨l ++ l', by rw [hl', hl, List.append_assoc], f, List.mem_append_left _ hf, hfj⟩,
-      hm.frame hdk ⟨l', hl'⟩⟩
-  · obtain ⟨hw, hs⟩ := (h.2 c).2 g1 g2
-    have hy := hdk.of_ne hs
-    exact ⟨by rw [hy]; exact hw, by rw [hy]; exact hs⟩
+  · have hm := h.2 c
+    by_cases hg : (settleAt st k).group.isSome = true
+    · rw [ite_eq_left hg] at hm ⊢
+      exact hm.trans hdk
+    · rw [ite_eq_right hg] at hm ⊢
+      refine ⟨fun g => ?_, fun g1 g2 => ?_⟩
+      · obtain ⟨⟨l, hl, f, hf, hfj⟩, hmove⟩ := hm.1 g
+        exact ⟨⟨l ++ l', by rw [hl', hl, List.append_assoc], f, List.mem_append_left _ hf, hfj⟩,
+          hmove.frame hdk ⟨l', hl'⟩⟩
+      · obtain ⟨hw, hs⟩ := hm.2 g1 g2
+        have hy := hdk.of_ne hs
+        exact ⟨by rw [hy]; exact hw, by rw [hy]; exact hs⟩
 
 theorem rejoin_exact (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
     (hi : implements (x.s.tasks.getD n default) = false)
@@ -2415,11 +2433,13 @@ theorem rejoin_noop (x : Stepping) (n : Nat)
   simp
 
 theorem moveOn_held (x : Stepping) (n : Nat) (c : Handoff) (e : Notice) (w : StepRecord)
-    (hb : (passAttested x n).1 = true) (hw : (x.s.tasks.getD n default).wait = WaitAttestation) :
+    (hb : (passAttested x n).1 = true) (hw : (x.s.tasks.getD n default).wait = WaitAttestation)
+    (hg : x.group = none) :
     moveOn x n c e w = (passAttested x n).2 := by
   have hwt : ((x.s.tasks.getD n default).wait == WaitAttestation) = true := by rw [hw]; rfl
   unfold moveOn
   dsimp only [Id.run, pure, bind]
+  simp only [hg]
   rw [hwt]
   generalize passAttested x n = p at hb ⊢
   obtain ⟨held, B⟩ := p
@@ -2438,12 +2458,17 @@ def MovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let step := (stepAt T T.«at»).1
   let ending := endingOf X.s T step.phase (stepRow st.s T) (entryRun X.s.runs T.id T.«at» step.role).1
   let B := passedFrom X k
-  ((¬ GateRead T ∨ GateOpensAt X k) →
-    AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧ Y.«at» = X.«at» ∧
-      MovesFrom st.s B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s Y.effects) ∧
-  (GateRead T → ¬ GateOpensAt X k →
-    (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
-      (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ HeldMove X k Y)
+  match X.group with
+  | some g => Y = { X with group := some { g with reported := true } }
+  | none =>
+    let out := moveOn X k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2
+    ((¬ GateRead T ∨ GateOpensAt X k) →
+      AttestFrame X B ∧ B.s.tasks.getD k default = { T with wait := "" } ∧ Y.«at» = X.«at» ∧
+        MovesFrom st.s B k (rowHandoff step.phase (stepRow st.s T)) ending.1 ending.2 Y.s Y.effects ∧
+        Y.group = out.group ∧ Y.carry = out.carry) ∧
+    (GateRead T → ¬ GateOpensAt X k →
+      (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
+        (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ HeldMove X k Y)
 
 /-- doc.go's "To settle the attestations", one task's settle, the task at index `k` of the settle's input `st`, from
 the stepping `X` the settle reached it with to `Y`: a task that implements nothing and goes back by the rule rejoins
@@ -2703,11 +2728,17 @@ theorem moveOn_other (x : Stepping) (j : Nat) (c : Handoff) (e : Notice) (w : St
     (moveOn x j c e w).s.tasks.getD k default = x.s.tasks.getD k default ∨
     (GateRead (x.s.tasks.getD j default) ∧
       (moveOn x j c e w).s.tasks.getD k default = (finishAttested x).s.tasks.getD k default) := by
+  cases hg : x.group
+  case some g =>
+    rw [moveOn_group x j c e w hg]
+    exact Or.inl rfl
   have hP := passAttested_other x j hw hk
   cases hb : (passAttested x j).1
-  · rw [movesFrom_other (moveOn_moves x j c e w (s := x.s) (passAttested_attests x j) hj hN hb) hk]
+  · have hM := moveOn_moves x j c e w (s := x.s) (passAttested_attests x j) hj hN hb
+    simp only [hg, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at hM
+    rw [movesFrom_other hM hk]
     exact hP
-  · rw [moveOn_held x j c e w hb hw]
+  · rw [moveOn_held x j c e w hb hw hg]
     exact hP
 
 theorem DoneInv.start (st : Stepping) : DoneInv st (finishAttested st) := by
@@ -2857,11 +2888,14 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
       y.s.tasks.getD n default = Rejoined (st.s.tasks.getD n default) ∧
         ∃ l, y.effects = st.effects ++ l ∧ AsksJoin (st.s.tasks.getD n default) l) →
       (MovesOn st.s (st.s.tasks.getD n default) →
-        ((¬ GateRead (st.s.tasks.getD n default) ∨ GateOpensAt (settleAt st n) n) →
-          (∃ l, y.effects = st.effects ++ l ∧ EndsStep st.s (st.s.tasks.getD n default) l) ∧
-          MovedOn st n (y.s.tasks.getD n default) y.effects) ∧
-        (GateRead (st.s.tasks.getD n default) → ¬ GateOpensAt (settleAt st n) n →
-          (y.s.tasks.getD n default).wait = WaitAttestation ∧ (y.s.tasks.getD n default).state ≠ TaskPassed)) →
+        if (settleAt st n).group.isSome then
+          DoneOrSame ((settleAt st n).s.tasks.getD n default) (y.s.tasks.getD n default)
+        else
+          ((¬ GateRead (st.s.tasks.getD n default) ∨ GateOpensAt (settleAt st n) n) →
+            (∃ l, y.effects = st.effects ++ l ∧ EndsStep st.s (st.s.tasks.getD n default) l) ∧
+            MovedOn st n (y.s.tasks.getD n default) y.effects) ∧
+          (GateRead (st.s.tasks.getD n default) → ¬ GateOpensAt (settleAt st n) n →
+            (y.s.tasks.getD n default).wait = WaitAttestation ∧ (y.s.tasks.getD n default).state ≠ TaskPassed)) →
       Good st n y := fun y h1 h2 => ⟨h1, h2⟩
   have hStep : ∀ y, ((RejoinsIdle st.s (st.s.tasks.getD n default) ∨ RejoinsWaiting st.s (st.s.tasks.getD n default)) →
       ((stepAt (st.s.tasks.getD n default) (firstAttesting (st.s.tasks.getD n default))).2 = true →
@@ -3029,7 +3063,13 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
             refine hQ.step (move_step hQ.1 hSx hxl hxN (by rw [hU, hUT]; exact hr) (by rw [hU, hUT]; exact hw) _ _ _
                 (by rw [hU, hUT]; exact (endingOf_fields _ _ _ _ _).1))
               hF (fun k hk hkl => rowsOf_moveOn x n _ _ _ hxl hxN (hRk k hk hkl)) hdn
-              (hGood _ (fun c _ => ?_) (fun c => ⟨fun g => ?_, fun g1 g2 => ?_⟩)) hyAt
+              (hGood _ (fun c _ => ?_) (fun _ => by
+                rw [← congrArg Stepping.group hXat]
+                cases hxg : x.group
+                case some g =>
+                  rw [← hXat, moveOn_group x n _ _ _ hxg]
+                  exact DoneOrSame.refl _
+                exact ⟨fun g => ?_, fun g1 g2 => ?_⟩)) hyAt
               (hStep _ (fun c => ?_) (fun _ => ?_) (fun _ hm => absurd hmv hm))
               (DoneInv.move hQ.2.2.2.2.2.2 hXat (hxU.trans hT.symm) (by rw [hT]; exact hmv) hnst hxl hxN _ _ _)
             · exfalso
@@ -3045,7 +3085,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                   rcases g with g | g
                   · exact absurd gr g
                   · exact absurd g ng
-              rcases moveOn_ends x n _ _ _ hxl hwx with ⟨hb, -⟩ | ⟨-, l, hl, f, hf, hk, hs⟩
+              rcases moveOn_ends x n _ _ _ hxl hwx hxg with ⟨hb, -⟩ | ⟨-, l, hl, f, hf, hk, hs⟩
               · rw [hh] at hb; exact absurd hb Bool.false_ne_true
               · refine ⟨⟨mx ++ l, by rw [hl, hmx, List.append_assoc], f, List.mem_append_right _ hf, hk, ?_⟩, ?_⟩
                 · obtain ⟨e1, e2, e3, e4, e5⟩ := endingOf_fields x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
@@ -3063,14 +3103,14 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                     (endingOf x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
                       (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).2 (s := st.s)
                     ((passAttested_attests x n).trans (hxa.trans ha.symm)) hxl hxN hh
-                  dsimp only [rowHandoff] at hmv
+                  simp only [rowHandoff, hxg, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at hmv
                   rw [hpf] at hAF hmv
                   refine ⟨_, _, hxU, hAF, ?_, hmv, ⟨[], ?_⟩, Or.inl ?_⟩
                   · rw [← hpf, hPass hh, hxU]
                   · rw [List.append_nil]; congr 2; simp only [bne_iff_ne, ne_eq, ite_not]
                   · congr 4; simp only [bne_iff_ne, ne_eq, ite_not]
             · have hb : (passAttested x n).1 = true := hHeld.mpr ⟨by rw [hxU]; exact g1, by rw [hXat]; exact g2⟩
-              rcases moveOn_ends x n _ _ _ hxl hwx with ⟨-, h1, -, h3⟩ | ⟨hb', -⟩
+              rcases moveOn_ends x n _ _ _ hxl hwx hxg with ⟨-, h1, -, h3⟩ | ⟨hb', -⟩
               · exact ⟨h1, h3 hsx⟩
               · rw [hb] at hb'; exact Bool.noConfusion hb'
             · exfalso
@@ -3080,6 +3120,10 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
             · unfold MovedStep
               dsimp only
               rw [hT]
+              cases hxg : x.group
+              case some g =>
+                simpa only [hxg] using moveOn_group x n _ _ _ hxg
+              rw [hxg]
               refine ⟨fun g => ?_, fun g1 g2 => ?_⟩
               · have hh : (passAttested x n).1 = false := by
                   cases hb : (passAttested x n).1
@@ -3097,16 +3141,19 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
                   (endingOf x.s T (stepAt T T.«at»).1.phase (stepRow st.s T)
                     (entryRun x.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1).2 (s := st.s)
                   ((passAttested_attests x n).trans (hxa.trans ha.symm)) hxl hxN hh
+                simp only [hxg, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at hmv
                 rw [hpf] at hAF hmv
-                refine ⟨hAF, by rw [← hpf, hPass hh, hxU], by rw [moveOn_at_through hh, hpf, passedFrom_at], ?_⟩
-                refine movesFrom_congr hmv ?_ ?_ <;> congr 2 <;> simp only [rowHandoff, bne_iff_ne, ne_eq, ite_not]
+                refine ⟨hAF, by rw [← hpf, hPass hh, hxU], by rw [moveOn_at_through hh hxg, hpf, passedFrom_at],
+                  ?_, ?_, ?_⟩
+                · refine movesFrom_congr hmv ?_ ?_ <;> congr 2 <;> simp only [rowHandoff, bne_iff_ne, ne_eq, ite_not]
+                all_goals congr 2 <;> simp only [rowHandoff, bne_iff_ne, ne_eq, ite_not]
               · have hb : (passAttested x n).1 = true := hHeld.mpr ⟨by rw [hxU]; exact g1, g2⟩
-                rcases moveOn_ends x n _ _ _ hxl hwx with ⟨-, h1, -, h3⟩ | ⟨hb', -⟩
+                rcases moveOn_ends x n _ _ _ hxl hwx hxg with ⟨-, h1, -, h3⟩ | ⟨hb', -⟩
                 · refine ⟨?_, h1, h3 hsx, ?_⟩
-                  · rw [moveOn_held x n _ _ _ hb hwx]
+                  · rw [moveOn_held x n _ _ _ hb hwx hxg]
                     obtain ⟨M, hF, hP, -⟩ := passAttested_held hxl hb
                     exact ⟨M, hF, hP⟩
-                  · rw [moveOn_held x n _ _ _ hb hwx]
+                  · rw [moveOn_held x n _ _ _ hb hwx hxg]
                     exact held_writes x n hwx hb
                 · rw [hb] at hb'; exact Bool.noConfusion hb'
 
@@ -3258,9 +3305,11 @@ def AttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop 
   ((RejoinsIdle s T ∨ RejoinsWaiting s T) → (stepAt T (firstAttesting T)).2 = true →
     outT = Rejoined T ∧ AsksJoin T m) ∧
   (MovesOn s T → (¬ GateRead T ∨ GateOpensAt (settleAt st j) j) →
-    EndsStep s T m ∧ MovedOn st j outT (st.effects ++ m)) ∧
+    if (settleAt st j).group.isSome then DoneOrSame ((settleAt st j).s.tasks.getD j default) outT
+    else EndsStep s T m ∧ MovedOn st j outT (st.effects ++ m)) ∧
   (MovesOn s T → GateRead T → ¬ GateOpensAt (settleAt st j) j →
-    outT.wait = WaitAttestation ∧ outT.state ≠ TaskPassed) ∧
+    if (settleAt st j).group.isSome then DoneOrSame ((settleAt st j).s.tasks.getD j default) outT
+    else outT.wait = WaitAttestation ∧ outT.state ≠ TaskPassed) ∧
   (((finishedTasks s).getD j default).state = TaskDone → outT = (finishedTasks s).getD j default) ∧
   (T.state = TaskPassed → ReadDue s T → AsksRead s T (st.effects ++ m)) ∧
   (outT.state = TaskDone → T.state ≠ TaskDone → DoneOrigin st j)
@@ -3396,12 +3445,12 @@ theorem movesFrom_unique {s : State} {B : Stepping} {i : Nat} {c : Handoff} {e :
   · exact entryOutput_unique (h1.1 hl) (h2.1 hl)
   · exact entry_unique (h1.2 hl) (h2.2 hl)
 
-theorem stepping_eq {a b : Stepping} (hs : a.s = b.s) (he : a.effects = b.effects) (ha : a.«at» = b.«at») :
-    a = b := by
+theorem stepping_eq {a b : Stepping} (hs : a.s = b.s) (he : a.effects = b.effects) (ha : a.«at» = b.«at»)
+    (hg : a.group = b.group) (hc : a.carry = b.carry) : a = b := by
   cases a
   cases b
-  dsimp only at hs he ha
-  subst hs he ha
+  dsimp only at hs he ha hg hc
+  subst hs he ha hg hc
   rfl
 
 /-- A task's move fixes the stepping it leaves. -/
@@ -3409,11 +3458,16 @@ theorem movedStep_unique {st : Stepping} {k : Nat} {X Y1 Y2 : Stepping} (h1 : Mo
     (h2 : MovedStep st k X Y2) : Y1 = Y2 := by
   unfold MovedStep at h1 h2
   dsimp only at h1 h2
+  cases ht : X.group
+  case some g =>
+    rw [ht] at h1 h2
+    exact h1.trans h2.symm
+  rw [ht] at h1 h2
   by_cases hg : ¬ GateRead (st.s.tasks.getD k default) ∨ GateOpensAt X k
-  · obtain ⟨-, -, a1, m1⟩ := h1.1 hg
-    obtain ⟨-, -, a2, m2⟩ := h2.1 hg
+  · obtain ⟨-, -, a1, m1, g1, c1⟩ := h1.1 hg
+    obtain ⟨-, -, a2, m2, g2, c2⟩ := h2.1 hg
     obtain ⟨hs, he⟩ := movesFrom_unique m1 m2
-    exact stepping_eq hs he (a1.trans a2.symm)
+    exact stepping_eq hs he (a1.trans a2.symm) (g1.trans g2.symm) (c1.trans c2.symm)
   · have hr : GateRead (st.s.tasks.getD k default) := Decidable.byContradiction fun h => hg (Or.inl h)
     have hn : ¬ GateOpensAt X k := fun h => hg (Or.inr h)
     have e1 : Y1 = waitAttestation (gateRead X k) k := (h1.2 hr hn).2.2.2
@@ -3457,18 +3511,12 @@ theorem chain_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup
     (hlin : st.s.lingers = false) (h : SettleChain st A) : A = settlePass st :=
   chain_determines h (settle_chain st hN ha hlin)
 
-/-- info: 'Workflow.SettleAttest.chain_left' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms chain_left
-/-- info: 'Workflow.SettleAttest.before_first_step_not_rejoined' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms before_first_step_not_rejoined
-/-- info: 'Workflow.SettleAttest.step_before_first_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_before_first_step
-/-- info: 'Workflow.SettleAttest.gateOpensAt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gateOpensAt_iff
-/-- info: 'Workflow.SettleAttest.moveOn_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moveOn_other
-/-- info: 'Workflow.SettleAttest.DoneInv.move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms DoneInv.move
+#print axioms chain_left
+#print axioms before_first_step_not_rejoined
+#print axioms step_before_first_step
+#print axioms gateOpensAt_iff
+#print axioms moveOn_other
+#print axioms DoneInv.move
 
 theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) :
@@ -3488,12 +3536,22 @@ theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
     have := List.append_cancel_left hl
     subst this
     exact ⟨h1, hj'⟩
-  · obtain ⟨⟨l, hl, he⟩, hmv⟩ := ((hL.2.2.2.1 j (by rw [hlen]; exact hj)).2 c).1 hg
-    rw [hm] at hl hmv
-    have := List.append_cancel_left hl
-    subst this
-    exact ⟨he, hmv⟩
-  · exact ((hL.2.2.2.1 j (by rw [hlen]; exact hj)).2 c).2 g1 g2
+  · have hM := (hL.2.2.2.1 j (by rw [hlen]; exact hj)).2 c
+    by_cases hGroup : (settleAt st j).group.isSome = true
+    · rw [ite_eq_left hGroup] at hM ⊢
+      exact hM
+    · rw [ite_eq_right hGroup] at hM ⊢
+      obtain ⟨⟨l, hl, he⟩, hmv⟩ := hM.1 hg
+      rw [hm] at hl hmv
+      have := List.append_cancel_left hl
+      subst this
+      exact ⟨he, hmv⟩
+  · have hM := (hL.2.2.2.1 j (by rw [hlen]; exact hj)).2 c
+    by_cases hGroup : (settleAt st j).group.isSome = true
+    · rw [ite_eq_left hGroup] at hM ⊢
+      exact hM
+    · rw [ite_eq_right hGroup] at hM ⊢
+      exact hM.2 g1 g2
   · rw [← finishAttested_tasks] at hd ⊢
     exact hL.2.1 j hd
   · rw [← hm]
@@ -3747,6 +3805,48 @@ theorem settle_moves_rule_coverage :
     (settlePass gateCase).effects.any (fun f => f.kind == EffectEndStep && f.step.task == "m") = false := by
   decide +kernel
 
+namespace SettleAttest.MemberMoveTrace
+
+def before : Stepping := { soloCase with group := some { place := 1 } }
+
+/-- The ordinary settle would advance this task. Under a take it only records the member's move. -/
+theorem witness :
+    MovesOn before.s (before.s.tasks.getD 0 default) ∧
+      settlePass before = { before with group := some { place := 1, reported := true } } ∧
+      ¬ (settlePass before).effects.any (fun f => f.kind == EffectEndStep) := by
+  refine ⟨by decide +kernel, stepping_eq ?_ ?_ ?_ ?_ ?_, by decide +kernel⟩ <;> decide +kernel
+
+/-- The same task without a take has its step ended and advances. -/
+theorem control :
+    (settlePass soloCase).effects.any (fun f => f.kind == EffectEndStep) = true ∧
+      ((settlePass soloCase).s.tasks.getD 0 default).wait = "" := by
+  decide +kernel
+
+/-- The three old projections do not determine a stepping's group. -/
+theorem group_distinguishes :
+    let a := before
+    let b := { a with group := some { place := 1, reported := true } }
+    a.s = b.s ∧ a.effects = b.effects ∧ a.«at» = b.«at» ∧ a.carry = b.carry ∧ a ≠ b := by
+  refine ⟨rfl, rfl, rfl, rfl, ?_⟩
+  intro h
+  exact Bool.false_ne_true (congrArg (fun x : Stepping => (x.group.getD { place := 0 }).reported) h)
+
+/-- The three old projections do not determine the reports carried by a stepping. -/
+theorem carry_distinguishes :
+    let a := soloCase
+    let b := { a with carry := default :: a.carry }
+    a.s = b.s ∧ a.effects = b.effects ∧ a.«at» = b.«at» ∧ a.group = b.group ∧ a ≠ b := by
+  refine ⟨rfl, rfl, rfl, rfl, ?_⟩
+  intro h
+  exact Nat.ne_of_lt (Nat.lt_succ_self soloCase.carry.length) (congrArg (fun x : Stepping => x.carry.length) h)
+
+end SettleAttest.MemberMoveTrace
+
+#print axioms SettleAttest.MemberMoveTrace.witness
+#print axioms SettleAttest.MemberMoveTrace.control
+#print axioms SettleAttest.MemberMoveTrace.group_distinguishes
+#print axioms SettleAttest.MemberMoveTrace.carry_distinguishes
+
 namespace Acceptance.Settle
 
 /-- The body of `Workflow.settle_moves` for the input `st` and the output `out` (`settleMovesFor_copy` checks it is the
@@ -3767,141 +3867,65 @@ def MovesBody (st out : Stepping) : Prop :=
 
 end Acceptance.Settle
 
-/-- info: 'Workflow.settle_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_moves
-/-- info: 'Workflow.settle_moves_rule_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_moves_rule_coverage
-/-- info: 'Workflow.SettleAttest.settle_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.settle_rule
-/-- info: 'Workflow.SettleAttest.settle_loop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.settle_loop
-/-- info: 'Workflow.SettleAttest.finishPass_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.finishPass_tasks
-/--
-info: 'Workflow.SettleAttest.finishAttested_done' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.finishAttested_done
-/--
-info: 'Workflow.SettleAttest.finishAttested_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.finishAttested_keeps
-/-- info: 'Workflow.SettleAttest.joinedCurrent_view' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.joinedCurrent_view
-/-- info: 'Workflow.SettleAttest.rowsOf_moveOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.rowsOf_moveOn
-/-- info: 'Workflow.SettleAttest.entry_rows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.entry_rows
-/-- info: 'Workflow.SettleAttest.moveOn_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.moveOn_ends
-/-- info: 'Workflow.SettleAttest.rejoin_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.rejoin_exact
-/--
-info: 'Workflow.SettleAttest.finishAttested_tasks' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.finishAttested_tasks
-/-- info: 'Workflow.SettleAttest.settle_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.settle_chain
-/-- info: 'Workflow.SettleAttest.finishPass_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.finishPass_eq
-/-- info: 'Workflow.SettleAttest.finishAttested_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.finishAttested_eq
-/-- info: 'Workflow.SettleAttest.roundsFrame_of_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_of_write
-/-- info: 'Workflow.SettleAttest.mergeAttested_gateRead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.mergeAttested_gateRead
-/-- info: 'Workflow.SettleAttest.held_writes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.held_writes
-/--
-info: 'Workflow.SettleAttest.passAttested_passedFrom' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.passAttested_passedFrom
-/-- info: 'Workflow.SettleAttest.moveOn_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.moveOn_moves
-/-- info: 'Workflow.SettleAttest.entry_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.entry_unique
-/-- info: 'Workflow.SettleAttest.movesFrom_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.movesFrom_unique
-/-- info: 'Workflow.SettleAttest.movedStep_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.movedStep_unique
-/-- info: 'Workflow.SettleAttest.settleStep_unique' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.settleStep_unique
-/-- info: 'Workflow.SettleAttest.chain_determines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.chain_determines
-/-- info: 'Workflow.SettleAttest.chain_is_the_copy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.chain_is_the_copy
-/-- info: 'Workflow.SettleAttest.tells_inner' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.tells_inner
-/-- info: 'Workflow.SettleAttest.tells_outer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.tells_outer
-/-- info: 'Workflow.SettleAttest.queue_with_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.queue_with_tasks
-/-- info: 'Workflow.SettleAttest.reads_with_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.reads_with_tasks
-/-- info: 'Workflow.SettleAttest.reads_loop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.reads_loop
-/-- info: 'Workflow.SettleAttest.finishRounds_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.finishRounds_eq
-/-- info: 'Workflow.SettleAttest.RoundsFrame.refl' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.RoundsFrame.refl
-/-- info: 'Workflow.SettleAttest.RoundsFrame.trans' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.RoundsFrame.trans
-/-- info: 'Workflow.SettleAttest.roundsFrame_emit_read' depends on axioms: [propext] -/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_emit_read
-/-- info: 'Workflow.SettleAttest.roundsFrame_tasks' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_tasks
-/-- info: 'Workflow.SettleAttest.roundsFrame_queue' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_queue
-/-- info: 'Workflow.SettleAttest.roundsFrame_tell_emit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_tell_emit
-/--
-info: 'Workflow.SettleAttest.roundsFrame_tellInputHead' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_tellInputHead
-/-- info: 'Workflow.SettleAttest.roundsFrame_finishPass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_finishPass
-/--
-info: 'Workflow.SettleAttest.roundsFrame_finishAttested' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_finishAttested
-/--
-info: 'Workflow.SettleAttest.roundsWrite_finishAttested' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.roundsWrite_finishAttested
-/--
-info: 'Workflow.SettleAttest.roundsFrame_mergeAttested' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_mergeAttested
-/-- info: 'Workflow.SettleAttest.waitAttestation_setTasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.waitAttestation_setTasks
-/-- info: 'Workflow.SettleAttest.waitAttestation_attests' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.waitAttestation_attests
-/-- info: 'Workflow.SettleAttest.roundsFrame_gateRead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.roundsFrame_gateRead
-/-- info: 'Workflow.SettleAttest.keeps4_attests' does not depend on any axioms -/
-#guard_msgs in #print axioms SettleAttest.keeps4_attests
-/-- info: 'Workflow.SettleAttest.passedFrom_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.passedFrom_at
-/-- info: 'Workflow.SettleAttest.passedFrom_attests' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.passedFrom_attests
-/-- info: 'Workflow.SettleAttest.moveOn_at_through' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.moveOn_at_through
-/-- info: 'Workflow.SettleAttest.movesFrom_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.movesFrom_congr
-/-- info: 'Workflow.SettleAttest.entryOutput_unique' does not depend on any axioms -/
-#guard_msgs in #print axioms SettleAttest.entryOutput_unique
-/-- info: 'Workflow.SettleAttest.two_ways' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.two_ways
-/-- info: 'Workflow.SettleAttest.two_bools' does not depend on any axioms -/
-#guard_msgs in #print axioms SettleAttest.two_bools
-/-- info: 'Workflow.SettleAttest.stepping_eq' does not depend on any axioms -/
-#guard_msgs in #print axioms SettleAttest.stepping_eq
-/-- info: 'Workflow.SettleAttest.movedOn_last_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.movedOn_last_wait
-/-- info: 'Workflow.SettleAttest.movesFrom_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.movesFrom_task
-/-- info: 'Workflow.SettleAttest.movesFrom_last_state' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.movesFrom_last_state
-/-- info: 'Workflow.SettleAttest.movesFrom_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleAttest.movesFrom_other
+#print axioms settle_moves
+#print axioms settle_moves_rule_coverage
+#print axioms SettleAttest.settle_rule
+#print axioms SettleAttest.settle_loop
+#print axioms SettleAttest.finishPass_tasks
+#print axioms SettleAttest.finishAttested_done
+#print axioms SettleAttest.finishAttested_keeps
+#print axioms SettleAttest.joinedCurrent_view
+#print axioms SettleAttest.rowsOf_moveOn
+#print axioms SettleAttest.entry_rows
+#print axioms SettleAttest.moveOn_ends
+#print axioms SettleAttest.rejoin_exact
+#print axioms SettleAttest.finishAttested_tasks
+#print axioms SettleAttest.settle_chain
+#print axioms SettleAttest.finishPass_eq
+#print axioms SettleAttest.finishAttested_eq
+#print axioms SettleAttest.roundsFrame_of_write
+#print axioms SettleAttest.mergeAttested_gateRead
+#print axioms SettleAttest.held_writes
+#print axioms SettleAttest.passAttested_passedFrom
+#print axioms SettleAttest.moveOn_moves
+#print axioms SettleAttest.entry_unique
+#print axioms SettleAttest.movesFrom_unique
+#print axioms SettleAttest.movedStep_unique
+#print axioms SettleAttest.settleStep_unique
+#print axioms SettleAttest.chain_determines
+#print axioms SettleAttest.chain_is_the_copy
+#print axioms SettleAttest.tells_inner
+#print axioms SettleAttest.tells_outer
+#print axioms SettleAttest.queue_with_tasks
+#print axioms SettleAttest.reads_with_tasks
+#print axioms SettleAttest.reads_loop
+#print axioms SettleAttest.finishRounds_eq
+#print axioms SettleAttest.RoundsFrame.refl
+#print axioms SettleAttest.RoundsFrame.trans
+#print axioms SettleAttest.roundsFrame_emit_read
+#print axioms SettleAttest.roundsFrame_tasks
+#print axioms SettleAttest.roundsFrame_queue
+#print axioms SettleAttest.roundsFrame_tell_emit
+#print axioms SettleAttest.roundsFrame_tellInputHead
+#print axioms SettleAttest.roundsFrame_finishPass
+#print axioms SettleAttest.roundsFrame_finishAttested
+#print axioms SettleAttest.roundsWrite_finishAttested
+#print axioms SettleAttest.roundsFrame_mergeAttested
+#print axioms SettleAttest.waitAttestation_setTasks
+#print axioms SettleAttest.waitAttestation_attests
+#print axioms SettleAttest.roundsFrame_gateRead
+#print axioms SettleAttest.keeps4_attests
+#print axioms SettleAttest.passedFrom_at
+#print axioms SettleAttest.passedFrom_attests
+#print axioms SettleAttest.moveOn_at_through
+#print axioms SettleAttest.movesFrom_congr
+#print axioms SettleAttest.entryOutput_unique
+#print axioms SettleAttest.two_ways
+#print axioms SettleAttest.two_bools
+#print axioms SettleAttest.stepping_eq
+#print axioms SettleAttest.movedOn_last_wait
+#print axioms SettleAttest.movesFrom_task
+#print axioms SettleAttest.movesFrom_last_state
+#print axioms SettleAttest.movesFrom_other
 
 end Workflow

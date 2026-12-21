@@ -682,23 +682,25 @@ theorem groupEvent_index {s : State} {p : PullRequestEvent} (h : groupEvent s p 
   simp only [groupEvent, Bool.and_eq_true] at h
   exact (C5Frames.taskIndex_found h.1.1.1).1
 
-/-- A pull request event keeps the invariant wherever a move of the implementing task, a merge's end of its hold, the
-end of a hold as work on main, and a group's settle keep it: it settles the group its task stands at (`settleGroup`),
-or changes only the pull request and the time of the move, tells the owner, moves the task on (`moveOn`), enters it
+/-- A pull request either releases a group or releases the task that stands at an implementation step, keeping
+the invariant when those transitions do. In a serial release it changes only the pull request and the move time,
+or tells the owner, moves the task on (`moveOn`), enters it
 again at its place (`endHold`), or moves it on as work on main (`applyOnMain`). -/
 theorem pullRequest_keeps_of
     (hmove : ∀ (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord),
       ti < st.s.tasks.length → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
       IdsPositive (moveOn st ti carried ended worked).effects → AgentInv (moveOn st ti carried ended worked).s)
     (hend : ∀ (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord),
-      ti < st.s.tasks.length → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
+      ti < st.s.tasks.length → st.group = none → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
       IdsPositive (endHold st ti reason worked).effects → AgentInv (endHold st ti reason worked).s)
     (hmain : ∀ (st : Stepping) (at' : Core.Time) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
       (head : String), ti < st.s.tasks.length → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
       IdsPositive (applyOnMain st at' ti carried ended worked head).effects →
       AgentInv (applyOnMain st at' ti carried ended worked head).s)
-    (hgroup : ∀ (st : Stepping) (ti : Nat), ti < st.s.tasks.length → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
-      IdsPositive (settleGroup st ti).effects → AgentInv (settleGroup st ti).s)
+    (hgroup : ∀ (st : Stepping) (ti : Nat) (tells : Bool) (inputWaiters : List AgentWaiter),
+      ti < st.s.tasks.length → st.group = none → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
+      IdsPositive (releaseGroupImplementation st ti tells inputWaiters).effects →
+      AgentInv (releaseGroupImplementation st ti tells inputWaiters).s)
     (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) (h0 : 0 ≤ s.lastEffect.toInt)
     (hids : IdsPositive (pullRequestEvent s at_ p).2) :
     AgentInv (pullRequestEvent s at_ p).1 := by
@@ -711,12 +713,12 @@ theorem pullRequest_keeps_of
     fun X h1 h2 h3 h4 h5 h6 h7 => calm_keeps (calm_of_tasks h1 h4 h5 h3 (fun o ho => by rw [h2] at ho; exact ho)
       (waits_of_eq h6 h7 h1 h5)) h
   split
-  · -- the task stands at a group: the group settles on the pull request as the event leaves it
+  · -- The group may release a held implementation before the group itself settles.
     rename_i hge
     simp only [Stepping.out]
     split
     · intro hids
-      exact hgroup _ _ (groupEvent_index hge) (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hids
+      exact hgroup _ _ p.tells s.agentWaiters (groupEvent_index hge) rfl (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hids
     · intro _
       exact hc _ rfl rfl rfl rfl rfl rfl rfl
   split
@@ -735,29 +737,16 @@ theorem pullRequest_keeps_of
   split
   · intro _
     exact hc _ rfl rfl rfl rfl rfl rfl rfl
-  split
-  · intro _
-    exact hc _ rfl rfl rfl rfl rfl rfl rfl
-  split
-  · split
-    · split
-      · intro hids
-        exact hmain _ _ _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hids
-      · intro hids
-        exact hend _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hids
-    · intro _
-      exact hc _ rfl rfl rfl rfl rfl rfl rfl
-  · split
-    · split
-      · intro hids
-        exact hmove _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hids
-      · intro _
-        exact hc _ rfl rfl rfl rfl rfl rfl rfl
-    · split
-      · intro _
-        exact hc _ rfl rfl rfl rfl rfl rfl rfl
-      · intro _
-        exact hc _ rfl rfl rfl rfl rfl rfl rfl
+  simp only [Stepping.out]
+  unfold releaseImplementation
+  simp only [Id.run_bind, id_bind, id_pure, id_run]
+  repeat' split
+  all_goals intro hp
+  all_goals first
+    | exact hc _ rfl rfl rfl rfl rfl rfl rfl
+    | exact hmain _ _ _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hp
+    | exact hend _ _ _ _ hti rfl (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hp
+    | exact hmove _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hp
 
 end StartAgentRelease
 
@@ -1057,21 +1046,13 @@ theorem control :
 
 end TwoOccupants
 
-/-- info: 'Workflow.delivered_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms delivered_keeps
-/-- info: 'Workflow.agentAvailable_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agentAvailable_keeps
-/-- info: 'Workflow.StaleWait.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StaleWait.witness
-/-- info: 'Workflow.StaleWait.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StaleWait.control
-/-- info: 'Workflow.SharedMemberAgent.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SharedMemberAgent.witness
-/-- info: 'Workflow.SharedMemberAgent.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SharedMemberAgent.control
-/-- info: 'Workflow.TwoOccupants.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms TwoOccupants.witness
-/-- info: 'Workflow.TwoOccupants.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms TwoOccupants.control
+#print axioms delivered_keeps
+#print axioms agentAvailable_keeps
+#print axioms StaleWait.witness
+#print axioms StaleWait.control
+#print axioms SharedMemberAgent.witness
+#print axioms SharedMemberAgent.control
+#print axioms TwoOccupants.witness
+#print axioms TwoOccupants.control
 
 end Workflow

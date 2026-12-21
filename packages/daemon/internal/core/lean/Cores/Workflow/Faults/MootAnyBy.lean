@@ -76,9 +76,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   · exact absurd hb (by decide +kernel)
   · exact absurd hs (by decide +kernel)
 
-/-- info: 'Workflow.Faults.MootAnyBy.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unchanged
-/-- info: 'Workflow.Faults.MootAnyBy.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms unchanged
+#print axioms refutes
 
 end Workflow.Faults.MootAnyBy

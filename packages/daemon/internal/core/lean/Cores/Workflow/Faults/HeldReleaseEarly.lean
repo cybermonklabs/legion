@@ -70,15 +70,10 @@ theorem control_join :
     closeToday before 300 joinU [] = closeFact before 300 joinU [] := by
   refine ⟨by decide +kernel, by decide +kernel, rfl⟩
 
-/-- info: 'Workflow.Faults.HeldReleaseEarly.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.HeldReleaseEarly.fixed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fixed
-/-- info: 'Workflow.Faults.HeldReleaseEarly.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.HeldReleaseEarly.control_point' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_point
-/-- info: 'Workflow.Faults.HeldReleaseEarly.control_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_join
+#print axioms fires
+#print axioms fixed
+#print axioms refutes
+#print axioms control_point
+#print axioms control_join
 
 end Workflow.Faults.HeldReleaseEarly

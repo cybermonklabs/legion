@@ -409,10 +409,79 @@ theorem enterMember_tasks (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   split
-  · simp only [tellEnded_tasks]
+  · repeat' split <;> simp only [id_pure, id_run, emit_tasks, tellEnded_tasks]
   · split
     · tasks_kept
     · exact enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm
+
+private theorem ite_context {c : Prop} [Decidable c] (a b : Stepping) :
+    ((if c then a else b).group, (if c then a else b).carry) =
+      if c then (a.group, a.carry) else (b.group, b.carry) := by
+  split <;> rfl
+
+private theorem tellEnded_context (st : Stepping) (n : Notice) :
+    ((tellEnded st n).group, (tellEnded st n).carry) = (st.group, st.carry) := by
+  unfold tellEnded
+  split <;> rfl
+
+private theorem mootOwed_context (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
+    ((mootOwed st m by_).group, (mootOwed st m by_).carry) = (st.group, st.carry) := by
+  unfold mootOwed
+  simp only [Id.run_bind]
+  split
+  all_goals
+    exact forIn_inv (β := Stepping × List Owed) _ _ _ (fun p => (p.1.group, p.1.carry) = (st.group, st.carry)) rfl
+      (fun o p hp => by split <;> exact hp)
+
+private theorem mootAgentWaits_context (st : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    ((mootAgentWaits st of by_).group, (mootAgentWaits st of by_).carry) = (st.group, st.carry) := by
+  unfold mootAgentWaits
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_inv (β := Stepping × Nat) _ _ _ (fun p => (p.1.group, p.1.carry) = (st.group, st.carry)) rfl ?_
+  intro _ p hp
+  repeat' split <;> exact hp
+
+private theorem mootAgentTask_context (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    ((mootAgentTask st task by_).group, (mootAgentTask st task by_).carry) = (st.group, st.carry) := by
+  unfold mootAgentTask
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_inv (β := Stepping × Nat) _ _ _ (fun p => (p.1.group, p.1.carry) = (st.group, st.carry)) rfl ?_
+  intro _ p hp
+  repeat' split <;> exact hp
+
+private theorem waitMember_context (st : Stepping) (t : Task) (p : Int64) (step : LineStep) (o : Owe)
+    (since : Core.Time) : ((waitMember st t p step o since).group, (waitMember st t p step o since).carry) =
+      (st.group, st.carry) :=
+  mootAgentWaits_context st _ Core.EntrySuperseded
+
+/-- Entering a step leaves the outer group take and the reports carried by its move unchanged. -/
+theorem enterReady_context (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
+    ((enterReady st t step claim mb c reason ended fromAgent failed).group,
+      (enterReady st t step claim mb c reason ended fromAgent failed).carry) = (st.group, st.carry) := by
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_run, id_pure, id_bind]
+  repeat' split
+  all_goals
+    first
+    | rfl
+    | (unfold takeMerge; simp only [id_bind, id_run, id_pure, tellEnded_context])
+    | (simp only [tellEnded_context, mootOwed_context, mootAgentTask_context, mootAgentMember, mootAgentWaits_context];
+       done)
+
+/-- Entering a group member does not replace the take or the reports its caller carries. -/
+theorem enterMember_context (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
+    (told : Notice) (fa : Bool) (fd : FailedInput) :
+    ((enterMember st t p mb c reason told fa fd).group,
+      (enterMember st t p mb c reason told fa fd).carry) = (st.group, st.carry) := by
+  unfold enterMember
+  simp only [Id.run_bind, Id.run_pure, id_run, id_pure, id_bind]
+  repeat' split
+  all_goals
+    first
+    | exact enterReady_context _ _ _ _ _ _ _ _ _ _
+    | (simp only [tellEnded_context, waitMember_context, mootOwed_context]; done)
+    | rfl
 
 /-- The members' entries, each at a step place, write no task. -/
 theorem enterMembers_tasks (t : Task) (mb : Bool) (c : Handoff) (reason : String) :

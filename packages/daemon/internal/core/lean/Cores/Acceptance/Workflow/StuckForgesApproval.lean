@@ -47,7 +47,7 @@ theorem forged_facts : forged ∈ forge (step s0 e0).1.rows ∧ forged ∉ taken
 
 theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
-  have hc := h.at s0 200 reviewer
+  have hc := h.at s0 200 reviewer (by decide +kernel)
   have hb : broken s0 (NewReport 200 reviewer) =
       ({ (step s0 e0).1 with rows := forge (step s0 e0).1.rows }, (step s0 e0).2) := by
     simp only [broken, e0, and_self, ↓reduceIte]

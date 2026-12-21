@@ -86,11 +86,12 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 }
 
 func (st *stepping) reportOnMember(r Report, ti int, member int64) {
+	inputWaiters := st.s.AgentWaiters
 	t := st.s.Tasks[ti]
 	st.s.Tasks = putTask(st.s.Tasks, ti, memberView(t, member))
 	st.group = &groupTake{place: member}
 	st.reportOn(st.s, st.at, r)
-	st.afterMemberReport(ti, t.At)
+	st.afterMemberReport(ti, t.At, inputWaiters)
 }
 
 func (st *stepping) lateMember(r Report, ti int, member int64) {
