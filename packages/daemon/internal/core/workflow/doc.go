@@ -242,6 +242,9 @@
 //     the states are read at (rule 17).
 //   - Of each task: PullReadAt, when GitHub last answered a read of its own pull request at the
 //     head the record holds (record.PullRequest.StateReadAt), which every move of that head clears.
+//   - WaitBounds: the wait of each testing_wait_bound row of the issue whose bound the daemon has
+//     not applied (record.Store.PendingTestingWaitBounds), in row order: the bounds the testing
+//     decision asked and that have not fired.
 //
 // No field lives only in memory.
 //
@@ -971,8 +974,9 @@
 // states at head, the row's TestedHead, by the first of these clauses that answers:
 //
 //   - head is "": at the report, notice (phase-finished) tells Owner, WaitsFor tested-head, that no
-//     head holds the states and nothing moves T. Nothing else is emitted, and no later cause
-//     decides the report.
+//     head holds the states and nothing moves T, and Told marks it under "testing-wait-bound" for the
+//     report (its key, below), since no bound is asked of such a wait. Nothing else is emitted, and no
+//     later cause decides the report.
 //   - Tested holds no entry of T at head, or its FenceReached is false: T waits for the fence.
 //   - SetKnown is false: T waits for the set.
 //   - The checks are judged, each of Checks in its order: a check with no state held waits; with
@@ -991,12 +995,13 @@
 // head-move, read_tested_head names the report's wait (T, the Entry of the tester's run, the row's
 // Completed, Record and Serial, head, and T's PullRepo and PullNumber).
 //
-// A wait moves nothing. At the report it emits wait_bound with the report's wait, and notice
-// (phase-finished) tells Owner what T waits for (WaitsFor fence, set, checks or head), the checks
-// it waits on and head. Later only these tell: at a head-unread, a wait for the head, told as
-// head-unread; and at the first wait-bound of the report, any wait, Told marking it under
-// "testing-wait-bound" for the report (its key, below), a wait for the fence told as fence-unmet
-// and any other told with its own WaitsFor in the bound's words. Any other cause tells nothing.
+// A wait moves nothing. At the report it emits wait_bound with the report's wait, adds that wait to
+// WaitBounds, and notice (phase-finished) tells Owner what T waits for (WaitsFor fence, set, checks
+// or head), the checks it waits on and head. Later only these tell: at a head-unread, a wait for the
+// head, told as head-unread; and at the first wait-bound of the report, any wait, Told marking it
+// under "testing-wait-bound" for the report (its key, below), a wait for the fence told as
+// fence-unmet and any other told with its own WaitsFor in the bound's words. Any other cause tells
+// nothing.
 // The key of a report is the issue, Generation, T, the Entry of the tester's run and the row's
 // Completed.
 //
@@ -1017,9 +1022,11 @@
 //
 // A Testing event e at time t decides, in task order, each report that waits, for e's cause; a
 // head-unread or a wait-bound decides only the report its Wait names, while that report stands:
-// the same task, Entry of the tester's run, Completed, Record and Serial. Where a decision moved a
-// task, the attestations settle; otherwise the event changes nothing more, and an event while no
-// report waits changes nothing.
+// the same task, Entry of the tester's run, Completed, Record and Serial. A wait-bound first drops
+// every entry of WaitBounds equal to its Wait, whatever it then decides and whether or not that
+// report still stands: its timer fired, so that bound is pending no more, and the bound of any
+// other report stays. Where a decision moved a task, the attestations settle; otherwise the event
+// changes nothing more than that drop, and an event while no report waits changes nothing else.
 //
 // # Words
 //

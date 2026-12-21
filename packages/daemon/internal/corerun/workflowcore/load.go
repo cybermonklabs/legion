@@ -151,6 +151,13 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.Tested, err = c.tested(ctx, tx, *issue, s, e); err != nil {
 		return workflow.State{}, err
 	}
+	bounds, err := c.store.PendingTestingWaitBounds(ctx, tx, issue.Key)
+	if err != nil {
+		return workflow.State{}, err
+	}
+	for _, w := range bounds {
+		s.WaitBounds = append(s.WaitBounds, testingWait(w))
+	}
 	switch e.Kind {
 	case workflow.EventReport:
 		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)

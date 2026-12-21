@@ -3,6 +3,7 @@ package workflow
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -102,11 +103,27 @@ func lastAt(s State, last core.EffectID) State {
 }
 
 // boundTold is s once a wait's bound told the owner of task a's report, taken at 200 on the
-// tester's entry 1, with its last effect id last: the mark that keeps the bound from telling again.
+// tester's entry 1, with its last effect id last: the mark that keeps the bound from telling again,
+// and that report's bound no longer pending, since its timer fired.
 func boundTold(s State, last core.EffectID) State {
-	return with(s, func(s *State) {
+	return with(fired(s), func(s *State) {
 		s.Told = putTold(s.Told, Told{Kind: ToldTestingBound, Key: "LEG-7:3:a:1:200"})
 		s.LastEffect = last
+	})
+}
+
+// pending is s with w's bound pending, as the report whose move asked it leaves it.
+func pending(s State, w TestingWait) State {
+	return with(s, func(s *State) { s.WaitBounds = append(slices.Clone(s.WaitBounds), w) })
+}
+
+// fired is s once the bound of task a's report, taken at 200 on the tester's entry 1, arrived:
+// whatever it decides, that bound is pending no more.
+func fired(s State) State {
+	return with(s, func(s *State) {
+		s.WaitBounds = slices.DeleteFunc(slices.Clone(s.WaitBounds), func(w TestingWait) bool {
+			return w.Task == "a" && w.Entry == 1 && w.Completed == 200
+		})
 	})
 }
 
@@ -305,14 +322,15 @@ func testingSequences() []sequence {
 	boundEvent := func(at core.Time, w TestingWait) Event { return NewTesting(at, CauseWaitBound, w) }
 
 	failNamed := statesReport(3, func(r *Report) { r.Verdict, r.Summary, r.Body, r.ReturnTo = VerdictFail, "tests fail", failBody, 1 })
-	fenceTaken := waitingOn(statesTesting(fenceUnmet), failNamed, "h2", 2)
+	fenceTaken := pending(waitingOn(statesTesting(fenceUnmet), failNamed, "h2", 2), waitOf(3))
 	r0 := statesReport(0, nil)
 	r3 := statesReport(3, nil)
 	passNamed := statesReport(3, func(r *Report) { r.ReturnTo = 1 })
 
-	setWaits := waitingOn(statesTesting(noSet), r3, "h2", 2)
-	lintWaits := waitingOn(statesTesting(lintMissing), r3, "h2", 2)
-	fenceWaits := waitingOn(statesTesting(fenceUnmet), r3, "h2", 2)
+	setWaits := pending(waitingOn(statesTesting(noSet), r3, "h2", 2), waitOf(3))
+	lintWaits := pending(waitingOn(statesTesting(lintMissing), r3, "h2", 2), waitOf(3))
+	fenceWaits := pending(waitingOn(statesTesting(fenceUnmet), r3, "h2", 2), waitOf(3))
+	staleWait := TestingWait{Task: "a", Entry: 1, Completed: 150, Record: "rec-old", Serial: 2, Tested: "h1", Repo: "o/r", Number: 7}
 
 	leavesCI := func(on bool) State {
 		return with(statesTesting(statesHeld("a", "h2", true, []string{"build", "unit"},
@@ -328,7 +346,7 @@ func testingSequences() []sequence {
 	const ciEndedWords = "these checks do not pass at h2: ci: unknown (no_result)"
 
 	movedAway := atHead(statesTesting(ciWaits), "h3", 0)
-	movedTaken := waitingOn(movedAway, r3, "h2", 3)
+	movedTaken := pending(waitingOn(movedAway, r3, "h2", 3), waitOf(3))
 	movedLintMissing := atHead(statesTesting(statesHeld("a", "h2", true, []string{"ci", "lint", "unit"}, ciNotEnded("ci"), yes("unit"))), "h3", 0)
 	readAfter := waitingOn(atHead(statesTesting(ciWaits), "h3", 250), r3, "h2", 3)
 	readBefore := waitingOn(atHead(statesTesting(ciWaits), "h3", 150), r3, "h2", 3)
@@ -348,7 +366,9 @@ func testingSequences() []sequence {
 	noPull := with(statesTesting(allYes), func(s *State) {
 		s.Tasks[0].PullState, s.Tasks[0].PullHead = "", ""
 	})
-	noHeadWaits := waitingOn(noPull, noCommit, "", 1)
+	noHeadWaits := with(waitingOn(noPull, noCommit, "", 1), func(s *State) {
+		s.Told = []Told{{Kind: ToldTestingBound, Key: "LEG-7:3:a:1:200"}}
+	})
 	headNamedLater := waitingOn(statesTesting(allYes), noCommit, "", 1)
 
 	joinWaits := with(waitingOn(statesTesting(allYes), r3, "h2", 2), func(s *State) { s.Tasks[0].Wait = WaitJoin })
@@ -406,7 +426,7 @@ func testingSequences() []sequence {
 			name:    "a report of serial 0 below the fence waits, asks its bound and tells the owner",
 			control: "the bound is asked only from serial 1",
 			start:   statesTesting(fenceUnmet),
-			steps: []step{{NewReport(200, r0), waitingOn(statesTesting(fenceUnmet), r0, "h2", 2),
+			steps: []step{{NewReport(200, r0), pending(waitingOn(statesTesting(fenceUnmet), r0, "h2", 2), waitOf(0)),
 				[]Effect{waitBound(1, waitOf(0)), waitTold(2, "tests pass", "h2", WaitsForFence, fenceWords(0))}}},
 		},
 		{
@@ -444,7 +464,7 @@ func testingSequences() []sequence {
 			name:    "a wait's bound decides the move again on the states held then",
 			control: "the bound only tells, so states that arrived without an event of their own never decide",
 			start:   with(fenceWaits, func(s *State) { s.Tested = []TestedStates{allYes} }),
-			steps: []step{{boundEvent(300, waitOf(3)), movedOn(with(fenceWaits, func(s *State) { s.Tested = []TestedStates{allYes} }), 300, 3),
+			steps: []step{{boundEvent(300, waitOf(3)), movedOn(fired(with(fenceWaits, func(s *State) { s.Tested = []TestedStates{allYes} })), 300, 3),
 				statesPassed(3, passHandoff)}},
 		},
 		{
@@ -465,7 +485,7 @@ func testingSequences() []sequence {
 				"and no read is asked of a pull request at the tested head",
 			control: "a not-ended CI check fails at the current head; or a read is asked while the pull request stands at the tested head",
 			start:   statesTesting(ciTwoWaits),
-			steps: []step{{NewReport(200, r3), waitingOn(statesTesting(ciTwoWaits), r3, "h2", 2),
+			steps: []step{{NewReport(200, r3), pending(waitingOn(statesTesting(ciTwoWaits), r3, "h2", 2), waitOf(3)),
 				[]Effect{waitBound(1, waitOf(3)), waitTold(2, "tests pass", "h2", WaitsForChecks, "the move waits for the states of ci, ci-2 at h2", "ci", "ci-2")}}},
 		},
 		{
@@ -496,9 +516,9 @@ func testingSequences() []sequence {
 			control: "the move waits for the head while a check with no state waits beside the CI check",
 			start:   movedLintMissing,
 			steps: []step{
-				{NewReport(200, r3), waitingOn(movedLintMissing, r3, "h2", 3), []Effect{readTested(1, waitOf(3)), waitBound(2, waitOf(3)),
+				{NewReport(200, r3), pending(waitingOn(movedLintMissing, r3, "h2", 3), waitOf(3)), []Effect{readTested(1, waitOf(3)), waitBound(2, waitOf(3)),
 					waitTold(3, "tests pass", "h2", WaitsForChecks, "the move waits for the states of ci, lint at h2", "ci", "lint")}},
-				{NewTesting(300, CauseHeadUnread, waitOf(3)), waitingOn(movedLintMissing, r3, "h2", 3), nil},
+				{NewTesting(300, CauseHeadUnread, waitOf(3)), pending(waitingOn(movedLintMissing, r3, "h2", 3), waitOf(3)), nil},
 			},
 		},
 		{
@@ -627,6 +647,17 @@ func testingSequences() []sequence {
 			}(),
 		},
 		{
+			name: "a bound that arrives for a report that no longer stands drops its own pending entry, tells nothing, and keeps the " +
+				"pending bound of the report that stands, which then tells once",
+			control: "a bound drops a pending entry only where it names the report that stands, leaving a stale entry; or it drops " +
+				"every pending entry, losing the later report's bound; or a stale bound tells",
+			start: with(fenceWaits, func(s *State) { s.WaitBounds = []TestingWait{staleWait, waitOf(3)} }),
+			steps: []step{
+				{boundEvent(300, staleWait), fenceWaits, nil},
+				{boundEvent(310, waitOf(3)), boundTold(fenceWaits, 3), []Effect{waitTold(3, "tests pass", "h2", WaitsForFenceUnmet, fenceUnmetWords)}},
+			},
+		},
+		{
 			name:    "a stale wait's bound or read's end leaves a task whose states would move it where it stands",
 			control: "a bound or a read's end decides a task whose wait it does not name",
 			start:   with(fenceWaits, func(s *State) { s.Tested = []TestedStates{allYes} }),
@@ -679,7 +710,7 @@ func testingSequences() []sequence {
 			name:    "an attester's report on a serial record keeps its evidence pending while the move waits",
 			control: "the evidence of a report on a serial record is kept with the report's verdict",
 			start:   cFenceStart,
-			steps: []step{{NewReport(200, cPass), cWaiting(cPass, 2, statesHeld("c", "c1", false, nil)), []Effect{waitBound(1, cFenceWait),
+			steps: []step{{NewReport(200, cPass), pending(cWaiting(cPass, 2, statesHeld("c", "c1", false, nil)), cFenceWait), []Effect{waitBound(1, cFenceWait),
 				{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePhaseFinished, Task: "c", Place: 1, Role: Tester, Phase: Testing,
 					Summary: "tests pass", Why: "the move waits for Dispatch's check states through serial 2 at c1", Head: "c1", WaitsFor: WaitsForFence}}}}},
 		},

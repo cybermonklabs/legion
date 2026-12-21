@@ -136,10 +136,12 @@ func testingWaitOf(t Task, row Row, entry Run, head string) TestingWait {
 // work is already on main is not sent back: its failing checks move nothing, and the owner is told
 // once. Where the pull request stands at another head that no read answered after the report, and
 // the move reads CI checks, it asks for a read of the pull request at the report and at a head move.
-// A move that waits at the report asks for the bound of its wait, so that the owner hears of a wait
-// that no event of Dispatch or GitHub ends. A wait tells the owner at the report, at the end of the
-// read where it still waits for the head, and at the bound where it still waits for anything;
-// nothing else tells. It answers whether it moved the task.
+// A move that waits at the report asks for the bound of its wait and holds it pending (WaitBounds),
+// so that the owner hears of a wait that no event of Dispatch or GitHub ends. A wait tells the owner
+// at the report, at the end of the read where it still waits for the head, and at the bound where it
+// still waits for anything; nothing else tells. A report with no tested head asks for no bound: it
+// tells the owner at once, and that tell counts as the bound's (ToldTestingBound), since nothing can
+// end that wait. It answers whether it moved the task.
 func (st *stepping) decideTesting(ti int, cause string) bool {
 	t := st.s.Tasks[ti]
 	row, entry, ok := waitingTester(st.s, t)
@@ -149,7 +151,7 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 	head := row.TestedHead
 	if head == "" {
 		if cause == causeReport {
-			st.tellTestingWait(t, row, testingMove{WaitsFor: WaitsForTestedHead, Record: row.Record})
+			st.tellTestingBoundOnce(t, row, entry, testingMove{WaitsFor: WaitsForTestedHead, Record: row.Record})
 		}
 		return false
 	}
@@ -183,7 +185,9 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 	}
 	if move.WaitsFor != "" {
 		if cause == causeReport {
-			st.emit(Effect{Kind: EffectWaitBound, Wait: testingWaitOf(t, row, entry, head)})
+			w := testingWaitOf(t, row, entry, head)
+			st.emit(Effect{Kind: EffectWaitBound, Wait: w})
+			st.s.WaitBounds = append(slices.Clone(st.s.WaitBounds), w)
 		}
 		st.testingWaits(t, row, entry, cause, move)
 		return false
@@ -219,19 +223,28 @@ func (st *stepping) testingWaits(t Task, row Row, entry Run, cause string, move 
 	case cause == CauseHeadUnread && move.WaitsFor == WaitsForHead:
 		move.WaitsFor = WaitsForHeadUnread
 	case cause == CauseWaitBound:
-		told := Told{Kind: ToldTestingBound, Key: testingReportKey(st.s, t, row, entry)}
-		if slices.Contains(st.s.Told, told) {
-			return
-		}
-		st.s.Told = putTold(st.s.Told, told)
 		if move.WaitsFor == WaitsForFence {
 			move.WaitsFor = WaitsForFenceUnmet
 		} else {
 			move.Bound = true
 		}
+		st.tellTestingBoundOnce(t, row, entry, move)
+		return
 	default:
 		return
 	}
+	st.tellTestingWait(t, row, move)
+}
+
+// tellTestingBoundOnce tells the owner of move once for the report of row and its run's entry
+// (ToldTestingBound, keyed by that report): the tell of the wait's bound, or the tell at a report
+// that has no tested head, which stands in for it.
+func (st *stepping) tellTestingBoundOnce(t Task, row Row, entry Run, move testingMove) {
+	told := Told{Kind: ToldTestingBound, Key: testingReportKey(st.s, t, row, entry)}
+	if slices.Contains(st.s.Told, told) {
+		return
+	}
+	st.s.Told = putTold(st.s.Told, told)
 	st.tellTestingWait(t, row, move)
 }
 
@@ -311,10 +324,14 @@ func (st *stepping) settleTesterEvidence(ti int, row Row, entry Run, fails bool)
 // testingEvent decides again the testing move of each task whose tester's report waits on the
 // check states, in task order, for e's cause. The end of a read and a wait's bound act only on the
 // task their wait names, and only while that wait's report still stands: the same run's entry,
-// taken at the same time, on the same record and serial. It settles attestations only where a
-// decision moved a task.
+// taken at the same time, on the same record and serial. A wait's bound drops that wait from the
+// pending bounds first, whatever it then decides, since its timer fired. It settles attestations
+// only where a decision moved a task.
 func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 	st := &stepping{s: s, at: at}
+	if e.Cause == CauseWaitBound {
+		st.s.WaitBounds = slices.DeleteFunc(slices.Clone(st.s.WaitBounds), func(w TestingWait) bool { return w == e.Wait })
+	}
 	moved := false
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]

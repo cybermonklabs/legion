@@ -145,9 +145,10 @@ func testingHeadReadLeft(issue *record.Issue, pr *record.PullRequest, payload re
 
 // testingWaitBound runs the bound of a testing move's wait (record.TestingWaitBound): its one act is
 // intake.TestingWaitBound, on which the workflow core tells the architect once where the report the
-// row names still waits. The event id names the row, so a retry applies it once.
+// row names still waits. The event id names the row (record.TestingWaitBoundEventID), so a retry
+// applies it once and the loader no longer reads the row as a pending bound.
 func (r *outbox) testingWaitBound(ctx context.Context, row record.OutboxRow, payload record.TestingWaitBound) error {
-	_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("testing-wait-bound:%s:%d", row.Issue, row.ID),
+	_, err := intake.ApplyFact(ctx, r.pool, "outbox", record.TestingWaitBoundEventID(row.Issue, row.ID),
 		intake.TestingWaitBound{Issue: row.Issue, Row: row.ID, Wait: payload.TestingWait}, r.handlers...)
 	return err
 }
