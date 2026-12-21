@@ -261,7 +261,7 @@ test("a paired run in which c04d7c22's median of a case over the passes is over 
   });
   const tooSlow = (misses: string[]) => ({
     calls: [PASSES, PASSES],
-    code: 2,
+    code: 2 as const,
     stderr: [
       `CARRY-TIMING not run: node type c2d-highcpu (unverified) is too slow to judge: c04d7c22's median is over its e2-standard gate for ${misses.join(", ")}`,
     ],
