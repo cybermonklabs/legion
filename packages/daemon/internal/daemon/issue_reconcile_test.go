@@ -324,8 +324,9 @@ func (r *issueReconcileRig) assertRepaired(t *testing.T, key, field, recorded, n
 }
 
 // reconcileView is what the reconcile's tests read of an issue: where its record stands, the
-// Dispatch status and sequence it last took, its label, whether it lingers and whether it holds
-// an admission slot.
+// Dispatch status and sequence it last took, its label, whether it lingers, whether it holds an
+// admission slot, whether a Dispatch backlog parks it (record.Issue.BacklogAt), and how many
+// backlog stops (record.BacklogStop) the outbox holds for it.
 type reconcileView struct {
 	Phase           phase.Phase
 	Status          string
@@ -335,6 +336,8 @@ type reconcileView struct {
 	HandedOver      bool
 	Lingers         bool
 	Slot            bool
+	Parked          bool
+	BacklogStops    int
 }
 
 func viewOf(t *testing.T, pool *store.Pool, key string) reconcileView {
@@ -346,10 +349,13 @@ func viewOf(t *testing.T, pool *store.Pool, key string) reconcileView {
 			return err
 		}
 		view = reconcileView{Phase: issue.Phase, Status: issue.Status, DispatchStatus: issue.DispatchStatus, LastDispatchSeq: issue.LastDispatchSeq,
-			OwnState: issue.OwnState, HandedOver: issue.HandedOver, Lingers: issue.LingerUntil != nil}
+			OwnState: issue.OwnState, HandedOver: issue.HandedOver, Lingers: issue.LingerUntil != nil, Parked: issue.BacklogAt != nil}
 		slots, err := records.Slots(ctx, tx)
+		if err != nil {
+			return err
+		}
 		view.Slot = slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == key })
-		return err
+		return tx.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2`, key, string(record.OutboxKindBacklogStop)).Scan(&view.BacklogStops)
 	})
 	return view
 }
@@ -370,7 +376,8 @@ func eventPath(t *testing.T, name, key string, path func(t *testing.T, rig *issu
 	return view
 }
 
-// The refresher sends a lost backlog move to the same effect as a delivered event.
+// The refresher sends a lost backlog move to the same effect as a delivered event: the issue keeps
+// its step and slot, Dispatch's backlog parks it, and one backlog stop is queued for it.
 func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
@@ -378,8 +385,8 @@ func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T)
 	want := eventPath(t, "the delivered backlog", reconcileRunning, func(t *testing.T, delivered *issueReconcileRig) {
 		delivered.deliver(t, "backlog", delivered.client.move(t, reconcileRunning, "status", backlog))
 	})
-	if !want.Slot || want.DispatchStatus != "backlog" || want.Phase != phase.Implementing {
-		t.Fatalf("the delivered backlog leaves %s at %+v, want its step and slot kept until its stop runs", reconcileRunning, want)
+	if !want.Slot || want.DispatchStatus != "backlog" || want.Phase != phase.Implementing || !want.Parked || want.BacklogStops != 1 {
+		t.Fatalf("the delivered backlog leaves %s at %+v, want its step and slot kept until its one queued backlog stop runs", reconcileRunning, want)
 	}
 
 	rig := newIssueReconcileRig(t)
