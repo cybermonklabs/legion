@@ -11,8 +11,8 @@ package api
 // GrantSupersededInstruction, which the `legion` tool's description carries after the code
 // (`grant-superseded.json`): the worker ends its turn without completing, sends that report for no
 // later work, and completes a step only from the turn of its own task, whose call mints a fresh
-// grant. An unkeyed claim's grant is not compared. `HANDOFF_STALE_ENTRY` keeps its meaning: that
-// refusal still queues the current entry's task.
+// grant. An unkeyed claim's grant is not compared. `HANDOFF_STALE_ENTRY` keeps its existing
+// behavior.
 //
 // The same release lets a role of the deployment or of the issue's plan, of the type
 // implementation, be a task's last implementation step, whose agent does the task's retro. Its

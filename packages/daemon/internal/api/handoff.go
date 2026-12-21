@@ -322,8 +322,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	// A keyed session can work a later step under the same claim. Its old grant must not
-	// authorize a completion against the snapshot of that later assignment. Unlike
-	// HANDOFF_STALE_ENTRY, this refusal queues nothing.
+	// authorize a completion against the snapshot of that later assignment. This refusal queues
+	// nothing.
 	if _, keyed := c.SessionAgent.Key(); keyed && c.WorkRevision != grant.WorkRevision {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_GRANT_SUPERSEDED", fmt.Sprintf(
 			"%s's %s claim was given other work, or had its work taken back, after the grant of this completion was minted, and this call recorded nothing: %s",
