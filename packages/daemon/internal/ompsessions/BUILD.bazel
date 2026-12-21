@@ -102,6 +102,16 @@ go_test_part(
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
         "-test.v",
     ],
+    # The pinned trees of the base's data alone: listed_go_srcs is for the statement check, which
+    # this part does not run.
+    data = [
+        "//bazel/postgres",
+        "//bazel/postgres:bin_pgbouncer",
+        "//bazel/postgres:bin_postgres",
+        "//bazel/postgres:bin_postgres16",
+        "//bazel/postgres:pgbouncer",
+        "//bazel/postgres:postgres16",
+    ],
     deadline = 900,
     services = [],
     tags = ["x86_64"],
