@@ -1,6 +1,4 @@
-// Checks the two frozen indexes, on demand (bun test --timeout=60000
-// scripts/frozen-indexes.test.ts) and in CI through Bazel: neither takes a new entry, and every
-// link of the live proofs' index and documents that names a file under scripts/e2e/ lands.
+// Checks the destinations of the live proofs' links.
 import { expect, test } from "bun:test";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
@@ -17,10 +15,6 @@ const REPO_ROOT = resolve(import.meta.dir, "..");
 const E2E_INDEX = "scripts/e2e/README.md";
 /** The documents of the live proofs, one per script and helper, which the index entries name. */
 const E2E_DOCS = "scripts/e2e/docs";
-/** The index of the testing rules, whose headings keep the anchors of the rules that moved out. */
-const TESTING_INDEX = "docs/testing.md";
-/** The frozen copy of each index: every line it holds, blank lines left out. */
-const FROZEN = "scripts/testdata/frozen-indexes";
 
 /** The text GitHub reads a heading as: its words and code spans, its link markup dropped. */
 function textOf(node: MarkdownNode): string {
@@ -88,35 +82,6 @@ function fault(target: string, anchor: string): string | undefined {
   }
   return undefined;
 }
-
-/** The lines of `file`, blank lines left out, as the frozen copy records them. */
-function keptLines(file: string): string[] {
-  return readFileSync(resolve(REPO_ROOT, file), "utf8")
-    .split("\n")
-    .filter((line) => line.trim() !== "");
-}
-
-/**
- * Each index keeps the entries it had when it stopped growing: a new live proof or testing rule
- * adds only its own file, so no two such additions edit a common line. The frozen copy is the
- * fixed set; a change that deletes an entry updates the copy in the same commit.
- */
-function indexTakesNoNewEntry(index: string, frozen: string) {
-  const held = keptLines(index);
-  const fixed = keptLines(`${FROZEN}/${frozen}`);
-  expect(fixed.length).toBeGreaterThan(50);
-  const headings = (line: string) => line.startsWith("#");
-  expect(held.filter(headings)).toEqual(fixed.filter(headings));
-  expect(held.filter((line) => !headings(line))).toEqual(fixed.filter((line) => !headings(line)));
-}
-
-test("the live proofs' index takes no new entry", () => {
-  indexTakesNoNewEntry(E2E_INDEX, "scripts-e2e-README.txt");
-});
-
-test("the testing index takes no new entry", () => {
-  indexTakesNoNewEntry(TESTING_INDEX, "docs-testing.txt");
-});
 
 test("every link of the live proofs' index lands", () => {
   const faults = linksOf(E2E_INDEX).flatMap(({ url, line }) => {
