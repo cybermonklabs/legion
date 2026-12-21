@@ -1,0 +1,4 @@
+# The one label of the daily set whose fresh result ci-leg.sh's daily step changes before the
+# comparator reads it (tamper_fresh): //bazel/tools:tool_jq_test on scratch/INFRA-8855/drill;
+# write //.github/scripts:release_push_fold_check here on scratch/INFRA-8855/tamper.
+//.github/scripts:release_push_fold_check
