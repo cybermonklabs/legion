@@ -12,7 +12,7 @@ Agent messages  --/       |
 The standalone `cmd/intake-receiver` is the public storage boundary for GitHub and Slack webhooks.
 It verifies raw signatures and writes `ENVOY_INTAKE_DELIVERIES`, putting bodies above 512 KiB in `envoy_intake_bodies` before publishing their receipts.
 `internal/intake/delivery` is the shared receipt codec and `internal/intake/bodies` owns whole-body puts and two-purge deletes.
-`internal/intake/stores` declares the stores and processor route durables; receiver startup checks them but creates nothing.
+`topology.Intake` declares the stores and processor route durables. Receiver startup checks those values through `internal/intake/stores` but creates nothing.
 The listener's existing webhook routes remain available until ingress moves to the receiver.
 The receiver's settings, health policy, metrics and shutdown order are in `cmd/intake-receiver/README.md`.
 
@@ -166,8 +166,35 @@ and from nothing else — never from whether a cache, a list or the bucket's key
 | `unresponsive` | Its last registration is older than the live window and newer than `ENVOY_SESSION_GONE_HORIZON` (a Go duration, default 1h). It is not dead: it keeps its role claims and its issue claims, a message sent to it is stored and reaches it when it answers again, and nothing starts a replacement for it |
 | `gone` | Its last registration is older than the gone horizon, or the registry holds no record of it |
 
+The session registry measures each row's age at the current time, with one exception: the listing
+behind `GET /v1/sessions` (`session.SessionRegistry`'s `List`, or `ListByIDs` for its `ids`
+filter, called with the `AtStaleEpisodeStart` option) and the `envoy_active_sessions` gauge
+(`LiveCount` with the same option), which counts what that listing shows, during a stale episode
+in which the copy can still be served. A stale episode begins when the copy stops following its
+bucket, for any reason "Listener API" above lists, and ends when a completed read restores
+following. The copy can still be served during an episode only if one of its reads completed
+before the episode began, so a copy on its first read gets no exception. The copy also stops being
+served once the episode is longer than the stale bound: 2 minutes, or half the bucket's `MaxAge`
+when that is shorter.
+
+While the copy can still be served, that listing and the gauge measure each row's age at the
+moment the episode began, since the copy cannot see the heartbeats that could renew a session
+during the episode. So a row that read `live` when the episode began is still listed and counted
+`live`. A session that stopped registering after the episode began can also stay listed until a
+completed read restores following or the episode passes the stale bound. After either, they
+measure age at the current time again.
+
+Every other reader measures age at the current time throughout an episode: the one-session reads
+(`Get`, `Lookup`, `LastSeen`, and `Refresh` and `RefreshFromLeader`, which answer through `Get`),
+`List` without the option, and so every decision that acts on a session being live or gone, such
+as a role resolution (`roles.ResolveHolder`), a send's recipient state or a reaper.
+
 Every list row, every one-session lookup, every send or publish refusal that names a session and
-every role answer carries that session's `state` and `last_seen`. A role answer names the holder's
+every role answer carries that session's `state` and `last_seen`. Only the rows of
+`GET /v1/sessions` keep the stale episode's moment above; every other answer judges the session at
+the current time. So during an episode `GET /v1/registry/<id>`, a role answer's `holder_state`,
+`last_seen` in a 404 and a Legion agent's `live` field can call a session `unresponsive` that
+`GET /v1/sessions` still lists `live`. A role answer names the holder's
 state as `holder_state` and says, with `claim_released`, whether that answer released the claim;
 it is always `false`, because no answer releases one. `GET /v1/roles/<role>` also carries
 `handed_back` where the holder's claim carries the hand-back mark, on the 200 and on a lapsed

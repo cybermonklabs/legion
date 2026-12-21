@@ -143,15 +143,8 @@ func newSharedReviewProof(t *testing.T, fixture, evidence, source, control strin
 		})
 	}
 	// proof.sh starts python3 by name under the rig's HOME.
-	python, err := hosttool.Path("python3")
-	if err != nil {
-		t.Fatalf("the reviewer's observations and the shared evidence verifier run python3: %v", err)
-	}
-	hostPython := t.TempDir()
-	if err := os.Symlink(python, filepath.Join(hostPython, "python3")); err != nil {
-		t.Fatal(err)
-	}
-	paneDirs := []string{hostPython, rigPathMarker}
+	pythonLinkDir, python := hosttool.LinkDir(t, "python3")
+	paneDirs := []string{pythonLinkDir, rigPathMarker}
 	// The reviewer-git-filter control puts the old reviewer's git filter there too, right behind
 	// the launcher directory, so the pane's git wrapper runs the filter as the first git it finds
 	// after itself.
@@ -166,6 +159,7 @@ func newSharedReviewProof(t *testing.T, fixture, evidence, source, control strin
 	r := newRig(t, adjust...)
 	p := &sharedReviewProof{t: t, r: r, fixture: fixture, evidence: evidence, python: python, source: source,
 		git: fixturegit.CompiledGit(t), f: fixturegit.Isolated(t, t.TempDir()), control: control}
+	var err error
 	p.ws, err = workspace.Location(r.stateDir, ghrepo.MustParse("acme/widgets"), "LEGION-15")
 	if err != nil {
 		t.Fatal(err)

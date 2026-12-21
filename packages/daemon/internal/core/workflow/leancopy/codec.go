@@ -91,7 +91,15 @@ func DecodeStep(b []byte) (workflow.State, []workflow.Effect, error) {
 	return s, effects, nil
 }
 
-// EncodeReadAnswer writes what the copy's write of a read's answer reads (ReadAnswer, Link.readAnswerBytes):
+// The kinds of the copy's read export (ReadAnswer, Link.readAnswerBytes): the engine's write of an answer, and the
+// loader's read of a digest-only read whose found inputs' digest is the read's, or is not.
+const (
+	ReadAnswerWrite       uint32 = 0
+	ReadDigestOnlyMatch   uint32 = 1
+	ReadDigestOnlyNoMatch uint32 = 2
+)
+
+// EncodeReadAnswer writes what the copy's write of a read's answer reads (ReadAnswerWrite):
 // the state, the id of the task answered, the answer's inputs, the digest and the compared inputs' value.
 func EncodeReadAnswer(s workflow.State, task string, inputs []workflow.Input, digest, compared string) []byte {
 	var w leancodec.Writer
@@ -100,6 +108,15 @@ func EncodeReadAnswer(s workflow.State, task string, inputs []workflow.Input, di
 	leancodec.List(&w, inputs, PutInput)
 	w.String(digest)
 	w.String(compared)
+	return w.Bytes()
+}
+
+// EncodeDigestOnlyRead writes what the copy's read of a digest-only read reads (ReadDigestOnlyMatch,
+// ReadDigestOnlyNoMatch): the state and the id of the task read.
+func EncodeDigestOnlyRead(s workflow.State, task string) []byte {
+	var w leancodec.Writer
+	PutState(&w, s)
+	w.String(task)
 	return w.Bytes()
 }
 
@@ -774,21 +791,21 @@ func MarkWorkPoint(at int64, p workflow.WorkPoint) workflow.WorkPoint {
 		Episode: leancodec.MarkInt64(at+3, p.Episode)}
 }
 
+// PutPullRequestEvent writes p as the Lean copy reads it: its Task, PullRequest and Tells. Whether the
+// pull request is the task's own is the core's judgement, from State.PullRequest (State.OwnsPullRequest).
 func PutPullRequestEvent(w *leancodec.Writer, p workflow.PullRequestEvent) {
 	w.String(p.Task)
 	PutPullRequest(w, p.PullRequest)
-	w.Bool(p.Own)
 	w.Bool(p.Tells)
 }
 
 func GetPullRequestEvent(r *leancodec.Reader) workflow.PullRequestEvent {
-	return workflow.PullRequestEvent{Task: r.String(), PullRequest: GetPullRequest(r), Own: r.Bool(), Tells: r.Bool()}
+	return workflow.PullRequestEvent{Task: r.String(), PullRequest: GetPullRequest(r), Tells: r.Bool()}
 }
 
 func MarkPullRequestEvent(at int64, p workflow.PullRequestEvent) workflow.PullRequestEvent {
 	return workflow.PullRequestEvent{Task: leancodec.MarkString(at+1, p.Task),
-		PullRequest: MarkPullRequest(at+2, p.PullRequest), Own: leancodec.MarkBool(at+3, p.Own),
-		Tells: leancodec.MarkBool(at+4, p.Tells)}
+		PullRequest: MarkPullRequest(at+2, p.PullRequest), Tells: leancodec.MarkBool(at+3, p.Tells)}
 }
 
 func PutReport(w *leancodec.Writer, p workflow.Report) {
