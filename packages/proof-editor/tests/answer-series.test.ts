@@ -42,7 +42,7 @@ function connection(keptBySync?: (transaction: Y.Transaction) => boolean) {
   };
   /** Hands the page `update` as the provider applies a sync message, the SyncStep2 if `last`. */
   const message = (update: Uint8Array, last = false): void => {
-    series.arriving(last);
+    series.arriving(last, update);
     Y.applyUpdate(page, update, PROVIDER);
   };
   /** Hands the page `update` as the provider applies an Update with no series running. */
@@ -94,6 +94,50 @@ describe("a reconnect's answer series", () => {
     expect(series.deleted()).toHaveLength(1);
     message(typed("d"), true);
     expect(series.deleted()).toEqual([]);
+  });
+
+  test("answers the delete set of the frame a transaction applies only while that frame applies, and of the series' messages only while the series runs or what it kept waits: a transaction that applies no frame the connection handed over gets none, the next series names no message of an ended one, and an answer with no marker drops what a dropped series kept", () => {
+    const { message, page, series, writer } = connection();
+    // Each frame is the update of one transaction of the writer, whose delete set names only what
+    // that transaction deleted; a state update names every delete of its writer.
+    const text = writer.getText("t");
+    const frames: Uint8Array[] = [];
+    writer.on("update", (update: Uint8Array) => frames.push(update));
+    const edited = (edit: () => void): Uint8Array => {
+      const at = frames.length;
+      edit();
+      return frames[at];
+    };
+    const typed = (letter: string) => edited(() => text.insert(text.length, letter));
+    message(typed("abc"));
+    const named: (readonly boolean[] | undefined)[] = [];
+    page.on("afterTransaction", (transaction: Y.Transaction) => {
+      if (transaction.origin !== PROVIDER) return;
+      const names = series.frameDeleted(transaction, true);
+      named.push(names && [0, 1].map((clock) => names({ client: WRITER, clock })));
+    });
+    series.opened(SOCKET);
+    message(edited(() => text.delete(0, 1)));
+    message(typed("d"));
+    Y.applyUpdate(page, typed("e"), PROVIDER);
+    message(typed("f"), true);
+    series.opened(SOCKET);
+    message(edited(() => text.delete(0, 1)));
+    series.socketClosed(SOCKET);
+    message(typed("g"));
+    message(typed("h"), true);
+    series.opened(NEXT_SOCKET);
+    message(typed("i"));
+    expect(named).toEqual([
+      [true, false],
+      [true, false],
+      undefined,
+      [true, false],
+      [false, true],
+      [false, false],
+      [false, false],
+      [false, false],
+    ]);
   });
 
   test("records what each of its messages added, and nothing of the page's own transactions or of one no message brings", () => {

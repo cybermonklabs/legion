@@ -2,7 +2,8 @@
 # Shared checkout evidence, work isolation and commands for the task-form and witness drivers.
 # Sourced, never run: defines the dispatch_driver_* functions below.
 # Callers supply root, out, allow_dirty and pg_bin. dispatch_driver_record PATH resolves out and
-# sets commit; dispatch_driver_isolate_work sets work and pg_bin and exports the environment.
+# sets commit; dispatch_driver_isolate_work sets work and pg_bin and exports the environment, and
+# reads root only to source lib/host-tools.sh where host_tools is not yet defined.
 # Each caller keeps its failure-status policy; dispatch_driver_log_check returns the step's status.
 
 # PREFIX is the calling driver's name, so a provenance refusal names that driver.
@@ -37,8 +38,10 @@ dispatch_driver_isolate_work() {
   # builds, Playwright and the harness's port keepers among them; so those go first on PATH, each
   # by its own path, read while HOME is still the caller's (lib/host-tools.sh).
   local host_bin
+  # A Job of structural-witness-job.sh has no checkout to source it from: the Job's script holds
+  # the text of lib/host-tools.sh ahead of this library's.
   # shellcheck source-path=SCRIPTDIR source=host-tools.sh
-  . "$root/scripts/e2e/lib/host-tools.sh"
+  declare -F host_tools > /dev/null || . "$root/scripts/e2e/lib/host-tools.sh"
   host_bin=$(host_tools "$work/host-bin" bun bunx python3) ||
     dispatch_driver_refuse dispatch-driver 'bun, bunx or python3 has no path of its own; host_tool said why above'
   export PATH="$host_bin:$PATH"
