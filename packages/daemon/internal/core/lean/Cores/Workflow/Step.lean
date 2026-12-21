@@ -1411,12 +1411,11 @@ def readPullRequestMergeState (s : State) («at» : Core.Time) (p : PullRequestE
     return false
   let (t, found) := taskOf s.tasks p.task
   if !found then return false
-  let stands := roundStands t
-  let row := if stands then rowAt s.rows t.id (rolePlace t Reviewer) Reviewer else default
+  let inRound := t.state == TaskRunning && roundStands t
+  let row := if inRound then rowAt s.rows t.id (rolePlace t Reviewer) Reviewer else default
   if settled && settlementRefreshesConflict s t row pr then return true
   if !own && (!worksLinks t || !mergesInRound pr false) then return false
-  return t.state == TaskRunning &&
-    (technicalReadOwedFor s t row pr || stands && reviewedPullOwesRead «at» row pr own)
+  return technicalReadOwedFor s t row pr || inRound && reviewedPullOwesRead «at» row pr own
 
 def askReadMergeState (st : Stepping) (pr : PullRequest) : Stepping :=
   (emit st { (default : Effect) with kind := EffectReadMergeState, read := ⟨pr.repo, pr.number⟩ }).2
