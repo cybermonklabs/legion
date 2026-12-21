@@ -73,6 +73,9 @@ function isStaging(stage: Stage, key: string, opening: string | undefined): bool
   return stage.key === key && stage.opening === opening;
 }
 
+/** `finish` of a thread drawn whole from its first commit, which has nothing left to draw. */
+function drawnWhole(): void {}
+
 /**
  * The replies of `shown` drawn so far. A thread of hundreds of replies, read whole, draws from the
  * top of the drawn order the replies whose text fills two screens (`drawnEnd`), more where the
@@ -86,7 +89,9 @@ function isStaging(stage: Stage, key: string, opening: string | undefined): bool
  * place, whose wheel and touch listeners block its scroll until the draw ends so the reader never
  * scrolls onto the stand-in; a key of `VIEW_KEYS` in that scroller, and any key with Control, Meta
  * or Alt held; a scroll that brings that place within two screens; and `finish`. New data of the
- * thread (`dataAt`) is drawn whole at once too, so no update waits on the staging.
+ * thread (`dataAt`) is drawn whole at once too, so no update waits on the staging. With `stages`
+ * false, `shown` is drawn whole in every commit, with no place of the rest and no listener: an
+ * ask's thread on a page outside the Inbox.
  *
  * A thread selected anew as the Inbox's result builds every body it has drawn again, tagged for
  * that open (`useInboxOpenElementTiming`), so one drawn whole beside the selected result, as a
@@ -99,7 +104,8 @@ export function useStagedReplies<Reply extends { readonly id: string; readonly b
   current: string | undefined,
   key: string,
   dataAt: number,
-  later: RefObject<HTMLElement | null>
+  later: RefObject<HTMLElement | null>,
+  stages = true
 ): { readonly drawn: readonly Reply[]; readonly finish: () => void } {
   const opening = useInboxOpenElementTiming();
   const target = shown.findIndex((reply) => reply.id === current);
@@ -108,11 +114,11 @@ export function useStagedReplies<Reply extends { readonly id: string; readonly b
   const ours = isStaging(stage, key, opening);
   if (!ours) setStage({ at: null, count: first, key, opening });
   // The staging is of the answer the thread first draws: a later answer is drawn whole.
-  if (ours && stage.at === null && shown.length > 0) {
+  if (stages && ours && stage.at === null && shown.length > 0) {
     setStage({ ...stage, at: dataAt });
   }
   const count =
-    ours && stage.at !== null && stage.at !== dataAt
+    !stages || (ours && stage.at !== null && stage.at !== dataAt)
       ? Number.POSITIVE_INFINITY
       : Math.max(stage.count, first);
   const staged = count < shown.length;
@@ -178,7 +184,10 @@ export function useStagedReplies<Reply extends { readonly id: string; readonly b
       cancelAnimationFrame(frame);
     };
   }, [count, drawAll, key, later, next, opening, staged]);
-  return { drawn: staged ? shown.slice(0, count) : shown, finish: drawAll };
+  return {
+    drawn: staged ? shown.slice(0, count) : shown,
+    finish: stages ? drawAll : drawnWhole,
+  };
 }
 
 /** The place of the `count` replies `useStagedReplies` has still to draw, below the drawn ones:

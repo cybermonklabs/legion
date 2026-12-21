@@ -13,11 +13,12 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Agent, Ask } from "../../api/types";
+import type { Agent, Ask, Comment } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskHeader } from "../ask-body/AskHeader";
@@ -25,7 +26,8 @@ import { AskChoiceRow, AskRecordRow } from "../ask-body/AskOptionRow";
 import { Body } from "../ask-body/ask-body-fixture";
 import { markdownText } from "../ask-body/ask-text";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { answeredAsk } from "../inbox/ask-card-fixture";
+import { AskThread, type AskThreadQuery } from "../inbox/AskThread";
+import { answeredAsk, thread } from "../inbox/ask-card-fixture";
 import { AgentName } from "./AgentName";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { PostBody } from "./PostBody";
@@ -371,6 +373,57 @@ test("the composer draws as main does outside the Inbox, idle and with a drafted
   await settleRefPickerSearch();
   const replyDom = await settledDom(reply, () => field.value === "Status please");
   expect(replyDom).toBe(MAIN_DOM.MentionComposerReply);
+});
+
+test("an ask's thread draws as main does outside the Inbox, its replies and its open fold over the earlier one", async () => {
+  const user = userEvent.setup();
+  const ask = answered();
+  const replies = (
+    [
+      ["comment-1", { id: "carol", kind: "user" }, "Holding for now.", "09:30", null],
+      ["comment-2", PLANNER, "Ship it **today**.", "10:30", null],
+      [
+        "comment-3",
+        { id: WORKER_ID, kind: "session" },
+        "Shipped.",
+        "11:30",
+        "2026-10-12T11:45:00Z",
+      ],
+    ] as const
+  ).map(
+    ([id, author, body, at, editedAt]): Comment => ({
+      ...commentDeliveryFields(),
+      anchor: null,
+      ask_id: ask.id,
+      author,
+      body,
+      created_at: `2026-10-12T${at}:00Z`,
+      edited_at: editedAt,
+      id,
+      issue_key: "CORE-1",
+      reply_to: null,
+      resolved: false,
+      resolved_at: null,
+      resolved_by: null,
+      suggestion: null,
+      turn: null,
+    })
+  );
+  const container = draw(
+    <AskThread
+      ask={ask}
+      order="oldest"
+      showComposer={false}
+      thread={{ data: { ...thread(ask), replies }, dataUpdatedAt: 1 } as unknown as AskThreadQuery}
+    />
+  );
+  await user.click(within(container).getByRole("button", { name: /^Show 1 earlier repl/ }));
+  const named = namesRead(container, { [PLANNER_ID]: 1, [WORKER_ID]: 1 });
+  const dom = await settledDom(
+    container,
+    () => formatted(container) && container.querySelector("strong") !== null && named()
+  );
+  expect(dom).toBe(MAIN_DOM.AskThread);
 });
 
 /** The DOM `main` draws for each row's input, as `settledDom` reads it. */
@@ -863,6 +916,84 @@ const MAIN_DOM = {
 </span>
 </li>
 </ul>`,
+  AskThread: `<section aria-label="Replies" class="mt-4 space-y-3 border-t pt-4 border-line" data-ask-thread="" data-testid="thread-ask-1">
+<button aria-controls="«1»" aria-expanded="true" class="min-h-11 text-sm font-medium text-link hover:text-link-hover" type="button">Show fewer replies</button>
+<ul class="space-y-2" id="«1»">
+<li class="rounded-lg p-2 text-sm bg-surface-muted" data-reply="">
+<div class="text-ink-primary">
+<div class="dispatch-markdown prose prose-sm break-words max-w-none">
+<p data-block-id="«2»">Holding for now.</p>
+</div>
+</div>
+<p class="mt-1 flex flex-wrap items-center gap-x-1.5 text-xs text-ink-muted-strong">
+<span>carol · <time datetime="2026-10-12T09:30:00Z" title="${local("2026-10-12T09:30:00Z")}">2 hours ago</time>
+</span>
+<span class="contents" data-copy-ref="">
+<button aria-label="Copy reference dispatch://CORE-1/comment/comment-1" class="inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-link hover:text-link-hover " title="Copy reference dispatch://CORE-1/comment/comment-1" type="button">
+<svg aria-hidden="true" class="size-4 shrink-0" fill="none" viewBox="0 0 20 20">
+<rect height="10" rx="1" stroke="currentColor" stroke-width="1.5" width="8" x="7" y="7">
+</rect>
+<path d="M5 13H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v1" stroke="currentColor" stroke-width="1.5">
+</path>
+</svg>
+</button>
+</span>
+</p>
+</li>
+</ul>
+<ul class="space-y-2">
+<li class="rounded-lg p-2 text-sm bg-surface-muted" data-reply="">
+<div class="text-ink-primary">
+<div class="dispatch-markdown prose prose-sm break-words max-w-none">
+<p data-block-id="«3»">Ship it <strong>today</strong>.</p>
+</div>
+</div>
+<p class="mt-1 flex flex-wrap items-center gap-x-1.5 text-xs text-ink-muted-strong">
+<span>
+<span class="min-w-0 [overflow-wrap:anywhere]" data-agent-name="abcdef1234567890" data-agent-state="running">
+<span aria-label="Running" class="mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-dot-success" role="img" title="Running">
+</span>
+<a class="rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline" href="/agents/abcdef1234567890/live">Planner live</a> (for alice)</span> · <time datetime="2026-10-12T10:30:00Z" title="${local("2026-10-12T10:30:00Z")}">1 hour ago</time>
+</span>
+<span class="contents" data-copy-ref="">
+<button aria-label="Copy reference dispatch://CORE-1/comment/comment-2" class="inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-link hover:text-link-hover " title="Copy reference dispatch://CORE-1/comment/comment-2" type="button">
+<svg aria-hidden="true" class="size-4 shrink-0" fill="none" viewBox="0 0 20 20">
+<rect height="10" rx="1" stroke="currentColor" stroke-width="1.5" width="8" x="7" y="7">
+</rect>
+<path d="M5 13H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v1" stroke="currentColor" stroke-width="1.5">
+</path>
+</svg>
+</button>
+</span>
+</p>
+</li>
+<li class="rounded-lg p-2 text-sm bg-surface-muted" data-reply="">
+<div class="text-ink-primary">
+<div class="dispatch-markdown prose prose-sm break-words max-w-none">
+<p data-block-id="«4»">Shipped.</p>
+</div>
+</div>
+<p class="mt-1 flex flex-wrap items-center gap-x-1.5 text-xs text-ink-muted-strong">
+<span>
+<span class="min-w-0 [overflow-wrap:anywhere]" data-agent-name="fedcba9876543210" data-agent-state="running">
+<span aria-label="Running" class="mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-dot-success" role="img" title="Running">
+</span>
+<a class="rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline" href="/agents/fedcba9876543210/live">Worker live</a>
+</span> · <time datetime="2026-10-12T11:30:00Z" title="${local("2026-10-12T11:30:00Z")}">30 minutes ago</time> · edited</span>
+<span class="contents" data-copy-ref="">
+<button aria-label="Copy reference dispatch://CORE-1/comment/comment-3" class="inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-link hover:text-link-hover " title="Copy reference dispatch://CORE-1/comment/comment-3" type="button">
+<svg aria-hidden="true" class="size-4 shrink-0" fill="none" viewBox="0 0 20 20">
+<rect height="10" rx="1" stroke="currentColor" stroke-width="1.5" width="8" x="7" y="7">
+</rect>
+<path d="M5 13H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v1" stroke="currentColor" stroke-width="1.5">
+</path>
+</svg>
+</button>
+</span>
+</p>
+</li>
+</ul>
+</section>`,
   MentionComposerIdle: `<form aria-label="Comment composer" class="space-y-3 rounded-xl border p-3 border-callout-info-line bg-callout-info">
 <fieldset class="min-w-0 space-y-3 border-0 p-0">
 <label class="block text-sm font-medium text-ink-secondary">Comment<textarea aria-label="Comment" class="mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-line-strong bg-surface-recessed focus:border-focus text-ink-primary " rows="1">

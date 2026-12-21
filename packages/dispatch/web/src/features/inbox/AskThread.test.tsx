@@ -709,7 +709,8 @@ function longThread(
   };
 }
 
-function drawLong(view: { thread: AskThreadQuery; unread: Set<string> }, current?: string) {
+/** `view`'s thread as a page outside the Inbox draws it, opened at the reply `current`. */
+function longThreadPage(view: { thread: AskThreadQuery; unread: Set<string> }, current?: string) {
   return (
     <MemoryRouter>
       <QueryClientProvider client={new QueryClient()}>
@@ -723,6 +724,15 @@ function drawLong(view: { thread: AskThreadQuery; unread: Set<string> }, current
         />
       </QueryClientProvider>
     </MemoryRouter>
+  );
+}
+
+/** `view`'s thread as the Inbox draws its selected result, opened at the reply `current`. */
+function drawLong(view: { thread: AskThreadQuery; unread: Set<string> }, current?: string) {
+  return (
+    <InboxOpenPaintScope threadId={answeredAsk.id}>
+      {longThreadPage(view, current)}
+    </InboxOpenPaintScope>
   );
 }
 
@@ -1017,7 +1027,7 @@ function drawInInbox(
   return (
     <InboxOpenGenerationContext value={generation}>
       <InboxOpenPaintScope threadId={selected ? answeredAsk.id : undefined}>
-        {drawLong(view)}
+        {longThreadPage(view)}
       </InboxOpenPaintScope>
     </InboxOpenGenerationContext>
   );
@@ -1042,6 +1052,56 @@ test("a long thread drawn whole draws from its first screens again when selected
     expect(laterPlace(view.container)).toBeNull();
   } finally {
     view.unmount();
+  }
+});
+
+/** The inputs the staging of a long thread listens for, on the window or on its scroller. */
+const STAGING_INPUTS = ["keydown", "pointerdown", "scroll", "touchstart", "wheel"];
+
+// A page outside the Inbox draws an ask's thread whole, with no place of replies still to draw
+// and none of the staging's listeners, which would make every wheel, touch and key on the page a
+// draw of the rest.
+test("a long thread outside the Inbox draws every reply in its first commit and listens to no input on the window", () => {
+  // No later frame runs, so what is drawn is the first commit's.
+  const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  const target: EventTarget = window;
+  const own = Object.getOwnPropertyDescriptor(target, "addEventListener");
+  const add = target.addEventListener.bind(target);
+  const heard: string[] = [];
+  target.addEventListener = (type, listener, options) => {
+    heard.push(type);
+    add(type, listener, options);
+  };
+  const view = render(longThreadPage(longThread(200)));
+  try {
+    expect(drawnReplies(view.container)).toBe(200);
+    expect(laterPlace(view.container)).toBeNull();
+    expect(heard.filter((type) => STAGING_INPUTS.includes(type))).toEqual([]);
+  } finally {
+    view.unmount();
+    if (own === undefined) Reflect.deleteProperty(target, "addEventListener");
+    else Object.defineProperty(target, "addEventListener", own);
+    frames.mockRestore();
+  }
+});
+
+// The Inbox open's browser rows find each reply of the selected result's thread by its id; a page
+// outside the Inbox draws no such mark.
+test("each reply names its id inside an Inbox scope, and none outside it", () => {
+  const inbox = render(drawLong(longThread(3)));
+  const page = render(longThreadPage(longThread(3)));
+  try {
+    expect(drawnReplies(page.container)).toBe(3);
+    expect(
+      [inbox.container, page.container].map((container) =>
+        [...container.querySelectorAll("[data-inbox-ask-reply]")].map((reply) =>
+          reply.getAttribute("data-inbox-ask-reply")
+        )
+      )
+    ).toEqual([["comment-0", "comment-1", "comment-2"], []]);
+  } finally {
+    inbox.unmount();
+    page.unmount();
   }
 });
 
