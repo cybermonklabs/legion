@@ -150,22 +150,24 @@ function watchCellPaints(
   };
 }
 
+// Outside an Inbox scope the drawer starts once a paint has landed, so only an Inbox body's sliced
+// paint gives each cell its width before the frame that first paints it.
 for (const preserve of [false, true]) {
-  test(`a ${preserve ? "preserving" : "replacing"} paint in slices gives each cell its one-line width before the frame that first paints it, and changes none after`, async () => {
+  test(`an Inbox body's ${preserve ? "preserving" : "replacing"} paint in slices gives each cell its one-line width before the frame that first paints it, and changes none after`, async () => {
     const held = holdFrames();
     frames = held;
     const markdown = table(150);
     const tree = displayTree(markdown);
     let tasks: PageTasks | undefined = pageTasks(() => {});
     const view = render(
-      <MemoryRouter>
+      <Selected generation="1" selected>
         <MarkdownBody
           markdown={markdown}
           preservePaintedNodes={preserve}
           taskComments={WHOLE_TEXT}
           tree={tree}
         />
-      </MemoryRouter>
+      </Selected>
     );
     try {
       const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;

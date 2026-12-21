@@ -31,6 +31,7 @@ import {
   timedInboxOpens,
   watchPaint,
 } from "./painted-holders-fixture";
+import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import { ATTACH_BATCH } from "./useRenderedMarkdown";
 
@@ -627,6 +628,7 @@ test("a result selected again builds its body again off the page and swaps it in
       expect(body.querySelector("[data-dispatch-ask-footer]")?.textContent).toContain("first");
     });
     const before = [...body.children];
+    const items = new Set(body.querySelectorAll("li"));
     const table = body.querySelector("table") as HTMLElement;
     table.scrollLeft = 40;
     const picture = body.querySelector("[data-dispatch-picture] img") as HTMLImageElement;
@@ -692,7 +694,13 @@ test("a result selected again builds its body again off the page and swaps it in
     expect(faults).toEqual([]);
     expect(pendingSeen).toBe(true);
     expect(ran).toBeGreaterThan(2);
-    expect(before.filter((block) => block.isConnected).map(described)).toEqual([]);
+    // The list is filled in the shell that stood there, as the body itself is: its items are new.
+    expect(before.filter((block) => block.isConnected).map((block) => block.nodeName)).toEqual([
+      "UL",
+    ]);
+    expect(
+      [...body.querySelectorAll("li")].filter((item) => items.has(item)).map(described)
+    ).toEqual([]);
     const prefix = inboxOpenPrefix("3", "thread-1");
     // The decision card draws its own header and footer, which are its own to time.
     expect(
@@ -790,6 +798,71 @@ test("a reselection's swap puts no more than a batch of new nodes on the page in
       })
     ).toEqual([]);
     expect(batches.some((sizes) => sizes.length === 1 && sizes[0] > ATTACH_BATCH)).toBe(true);
+  } finally {
+    tasks?.restore();
+    view.unmount();
+  }
+});
+
+test("a reselection's swap of an ordered list of more than a batch's nodes, interrupted or not, shows one list at every task end, each item at its own number", async () => {
+  const markdown = Array.from({ length: 300 }, (_, at) => `${at + 1}. Item ${at + 1}`).join("\n");
+  const tree = displayTree(markdown);
+  const draw = (generation: string, selected: boolean) => (
+    <SelectedResult generation={generation} selected={selected}>
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+    </SelectedResult>
+  );
+  const view = renderWithQueries(draw("1", true));
+  let tasks: PageTasks | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    const before = new Set(body.querySelectorAll("li"));
+    view.rerender(draw("2", false));
+    const faults: string[] = [];
+    let ended = 0;
+    let mixed = 0;
+    const check = (): void => {
+      ended += 1;
+      const lists = body.querySelectorAll("ol");
+      if (lists.length !== 1) faults.push(`task ${ended}: ${lists.length} lists`);
+      // A browser numbers each item by its place in its list, from the list's start.
+      for (const list of lists) {
+        const start = Number(list.getAttribute("start") ?? "1");
+        const misnumbered = [...list.children].findIndex(
+          (item, at) => item.textContent !== `Item ${start + at}`
+        );
+        if (misnumbered !== -1) {
+          faults.push(
+            `task ${ended}: "${list.children[misnumbered].textContent}" numbered ${start + misnumbered}`
+          );
+        }
+      }
+      const items = [...body.querySelectorAll("li")];
+      if (items.some((item) => before.has(item)) && items.some((item) => !before.has(item))) {
+        mixed += 1;
+      }
+    };
+    tasks = pageTasks(check);
+    view.rerender(draw("3", true));
+    check();
+    tasks.until(() => mixed > 0);
+    // A newer selection undoes the swap, which gives the list back whole, and swaps again.
+    view.rerender(draw("4", true));
+    check();
+    expect([...body.querySelectorAll("li")].filter((item) => !before.has(item))).toEqual([]);
+    tasks.until(() => !body.hasAttribute("data-markdown-pending"));
+    tasks.restore();
+    tasks = undefined;
+    expect(faults).toEqual([]);
+    const items = [...body.querySelectorAll("li")];
+    expect([items.length, items.filter((item) => before.has(item)).length]).toEqual([300, 0]);
+    const prefix = inboxOpenPrefix("4", "thread-1");
+    expect(
+      paintedHolders(body)
+        .filter((holder) => !holder.getAttribute("elementtiming")?.startsWith(prefix))
+        .map(described)
+    ).toEqual([]);
   } finally {
     tasks?.restore();
     view.unmount();
@@ -990,5 +1063,71 @@ test("a reselection interrupted after a small wide table went out whole puts it 
     tasks?.restore();
     view.unmount();
     restoreScroll();
+  }
+});
+
+// A paint the parse worker answers runs in a task of its own, where portals mount at once; a
+// streaming turn of the agent live view repaints that way.
+test("a preserving repaint from the parse worker loads no copy of a picture it keeps into a node it leaves off the page", async () => {
+  const leave = onDispatchPage();
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [
+      {
+        id: "artifact-shot",
+        kind: "image",
+        latest_version: 1,
+        name: "shot.png",
+        primary: false,
+        slug: "shot-png",
+      },
+    ],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  });
+  const worker = installFakeParseWorker();
+  const first = `![shot.png](dispatch://CORE-1/artifact/shot-png@v1)\n\n${"Words a turn streams. ".repeat(100)}`;
+  const draw = (markdown: string) => (
+    <MarkdownBody markdown={markdown} preservePaintedNodes taskComments={WHOLE_TEXT} />
+  );
+  const view = renderWithQueries(draw(first));
+  /** Each image given a source from the repaint on: each one the browser loads. */
+  const loaded: HTMLImageElement[] = [];
+  const setAttribute = Element.prototype.setAttribute;
+  const sources = spyOn(Element.prototype, "setAttribute").mockImplementation(function (
+    this: Element,
+    name: string,
+    value: string
+  ) {
+    if (this instanceof HTMLImageElement && name === "src") loaded.push(this);
+    setAttribute.call(this, name, value);
+  });
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await act(() => worker.answer(0));
+    const shown = await waitFor(() => {
+      const image = body.querySelector("[data-dispatch-picture] img");
+      expect(image).not.toBeNull();
+      return image;
+    });
+    loaded.length = 0;
+    view.rerender(draw(`${first}\n\nSecond words.`));
+    await act(() => worker.answer(1));
+    await waitFor(() => {
+      expect(body.textContent).toContain("Second words.");
+      expect(body).not.toHaveAttribute("data-markdown-pending");
+    });
+    await act(async () => {});
+    expect(body.querySelector("[data-dispatch-picture] img")).toBe(shown);
+    expect(loaded.filter((image) => !image.isConnected).map((image) => image.outerHTML)).toEqual(
+      []
+    );
+  } finally {
+    sources.mockRestore();
+    summary.mockRestore();
+    view.unmount();
+    restoreParseWorker();
+    leave();
   }
 });

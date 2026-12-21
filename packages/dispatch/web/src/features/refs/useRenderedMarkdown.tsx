@@ -242,7 +242,7 @@ function paintsAcrossTasks(parsed: ProseMirrorNode): boolean {
   return nodesInDocument(parsed, ATTACH_BATCH + 1) > ATTACH_BATCH;
 }
 
-/** Whether `parsed` draws a table; inline content never holds one. */
+/** Whether `parsed` holds a table. */
 function holdsTable(parsed: ProseMirrorNode): boolean {
   let found = false;
   parsed.descendants((node) => {
@@ -532,16 +532,40 @@ function keepCellLines(prior: Node, next: Node): void {
   }
 }
 
+/** Gives `shell`, a block on the page, the attributes of `built`, the block of a new paint that
+ *  fills it, and answers what gives it back its own. */
+function takeAttributes(shell: Element, built: Element): () => void {
+  const own = Array.from(shell.attributes, ({ name, value }) => ({ name, value }));
+  const set = (attributes: readonly { name: string; value: string }[]): void => {
+    for (const name of shell.getAttributeNames()) {
+      if (!attributes.some((attribute) => attribute.name === name)) shell.removeAttribute(name);
+    }
+    for (const { name, value } of attributes) {
+      if (shell.getAttribute(name) !== value) shell.setAttribute(name, value);
+    }
+  };
+  set(Array.from(built.attributes, ({ name, value }) => ({ name, value })));
+  return () => set(own);
+}
+
 /**
  * Puts `built`'s blocks into `element` in place of the blocks it shows, in order from the top, a
  * batch a task: each new block goes in where its counterpart stands, which comes out in the same
  * task, so no frame shows fewer blocks than before or a block twice. A block container larger
- * than a batch goes in as its shell, filled the same way from its counterpart
- * (`opensForAttach`); a text holder goes in whole. Each new block takes the sideways offsets of
- * the one it replaces. A swap a newer paint interrupts undoes every step, so the element shows
- * what it showed before.
+ * than a batch is filled the same way (`opensForAttach`), in its counterpart's shell, as
+ * `element` itself is, which takes its attributes: so a list shows as one list at every task end,
+ * each item at its own number. A table goes in as a shell of its own beside its counterpart, whose
+ * sideways offset it takes at the end of each task that fills it, and so do a container of another
+ * kind than its counterpart and a portal's outlet (`outlets`), whose children React owns. A text
+ * holder, and a container tagged as one, go in whole, so each carries the new paint's tag from its
+ * first paint. Each new block takes the sideways offsets of the one it replaces. A swap a newer
+ * paint interrupts undoes every step, so the element shows what it showed before.
  */
-function* swapInBlocks(element: HTMLElement, built: HTMLElement): Generator<SliceYield> {
+function* swapInBlocks(
+  element: HTMLElement,
+  built: HTMLElement,
+  outlets: ReadonlyMap<HTMLElement, PaintOutlet>
+): Generator<SliceYield> {
   const undo: (() => void)[] = [];
   const batch = { left: ATTACH_BATCH };
   /** Fills `parent` from `old` with `fresh`, calling `beforePage` before it ends each task. */
@@ -554,10 +578,27 @@ function* swapInBlocks(element: HTMLElement, built: HTMLElement): Generator<Slic
     for (let at = 0; at < Math.max(old.length, fresh.length); at += 1) {
       const prior = old[at];
       const next = fresh[at];
+      let filled = false;
       if (next !== undefined) {
         const before = prior?.parentNode === parent ? prior : null;
         const size = nodeCount(next, ATTACH_BATCH + 1);
-        if (size > ATTACH_BATCH && next instanceof Element && opensForAttach(next)) {
+        const opens =
+          size > ATTACH_BATCH &&
+          next instanceof HTMLElement &&
+          opensForAttach(next) &&
+          !next.hasAttribute("elementtiming");
+        const inPlace =
+          opens &&
+          prior instanceof Element &&
+          prior.parentNode === parent &&
+          prior.nodeName === next.nodeName &&
+          !next.matches(PAINTED_SCROLLERS) &&
+          !outlets.has(next);
+        if (inPlace) {
+          undo.push(takeAttributes(prior, next));
+          yield* swap(prior, [...prior.childNodes], [...next.childNodes], beforePage);
+          filled = true;
+        } else if (opens) {
           // The old container's own offset, read before its children leave it, which clamps it
           // to what the children left allow. The new one takes it at the end of every task that
           // fills it, so its rows never show at another offset than the old ones beside them, and
@@ -600,7 +641,7 @@ function* swapInBlocks(element: HTMLElement, built: HTMLElement): Generator<Slic
           if (prior !== undefined) keepSidewaysOffsets(prior, next);
         }
       }
-      if (prior !== undefined) {
+      if (prior !== undefined && !filled) {
         const from = prior.parentNode;
         const after = prior.nextSibling;
         const giveBack = holdSidewaysOffsets(prior);
@@ -729,6 +770,9 @@ interface PreservingPaintJob {
   readonly slices: Generator<PaintYield>;
   readonly inSlices: boolean;
   readonly afterPageBatch: () => void;
+  /** Called at the end of each task that leaves the paint unfinished, before the browser can
+   *  paint what that task put on the page. */
+  readonly taskEnded?: () => void;
   readonly abandon: (failed: boolean) => void;
 }
 
@@ -813,6 +857,11 @@ class PreservingPaintRunner {
       this.close(job, false);
       return;
     }
+    if (done !== true) {
+      job.taskEnded?.();
+      // Its portals' render may unmount the body, which cancels the paint.
+      if (this.job !== job) return;
+    }
     if (done instanceof Promise) {
       const resume = (): void => {
         if (this.job === job) this.timer = window.setTimeout(this.advance, 0);
@@ -831,16 +880,20 @@ class PreservingPaintRunner {
  * text, is drawn and handed to `paint`; a text Dispatch does not store, which carries no tree,
  * has `markdown` parsed here instead and handed to `paint` the same way; and without an engine,
  * a tree the schema refuses or a parse the engine refuses, `markdown` is written as literal text
- * into an element of its own (`data-markdown-source`), tagged as a text holder is, with
- * `isFallback` set. A dispatch:// reference stays literal text to
- * Markdown (it isn't a scheme GFM autolinks), so bare refs then get wrapped into real links; a
+ * into the element, or, in an Inbox open's scope, into an element of its own
+ * (`data-markdown-source`) tagged as a text holder is, with `isFallback` set. A dispatch://
+ * reference stays literal text to Markdown (it isn't a scheme GFM autolinks), so bare refs then
+ * get wrapped into real links; a
  * Dispatch dashboard URL, at any of its origins, is already a real link by then (GFM autolinked
  * it, or the author wrote it as Markdown link syntax). Either way, every reference anchor gets its
  * href rewritten to the SPA route and its text handed to a portal-mounted `RefLink` for the
  * resolved title. Every paint is built off the page and these passes run on it there; its
  * portals mount into it before any block of it goes on the page - in the commit's own render, or
  * with `flushSync` from a later task - so a block that holds a reference shows what its `RefLink`
- * draws first when it lands, never an emptied link.
+ * draws first when it lands, never an emptied link. A preserving paint, whose reconciler keeps a
+ * live anchor of the paint before in place of a built one, mounts each built anchor's portal at
+ * the end of the task that put that anchor on the page, still before the browser paints it, and
+ * none into an anchor the reconciler leaves off the page.
  * `decorate` runs last, on the fallback text as on a painted element, so a plain lead it
  * prepends is never read as a reference; it leaves every anchor where the link pass put it. Each
  * Dispatch picture's placeholder is found after it, wherever the paint left one, and gets a
@@ -1077,15 +1130,20 @@ export function useRenderedMarkdown(
       shownPictures.current = drawn.pictures;
     }
 
-    /** The literal source, in an element of its own that is tagged as a text holder is, so a
-     *  paint for a new identifier builds it again. */
+    /** The literal source: in an Inbox open's scope in an element of its own, tagged as a text
+     *  holder is, so a paint for a new identifier builds it again; elsewhere straight in the
+     *  element, whose own `elementtiming`, the caller's, then times the text's paint. */
     function showSource(): void {
       const draft = document.createElement("div");
-      const source = document.createElement(element.localName);
-      source.setAttribute("data-markdown-source", "");
-      if (inboxOpenTiming !== undefined) source.setAttribute("elementtiming", inboxOpenTiming);
-      source.textContent = markdown;
-      draft.append(source);
+      if (inboxOpenTiming === undefined) {
+        draft.textContent = markdown;
+      } else {
+        const source = document.createElement(element.localName);
+        source.setAttribute("data-markdown-source", "");
+        source.setAttribute("elementtiming", inboxOpenTiming);
+        source.textContent = markdown;
+        draft.append(source);
+      }
       const shown = {
         asks: NO_ASK_HOSTS,
         ...portalAnchors(draft, decorate, references, host, { wholeText }),
@@ -1150,22 +1208,26 @@ export function useRenderedMarkdown(
           cellLines.current = { element, stop: drawCellLineWidths(element) };
         }
       };
-      // Before any cell of this paint reaches the page: the drawer reads each cell it sees come
-      // in the animation callbacks of the next frame, before that frame paints it, so no width
-      // written later moves a cell already painted.
-      if (holdsTable(parsed)) drawCellLines();
+      // In an Inbox open's scope, before any cell of this paint reaches the page: the drawer reads
+      // each cell it sees come in the animation callbacks of the next frame, before that frame
+      // paints it, so no width written later moves a cell the open has seen painted.
+      if (inboxOpenTiming !== undefined && holdsTable(parsed)) drawCellLines();
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
       const reparse = (source: string) => engine.parse(source, softBreaks, rawHtml);
       /** Runs the draft pass where the body links no references (`prepareDraftMarkdown`), the link
        *  pass, the host's pass over what it linked, `decorate` and the picture pass over `draft`, a
-       *  paint not yet on the page, finds its decision cards' shells, and mounts every portal into
-       *  it (`stage`). */
-      const prepare = (draft: HTMLElement): PreparedPaint => {
+       *  paint not yet on the page, and finds its decision cards' shells. */
+      const readyPortals = (draft: HTMLElement): PreparedPaint => {
         if (references === undefined) prepareDraftMarkdown(draft);
-        const prepared = {
+        return {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
           ...portalAnchors(draft, decorate, references, host),
         };
+      };
+      /** Readies `draft`, whose every anchor goes on the page, and mounts every portal into it
+       *  (`stage`). */
+      const prepare = (draft: HTMLElement): PreparedPaint => {
+        const prepared = readyPortals(draft);
         stage(prepared);
         return prepared;
       };
@@ -1217,7 +1279,7 @@ export function useRenderedMarkdown(
           drawAddOns(built, openFence)();
           const decoding = decodeLoadedPictures(shownPictures.current, rebuilt.pictures);
           if (decoding !== undefined) yield decoding;
-          yield* swapInBlocks(element, built);
+          yield* swapInBlocks(element, built, paintOutlets(rebuilt));
         })();
         const complete = (): void => {
           if (rebuilt === undefined) throw new Error("A swap landed a body it never prepared.");
@@ -1321,6 +1383,24 @@ export function useRenderedMarkdown(
       const inSlices = (previous === undefined || first) && (large || previous?.large === true);
       let reconciling = false;
       const fromMarkdown = tree === undefined;
+      /** The draft's portals, which mount only as the reconciler puts their anchors on the page:
+       *  where it keeps a live anchor of the paint before, the draft's own never goes there. */
+      let drafted: PreparedPaint | undefined;
+      let stagedPortals = 0;
+      const stageAttached = (): void => {
+        if (drafted === undefined) return;
+        const attached: PreparedPaint = {
+          asks: drafted.asks.filter(
+            ({ footer, header }) => element.contains(header) && element.contains(footer)
+          ),
+          pictures: drafted.pictures.filter(({ anchor }) => element.contains(anchor)),
+          references: drafted.references.filter(({ host }) => element.contains(host)),
+        };
+        const count = attached.asks.length + attached.pictures.length + attached.references.length;
+        if (count === stagedPortals) return;
+        stagedPortals = count;
+        stage(attached);
+      };
       const slices = (function* (): Generator<SliceYield> {
         // A sliced paint, including one from the parse cache, can land after its own commit.
         if (replacesPending || inSlices) {
@@ -1332,7 +1412,8 @@ export function useRenderedMarkdown(
           : document.createElement("div");
         if (!inSlices) paint(draft, parsed, engine.serializer, taskComments, inboxOpenTiming);
         // Run the link pass on fresh nodes so it cannot empty a retained portal's host.
-        const prepared = prepare(draft);
+        const prepared = readyPortals(draft);
+        drafted = prepared;
         const outlets = paintOutlets(prepared);
         yield;
         reconciling = true;
@@ -1345,6 +1426,8 @@ export function useRenderedMarkdown(
           inSlices ? ATTACH_BATCH : Infinity,
           fromMarkdown && previous?.fromMarkdown === true
         );
+        // The last task's anchors, whose portals mount before the browser paints them.
+        stageAttached();
         const { outlets: liveOutlets, paint: bound } = bindPaint(prepared, outlets, kept);
         blockPaint.current = { element, fromMarkdown, large, outlets: liveOutlets };
         painted.current = markdown;
@@ -1372,7 +1455,13 @@ export function useRenderedMarkdown(
         }
       };
       if (inSlices) setIsPending(true);
-      retained.runner.start({ slices, inSlices, afterPageBatch: layoutBatch, abandon });
+      retained.runner.start({
+        slices,
+        inSlices,
+        afterPageBatch: layoutBatch,
+        taskEnded: stageAttached,
+        abandon,
+      });
     }
 
     inCommit.current = true;

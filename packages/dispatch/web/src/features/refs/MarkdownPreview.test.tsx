@@ -453,9 +453,7 @@ for (const { title, markdown, wholeText } of [
       expect(preview().querySelectorAll('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveLength(
         1
       );
-      const source = preview().firstChild;
-      expect(source).toHaveAttribute("data-markdown-source");
-      expect(source?.firstChild?.textContent).toBe(wholeText ? "\ufeff" : "\ufeffCORE-1 cites ");
+      expect(preview().firstChild?.textContent).toBe(wholeText ? "\ufeff" : "\ufeffCORE-1 cites ");
       expect(preview()).toHaveTextContent('<span data-dispatch="bogus">a span</span>');
       expect(preview().querySelector("span[data-dispatch]")).toBeNull();
     } finally {
