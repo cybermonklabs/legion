@@ -139,14 +139,16 @@ the core's reading of a review step's report (`handler_join_core`; the Go test's
 control `handler_join_off_main`), and a fail there of work on main lets the join go on (`engineJoinGoesOn`,
 `handler_join_fail_on_main`, its control `handler_join_fail_off_main`). A review GitHub does not decide passes at the
 head its report decides at (`engineMoveOn`, `handler_pass_head_on_main`, its control `handler_pass_head_off_main`).
-Such a report passes only as the core's `reportFails` reads it: a report that names a failed input and is no pass is a
-fail (`engineReportPasses`, `reportPasses_core`, `handler_named_fail_on_main`); a fail returns only the inputs whose
+Such a report passes only as the core's `reportFails` reads it, by the failed tasks its row keeps (`engineReportNamed`,
+Go 2c7f7caf): a report that names a failed input and is no pass is a fail (`engineReportPasses`, `reportPasses_core`,
+`handler_named_fail_on_main`); fail evidence the report did not name is GitHub's and fails nothing
+(`handler_request_fail_on_main`, `handler_request_fail_implementer`). Go reads a row that keeps no list, one written
+before its migration, by its fail evidence; the copy's rows always keep their list, since the core writes
+`failedTasks` with every completion, so Go's null branch has no counterpart here. A fail returns only the inputs whose
 work is off main (`engineReturnAttested`, `handler_mixed_fail_on_main`); the report of an attester whose join is stale,
 or whose own pull request left its joined head, leaves it waiting for its attestation unless it fails work on main
 alone, and the fact's settle joins it again at its first attesting step (`engineReportStale`,
-`handler_stale_report_on_main`); fail evidence beside a request for changes, which may be GitHub's alone, leaves an
-attester that implements nothing waiting likewise (`handler_request_fail_on_main`, its implementer guard
-`handler_request_fail_implementer`); and the review history takes the commit the accepted report names, not the
+`handler_stale_report_on_main`); and the review history takes the commit the accepted report names, not the
 reviewer's own review on GitHub (`engineRecordReport`, `handler_history_on_main`). Each has its `_off_main` control.
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
 until its hand-off. The stop of a lost role and the hold of a start on the issue's children are holds, which

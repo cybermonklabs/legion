@@ -1181,31 +1181,18 @@ theorem Ph.engineRecordReport {st : Stepping} {t : Task} {row : Row} (h : Ph st)
   · exact h
   · exact h
 
-/-- The engine's fresh review of an implementer (`engineRequeueJoin`) writes a task alone, no evidence. -/
-theorem Ph.engineRequeueJoin {st : Stepping} {ti : Nat} (h : Ph st) : Opt Ph (engineRequeueJoin st ti) := by
-  unfold Workflow.engineRequeueJoin
-  dsimp only
-  split
-  · intro x hx
-    cases hx
-  · exact opt_some h
-
 theorem Ph.engineByReport {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) : Opt Ph (engineByReport st ti row) := by
   unfold Workflow.engineByReport
   dsimp only
   split
+  · exact opt_some h
   · split
-    · exact Ph.engineRequeueJoin h
     · exact opt_some (Ph.engineWait h)
-  · split
-    · exact opt_some h
     · split
-      · exact opt_some (Ph.engineWait h)
+      · exact Ph.engineMoveOn (Ph.enginePassAttestedByReport (Ph.engineRecordReport h))
       · split
-        · exact Ph.engineMoveOn (Ph.enginePassAttestedByReport (Ph.engineRecordReport h))
-        · split
-          · exact Ph.engineMoveOn (Ph.engineRecordReport h)
-          · exact Ph.engineReturnWork (Ph.engineRecordReport h)
+        · exact Ph.engineMoveOn (Ph.engineRecordReport h)
+        · exact Ph.engineReturnWork (Ph.engineRecordReport h)
 
 /-- The engine's settle by the report (`engineSettleByReport`): a tell, then the report's decision. -/
 theorem Ph.engineSettleByReport {st : Stepping} {ti : Nat} {row : Row} {r : Round} (h : Ph st) :

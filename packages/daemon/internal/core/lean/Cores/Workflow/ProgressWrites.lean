@@ -1760,18 +1760,6 @@ theorem moves_passAttested {s : State} {y : Stepping} {t : Task} {e : Int64} (h 
     Moves s (enginePassAttestedByReport y t e).s :=
   h.evidence ⟨rfl, rfl⟩
 
-/-- A step's failed inputs are of a plan that attests: a plan that does not attest attests no input. -/
-theorem attests_of_failedInputs {s : State} {t : Task} {place entry : Int64}
-    (h : (failedInputs s t place entry).isEmpty = false) : s.attests = true := by
-  cases ha : s.attests
-  · have hi : attestedInputs s t place = [] := by simp [attestedInputs, ha]
-    have hf : failedInputs s t place entry = [] := by
-      unfold failedInputs
-      simp [hi]
-    rw [hf] at h
-    exact absurd h (by decide)
-  · rfl
-
 /-- The record of the accepted report (`engineRecordReport`) writes a row alone: no task and no field of `Frame`. -/
 theorem recordReport_frame (st : Stepping) (t : Task) (row : Row) :
     Frame st.s (engineRecordReport st t row).1.s ∧ (engineRecordReport st t row).1.s.tasks = st.s.tasks := by
@@ -1781,34 +1769,10 @@ theorem recordReport_frame (st : Stepping) (t : Task) (row : Row) :
   · exact ⟨by frame_rfl, rfl⟩
   · exact ⟨by frame_rfl, rfl⟩
 
-/-- A task running at a step and waiting for its join is settled. -/
-theorem settled_joining {a : Bool} {t : Task} (hr : t.state = TaskRunning) (hw : t.wait = WaitJoin)
-    (hs : (stepAt t t.«at»).2 = true) : Settled a t := by
-  have hp : t.state ≠ TaskPassed := by rw [hr]; decide
-  have hwa : t.wait ≠ WaitAttestation := by rw [hw]; decide
-  exact ⟨⟨Or.inl hr, Or.inr ⟨hr, Or.inr (Or.inl hw)⟩, fun _ => Or.inl hs,
-    fun h => h.elim (fun h => absurd h hp) (fun h => absurd h hwa), fun h => absurd h hp, fun h => absurd h hwa⟩,
-    fun h => by rw [h.2] at hw; exact absurd hw (by decide), by rw [hw]; decide⟩
-
-/-- The engine's fresh review of an implementer (`engineRequeueJoin`), its task running at a step: the task waits for
-its join at its place (`settled_joining`). -/
-theorem moves_engineRequeueJoin {s : State} {y : Stepping} {ti : Nat} (h : Moves s y.s)
-    (hr : (y.s.tasks.getD ti default).state = TaskRunning)
-    (hs : (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true) :
-    Opt (fun z => Moves s z.s) (engineRequeueJoin y ti) := by
-  unfold engineRequeueJoin
-  dsimp only
-  split
-  · intro x hx
-    cases hx
-  · exact opt_some (h.put (by frame_rfl) rfl ⟨rfl, rfl, ⟨rfl, rfl⟩, Or.inr (Or.inl (settled_joining hr rfl hs))⟩)
-
-/-- The engine's decision by the report (`engineByReport`), its task running at a step: beside a request, the fresh
-review of an implementer (`moves_engineRequeueJoin`) or the attestation wait of a task that implements nothing, its plan
-attesting where it has failed inputs (`attests_of_failedInputs`); the wait of a stale report, which `engineReportStale`
-gives only an attester on a plan that attests (`moves_engineWait`); nothing; or, after the record of the report
-(`recordReport_frame`), a move on, after a keep of the reviewer's reads as passes (`moves_passAttested`) or not, or the
-return of the work. -/
+/-- The engine's decision by the report (`engineByReport`), its task running at a step: nothing; the wait of a stale
+report, which `engineReportStale` gives only an attester on a plan that attests (`moves_engineWait`); or, after the
+record of the report (`recordReport_frame`), a move on, after a keep of the reviewer's reads as passes
+(`moves_passAttested`) or not, or the return of the work. -/
 theorem moves_engineByReport {s : State} {y : Stepping} {ti : Nat} {row : Row} (h : Moves s y.s)
     (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62) (hr : (y.s.tasks.getD ti default).state = TaskRunning)
     (hs : (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true) :
@@ -1823,24 +1787,17 @@ theorem moves_engineByReport {s : State} {y : Stepping} {ti : Nat} {row : Row} (
   unfold engineByReport
   dsimp only
   split
-  · rename_i hc
-    simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
-    split
-    · exact moves_engineRequeueJoin h hr hs
-    · rename_i hi
-      exact opt_some (moves_engineWait h hr hs (attests_of_failedInputs hc.1.2) (fun h' => absurd h' hi))
+  · exact opt_some h
   · split
-    · exact opt_some h
+    · rename_i hst
+      unfold engineReportStale at hst
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at hst
+      exact opt_some (moves_engineWait h hr hs hst.1.1.1 (fun h' => absurd (hst.1.1.2.symm.trans h') (by decide)))
     · split
-      · rename_i hst
-        unfold engineReportStale at hst
-        simp only [Bool.and_eq_true, Bool.not_eq_true'] at hst
-        exact opt_some (moves_engineWait h hr hs hst.1.1.1 (fun h' => absurd (hst.1.1.2.symm.trans h') (by decide)))
+      · exact moves_engineMoveOn (moves_passAttested hR) hr' hs' (hR.bound hB ti)
       · split
-        · exact moves_engineMoveOn (moves_passAttested hR) hr' hs' (hR.bound hB ti)
-        · split
-          · exact moves_engineMoveOn hR hr' hs' (hR.bound hB ti)
-          · exact moves_engineReturnWork hR hB hr' hs'
+        · exact moves_engineMoveOn hR hr' hs' (hR.bound hB ti)
+        · exact moves_engineReturnWork hR hB hr' hs'
 
 /-- The engine's settle by the report (`engineSettleByReport`): a tell of the request, a frame write
 (`requestOnMain_frame`), then the decision by the report (`moves_engineByReport`). -/
