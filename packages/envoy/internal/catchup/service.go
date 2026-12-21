@@ -95,10 +95,12 @@ type Service struct {
 	// startDone closes when Start returns, so Stop takes the connections only once Start has
 	// stopped making them.
 	startDone chan struct{}
-	// handlers counts the requests whose handler runs, each on a goroutine of its own, so Stop
-	// waits for them to answer.
+	// handlers counts the work Stop waits for, each on a goroutine of its own (goTracked): the
+	// requests whose handler runs, until they answer, and the tail checks' oldest-owed
+	// observations.
 	handlers sync.WaitGroup
-	// inFlight is the same count, for the in-flight gauge.
+	// inFlight counts the requests whose handler runs now, for the in-flight gauge; an oldest-owed
+	// observation is no request, so it counts none.
 	inFlight atomic.Int64
 	hooks    hooks
 	history  ProfileHistory

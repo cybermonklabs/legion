@@ -64,10 +64,11 @@ func retired(seq uint64) error {
 	return &refusedError{&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRetired, RetirementSeq: &seq}}
 }
 
-// operationWait is the bound of one context operation: contextOperationWait beside the two landing
-// waits a change can make, of the head it read and of its own commit.
+// operationWait is the bound of one context operation under the replica's landing_wait
+// (operationBound), which Values.check holds inside time.Duration.
 func (s *Service) operationWait() time.Duration {
-	return contextOperationWait + 2*s.settings.LandingWait
+	bound, _ := operationBound(s.settings.LandingWait)
+	return bound
 }
 
 // inForce is the registration in force of context cid of session sid for the merged view and the

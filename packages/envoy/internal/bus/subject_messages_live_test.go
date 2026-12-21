@@ -659,17 +659,18 @@ func TestAConditionalWritePastTheServersMaxPayloadIsTooLarge(t *testing.T) {
 	}
 }
 
-// A stream message get and a conditional write answer at their caller's bound while nats.go holds
-// its connection lock through a reconnect's handshake: nats.go waits for that lock with nothing of
-// ctx's to end the wait, so each request runs beside the caller's wait (Bounded). The read answers
-// ctx's end. The write answers ErrUnacknowledged beside it, since its send goes out once nats.go
-// lets the lock go: once the hold is released, the stream holds it. A StoreMessage reads the
-// connection's max payload within ctx before it sends (checkEnvelopePayload), so it too answers at
-// the bound, and since ctx has ended by then it sends nothing and answers no ErrUnacknowledged.
+// A stream message get, a stream status read, a consumer state read and a conditional write answer
+// at their caller's bound while nats.go holds its connection lock through a reconnect's handshake:
+// nats.go waits for that lock with nothing of ctx's to end the wait, so each request runs beside
+// the caller's wait (Bounded). The reads answer ctx's end. The write answers ErrUnacknowledged
+// beside it, since its send goes out once nats.go lets the lock go: once the hold is released, the
+// stream holds it. A StoreMessage reads the connection's max payload within ctx before it sends
+// (checkEnvelopePayload), so it too answers at the bound, and since ctx has ended by then it sends
+// nothing and answers no ErrUnacknowledged.
 //
 // The controls: the read answers the stored message before the hold, and each answer comes while
-// the lock is still held (testnats.RequireLockHeld). The negative control is each request of the
-// first two made on the caller's goroutine: neither answers until the hold is released.
+// the lock is still held (testnats.RequireLockHeld). The negative control is each request but
+// StoreMessage made on the caller's goroutine: none answers until the hold is released.
 func TestASubjectReadAndAConditionalWriteAnswerAtTheirBoundDuringAHeldHandshake(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	const stream = "SUBJECT_HELD"
@@ -711,6 +712,14 @@ func TestASubjectReadAndAConditionalWriteAnswerAtTheirBoundDuringAHeldHandshake(
 			_, err := client.StoreMessage(ctx, stream, SubjectWrite{Subject: "catchup.request.ses_a", Data: []byte("request")}, "held-request")
 			return err
 		}),
+		bounded(func(ctx context.Context) error {
+			_, err := client.StreamStatus(ctx, stream, subject)
+			return err
+		}),
+		bounded(func(ctx context.Context) error {
+			_, err := client.ConsumerState(ctx, stream, "held_durable")
+			return err
+		}),
 	)
 	testnats.RequireLockHeld(t, conn)
 	if err := answers[0]; !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNoMessage) {
@@ -721,6 +730,12 @@ func TestASubjectReadAndAConditionalWriteAnswerAtTheirBoundDuringAHeldHandshake(
 	}
 	if err := answers[2]; !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnacknowledged) {
 		t.Errorf("StoreMessage during the held handshake = %v, want its context's end with nothing sent", err)
+	}
+	if err := answers[3]; !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("StreamStatus during the held handshake = %v, want its context's end", err)
+	}
+	if err := answers[4]; !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNoConsumer) {
+		t.Errorf("ConsumerState during the held handshake = %v, want its context's end", err)
 	}
 
 	releaseUntilConnected(t, hold, conn)

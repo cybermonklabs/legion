@@ -165,7 +165,9 @@ func streamStatusPageAt(ctx context.Context, conn *nats.Conn, stream, filter str
 	if err != nil {
 		return subjectsPage{}, err
 	}
-	reply, err := conn.RequestWithContext(ctx, jsAPI("STREAM.INFO", stream), body)
+	reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
+		return conn.RequestWithContext(ctx, jsAPI("STREAM.INFO", stream), body)
+	})
 	if err != nil {
 		return subjectsPage{}, Reconnecting(err)
 	}
@@ -292,7 +294,9 @@ func (c *Client) ConsumerState(ctx context.Context, stream, durable string) (Con
 	if err := c.connectionReady(ctx, conn); err != nil {
 		return ConsumerState{}, named(err)
 	}
-	reply, err := conn.RequestWithContext(ctx, jsAPI("CONSUMER.INFO", stream, durable), nil)
+	reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
+		return conn.RequestWithContext(ctx, jsAPI("CONSUMER.INFO", stream, durable), nil)
+	})
 	if err != nil {
 		return ConsumerState{}, named(c.readConnectionError(err))
 	}
