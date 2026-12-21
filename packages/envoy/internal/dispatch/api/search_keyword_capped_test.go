@@ -902,6 +902,80 @@ func TestASearchWhoseExactPassRunsOutAnswersItsCappedPassAtProductionsRoundTrip(
 	}
 }
 
+// A capped pass at a cut whose bound leaves time for a window step, but not for that step and then
+// its page statement, starts no step, and the search answers the page statement's own answer. Each
+// round trip takes production's (searchProductionRoundTrip) and each description a connection has
+// not made takes description, twice searchColdDescription, so one window step (readAsOfWindow:
+// nine round trips and two descriptions, 1.34 s) outlasts the page statement's reserve
+// (searchAsOfPageReserve). The search asks for issues alone, so the capped pass has one arm, whose
+// first window holds every version, under cappedBound: its settings take two round trips and a
+// description, so its one step could begin with 1.63 s of the bound left, more than the reserve,
+// and would end 0.29 s before the bound; the page statement's round trips and descriptions after
+// it (1.04 s) would then run past the transaction's context, searchTransactionMargin twice past
+// the bound, and the search would answer 500. The exact pass, under exactBound, which leaves the
+// capped pass's settings texts of their own, ends by its bound while the test holds an index of
+// search_text_versions, as in TestASearchWhoseExactPassRunsOutAnswersItsCappedPassAtProductionsRoundTrip,
+// until the capped pass waits on it. The search answers 200, or 503 SEARCH_TIMEOUT from a statement
+// of the capped pass its bound ended with 57014; never 500, and no statement ends in 25P04.
+func TestACappedPassAtACutStartsNoWindowStepItsPageStatementCouldNotFollow(t *testing.T) {
+	t.Parallel()
+	const (
+		description = 2 * searchColdDescription
+		exactBound  = 1800 * time.Millisecond
+		cappedBound = 2150 * time.Millisecond
+	)
+	raw := storetest.Open(t)
+	delayed, ends := &delayedConns{}, &statementEnds{}
+	slow := storetest.Reopened(t, raw, func(config *pgxpool.Config) {
+		config.ConnConfig.DialFunc = delayed.dial
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, ends)
+	})
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the statements Postgres ended with an error on the server's store: %s", ends)
+		}
+	})
+	w := newSearchAtCutWorldWith(t, testServerOptions{store: slow}, "STEPS", "Orrery calibration", "The orrery's gears and the orrery's case.")
+	cut := w.cut(t)
+	w.fill(t, cut)
+	target := withAsOf(t, "/api/v1/search/results?"+url.Values{"q": {"orrery"}, "project": {"STEPS"}, "keywords_only": {"true"}, "kind": {"issue"}}.Encode(), cut)
+	w.served.searchExactRead, w.served.searchKeywordHalf = exactBound, cappedBound
+	release := holdLock(t, raw, "reindex index search_text_versions_item_start")
+	var began time.Time
+	if err := raw.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&began); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	delayed.arm(searchProductionRoundTrip, description)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	request := searchAs(target, "alice", "")
+	go func() { answered <- serveSearch(w.handler, request) }()
+	exact := awaitWaitingSearchAfter(t, raw, answered, began, "the exact pass")
+	awaitWaitingSearchAfter(t, raw, answered, exact.Add(exactBound), "the capped pass")
+	capped := ends.mark()
+	if exactEnds := ends.since(0); !endedWith(exactEnds, "57014") {
+		t.Errorf("the exact pass's statements ended with %q before the capped pass began, want its bound's 57014", exactEnds)
+	}
+	release()
+	response := awaitResponse(t, answered)
+	switch response.Code {
+	case http.StatusOK:
+		t.Logf("the capped pass answered %d hits", len(decodeBody[displaymodel.SearchResponse](t, response).Results))
+	case http.StatusServiceUnavailable:
+		cappedEnds := ends.since(capped)
+		if code := decodeBody[apiErrorBody](t, response).Code; code != "SEARCH_TIMEOUT" || !endedWith(cappedEnds, "57014") {
+			t.Errorf("the search answered %s, its capped pass's statements ending with %q, want SEARCH_TIMEOUT from its own bound's 57014",
+				response.Body.String(), cappedEnds)
+		}
+		t.Logf("the capped pass ran out of its own bound: %s, its statements ending with %q", response.Body.String(), cappedEnds)
+	default:
+		t.Fatalf("the search whose capped pass had time for its page statement alone answered %d %s, want 200, or 503 SEARCH_TIMEOUT from its page statement's own bound",
+			response.Code, response.Body.String())
+	}
+	if endedWith(ends.since(0), "25P04") {
+		t.Errorf("a statement on the server's store ended in 25P04, its transaction's transaction_timeout ending the session: %s", ends)
+	}
+}
+
 // delayedConns dials the database through connections that, once armed, hold each write the
 // round trip's time before it leaves: pgx sends each round trip's request, a pipeline's whole
 // batch included, in one write. The answer to a write that asks Postgres to parse and describe
