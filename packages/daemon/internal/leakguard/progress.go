@@ -5,9 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -36,24 +42,30 @@ func init() {
 }
 
 // packSampleEvery is how often the watch over a read samples arriving, for a push the pack
-// directory (packsArriving), while the read runs, besides when its bound would run out. A pack that
-// appears after the read's last progress is seen at a sample while it arrives, and gone at a later
-// one once it is whole (packWatch.arriving); a watch that sampled only when its bound ran out would
-// miss a pack that finished just before then, and stop a read whose git still compares what it
-// fetched (diff-tree -M did for about 1 s after its fetch). So any pack that lives 5 s or more
-// counts, wherever its end falls; 5 s is a twenty-fourth of pushReadStallBound, and the sample is
-// one read of the pack directory and a stat of each tmp_pack_* in it.
+// directory (packsArriving), while the read runs, besides when its bound would run out. A pack of
+// the read's own that appears after the read's last progress is seen at a sample while it arrives,
+// and gone at a later one once it is whole (packWatch.arriving); a watch that sampled only when its
+// bound ran out would miss a pack that finished just before then, and stop a read whose git still
+// compares what it fetched (diff-tree -M did for about 1 s after its fetch). So a pack that a
+// sample finds held by the read and a later sample finds gone counts, wherever its end falls; 5 s
+// is a twenty-fourth of pushReadStallBound. A sample is one read of the pack directory and a stat
+// of each tmp_pack_* in it, and where one was written within the bound and a git of the read runs,
+// a getpgid of each process /proc lists and a read of the open files of those in the read's groups
+// (heldPacks): about 12,000 getpgid calls on a host of 12,000 processes.
 const packSampleEvery = 5 * time.Second
 
 // watch is the watch over a read that ends the read's context once the read has made no progress
 // for its bound (watchProgress). at is when the read last made progress, in nanoseconds since
 // start, which the read's goroutines and its children's output copies write and the watch's own
 // goroutine reads; busy counts the records the rules are scanning, a time that is the guard's own
-// and never a stall (watch.busyWith).
+// and never a stall (watch.busyWith); groups counts, by process group, the gits of the read running
+// now (joined), each the first process of a group of its own (procgroup.Configure).
 type watch struct {
-	start time.Time
-	at    atomic.Int64
-	busy  atomic.Int32
+	start  time.Time
+	at     atomic.Int64
+	busy   atomic.Int32
+	mu     sync.Mutex
+	groups map[int]int
 }
 
 // watchKey is the key a watched context holds its watch under.
@@ -64,15 +76,16 @@ type watchKey struct{}
 // output or exited (Guard.run, Guard.readOutput), nothing has called progressed with it, no record
 // has been with the rules, and arriving, where it is not nil, has answered no later time, for
 // bound. arriving is asked at least every packSampleEvery while the read runs, and told when the
-// read last made progress of its own; for a push it answers when a pack arriving in the repository
+// read last made progress of its own and the process groups of the read's gits running then
+// (joined); for a push it answers when a pack one of those groups is receiving into the repository
 // was last written, or the time of the sample where one has finished since the last sample with
 // no progress between (packsArriving). The end stops every git of the read through its process
 // group, a lazy fetch and its transport among them. The read waits on one git at a time, so the
 // time since the last progress is how long the git it waits on has gone unanswered. The stop it
 // answers ends the watch, and the caller calls it once the read is over.
-func watchProgress(ctx context.Context, bound time.Duration, arriving func(progressed time.Time) time.Time) (context.Context, func()) {
+func watchProgress(ctx context.Context, bound time.Duration, arriving func(progressed time.Time, groups []int) time.Time) (context.Context, func()) {
 	watched, cancel := context.WithCancelCause(ctx)
-	w := &watch{start: time.Now()}
+	w := &watch{start: time.Now(), groups: map[int]int{}}
 	watched = context.WithValue(watched, watchKey{}, w)
 	done := make(chan struct{})
 	go func() {
@@ -91,12 +104,13 @@ func watchProgress(ctx context.Context, bound time.Duration, arriving func(progr
 				return
 			case <-timer.C:
 			}
-			quiet := w.idle()
 			if arriving != nil {
-				if at := arriving(w.start.Add(time.Duration(w.at.Load()))); at.After(packed) {
+				if at := arriving(w.start.Add(time.Duration(w.at.Load())), w.processGroups()); at.After(packed) {
 					packed = at
 				}
 			}
+			// Read after the sample, which can take a while, so progress made during it counts.
+			quiet := w.idle()
 			if !packed.IsZero() {
 				quiet = max(0, min(quiet, time.Since(packed)))
 			}
@@ -145,6 +159,33 @@ func progressed(ctx context.Context) {
 	if w := watchOf(ctx); w != nil {
 		w.progressed()
 	}
+}
+
+// joined tells the watch over ctx, where there is one, that a git of the read runs as the first
+// process of process group group, until the function it answers is called, once that git has
+// ended.
+func joined(ctx context.Context, group int) func() {
+	w := watchOf(ctx)
+	if w == nil {
+		return func() {}
+	}
+	w.mu.Lock()
+	w.groups[group]++
+	w.mu.Unlock()
+	return func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.groups[group]--; w.groups[group] <= 0 {
+			delete(w.groups, group)
+		}
+	}
+}
+
+// processGroups are the process groups of the read's gits running now (joined).
+func (w *watch) processGroups() []int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Collect(maps.Keys(w.groups))
 }
 
 // progressed marks the read's progress now. Two goroutines can mark it at once, so the later time
@@ -217,13 +258,13 @@ func stalledFor(err error) time.Duration {
 // failure, a stop by the caller's deadline among them, is answered as it is.
 func (g *Guard) watched(ctx context.Context, req PushRequest, read func(context.Context) error) error {
 	bound := ownBound(g.pushReadStallBound, &pushReadStallBound)
-	var arriving func(time.Time) time.Time
+	var arriving func(time.Time, []int) time.Time
 	if req.addsObjects() {
 		packs, err := g.git(ctx, req.Dir, "rev-parse", "--path-format=absolute", "--git-path", "objects/pack")
 		if err != nil {
 			return err
 		}
-		arriving = packsArriving(strings.TrimSuffix(packs, "\n"), bound)
+		arriving = packsArriving("/proc", strings.TrimSuffix(packs, "\n"), bound)
 	}
 	reading, stop := watchProgress(ctx, bound, arriving)
 	err := read(reading)
@@ -248,79 +289,190 @@ func (g *Guard) readRecords(ctx context.Context, req PushRequest, read *pushRead
 // packsArriving is, for the watch over the read of a push, packWatch.arriving over the pack
 // directory packs, read at each sample (packSampleEvery): its tmp_pack_* files, the packs git is
 // receiving there (git index-pack writes the pack a fetch receives to tmp_pack_* as it arrives),
-// and when each was last written. A directory that cannot be read answers the zero time. Only the
-// watch's goroutine samples.
-func packsArriving(packs string, bound time.Duration) func(progressed time.Time) time.Time {
+// when each was last written, and whether a process of the read's process groups holds it open
+// (heldPacks), read from proc, the system's /proc. In an object store several worktrees share,
+// other worktrees' fetches write tmp_pack_* files of their own there, a blobless clone of 45
+// worktrees about one in each 6 s, so only a file the read's own index-pack holds is the read's.
+// Where proc cannot be read, as on a system that has none, every tmp_pack_* counts, and another
+// worktree's fetch can then hold up a stop for as long as such fetches keep coming. A file gone
+// between the directory's read and its own is gone at this sample. A directory that cannot be read
+// answers the zero time. Only the watch's goroutine samples.
+func packsArriving(proc, packs string, bound time.Duration) func(progressed time.Time, groups []int) time.Time {
 	remembered := &packWatch{bound: bound}
-	return func(progressed time.Time) time.Time {
+	_, err := os.ReadDir(proc + "/self/fd")
+	procfs := err == nil
+	return func(progressed time.Time, groups []int) time.Time {
 		entries, err := os.ReadDir(packs)
 		if err != nil {
 			return time.Time{}
 		}
-		written := map[string]time.Time{}
+		written := map[string]packFile{}
+		infos := map[string]os.FileInfo{}
 		for _, entry := range entries {
 			if !strings.HasPrefix(entry.Name(), "tmp_pack_") {
 				continue
 			}
-			// A file whose time cannot be read counts as there, written at no time.
-			var at time.Time
-			if info, err := entry.Info(); err == nil {
-				at = info.ModTime()
+			info, err := entry.Info()
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				continue
+			case err != nil:
+				// A file whose time cannot be read counts as there, written at no time.
+				written[entry.Name()] = packFile{}
+				continue
 			}
-			written[entry.Name()] = at
+			written[entry.Name()] = packFile{at: info.ModTime()}
+			infos[entry.Name()] = info
 		}
-		return remembered.arriving(time.Now(), progressed, written)
+		// Only a file written within the bound can hold the watch, so only such a file is looked
+		// for among the read's processes' open files. They are read too where the last sample
+		// counted a pack, so that a pack gone since gives an end only where they still cannot be
+		// read or the pack was the read's own (packWatch.arriving).
+		listed := time.Now()
+		recent := map[string]os.FileInfo{}
+		for name, info := range infos {
+			if at := info.ModTime(); !at.After(listed) && listed.Sub(at) < bound {
+				recent[name] = info
+			}
+		}
+		held, every := map[string]bool{}, !procfs
+		if procfs && len(groups) > 0 && (len(recent) > 0 || len(remembered.recent) > 0) {
+			var read bool
+			held, read = heldPacks(proc, groups, recent)
+			every = !read
+		}
+		for name, file := range written {
+			file.ours = held[name]
+			written[name] = file
+		}
+		return remembered.arriving(time.Now(), progressed, written, every)
 	}
 }
 
+// packFile is a tmp_pack_* file as a sample finds it: when it was last written, and whether a
+// process of the read's groups holds it open (packsArriving).
+type packFile struct {
+	at   time.Time
+	ours bool
+}
+
+// heldPacks are those of files, tmp_pack_* files by name, that a process of one of groups holds
+// open: a process group of a git of the read, which holds that git and what it started, the lazy
+// fetch and its index-pack, which writes the pack, among them. Each process proc lists is asked its
+// group (getpgid), and each one of groups read for its open files (proc/<pid>/fd); a process or a
+// file that ends while it is read is passed over. read is false where proc cannot be listed, or
+// the open files of a process of groups cannot be read for another cause than its end: what such a
+// process holds is not known.
+func heldPacks(proc string, groups []int, files map[string]os.FileInfo) (held map[string]bool, read bool) {
+	processes, err := os.ReadDir(proc)
+	if err != nil {
+		return nil, false
+	}
+	unreadable := func(err error) bool { return !errors.Is(err, fs.ErrNotExist) }
+	held = map[string]bool{}
+	for _, process := range processes {
+		pid, err := strconv.Atoi(process.Name())
+		if err != nil {
+			continue
+		}
+		if group, err := syscall.Getpgid(pid); err != nil || !slices.Contains(groups, group) {
+			continue
+		}
+		dir := proc + "/" + process.Name() + "/fd/"
+		fds, err := os.ReadDir(dir)
+		if err != nil {
+			if unreadable(err) {
+				return nil, false
+			}
+			continue
+		}
+		for _, fd := range fds {
+			info, err := os.Stat(dir + fd.Name())
+			if err != nil {
+				if unreadable(err) {
+					return nil, false
+				}
+				continue
+			}
+			for name, file := range files {
+				if os.SameFile(info, file) {
+					held[name] = true
+				}
+			}
+		}
+	}
+	return held, true
+}
+
 // packWatch is what the watch over a read remembers of the packs arriving between its samples: the
-// tmp_pack_* files the last sample found written within bound, and the read's last progress at
-// that sample.
+// read's own tmp_pack_* files a sample found held and still there, each with its last write that a
+// sample found it held at (owned); the packs the last sample counted written within bound, each
+// with whether it was owned (recent); and the read's last progress at the last sample.
 type packWatch struct {
 	bound      time.Duration
+	owned      map[string]time.Time
 	recent     map[string]bool
 	progressed time.Time
 }
 
 // arriving is, at now, given progressed, when the read last made progress of its own, and written,
-// the tmp_pack_* files of the pack directory and when each was last written, the time a pack
-// arriving there was last written; or now, where a file the last sample found written within the
-// bound is gone, and the read has made no progress since that sample. A fetch still receiving is
-// progress, though the git that asked for the object answers nothing until the pack is whole; once
-// it is, index-pack renames it to pack-<hash>.pack, and a git that compares what it fetched, as the
-// rename detection of a listing does (Guard.fileLines), can still print nothing for a while, so the
-// sample that finds the pack gone starts the bound again. Progress since the last sample ends the
-// quiet stretch that sample's files belonged to, so they are forgotten. A finished pack, pack-*, is
-// not read: in an object store several worktrees share, some other fetch writes one every few
-// seconds, and the watch would never stop. Another worktree's fetch into a shared store still
-// writes its own tmp_pack_*, and so delays a stop for as long as that fetch runs, and a bound: a
-// delay, not a hang. A time ahead of now says nothing, so a file written with a clock ahead of this
-// one holds nothing up.
-func (p *packWatch) arriving(now, progressed time.Time, written map[string]time.Time) time.Time {
+// the tmp_pack_* files of the pack directory, when each was last written and whether a process of
+// the read's holds it, the time a pack of the read's own arriving there was last written; or now,
+// where one the last sample counted written within the bound is gone, and the read has made no
+// progress since that sample. A fetch still receiving is progress, though the git that asked for
+// the object answers nothing until the pack is whole; once it is, index-pack closes it, writes the
+// pack's .promisor and renames it to pack-<hash>.pack, and a git that compares what it fetched, as
+// the rename detection of a listing does (Guard.fileLines), can still print nothing for a while, so
+// the sample that finds the pack gone starts the bound again. A pack of the read's own that is
+// closed and not yet renamed stays the read's, at its last write a sample found held, so a sample
+// between the close and the rename loses no end. Progress since the last sample ends the quiet
+// stretch that sample's files belonged to, so they are forgotten. A file another process holds is
+// no progress, nor is a finished pack, pack-*, which is not read: in an object store several
+// worktrees share, other fetches write both every few seconds, and the watch would never stop.
+// Where every is true, as where /proc cannot be read, every file counts at this sample at its own
+// last write, a pack of the read's own among them, but none becomes the read's own, and a file it
+// alone counted gives no end once a sample can tell. A time ahead of now says nothing, so a file
+// written with a clock ahead of this one holds nothing up.
+func (p *packWatch) arriving(now, progressed time.Time, written map[string]packFile, every bool) time.Time {
 	if !progressed.Equal(p.progressed) {
 		p.recent = nil
 	}
+	owned := map[string]time.Time{}
 	var newest time.Time
 	recent := map[string]bool{}
-	for name, at := range written {
-		if at.After(now) {
+	for name, file := range written {
+		future := file.at.After(now)
+		at, was := p.owned[name]
+		switch {
+		case file.ours && !future:
+			at = file.at
+			owned[name] = at
+		case was:
+			owned[name] = at
+			if every && !future && file.at.After(at) {
+				at = file.at
+			}
+		case every && !future:
+			at = file.at
+		default:
 			continue
 		}
 		if at.After(newest) {
 			newest = at
 		}
 		if now.Sub(at) < p.bound {
-			recent[name] = true
+			_, confirmed := owned[name]
+			recent[name] = confirmed
 		}
 	}
 	finished := false
-	for name := range p.recent {
-		if _, there := written[name]; !there {
+	for name, confirmed := range p.recent {
+		if _, there := written[name]; !there && (confirmed || every) {
 			finished = true
 			break
 		}
 	}
-	p.recent, p.progressed = recent, progressed
+	p.owned, p.recent, p.progressed = owned, recent, progressed
 	if finished {
 		return now
 	}

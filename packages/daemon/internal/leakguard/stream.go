@@ -47,10 +47,13 @@ func (g *Guard) readOutput(ctx context.Context, c child, read func(io.Reader) er
 	if err != nil {
 		return 0, err
 	}
+	// Under a watch, the git's process group is the read's while it runs (joined).
+	left := joined(ctx, cmd.Process.Pid)
 	waited := make(chan struct{})
 	var waitErr error
 	go func() {
 		waitErr = cmd.Wait()
+		left()
 		close(waited)
 	}()
 	reader, stop := newPipeReader(ctx, out)

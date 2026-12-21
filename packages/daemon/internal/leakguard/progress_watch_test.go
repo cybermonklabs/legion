@@ -33,7 +33,7 @@ func TestTheWatchEndsAReadItsBoundAfterItsLastProgress(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				var arrived atomic.Int64
-				arriving := func(time.Time) time.Time {
+				arriving := func(time.Time, []int) time.Time {
 					if at := arrived.Load(); at != 0 {
 						return time.Unix(0, at)
 					}
@@ -130,7 +130,7 @@ func TestTheWatchCountsAPackThatFinishedBetweenTwoSamples(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				packs := &fakePacks{written: map[string]time.Time{}}
+				packs := &fakePacks{written: map[string]packFile{}}
 				read, stop := watchProgress(context.Background(), bound, packs.arriving(bound))
 				defer stop()
 				began := time.Now()
@@ -182,7 +182,7 @@ func TestAPackWrittenAheadOfTheClockIsNoProgress(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	remembered := &packWatch{bound: time.Minute}
-	if at := remembered.arriving(now, now, map[string]time.Time{"tmp_pack_x": now.Add(time.Hour)}); !at.IsZero() {
+	if at := remembered.arriving(now, now, map[string]packFile{"tmp_pack_x": {at: now.Add(time.Hour), ours: true}}, false); !at.IsZero() {
 		t.Errorf("a pack written an hour ahead of the clock answered %s, want the zero time", at)
 	}
 }
@@ -193,11 +193,140 @@ func TestAPackThatStaysWithoutGrowingIsNoProgress(t *testing.T) {
 	t.Parallel()
 	const bound = 2 * time.Minute
 	began := time.Now()
-	written := map[string]time.Time{"tmp_pack_x": began.Add(-10 * time.Second)}
+	written := map[string]packFile{"tmp_pack_x": {at: began.Add(-10 * time.Second), ours: true}}
 	remembered := &packWatch{bound: bound}
-	remembered.arriving(began, began, written)
-	if at := remembered.arriving(began.Add(bound), began, written); !at.Equal(written["tmp_pack_x"]) {
-		t.Errorf("a pack last written at %s and still there answered %s, want its last write", written["tmp_pack_x"], at)
+	remembered.arriving(began, began, written, false)
+	if at := remembered.arriving(began.Add(bound), began, written, false); !at.Equal(written["tmp_pack_x"].at) {
+		t.Errorf("a pack last written at %s and still there answered %s, want its last write", written["tmp_pack_x"].at, at)
+	}
+}
+
+// index-pack closes a whole pack before it writes the pack's .promisor and renames it, so a sample
+// can find a pack of the read's own still there and held by no process (packWatch.arriving): it
+// stays the read's, at the last write a sample found it held at, though its file says a later
+// time, and the sample that finds it gone answers its own time.
+func TestAPackItsWriterClosedBeforeItsRenameStillCounts(t *testing.T) {
+	t.Parallel()
+	const bound = 2 * time.Minute
+	began := time.Now()
+	held := began.Add(-time.Second)
+	remembered := &packWatch{bound: bound}
+	remembered.arriving(began, began, map[string]packFile{"tmp_pack_x": {at: held, ours: true}}, false)
+	closed := began.Add(packSampleEvery)
+	if at := remembered.arriving(closed, began, map[string]packFile{"tmp_pack_x": {at: closed.Add(-time.Second)}}, false); !at.Equal(held) {
+		t.Errorf("a pack of the read's own, closed and still there, answered %s, want the last write a sample found it held at, %s", at, held)
+	}
+	gone := closed.Add(packSampleEvery)
+	if at := remembered.arriving(gone, began, map[string]packFile{}, false); !at.Equal(gone) {
+		t.Errorf("the sample that finds the closed pack gone answered %s, want its own time, %s", at, gone)
+	}
+}
+
+// A sample that cannot tell which packs are the read's, as where /proc cannot be read, counts every
+// pack (packWatch.arriving), but makes none the read's own: once a sample can tell, a pack it alone
+// counted and no process of the read holds is no progress, and its end gives no credit.
+func TestAPackCountedWhileProcCouldNotBeReadIsNotTheReads(t *testing.T) {
+	t.Parallel()
+	const bound = 2 * time.Minute
+	began := time.Now()
+	foreign := map[string]packFile{"tmp_pack_foreign": {at: began.Add(-time.Second)}}
+	remembered := &packWatch{bound: bound}
+	if at := remembered.arriving(began, began, foreign, true); !at.Equal(foreign["tmp_pack_foreign"].at) {
+		t.Errorf("a sample that could not tell the read's packs answered %s, want the pack's last write, %s", at, foreign["tmp_pack_foreign"].at)
+	}
+	if at := remembered.arriving(began.Add(packSampleEvery), began, foreign, false); !at.IsZero() {
+		t.Errorf("a sample that could tell, of a pack no process of the read holds, answered %s, want the zero time", at)
+	}
+	if at := remembered.arriving(began.Add(2*packSampleEvery), began, map[string]packFile{}, false); !at.IsZero() {
+		t.Errorf("the sample that finds that pack gone answered %s, want the zero time: the pack was never the read's", at)
+	}
+}
+
+// A pack of the read's own that keeps growing while a sample cannot tell which packs are the
+// read's, as where the open files of a process of the read's cannot be read, counts at its newer
+// write at that sample (packWatch.arriving), or the watch would stop a fetch still receiving. Once
+// a sample can tell again and no process of the read holds it, it counts at the last write a sample
+// found it held at, not the newer one.
+func TestAPackOfTheReadsOwnGrowingWhileProcCannotBeReadCountsItsNewWrites(t *testing.T) {
+	t.Parallel()
+	const bound = 2 * time.Minute
+	began := time.Now()
+	held := began.Add(-time.Second)
+	remembered := &packWatch{bound: bound}
+	remembered.arriving(began, began, map[string]packFile{"tmp_pack_x": {at: held, ours: true}}, false)
+	fallback := began.Add(packSampleEvery)
+	grown := fallback.Add(-time.Second)
+	if at := remembered.arriving(fallback, began, map[string]packFile{"tmp_pack_x": {at: grown}}, true); !at.Equal(grown) {
+		t.Errorf("a pack of the read's own written at %s, at a sample that could not tell the read's packs, answered %s, want that write", grown, at)
+	}
+	readable := fallback.Add(packSampleEvery)
+	if at := remembered.arriving(readable, began, map[string]packFile{"tmp_pack_x": {at: readable.Add(-time.Second)}}, false); !at.Equal(held) {
+		t.Errorf("that pack, held by no process of the read at a sample that could tell, answered %s, want the last write a sample found it held at, %s", at, held)
+	}
+}
+
+// In an object store several worktrees share, other worktrees' fetches write tmp_pack_* files of
+// their own (packsArriving), and none is progress of the read's (packWatch.arriving), however long
+// it lives: a read that makes no progress of its own ends its bound after it began. A blobless
+// clone of 45 worktrees made 144 such files in 15 minutes, a median life of 0.5 s; one row starts a
+// foreign fetch every 6 s that lives 0.5 s, about the instant 6 s after the last, so the samples at
+// 30 s, 1 min, 1 min 30 s and 2 min each find one, and the sample after finds it gone. The other
+// row's foreign fetch lives 5 minutes, written every 2 s, longer than a pack must live for two
+// samples to find it. Each fetch stops at 10 minutes, so a watch that counted it still ends.
+func TestAnotherWorktreesFetchHoldsNothingUp(t *testing.T) {
+	t.Parallel()
+	const bound = 2 * time.Minute
+	for _, row := range []struct {
+		name string
+		// fetch writes foreign fetches into packs until began plus 10 minutes, or read's end.
+		fetch func(packs *fakePacks, read context.Context, began time.Time)
+	}{
+		{"a fetch of 0.5 s every 6 s", func(packs *fakePacks, read context.Context, began time.Time) {
+			const every, lives = 6 * time.Second, 500 * time.Millisecond
+			for i := 1; time.Since(began) < 10*time.Minute; i++ {
+				select {
+				case <-read.Done():
+					return
+				case <-time.After(time.Until(began.Add(time.Duration(i)*every - lives/2))):
+				}
+				name := fmt.Sprintf("tmp_pack_foreign%d", i)
+				packs.writeForeign(name, time.Now())
+				time.Sleep(lives)
+				packs.remove(name)
+			}
+		}},
+		{"a fetch of 5 minutes", func(packs *fakePacks, read context.Context, began time.Time) {
+			for time.Since(began) < 5*time.Minute {
+				packs.writeForeign("tmp_pack_foreign", time.Now())
+				select {
+				case <-read.Done():
+					return
+				case <-time.After(2 * time.Second):
+				}
+			}
+			packs.remove("tmp_pack_foreign")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				packs := &fakePacks{written: map[string]packFile{}}
+				began := time.Now()
+				read, stop := watchProgress(context.Background(), bound, packs.arriving(bound))
+				defer stop()
+				fetched := make(chan struct{})
+				go func() {
+					defer close(fetched)
+					row.fetch(packs, read, began)
+				}()
+				<-read.Done()
+				ended := time.Since(began)
+				<-fetched
+				if ended != bound {
+					t.Errorf("the watch ended the read %s after it began, want its bound, %s: another worktree's fetch is no progress of the read's", ended, bound)
+				}
+			})
+		})
 	}
 }
 
@@ -207,7 +336,7 @@ func TestTheWatchEndsAReadWhosePacksAreOld(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		const bound = 2 * time.Minute
-		packs := &fakePacks{written: map[string]time.Time{}}
+		packs := &fakePacks{written: map[string]packFile{}}
 		packs.write("tmp_pack_left", time.Now().Add(-time.Hour))
 		began := time.Now()
 		read, stop := watchProgress(context.Background(), bound, packs.arriving(bound))
@@ -228,7 +357,7 @@ func TestTheWatchForgetsAPackOnOtherProgress(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		const bound, write = 2 * time.Minute, 7 * time.Second
-		packs := &fakePacks{written: map[string]time.Time{}}
+		packs := &fakePacks{written: map[string]packFile{}}
 		began := time.Now()
 		read, stop := watchProgress(context.Background(), bound, packs.arriving(bound))
 		defer stop()
@@ -260,7 +389,7 @@ func TestTheWatchCountsAPackThatFinishesJustBeforeTheBound(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		const bound, write = 2 * time.Minute, 7 * time.Second
-		packs := &fakePacks{written: map[string]time.Time{}}
+		packs := &fakePacks{written: map[string]packFile{}}
 		began := time.Now()
 		read, stop := watchProgress(context.Background(), bound, packs.arriving(bound))
 		defer stop()
@@ -284,17 +413,26 @@ func TestTheWatchCountsAPackThatFinishesJustBeforeTheBound(t *testing.T) {
 	})
 }
 
-// fakePacks is a pack directory a synctest row keeps, its tmp_pack_* files and when each was last
-// written, which arriving reads through a packWatch as a push's directory is read (packsArriving).
+// fakePacks is a pack directory a synctest row keeps, its tmp_pack_* files, when each was last
+// written and whether it is the read's own, which arriving reads through a packWatch as a push's
+// directory is read (packsArriving).
 type fakePacks struct {
 	mu      sync.Mutex
-	written map[string]time.Time
+	written map[string]packFile
 }
 
+// write writes a pack of the read's own, as its fetch's index-pack would.
 func (f *fakePacks) write(name string, at time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.written[name] = at
+	f.written[name] = packFile{at: at, ours: true}
+}
+
+// writeForeign writes a pack another worktree's fetch holds.
+func (f *fakePacks) writeForeign(name string, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.written[name] = packFile{at: at}
 }
 
 func (f *fakePacks) remove(name string) {
@@ -303,12 +441,12 @@ func (f *fakePacks) remove(name string) {
 	delete(f.written, name)
 }
 
-func (f *fakePacks) arriving(bound time.Duration) func(progressed time.Time) time.Time {
+func (f *fakePacks) arriving(bound time.Duration) func(progressed time.Time, groups []int) time.Time {
 	remembered := &packWatch{bound: bound}
-	return func(progressed time.Time) time.Time {
+	return func(progressed time.Time, _ []int) time.Time {
 		f.mu.Lock()
 		written := maps.Clone(f.written)
 		f.mu.Unlock()
-		return remembered.arriving(time.Now(), progressed, written)
+		return remembered.arriving(time.Now(), progressed, written, false)
 	}
 }

@@ -103,6 +103,7 @@ go_test(
         "prepush_rig_test.go",
         "prepush_step_test.go",
         "privatecopy_test.go",
+        "progress_foreign_test.go",
         "progress_test.go",
         "progress_watch_test.go",
         "promisor_test.go",

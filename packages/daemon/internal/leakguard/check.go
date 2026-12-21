@@ -565,7 +565,14 @@ func (g *Guard) run(ctx context.Context, c child) (int, string, error) {
 		cmd.Stdout = stdout
 	}
 	started := time.Now()
-	err := procgroup.Err(cmd.Run())
+	// Under a watch, the git's process group is the read's while it runs (joined).
+	err := cmd.Start()
+	if err == nil {
+		left := joined(ctx, cmd.Process.Pid)
+		err = cmd.Wait()
+		left()
+	}
+	err = procgroup.Err(err)
 	progressed(ctx)
 	end(procgroup.ExitStatus(cmd.ProcessState))
 	switch {

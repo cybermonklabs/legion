@@ -3,9 +3,13 @@ body: |-
     The leak guard no longer waits until a signal when a partial clone's promisor remote takes
     git's fetch and never answers. Its batch fetch of the files a push is read from, and its read of
     the push's records, let git fetch each object the clone lacks from the promisor, and that fetch
-    has no bound of its own. Each is now stopped once, for 2 minutes, no git of it has written
-    output or exited, no record has reached the rules, and no pack arriving from the promisor has
-    been written or finished; a slow fetch that is still receiving is not stopped. The push is
+    has no bound of its own. Each is now stopped once, for 2 minutes, no output of a git of it has
+    reached the guard and no git of it has exited, no record has reached the rules, and no pack of
+    its own arriving from the promisor has been written or finished. A pack is its own where a
+    look at the pack directory finds it held open by a process of its gits' process groups (the
+    processes and their open files read from /proc), so a slow fetch that is still receiving is not
+    stopped, and another worktree's fetch into a shared object store holds nothing up where /proc
+    can be read. The push is
     refused as a setup failure, exit 2, that names the promisor remote, the command that shows
     whether it answers, and the git that waited, for example ``this partial clone's promisor
     remote, origin, which git fetches each object the clone lacks from, sent nothing for 120 s;

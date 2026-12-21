@@ -334,14 +334,15 @@ func TestAStallNamesThePromisorRemotesGitFetchesFrom(t *testing.T) {
 // pack-<hash>.pack, and a git that compares what it fetched answers later, so the sample that finds
 // the pack gone starts the bound again. Each row runs a watch of 2 s, shorter than packSampleEvery,
 // so the watch samples when its bound would run out, over a pack directory of its own, read from
-// disk as a push's is (packsArriving), and a fetch that writes tmp_pack_x every 300 ms for 2.7 s,
-// then renames it at 2.8 s or leaves it. The first sample, at 2 s, finds the pack arriving; the
-// next, a bound after the write it found, finds it gone. A git that answers 1.5 s after the pack is
-// whole, after that sample, keeps the read; the controls are stopped: a pack that stops growing, and
-// a whole pack nothing answers after.
+// disk as a push's is (packsArriving), and a process of the read's own process group (joined), as
+// a fetch's index-pack is, that holds tmp_pack_x open, writes it every 300 ms for 2.7 s, closes it,
+// then renames it 200 ms later or leaves it, and ends (packWriter). The first sample, at 2 s, finds
+// the pack the read's, arriving; the next, a bound after the write it found, finds it gone. A git
+// that answers 1.5 s after the writer ends, after that sample, keeps the read; the controls are
+// stopped: a pack that stops growing, and a whole pack nothing answers after.
 func TestAPackThatFinishesBetweenTwoSamplesIsProgress(t *testing.T) {
 	t.Parallel()
-	const bound, write, writes = 2 * time.Second, 300 * time.Millisecond, 9
+	const bound, writes = 2 * time.Second, 9
 	for _, row := range []struct {
 		name            string
 		renamed, answer bool
@@ -353,19 +354,15 @@ func TestAPackThatFinishesBetweenTwoSamplesIsProgress(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			packs := t.TempDir()
-			read, stop := watchProgress(context.Background(), bound, packsArriving(packs, bound))
+			read, stop := watchProgress(context.Background(), bound, packsArriving("/proc", packs, bound))
 			defer stop()
-			arriving := filepath.Join(packs, "tmp_pack_x")
-			for range writes {
-				time.Sleep(write)
-				appendBytes(t, arriving, 1024)
-			}
-			time.Sleep(write / 3)
+			renamed := ""
 			if row.renamed {
-				if err := os.Rename(arriving, filepath.Join(packs, "pack-x.pack")); err != nil {
-					t.Fatal(err)
-				}
+				renamed = filepath.Join(packs, "pack-x.pack")
 			}
+			writer, exited := packWriter(t, filepath.Join(packs, "tmp_pack_x"), writes, renamed)
+			defer joined(read, writer.Process.Pid)()
+			testwait.Receive(t, "the pack's writer to end", exited)
 			if row.answer {
 				time.Sleep(1500 * time.Millisecond)
 				if read.Err() != nil {
@@ -379,21 +376,5 @@ func TestAPackThatFinishesBetweenTwoSamplesIsProgress(t *testing.T) {
 				t.Errorf("the read's end names the bound %s, want %s (cause %v)", got, bound, context.Cause(read))
 			}
 		})
-	}
-}
-
-// appendBytes adds n bytes to the file at path, made where it is not there.
-func appendBytes(t *testing.T, path string, n int) {
-	t.Helper()
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = file.Write(make([]byte, n))
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		t.Fatal(err)
 	}
 }
