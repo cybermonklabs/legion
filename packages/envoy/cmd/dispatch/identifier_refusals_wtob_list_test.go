@@ -180,6 +180,7 @@ var identifierWToBList = []identifierWToBEntry{
 	{"WB-42", wtobWB42Answer, wtobWB42Observation},
 	{"WB-43", wtobWB43Answer, wtobWB43Observation},
 	{"WB-45", wtobWB45Answer, wtobWB45Observation},
+	{"WB-48", wtobWB48Answer, wtobWB48Observation},
 	{"WB-49", wtobWB49Answer, wtobWB49Observation},
 }
 
