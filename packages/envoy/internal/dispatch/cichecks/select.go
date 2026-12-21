@@ -195,7 +195,7 @@ func (s *selection) choose(name string) choice {
 		// From contracts.CIOKEvidenceEnd a pull request's run of ci.yaml tests nothing, so only a
 		// run of ci-ok's that started before it counts, whatever later run of the name the head
 		// holds; with none, the newest run reads as no run.
-		proving := slices.DeleteFunc(slices.Clone(kept), func(run Run) bool { return !contracts.CIOKRunProves(run.StartedAt) })
+		proving := slices.DeleteFunc(slices.Clone(kept), func(run Run) bool { return !contracts.CIOKRunProves(run.CompletedAt) })
 		if len(proving) == 0 {
 			return choice{answer: Answer{Case: CaseAbsent, Detail: s.ciOKUntestedDetail(kept[len(kept)-1])}, held: true, app: app, others: others}
 		}
