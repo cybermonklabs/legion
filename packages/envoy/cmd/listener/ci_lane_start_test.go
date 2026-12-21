@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -63,7 +64,7 @@ func TestTheCILaneStartReadsAgainAfterAReadThatFailed(t *testing.T) {
 			t.Parallel()
 			hub := startCILaneHub(t)
 			reads := &failingReads{Requester: hub.conn, failures: 2, answer: row.answer}
-			if err := ensureCIEventsStream(context.Background(), reads, 2*time.Minute, logging.New("test")); err != nil {
+			if err := ensureCIEventsStream(context.Background(), reads, false, 2*time.Minute, logging.New("test")); err != nil {
 				t.Fatalf("the start after %d failed reads = %v, want the stream made", reads.failures, err)
 			}
 			if got := reads.reads.Load(); got <= reads.failures {
@@ -95,7 +96,7 @@ func TestTheCILaneStartEndsAtOnceOnARefusedRead(t *testing.T) {
 			hub := startCILaneHub(t)
 			reads := &failingReads{Requester: hub.conn, failures: 1 << 30, answer: row.answer}
 			began := time.Now()
-			err := ensureCIEventsStream(context.Background(), reads, 2*time.Minute, logging.New("test"))
+			err := ensureCIEventsStream(context.Background(), reads, false, 2*time.Minute, logging.New("test"))
 			if err == nil || !strings.Contains(err.Error(), row.names) {
 				t.Fatalf("the start after a refused read = %v, want an error naming %q", err, row.names)
 			}
@@ -119,7 +120,7 @@ func TestTheCILaneStartEndsAtItsHangGuard(t *testing.T) {
 			t.Parallel()
 			hub := startCILaneHub(t)
 			reads := &failingReads{Requester: hub.conn, failures: 1 << 30, answer: row.answer}
-			err := ensureCIEventsStream(context.Background(), reads, 3*time.Second, logging.New("test"))
+			err := ensureCIEventsStream(context.Background(), reads, false, 3*time.Second, logging.New("test"))
 			if err == nil || !strings.Contains(err.Error(), row.names) || !strings.Contains(err.Error(), "hang guard") || reads.reads.Load() < 2 {
 				t.Fatalf("the start against a hub that answers %s to every read = %v after %d reads, want the last failure at the hang guard after more than one read", row.name, err, reads.reads.Load())
 			}
@@ -137,7 +138,7 @@ func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *tes
 	testnats.CreateStreamOn(t, hub.conn, differing)
 	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
 	reads := &failingReads{Requester: hub.conn, failures: 2, answer: errorAnswer(404, 10059, "stream not found")}
-	if err := ensureCIEventsStream(context.Background(), reads, 2*time.Minute, logging.New("test")); err != nil {
+	if err := ensureCIEventsStream(context.Background(), reads, false, 2*time.Minute, logging.New("test")); err != nil {
 		t.Fatalf("the start after two \"not found\" reads of a held stream = %v, want it to read again and use the held stream", err)
 	}
 	if got := reads.reads.Load(); got <= reads.failures {
@@ -146,6 +147,47 @@ func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *tes
 	info, err := hub.js.StreamInfo(ciLaneStreamName, testnats.MaxWait(t))
 	if err != nil || info.Config.MaxBytes != 1<<30 {
 		t.Fatalf("the stream after the start is %+v (%v), want the held byte limit %d", info, err, 1<<30)
+	}
+}
+
+// creates counts the stream creates that reach the hub through it.
+type creates struct {
+	reconcile.Requester
+	sent atomic.Int32
+}
+
+func (c *creates) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
+	if strings.HasPrefix(subject, "$JS.API.STREAM.CREATE.") {
+		c.sent.Add(1)
+	}
+	return c.Requester.RequestWithContext(ctx, subject, data)
+}
+
+// A start with ENVOY_STREAMS_OPERATOR_MADE=1 (bus.StreamsOperatorMadeEnvVar) makes no stream: on a
+// hub that lacks ENVOY_CI_EVENTS it sends no create and ends at once with bus.ErrStreamNotMade,
+// naming the stream, and once the stream exists it starts on it.
+func TestTheCILaneStartMakesNoStreamWhenStreamsAreOperatorMade(t *testing.T) {
+	t.Parallel()
+	hub := startCILaneHub(t)
+	sent := &creates{Requester: hub.conn}
+	began := time.Now()
+	err := ensureCIEventsStream(context.Background(), sent, true, 2*time.Minute, logging.New("test"))
+	if !errors.Is(err, bus.ErrStreamNotMade) || !strings.Contains(err.Error(), ciLaneStreamName) {
+		t.Fatalf("the operator-made start on a hub with no %s = %v, want bus.ErrStreamNotMade naming the stream", ciLaneStreamName, err)
+	}
+	if got := sent.sent.Load(); got != 0 || time.Since(began) > 30*time.Second {
+		t.Fatalf("the operator-made start sent %d stream creates over %s, want none and an end at once", got, time.Since(began))
+	}
+	if !streamAbsent(t, hub.js, ciLaneStreamName) {
+		t.Fatalf("the operator-made start made %s", ciLaneStreamName)
+	}
+	testnats.CreateStreamOn(t, hub.conn, ciEventsRow(t).Config())
+	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
+	if err := ensureCIEventsStream(context.Background(), sent, true, 2*time.Minute, logging.New("test")); err != nil {
+		t.Fatalf("the operator-made start on the stream the hub holds = %v, want it to start", err)
+	}
+	if got := sent.sent.Load(); got != 0 {
+		t.Fatalf("the operator-made start sent %d stream creates, want none", got)
 	}
 }
 
@@ -333,7 +375,7 @@ func TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared(t *testi
 			hub := startCILaneHub(t)
 			conn := &scriptedHub{Requester: hub.conn, script: row.script, sent: map[string]int{}}
 			var output bytes.Buffer
-			if err := ensureCIEventsStream(context.Background(), conn, 2*time.Minute, logging.NewWithWriter("test", &output)); err != nil {
+			if err := ensureCIEventsStream(context.Background(), conn, false, 2*time.Minute, logging.NewWithWriter("test", &output)); err != nil {
 				t.Fatalf("the start = %v, want the stream and the durable made or used", err)
 			}
 			conn.requireCreatesAccepted(t)
@@ -406,7 +448,7 @@ func TestTheCILaneStartLogsAKeptCreateTheHubHoldsAtOtherSettingsAsADifference(t 
 			})
 			conn := &scriptedHub{Requester: hub.conn, script: map[string][]answerFunc{row.create: {changeThenLose}}, sent: map[string]int{}}
 			var output bytes.Buffer
-			if err := ensureCIEventsStream(context.Background(), conn, 2*time.Minute, logging.NewWithWriter("test", &output)); err != nil {
+			if err := ensureCIEventsStream(context.Background(), conn, false, 2*time.Minute, logging.NewWithWriter("test", &output)); err != nil {
 				t.Fatalf("the start = %v, want the stream and the durable made or used", err)
 			}
 			conn.requireCreatesAccepted(t)
