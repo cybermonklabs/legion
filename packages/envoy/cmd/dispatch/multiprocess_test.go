@@ -66,7 +66,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -7345,13 +7344,11 @@ type listenerSession struct {
 
 // listenerSendRecord is one send the fake listener answered: the key and the session it was sent
 // under, its urgency, whether the listener answered it as a repeat of a send it had already
-// answered, how many registry reads of that session the listener had counted by then once a
-// delivery to it was stored (countReadsOnceStored), and, for a delivery the row watches
-// (watchAccepts), what that delivery's attempts held at the accept.
+// answered, and, for a delivery the row watches (watchAccepts), what that delivery's attempts held
+// at the accept.
 type listenerSendRecord struct {
 	Key, Recipient, Urgency string
 	Duplicate               bool
-	ReadsOfItsSession       int
 	Attempts                attemptsAtAccept
 }
 
@@ -7446,13 +7443,9 @@ type fakeListener struct {
 	// holds no session, in that order.
 	takeOverFrom   time.Time
 	takeOverPhases [4]time.Duration
-	// readsOnceStored counts, by session id, the registry reads that arrived once a message or a
-	// comment mention to that session was stored in storedIn (countReadsOnceStored), whatever the
-	// listener answered; takeOverReads counts the reads a take-over answered other than as the
-	// session's record.
-	storedIn        *store.Store
-	readsOnceStored map[string]int
-	takeOverReads   map[string]int
+	// takeOverReads counts, by session id, the registry reads a take-over answered other than
+	// as the session's record.
+	takeOverReads map[string]int
 	// gatedSends counts, by idempotency key, the sends a take-over answered 503 "service
 	// starting".
 	gatedSends map[string]int
@@ -7475,7 +7468,7 @@ func startFakeListener(t *testing.T, sessions ...listenerSession) *fakeListener 
 	t.Helper()
 	f := &fakeListener{
 		sessions: sessions, holds: map[listenerRoute]*listenerHold{},
-		readsOnceStored: map[string]int{}, takeOverReads: map[string]int{}, gatedSends: map[string]int{},
+		takeOverReads: map[string]int{}, gatedSends: map[string]int{},
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(func() {
@@ -7631,36 +7624,6 @@ func (f *fakeListener) breached() string {
 	return f.breach
 }
 
-// countReadsOnceStored has the listener count, from now on, each registry read of a session that
-// arrives once a message or a comment mention to that session is stored in database
-// (readsOnceStored): it asks database at each read. A row arms it before it sends anything. A
-// comment resolves its mentions, and waits for each read's answer, before its transaction stores
-// them, so that read is not counted; a message is stored before its sender resolves it. A read
-// whose question fails is a breach.
-func (f *fakeListener) countReadsOnceStored(database *store.Store) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.storedIn = database
-}
-
-// storedFor reports whether a message or a comment mention to sessionID is stored in the database
-// countReadsOnceStored names, false where none is named; a failed read records a breach.
-func (f *fakeListener) storedFor(sessionID string) bool {
-	f.mu.Lock()
-	database := f.storedIn
-	f.mu.Unlock()
-	if database == nil {
-		return false
-	}
-	var stored bool
-	if err := database.Pool.QueryRow(context.Background(), `
-		select exists (select 1 from messages where target = $1) or exists (select 1 from comment_deliveries where target = $1)
-	`, "session:"+sessionID).Scan(&stored); err != nil {
-		f.recordBreach(fmt.Sprintf("the listener could not read whether a delivery to %s is stored as it took a registry read: %v", sessionID, err))
-	}
-	return stored
-}
-
 // listenerTakeOverPhase is what a take-over has the fake listener do with a request right now.
 type listenerTakeOverPhase int
 
@@ -7785,16 +7748,10 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	phase := f.takeOverPhase()
-	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
-		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
-		stored := f.storedFor(sessionID)
+	if phase != takeOverOver && phase != takeOverHandingOver &&
+		r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
 		f.mu.Lock()
-		if stored {
-			f.readsOnceStored[sessionID]++
-		}
-		if phase != takeOverOver && phase != takeOverHandingOver {
-			f.takeOverReads[sessionID]++
-		}
+		f.takeOverReads[strings.TrimPrefix(r.URL.Path, "/v1/registry/")]++
 		f.mu.Unlock()
 	}
 	switch phase {
@@ -7873,7 +7830,7 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.answered = append(f.answered, listenerSendRecord{
 			Key: send.IdempotencyKey, Recipient: send.TargetSession, Urgency: send.Urgency, Duplicate: duplicate,
-			ReadsOfItsSession: f.readsOnceStored[send.TargetSession], Attempts: attempts,
+			Attempts: attempts,
 		})
 		envelope := fmt.Sprintf("envelope-%d", len(f.answered))
 		f.mu.Unlock()
@@ -7920,8 +7877,8 @@ var resumeSession = listenerSession{
 }
 
 // mentionSession is the live session the row that waits a take-over out sends its mention to,
-// while its direct message goes to resumeSession: the listener counts each sender's registry reads
-// by the session they read, so with a session each, those reads are one sender's alone
+// while its direct message goes to resumeSession: each sender logs its take-over waits under the
+// route it tries, so with a session each, the lines of each route are one sender's alone
 // (requireAcceptedWithin).
 var mentionSession = listenerSession{
 	SessionID: "mention-session", Title: "mention", Roles: []string{}, Capabilities: []string{"btw", "aside", "steer"},
@@ -7987,11 +7944,11 @@ func (d deliveryUnderTest) receipts(t *testing.T, database *store.Store) int {
 // and one send the listener answered as new. A delivery that reads sent has settled only once the
 // listener holds a send it accepted under the key: a sender writes sent only after the listener's
 // answer, so a sent attempt with none was written before its send, and the wait goes on past it
-// to the check of the sends. A breach the listener recorded (recordBreach: at an accept, or at a
-// registry read whose question failed) fails the row at the next poll, before any other check,
-// with the processes' output. A delivery still unsettled at the deadline is reported, and so is
-// every one after it, with the processes' output once. Each delivery that settled sent is logged
-// with the time it took against within, so a passing run shows how much of its wait the row left.
+// to the check of the sends. A breach the listener recorded at an accept (watchAccepts) fails the
+// row at the next poll, before any other check, with the processes' output. A delivery still
+// unsettled at the deadline is reported, and so is every one after it, with the processes' output
+// once. Each delivery that settled sent is logged with the time it took against within, so a
+// passing run shows how much of its wait the row left.
 func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListener, within time.Duration, deliveries ...deliveryUnderTest) {
 	t.Helper()
 	began := time.Now()
@@ -8341,43 +8298,101 @@ func requireWaitingOutTheTakeOver(t *testing.T, database *store.Store, listener 
 }
 
 // requireAcceptedWithin requires the send the listener accepted under each delivery's key to come
-// from a try its sender planned within the given span of its first try, on Dispatch's own schedule
-// (api.TakeoverTryOffsets), and after at least one wait. Once its delivery is stored, a sender
-// reads its session's registry entry once before its first send (the message's resolution, the
-// mention sender's own, after the comment's resolution that came before the store) and once in the
-// renew that follows each wait. So the reads of the delivery's session the listener counted from
-// the store on (countReadsOnceStored) as it accepted the send, less one, are the waits its sender
-// made before that try, and the schedule's offset after that many waits is the moment the try was
-// planned at. Each delivery has a session of its own (mentionSession), so those reads are its
-// sender's alone. Where the try's claim and the accept fell on Postgres's clock, from firstTries,
-// is logged beside it, and decides nothing: a try starts no earlier than it was planned, and later
-// by however long the tries before it took. A delivery the listener holds other than one accept
-// for is left to the check of the sends (requireDeliveredOnce).
-func requireAcceptedWithin(t *testing.T, listener *fakeListener, firstTries time.Time, within time.Duration, deliveries ...deliveryUnderTest) {
+// from a try its sender planned within the given span of its first try, on Dispatch's own
+// schedule, and after at least one wait. A sender logs a line after each wait through a take-over
+// (takeoverRetryLines), numbering its waits from 1 and naming the moment, from its first try, the
+// schedule put the try that follows; it tries no more once a send is accepted, so its last line is
+// the accepted try's. A delivery whose sender logged no line, or whose lines skip a number, fails
+// the row, and so does an accepted try planned past within, or later than its claim on Postgres's
+// clock, from firstTries: a try never starts before its plan, and its sender claims the attempt
+// again just before it. Each delivery has a session of its own (mentionSession), so a route's
+// lines are its sender's alone. A delivery the listener holds other than one accept for is left to
+// the check of the sends (requireDeliveredOnce).
+func requireAcceptedWithin(t *testing.T, pair *dispatchPair, listener *fakeListener, firstTries time.Time, within time.Duration, deliveries ...deliveryUnderTest) {
 	t.Helper()
-	planned := api.TakeoverTryOffsets()
 	for _, delivery := range deliveries {
 		sends := listener.sendsUnder(delivery.key)
 		if len(sends) != 1 {
 			continue
 		}
-		reads, attempts := sends[0].ReadsOfItsSession, sends[0].Attempts
-		switch waits := reads - 1; {
-		case waits < 1:
-			t.Errorf("%s: the listener accepted the send of a try its sender made after no wait (%d reads of %s); want a try after the take-over",
-				delivery.what, reads, delivery.session)
-		case waits >= len(planned):
-			t.Errorf("%s: the listener accepted the send of a try its sender made after %d waits (%d reads of %s), past the %d tries the schedule plans: %v",
-				delivery.what, waits, reads, delivery.session, len(planned), planned)
-		case planned[waits] > within:
-			t.Errorf("%s: the listener accepted the send of the try its sender planned %v after its first, past %v: %d reads of %s, after %d waits of the schedule %v",
-				delivery.what, planned[waits], within, reads, delivery.session, waits, planned)
+		route := "session:" + delivery.session
+		lines := pair.takeoverRetryLines(t, route)
+		claimed := sends[0].Attempts.ClaimedAt.Sub(firstTries)
+		accepted := sends[0].Attempts.Read.Sub(firstTries)
+		if len(lines) == 0 {
+			t.Errorf("%s: no try logged for %s; want the accepted send to come from a try after at least one wait:\n%s",
+				delivery.what, route, pair.buffers())
+			continue
+		}
+		gap := -1
+		for index, line := range lines {
+			if line.try != index+1 {
+				gap = index
+				break
+			}
+		}
+		if gap >= 0 {
+			t.Errorf("%s: line %d of the tries logged for %s reads try %d, want %d: a try's line is missing: %q",
+				delivery.what, gap+1, route, lines[gap].try, gap+1, lines[gap].text)
+			continue
+		}
+		last := lines[len(lines)-1]
+		switch {
+		case last.planned > within:
+			t.Errorf("%s: the listener accepted the send of the try its sender planned %v after its first, past %v: try %d of %s",
+				delivery.what, last.planned, within, last.try, route)
+		case last.planned > claimed:
+			t.Errorf("%s: the try whose send the listener accepted was planned %v after its sender's first, later than its claim, %v after the row's reading before the first tries on Postgres's clock: try %d of %s",
+				delivery.what, last.planned, claimed.Round(time.Millisecond), last.try, route)
 		default:
-			t.Logf("%s: the listener accepted the send of the try its sender planned %v after its first, %v inside %v (%d reads of %s); on Postgres's clock that try's claim came %v and the accept %v after the row's reading before the first tries",
-				delivery.what, planned[waits], within-planned[waits], within, reads, delivery.session,
-				attempts.ClaimedAt.Sub(firstTries).Round(time.Millisecond), attempts.Read.Sub(firstTries).Round(time.Millisecond))
+			t.Logf("%s: the listener accepted the send of the try its sender planned %v after its first, %v inside %v (try %d of %s); on Postgres's clock that try's claim came %v and the accept %v after the row's reading before the first tries",
+				delivery.what, last.planned, within-last.planned, within, last.try, route,
+				claimed.Round(time.Millisecond), accepted.Round(time.Millisecond))
 		}
 	}
+}
+
+// takeoverRetryMessage is the line a sender logs after each wait through a listener take-over,
+// with the route it tries (target), how many waits it has made (try) and the moment, from its
+// first try, the schedule put the try that follows (planned).
+const takeoverRetryMessage = "dispatch: a sender tries again through a listener take-over"
+
+// takeoverRetryLine is one takeoverRetryMessage line: the try it comes before, when that try was
+// planned, and the line as logged.
+type takeoverRetryLine struct {
+	try     int
+	planned time.Duration
+	text    string
+}
+
+// takeoverRetryLines is every whole takeoverRetryMessage line the pair's processes logged for a
+// sender trying target, A's before B's, each process's in the order it wrote them. A line still
+// being written has no newline yet and is left out, as outboxLines leaves it.
+func (p *dispatchPair) takeoverRetryLines(t *testing.T, target string) []takeoverRetryLine {
+	t.Helper()
+	var lines []takeoverRetryLine
+	for _, process := range []*dispatchProcess{p.a, p.b} {
+		for raw := range strings.Lines(process.Output.String()) {
+			text, whole := strings.CutSuffix(raw, "\n")
+			if !whole || !strings.Contains(text, `msg="`+takeoverRetryMessage+`"`) {
+				continue
+			}
+			attributes := logAttributes(text)
+			if attributes["target"] != target {
+				continue
+			}
+			try, err := strconv.Atoi(attributes["try"])
+			if err != nil {
+				t.Fatalf("read the try of the line %q: %v", text, err)
+			}
+			planned, err := time.ParseDuration(attributes["planned"])
+			if err != nil {
+				t.Fatalf("read the planned moment of the line %q: %v", text, err)
+			}
+			lines = append(lines, takeoverRetryLine{try: try, planned: planned, text: text})
+		}
+	}
+	return lines
 }
 
 // quickTakeoverWindow is how long a sender keeps trying a listener being replaced in the subtest
@@ -8427,16 +8442,15 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		// 2 s meets it, at most two seconds and a try after its last; the listener then holds no
 		// session for 1.5 s from the later of 4.5 s and the gate's opening, and a sender's next try
 		// lands at most two seconds and a try after that: the try a sender plans 7.75 s after its
-		// first, where the gate opened by about 6 s, against the row's 10 s. The row reads that on
-		// Dispatch's own schedule from the reads of each delivery's session from its store up to
-		// the accept (requireAcceptedWithin): the direct message goes to resumeSession and the
-		// mention to mentionSession, so each session's reads are one sender's. The row reads
-		// Postgres's clock before it makes either request, which the claims the listener reads at
-		// the accepts are logged against. The sent write that follows the listener's answer is held
-		// to the order of events (requireDeliveredOnce), under a give-up that decides no pass
+		// first, where the gate opened by about 6 s, against the row's 10 s. The row reads that try
+		// and its planned moment from the line each sender logs after each wait
+		// (requireAcceptedWithin): the direct message goes to resumeSession and the mention to
+		// mentionSession, so each route's lines are one sender's. The row reads Postgres's clock
+		// before it makes either request, which the claims the listener reads at the accepts are
+		// held against. The sent write that follows the listener's answer is held to the order of
+		// events (requireDeliveredOnce), under a give-up that decides no pass
 		// (takeOverSettleGiveUp).
 		listener.holdStartingGate()
-		listener.countReadsOnceStored(pair.database)
 		listener.takeOver(time.Second, time.Second, 2500*time.Millisecond, 1500*time.Millisecond)
 		var firstTries time.Time
 		if err := pair.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&firstTries); err != nil {
@@ -8448,7 +8462,7 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		listener.watchAccepts(pair.database, direct, mention)
 		listener.openGateOnceAnswered(direct.key, mention.key)
 		requireDeliveredOnce(t, pair, listener, takeOverSettleGiveUp, direct, mention)
-		requireAcceptedWithin(t, listener, firstTries, 10*time.Second, direct, mention)
+		requireAcceptedWithin(t, pair, listener, firstTries, 10*time.Second, direct, mention)
 		for _, delivery := range []deliveryUnderTest{direct, mention} {
 			if gated := listener.sendsGatedUnder(delivery.key); gated == 0 {
 				t.Errorf("%s: no send under %s met the starting gate; the row must cover a send answered 503 "+

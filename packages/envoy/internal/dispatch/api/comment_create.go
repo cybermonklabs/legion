@@ -371,7 +371,7 @@ func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point com
 		for _, mention := range owed {
 			item := mentionSend{
 				comment: comment, created: created, mention: mention, actor: comment.Author, attempt: 1,
-				takeover: s.newTakeoverRetry(),
+				takeover: s.newTakeoverRetry(mention.Target),
 			}
 			claimed, mine, err := s.claimQueuedMention(sending, item.key())
 			if err != nil {

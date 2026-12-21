@@ -270,9 +270,9 @@ func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) erro
 		}
 		_, held, err := s.deliverResolvedCommentMention(ctx, comment, created,
 			ResolvedMention{Target: owed.target, Delivery: owed.delivery}, comment.Author,
-			attemptClaim{attempt: owed.attempt}, s.newTakeoverRetry())
+			attemptClaim{attempt: owed.attempt}, s.newTakeoverRetry(owed.target))
 		if held != nil {
-			s.mentions.enqueue(ctx, held.send(created, comment.Author, s.newTakeoverRetry(), s.mentions.sendClock().Now()))
+			s.mentions.enqueue(ctx, held.send(created, comment.Author, s.newTakeoverRetry(held.target.Target), s.mentions.sendClock().Now()))
 		}
 		return err
 	}

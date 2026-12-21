@@ -964,7 +964,7 @@ func (s *server) deliverMessageResuming(
 	// A direct message is written to the session it names and invites its answer; nothing about
 	// one says a reply is unwanted. A copy Dispatch queues for its session says the same.
 	wanted := contracts.ExpectsReplyOptional
-	takeover := s.newTakeoverRetry()
+	takeover := s.newTakeoverRetry(messageTarget(message.Target))
 	var outcome sendOutcome
 	// held is whether this sender still holds the attempt's claim when its tries end. A renew that
 	// found the attempt answered or taken meanwhile ends them holding nothing, and then nothing is

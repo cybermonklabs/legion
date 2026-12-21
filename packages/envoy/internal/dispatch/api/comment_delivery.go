@@ -1792,7 +1792,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	// committed before the listener call, a cut connection must not strand it, and one a process
 	// death strands the delivery sweep resumes.
 	attempt, held, err := s.deliverResolvedCommentMention(
-		context.WithoutCancel(r.Context()), comment, created, resolved, actor, attemptClaim{}, s.newTakeoverRetry(),
+		context.WithoutCancel(r.Context()), comment, created, resolved, actor, attemptClaim{}, s.newTakeoverRetry(resolved.Target),
 	)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1803,7 +1803,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		// event of the comment's owner first, or may: the attempt is pending, and the mention
 		// sender's lane for the mention sends it once the outbox has sent that event. The answer is
 		// the pending attempt, as a send still on its way is.
-		s.mentions.enqueue(context.WithoutCancel(r.Context()), held.send(created, actor, s.newTakeoverRetry(), s.mentions.sendClock().Now()))
+		s.mentions.enqueue(context.WithoutCancel(r.Context()), held.send(created, actor, s.newTakeoverRetry(held.target.Target), s.mentions.sendClock().Now()))
 	}
 	WriteJSON(w, http.StatusCreated, attempt)
 }

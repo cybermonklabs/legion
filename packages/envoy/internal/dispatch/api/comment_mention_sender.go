@@ -760,7 +760,7 @@ func (s *server) sendCommentMention(ctx context.Context, item mentionSend) (ment
 		}
 	}
 	if item.fromHeldLane {
-		item.takeover = s.newTakeoverRetry()
+		item.takeover = s.newTakeoverRetry(item.mention.Target)
 	}
 	_, held, err := s.deliverResolvedCommentMention(
 		ctx, item.comment, item.created, item.mention, item.actor,

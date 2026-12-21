@@ -181,7 +181,7 @@ func TestInitialMentionDeliveryDoesNotAppendAfterReplyConsumesPending(t *testing
 		ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1"), attemptSessionID: "s1"},
 		model.Actor{Kind: "user", ID: "alice"},
 		attemptClaim{attempt: 1},
-		direct.newTakeoverRetry(),
+		direct.newTakeoverRetry("session:s1"),
 	)
 	if err != nil || held != nil {
 		t.Fatalf("complete initial mention after its answer: %v (waits %+v)", err, held)
@@ -253,7 +253,7 @@ func TestInitialMentionDeliveryReturnsFailedAttemptAfterErrorReplyConsumesPendin
 		ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1"), attemptSessionID: "s1"},
 		model.Actor{Kind: "user", ID: "alice"},
 		attemptClaim{attempt: 1},
-		direct.newTakeoverRetry(),
+		direct.newTakeoverRetry("session:s1"),
 	)
 	if err != nil || held != nil {
 		t.Fatalf("complete initial mention after an error reply: %v (waits %+v)", err, held)

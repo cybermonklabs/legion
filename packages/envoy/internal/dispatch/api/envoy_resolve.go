@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -405,50 +406,27 @@ type takeoverRetry struct {
 	// window is how long after first a try may still start: listenerTakeoverWindow, or the
 	// server's Deps.ListenerTakeoverWindow when set.
 	window time.Duration
+	// target is the route the sender tries, which each retry's log line names (again), on log, the
+	// server's logger.
+	target string
+	log    *slog.Logger
+	// waits is how many waits the sender has made, and planned their sum: the moment, from first,
+	// at which the schedule put its latest try, however long its tries took.
+	waits   int
+	planned time.Duration
 }
 
-// newTakeoverRetry starts the pacing of a sender about to make its first try, in this server's
-// take-over window and on this server's clock.
-func (s *server) newTakeoverRetry() takeoverRetry {
+// newTakeoverRetry starts the pacing of a sender about to make its first try at target, in this
+// server's take-over window, on this server's clock and logger.
+func (s *server) newTakeoverRetry(target string) takeoverRetry {
 	return takeoverRetry{
 		clock:   s.clock(),
 		first:   s.clock().Now(),
 		backoff: takeoverBackoff.Next(0),
 		window:  cmp.Or(s.deps.ListenerTakeoverWindow, listenerTakeoverWindow),
+		target:  target,
+		log:     s.log(),
 	}
-}
-
-// TakeoverTryOffsets is the schedule a sender plans its tries at a listener being replaced on, in
-// the window every deployment runs (listenerTakeoverWindow): after n waits, a sender's next try is
-// planned at the n-th offset from its first try, the first try's zero first. It runs the senders'
-// own loop (takeoverRetry.retry) on a clock that each wait moves at once, so no try takes any time
-// and each stands where the loop planned it. It is read only, for a test outside this package
-// that maps a try to its planned moment rather than copying the schedule.
-func TakeoverTryOffsets() []time.Duration {
-	planning := &planningClock{Clock: clock.Real()}
-	takeover := (&server{deps: Deps{Clock: planning}}).newTakeoverRetry()
-	var offsets []time.Duration
-	// A try that holds nothing has nothing to renew, so retry answers no error.
-	_ = takeover.retry(context.Background(), func() string {
-		offsets = append(offsets, planning.Now().Sub(takeover.first))
-		return listenerUnreachablePrefix + "the schedule is being read"
-	}, nil)
-	return offsets
-}
-
-// planningClock is the clock TakeoverTryOffsets reads the schedule on: a wait (Sleep) moves its
-// time on by the wait at once. takeoverRetry reads only Now and Sleep; the rest is the real
-// clock's.
-type planningClock struct {
-	clock.Clock
-	now time.Time
-}
-
-func (c *planningClock) Now() time.Time { return c.now }
-
-func (c *planningClock) Sleep(_ context.Context, d time.Duration) error {
-	c.now = c.now.Add(d)
-	return nil
 }
 
 // retry is the one take-over loop every sender runs: it makes a try, and while again allows
@@ -493,7 +471,7 @@ func (r *takeoverRetry) retry(ctx context.Context, try func() string, renew func
 func (s *server) resolveThroughTakeover(
 	ctx context.Context, target, delivery string, wait bool,
 ) (ResolvedMention, takeoverRetry) {
-	takeover := s.newTakeoverRetry()
+	takeover := s.newTakeoverRetry(target)
 	var resolved ResolvedMention
 	resolve := func() string {
 		resolved = s.resolveMentionTarget(ctx, target, delivery, s.commentLookupBound(target))
@@ -527,6 +505,10 @@ func (s *server) commentLookupBound(target string) time.Duration {
 // last, so a claim never ages toward the lease model.DeliveryClaimFreeSQL judges while its sender
 // is still trying: the delivery sweep finds nothing to take, and a person's Retry finds the
 // attempt held.
+//
+// Each wait it makes is logged once it ends, with the route tried, how many waits the sender has
+// made and the moment the schedule put the try that follows, from the first try: an operator reads
+// a take-over's tries from the log, and a test reads which planned try a listener answered.
 func (r *takeoverRetry) again(ctx context.Context, failure string) bool {
 	if !retryableDeliveryFailure(failure) || r.clock.Now().Sub(r.first)+r.backoff > r.window {
 		return false
@@ -534,6 +516,10 @@ func (r *takeoverRetry) again(ctx context.Context, failure string) bool {
 	if r.clock.Sleep(ctx, r.backoff) != nil {
 		return false
 	}
+	r.waits++
+	r.planned += r.backoff
+	r.log.Info("dispatch: a sender tries again through a listener take-over",
+		"target", r.target, "try", r.waits, "planned", r.planned)
 	r.backoff = takeoverBackoff.Next(r.backoff)
 	return true
 }
