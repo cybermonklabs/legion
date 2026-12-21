@@ -178,11 +178,15 @@ function addLayoutSheet({ id, sheet }: { id: string; sheet: string }): void {
  *  not a layout reading's (`expectDrawnInPinnedFaces`). The faces are asked for together, since
  *  no load waits on another, and each that did not load is named in `PINNED_FACES`' order. */
 async function expectPinnedFacesLoaded(page: Page): Promise<void> {
-  // One read is enough: the page awaits each face's own load before it answers, and the
-  // verdict below is the original assertion.
+  // One read is enough: the page awaits each face's own load before it answers.
   const { unloaded, diagnostics } = await page.evaluate(
     async ({ faces, sheetId }) => {
-      type ReturnedFaceDiagnostic = { family?: string; weight?: string; status?: string };
+      type ReturnedFaceDiagnostic = {
+        family?: string;
+        weight?: string;
+        statusBeforeLoad?: string;
+        status?: string;
+      };
       type LoadDiagnostic = {
         family: string;
         weight: number;
@@ -202,6 +206,7 @@ async function expectPinnedFacesLoaded(page: Page): Promise<void> {
         family: string,
         weight: number,
         returned: FontFace[] | undefined,
+        statuses: { before: string[]; after: string[] },
         rejection: unknown
       ): LoadDiagnostic => {
         // Each diagnostic read follows the verdict and cannot prevent another field's read.
@@ -221,16 +226,16 @@ async function expectPinnedFacesLoaded(page: Page): Promise<void> {
             diagnostic.returnedLength = returned.length;
           } catch {}
           try {
-            for (const face of returned) {
-              const returnedFace: ReturnedFaceDiagnostic = {};
+            for (const [index, face] of returned.entries()) {
+              const returnedFace: ReturnedFaceDiagnostic = {
+                statusBeforeLoad: statuses.before[index],
+                status: statuses.after[index],
+              };
               try {
                 returnedFace.family = face.family;
               } catch {}
               try {
                 returnedFace.weight = face.weight;
-              } catch {}
-              try {
-                returnedFace.status = face.status;
               } catch {}
               diagnostic.returnedFaces.push(returnedFace);
             }
@@ -291,17 +296,30 @@ async function expectPinnedFacesLoaded(page: Page): Promise<void> {
           let missing: string | null = null;
           let returned: FontFace[] | undefined;
           let rejection: unknown;
+          const statuses = { before: [] as string[], after: [] as string[] };
           try {
             const loaded = await document.fonts.load(`${weight} 16px ${JSON.stringify(family)}`);
-            if (loaded.length === 0 || loaded.some((face) => face.status !== "loaded")) {
+            returned = loaded;
+            // WebKit rebuilds its `@font-face` set when the page's styles change, and each
+            // FontFace it returned then holds a new, unloaded face in place of the one that loaded.
+            // Asking each face to load again settles the new one at once from its file: `loaded`
+            // where the file has loaded, `loading` where it has not. So the statuses are read in
+            // the same step as that ask: an `await` between them lets a style change rebuild the
+            // set again.
+            statuses.before = loaded.map((face) => face.status);
+            for (const face of loaded) face.load().catch(() => {});
+            statuses.after = loaded.map((face) => face.status);
+            if (loaded.length === 0 || statuses.after.some((status) => status !== "loaded")) {
               missing = `${family} ${weight}`;
             }
-            returned = loaded;
           } catch (error) {
             missing = `${family} ${weight} (load rejected)`;
             rejection = error;
           }
-          return { missing, diagnostic: diagnose(family, weight, returned, rejection) };
+          return {
+            missing,
+            diagnostic: diagnose(family, weight, returned, statuses, rejection),
+          };
         })
       );
       const missing: string[] = [];
