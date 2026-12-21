@@ -164,6 +164,8 @@ func TestEveryBucketRowNamesItsOwnerWriterRuleTTLsAndLimit(t *testing.T) {
 		"envoy_last_seen":          {"INFRA-557", 4*time.Hour + 15*time.Minute, 64 * mib, false},
 		"envoy_session_consumers":  {"INFRA-4015", 0, 64 * mib, true},
 		"envoy_private_projects":   {"INFRA-3862", 0, 361 * mib, false},
+		"envoy_fanout":             {"INFRA-8633", 0, 64 * mib, true},
+		"envoy_fanout_liveness":    {"INFRA-8633", 10 * time.Second, 64 * mib, false},
 	}
 	if week != bus.CIStateBucketMaxAge || month != bus.KnownSessionBucketMaxAge {
 		t.Fatalf("internal/bus's bucket ages moved: %s and %s", bus.CIStateBucketMaxAge, bus.KnownSessionBucketMaxAge)

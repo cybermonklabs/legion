@@ -140,11 +140,11 @@ const (
 // Version is the version of the table's rules, which every store's rendered configuration carries
 // under VersionMetadataKey. Each change of a row takes a new version and a new pinned rendering,
 // testdata/version-<Version>.json (TestTheTopologyEqualsItsVersionsPinnedRendering).
-const Version = "4"
+const Version = "5"
 
 // StreamGeneration is 1000 plus Version, stamped on Stream under StreamGenerationMetadataKey.
 // This range is above the retired owning builds' generations, so they leave the stream unchanged.
-const StreamGeneration = "1004"
+const StreamGeneration = "1005"
 
 // The metadata keys the table stamps on every store's rendered configuration (Config).
 const (
@@ -455,11 +455,11 @@ func Declared() []Store { return DeclaredFor(DefaultInputs()) }
 
 // DeclaredFor is the table for inputs, each unset input at its default, in its owners' order:
 // INFRA-7052's rows (rows_infra-7052.go), then INFRA-7053's, INFRA-7051's, INFRA-7056's,
-// INFRA-557's, INFRA-4015's and INFRA-3862's, each file's rows in its own order. Every row is on
-// file storage at the copies its owner declares, Replicas, and where inputs name another count
-// every store and each declared consumer takes that count instead (setReplicas). Its rendered
-// configuration carries Version and the inputs' digest (Config), which names any count but the
-// table's own. Each call returns fresh values, so a caller may change its copy.
+// INFRA-557's, INFRA-4015's, INFRA-3862's and INFRA-8633's, each file's rows in its own order.
+// Every row is on file storage at the copies its owner declares, Replicas, and where inputs name
+// another count every store and each declared consumer takes that count instead (setReplicas). Its
+// rendered configuration carries Version and the inputs' digest (Config), which names any count but
+// the table's own. Each call returns fresh values, so a caller may change its copy.
 func DeclaredFor(inputs Inputs) []Store {
 	inputs = inputs.resolved()
 	digest := InputsDigest(inputs)
@@ -471,6 +471,7 @@ func DeclaredFor(inputs Inputs) []Store {
 		rowsINFRA557(),
 		rowsINFRA4015(),
 		rowsINFRA3862(),
+		rowsINFRA8633(),
 	)
 	for i := range stores {
 		if inputs.Replicas != Replicas {
