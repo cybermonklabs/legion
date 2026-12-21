@@ -1488,3 +1488,5 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	s.publish(r.Context(), *reviewEvent)
 	WriteJSON(w, http.StatusCreated, review)
 }
+
+// PLANTED CONTROL (INFRA-7859 tester): a source change the action comparison must see.
