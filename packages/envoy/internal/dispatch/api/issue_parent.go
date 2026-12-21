@@ -462,18 +462,14 @@ var issueLockChainSQL = `select i.parent_key, i.closed_at is not null,
 	from issues i where i.key = $1`
 
 // sameProjectAncestorsTerm is the chain above the issue whose parent's key is parent, parent first,
-// cut where it leaves project, as an array: the issues whose labels and role holders decide a
-// child's status authority (issueChainSQL walks the same issues).
+// cut where it leaves project, as an array: issueChainSQL's walk, which decides a child's status
+// authority, seeded at the parent.
 func sameProjectAncestorsTerm(parent, project string) string {
-	return `(with recursive ancestors as (
-			select p.key, p.parent_key, 1 as depth
-			from issues p where p.key = ` + parent + ` and p.project_key = ` + project + `
-			union
-			select n.key, n.parent_key, a.depth + 1
-			from issues n join ancestors a on n.key = a.parent_key
-			where n.project_key = ` + project + ` and a.depth < ` + parentDepthCapSQL + `
-		)
-		select coalesce(array_agg(key order by depth), '{}') from ancestors)`
+	return `(with recursive ` + issueChainSQL(`
+			select p.key, p.parent_key, p.labels, p.project_key, 1 as depth
+			from issues p where p.key = `+parent+` and p.project_key = `+project+`
+		`) + `
+		select coalesce(array_agg(key order by depth), '{}') from chain)`
 }
 
 func readLockChain(ctx context.Context, q queryer, key string, authorityChain bool) (*string, bool, []string, error) {
