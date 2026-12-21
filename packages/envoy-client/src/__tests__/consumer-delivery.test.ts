@@ -257,23 +257,20 @@ test.each([
   undefined,
   "_INBOX.relay.ses_other.first.BCDEFGHIJKLMNOPQRSTUVWXYZA",
   `${CLAIM_PREFIX}.first.ABCDEFGHIJKLMNOPQRSTUVWXYZ`,
-])(
-  "does not claim first handling with proof subject %s",
-  (firstHandlingReply) => {
-    const { delivery, replies, state } = setup();
-    const reply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
-    let offered = false;
-    state.deliver = (frame) => {
-      offered = frame.claimFirstHandling !== undefined;
-      frame.done();
-    };
-    delivery.receive(
-      relay({ seq: 1, reply, firstHandlingEpoch: delivery.epoch().id, firstHandlingReply })
-    );
-    expect(offered).toBe(false);
-    expect(repliesTo(replies, reply)).toEqual(["received", "done"]);
-  }
-);
+])("does not claim first handling with proof subject %s", (firstHandlingReply) => {
+  const { delivery, replies, state } = setup();
+  const reply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  let offered = false;
+  state.deliver = (frame) => {
+    offered = frame.claimFirstHandling !== undefined;
+    frame.done();
+  };
+  delivery.receive(
+    relay({ seq: 1, reply, firstHandlingEpoch: delivery.epoch().id, firstHandlingReply })
+  );
+  expect(offered).toBe(false);
+  expect(repliesTo(replies, reply)).toEqual(["received", "done"]);
+});
 
 test("a queued frame keeps one proof when its acknowledgement is replaced", async () => {
   const { delivery, handed, replies, state, settled } = setup();
@@ -294,9 +291,7 @@ test("a queued frame keeps one proof when its acknowledgement is replaced", asyn
   delivery.receive(relay({ seq: 2, reply: nextReply, ...proof, delivered: 2 }));
   delivery.receive(relay({ seq: 2, reply: firstReply, ...proof }));
   const mismatchedReply = `${CLAIM_PREFIX}.${CLAIM_TOKEN}.DEFGHIJKLMNOPQRSTUVWXYZABC`;
-  delivery.receive(
-    relay({ seq: 2, reply: mismatchedReply, ...proof, storedAt: T0 + 2 * MINUTE })
-  );
+  delivery.receive(relay({ seq: 2, reply: mismatchedReply, ...proof, storedAt: T0 + 2 * MINUTE }));
   expect(seqs(handed)).toEqual([1]);
   resolve();
   await settled();
