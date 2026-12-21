@@ -1,6 +1,24 @@
 import type { BrokerEnvironment } from "@legion/cipher-client/environment";
+import {
+  RegistrationPendingError,
+  TradeRetryingError,
+  TradeUnansweredError,
+} from "@legion/cipher-client/token-errors";
 import type { RequestCredential } from "../src/bearer";
 import { brokerCredential } from "../src/broker-credential";
+
+/**
+ * Whether the broker could give no token for now while its trade goes on (cipher-client's own
+ * words for each: no answer, a refused connection, a 5xx, a pod session not registered yet): the
+ * front door is then out of reach as surely as a refused connection. A final refusal is not one.
+ */
+function isTradeGoingOn(error: unknown): boolean {
+  return (
+    error instanceof TradeRetryingError ||
+    error instanceof RegistrationPendingError ||
+    error instanceof TradeUnansweredError
+  );
+}
 
 export class FrontDoorError extends Error {
   constructor(
@@ -44,7 +62,13 @@ export class FrontDoorClient {
   /** One call; `signal` ends it, request and answer, as a transport failure. */
   async post<T>(op: string, body: BodyInit, contentType: string, signal?: AbortSignal): Promise<T> {
     const url = `${this.#baseUrl}/v1/${op}`;
-    const credentialHeaders = await this.#credential.headers("POST", url);
+    let credentialHeaders: Awaited<ReturnType<RequestCredential["headers"]>>;
+    try {
+      credentialHeaders = await this.#credential.headers("POST", url);
+    } catch (error) {
+      if (isTradeGoingOn(error)) throw new FrontDoorTransportError(error);
+      throw error;
+    }
     let response: Response;
     try {
       response = await fetch(url, {

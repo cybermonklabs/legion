@@ -779,6 +779,94 @@ describe("omp-session-import", () => {
     });
   });
 
+  // A 502 or 504 comes from the load balancer in front of the front door, which may have passed the
+  // whole request on to a store that committed it.
+  test("a 502 or 504 to the first import is an unknown outcome, not a refusal", async () => {
+    for (const status of [502, 504]) {
+      const broker = stubBroker(600);
+      const door = frontDoor(broker, servers, async (request) => {
+        await request.arrayBuffer();
+        return new Response("gateway", { status });
+      });
+      const file = join(tempDir(), "kept.jsonl");
+      writeFileSync(file, "kept", "utf8");
+      const result = await runImport(
+        { url: door.url, files: [{ path: "/sessions/kept.jsonl", file, mtimeMs: 42 }] },
+        broker.url
+      );
+      expect(result.code).not.toBe(0);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain(`HTTP_${status}`);
+      expect(result.stderr).toContain("import outcome unknown");
+    }
+  });
+
+  test("after a proof round, a 502 on an upload and a 504 on the import are unknown, not refused", async () => {
+    const hash = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+    const [a, b] = [Buffer.from("image a"), Buffer.from("image b")];
+    const run = async (
+      answer: (op: string, blob: string | undefined, imports: number) => Response
+    ) => {
+      const broker = stubBroker(600);
+      const directory = tempDir();
+      const blobsDir = join(directory, "blobs");
+      mkdirSync(blobsDir);
+      for (const data of [a, b]) writeFileSync(join(blobsDir, hash(data)), data);
+      const file = join(directory, "images.jsonl");
+      writeFileSync(file, `{"images":["blob:sha256:${hash(a)}","blob:sha256:${hash(b)}"]}\n`);
+      let imports = 0;
+      const door = frontDoor(broker, servers, async (request) => {
+        const op = new URL(request.url).pathname.slice("/v1/".length);
+        const body = Buffer.from(await request.arrayBuffer());
+        if (op === "import") imports++;
+        const blob =
+          op === "blob-store"
+            ? (JSON.parse(body.toString("utf8")).blobs as { hash: string }[])[0]?.hash
+            : undefined;
+        return answer(op, blob, imports);
+      });
+      return runImport(
+        { url: door.url, blobsDir, files: [{ path: "/sessions/images.jsonl", file, mtimeMs: 42 }] },
+        broker.url
+      );
+    };
+    const proof = () =>
+      Response.json(
+        { code: "BLOB_PROOF_REQUIRED", message: "prove", hashes: [hash(a), hash(b)] },
+        { status: 409 }
+      );
+    const upload = await run((op, blob) =>
+      op === "import"
+        ? proof()
+        : blob === hash(a)
+          ? Response.json({})
+          : new Response("x", { status: 502 })
+    );
+    expect(upload.code).not.toBe(0);
+    expect(JSON.parse(upload.stdout)).toMatchObject({
+      code: "PARTIAL",
+      storedImages: [hash(a)],
+      unknownImages: [hash(b)],
+      lastImport: "not sent",
+    });
+    const later = await run((op, _blob, imports) =>
+      op === "blob-store"
+        ? Response.json({})
+        : imports === 1
+          ? proof()
+          : new Response("x", { status: 504 })
+    );
+    expect(later.code).not.toBe(0);
+    const partial = JSON.parse(later.stdout);
+    expect(partial).toMatchObject({
+      code: "PARTIAL",
+      storedImages: [hash(a), hash(b)],
+      unknownImages: [],
+      lastImport: "unknown",
+    });
+    expect(partial.refusalCode).toBeUndefined();
+  });
+
   test("an image in blobsDir over the store's 32 MiB limit is named on stderr and never sent", async () => {
     const directory = tempDir();
     const big = Buffer.alloc(32 * 1024 * 1024 + 1, 7);

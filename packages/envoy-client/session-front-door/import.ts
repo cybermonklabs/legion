@@ -163,13 +163,24 @@ async function prove(
       await client.json("blob-store", { blobs: [{ hash, data: data.toString("base64") }] });
       progress.storedImages.push(hash);
     } catch (error) {
-      if (!(error instanceof FrontDoorError)) progress.unknownImages.push(hash);
+      if (answerLost(error)) progress.unknownImages.push(hash);
       if (!(error instanceof FrontDoorError) || error.status !== 413) throw error;
       process.stderr.write(`omp-session-import: ${tooLargeNotice(hash, data.byteLength)}\n`);
       unproven.push(hash);
     }
   }
   return unproven;
+}
+
+/**
+ * Whether a request may have reached the store with its answer lost: no answer at all, or a 502 or
+ * 504 from the load balancer in front of the front door, which may have passed the whole request
+ * on to a store that committed it. A call that failed for want of a token was never sent, but is
+ * counted here too: unknown says only that the store may hold it.
+ */
+function answerLost(error: unknown): boolean {
+  if (error instanceof FrontDoorTransportError) return true;
+  return error instanceof FrontDoorError && (error.status === 502 || error.status === 504);
 }
 
 /** The hashes a BLOB_PROOF_REQUIRED refusal names, or none when `error` is any other or names anything but hashes. */
@@ -213,7 +224,7 @@ async function run(): Promise<void> {
 function partial(error: unknown, message: string) {
   const lastImport = !progress.importStarted
     ? "not sent"
-    : error instanceof FrontDoorError
+    : error instanceof FrontDoorError && !answerLost(error)
       ? "refused"
       : "unknown";
   return {
@@ -241,7 +252,7 @@ try {
     process.stdout.write(`${JSON.stringify(partial(error, message))}\n`);
     process.stderr.write(`omp-session-import: ${message}; an earlier round reached the store\n`);
   } else {
-    const outcome = error instanceof FrontDoorTransportError ? "; import outcome unknown" : "";
+    const outcome = answerLost(error) ? "; import outcome unknown" : "";
     process.stderr.write(`omp-session-import: ${message}${outcome}\n`);
   }
   process.exitCode = 1;

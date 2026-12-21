@@ -38,8 +38,9 @@ Each file has a destination `path`, a local `file`, `mtimeMs` in whole milliseco
 store's JSON answer on standard output. Every failure exits non-zero. A failure before any byte
 of the request is sent (a manifest it cannot read, a file it cannot open, no broker identity, a
 trade the broker refused) prints `{"code": "NOT_SENT", "message": ...}` on standard output: the
-store holds nothing of it. A refusal from the store names its code on standard error, and a
-transport failure after the request started reports that the import outcome is unknown.
+store holds nothing of it. A refusal from the store names its code on standard error. A transport
+failure after the request started, or a 502 or 504 (the load balancer in front of the store may
+have passed the whole request on), reports on standard error that the import outcome is unknown.
 
 When the files name images the store asks proof of holding, the command sends each image it finds
 in the manifest's optional `blobsDir` (Oh My Pi's blob store on the box), then sends the import
@@ -48,8 +49,9 @@ the images it could not prove. An image larger than the store takes is named wit
 standard error. A failure after such a round reached the store prints `{"code": "PARTIAL", ...}`
 on standard output with what the store is known to hold: `refusedImports` (requests the store
 refused whole, each storing no session file), `storedImages` (images it answered it holds),
-`unknownImages` (uploads that ended with no answer), and `lastImport`: `not sent`, `refused` (with
-its `refusalCode`), or `unknown` (the last request started and ended with no answer).
+`unknownImages` (uploads that ended with no answer, or a 502 or 504), and `lastImport`: `not sent`,
+`refused` (with its `refusalCode`), or `unknown` (the last request started and ended with no answer,
+or a 502 or 504).
 
 ## Envoy messaging
 

@@ -359,12 +359,47 @@ class FrontDoorBackend {
   }
 }
 
+/** Every function of omp's host this module calls, by its path in the host. */
+const HOST_FUNCTIONS = [
+  "IndexedSessionStorage",
+  "SessionWriteConflictError",
+  "SessionLeaseLostError",
+  "enoent",
+  "eexist",
+  "sessionLeaseId",
+  "sessionHeaderIdInPrefix",
+  "localBlob",
+  "warnUser",
+  "storeUnavailable",
+  "logger.warn",
+  "postmortem.register",
+] as const;
+
+/** The members of `host` this module uses that it lacks, by their paths. */
+function missingHostMembers(host: unknown): string[] {
+  const at = (path: string) =>
+    path
+      .split(".")
+      .reduce<unknown>((value, key) => (value as Record<string, unknown> | undefined)?.[key], host);
+  const missing: string[] = HOST_FUNCTIONS.filter((path) => typeof at(path) !== "function");
+  if (typeof at("env") !== "object" || at("env") === null) missing.unshift("env");
+  return missing;
+}
+
 /**
  * omp's storage module: an IndexedSessionStorage over the front door, which claims the sessions it
  * writes and keeps their blobs as the release's SQL store does. `options.lease` sets the lease
  * timings, as the SQL store's own option does; omp passes none.
  */
 export default async function createStorage(host: Host, options: { lease?: LeaseTimings } = {}) {
+  // Checked before anything runs, so an omp whose loading hands over less fails at start, naming
+  // what it lacks, rather than with a TypeError at the first outage.
+  const missing = missingHostMembers(host);
+  if (missing.length > 0) {
+    throw new Error(
+      `omp's session storage host lacks ${missing.join(", ")}, which the session front door's storage uses; run an omp whose module loading hands ${missing.length === 1 ? "it" : "them"} over`
+    );
+  }
   const backend = new FrontDoorBackend(host, options.lease ?? LEASE_TIMINGS);
   const { leases, blobs } = backend;
   class FrontDoorSessionStorage extends host.IndexedSessionStorage {

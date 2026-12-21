@@ -495,6 +495,82 @@ describe("front-door backend", () => {
     expect(((down as Error).cause as Error).message).toStartWith("TRANSPORT_ERROR");
   });
 
+  test("a secrets broker that cannot be reached is omp's store outage, and a final refusal is not", async () => {
+    let doorCalls = 0;
+    const broker = stubBroker(3600);
+    const door = frontDoor(broker, servers, async (request) => {
+      doorCalls++;
+      await request.arrayBuffer();
+      return Response.json({ entries: [] });
+    });
+    const createStorage = await loadProvider();
+    // A broker that is gone: its port refuses connections, so no token can be traded.
+    const gone = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+    const gonePort = gone.port;
+    gone.stop(true);
+    const down = await createStorage(
+      testHost({
+        ...podEnvironment(`http://127.0.0.1:${gonePort}`),
+        OMP_SESSION_FRONT_DOOR_URL: door.url,
+      })
+    );
+    const outage = await down.writeFull("/s", "x\n", 10).catch((error: unknown) => error);
+    expect(outage).toMatchObject({ code: "ERR_SESSION_STORE_UNAVAILABLE" });
+    const transport = (outage as Error).cause as Error;
+    expect(transport.message).toStartWith("TRANSPORT_ERROR");
+    expect((transport.cause as Error).name).toBe("TradeRetryingError");
+
+    // A broker that refuses the identity for good is no outage: no later trade cures it.
+    const refusing = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        await request.arrayBuffer();
+        return Response.json(
+          {
+            error: "invalid_grant",
+            error_description: "no entry lists the account this token names",
+          },
+          { status: 400 }
+        );
+      },
+    });
+    servers.push(refusing);
+    const refused = await createStorage(
+      testHost({
+        ...podEnvironment(`http://127.0.0.1:${refusing.port}`),
+        OMP_SESSION_FRONT_DOOR_URL: door.url,
+      })
+    );
+    const final = await refused.writeFull("/s", "x\n", 10).catch((error: unknown) => error);
+    expect(final).toBeInstanceOf(Error);
+    expect(final).not.toMatchObject({ code: "ERR_SESSION_STORE_UNAVAILABLE" });
+    expect(doorCalls).toBe(0);
+  });
+
+  test("refuses a host that lacks a member it uses, naming it, before it trades or calls", async () => {
+    const broker = stubBroker(3600);
+    let doorCalls = 0;
+    const door = frontDoor(broker, servers, async (request) => {
+      doorCalls++;
+      await request.arrayBuffer();
+      return Response.json({ entries: [] });
+    });
+    const createStorage = await loadProvider();
+    const env = { ...podEnvironment(broker.url), OMP_SESSION_FRONT_DOOR_URL: door.url };
+    // The upstream-bound build of omp's module loading hands over no storeUnavailable.
+    const { storeUnavailable: _, ...older } = testHost(env);
+    await expect(createStorage(older as ReturnType<typeof testHost>)).rejects.toThrow(
+      /storeUnavailable/
+    );
+    const noWarn = { ...testHost(env), logger: {} };
+    await expect(createStorage(noWarn as ReturnType<typeof testHost>)).rejects.toThrow(
+      /logger\.warn/
+    );
+    expect(broker.state.trades).toBe(0);
+    expect(doorCalls).toBe(0);
+  });
+
   test("refuses a redirect, and sends nothing where it points", async () => {
     let elsewhere = 0;
     const other = Bun.serve({
