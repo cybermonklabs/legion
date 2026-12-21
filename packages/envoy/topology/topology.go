@@ -399,7 +399,7 @@ func Declared() []Store {
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   WebhookRedeliveryBucket,
 				History:  1,
-				TTL:      72 * time.Hour,
+				TTL:      48 * time.Hour,
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
