@@ -366,6 +366,7 @@ test.each([
   "an open %s decision names its urgency in the block header and hosts the shared ask card, which names who asked",
   async (urgency, label) => {
     const card = renderCard({ ask: askedThreeMinutesAgo({ urgency }), node: askNode({ urgency }) });
+    const writeText = spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     try {
       const head = card.section.querySelector<HTMLElement>("[data-ask-card-head]");
       expect(head).not.toBeNull();
@@ -378,6 +379,7 @@ test.each([
       ).toBeDefined();
       expect(head?.querySelector("[data-ask-head-urgency]")).toHaveTextContent(label);
       expect(card.header.getByText("Decision")).toBeDefined();
+      expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
       expect(card.section.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
       const hosted = card.footer.getByRole("article", { name: `Urgency: ${label}` });
       expect(hosted.dataset.testid).toBe("ask-ask-1");
@@ -401,10 +403,16 @@ test.each([
       ).toBeTruthy();
       expect(card.section.querySelectorAll("[data-proof-block-content]")).toHaveLength(1);
       expect(within(hosted).queryByText("Should we ship?")).not.toBeInTheDocument();
-      await card.user.click(await card.header.findByRole("button", { name: /^More for / }));
-      expect(card.header.getByRole("button", { name: /^Copy reference / })).toBeDefined();
+      expect(within(card.section).getAllByText("Should we ship?")).toHaveLength(1);
       expect(card.section.querySelectorAll("[data-ask-more]")).toHaveLength(1);
+      expect(card.section.querySelectorAll('[aria-label^="Copy reference"]')).toHaveLength(1);
+      await card.user.click(await card.header.findByRole("button", { name: /^More for / }));
+      const reference = "dispatch://CORE-1/ask/ask-1";
+      const copy = card.header.getByRole("menuitem", { name: `Copy reference ${reference}` });
+      await card.user.click(copy);
+      await waitFor(() => expect(writeText.mock.calls).toEqual([[reference]]));
     } finally {
+      writeText.mockRestore();
       card.unmount();
     }
   }
@@ -442,7 +450,7 @@ test.each([false, true])(
         ["Copy session title Release planner", "Release planner"],
         ["Copy tmux target dev:4.7", "dev:4.7"],
       ] as const) {
-        await card.user.click(card.header.getByRole("button", { name }));
+        await card.user.click(card.header.getByRole("menuitem", { name }));
         await waitFor(() => expect(copied.at(-1)).toBe(value));
       }
     } finally {
@@ -1077,8 +1085,12 @@ test("an answered decision hosts the shared record: who answered and when, the c
     expect(card.section.querySelector("form")).toBeNull();
     expect(card.section.querySelector("[data-dispatch-ask-answered]")).toBeNull();
     const record = card.section.querySelector<HTMLElement>("[data-ask-record]");
-    expect(record).not.toBeNull();
+    if (record === null) throw new Error("the answered block has no record");
     expect(record).toHaveTextContent("Answered by bob");
+    expect(record.querySelector("time")?.dateTime).toBe(answeredAsk.answer?.at);
+    expect(card.section.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
+    expect(card.section.querySelectorAll("[data-ask-record-row]")).toHaveLength(1);
+    expect(within(card.section).getAllByText("Should we ship?")).toHaveLength(1);
     await waitFor(() =>
       expect(card.recordRows()).toEqual([
         ["true", "✓ShipRelease it"],
@@ -1086,16 +1098,22 @@ test("an answered decision hosts the shared record: who answered and when, the c
       ])
     );
     await waitFor(() =>
-      expect(within(record as HTMLElement).getByText("Ship it after the fix lands.")).toBeDefined()
+      expect(within(record).getByText("Ship it after the fix lands.")).toBeDefined()
     );
     expect(await card.footer.findByText("Ship where?")).toBeDefined();
     expect(card.section.querySelectorAll("[data-ask-card-head]")).toHaveLength(1);
-    expect(card.section.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
     expect(card.section.querySelector("[data-ask-block-byline] [data-ask-byline]")).not.toBeNull();
     expect(card.header.getByText("Answered")).toBeDefined();
-    await card.user.click(await card.header.findByRole("button", { name: /^More for / }));
-    expect(card.header.getByRole("button", { name: /^Copy reference / })).toBeDefined();
     expect(card.section.querySelectorAll("[data-ask-more]")).toHaveLength(1);
+    await card.user.click(await card.header.findByRole("button", { name: /^More for / }));
+    const askCopy = { name: "Copy reference dispatch://CORE-1/ask/ask-1" };
+    expect(card.header.getByRole("menuitem", askCopy)).toBeInTheDocument();
+    expect(within(card.section).getAllByRole("menuitem", askCopy)).toHaveLength(1);
+    expect(
+      card.footer.getByRole("button", {
+        name: "Copy reference dispatch://CORE-1/comment/comment-11",
+      })
+    ).toBeInTheDocument();
   } finally {
     card.unmount();
   }
@@ -1139,7 +1157,7 @@ test("a reply written in Markdown keeps its paragraphs and list inside the block
 // A live document's resolved decision keeps its thread's reply behind Write a reply, as every
 // collapsed thread under a settled ask does; there is no answer form, and the reply's own form
 // waits for the control.
-test("a resolved decision hosts the shared resolution record, with Write a reply and no form", () => {
+test("a resolved decision hosts the shared resolution record, with Write a reply and no form", async () => {
   const resolved: Ask = {
     ...ask,
     resolution: {
@@ -1154,8 +1172,21 @@ test("a resolved decision hosts the shared resolution record, with Write a reply
   try {
     expect(card.section.querySelector("form")).toBeNull();
     expect(card.header.getByText("Resolved")).toBeDefined();
+    expect(
+      card.section.querySelector("[data-ask-card-head] [data-ask-state='resolved']")
+    ).not.toBeNull();
+    const stateLine = card.footer.getByTestId("ask-ask-1").querySelector("[data-ask-record-row]");
+    expect(stateLine).toHaveTextContent("Resolved by");
+    await waitFor(() => expect(stateLine).toHaveTextContent("No longer needed."));
+    expect(card.section.querySelectorAll("[data-ask-record-row]")).toHaveLength(1);
     expect(card.section.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
     expect(card.section.querySelector("[data-ask-block-byline] [data-ask-byline]")).not.toBeNull();
+    expect(within(card.section).getAllByText("Should we ship?")).toHaveLength(1);
+    await card.user.click(await card.header.findByRole("button", { name: /^More for / }));
+    expect(
+      card.header.getByRole("menuitem", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
+    ).toBeInTheDocument();
+    expect(card.section.querySelectorAll('[aria-label^="Copy reference"]')).toHaveLength(1);
     expect(card.footer.getByRole("button", { name: "Write a reply" })).toBeInTheDocument();
   } finally {
     card.unmount();

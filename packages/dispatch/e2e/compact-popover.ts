@@ -4,9 +4,8 @@
  *  choice under its Clear row; with a finger a press on the choice above Clear is that choice's;
  *  and a choice whose words wrap grows to hold them. The Board draws no Status picker of its own:
  *  its cards stand in their status's column, and its narrowings are chips of its Filters panel.
- *  The rows of `status-marks.stub.e2e.ts` run these readings over the recording of their own
- *  scene, which `seedCompactPopover` adds to, so that the pull-request lane pays one row for each
- *  pointer (its budget, `e2e/__tests__/pull-request-lane.test.ts`). */
+ *  The rows in `status-marks.stub.e2e.ts` run these checks against their own recording.
+ *  `seedCompactPopover` adds the popover's project to that recording's seed. */
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { createIssue, createProject, patchIssue } from "./api";

@@ -58,5 +58,7 @@ describe("package.json's entry points", () => {
     const written = await buildInto(packageDir, "build:dispatch", scratch());
     expect(written.length).toBeGreaterThan(0);
     expect(written.filter((path) => !defaults.includes(path))).toEqual([]);
+    // Playwright imports the web API client with Node's default package conditions.
+    expect(written).toContain("dispatch-api.js");
   }, 60_000);
 });

@@ -9,7 +9,7 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { api } from "../../api/client";
-import type { Artifact, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import type { Artifact, MyReplyThreadRow } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -34,7 +34,6 @@ installInboxApiMocks();
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
-let getIssue: Mock<typeof api.getIssue>;
 let listComments: Mock<typeof api.listComments>;
 
 beforeEach(() => {
@@ -46,17 +45,12 @@ beforeEach(() => {
     unsettled: false,
     version: null,
   });
-  // The pane reads one field of the issue: whether it is closed, which it hands the document.
-  getIssue = spyOn(api, "getIssue").mockResolvedValue({
-    closed_at: null,
-  } as unknown as IssueDetails);
   listComments = spyOn(api, "listComments").mockResolvedValue([]);
 });
 
 afterEach(() => {
   getArtifact.mockRestore();
   getArtifactText.mockRestore();
-  getIssue.mockRestore();
   listComments.mockRestore();
 });
 

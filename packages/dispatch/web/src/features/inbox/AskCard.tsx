@@ -20,7 +20,12 @@ import { dsCardFrame } from "../../theme/classes";
 import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
-import { type AskPalette, type AskTextRenderer, markdownText, type TextMarks } from "../ask-body/ask-text";
+import {
+  type AskPalette,
+  type AskTextRenderer,
+  markdownText,
+  type TextMarks,
+} from "../ask-body/ask-text";
 import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
@@ -57,7 +62,7 @@ export interface AskCardProps {
    *  (`px-3 pt-3 pb-3` against `px-4 pt-4 pb-4`). Nothing else depends on the variant: the
    *  answer box stands in place in both. */
   variant?: "compact" | "full";
-  /** `card` (the default) draws the card: frame, urgency accent, the question, and the link to
+  /** `card` (the default) draws the card: its frame, the question, and the link to
    *  a block ask's document. `block` is the card hosted inside its own decision block
    *  (`features/doc/AskBlockCard.tsx`): the block shell already draws the frame and accent, the
    *  editor shows the question, the block names its kind, and the block is the link's target,
@@ -77,6 +82,10 @@ export interface AskCardProps {
   approvalState?: ReactNode;
   approvalAwaits?: boolean;
   documentPanel?: ReactNode;
+  /** Keep the head but wait to draw answer controls while the document opens. */
+  documentLoading?: boolean;
+  /** An approval reading owns its question, exchange, document and review controls. */
+  documentReading?: { content: ReactNode };
   questionTestId?: string;
   /** The thread read's seam for tests; defaults to the real API. */
   getAskThread?: (id: string) => Promise<AskRead>;
@@ -130,12 +139,14 @@ export function AskCard({
   headIn,
   head = {},
   marks,
-  palette,
+  palette = "main",
   agentNames = "live",
   renderText = markdownText,
   approvalState,
   approvalAwaits,
   documentPanel,
+  documentLoading = false,
+  documentReading,
   questionTestId,
   getAskThread: getThread = getAskThread,
   initialThread,
@@ -166,7 +177,7 @@ export function AskCard({
     initiallyChanging: mode === "change",
     onAnswered,
     onChangeEnd,
-    readThread: nearScreen,
+    readThread: nearScreen && documentReading === undefined && !documentLoading,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
@@ -186,8 +197,9 @@ export function AskCard({
   const row = ask as OwnedAsk & Partial<Pick<InboxRow, "snoozed_until">>;
   const snoozeState = useAskSnoozeState(
     ask.id,
-    head.actions?.snoozes === true && completed === null,
-    row.snoozed_until
+    head.actions?.snoozes === true && completed === null && displayedAsk.state === "open",
+    row.snoozed_until,
+    threadQuery
   );
   const snoozedUntil = snoozeState.state === "ready" ? snoozeState.until : row.snoozed_until;
   const urgency = askUrgency(displayedAsk.urgency);
@@ -348,6 +360,7 @@ export function AskCard({
       approvalState={approvalState}
       bylineIn={bylineIn}
       documentPanel={documentPanel}
+      documentReading={documentReading}
       documentLink={documentLink}
       form={form}
       frame={frame}
@@ -374,7 +387,11 @@ export function AskCard({
       <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
     );
 
-  const content = (
+  const content = documentLoading ? (
+    documentPanel
+  ) : documentReading !== undefined ? (
+    body
+  ) : (
     <>
       {questionReads}
       {body}
@@ -394,6 +411,7 @@ export function AskCard({
         aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
         className={inBlock ? "relative mt-3" : ASK_CARD_FRAME}
         data-ask-card={displayedAsk.id}
+        data-ask-options-pending={documentLoading ? "" : undefined}
         data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
         ref={setArticle}
         tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
@@ -403,14 +421,27 @@ export function AskCard({
             {headIn == null
               ? null
               : createPortal(
-                  <AskFrameHead ask={{ ...ask, ...currentAsk }} head={head} owner={askOwner} reference={reference} snoozeState={snoozeState} />,
+                  <AskFrameHead
+                    ask={{ ...ask, ...currentAsk }}
+                    head={head}
+                    owner={askOwner}
+                    reference={reference}
+                    snoozeState={snoozeState}
+                  />,
                   headIn
                 )}
             {content}
           </>
         ) : (
           <>
-            <AskFrameHead ask={{ ...ask, ...currentAsk }} head={head} owner={askOwner} reference={reference} snoozeState={snoozeState} />
+            <AskFrameHead
+              ask={{ ...ask, ...currentAsk }}
+              key={displayedAsk.id}
+              head={head}
+              owner={askOwner}
+              reference={reference}
+              snoozeState={snoozeState}
+            />
             <div
               className={`px-4 max-md:px-3 [--ask-card-pad:16px] max-md:[--ask-card-pad:12px] ${
                 dense ? "pt-2 pb-3" : variant === "compact" ? "pt-3 pb-3" : "pt-3 pb-4"

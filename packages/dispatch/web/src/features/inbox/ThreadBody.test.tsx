@@ -12,7 +12,6 @@ import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/que
 import type {
   Agent,
   Comment,
-  IssueDetails,
   Message,
   MessageRead,
   MyReplyRow,
@@ -29,6 +28,7 @@ import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { AskCard } from "./AskCard";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
+import { cardIssue } from "./inbox-fixture";
 import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
@@ -145,6 +145,14 @@ function comment(id: string, body: string, overrides: Partial<Comment> = {}): Co
 function renderCard(thread: MyReplyRow): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  if (thread.issue !== undefined) {
+    const issue = issueQuery(thread.issue.key);
+    client.setQueryDefaults(issue.queryKey, { staleTime: Number.POSITIVE_INFINITY });
+    client.setQueryData(issue.queryKey, {
+      ...cardIssue(thread.issue.key),
+      title: thread.issue.title,
+    });
+  }
   const tree: ReactNode = (
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -182,7 +190,7 @@ function readingColumn(): HTMLElement {
 }
 
 test("a thread opened at its first unread message is the page's own move", async () => {
-  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssue", cardIssue("CORE-1"));
   spy("listComments", [
     comment("comment-1", "The retry budget is too small."),
     comment("comment-2", "Agreed.", {
@@ -214,9 +222,7 @@ test("a thread opened at its first unread message is the page's own move", async
   // The reads the Inbox already holds when it opens a thread in the reading pane: the body
   // draws its messages in the commit it mounts in, which is the commit whose effect places the
   // reader at the first unread one.
-  client.setQueryData(issueQuery("CORE-1").queryKey, {
-    closed_at: null,
-  } as unknown as IssueDetails);
+  client.setQueryData(issueQuery("CORE-1").queryKey, cardIssue("CORE-1"));
   client.setQueryData(
     ["comments", "CORE-1"],
     [
@@ -402,7 +408,7 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
   // The thread is read in the commit that mounts its card, which only a loaded engine draws
   // (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
-  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssue", cardIssue("CORE-1"));
   spy("listComments", [
     comment("comment-1", "The retry budget is too small."),
     comment("comment-2", "Agreed.", {
@@ -445,7 +451,7 @@ function turnHeads(body: HTMLElement): string[] {
 // A session's title can start with another issue's key, so each turn names the issue its thread
 // is on, as a link named by the issue's key and then its title, which shows its title on hover.
 test("a comment thread on an issue heads each turn with the author, on, the issue's key and the time", async () => {
-  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssue", cardIssue("CORE-1"));
   spy("listComments", [
     comment("comment-1", "The retry budget is too small."),
     comment("comment-2", "Agreed.", {
@@ -580,6 +586,7 @@ test("an ask's reply in an Inbox thread heads its line with the author, on, the 
 test("the same ask card drawn without what its thread is on names no issue in its reply's head", async () => {
   const { ask, read } = askWithReply();
   spy("getIssueSubscribers", []);
+  spy("getIssue", cardIssue("CORE-1"));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const view = render(
@@ -598,7 +605,7 @@ test("the same ask card drawn without what its thread is on names no issue in it
 // Only a message on an issue takes an edit or a delete (409 NOT_AN_ISSUE_MESSAGE), so the thread
 // is an issue's message conversation: an Agent thread's messages are on no issue.
 test("an inbox thread marks an edited message and reads a deleted one as deleted", async () => {
-  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssue", cardIssue("CORE-1"));
   const onIssue = { issue_key: "CORE-1", target: null };
   spy("listIssueMessages", [
     {
@@ -633,7 +640,7 @@ test("an inbox thread marks an edited message and reads a deleted one as deleted
 // nothing ends, so it draws no Cancel reply. Pressed, that control would do nothing and leave the
 // draft in the field (MentionComposer's `standing`).
 test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () => {
-  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssue", cardIssue("CORE-1"));
   spy("listComments", [comment("comment-1", "The retry budget is too small.")]);
   renderCard(commentRow());
   const thread = await screen.findByTestId("inbox-thread-comment");
@@ -662,7 +669,7 @@ test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () =>
 // saying the comment was deleted and giving no word of it, with Discard my draft, which drops it.
 test("a comment thread whose root is deleted draws no box, and keeps the reply typed there", async () => {
   const user = userEvent.setup();
-  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssue", cardIssue("CORE-1"));
   const listComments = spyOn(api, "listComments").mockResolvedValue([
     comment("comment-1", "The retry budget is too small."),
   ]);
@@ -998,7 +1005,7 @@ test("a selection in an Agent card's turns offers Quote reply and q puts it in t
 // that reply again.
 test("ThreadBody keeps its place for an order given after it opened", async () => {
   const user = userEvent.setup();
-  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssue", cardIssue("CORE-1"));
   const reply = (id: string, body: string, hour: number) =>
     comment(id, body, {
       author: { id: "bob", kind: "user" },

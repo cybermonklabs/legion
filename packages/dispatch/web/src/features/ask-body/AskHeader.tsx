@@ -246,7 +246,16 @@ interface AskHeaderFacts {
 }
 
 function askHeaderFacts(
-  { ask, block, carded = false, framed = false, inBlock = false, marks, owner, showCopy = true }: AskHeaderProps,
+  {
+    ask,
+    block,
+    carded = false,
+    framed = false,
+    inBlock = false,
+    marks,
+    owner,
+    showCopy = true,
+  }: AskHeaderProps,
   asker: AskHeaderAsker | undefined
 ): AskHeaderFacts {
   const reference = ask === undefined ? undefined : itemRoute("ask", ask, owner);
@@ -273,7 +282,7 @@ function askHeaderFacts(
   const notch = ask === undefined ? null : <UrgencyNotch ask={ask} inBlock={inBlock} />;
   // A block reads its own attributes alone, so a later withdrawal never shows on a saved version;
   // every other place reads the ask row, whose resolution names how a resolved ask ended.
-  const resolution = block === undefined ? ask?.resolution : undefined;
+  const resolution = block === undefined || framed ? ask?.resolution : undefined;
   const labelAttributes: Record<string, string> = { "data-ask-state-label": "" };
   // The handle the rows that read how an ask ended have always found its badge by.
   if (state === "resolved" && resolution !== undefined) {
@@ -884,7 +893,7 @@ function RecordAskHeader({
   const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1");
   return (
     <div {...facts.attributes}>
-      {framed ? null : facts.notch}
+      {facts.notch}
       {framed || ask === undefined ? null : (
         <AskAnchorHeader
           ask={ask}
@@ -895,7 +904,9 @@ function RecordAskHeader({
       )}
       {children}
       <div className={`mt-2 flex items-start gap-x-1.5 text-xs ${lineTone}`} data-ask-record-row="">
-        <span className={`min-w-0 [&>[data-ask-state-label]]:mr-1.5 ${framed ? "[&>[data-ask-record-dot]:first-child]:hidden" : ""}`}>
+        <span
+          className={`min-w-0 [&>[data-ask-state-label]]:mr-1.5 ${framed ? "[&>[data-ask-record-dot]:first-child]:hidden" : ""}`}
+        >
           {framed || facts.stateLabel === null ? null : (
             <span
               className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${labelTone}`}

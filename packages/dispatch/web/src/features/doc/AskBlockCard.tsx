@@ -118,6 +118,7 @@ export const AskBlockCard = memo(function AskBlockCard({
               showCopy={false}
               trailing={
                 <>
+                  {ask === undefined ? null : <BlockAskMore ask={ask} owner={owner} />}
                   {answered ? (
                     <span
                       className="@max-ask-block-line:order-2 @max-ask-block-line:basis-full"
@@ -139,7 +140,6 @@ export const AskBlockCard = memo(function AskBlockCard({
                       state={facts.state}
                     />
                   ) : null}
-                  {ask === undefined ? null : <BlockAskMore ask={ask} owner={owner} />}
                 </>
               }
             />

@@ -278,6 +278,27 @@ test("another person signed in from another tab finds none of the drafts the per
   }
 });
 
+test("another person signed in from another tab cannot reuse the previous person's ask mark", async () => {
+  let login = "alice";
+  const app = renderApp({ whoAmI: async () => ({ event_head: "0", kind: "user", login }) });
+  const tab = new BroadcastChannel("dispatch-sign-in");
+  const key = ["ask-thread", "ask-1"] as const;
+  const mark = { kind: "ask", id: "ask-1", snoozed_until: "2099-01-01T00:00:00Z" };
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    app.queryClient.setQueryData(key, { mark });
+    expect(app.queryClient.getQueryData(key)).toEqual({ mark });
+
+    login = "bob";
+    act(() => tab.postMessage("bob"));
+    await screen.findByText(wholeText("Signed in as bob"));
+    expect(app.queryClient.getQueryData(key)).toBeUndefined();
+  } finally {
+    tab.close();
+    app.teardown();
+  }
+});
+
 /** The names of the drafts this tab keeps across a reload, in order. */
 function keptDrafts(): string[] {
   return entryNames(window.sessionStorage, "dispatch.draft:").sort();

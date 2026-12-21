@@ -41,6 +41,7 @@ export function CopyButton({
   failureIn,
   label,
   look = "value",
+  role,
   statusIn,
   value,
   what,
@@ -51,6 +52,7 @@ export function CopyButton({
   failureIn?: Element | null;
   label?: string;
   look?: "design" | "row" | "value";
+  role?: "menuitem";
   statusIn?: Element | null;
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
   what: string;
@@ -59,9 +61,12 @@ export function CopyButton({
   // Inside `NoTooltips` each colour is one of the new issue page's: the control is that page's
   // quiet act, muted words that turn ink and underline under the pointer, and its confirmation
   // is the page's passed green or failed red.
-  const words = look === "row"
-    ? "hover:underline"
-    : tooltips ? `${linkText} ${linkHoverText}` : `${pageMutedText} ${pageRowAct}`;
+  const words =
+    look === "row"
+      ? "hover:underline"
+      : tooltips
+        ? `${linkText} ${linkHoverText}`
+        : `${pageMutedText} ${pageRowAct}`;
   const { copy, reset, status } = useCopyFeedback();
   // Inside `NoTooltips` the clipboard write is the button's own write. From a press until `status`
   // leaves `idle` the copy is out: the button carries `aria-disabled` (never `disabled`, which
@@ -93,7 +98,9 @@ export function CopyButton({
   // keeps its size (`copyIconBoxClassName`).
   const box =
     children === undefined
-      ? look === "design" ? `${dsGhostControl} justify-center` : copyIconBoxClassName
+      ? look === "design"
+        ? `${dsGhostControl} justify-center`
+        : copyIconBoxClassName
       : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 ${look === "row" ? "text-sm" : "px-1 font-mono text-xs"} font-medium select-text`;
   // `data-copy-status` names the state for the rows that read it (`e2e/ask-header-sweep.e2e.ts`).
   // A failure goes to the host's element where it gives one, on a line of its own, so it keeps no
@@ -156,6 +163,7 @@ export function CopyButton({
           copy(text);
           returnFocus(trail.current);
         }}
+        role={role}
         title={tooltips ? name : undefined}
         type="button"
       >

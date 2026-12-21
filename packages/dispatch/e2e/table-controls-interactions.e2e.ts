@@ -44,17 +44,16 @@ import {
   rowControls,
 } from "./filters";
 import { focusHolder } from "./focus";
-import { nextFrames, settledScrollTop } from "./frames";
+import { nextFrames, resizeTo, settledScrollTop } from "./frames";
 import { functionInPage } from "./function-in-page";
-import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger, seedAsk } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import {
   askCard,
   askControls,
   backToList,
-  headControls,
+  cardHead,
   inboxList,
-  inboxPane,
   inboxRow,
   paneScroller,
   readingView,
@@ -69,6 +68,14 @@ import { focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
+import {
+  BESIDE_THE_PAGE,
+  COLUMN_WIDTHS,
+  type ColumnAsk,
+  columnProblems,
+  NAVIGATION_DRAWER,
+  PHONE_SIZE,
+} from "./page-column";
 import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
@@ -1291,6 +1298,96 @@ test("selecting a row moves no row, and the bar that appears is fixed over the l
   }
 });
 
+// The selection bar stands centred on the column of the list it marks, never past it: on the
+// project List and the Inbox that is the page's column, beside the Navigation's column or its
+// collapsed rail from `xl`; below `xl` the Navigation is a drawer over the page, drawn over the
+// bar; in the Inbox drawer it is the drawer, at the window's side over the page.
+// SLOW(>=2s): six issues with asks seeded, and three surfaces read at five widths and a phone's,
+// with the sidebar shown and collapsed, and the navigation drawer opened at two widths.
+test("the selection bar stands centred on the column of the list it marks, clear of the Navigation, its rail and its drawer, on the project List, the Inbox and the Inbox drawer", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const scene = await seedSurfaces();
+  const bar = `[data-control="${CONTROL.selectionBar}"]`;
+  const desktop = (width: number) => ({ height: 900, width });
+  const problems: string[] = [];
+  const onPage: ColumnAsk = {
+    beside: BESIDE_THE_PAGE,
+    centred: true,
+    column: "#main-content",
+    float: bar,
+  };
+  for (const name of ["project List", "Inbox"] as const) {
+    await resizeTo(page, desktop(1440));
+    const surface = await openSurface(page, name, scene);
+    await surface.select?.();
+    for (const sidebar of ["shown", "collapsed"] as const) {
+      if (sidebar === "collapsed") {
+        await resizeTo(page, desktop(1440));
+        await page.getByRole("button", { name: "Hide sidebar" }).click();
+        await expect(page.getByTestId("sidebar-rail")).toBeVisible();
+      }
+      for (const width of COLUMN_WIDTHS) {
+        await resizeTo(page, desktop(width));
+        const beside = sidebar === "shown" ? "Navigation" : "the Navigation's rail";
+        problems.push(
+          ...(await columnProblems(
+            page,
+            `${name} ${width}x900, sidebar ${sidebar}`,
+            onPage,
+            width >= 1280 ? [beside] : []
+          ))
+        );
+      }
+    }
+    await resizeTo(page, PHONE_SIZE);
+    problems.push(...(await columnProblems(page, `${name} 390x844`, onPage)));
+    // The sidebar's preference is the reader's, so the next surface opens with it shown again.
+    await resizeTo(page, desktop(1440));
+    await page.getByRole("button", { name: "Show sidebar" }).click();
+    await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
+  }
+  // The List's bar is fixed over the page at every width, the phone's included, where the drawer
+  // opens over it.
+  const list = await openSurface(page, "project List", scene);
+  await list.select?.();
+  for (const size of [desktop(1024), PHONE_SIZE]) {
+    await resizeTo(page, size);
+    await page.getByRole("button", { name: "Open navigation" }).click();
+    await expect(page.locator(NAVIGATION_DRAWER)).toBeVisible();
+    problems.push(
+      ...(await columnProblems(
+        page,
+        `project List ${size.width}x${size.height}, navigation drawer open`,
+        {
+          column: "#main-content",
+          float: bar,
+          under: { "the navigation drawer": NAVIGATION_DRAWER },
+        },
+        ["the navigation drawer"]
+      ))
+    );
+    await page.keyboard.press("Escape");
+    await expect(page.locator(NAVIGATION_DRAWER)).toHaveCount(0);
+  }
+  await resizeTo(page, desktop(1440));
+  const inDrawer = await openSurface(page, "Inbox drawer", scene);
+  await inDrawer.select?.();
+  const drawerBar: ColumnAsk = {
+    centred: true,
+    column: '[data-testid="inbox-drawer"]',
+    float: `[data-testid="inbox-drawer"] ${bar}`,
+  };
+  for (const size of [...COLUMN_WIDTHS.map(desktop), PHONE_SIZE]) {
+    await resizeTo(page, size);
+    problems.push(
+      ...(await columnProblems(page, `Inbox drawer ${size.width}x${size.height}`, drawerBar))
+    );
+  }
+  expect(problems).toEqual([]);
+});
+
 test("the Inbox selection bar sits 16 px above the viewport bottom on the page and in the drawer", async ({
   page,
 }) => {
@@ -2065,6 +2162,7 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
       await page.keyboard.press("i");
       root = drawer(page);
       await expect(root).toBeVisible();
+      await openDrawerRow(page, withdrawn);
     }
     const card = root.getByTestId(`ask-${withdrawn}`);
     const answer = card.locator("[data-ask-answer]");
@@ -2081,9 +2179,7 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
       .poll(() =>
         page.evaluate((id) => {
           const shown = document.querySelector(`[data-testid="ask-${id}"]`);
-          return (
-            shown === null || shown.querySelector('[data-testid="ask-resolution-badge"]') !== null
-          );
+          return shown === null || shown.querySelector('[data-ask-state="resolved"]') !== null;
         }, withdrawn)
       )
       .toBe(true);
@@ -2651,11 +2747,8 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const [personWord, person] = step === 0 ? ["bo", "bob"] : ["car", "carol"];
   const [repositoryWord, repositoryLeft, repositoryPicked] =
     step === 0 ? ["acme/gadgets", [], /^acme\/gadgets$/] : ["inh", ["Inherit"], /^acme\/widgets$/];
-  // The head of the pane a row opens, for the row picked: the reading column's, or below its
-  // width the reading view's (INFRA-5200), whose head's controls a phone draws under the view's
-  // More (#6159's `PhoneReadingView`), outside the pane, which each list's reach opens there
-  // (`headControls`).
-  const paneHead = inboxPane(page).or(readingView(page).locator("[data-inbox-more-menu]"));
+  // The selected row's card head is inside the pane at every width.
+  const paneHead = cardHead(page);
   // The Inbox's two Snoozes. A row's Snooze is in the head of the pane its row opens.
   const snoozed = seed.snoozes[step] ?? { after: "", bulk: "", row: "" };
   const rowSnooze = listTrigger(paneHead, /^Snooze /);
@@ -2820,7 +2913,6 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
         await navigateInApp(page, "/");
         await expect(inboxRow(page, snoozed.row)).toBeVisible();
         await selectRow(page, snoozed.row);
-        await headControls(page);
       },
       trigger: rowSnooze,
       value: later,
@@ -2863,7 +2955,6 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
         await navigateInApp(page, "/");
         await expect(inboxRow(page, prioritized.ask)).toBeVisible();
         await selectRow(page, prioritized.ask);
-        await headControls(page);
       },
       trigger: inboxPriority,
       value: shown(inboxPriority),
@@ -4930,9 +5021,16 @@ test("Change answer opens the answer form with its first choice whole in the win
       } else {
         await change.click();
       }
-      const form = turn.locator("form").filter({ has: page.getByRole("radio", { name: "Ship" }) });
+      const form = turn.locator(`form[data-ask-answer-form="${ask.id}"]`);
       await expect(form, `${at}: Change answer opened no answer form`).toBeVisible();
-      const ship = form.getByRole("radio", { name: "Ship" });
+      // A framed choice sits outside the form but still submits with it.
+      const ship = turn.getByRole("radio", { name: "Ship" });
+      expect(
+        await ship.evaluate((node) =>
+          (node as HTMLInputElement).form?.getAttribute("data-ask-answer-form")
+        ),
+        `${at}: Ship is not part of the answer form`
+      ).toBe(ask.id);
       const whole = await expect
         .poll(() =>
           ship.evaluate((node) => {
@@ -6305,7 +6403,7 @@ test("at 390 the Inbox selection bar replaces the reading strip and preserves it
   const bar = page.getByRole("toolbar", { name: "Selected rows" });
   const item = (surface: Locator, name: string) =>
     surface.getByRole("button", { exact: true, name });
-  for (const name of ["Next item", "Previous item", "More", "Back to the Inbox list"]) {
+  for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
     const control = item(strip, name);
     // An arrow with no row on its side is disabled, and a disabled control takes no focus.
     const state = await settledState(`${name} in the reading strip`, [
@@ -6319,6 +6417,21 @@ test("at 390 the Inbox selection bar replaces the reading strip and preserves it
     await page.keyboard.press("x");
     await expect(control, `${name} back in the reading strip`).toBeFocused();
   }
+
+  // The item's More lives in the card head, which stays on screen during both swaps.
+  const more = readingView(page)
+    .getByTestId(`ask-${scene.id}`)
+    .locator("[data-ask-card-head] [data-ask-more]");
+  await expect(item(strip, "More")).toHaveCount(0);
+  await more.focus();
+  await page.keyboard.press("x");
+  await expect(bar).toBeVisible();
+  await expect(strip).toHaveCount(0);
+  await expect(more, "the card's More stayed focused when the selection bar opened").toBeFocused();
+  await page.keyboard.press("x");
+  await expect(bar).toHaveCount(0);
+  await expect(strip).toBeVisible();
+  await expect(more, "the card's More stayed focused when the strip returned").toBeFocused();
 
   await strip.getByRole("link", { name: new RegExp(scene.issue) }).focus();
   await page.keyboard.press("x");

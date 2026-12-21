@@ -40,7 +40,7 @@ import (
 // which is read from another item (refs.ReplyBlocks), so every build reads the block of each such
 // row again. The documents its body and that block resolve against (question_document,
 // hydrateCommentReads) are decided from rows beyond the comment's own and from who may see them,
-// and a write of any of those marks the comment too (20261218021151_comment_list_scope_marks), so
+// and a write of any of those marks the comment too (20261221015005_comment_list_scope_marks), so
 // a row no mark names still names the documents its build read. Those are its reader's: where
 // another reader may read them otherwise (refs.CommentScopesReaderBound), the row records whose
 // build made it, and a build for any other reader reads it again (commentListRow.readerBound).
@@ -149,7 +149,7 @@ const commentListStampSQL = `coalesce(w.seq, 0), coalesce(w.xmin, '0'::xid),
 // ALTER TABLE); a trigger's row is written again when it is disabled or enabled, a function's when
 // it is replaced; a restore with --clean makes each of them again. The tables are the comment
 // tables and those a comment's documents are decided from (asks, messages, artifacts and the
-// store's nodes, 20261218021151_comment_list_scope_marks). Each is looked up by its name as the
+// store's nodes, 20261221015005_comment_list_scope_marks). Each is looked up by its name as the
 // statement runs (to_regclass, to_regprocedure), through the search path that resolves the
 // statement's own table names: a '...'::regclass literal is resolved when a statement is prepared,
 // and a statement a connection keeps would go on naming a table a restore dropped.
@@ -388,7 +388,7 @@ func (s *server) buildCommentList(ctx context.Context, who model.Actor, owner ow
 // names, and keeps every other row as kept holds it. The snapshot is what makes the answer one the
 // whole build could have given: a row that no mark past the watermark names had no write after it,
 // of its own rows or of any row its documents are decided from
-// (20261218021151_comment_list_scope_marks), so kept holds it as the snapshot does; such a row
+// (20261221015005_comment_list_scope_marks), so kept holds it as the snapshot does; such a row
 // names who's documents where every reader reads them alike or a build for who made it; and a
 // write of two rows is read whole or not at all. That holds only where the history the snapshot
 // reads continues the one kept was read at (commentList.continuedBy); where it does not, the list

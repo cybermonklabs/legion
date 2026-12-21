@@ -204,8 +204,7 @@ async function seedTwoDocuments(): Promise<Seed> {
   };
 }
 
-// @pr: An approval: the reading pane has to draw the request's whole question above the document it asks about.
-test("the reading pane draws the request's whole question as markdown above the document @pr", async ({
+test("the reading pane draws the request's whole question as markdown above the document", async ({
   browser,
 }) => {
   const seed = await seedApproval(RICH_SUMMARY);
@@ -420,10 +419,8 @@ test("the reading-pane row for an approval request with replies on its ask: each
       .poll(async () => ((await getAsk(seed.askId)).replies ?? []).map((reply) => reply.body))
       .toEqual([PERSON_REPLY, AGENT_REPLY, READER_REPLY]);
 
-    // The head's controls and the version stand as they were.
-    await expect(
-      pane.locator("header").getByRole("button", { exact: true, name: "Approve" })
-    ).toBeVisible();
+    // The request's controls and the version stand as they were.
+    await expect(pane.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(drawn).toBeVisible();
   } finally {
     await alice.close();

@@ -8,16 +8,17 @@ import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
 import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
+import { cardIssue } from "../inbox/inbox-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AskBody, type AskBodyProps } from "./AskBody";
 import { AskHandOn } from "./AskHandOn";
 import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
-import { AskBody, type AskBodyProps } from "./AskBody";
 import type { AskTextRenderer } from "./ask-text";
 
 // The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
@@ -73,8 +74,10 @@ function draw(node: ReactNode) {
     kind: "user",
     login: "alice",
   });
-  const { view } = renderCard(node, queryClient);
-  return view;
+  queryClient.setQueryData(issueQuery("CORE-1").queryKey, cardIssue("CORE-1"));
+  queryClient.setQueryData(["subscribers", "CORE-1"], []);
+  const { rerender, view } = renderCard(node, queryClient);
+  return { ...view, rerender };
 }
 
 function FramedBody({
@@ -151,7 +154,9 @@ test("the framed byline keeps a session's name and its copy handles", async () =
     const byline = view.container.querySelector<HTMLElement>("[data-ask-byline]");
     if (byline === null) throw new Error("no byline");
     const asker = within(byline).getByRole("button", { name: /Release architect/ });
-    expect(asker.querySelector("[data-ask-asker-name]")?.getAttribute("title")).toContain(author.id);
+    expect(asker.querySelector("[data-ask-asker-name]")?.getAttribute("title")).toContain(
+      author.id
+    );
     await user.click(asker);
     const page = within(document.body);
     expect(await page.findByRole("button", { name: `Copy session ID ${author.id}` })).toBeTruthy();
@@ -167,7 +172,10 @@ test("a hosted block places one byline in its header, waits for the target, and 
   const target = document.createElement("div");
   document.body.append(target);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const { view, rerender } = renderCard(<FramedBody ask={ask} bylineIn={null} frame="block" />, client);
+  const { view, rerender } = renderCard(
+    <FramedBody ask={ask} bylineIn={null} frame="block" />,
+    client
+  );
   try {
     expect(view.container.querySelector("[data-ask-byline]")).toBeNull();
     rerender(<FramedBody ask={ask} bylineIn={target} frame="block" />);
@@ -195,7 +203,11 @@ test("the framed byline keeps its status place while a write fails and Retry use
       <FramedBody ask={ask} frame="card" statusLine={{ state: "pending", message: "Saving" }} />
     );
     expect(view.container.querySelector("[data-byline-badge-room]")).toBe(room);
-    expect(within(room as HTMLElement).getByRole("status").getAttribute("aria-label")).toBe("Saving");
+    expect(
+      within(room as HTMLElement)
+        .getByRole("status")
+        .getAttribute("aria-label")
+    ).toBe("Saving");
     rerender(
       <FramedBody
         ask={ask}
@@ -242,27 +254,29 @@ test("a framed rewrite toggles the original wording without replacing its status
   }
 });
 
-test("a framed approval places its state and document after the question without duplicate approval controls", async () => {
-  const view = draw(
-    <FramedBody
-      approvalAwaits={false}
-      approvalState={<p>Already reviewed</p>}
-      ask={approvalAsk()}
-      documentPanel={<p>Review document</p>}
-      frame="card"
-      questionTestId="approval-question"
-      thread={<p>Thread replies</p>}
-    />
-  );
+test("a framed approval orders its state and replies, with no extra question when a document hosts it", async () => {
+  const props = {
+    approvalAwaits: false,
+    approvalState: <p>Already reviewed</p>,
+    ask: approvalAsk(),
+    frame: "card" as const,
+    questionTestId: "approval-question",
+    thread: <p>Thread replies</p>,
+  };
+  const view = draw(<FramedBody {...props} />);
   try {
     const body = within(bodyOf(view.container));
     const question = await body.findByTestId("approval-question");
     const state = body.getByText("Already reviewed");
-    const document = body.getByText("Review document");
     const thread = body.getByText("Thread replies");
     expect(precedes(question, state)).toBe(true);
-    expect(precedes(state, document)).toBe(true);
-    expect(precedes(document, thread)).toBe(true);
+    expect(precedes(state, thread)).toBe(true);
+
+    view.rerender(<FramedBody {...props} documentPanel={<p>Review document</p>} />);
+    expect(body.queryByText(props.ask.question)).toBeNull();
+    const document = body.getByText("Review document");
+    expect(precedes(body.getByText("Already reviewed"), document)).toBe(true);
+    expect(precedes(document, body.getByText("Thread replies"))).toBe(true);
     expect(body.queryByRole("radio", { name: "Approve" })).toBeNull();
     expect(body.getByRole("textbox", { name: "Ask a question back" })).toBeTruthy();
     expect(body.getByRole("button", { name: "Ask back" })).toBeTruthy();
@@ -271,32 +285,35 @@ test("a framed approval places its state and document after the question without
   }
 });
 
-test("a settled framed card keeps one byline and puts the approval state and document after its question", async () => {
+test("a settled framed card keeps one byline and shows the approval state before its document", async () => {
   const ask = {
     ...approvalAsk(),
     answer: { at: "2026-10-08T00:00:00Z", selected: ["Approve"], text: null, user: "alice" },
     state: "answered" as const,
   };
-  const view = draw(
-    <FramedBody
-      approvalState={<p>Approved version 12</p>}
-      ask={ask}
-      documentPanel={<p>Review document</p>}
-      frame="card"
-      questionTestId="settled-question"
-    />
-  );
+  const props = {
+    approvalState: <p>Approved version 12</p>,
+    ask,
+    frame: "card" as const,
+    questionTestId: "settled-question",
+  };
+  const view = draw(<FramedBody {...props} />);
   try {
     const card = within(view.container);
     const byline = view.container.querySelector("[data-ask-byline]");
     const question = await card.findByTestId("settled-question");
     const state = card.getByText("Approved version 12");
-    const document = card.getByText("Review document");
     if (byline === null) throw new Error("no byline");
     expect(view.container.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
     expect(precedes(byline, question)).toBe(true);
     expect(precedes(question, state)).toBe(true);
-    expect(precedes(state, document)).toBe(true);
+
+    view.rerender(<FramedBody {...props} documentPanel={<p>Review document</p>} />);
+    expect(card.queryByText(ask.question)).toBeNull();
+    expect(view.container.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
+    expect(precedes(card.getByText("Approved version 12"), card.getByText("Review document"))).toBe(
+      true
+    );
     expect(view.container.querySelector("[data-ask-state-label]")).toBeNull();
     expect(card.getByText(/Answered by/)).toBeTruthy();
   } finally {

@@ -20,8 +20,8 @@ import type { DispatchEvent } from "./dispatch-api-events";
  * write comes back with, and the read shapes assembled from several areas at once.
  */
 
-/** Response-only; never on an event payload. The advice an issue's write carries, which reports
- *  the issue's status, the session's writes since the last human event and its open asks. */
+/** Response-only; never on an event payload. Issue write advice reports the issue's status and
+ *  the session's open asks, and normally its writes since the last human event. */
 export type Advised<T> = T & { readonly advice?: WriteAdvice };
 
 /** Response-only. The advice a **project** document's write carries: a project document stands

@@ -67,7 +67,7 @@ func documentAddress(t *testing.T, tx pgx.Tx, id string) string {
 //
 // Each step marks every comment whose own evidence moves, or the evidence of the item it quotes a
 // block of, whose own scope the quote reads (the store's triggers,
-// 20261218021151_comment_list_scope_marks): reserving the quoted ask marks the quoting comment,
+// 20261221015005_comment_list_scope_marks): reserving the quoted ask marks the quoting comment,
 // whose own evidence stays. The issue's comment list's watermark moves exactly at the steps that
 // move such evidence of one of its comments, and the steps below that move none move it not at
 // all. Four steps more move rows rather than visibility: the anchor of a thread's root, which

@@ -943,7 +943,7 @@ test("a question closed under the reader keeps their unsent answer, out of the f
     // The form is gone - an answer sent now is one the server refuses - and the text it held is
     // where the reader can still read and copy it.
     await waitFor(() =>
-      expect(card.getByTestId("ask-resolution-badge").textContent).toBe("Retracted")
+      expect(card.getByText("Retracted", { selector: "[data-ask-state]" })).toBeInTheDocument()
     );
     expect(card.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
     expect(view.container.querySelector("[data-ask-answer]")).toBeNull();
@@ -1030,7 +1030,7 @@ test("a reply draft outlives its ask resolving and its card remounting, and goes
       first.queryClient.setQueryData<AskRead>(["ask-thread", answered.id], thread(retracted));
     });
     await waitFor(() =>
-      expect(card.getByTestId("ask-resolution-badge").textContent).toBe("Retracted")
+      expect(card.getByText("Retracted", { selector: "[data-ask-state]" })).toBeInTheDocument()
     );
     expect(card.getByRole("textbox", { name: "Reply" })).toHaveValue(typed);
   } finally {
@@ -1354,10 +1354,9 @@ test("the hand-on action is on an open question and on no closed one", async () 
   for (const closed of [answeredAsk(), closedBy("resolved"), closedBy("withdrawn")]) {
     const card = renderCard(<AskCard ask={closed} initialThread={thread(closed)} />);
     try {
-      // The record the card draws instead of the open question, which is what carries the
-      // control: the open card's own article (`data-ask-card`) is not on screen at all.
+      // A completed card retains its frame but no longer has its open question's action menu.
       await waitFor(() => expect(card.view.getByTestId(`ask-${closed.id}`)).toBeInTheDocument());
-      expect(card.view.container.querySelector("[data-ask-card]")).toBeNull();
+      expect(card.view.container.querySelector("[data-ask-question]")).toBeNull();
       expect(
         within(card.view.container).queryByRole("button", { name: "More actions" })
       ).not.toBeInTheDocument();
@@ -1772,7 +1771,9 @@ const ANSWERING_HOSTS: readonly {
       <AskCard ask={ask} frame="block" markRead thread="collapsed" variant="compact" />
     ),
     name: "a decision block's card",
-    question: "[data-ask-header]",
+    // In a document, the editor draws the question above this footer. The byline is the first
+    // part of the card itself; the card must not draw the question again.
+    question: "[data-ask-byline]",
   },
   {
     // `AnswersPage.tsx`, `ChangeAnswerCard`: the reader's own answer, which they change.
@@ -1848,6 +1849,9 @@ for (const host of ANSWERING_HOSTS) {
           : ["Reply reply-2", "Reply reply-1"];
       try {
         const card = await view.findByTestId("ask-ask-1");
+        if (host.question === "[data-ask-byline]") {
+          expect(within(card).queryByText(host.ask.question)).toBeNull();
+        }
         await waitFor(() =>
           expect(threadReplyBodies(within(card).getByTestId("thread-ask-1"))).toEqual(shown)
         );

@@ -90,7 +90,7 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 					triggersBefore[name] = definition
 				}
 			}
-			// The comment lists' scope marks (migration 20261218021151) are newer than the first text too.
+			// The comment lists' scope marks (migration 20261221015005) are newer than the first text too.
 			if definition, exists := triggersAfter["messages_scope_marks"]; !exists ||
 				!strings.Contains(definition, "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION messages_scope_marks()") {
 				t.Errorf("boot installed no comment-list scope trigger on messages: %q", definition)

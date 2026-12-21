@@ -7,7 +7,7 @@
 // `dispatch-tools-constants.ts` beside the tool schemas.
 export * from "./dispatch-tools-constants";
 
-import type { GraphNode, NodeStateInput, PointerInput } from "./dispatch-api.generated";
+import type { NodeStateInput, PointerInput } from "./dispatch-api.generated";
 import {
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_ISSUE_READ_EVENTS,
@@ -28,8 +28,10 @@ import {
   ASK_URGENCIES,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
+  ISSUE_COMPONENTS_MODES,
   ISSUE_STATUSES,
   MAX_COMMENT_MENTIONS,
+  NODE_VISIBILITIES,
   PATH_KEEPS_BYTES,
   PROJECT_KEY_PATTERN,
   SEARCH_KINDS,
@@ -766,8 +768,6 @@ const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
     readProblem(value) ?? `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
 };
 
-export const ISSUE_COMPONENTS_MODES = ["inherit", "explicit", "none"] as const;
-
 /** The rule of a `components` argument's parts, which the server holds every issue write to. */
 const COMPONENTS_RULE = "components mode explicit names ids, and mode none names a reason.";
 
@@ -1464,13 +1464,6 @@ const LENS_KIND_RULE =
 const REASONING_WRITE_RULE =
   "The write appends no event and notifies nobody: a reader finds what it wrote by reading it. " +
   "A refused write stores nothing.";
-
-/** Who a node the reasoning tools write is for: every reader of its project, or its author alone
- *  (graphstore's VisibilityProject and VisibilityAuthor). */
-export const NODE_VISIBILITIES = ["project", "author"] as const satisfies readonly NonNullable<
-  GraphNode["visibility"]
->[];
-export type NodeVisibility = (typeof NODE_VISIBILITIES)[number];
 
 /** The pointer tuples dispatch_pointer writes out of a node, each held to its type rule by
  *  graphstore's pointerRules. */

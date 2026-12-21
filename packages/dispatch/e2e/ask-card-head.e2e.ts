@@ -22,11 +22,15 @@ import {
   STUB_HEAD_SURFACES,
 } from "./ask-card-head-surfaces";
 import { setModelRules } from "./fake-model-helpers";
+import { drawer } from "./inbox-drawer";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
 
 const widths = [1440, 1024, 390] as const;
-const agent = { actor: { id: "e2e-head-controls", kind: "session" as const }, as: "agent" as const };
+const agent = {
+  actor: { id: "e2e-head-controls", kind: "session" as const },
+  as: "agent" as const,
+};
 test.use({ screenshot: "off" });
 registerCardHeadLayoutReal();
 registerCardHeadDetailRealTests();
@@ -53,13 +57,34 @@ test("priority shows and is pressable on every card @phone", async ({ page }) =>
   await seedProject();
   const question = await seedSurface("reading pane", { title: "Priority on a question" });
   const decision = await seedSurface("decision block", { title: "Priority on a decision" });
-  const answered = await seedSurface("decision block", { title: "Priority on an answered decision" });
-  await answerAsk(answered.askId, { expected_edited_at: null, selected: ["Run it first"] }, { login: "alice" });
-  await createComment(answered.issueKey, { ask_id: answered.askId, body: "The decision is ready." }, agent);
+  const answered = await seedSurface("decision block", {
+    title: "Priority on an answered decision",
+  });
+  await answerAsk(
+    answered.askId,
+    { expected_edited_at: null, selected: ["Run it first"] },
+    { login: "alice" }
+  );
+  await createComment(
+    answered.issueKey,
+    { ask_id: answered.askId, body: "The decision is ready." },
+    agent
+  );
   await patchIssue(answered.issueKey, { priority: 0, status: "done" });
   const thread = await seedSurface("reply thread", { title: "Priority on a thread" });
-  const approvalIssue = await createIssue({ assignee: "alice", project: "DEMO", spec: "# Approval\n\nThe review is ready.\n", title: "Priority on an approval" });
-  const approval = withOpenedAsk(await requestApproval(approvalIssue.primary_artifact_id, { summary: "Review the document" }, agent));
+  const approvalIssue = await createIssue({
+    assignee: "alice",
+    project: "DEMO",
+    spec: "# Approval\n\nThe review is ready.\n",
+    title: "Priority on an approval",
+  });
+  const approval = withOpenedAsk(
+    await requestApproval(
+      approvalIssue.primary_artifact_id,
+      { summary: "Review the document" },
+      agent
+    )
+  );
   for (const key of [question.issueKey, decision.issueKey, thread.issueKey, approvalIssue.key]) {
     await patchIssue(key, { priority: 1 });
   }
@@ -71,13 +96,27 @@ test("priority shows and is pressable on every card @phone", async ({ page }) =>
       { id: decision.askId, key: decision.issueKey, kind: "decision", where: "block" },
       { id: decision.askId, key: decision.issueKey, kind: "decision", where: "inbox" },
       { id: approval.ask.id, key: approvalIssue.key, kind: "approval", where: "inbox" },
-      { id: answered.askId, key: answered.issueKey, kind: "answered decision on a done P0 issue", where: "thread" },
-      { id: answered.askId, key: answered.issueKey, kind: "answered decision on a done P0 issue", where: "reply" },
+      {
+        id: answered.askId,
+        key: answered.issueKey,
+        kind: "answered decision on a done P0 issue",
+        where: "thread",
+      },
+      {
+        id: answered.askId,
+        key: answered.issueKey,
+        kind: "answered decision on a done P0 issue",
+        where: "reply",
+      },
       { id: thread.askId, key: thread.issueKey, kind: "reply thread", where: "reply" },
     ] as const) {
       let frame: Locator;
       if (item.where === "inbox" || item.where === "reply") {
-        frame = await inboxCard(page, item.id, item.where === "reply" ? `reply:${item.id}` : item.id);
+        frame = await inboxCard(
+          page,
+          item.id,
+          item.where === "reply" ? `reply:${item.id}` : item.id
+        );
       } else {
         const path = item.where === "block" ? "spec" : `threads/${item.id}?issue_page=new`;
         await page.goto(`/issues/${item.key}/${path}`);
@@ -89,11 +128,18 @@ test("priority shows and is pressable on every card @phone", async ({ page }) =>
       }
       const priority = frame.locator("[data-ask-head-priority] button").first();
       await expect(priority, `${item.kind} at ${width}: priority`).toBeVisible();
-      await expect(priority, `${item.kind} at ${width}: priority is available`).not.toHaveAttribute("aria-disabled", "true");
+      await expect(priority, `${item.kind} at ${width}: priority is available`).not.toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
       await expect(priority).toBeEnabled();
-      if (item.kind === "answered decision on a done P0 issue") await expect(priority).toContainText("P0");
+      if (item.kind === "answered decision on a done P0 issue")
+        await expect(priority).toContainText("P0");
       await priority.click();
-      await expect(page.getByRole("listbox", { name: `Priority of ${item.key}` }), `${item.kind} at ${width}: menu`).toBeVisible();
+      await expect(
+        page.getByRole("listbox", { name: `Priority of ${item.key}` }),
+        `${item.kind} at ${width}: menu`
+      ).toBeVisible();
       await page.keyboard.press("Escape");
     }
   }
@@ -102,28 +148,48 @@ test("priority shows and is pressable on every card @phone", async ({ page }) =>
 // SLOW(>=2s): each case exercises a failed and a successful rewrite and a refused answer.
 for (const surface of [...STUB_HEAD_SURFACES, ...DOCUMENT_HEAD_SURFACES]) {
   for (const width of HEAD_WIDTHS) {
-    test(`card states keep the question and first control in place on ${surface} at ${width} @phone`, async ({ page }) => {
+    test(`card states keep the question and first control in place on ${surface} at ${width} @phone`, async ({
+      page,
+    }) => {
       test.setTimeout(120_000);
       await seedProject();
-      const source = surface === "block" ? "decision block" : surface === "margin" ? "margin" : "reading pane";
-      const seed = await seedSurface(source, { title: `Fixed head state on ${surface} at ${width}` });
+      const source =
+        surface === "block" ? "decision block" : surface === "margin" ? "margin" : "reading pane";
+      const seed = await seedSurface(source, {
+        title: `Fixed head state on ${surface} at ${width}`,
+      });
       await patchIssue(seed.issueKey, { priority: 1, status: "in_progress" });
-      const frame = await openCardHead(page, { block: seed, margin: seed, question: seed }, surface, width);
-      const card = frame.locator(`[data-ask-card="${seed.askId}"]`).or(
-        frame.and(page.locator(`[data-ask-card="${seed.askId}"]`))
-      ).first();
-      const question = surface === "block"
+      const frame = await openCardHead(
+        page,
+        { block: seed, margin: seed, question: seed },
+        surface,
+        width
+      );
+      const card = frame
+        .locator(`[data-ask-card="${seed.askId}"]`)
+        .or(frame.and(page.locator(`[data-ask-card="${seed.askId}"]`)))
+        .first();
+      const question =
+        surface === "block"
         ? frame.locator("[data-proof-block-content]").first()
         : frame.locator("[data-ask-question]").first();
       const firstControl = frame.locator("[data-ask-option]").first();
       const badge = frame.locator("[data-ask-rewrite]").first();
       const resting = { question: await position(question), control: await position(firstControl) };
-      const kept = async (state: string) => {
-        expect(Math.abs((await position(question)) - resting.question), `${surface} ${width}px ${state}: question`).toBeLessThanOrEqual(1);
-        expect(Math.abs((await position(firstControl)) - resting.control), `${surface} ${width}px ${state}: first control`).toBeLessThanOrEqual(1);
+      const kept = async (state: string, expected = resting) => {
+        expect(
+          Math.abs((await position(question)) - expected.question),
+          `${surface} ${width}px ${state}: question`
+        ).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs((await position(firstControl)) - expected.control),
+          `${surface} ${width}px ${state}: first control`
+        ).toBeLessThanOrEqual(1);
       };
       const broken: { options: { label: string }[] } = JSON.parse(await keptRewrite(seed.askId));
-      broken.options[1]!.label = "A different option";
+      const second = broken.options[1];
+      if (second === undefined) throw new Error("the kept rewrite has no second option");
+      second.label = "A different option";
       await setModelRules([rewriteRule(JSON.stringify(broken), { delayMs: 2500 })]);
       await firstControl.focus();
       await page.keyboard.press("r");
@@ -131,7 +197,9 @@ for (const surface of [...STUB_HEAD_SURFACES, ...DOCUMENT_HEAD_SURFACES]) {
       await kept("rewriting");
       await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
       await kept("rewrite failed");
-      await setModelRules([rewriteRule(await keptRewrite(seed.askId, (text) => text), { delayMs: 2500 })]);
+      await setModelRules([
+        rewriteRule(await keptRewrite(seed.askId, (text) => text), { delayMs: 2500 }),
+      ]);
       await badge.click();
       await expect(badge).toHaveText("Rewriting…");
       await kept("retrying");
@@ -143,15 +211,35 @@ for (const surface of [...STUB_HEAD_SURFACES, ...DOCUMENT_HEAD_SURFACES]) {
       await page.route(`**/api/v1/asks/${seed.askId}/answer`, async (route) => {
         sent.resolve();
         await release.promise;
-        await route.fulfill({ json: { code: "CONFLICT", error: "The answer was refused" }, status: 409 });
+        await route.fulfill({
+          json: { code: "CONFLICT", error: "The answer was refused" },
+          status: 409,
+        });
       });
       await firstControl.click();
-      await card.locator("[data-ask-action]").click();
+      await kept("option picked");
+      const answer = card.locator("[data-ask-action]");
+      let beforeAnswer = resting;
+      if (surface === "drawer") {
+        // At 390 px the click driver scrolls Answer into view before pressing it. Prove that
+        // this changes both viewport coordinates by just the drawer's scroll, then check
+        // that sending and receiving a refusal cause no further movement.
+        const panel = drawer(page);
+        const before = await panel.evaluate((element) => element.scrollTop);
+        await answer.click({ trial: true });
+        const scrolled = (await panel.evaluate((element) => element.scrollTop)) - before;
+        beforeAnswer = {
+          control: resting.control - scrolled,
+          question: resting.question - scrolled,
+        };
+        await kept("Answer scrolled into view", beforeAnswer);
+      }
+      await answer.click();
       await sent.promise;
-      await kept("answer pending");
+      await kept("answer pending", beforeAnswer);
       release.resolve();
       await expect(frame.getByRole("alert")).toBeVisible();
-      await kept("answer refused");
+      await kept("answer refused", beforeAnswer);
       expect((await getAsk(seed.askId)).ask.state).toBe("open");
     });
   }

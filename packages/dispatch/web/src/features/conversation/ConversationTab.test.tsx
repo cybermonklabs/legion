@@ -69,7 +69,7 @@ import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
-import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
+import { DESKTOP_WIDTH, issue, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as postBody from "../refs/PostBody";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -3359,8 +3359,7 @@ function ConversationUnderReadStates(): ReactNode {
   return (
     <ConversationTab
       issueArtifacts={NO_ARTIFACTS}
-      isClosed={false}
-      issueKey="CORE-1"
+      issue={issue}
       state={state}
       visible
     />

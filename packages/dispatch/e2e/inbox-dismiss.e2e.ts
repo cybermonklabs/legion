@@ -17,6 +17,7 @@ import { row } from "./dismissed-view";
 import { controlRow } from "./filters";
 import { pressDone, typeFilterCount } from "./inbox-filter";
 import {
+  cardHead,
   inboxList,
   inboxPane,
   paneScroller,
@@ -226,8 +227,7 @@ test("a Reply thread and an Agent thread read in the pane stay in the list after
 // Dismiss, by the row's own control and by `e`.
 // ---------------------------------------------------------------------------
 
-// @pr: A write the server settles: Dismiss takes the thread out of the list, the counts and the Inbox number, and moves the selection on.
-test("the row's Dismiss takes a thread out of the list, the counts and the Inbox number, and the selection moves on @pr", async ({
+test("the row's Dismiss takes a thread out of the list, the counts and the Inbox number, and the selection moves on", async ({
   browser,
 }) => {
   const seeded = await seedInbox();
@@ -330,11 +330,11 @@ test("on a phone a row is marked from its short row, a thread's reply keeps it a
     await expect(readingView(page)).toHaveCount(0);
     await selectRow(page, agentRowId(seeded.agent));
     await page.mouse.move(0, 0);
-    // The unrelated Ask mark keeps the selection bar in place of the reading strip's More.
+    // The unrelated Ask mark keeps the selection bar in place of the reading strip.
     await expect(page.getByRole("toolbar", { name: "Selected rows" })).toContainText("1 selected");
-    await expect(readingView(page).getByRole("button", { exact: true, name: "More" })).toHaveCount(
-      0
-    );
+    const strip = readingView(page).locator("[data-inbox-reading-bar]");
+    await expect(strip).toHaveCount(0);
+    await expect(cardHead(page).locator("[data-ask-more]")).toBeVisible();
     await paneScroller(page).focus();
     const sent = nextDismiss(page);
     await page.keyboard.press("e");

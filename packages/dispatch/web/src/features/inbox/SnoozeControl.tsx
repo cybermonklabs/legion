@@ -76,7 +76,10 @@ export function SnoozePick({
   const [open, setOpen] = useState(false);
   const tooltips = useTooltips();
   return (
-    <span className={look === "design" ? "inline-flex min-w-0" : badgeSelectWrapper} title={look === "design" && tooltips ? label : undefined}>
+    <span
+      className={look === "design" ? "inline-flex min-w-0" : badgeSelectWrapper}
+      title={look === "design" && tooltips ? label : undefined}
+    >
       <MultiSelect
         ariaDisabled={held}
         chevron={false}
@@ -101,11 +104,16 @@ export function SnoozePick({
         {look === "design" ? (
           <span className="inline-flex items-center gap-1">
             <ClockIcon />
-            <span aria-hidden="true" className="max-md:sr-only">{badge}</span>
-            <ChevronDownIcon className="max-md:hidden" />
+            <span aria-hidden="true" className="max-md:sr-only @max-[26rem]/askhead:sr-only">
+              {badge}
+            </span>
+            <ChevronDownIcon className="max-md:hidden @max-[26rem]/askhead:hidden" />
           </span>
         ) : (
-          <span aria-hidden="true" className={`${badgeSelectBadge} ${badgeLow.bg} ${badgeLow.text}`}>
+          <span
+            aria-hidden="true"
+            className={`${badgeSelectBadge} ${badgeLow.bg} ${badgeLow.text}`}
+          >
             {badge}
           </span>
         )}
@@ -194,9 +202,10 @@ export function SnoozeControl({
   const unsnoozeHeld = useHeldThroughAnswer(write.pendingUntil === null);
   // A row the Inbox draws after it left the view is no row of the view's to defer.
   if (left) return null;
-  const failureClass = look === "design"
-    ? `absolute top-full right-0 z-30 min-w-64 rounded-md border p-2 ${pageHairBorder} ${pagePaperBg}`
-    : "basis-full";
+  const failureClass =
+    look === "design"
+      ? `absolute top-full right-0 z-30 min-w-64 rounded-md border p-2 ${pageHairBorder} ${pagePaperBg}`
+      : "basis-full";
   // `basis-full` inside the header's wrapping row: a refusal is wider than the badge it
   // replaces, so it takes a line of its own rather than drawing over the issue key. Its Retry is
   // held while either write is out, the bar's included, so a Retry cannot race the bar's snooze.
@@ -234,7 +243,10 @@ export function SnoozeControl({
   // The row's return time, which a snooze in flight already shows: it is the moment being saved.
   const returnTime =
     snoozedUntil === null ? null : (
-      <span className={`${look === "design" ? "max-md:hidden" : ""} text-xs ${textMutedOnCanvas}`} data-inbox-snoozed-until={snoozedUntil}>
+      <span
+        className={`${look === "design" ? "max-md:hidden" : ""} text-xs ${textMutedOnCanvas}`}
+        data-inbox-snoozed-until={snoozedUntil}
+      >
         {isIndefinite(snoozedUntil) ? (
           "Snoozed until you clear it"
         ) : (
@@ -256,8 +268,14 @@ export function SnoozeControl({
           {...heldPress(held, () => write.submit(null))}
           type="button"
         >
-          {look === "design" ? <ClockIcon paused={snoozedUntil !== null && isIndefinite(snoozedUntil)} /> : null}
-          <span className={look === "design" ? "max-md:sr-only" : undefined}>{pendingLabel ?? "Un-snooze"}</span>
+          {look === "design" ? (
+            <ClockIcon paused={snoozedUntil !== null && isIndefinite(snoozedUntil)} />
+          ) : null}
+          <span
+            className={look === "design" ? "max-md:sr-only @max-[26rem]/askhead:sr-only" : undefined}
+          >
+            {pendingLabel ?? "Un-snooze"}
+          </span>
         </button>
         {failure}
       </>

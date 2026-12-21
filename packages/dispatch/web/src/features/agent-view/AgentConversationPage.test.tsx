@@ -80,7 +80,7 @@ import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { heldSends } from "../conversation/held-sends";
 import { agentSend } from "../conversation/held-sends-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
-import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
+import { cardIssue, issueAsk, mockAskReads } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { useDialog } from "../shell/useDialog";
@@ -248,6 +248,7 @@ function mockDispatch({
     listAgentStates,
     spyOn(api, "listAgentMessages").mockImplementation(async () => messages()),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
+    spyOn(api, "getIssue").mockImplementation(async (key) => cardIssue(key)),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     putAgentState
@@ -6587,6 +6588,21 @@ test("one row under the message box holds the delivery picker, the machine, the 
         .querySelectorAll('[data-testid="agent-composer"], [data-testid="agent-composer-footer"]'),
     ].map((part) => part.getAttribute("data-testid"))
   ).toEqual(["agent-composer", "agent-composer-footer"]);
+});
+
+test("the row under the message box names the machine label its session's launch named", async () => {
+  renderLiveView({
+    agentState: {},
+    agents: [{ ...agent, host: "example-pod-a", machine_label: "example-devpods" }],
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+
+  const machine = await screen.findByTestId("agent-footer-machine");
+  expect(machine.textContent).toBe("example-devpods (example-pod-a)");
+  expect(machine.getAttribute("title")).toBe(
+    "The machine this session runs on: example-devpods (example-pod-a)"
+  );
 });
 
 // The Layout rule (`web/src/AGENTS.md`), point 2: the row's facts give way one whole group at a

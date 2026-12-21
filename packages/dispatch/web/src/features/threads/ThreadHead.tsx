@@ -1,0 +1,155 @@
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useContext } from "react";
+import { Link } from "react-router-dom";
+
+import { issueQuery } from "../../api/queries";
+import type { InboxThreadType, MyReplyRow, OpenAskOwner } from "../../api/types";
+import { PriorityControl } from "../../components/list/priority";
+import { StatusGlyph } from "../../components/list/status";
+import { dsCardHead } from "../../theme/classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
+import { AskMoreMenu, IssueUnit, KindLabel } from "../inbox/AskFrameHead";
+import { DismissControl } from "../inbox/DismissControl";
+import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
+import { issuePriority, type PriorityView } from "../issue/issue-priority";
+import { buildProjectPath } from "../refs/page-routes";
+import { referenceTriggerProps } from "../refs/reference-trigger";
+import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
+import { WorkspaceLink } from "../refs/WorkspaceLink";
+
+type ThreadHeadOwner = OpenAskOwner | { session: { id: string; name: string } } | null;
+
+/** The named facts of a thread or an answered ask while its own card is loading. */
+export interface ThreadHeadProps {
+  dismissThread?: MyReplyRow;
+  issueStatus?: string;
+  kind: InboxThreadType;
+  openPage: string;
+  owner: ThreadHeadOwner;
+  priority?: PriorityView;
+  reference?: DispatchReferenceRoute;
+}
+
+export function ThreadHead({
+  dismissThread,
+  issueStatus,
+  kind,
+  openPage,
+  owner,
+  priority,
+  reference,
+}: ThreadHeadProps): ReactNode {
+  const inReadingView = useContext(ReadingViewSlotsContext) !== null;
+  const issue = owner !== null && "issue" in owner ? owner.issue : undefined;
+  const document = owner !== null && "document" in owner ? owner.document : undefined;
+  const session = owner !== null && "session" in owner ? owner.session : undefined;
+  const needsIssue = issue !== undefined && (issueStatus === undefined || priority === undefined);
+  const issueRead = useQuery({ ...issueQuery(issue?.key), enabled: needsIssue });
+  const status = issueStatus ?? issueRead.data?.status;
+  const showOwner = !inReadingView && owner !== null;
+  const shownPriority =
+    priority ?? (issueRead.data === undefined ? undefined : issuePriority(issueRead.data));
+  return (
+    <div className="@container/askhead">
+      <div
+        className={`grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${
+          showOwner
+            ? "grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1"
+            : "grid-cols-[minmax(0,1fr)_auto]"
+        } ${inReadingView ? "max-md:py-0" : ""} ${dsCardHead}`}
+        data-ask-card-actions=""
+        data-ask-card-head=""
+        data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)}
+      >
+        {showOwner ? (
+          <span className="flex min-w-0 items-center" data-ask-head-issue="">
+            {issue === undefined ? null : (
+              <IssueUnit
+                className="min-w-0 flex-1"
+                elementTiming="inbox-content"
+                issueKey={issue.key}
+                title={issue.title}
+              />
+            )}
+            {document === undefined ? null : (
+              <Link
+                className={`min-w-0 py-1 text-sm hover:underline ${pageInkText}`}
+                to={buildProjectPath({
+                  kind: "document",
+                  project: document.project,
+                  slug: document.slug,
+                })}
+                {...referenceTriggerProps({
+                  kind: "document",
+                  project: document.project,
+                  slug: document.slug,
+                })}
+              >
+                <span {...{ elementtiming: "inbox-content" }}>
+                  <span className={pageMutedText}>{document.project}</span>
+                  {` ${document.name}`}
+                  <span className={pageMutedText}> · Project document</span>
+                </span>
+              </Link>
+            )}
+            {session === undefined ? null : (
+              <WorkspaceLink
+                className={`min-w-0 truncate text-sm font-semibold ${pageInkText}`}
+                title={session.name}
+                to={openPage}
+                {...{ elementtiming: "inbox-content" }}
+              >
+                {session.name}
+              </WorkspaceLink>
+            )}
+          </span>
+        ) : null}
+        <span
+          className={`flex min-w-0 items-center gap-2 pointer-coarse:gap-3 ${
+            showOwner ? "@max-[44rem]/askhead:col-span-2 @max-[44rem]/askhead:row-start-2" : ""
+          }`}
+          data-ask-head-controls=""
+        >
+          {issue === undefined || shownPriority === undefined ? null : (
+            <span className="inline-flex shrink-0" data-ask-head-priority="" data-ask-priority="">
+              <PriorityControl
+                compact
+                issueKey={issue.key}
+                priority={shownPriority}
+                variant="design"
+              />
+            </span>
+          )}
+          {status === undefined ? null : (
+            <span className="inline-flex shrink-0" data-ask-head-status="">
+              <StatusGlyph status={status} />
+            </span>
+          )}
+          <span className="ml-auto flex shrink-0 items-center gap-2">
+            {dismissThread === undefined ? null : <DismissControl shown thread={dismissThread} />}
+            <AskMoreMenu
+              label=""
+              namesQuestion={false}
+              openPage={openPage}
+              reference={reference}
+              sessionAuthor={
+                session === undefined
+                  ? undefined
+                  : { id: session.id, title: session.name || undefined }
+              }
+            />
+          </span>
+        </span>
+        <span
+          className={
+            showOwner
+              ? "justify-self-end @max-[44rem]/askhead:col-start-2 @max-[44rem]/askhead:row-start-1"
+              : "justify-self-end"
+          }
+        >
+          <KindLabel kind={kind} />
+        </span>
+      </div>
+    </div>
+  );
+}

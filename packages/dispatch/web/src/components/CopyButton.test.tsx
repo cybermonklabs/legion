@@ -100,12 +100,18 @@ test("a hidden copy button reports success in its supplied visible status host",
   document.body.append(host);
   try {
     await withClipboard({ writeText }, async () => {
-      const view = render(<div hidden><CopyButton statusIn={host} value="dispatch://CORE-1" what="reference" /></div>);
+      const view = render(
+        <div hidden>
+          <CopyButton statusIn={host} value="dispatch://CORE-1" what="reference" />
+        </div>
+      );
       try {
         const button = view.container.querySelector("button");
         if (button === null) throw new Error("Copy button was not rendered");
         act(() => button.click());
-        await waitFor(() => expect(host.querySelector('[data-copy-status="copied"]')?.textContent).toBe("Copied"));
+        await waitFor(() =>
+          expect(host.querySelector('[data-copy-status="copied"]')?.textContent).toBe("Copied")
+        );
         expect(writeText).toHaveBeenCalledWith("dispatch://CORE-1");
         expect(view.container.querySelector("[data-copy-status]")).toBeNull();
       } finally {
@@ -124,19 +130,30 @@ test("a hidden copy button reports failure and the original value in its status 
   Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
   try {
     await withClipboard(undefined, async () => {
-      const view = render(<div hidden><CopyButton statusIn={host} value="dispatch://CORE-1" what="reference" /></div>);
+      const view = render(
+        <div hidden>
+          <CopyButton statusIn={host} value="dispatch://CORE-1" what="reference" />
+        </div>
+      );
       try {
         const button = view.container.querySelector("button");
         if (button === null) throw new Error("Copy button was not rendered");
         act(() => button.click());
-        await waitFor(() => expect(host.querySelector('[data-copy-status="failed"]')?.textContent).toContain("dispatch://CORE-1"));
+        await waitFor(() =>
+          expect(host.querySelector('[data-copy-status="failed"]')?.textContent).toContain(
+            "dispatch://CORE-1"
+          )
+        );
         expect(view.container.querySelector("[data-copy-status]")).toBeNull();
       } finally {
         view.unmount();
       }
     });
   } finally {
-    Object.defineProperty(document, "execCommand", { configurable: true, value: originalExecCommand });
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: originalExecCommand,
+    });
     host.remove();
   }
 });

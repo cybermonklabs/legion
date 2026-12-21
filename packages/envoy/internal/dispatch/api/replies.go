@@ -241,7 +241,7 @@ func myRepliesPageRestFor(param string) string {
 	         end
 	         else '/issues/' || i.key || '/messages/' || p.thread_id::text
 	       end,
-	       i.key, i.title, ar.project_key, ar.slug, ar.name,
+	       i.key, i.title, i.status::text, ar.project_key, ar.slug, ar.name,
 	       coalesce(a.question, root.body, mroot.body, ''),
 	       coalesce(root.edited_at, mroot.edited_at),
 	       coalesce(root.deleted_at, mroot.deleted_at), coalesce(root.deleted_by, mroot.deleted_by),
@@ -968,7 +968,7 @@ func (s *server) readMyReplyRows(
 		var rootScope, replyScope *string
 		if err := rows.Scan(
 			&row.ThreadID, &row.Kind, &row.Ref,
-			&issueKey, &issueTitle, &project, &slug, &name,
+			&issueKey, &issueTitle, &row.IssueStatus, &project, &slug, &name,
 			&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
 			&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 			&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,

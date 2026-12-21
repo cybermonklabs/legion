@@ -341,7 +341,11 @@ function AnsweredAsk({
     (ask.options ?? []).length > 0 && answer !== null && chosen.length === 0 ? answer.text : null;
   return (
     <article
-      className={framed ? `text-sm ${tones.ink}` : `relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.answered}`}
+      className={
+        framed
+          ? `text-sm ${tones.ink}`
+          : `relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.answered}`
+      }
       data-ask-record={ask.id}
       data-testid={`ask-${ask.id}`}
       ref={recordRef}
@@ -379,9 +383,14 @@ function AnsweredAsk({
             )
           }
         >
-          {framed ? null : <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />}
-          {inBlock ? null : (
-            <div className={`font-medium ${framed ? tones.ink : tones.answeredInk}`} data-testid={questionTestId}>
+          {framed ? null : (
+            <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
+          )}
+          {inBlock || documentPanel !== undefined ? null : (
+            <div
+              className={`font-medium ${framed ? tones.ink : tones.answeredInk}`}
+              data-testid={questionTestId}
+            >
               {renderText({
                 markdown: ask.question,
                 source,
@@ -394,7 +403,11 @@ function AnsweredAsk({
             <div className="mt-2 empty:hidden" data-ask-about="">
               <AskAnchorHeader ask={ask} inBlock={inBlock} palette={palette} tone="surface" />
               <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
-              {inBlock ? null : <p className="mt-1 empty:hidden"><AskBlockLink ask={ask} /></p>}
+              {inBlock ? null : (
+                <p className="mt-1 empty:hidden">
+                  <AskBlockLink ask={ask} />
+                </p>
+              )}
             </div>
           ) : null}
           {ask.kind === "approval" && documentLink ? (
@@ -402,7 +415,11 @@ function AnsweredAsk({
               <AskApprovalLink ask={ask} />
             </p>
           ) : null}
-          {approvalState === undefined ? null : <div className="mt-2" data-quote-skip="">{approvalState}</div>}
+          {approvalState === undefined ? null : (
+            <div className="mt-2" data-quote-skip="">
+              {approvalState}
+            </div>
+          )}
           <AskEditHistory
             agentNames={agentNames}
             ask={ask}
@@ -494,7 +511,11 @@ function ResolvedAsk({
   const source = askTextSource(ask);
   return (
     <article
-      className={framed ? `text-sm ${tones.ink}` : `relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.resolved}`}
+      className={
+        framed
+          ? `text-sm ${tones.ink}`
+          : `relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.resolved}`
+      }
       data-ask-record={ask.id}
       data-testid={`ask-${ask.id}`}
       ref={quoteRef}
@@ -532,7 +553,7 @@ function ResolvedAsk({
             </>
           }
         >
-          {inBlock ? null : (
+          {inBlock || documentPanel !== undefined ? null : (
             <div className={`font-medium ${tones.ink}`} data-testid={questionTestId}>
               {renderText({
                 markdown: ask.question,
@@ -545,7 +566,11 @@ function ResolvedAsk({
           {framed ? (
             <div className="mt-2 empty:hidden" data-ask-about="">
               <AskAnchorHeader ask={ask} inBlock={inBlock} palette={palette} tone="surface" />
-              {inBlock ? null : <p className="mt-1 empty:hidden"><AskBlockLink ask={ask} /></p>}
+              {inBlock ? null : (
+                <p className="mt-1 empty:hidden">
+                  <AskBlockLink ask={ask} />
+                </p>
+              )}
             </div>
           ) : null}
           {ask.kind === "approval" && documentLink ? (
@@ -553,7 +578,11 @@ function ResolvedAsk({
               <AskApprovalLink ask={ask} />
             </p>
           ) : null}
-          {approvalState === undefined ? null : <div className="mt-2" data-quote-skip="">{approvalState}</div>}
+          {approvalState === undefined ? null : (
+            <div className="mt-2" data-quote-skip="">
+              {approvalState}
+            </div>
+          )}
           <AskOptionList
             options={ask.options ?? []}
             palette={palette}
@@ -644,45 +673,45 @@ export function AskCompletionCard({
     }
     return (
       <FramedAskHeaderContext.Provider value={framed || !showProvenance}>
-      <ResolvedAsk
-        agentNames={agentNames}
-        approvalState={approvalState}
-        ask={{ ...ask, resolution: ask.resolution }}
-        documentLink={documentLink}
-        documentPanel={documentPanel}
-        edits={edits}
-        frame={frame}
-        framed={framed || !showProvenance}
-        owner={owner}
-        palette={palette}
-        quoteRef={quoteRef}
-        questionTestId={questionTestId}
-        renderText={renderText}
-      />
+        <ResolvedAsk
+          agentNames={agentNames}
+          approvalState={approvalState}
+          ask={{ ...ask, resolution: ask.resolution }}
+          documentLink={documentLink}
+          documentPanel={documentPanel}
+          edits={edits}
+          frame={frame}
+          framed={framed || !showProvenance}
+          owner={owner}
+          palette={palette}
+          quoteRef={quoteRef}
+          questionTestId={questionTestId}
+          renderText={renderText}
+        />
       </FramedAskHeaderContext.Provider>
     );
   }
   return (
     <FramedAskHeaderContext.Provider value={framed || !showProvenance}>
-    <AnsweredAsk
-      agentNames={agentNames}
-      answers={answers}
-      approvalState={approvalState}
-      artifactSlug={artifactSlug}
-      ask={{ ...ask, answer: ask.answer }}
-      documentLink={documentLink}
-      documentPanel={documentPanel}
-      edits={edits}
-      frame={frame}
-      framed={framed || !showProvenance}
-      markRef={markRef}
-      onChangeAnswer={onChangeAnswer}
-      owner={owner}
-      palette={palette}
-      questionTestId={questionTestId}
-      quoteRef={quoteRef}
-      renderText={renderText}
-    />
+      <AnsweredAsk
+        agentNames={agentNames}
+        answers={answers}
+        approvalState={approvalState}
+        artifactSlug={artifactSlug}
+        ask={{ ...ask, answer: ask.answer }}
+        documentLink={documentLink}
+        documentPanel={documentPanel}
+        edits={edits}
+        frame={frame}
+        framed={framed || !showProvenance}
+        markRef={markRef}
+        onChangeAnswer={onChangeAnswer}
+        owner={owner}
+        palette={palette}
+        questionTestId={questionTestId}
+        quoteRef={quoteRef}
+        renderText={renderText}
+      />
     </FramedAskHeaderContext.Provider>
   );
 }

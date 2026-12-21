@@ -36,8 +36,8 @@ import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { writesOf } from "../writes/write-store";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { issueAsk } from "./inbox-fixture";
-import { SNOOZE_INDEFINITE } from "./snooze";
 import { SnoozeControl, SnoozePick } from "./SnoozeControl";
+import { SNOOZE_INDEFINITE } from "./snooze";
 import { type AskSnoozeFailure, useAskSnooze, useAskSnoozeMany } from "./useAskSnooze";
 
 const UNTIL = "2026-11-20T09:00:00Z";

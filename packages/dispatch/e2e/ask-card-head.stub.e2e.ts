@@ -7,8 +7,8 @@ import {
   expectHeadOrder,
   HEAD_WIDTHS,
   openCardHead,
-  seedCardHeads,
   STUB_HEAD_SURFACES,
+  seedCardHeads,
 } from "./ask-card-head-surfaces";
 import { stubbed } from "./stub/stub-test";
 
@@ -18,7 +18,10 @@ registerCardHeadLayoutStub();
 registerCardHeadDetailStubTests();
 
 // SLOW(>=2s): opens six seeded hosts at each of three widths.
-test("the head starts with the issue, then priority and urgency, then status @phone @pr", async ({ page, scene }) => {
+test("the head starts with the issue, then priority and urgency, then status @phone @pr", async ({
+  page,
+  scene,
+}) => {
   test.setTimeout(300_000);
   for (const width of HEAD_WIDTHS) {
     for (const surface of STUB_HEAD_SURFACES) {

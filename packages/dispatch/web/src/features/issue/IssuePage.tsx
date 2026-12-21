@@ -737,8 +737,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             issueArtifacts={issueArtifacts}
             focusItemId={conversationFocusItemId}
             {...(conversationHandoffId === undefined ? {} : { focusItemId: conversationHandoffId })}
-            isClosed={isClosed}
-            issueKey={issueKey}
+            issue={issue.data}
             onFirstPlacement={forgetConversationScroll}
             state={state.data}
             visible={activeTab === "conversation"}

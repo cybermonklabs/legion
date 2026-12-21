@@ -18,9 +18,10 @@ import {
 
 import { api, issueStateRequest } from "../../api/client";
 import { anyPendingMutation } from "../../api/pending-writes";
-import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { IssueDetails, UserState } from "../../api/types";
+import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -46,7 +47,6 @@ import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
-import { EVENT_FRESH } from "../refs/reference-target";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
@@ -94,8 +94,10 @@ interface ConversationTabProps {
    *  link is built from it. */
   issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
   focusItemId?: string;
-  isClosed: boolean;
-  issueKey: string;
+  issue: Pick<
+    IssueDetails,
+    "closed_at" | "key" | "priority" | "priority_from" | "resolved_priority" | "status" | "title"
+  >;
   /** Called once, when the tab first places the reader at the newest card (`useFollowLatest`'s
    *  `onFirstPlacement`), before the parent's layout effects of that commit run. */
   onFirstPlacement?: () => void;
@@ -108,19 +110,6 @@ const FILTERS: readonly { readonly label: string; readonly value: ConversationFi
   { label: "Open", value: "open" },
   { label: "Closed", value: "closed" },
 ];
-
-/** Select only facts an ask head uses, so other issue updates do not redraw the turns. */
-function issueHeadFacts(issue: IssueDetails): Pick<AskCardHead, "issue" | "priority"> {
-  return {
-    issue: { key: issue.key, status: issue.status, title: issue.title },
-    priority: {
-      priority: issue.priority,
-      priority_from: issue.priority_from,
-      resolved_priority: issue.resolved_priority,
-      urgentMark: "square",
-    },
-  };
-}
 
 /**
  * The issue's Conversation. Its groups, in this order (the layout rule of
@@ -143,20 +132,19 @@ function issueHeadFacts(issue: IssueDetails): Pick<AskCardHead, "issue" | "prior
  *    list with its own composer at the foot; the list stays mounted under it, inert, and Back
  *    returns to it as it was.
  *
- * Memoized: the issue page draws it again at each answer of the issue read, every event of the
- * issue brings one, and the tab draws every card's wrapper again each time it renders. An answer
- * of the issue changes its props only where it changes what the tab shows of the issue: its key,
- * whether it is closed, its documents' places.
+ * Memoized. Ask turns receive only the issue fields their heads draw: an update to a field
+ * elsewhere on the issue does not redraw the cards.
  */
 export const ConversationTab = memo(function ConversationTab({
   issueArtifacts,
   focusItemId,
-  isClosed,
-  issueKey,
+  issue,
   onFirstPlacement,
   state,
   visible,
 }: ConversationTabProps): ReactNode {
+  const { key: issueKey, closed_at, priority, priority_from, resolved_priority, status, title } = issue;
+  const isClosed = closed_at !== null;
   const queryClient = useQueryClient();
   // Every composer this tab shows names its send with `sendKey`, or beneath it: the docked one
   // with the key itself, the phone thread's composer and a thread card's inline reply beneath it
@@ -172,7 +160,14 @@ export const ConversationTab = memo(function ConversationTab({
   // Comments whose card's own reply the store holds, out or refused.
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
   const viewer = useQuery(whoAmIQuery());
-  const issueHead = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH, select: issueHeadFacts });
+  // The page has already read the issue. Its metadata is the head's, not a new read of the tab.
+  const issueHead = useMemo<Pick<AskCardHead, "issue" | "priority">>(
+    () => ({
+      issue: { key: issueKey, status, title },
+      priority: { priority, priority_from, resolved_priority, urgentMark: "square" },
+    }),
+    [issueKey, priority, priority_from, resolved_priority, status, title]
+  );
   // The four reads the list is built from, each the issue's whole set once it has answered: a
   // conversation is listed however old it is, which no window of the event log could promise.
   // The asks are a read of this tab's own: this tab draws each ask's thread and asks the list
@@ -505,6 +500,7 @@ export const ConversationTab = memo(function ConversationTab({
     shown.length > 0;
   const jumpRef = useRef<HTMLButtonElement>(null);
   useFootInset(jumpRef, jumpShown, "top");
+  useFloatEdges(jumpRef, jumpShown);
 
   useEffect(() => {
     if (!visible || focus === undefined || scrolledToFocus.current === focus.id) {
@@ -673,7 +669,7 @@ export const ConversationTab = memo(function ConversationTab({
         comment !== undefined && commentActions.actionFailure?.id === comment.root.id
           ? commentActions.actionFailure
           : undefined,
-      askHead: item.kind === "ask" ? issueHead.data : undefined,
+      askHead: item.kind === "ask" ? issueHead : undefined,
       asksUpdatedAt: item.kind === "ask" ? asks.dataUpdatedAt : 0,
       current,
       currentReplyId: current ? focus?.replyId : undefined,
@@ -765,10 +761,11 @@ export const ConversationTab = memo(function ConversationTab({
               ))}
             </fieldset>
           </div>
-          {/* The pill floats at an edge the docked composer leaves free, so it covers none of the
-            composer's controls; below `sm` that edge is the right edge of the content column
-            itself rather than a margin outside it, which is why a card under the pill is covered
-            at all. The pill is a float of the foot's top layer (`web/src/hooks/useFootInset.ts`
+          {/* The pill floats at the right edge of the page's column, the right edge of `<main>`'s
+            content box (`--column-end`, `web/src/hooks/useColumnEdges.ts`): inside the column of
+            the Conversation it acts on, at an edge the docked composer leaves free, so it covers
+            none of the composer's controls, nor the margin's or its collapsed rail's beside the
+            column. The pill is a float of the foot's top layer (`web/src/hooks/useFootInset.ts`
             lists the foot's layers and the elements in each): it stands 1rem above the status
             layer's property, which the hook chooses so the pill lies over no foot element and
             stays on the screen, however a refusal's row grows a composer, and never lower than its
@@ -785,7 +782,7 @@ export const ConversationTab = memo(function ConversationTab({
             composer sits at the foot, so the pill waits for Back. */}
           {jumpShown ? (
             <button
-              className={`fixed right-6 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
+              className={`fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
               data-testid="jump-to-latest"
               onClick={follow.jumpToLatest}
               ref={jumpRef}

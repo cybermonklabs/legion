@@ -545,7 +545,7 @@ func restoreCommentList(t *testing.T, served *server, list restoredCommentList, 
 }
 
 // commentListTriggers are the triggers that mark and guard the comment lists (migrations
-// 20261213074229 and 20261218021151), each with its table.
+// 20261213074229 and 20261221015005), each with its table.
 var commentListTriggers = []struct{ table, name string }{
 	{"comments", "comments_watermark"},
 	{"comment_mentions", "comment_mentions_watermark"},
