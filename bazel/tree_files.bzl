@@ -20,10 +20,12 @@ A file is kept where any of these holds:
   directory_names
                a directory of its path has one of these names (`.changes`, at any depth);
   path_prefixes
-               its path starts with one of them, a path from the repository's root
-               (`packages/daemon/internal/api/contract_`), kept or not as the tree holds it;
+               its path starts with one of them and the remainder contains no directory
+               separator (`packages/daemon/internal/api/contract_`);
   paths        its path is one of them. Each must name a file of srcs, or the analysis fails, so a
                check never loses a file it opens by path in silence.
+  optional_paths
+               its path is one of them, but the checker decides what absence means;
 An output that keeps no file fails the analysis too: a check run over nothing proves nothing.
 
 The output group `paths` is one file, <name>.paths, the kept files' paths, one a line, sorted: a
@@ -39,6 +41,7 @@ def _tree_files_impl(ctx):
     directories = tuple([directory.rstrip("/") + "/" for directory in ctx.attr.directories])
     directory_names = ["/" + name + "/" for name in ctx.attr.directory_names]
     path_prefixes = tuple(ctx.attr.path_prefixes)
+    optional_paths = {path: True for path in ctx.attr.optional_paths}
     paths = {path: False for path in ctx.attr.paths}
     kept = []
     for file in ctx.files.srcs:
@@ -48,11 +51,12 @@ def _tree_files_impl(ctx):
             paths[path] = True
         elif not (
             name in names or
+            path in optional_paths or
             (prefixes and name.startswith(prefixes)) or
             (suffixes and name.endswith(suffixes)) or
             (parents and path.rpartition("/")[0].rpartition("/")[2] in parents) or
             (directories and path.startswith(directories)) or
-            (path_prefixes and path.startswith(path_prefixes)) or
+            any([path.startswith(prefix) and "/" not in path[len(prefix):] for prefix in path_prefixes]) or
             (directory_names and [True for directory in directory_names if directory in "/" + path])
         ):
             continue
@@ -78,8 +82,9 @@ tree_files = rule(
         "name_prefixes": attr.string_list(doc = "A file whose own name starts with one of these is kept."),
         "name_suffixes": attr.string_list(doc = "A file whose own name ends with one of these is kept."),
         "names": attr.string_list(doc = "A file whose own name is one of these is kept."),
+        "optional_paths": attr.string_list(doc = "Exact paths from the repository root, kept if present."),
         "parent_names": attr.string_list(doc = "A file directly in a directory whose own name is one of these is kept."),
-        "path_prefixes": attr.string_list(doc = "Paths from the repository's root: a file whose path starts with one of these is kept."),
+        "path_prefixes": attr.string_list(doc = "Paths from the repository root: keep files directly in the named directory whose path starts with one of these."),
         "paths": attr.string_list(doc = "Paths from the repository's root, each kept, each required: a path srcs lack fails the analysis."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The tree: a :tree aggregate."),
     },

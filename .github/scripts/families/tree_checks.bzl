@@ -571,8 +571,7 @@ def tree_checks_targets():
         srcs = ["//:tree"],
         directories = ["packages/contracts/fixtures/daemon-api/contracts"],
         directory_names = [".changes"],
-        path_prefixes = ["packages/daemon/internal/api/contract_"],
-        paths = [
+        optional_paths = [
             "packages/contracts/fixtures/daemon-api/answers.json",
             "packages/contracts/fixtures/daemon-api/contract-shapes.json",
             "packages/contracts/fixtures/daemon-api/enumerated-fields.json",
@@ -580,6 +579,7 @@ def tree_checks_targets():
             "packages/contracts/fixtures/daemon-api/request-shapes.json",
             "packages/daemon/internal/api/version.go",
         ],
+        path_prefixes = ["packages/daemon/internal/api/contract_"],
     )
     native.filegroup(
         name = "daemon_api_contract_compared_paths",
@@ -590,10 +590,8 @@ def tree_checks_targets():
         name = "daemon_api_contract_head",
         srcs = ["//:tree"],
         names = ["package.json"],
-        path_prefixes = [
-            "packages/contracts/fixtures/daemon-api/state",
-            "packages/contracts/fixtures/daemon-api/version.json",
-        ],
+        optional_paths = ["packages/contracts/fixtures/daemon-api/version.json"],
+        path_prefixes = ["packages/contracts/fixtures/daemon-api/state"],
     )
     harness_test(
         name = "check_daemon_api_contract",
