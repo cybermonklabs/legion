@@ -9,12 +9,12 @@
 #     is keyed by the head its event carries, so GitHub's own cancel stops no run of another head;
 #     this does, before the run's selection.
 #   * A run that decided `held` also cancels each older run of the current head that has not
-#     ended, so a hold that came after a run read the labels stops that run's tests too.
+#     ended, so a hold that came after a run read the labels stops that run and its ci-ok too.
 #   * A run that decided `stale` cancels nothing: its head is the older one. Nor does a run whose
 #     pull request's state could not be read: it cannot tell which head is the older one.
 # Every call is one POST actions/runs/<id>/cancel. A run that ended in between answers 409, and a
 # fork's run, whose token cannot write, 403; both are notices, since neither leaves a run of this
-# pull request's older head testing that the cancel could have stopped. An unread runs.json cancels
+# pull request's older head running that the cancel could have stopped. An unread runs.json cancels
 # nothing, with a warning. A gate.json or runs.json this cannot read fails the step.
 #
 # Inputs, from the environment: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID, and

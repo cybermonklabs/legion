@@ -5,7 +5,7 @@ today and derived from the repository the build runs in (`repo-paths.ts`, from
 `.github/scripts/repo-paths.sh`): an [Astro Starlight](https://starlight.astro.build/)
 site covering Legion, Dispatch and the Secrets Broker.
 The Bazel target `//docs/site:build` builds the static site from its declared inputs, and the remote cache keeps the build, so a change that reaches none of them builds nothing.
-In the `test-x86_64` job of `.github/workflows/ci.yaml`, `//docs/site:build_test` builds it and `//docs/site:screenshots` runs every screenshot's checks, each on the pull requests and merge groups whose change reaches it.
+In the `test-x86_64` job of `.github/workflows/ci.yaml`, `//docs/site:build_test` builds it and `//docs/site:screenshots` runs every screenshot's checks, each in every merge group and train whose change reaches it.
 `.github/workflows/docs-pages.yaml` builds it on each push to `main`, takes the screenshots the pages embed with `//docs/site:screenshots_publish`, adds them to the build and publishes that to GitHub Pages.
 
 Of the pushes to `main` waiting at once, only the newest builds: the workflow's runs share one concurrency group keyed on the ref, which runs one at a time, keeps one run waiting and replaces that waiting run with the next arrival.
