@@ -600,7 +600,7 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 				t.Fatalf("critic has process %+v and awaits %+v since %s; want pod %s since %s",
 					review.Locator, review.AwaitsPod, review.AwaitsPodSince, podUpdatePod, reviewSince)
 			}
-			if lack := startPodLack(rt, podUpdateIssue, podUpdatePod, review.Slot(), critic, "", podPlanRoles{}); lack.Any() {
+			if lack := startPodLack(rt, podUpdateIssue, podUpdatePod, review.Slot(), critic, podPlanRoles{}); lack.Any() {
 				t.Fatalf("pod lacks %+v, want the critic's role and slot supported", lack)
 			}
 			waiting, err := rig.s.startsWaitingForPod(rig.ctx)
