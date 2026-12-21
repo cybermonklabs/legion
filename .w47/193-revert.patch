@@ -1,0 +1,71 @@
+diff --git a/packages/dispatch/web/src/features/inbox/AskThread.tsx b/packages/dispatch/web/src/features/inbox/AskThread.tsx
+index 7d771bcdb7..1ff6f440ed 100644
+--- a/packages/dispatch/web/src/features/inbox/AskThread.tsx
++++ b/packages/dispatch/web/src/features/inbox/AskThread.tsx
+@@ -47,7 +47,6 @@ import {
+   useQuoteIntake,
+   useQuotePlacement,
+ } from "../threads/quote-reply";
+-import { LaterReplies, useStagedReplies } from "../threads/staged-replies";
+ import { threadLayout } from "../threads/thread-layout";
+ import type { ThreadOrder } from "../threads/thread-order";
+ import { KeptWriteNotice } from "../writes/KeptWriteNotice";
+@@ -659,44 +658,29 @@ export function AskThread({
+   // uses the control, their choice wins.
+   const showAll = showAllReplies ?? folded.some((comment) => comment.id === currentReplyId);
+   const inInbox = useInboxOpenElementTiming() !== undefined;
+-  const later = useRef<HTMLDivElement>(null);
+-  const { drawn, finish } = useStagedReplies(
+-    shown,
+-    currentReplyId,
+-    ask.id,
+-    thread.dataUpdatedAt,
+-    later,
+-    inInbox
+-  );
+ 
+   const replyList =
+     shown.length === 0 ? null : (
+-      <>
+-        <ul className="space-y-2">
+-          {drawn.map((comment) => (
+-            <AskReply
+-              comment={comment}
+-              current={comment.id === currentReplyId}
+-              inInbox={inInbox}
+-              key={comment.id}
+-              markRef={comment === newestReply ? markNewest : undefined}
+-              owner={owner}
+-              threadOn={threadOn}
+-            />
+-          ))}
+-        </ul>
+-        <LaterReplies count={shown.length - drawn.length} place={later} />
+-      </>
++      <ul className="space-y-2">
++        {shown.map((comment) => (
++          <AskReply
++            comment={comment}
++            current={comment.id === currentReplyId}
++            inInbox={inInbox}
++            key={comment.id}
++            markRef={comment === newestReply ? markNewest : undefined}
++            owner={owner}
++            threadOn={threadOn}
++          />
++        ))}
++      </ul>
+     );
+   // The fold and what it holds are one block, drawn furthest from the newest message: under the
+   // question in Oldest first, at the foot of the thread in Newest first.
+   const fold = (
+     <EarlierReplies
+       count={folded.length}
+-      onToggle={() => {
+-        finish();
+-        setShowAllReplies(!showAll);
+-      }}
++      onToggle={() => setShowAllReplies(!showAll)}
+       open={showAll}
+       replies={(id) => (
+         <ul className="space-y-2" id={id}>
