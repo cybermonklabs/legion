@@ -559,6 +559,7 @@ type wtobFxRefused struct {
 	tokens                []identifierWindowToken
 	projects              map[string]string
 	after                 map[string]identifierSnapshotTable
+	fixture               identifierWToBFixture
 }
 
 func (f wtobFxRefused) build() identifierWToBCase {
@@ -586,7 +587,7 @@ func (f wtobFxRefused) build() identifierWToBCase {
 	if wAnswer.Sent == nil {
 		wAnswer.Sent = &identifierSentRequest{Method: f.method, Pattern: f.pattern, Path: f.path}
 	}
-	return identifierWToBCase{Mode: compareWToB, W: wAnswer, B: bAnswer, RightAfter: f.after,
+	return identifierWToBCase{Mode: compareWToB, W: wAnswer, B: bAnswer, RightAfter: f.after, Fixture: f.fixture,
 		Request: identifierWToBRequest{Method: f.method, Pattern: f.pattern, Path: f.path, RawQuery: f.query, Body: []byte(f.body),
 			IdempotencyKey: f.key, Prefer: f.prefer, Credential: f.credential, ProvedSession: f.proved}}
 }
@@ -911,6 +912,9 @@ func wtobFxTestWB11b(t *testing.T) {
 					wtobFxInterestCall(keyOnly)},
 			}
 			f.bProbes = map[string]int64{"nats_stream_head": 1, "listener_requests": 3}
+			// The removal publishes subscription.removed alone; its request event goes unpublished
+			// (unsubscribeSession, api/subscribers.go:695-706 at B), so the case predicts the one.
+			f.fixture = identifierWToBFixture{Predicted: map[string]identifierWToBPrediction{"": wtobPredictEvents(wtobPredictedEventOf("subscription.removed"))}}
 			return f
 		}
 		wtobFxExpect(t, "a removal's two transactions, its copies and its listener calls", true, wtobFxEffects(compareWToB, completed().build(), wtobWB11bAnswer))
