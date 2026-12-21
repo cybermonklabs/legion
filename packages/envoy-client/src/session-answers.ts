@@ -33,7 +33,7 @@ export const SESSION_ANSWERS_MAX_CHARS = 8_000;
 export const SESSION_ANSWERS_DEADLINE_MS = 800;
 
 /** How long a read may run in the background, past the deadline, to fill the cache. */
-const READ_TIMEOUT_MS = 10_000;
+export const SESSION_ANSWERS_READ_TIMEOUT_MS = 10_000;
 
 /** How long a Dispatch that has no answers route is not asked again, process-wide. */
 const NO_ROUTE_BACKOFF_MS = 5 * 60_000;
@@ -995,14 +995,14 @@ export async function readSessionAnswers(
   let read = current.inFlight;
   if (read === undefined) {
     // The client waits out a refusal Dispatch made before the read ran, as it does for any read,
-    // within this read's deadline (`READ_TIMEOUT_MS`), and runs no no-route retry
+    // within this read's deadline (`SESSION_ANSWERS_READ_TIMEOUT_MS`), and runs no no-route retry
     // (`retryNoRoute: false`): an answer of no route is this read's own (`isNoAnswersRoute`,
     // `NO_ROUTE_BACKOFF_MS`), and that 5-minute back-off, not the client's waits, is what carries
     // the request past a release rolling out. The deadline is the client's own, so its credential
     // is given the read less the request's reserve.
     const client = new DispatchClient(url, dispatch.credential, options.fetchImpl ?? fetch, {
       retryNoRoute: false,
-      deadlineMs: READ_TIMEOUT_MS,
+      deadlineMs: SESSION_ANSWERS_READ_TIMEOUT_MS,
       userAgent: options.userAgent,
     });
     // A replayed agent reads under a token that carries a cut, and Dispatch answers it at that

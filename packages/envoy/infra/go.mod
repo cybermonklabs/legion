@@ -247,6 +247,10 @@ require (
 
 replace github.com/sjawhar/envoy => ../
 
+// The ygo fork at envoy's version (packages/envoy/go.mod), for this module's builds with no
+// workspace: a replace acts only in a main module, and envoy's pmdoc needs the fork's crdt.ApplyView.
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
+
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for this
 // module's builds with no workspace (the heldport wrapper image's). A later one makes ygo's closing
 // handshake end on a reset; the hold ends when the fork fixes it.

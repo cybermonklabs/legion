@@ -398,3 +398,31 @@ func TestStagingRefCleanupUsesItsPendingHistoryIndex(t *testing.T) {
 		t.Fatalf("ref cleanup still sorts staging history instead of using its pending index: %s", plan)
 	}
 }
+
+// A departure that the landing records, of a member that leaves after its staging passed, keeps
+// the log line it carries, as a staging's departure does, and UntoldLeft reads it back for R8's
+// comment. One with no log line keeps the column's empty default.
+func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
+	t.Parallel()
+	s, _, g := stagingFixture(t)
+	const line = "pkg/x.go:3:2: undefined: y"
+	for _, l := range []mergebot.StagingLeft{
+		{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftOwnFailure, Run: 401, Test: "//pkg:x_test", Log: line},
+		{Repo: g.Repo, Staging: g.ID, Number: 2, Head: "head-2", Reason: mergebot.LeftConflict, Test: "pkg/y.go"},
+	} {
+		if err := s.RecordLandingDeparture(t.Context(), l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	untold, err := s.UntoldLeft(t.Context(), g.Repo, 10)
+	if err != nil || len(untold) != 2 {
+		t.Fatalf("untold = %+v %v; want the two departures", untold, err)
+	}
+	logs := map[int]string{}
+	for _, l := range untold {
+		logs[l.Number] = l.Log
+	}
+	if logs[1] != line || logs[2] != "" {
+		t.Fatalf("departure log lines %v; want #1's %q and none for #2", logs, line)
+	}
+}

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Tests for .github/scripts/leg-evidence.sh, the evidence a test leg keeps beside a run's BEP: each
 # result's provenance in test-results.jsonl, each target's testlogs directory found by the test.log
-# URI the BEP names, the test2json events of each executed result of a Go test leg/go-tests lists
-# (a wrapper's among them, a reused result's and an unlisted shell harness's not), converted with
-# the Go SDK's test2json leg/test2json names and never a go on PATH (a stand-in go first on PATH
-# records each call and fails), a leg whose leg/test2json is missing, a leg with no such list, a
-# run that left no BEP, a cut-off BEP, a directory that is gone or a URI that is no file path, and a
-# usage it does not know.
+# URI the BEP names, each failed action's stderr the BEP names, the test2json events of each
+# executed result of a Go test leg/go-tests lists (a wrapper's among them, a reused result's and an
+# unlisted shell harness's not), converted with the Go SDK's test2json leg/test2json names and never
+# a go on PATH (a stand-in go first on PATH records each call and fails), a leg whose leg/test2json
+# is missing, a leg with no such list, a run that left no BEP, a cut-off BEP, a directory or file
+# that is gone or a URI that is no file path, and a usage it does not know.
 #
 # The fixture BEPs are Bazel's own, captured with --nobuild_event_json_file_path_conversion
 # (tools/bazelci/testdata/bazel/<shape>/command.txt): cold, three targets that ran (one of an
@@ -40,7 +40,7 @@ stage() {
   local shape=$1 temp=$2 run=$3 edit=${4:-.}
   local testlogs="$temp/bazel-out/k8-fastbuild/testlogs"
   mkdir -p "$testlogs" "$temp/leg/$run"
-  cp -R "$shapes/$shape/testlogs/." "$testlogs/"
+  cp -R "$shapes/$shape/testlogs/." "$testlogs/" && chmod -R u+w "$testlogs" || return 1
   local uri root data
   uri=$(jq -r -n 'first(inputs | select(.id.testResult) | .testResult.testActionOutput[] | select(.name == "test.log") | .uri)' "$shapes/$shape/bep.json")
   root=${uri%%/testlogs/*}/testlogs/
@@ -111,6 +111,24 @@ check "names the directory that is gone" "$(contains "$err" "pass_test is not on
 check "names the URI that is no file path" "$(contains "$err" "bytestream://cache/blobs/0/1 is no file:// path; not copied")"
 check "still keeps the other target" "$(is "$(ls "$temp/leg/ordinary/testlogs/external/ext+/ext_test" | grep -c '^test.log$')" 1)"
 check "still lists every result" "$(is "$(wc -l < "$temp/leg/ordinary/test-results.jsonl" | tr -d ' ')" 3)"
+
+echo "case: each failed action's stderr is kept by its base name, before the next Bazel command empties bazel-out/_tmp/actions"
+temp="$work/stderr"
+stage cold "$temp" ordinary
+actions="$temp/bazel-out/_tmp/actions"
+mkdir -p "$actions"
+printf 'pkg/a.go:3:2: undefined: b\n' > "$actions/stderr-7"
+for uri in "file://$actions/stderr-7" "file://$actions/stderr-9" bytestream://cache/blobs/0/1; do
+  jq -c -n --arg uri "$uri" '{id: {actionCompleted: {primaryOutput: "bazel-out/k8-fastbuild/bin/pkg/a.o", label: "//pkg:a"}}, action: {exitCode: 1, stderr: {name: "stderr", uri: $uri}}}'
+done >> "$temp/leg/ordinary/bep.json"
+run_tool "$temp" test-arm64 1 ordinary
+check "exits 0" "$(is "$status" 0)"
+check "keeps the stderr by its base name" "$(is "$(cat "$temp/leg/ordinary/action-stderr/stderr-7")" 'pkg/a.go:3:2: undefined: b')"
+check "keeps only the stderr that is on the runner" "$(is "$(ls "$temp/leg/ordinary/action-stderr")" stderr-7)"
+check "names the stderr that is gone" "$(contains "$err" "action stderr $actions/stderr-9 is not on this runner; not copied")"
+check "names the URI that is no file path" "$(contains "$err" "action stderr bytestream://cache/blobs/0/1 is no file:// path; not copied")"
+check "says what it kept" "$(contains "$out" "kept 1 ordinary action stderr file(s)")"
+check "a run with no failed action keeps none" "$(is "$(test -e "$work/cold/leg/fresh/action-stderr" && echo yes || echo no)" no)"
 
 echo "case: a BEP cut off inside its last event keeps the events before it"
 temp="$work/cut"

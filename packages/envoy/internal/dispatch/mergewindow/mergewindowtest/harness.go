@@ -126,10 +126,6 @@ type GitHub struct {
 	checkMints                         map[string]int
 	// installations is SetInstallation's: the App's installation on each owner's repositories.
 	installations map[string]int64
-	// installationLookupRepo, installationLookupStatus and installationLookupFailures are
-	// RefuseInstallationLookups'.
-	installationLookupRepo                               string
-	installationLookupStatus, installationLookupFailures int
 
 	// requiredChecks is RequireChecks' required-check list for the repository's rules answer.
 	requiredChecks []string
@@ -145,13 +141,6 @@ func (g *GitHub) CheckMints(repo string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.checkMints[repo]
-}
-
-// RefuseInstallationLookups makes the next count installation lookups of repo answer status.
-func (g *GitHub) RefuseInstallationLookups(repo string, status, count int) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.installationLookupRepo, g.installationLookupStatus, g.installationLookupFailures = repo, status, count
 }
 
 // SetInstallation makes id the App's installation on every repository of owner, as GitHub's
@@ -1206,11 +1195,6 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		g.encode(w, http.StatusOK, map[string]any{"id": id, "name": mergewindow.CheckRunName, "head_sha": head, "app": map[string]any{"id": g.runApp(id)}})
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/installation"):
-		if g.installationLookupFailures > 0 && path == "/repos/"+g.installationLookupRepo+"/installation" {
-			g.installationLookupFailures--
-			g.encode(w, g.installationLookupStatus, map[string]any{"message": "injected installation lookup refusal"})
-			return
-		}
 		owner, _, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"), "/")
 		id := g.installations[owner]
 		if id == 0 {

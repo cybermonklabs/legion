@@ -245,8 +245,7 @@ type fakeGrants struct {
 	enrollmentErr   error
 	grantErrs       map[string]error
 	// rules is the airlock's rules the fake answers (AirlockRules), as the broker's live policy
-	// holds them: testRules unless the row's rig was built with others (newRuledRig), or the row
-	// changes them (setRules) to play a retag the broker read.
+	// holds them: testRules unless the row's rig was built with others (newRuledRig).
 	rules proxyrules.Rules
 }
 
@@ -262,19 +261,11 @@ func newFakeGrants() *fakeGrants {
 	}
 }
 
-// AirlockRules is the rules the fake holds now, read under the lock as every other read is, since
-// a row can change them while a connection's request reads them.
+// AirlockRules is the rules the fake holds, read under the lock as every other read is.
 func (f *fakeGrants) AirlockRules() proxyrules.Rules {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.rules
-}
-
-// setRules replaces the rules every later request and CONNECT reads.
-func (f *fakeGrants) setRules(rules proxyrules.Rules) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.rules = rules
 }
 
 func (f *fakeGrants) AirlockConnection(_ context.Context, placeholder string) (requests.AirlockConnection, error) {
