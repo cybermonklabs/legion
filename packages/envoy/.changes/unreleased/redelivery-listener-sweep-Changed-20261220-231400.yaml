@@ -26,13 +26,22 @@ body: |-
   request GitHub refused with a client error (4xx) sent nothing and awaits nothing. The next sweep
   reads the OK attempts (`status=success`) back to the oldest request awaiting its answer, less 30
   seconds, and closes the record on its OK answer; a failed answer is in the listing of failed
-  attempts. A read that finds no answer before the next request is due moves `awaiting` to that
-  sweep's start, and a new request needs that sweep's read, so an answer GitHub logs late is read
-  first. A record is not asked for again while its answer is unread, however long ago its request
+  attempts. A read settles that no OK answer came only for a request claimed 30 seconds or more
+  before the read began, so another listener's request made while a sweep reads is left to the
+  sweep after. A read that finds no answer before the next request is due leaves `awaiting` at the
+  request's time, so every read until a sweep settles the delivery goes back to the request, and an
+  OK answer GitHub lists late, below newer attempts, is read before the delivery is asked for
+  again. A record is not asked for again while its answer is unread, however long ago its request
   was: what the 600-page cap leaves unread is kept under the bucket key `answers` (`top`, `owed`),
   and each sweep reads every owed stretch, then its newest OK attempts down to the last read's
-  start less 30 seconds. A sweep with no request awaiting its answer reads no OK attempt, so it nearly
-  always sends one listing request. The summary line counts the pages of OK attempts in
+  start less 30 seconds. A sweep with no request awaiting its answer reads no OK attempt, so it
+  nearly always sends one listing request. The read costs a page for each 100 OK attempts since the
+  oldest request awaiting its answer: at 700 to 4,500 deliveries a minute, 18 to 113 pages in the
+  sweep after a request. A request whose answer neither listing returns awaits until its next
+  request is due, up to 54 minutes at the longest backoff, by when each read is 382 to 2,453 pages,
+  under the cap of 600 a sweep; from such a request to its next the sweeps send about 4,300 listing
+  requests at 700 deliveries a minute and 7,500 at 4,500, where reads that ended at each last
+  sweep's start would send about 500 and 3,100. The summary line counts the pages of OK attempts in
   `answer_requests=`. An attempt that got no HTTP answer, for which GitHub documents no status
   code, is in neither listing and is not redelivered; every failed attempt Dispatch's sweep
   redelivered in the seven days before 2026-12-21T03:33Z had a status code of 500, 502, 503 or 504.

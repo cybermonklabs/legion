@@ -12,7 +12,8 @@ import (
 // (record.Awaiting), the record is due at once (attention), and the next sweep reads the OK
 // attempts back to the oldest request awaiting its answer, less listingLookback, and closes each
 // record whose OK attempt it finds there. A record is not asked for again while its answer is
-// unread (decide). With no request awaiting, a sweep reads no OK attempt.
+// unread (decide), and it awaits from the request itself until a sweep settles it, so every read
+// for it goes back to that request. With no request awaiting, a sweep reads no OK attempt.
 //
 // The sweep's two listings assume every attempt GitHub logs is OK or failed by its status code, 200
 // to 399 or 400 to 599. GitHub documents no status code for an attempt that got no HTTP answer,
@@ -50,18 +51,24 @@ func (p answersProgress) held() bool { return len(p.Owed) > 0 }
 
 // answerWindow is what this sweep's listing of OK attempts read for the answers to its requests:
 // newest reports that it read its newest OK attempts to their end, which it reads only after every
-// stretch it owed (readAnswers).
+// stretch it owed (readAnswers), and at is when it began that read, on the sweeper's clock.
 type answerWindow struct {
 	newest bool
+	at     time.Time
 }
 
-// covers reports whether the sweep read every OK attempt that could answer a request awaiting its
-// answer: every stretch it owed and its newest OK attempts, which together reach down to the oldest
-// such request less listingLookback (readAnswers). A request awaits from no earlier than its claim,
-// and GitHub's attempt for it comes after that, so an answer GitHub logs up to listingLookback late
-// is read by the sweep after the one it missed, which reads down to that one's start less
-// listingLookback (decide).
-func (w answerWindow) covers() bool { return w.newest }
+// covers reports whether the sweep read every OK attempt that could answer one delivery's request
+// awaiting its answer, made at requested, the request's claim: every stretch it owed and its
+// newest OK attempts, which together reach down to the oldest request it read for less
+// listingLookback (readAnswers), and a request listingLookback or more older than the moment the
+// sweep began that read. GitHub gives a redelivery at most ten seconds for its answer, and the
+// look-back is three times that, so the answer to such a request is in GitHub's log by the read. A
+// request made later -- another sweeper's, claimed as this sweep reads, its claim run out before
+// this sweep reaches the delivery -- may have an answer the read could not list: the sweep holds
+// that delivery, and the sweep after reads for it (decide).
+func (w answerWindow) covers(requested time.Time) bool {
+	return w.newest && !requested.After(w.at.Add(-listingLookback))
+}
 
 // awaited is each due delivery this sweep has not decided whose request's answer no sweep has read
 // (record.awaitingSince), by GUID, with the time of that request.
@@ -88,13 +95,15 @@ func (r *sweepRun) awaited(due []openRecord) map[string]time.Time {
 // progress, so a link GitHub no longer takes does not stop every sweep there: the next sweep reads
 // from the newest OK attempts down to the oldest request instead, and this one counts no answer
 // read. Two stretches that start at the same page are read as one, down to the older bound
-// (keepAnswers).
+// (keepAnswers). It keeps when it began, before its first page (answerWindow.at), which decide
+// holds each request's claim against (answerWindow.covers).
 func (r *sweepRun) readAnswers(awaiting map[string]time.Time, held answersProgress) (limited bool, err error) {
 	r.awaiting, r.answersHeld = awaiting, held.held()
 	if len(awaiting) == 0 {
 		r.saveAnswers(answersProgress{})
 		return false, nil
 	}
+	r.answers.at = r.s.now()
 	var oldest time.Time
 	for _, since := range awaiting {
 		oldest = earliest(oldest, since)

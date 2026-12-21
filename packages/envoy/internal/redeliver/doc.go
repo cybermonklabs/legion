@@ -23,20 +23,36 @@
 // (record.Awaiting; a request GitHub refused with a status sent nothing), the record is due at
 // once, and the next sweep reads GitHub's OK attempts (status=success) back to the oldest request
 // awaiting its answer, less listingLookback, and closes the record on its OK answer; a failed
-// answer is in the listing of failed attempts. A read that finds no answer while the next request
-// is not due moves awaiting to that sweep's start, and a new request needs that sweep's read, so an
-// answer GitHub logs late is read before the delivery is asked for again. A record is not asked
-// for again while its answer is unread, however long ago its request was: what a cap or a limit
-// leaves of the OK attempts is kept (answersProgress), and each sweep reads every stretch still
-// owed, then its newest OK attempts down to the last read's start less listingLookback: the owed
-// stretches end, so a small cap cannot spend every sweep on the newest. With no request awaiting, a
-// sweep reads no OK attempt (answerWindow).
+// answer is in the listing of failed attempts. A read settles that no OK answer came only for a
+// request whose claim is listingLookback or more older than the moment the read began
+// (answerWindow.covers): an answer to a later one, another sweeper's request claimed as this sweep
+// reads, may not be in GitHub's log yet, so the sweep holds that delivery for the sweep after. A
+// read that finds no answer while the next request is not due leaves the record awaiting from its
+// request, so every read until a sweep settles the delivery goes back to that request again: GitHub
+// can list an OK answer late, below newer attempts, where a read that ended at the last sweep's
+// start would not reach it. A record is not asked for again while its answer is unread, however
+// long ago its request was: what a cap or a limit leaves of the OK attempts is kept
+// (answersProgress), and each sweep reads every stretch still owed, then its newest OK attempts
+// down to the last read's start less listingLookback: the owed stretches end, so a small cap cannot
+// spend every sweep on the newest. With no request awaiting, a sweep reads no OK attempt
+// (answerWindow).
 // GitHub documents no status code for an attempt that got no HTTP answer (a timeout, a refused or
 // reset connection), which neither listing returns, so the sweep never redelivers one: in the
 // seven days before 2026-12-21T03:33Z, Dispatch's sweep, listing every status, redelivered 4,619
 // failed attempts, every one with a status code of 500, 502, 503 or 504. An OK redelivery a person
 // asked GitHub for, of a failure no sweep has decided yet, is not seen either: the sweep asks for
 // that delivery too, which delivers it twice.
+//
+// What the read of OK attempts costs is a page for each 100 OK attempts GitHub logged since the
+// oldest request awaiting its answer, less listingLookback, whatever the number of records
+// awaiting: at 700 to 4,500 deliveries a minute, 7 to 45 pages for each minute that request has
+// awaited, 18 to 113 in the sweep after it. A request whose answer no listing returns awaits until
+// its next request is due, at most nine tenths of the longest backoff, 54 minutes, by when the read
+// is 382 to 2,453 pages: the page cap (defaultListingPages) holds one sweep to 600 pages, its head
+// among them, and the pages it leaves are owed (answersProgress), so the next sweep reads on from
+// them and not from the newest again, and the read is whole within a few sweeps. From such a
+// request to its next, the sweeps send about 4,300 listing requests at 700 deliveries a minute and
+// 7,500 at 4,500, where reads that ended at the last sweep's start would send about 500 and 3,100.
 //
 // GitHub rate-limits the App: redelivery requests are paced (Sweeper.Pace), and a rate-limited
 // answer to any request stops the sweep, which then sends GitHub nothing until the time GitHub
@@ -270,13 +286,15 @@
 //     or the oldest listed, firstDeliveredAt) is 72 hours (retention) old or older is written
 //     expired (expire); a record awaiting an answer (awaitingSince) stops awaiting when the newest
 //     failed attempt is newer than the attempt its last request named, or when the sweep has read
-//     every OK attempt since that request (answerWindow.covers) and its next request is due, awaits
-//     from this sweep's start when that read found none and the next request is not due, and is
-//     otherwise held, deciding nothing; a record that names no entry is written again so that it has one; a record whose
+//     every OK attempt since that request, in a read begun listingLookback or more after the
+//     request's claim (answerWindow.covers), and its next request is due; it awaits on from the
+//     request itself when that read found none and the next request is not due, written again so
+//     that its index entry moves to the sweep's minute, and is otherwise held, deciding nothing; a
+//     record that names no entry is written again so that it has one; a record whose
 //     next_attempt_at is still ahead is waiting, and written again only when its seen or awaiting
-//     moved; otherwise the claim is written, the request made, and GitHub's answer written over
-//     the claim (recordOutcome): attempts or refusals counted, last_attempt_at set, awaiting set
-//     unless GitHub refused the request with a status,
+//     moved or it still awaits an answer; otherwise the claim is written, the request made, and
+//     GitHub's answer written over the claim (recordOutcome): attempts or refusals counted,
+//     last_attempt_at set, awaiting set unless GitHub refused the request with a status,
 //     next_attempt_at nine tenths of the backoff after the claim, and expired at a 404 (expire);
 //     at a rate limit the claim is undone (undoClaim).
 package redeliver
