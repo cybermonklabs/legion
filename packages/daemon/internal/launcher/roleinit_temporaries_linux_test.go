@@ -21,22 +21,37 @@ func init() {
 // too long for Unix sockets. A private tmpfs at /mnt is short, writable, and stays visible in
 // the nested role namespaces. Drop the mount capability before starting any test.
 func enterNamespaceScratch() error {
-	if os.Getenv("LEGION_TEST_LAUNCHER_SANDBOX") != "1" || os.Getenv(namespaceScratchEnv) != "" {
+	const setupEnv = "LEGION_TEST_LAUNCHER_SANDBOX"
+	mode := os.Getenv(setupEnv)
+	if (mode != "1" && mode != "mount") || os.Getenv(namespaceScratchEnv) != "" {
 		return nil
-	}
-	unshare, err := exec.LookPath("unshare")
-	if err != nil {
-		return err
 	}
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	const setup = `mount -t tmpfs tmpfs /mnt
-exec setpriv --ambient-caps=-all --inh-caps=-all -- "$@"`
-	argv := []string{unshare, "--map-current-user", "--mount", "--keep-caps", "/bin/sh", "-ec", setup, "launcher scratch", self}
-	argv = append(argv, os.Args[1:]...)
-	return syscall.Exec(unshare, argv, append(os.Environ(), namespaceScratchEnv+"=/mnt"))
+	tool := "unshare"
+	args := []string{"--map-current-user", "--mount", "--keep-caps"}
+	if mode == "mount" {
+		// Use the syscall: mount(8) requires uid 0, even with a mount capability in this namespace.
+		const scratch = "/mnt"
+		if err := mountTmpfs(scratch, "mode=0700"); err != nil {
+			return fmt.Errorf("mount launcher scratch at %s: %w", scratch, err)
+		}
+		if err := os.Setenv(namespaceScratchEnv, scratch); err != nil {
+			return err
+		}
+		tool = "setpriv"
+		args = []string{"--ambient-caps=-all", "--inh-caps=-all", "--"}
+	} else if err := os.Setenv(setupEnv, "mount"); err != nil {
+		return err
+	}
+	executable, err := exec.LookPath(tool)
+	if err != nil {
+		return err
+	}
+	argv := append(append([]string{executable}, args...), self)
+	return syscall.Exec(executable, append(argv, os.Args[1:]...), os.Environ())
 }
 
 // ownTemporaries is what a role-init the package's role layout starts (useRoleLayout) does before
