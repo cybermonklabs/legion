@@ -161,7 +161,8 @@ func TestAWaitForTheLeaderEndsOnlyOnceTheLeaderTakesWrites(t *testing.T) {
 	t.Parallel()
 	for _, step := range []streamStep{afterCreate, afterRaise, afterOpen} {
 		reads := &scriptedReads{script: []string{"unserved", "unserved"}}
-		if err := awaitStreamLeader(t.Context(), slog.New(slog.DiscardHandler), reads, step, "KV_envoy_unserved_test"); err != nil {
+		// The reads are counted, so none is abandoned at the first read limit (countedReads).
+		if err := awaitStreamLeader(countedReads(t.Context()), slog.New(slog.DiscardHandler), reads, step, "KV_envoy_unserved_test"); err != nil {
 			t.Fatalf("after %s: the wait = %v, want nil once the leader serves", step, err)
 		}
 		if got := reads.reads.Load(); got != 3 {

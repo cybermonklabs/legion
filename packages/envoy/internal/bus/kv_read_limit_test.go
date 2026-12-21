@@ -303,8 +303,9 @@ func TestARaiseWhoseAnswerAndNextReadAreLostStillLands(t *testing.T) {
 // leader that serves once the script is spent: "lost" holds the reply for RequestTimeout on clock,
 // or until done closes, and then answers nats.ErrTimeout, as a read the server lost does,
 // "leaderless" answers a three-copy stream with no leader yet, "unserved" one whose new leader is
-// named and takes no write yet (no LeaderSince, leaderNotServing), and "missing" answers
-// nats.ErrStreamNotFound, as a member that has not applied a create does. No server is behind it.
+// named and takes no write yet (no LeaderSince, leaderNotServing), "missing" answers
+// nats.ErrStreamNotFound, as a member that has not applied a create does, and "noleader" answers
+// 10008, as a member does while the cluster's metadata group has no leader. No server is behind it.
 // clock is the wall clock when nil, and done, when nil, never closes; began, when not nil, has the
 // moment on clock each read began. The count is atomic because a read the wait abandons at its
 // limit runs on beside the next one.
@@ -342,6 +343,8 @@ func (s *scriptedReads) StreamInfo(stream string, _ ...nats.JSOpt) (*nats.Stream
 		info.Cluster.LeaderSince = nil
 	case "missing":
 		return nil, nats.ErrStreamNotFound
+	case "noleader":
+		return nil, &nats.APIError{Code: 503, ErrorCode: nats.JSErrCodeJetStreamNotAvailable, Description: "JetStream system temporarily unavailable"}
 	}
 	return info, nil
 }
@@ -403,7 +406,8 @@ func TestAStreamNotFoundIsReadAgainOnlyAfterACreate(t *testing.T) {
 		t.Run(row.step.String(), func(t *testing.T) {
 			t.Parallel()
 			reads := &scriptedReads{script: []string{"missing"}}
-			err := awaitStreamLeader(t.Context(), slog.Default(), reads, row.step, "KV_envoy_missing_test")
+			// The reads are counted, so none is abandoned at the first read limit (countedReads).
+			err := awaitStreamLeader(countedReads(t.Context()), slog.Default(), reads, row.step, "KV_envoy_missing_test")
 			switch {
 			case row.readAgain && (err != nil || reads.reads.Load() != 2):
 				t.Fatalf("after %s: the wait = %v after %d reads, want nil after 2: the member had not applied the create", row.step, err, reads.reads.Load())
