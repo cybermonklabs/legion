@@ -289,6 +289,65 @@ func TestAPlanVersionPassedOverIsJudgedWhenGivenAgain(t *testing.T) {
 	}
 }
 
+// defaultStepsText is the project's default steps as a plan block names them, the steps the task
+// default runs from an issue's first step on the default steps (the workflow's default plan).
+const defaultStepsText = "planner implementer tester reviewer acceptance:owner"
+
+// The twin of the refusal above: a passed-over version that keeps the running task default, with
+// the default steps and new text, is a later version the running task takes, so given again it is
+// stored. Version 1 of childDoc holds that one task here. The sub-architect gives it, its issue
+// then stands in a tree of its own, so LEGION-209's first step passes it over and runs the default
+// steps; then version 1 is given again by the root's architect, or by the sub-architect once its
+// issue is in the tree again. It is answered 200, and the store holds the default steps' version
+// and the owner's version 1 beside it, with the one task default carrying the version's text.
+//
+// The fault it catches is a give answered as taken for its id alone, 200 with nothing stored (its
+// control: intake.ApplyFact answering a PlanGiven whose id is marked as a duplicate, under which
+// each row holds the default steps' version alone and the task's text of the default steps).
+func TestAPassedOverVersionThatKeepsTheRunningTaskIsStoredWhenGivenAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		giver func(w planWorld) liveClaim
+		back  bool
+	}{
+		{"by a new owner", func(w planWorld) liveClaim { return w.root }, false},
+		{"by its owner again", func(w planWorld) liveClaim { return w.sub }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.h.handoffs.givePlan(childDoc, 1, taskBlock(plan.DefaultTask, defaultStepsText))
+			if first := registerPlan(w.h, w.sub.grant(t), "LEGION-209", childDoc, 1); first.Code != http.StatusOK {
+				t.Fatalf("premise: the sub-architect's version 1 = %d %s, want 200", first.Code, first.Body)
+			}
+			w.leaves(t, "LEGION-211")
+			w.firstStep(t)
+			if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, []versionRow{defaultVersion}) {
+				t.Fatalf("premise: after its first step LEGION-209 holds %+v, want the default steps alone", got)
+			}
+			if tc.back {
+				seedMember(t, w.h, "LEGION-211", "LEGION-208")
+			}
+			giver := tc.giver(w)
+
+			if answer := registerPlan(w.h, giver.grant(t), "LEGION-209", childDoc, 1); answer.Code != http.StatusOK {
+				t.Fatalf("version 1 given again by %s = %d %s, want 200: it changes only the text of the running task %s",
+					giver.token, answer.Code, answer.Body, plan.DefaultTask)
+			}
+			if got, want := w.versionsOf(t, 1), []versionRow{defaultVersion, ownersVersion(1, giver)}; !reflect.DeepEqual(got, want) {
+				t.Errorf("LEGION-209 holds %+v at generation 1, want %+v: the version given again is stored", got, want)
+			}
+			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{plan.DefaultTask}) {
+				t.Errorf("LEGION-209 holds the tasks %q at generation 1, want [%s]: the version keeps the running task", got, plan.DefaultTask)
+			}
+			var text string
+			if err := w.h.store.Pool().QueryRow(context.Background(), `select block_text from plan_tasks
+				where issue = 'LEGION-209' and generation = 1 and task = $1`, plan.DefaultTask).Scan(&text); err != nil || text != "Do the change." {
+				t.Errorf("the task %s of LEGION-209 carries the text %q (%v), want the version's, %q", plan.DefaultTask, text, err, "Do the change.")
+			}
+		})
+	}
+}
+
 // A give of the version in force is answered as taken, 200 with the plan, and stores no plan row,
 // whoever gives it and whatever id it has: the sub-architect's version 1 given again by itself,
 // which changes no row, and by the root's architect, which the version then names as its last
