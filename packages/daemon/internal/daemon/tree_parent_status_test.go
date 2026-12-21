@@ -51,6 +51,7 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 		t.Fatalf("no status history for the parent's own execution: %v", err)
 	}
 	fence := before[len(before)-1].Seq
+	awaitParentStatusRows(r)
 	baseline := len(writes.writesOf())
 	merged := r.mergeOf(parent, doneByChecksPull, doneByChecksMergeCommit)
 	ownerRig := &ownerStepsRig{stepRecordsRig: r.stepRecordsRig}
@@ -109,6 +110,7 @@ func TestARepairedParentAtPhaseDoneIsWrittenDoneOnceItsLastChildCloses(t *testin
 	r.walkToMerging(doneByChecksPull, stepRecordsHead)
 	r.mergeOf(parent, doneByChecksPull, doneByChecksMergeCommit)
 	closesOnPassOf(r, doneByChecksCheck, doneByChecksMergeCommit)
+	awaitParentStatusRows(r)
 	baseline := len(writes.writesOf())
 	generation := r.d.state().Issues[parent].Generation
 
@@ -169,9 +171,7 @@ func newParentStatusRig(t *testing.T, ticks chan time.Time, clock *replayClock, 
 func assertParentWireWrites(r *doneByChecksRig, proxy *doneByChecksProxy, after int, want []string) {
 	t := r.t
 	t.Helper()
-	testwait.Eventually(t, "the parent's status outbox to finish", func() bool {
-		return outboxRowsOfKind(t, r.st.Pool(), r.key, record.OutboxKindDispatchStatus) == 0
-	})
+	awaitParentStatusRows(r)
 	writes := proxy.writesOf()[after:]
 	if len(writes) != len(want) {
 		t.Fatalf("%s sent status requests %v, want %v", r.key, writes, want)
@@ -181,6 +181,15 @@ func assertParentWireWrites(r *doneByChecksRig, proxy *doneByChecksProxy, after 
 			t.Fatalf("%s status requests = %v, want accepted %v", r.key, writes, want)
 		}
 	}
+}
+
+// The proxy counts a write only after Dispatch answered it, so a read of Dispatch can see the
+// status before the count does; the daemon finishes the row only after that answer reached it.
+func awaitParentStatusRows(r *doneByChecksRig) {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the parent's status outbox to finish", func() bool {
+		return outboxRowsOfKind(r.t, r.st.Pool(), r.key, record.OutboxKindDispatchStatus) == 0
+	})
 }
 
 func fileParentStatusChild(r *doneByChecksRig, parent, title, status string) string {
@@ -334,7 +343,7 @@ func (r *doneByChecksRig) assertParentWaitTicks(ticks chan<- time.Time, clock *r
 	t := r.t
 	t.Helper()
 	topic := notify.RoleTopicPrefix + string(r.token(claim.RoleArchitect))
-	notices := len(r.notices.acceptedOn(topic))
+	notices, refused := len(r.notices.acceptedOn(topic)), len(r.notices.refusedOn(topic))
 	parentLaunches := func() int {
 		count := 0
 		for _, method := range []string{"Spawn", "Resume"} {
@@ -360,8 +369,13 @@ func (r *doneByChecksRig) assertParentWaitTicks(ticks chan<- time.Time, clock *r
 		if showsParent := strings.Contains(report, r.key+" has waited for an open descendant since "); showsParent != (hours >= 24) {
 			t.Fatalf("at %d hours, the controller report names the waiting parent = %t: %s", hours, showsParent, report)
 		}
-		if len(r.notices.acceptedOn(topic)) != notices || parentLaunches() != launches {
+		if len(r.notices.acceptedOn(topic)) != notices || len(r.notices.refusedOn(topic)) != refused || parentLaunches() != launches {
 			t.Fatalf("at %d hours, a tick sent a notice or started work while the parent waited", hours)
+		}
+		var queued bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists(select from outbox where issue = $1 and
+			(kind = 'notice' or (kind = 'supervise' and payload->>'op' = 'start')))`, r.key).Scan(&queued); err != nil || queued {
+			t.Fatalf("at %d hours, the waiting parent has a notice or a start in the outbox: %t, read error: %v", hours, queued, err)
 		}
 		if got := r.d.claim(r.token(claim.RoleArchitect)); got.State != string(supervise.StateSuspended) || got.Locator != nil {
 			t.Fatalf("at %d hours, the waiting parent's owner is %s with locator %v", hours, got.State, got.Locator)
