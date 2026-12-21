@@ -9,7 +9,7 @@ import (
 )
 
 // stepPullRequestVersion is the version of the migration this file tests.
-const stepPullRequestVersion = 20261220033852
+const stepPullRequestVersion = 20261221215139
 
 // stepPullRequestRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
@@ -20,7 +20,7 @@ const stepPullRequestRelease = "the release that names the pull request of each 
 // whose two members are the payload's own `repo` and `pull_request`).
 var stepPullRequestAddedFields = []string{"StepPullRequest"}
 
-// 20261220033852 changes no table: its release names the pull request of each step's run on the
+// 20261221215139 changes no table: its release names the pull request of each step's run on the
 // step records it queues, under the payload's keys `repo` and `pull_request`, which the release
 // before decodes strictly and knows nothing of. The migration carries that release's way back, the
 // last paragraph of its header (migrations.WayBack): it takes the two keys off queued step_record

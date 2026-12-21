@@ -206,7 +206,7 @@ type StepRecord struct {
 	// open, and Dispatch keeps the first pair it receives. When GitHub merges before a merger
 	// starts, the merge's end uses the same pull request row as its end commit.
 	// The previous release decodes queued rows strictly. The rollback for migration
-	// 20261220033852_step_pull_request removes both keys.
+	// 20261221215139_step_pull_request removes both keys.
 	*StepPullRequest
 }
 

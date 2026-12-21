@@ -1,4 +1,4 @@
--- 20261220033852_step_pull_request.up.sql — the release that names the pull request of each step's
+-- 20261221215139_step_pull_request.up.sql — the release that names the pull request of each step's
 -- run. It changes no table, and carries that release's way back.
 --
 -- The end of each step's run this release queues names the pull request the run worked on under
@@ -20,5 +20,5 @@
 --
 -- begin;
 -- update outbox set payload = payload - array['repo', 'pull_request'] where kind = 'step_record' and project = '<PROJECT>' and payload ?| array['repo', 'pull_request'];
--- delete from schema_version where version = 20261220033852;
+-- delete from schema_version where version = 20261221215139;
 -- commit;
