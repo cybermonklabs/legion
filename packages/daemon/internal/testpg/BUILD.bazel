@@ -24,6 +24,7 @@ go_test(
     srcs = [
         "jit_test.go",
         "main_test.go",
+        "plan_cache_test.go",
         "rows_test.go",
     ],
     deadline = 900,  # keep
