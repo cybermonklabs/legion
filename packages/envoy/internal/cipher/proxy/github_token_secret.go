@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -158,9 +159,12 @@ func storedRefusal(secret routedSecret, scope, why string) *accountRefusal {
 
 // restWriteLanding is why a REST write on GitHub's API host is refused for its path and body, and
 // "" where it is not, with where else it lands, which GitHub is to say (storedLandingRefusal). The
-// path is folded first, so a fork or a generated repository in another letter case is checked
-// too; GitHub answers such a path (/Forks) 404, so the fold only adds refusals. The body is read
-// once and put back for the call (readBoundedBody):
+// path is read as GitHub routes it, segment by segment, each unescaped on its own, so an encoded
+// slash stays inside its segment (pulls/2%2Fx/update-branch is a branch update of "2/x", which
+// GitHub reads as pull request 2); a segment that does not unescape is refused. Each is then
+// folded, so a fork or a generated repository in another letter case is checked too; GitHub
+// answers such a path (/Forks) 404, so the fold only adds refusals. The body is read once and put
+// back for the call (readBoundedBody):
 //   - a body the broker cannot read whole (past maxGraphQLBody) could name anything, and is refused;
 //   - so is a body that is no JSON object the broker reads: GitHub's parser takes what Go's does
 //     not (a /* */ comment), so such a body could name an account the broker never reads;
@@ -179,7 +183,15 @@ func storedRefusal(secret routedSecret, scope, why string) *accountRefusal {
 //     replace_parent, which moves the sub-issue from a parent the broker does not read.
 func restWriteLanding(r *http.Request, secret routedSecret) (string, storedWrite) {
 	var write storedWrite
-	parts := strings.Split(strings.Trim(fold.ASCII(r.URL.Path), "/"), "/")
+	escaped := strings.Split(strings.Trim(r.URL.EscapedPath(), "/"), "/")
+	parts := make([]string, len(escaped))
+	for i, segment := range escaped {
+		unescaped, err := url.PathUnescape(segment)
+		if err != nil {
+			return "its path's segment " + strconv.Quote(segment) + " is no path the broker reads, so the broker cannot tell where it writes", storedWrite{}
+		}
+		parts[i] = fold.ASCII(unescaped)
+	}
 	repos := len(parts) >= 4 && parts[0] == "repos"
 	write.ownAccount = repos && len(parts) == 4 && (parts[3] == "forks" || parts[3] == "generate")
 	if repos && len(parts) == 6 && parts[3] == "pulls" && parts[5] == "update-branch" {
