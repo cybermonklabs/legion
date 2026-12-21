@@ -54,11 +54,11 @@ const pushedSHA = "b0de0000000000000000000000000000000000ee"
 // token, minted for which owner, reached GitHub.
 type handoffTokens struct{}
 
-func (handoffTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (handoffTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return appauth.Lease{Token: string(role) + "-token-for-" + owner, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (t handoffTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (t handoffTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	lease := appauth.Lease{Token: string(role) + "-token-for-" + owner + "-read", ExpiresAt: time.Now().Add(time.Hour)}
 	return lease, nil
 }
@@ -1527,6 +1527,28 @@ func TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant(t *te
 	refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Verdict: "pending", Commit: headSHA}), http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts = %#v, want none", got)
+	}
+}
+
+func TestAMergersPhaseCompletionRequiresACommit(t *testing.T) {
+	h, _, _ := statusHarness(t)
+	merger := unreadMergeTaskHeldAtTheMerge(t, h, 1)
+	before := mergerRetryStateOf(t, h, merger)
+	request := HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged"}
+
+	refused(t, h.complete(request), http.StatusBadRequest, "MISSING_FIELD")
+	if after := mergerRetryStateOf(t, h, merger); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the record after the refusal = %+v, want it unchanged: %+v", after, before)
+	}
+
+	request.GrantID = merger.grant(t)
+	request.Commit = defectHead
+	completion(t, h.complete(request))
+	if row := phaseRowOf(t, h, statusRoot, claim.RoleMerger); row == nil || !row.Completed() || row.Claim != merger.token || row.HandoffCommit != defectHead {
+		t.Fatalf("the merger's row = %+v, want the completion from %s at %s", row, merger.token, defectHead)
+	}
+	if got := recordedCompletions(t, h, claim.RoleMerger); got != 1 {
+		t.Fatalf("recorded merger completions = %d, want 1", got)
 	}
 }
 

@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
+# gazelle:build_tags smoke
+
 go_test(
     name = "smoke_test",
     timeout = "moderate",  # longest CI run: 116.6 s (earlier runs; 39.6 s in runs 50601219288 50613743207 50622632621 50656501393)
