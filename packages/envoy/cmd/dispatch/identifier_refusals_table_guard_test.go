@@ -3459,12 +3459,12 @@ const (
 
 // The eviction of a document's room, which compacts it (identifierNextCompaction): ygo's idle
 // sweeper evicts a room idle for identifierRoomIdleTimeout (docs' roomIdleTimeout, service.go:68,
-// set as Server.RoomIdleTimeout at :1323-1326 at B afce0e52 and H, :1259-1262 at W 6cece6d2), and
+// set as Server.RoomIdleTimeout at :1340-1343 at B e510ed74 and H, :1259-1262 at W 6cece6d2), and
 // sweeps every half of it, at most identifierRoomIdleSweep (idleSweepIntervalDur and
 // defaultIdleSweepCap, provider/websocket/idle_sweep.go:9-11 and :36-48 of cybermonklabs/ygo
 // v1.55.1-legion.17, the fork W, B and H all build), so a room goes between the two after it
 // turned idle (sweepIdleRooms, idle_sweep.go:140). A room turns idle when an Apply on it returns
-// with no peer in it (service.go:1310-1315 at B and H, :1246-1251 at W), as each server-side write
+// with no peer in it (service.go:1327-1332 at B and H, :1246-1251 at W), as each server-side write
 // does.
 const (
 	identifierRoomIdleTimeout = time.Minute

@@ -1,6 +1,6 @@
 {
  "b": {
-  "commit": "afce0e52a5aacdaa20358f625eec9cbcea79f2e8",
+  "commit": "e510ed744f7863d9071ee15a1a0fb583b58e7cac",
   "migrations": {
    "20261110214252_issue_design_gates.up.sql": {
     "creates": [
@@ -385,6 +385,13 @@
    "20261220151619_merge_bot_staging_left_log.up.sql": {
     "adds": [
      "merge_bot_staging_left.log"
+    ]
+   },
+   "20261221010251_merge_bot_merges_refusals.up.sql": {
+    "adds": [
+     "merge_bot_merges.refused_kind",
+     "merge_bot_merges.refused_at",
+     "merge_bot_merges.failure_posted_at"
     ]
    }
   }

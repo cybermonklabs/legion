@@ -1443,6 +1443,8 @@ var wtobWB43Migrations = []wtobWB43Migration{
 	{"b13e819d57", "20261219225547_window_reconcile_attempts.up.sql", []string{"merge_window_reconcile_attempts", "merge_window_mergeable_attempts"}, nil},
 	{"8e79a10179", "20261220122548_window_file_failures.up.sql", []string{"merge_window_file_failures"}, nil},
 	{"6d9d8ebba9", "20261220151619_merge_bot_staging_left_log.up.sql", nil, []string{"merge_bot_staging_left.log"}},
+	{"9d2a3f77f6", "20261221010251_merge_bot_merges_refusals.up.sql", nil,
+		[]string{"merge_bot_merges.refused_kind", "merge_bot_merges.refused_at", "merge_bot_merges.failure_posted_at"}},
 }
 
 // wtobMigrationSet is one build's migrations of the merge bot's and the merge window's tables, by
