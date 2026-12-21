@@ -4,6 +4,7 @@ import type { MyReplyRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
 import type { InboxShow } from "../refs/routes";
+import { RowsLeftContext } from "./rows-left";
 import { ThreadLine } from "./ThreadTitle";
 import { dismissThreadRow, type InboxDismissRow } from "./useInboxDismiss";
 
@@ -66,8 +67,10 @@ export function DismissControl({
   thread: MyReplyRow;
 }): ReactNode {
   const dismiss = useContext(RowDismissContext);
+  const left = useContext(RowsLeftContext);
   if (dismiss === undefined) return null;
   const named = dismissThreadRow(thread);
+  if (left.has(named.id)) return null;
   const restoring = dismiss.show === "done";
   const label = restoring ? "Move to Inbox" : "Dismiss";
   const live = dismiss.pending.has(named.id);
