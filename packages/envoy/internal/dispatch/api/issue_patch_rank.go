@@ -46,7 +46,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	changed := 0
+	changed, waited := 0, false
 	for {
 		written, err := s.writeIssueAttempt(ctx, call)
 		var contended *boardrank.Contended
@@ -55,10 +55,13 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			if err := boardrank.WaitKey(ctx, pool, contended); err != nil {
 				return issueWriteResult{}, err
 			}
+			waited = true
 		case errors.Is(err, boardrank.ErrPlanChanged):
 			if changed++; changed == rankMoveAttempts {
 				return issueWriteResult{}, rankPlacementChanged()
 			}
+		case waited && err != nil:
+			return issueWriteResult{}, errors.New(err.Error())
 		default:
 			return written, err
 		}
