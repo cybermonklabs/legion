@@ -1426,8 +1426,8 @@ func otherDeclaredStreams() []string {
 // only while some client subscribes its deliver subject (Operator's comment). Topology can set
 // a republish or source on the streams it creates or updates (Topology's comment).
 // This released operator grant can store only a server JSON document; Operator(held) writes
-// keys by design. Session grants hold no $JS.API. publish. So no
-// hold trusts for completion is in NATS (the broker's cutover record in Postgres decides), and
+// keys by design. Session grants hold no $JS.API. publish. So no record the hold trusts for
+// completion is in NATS (the broker's cutover record in Postgres decides), and
 // every reader of a bucket value decodes strictly and fails closed on a value that is not an exact
 // record of its key's kind.
 func operatorReleased() []string {
