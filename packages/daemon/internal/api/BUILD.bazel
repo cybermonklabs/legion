@@ -574,8 +574,9 @@ go_test_part(
 )
 
 # The census type-checks api, intake and workflow, so it needs their Go and embed inputs, their
-# imports, the workspace and every go.mod, since a new one moves the packages below it out of
-# their module. The local test files also hold version.go and the contract entries.
+# imports, the workspace, and every go.mod and go.work under packages/: a new go.mod moves the
+# packages below it out of their module, and a new go.work replaces the root workspace. The local
+# test files also hold version.go and the contract entries.
 # keep
 go_test_part(
     name = "api_census_test",
@@ -587,8 +588,7 @@ go_test_part(
     data = [
         ":api_census_go_srcs",
         "//:go_work",
-        "//packages/daemon:go_module_tree",
-        "//packages/envoy:go_module_tree",
+        "//packages:go_module_tree",
     ],
     deadline = 900,
     services = [],

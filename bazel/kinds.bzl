@@ -18,7 +18,7 @@ KINDS = {
     # Envoy's text guards, temporary-directory check, caller census and module walks,
     # the Dispatch operating-limits check, and the workspace checksum check.
     "dispatch_guard_source": struct(name_suffixes = [".js", ".py", ".sh", ".sql", ".ts"]),
-    "go_module": struct(names = ["go.mod"]),
+    "go_module": struct(names = ["go.mod", "go.work"]),
     "go_test_source": struct(name_suffixes = ["_test.go"]),
     "operating_limits": struct(names = ["operating_limits.go"]),
     "typescript_source": struct(name_suffixes = [".ts", ".tsx"]),

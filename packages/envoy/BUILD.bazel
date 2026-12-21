@@ -659,8 +659,9 @@ step_test(
 
 # The check compares tracked operating_limits.go paths with the dependency list of cmd/dispatch,
 # which it lists in the checkout. Its data holds every declaration, linked or not, and what that
-# list reads: the closure's Go sources and embeds, the workspace files and every go.mod, since a
-# new one moves the packages below it out of the module.
+# list reads: the closure's Go sources and embeds, the workspace files, and every go.mod and go.work
+# under packages/: a new go.mod moves the packages below it out of the module, and a new go.work
+# replaces the root workspace.
 # keep
 step_test(
     name = "operating_limits_linked",
@@ -669,10 +670,10 @@ step_test(
         ".github/scripts/check-operating-limits-linked.sh",
     ],
     data = [
-        ":go_module_tree",
         ":operating_limits_tree",
         "//:go_work",
         "//.github/scripts:check-operating-limits-linked.sh",
+        "//packages:go_module_tree",
         "//packages/envoy/cmd/dispatch:dispatch_go_srcs",
     ],
     tags = [
