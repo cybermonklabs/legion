@@ -249,8 +249,10 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	return b
 }
 
-// twoBuildCurrentBeside keeps the current server unstamped beside the same-source build. Otherwise
-// they would register the same commit and neither would exercise the paths for a rolling release.
+// twoBuildCurrentBeside keeps the current server unstamped beside the same-source build.
+// Otherwise the rolling index tick's AnotherBuild check sees the same registered commit and
+// bypasses the paths that a rolling release needs. The unstamped server still records its
+// current-build receipt and names the same-source control.
 func twoBuildCurrentBeside(t *testing.T, build previousBuild) twoBuildExecutable {
 	t.Helper()
 	if _, commit := twoBuildCurrentSource(t); build.commit != commit {

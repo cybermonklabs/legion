@@ -235,17 +235,36 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 // pgmigrate.EarlierTexts recorded it: N refuses that database and exits 1, naming each.
 func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration(t *testing.T) {
 	t.Parallel()
-	current := twoBuildCurrentBeside(t, openPreviousBuild(t))
+	previous := openPreviousBuild(t)
+	_, commit := twoBuildCurrentSource(t)
+	var current twoBuildExecutable
+	var pair *twoBuilds
+	if previous.commit == commit {
+		current = twoBuildCurrentBeside(t, previous)
+	} else {
+		// Let the ordinary lane finish its first migration before adding the cold
+		// edited-release fixture. Otherwise those boots contend with the two distinct
+		// cold starts of the reference comparison.
+		pair = newTwoBuildsOf(t, previous)
+		current = pair.executable
+	}
 	ctx := context.Background()
 	names := append([]string{editedMigration, attributionRule}, laterTextMigrations...)
 	next, files := nextRelease(t, names...)
 
-	lane := storetest.Empty(t)
-	if err := migrateLaneDatabase(t, lane, current, next); err != nil {
-		t.Fatalf("migrate the seeded database through N and N+1: %v", err)
+	var lane string
+	var options dispatchOptions
+	if pair != nil {
+		lane = databaseURLOf(t, laneDatabase(t, "release N, then N+1 editing "+strings.Join(names, ", "), current, next))
+		options = pair.options(nil)
+	} else {
+		lane = storetest.Empty(t)
+		if err := migrateLaneDatabase(t, lane, current, next); err != nil {
+			t.Fatalf("migrate the seeded database through N and N+1: %v", err)
+		}
+		_, nats := multiprocessNATS(t)
+		options = dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey}
 	}
-	_, nats := multiprocessNATS(t)
-	options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey}
 	release := current.start(t, lane, options)
 	waitTwoBuildHealthy(t, release)
 	stop(t, release)
