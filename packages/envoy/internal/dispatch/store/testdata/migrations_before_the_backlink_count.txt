@@ -6,7 +6,7 @@
 # Make the list again whenever the count's migrations are numbered again: keep these comment lines
 # and replace the rest with what this prints, run in packages/envoy/internal/dispatch/store with
 # first set to the count's new first version:
-#   LC_ALL=C ls migrations | awk -F_ -v first=20261220130000 '/\.up\.sql$/ && $1 + 0 < first'
+#   LC_ALL=C ls migrations | awk -F_ -v first=20261221090000 '/\.up\.sql$/ && $1 + 0 < first'
 0001_init.up.sql
 0002_ask_custom.up.sql
 0003_events_unpublished_all.up.sql
@@ -692,3 +692,29 @@
 20261220000107_graph_tuples_current_in.up.sql
 20261220063613_vector_0_8_7.up.sql
 20261220103500_graph_supertags_version_19.up.sql
+20261220122548_window_file_failures.up.sql
+20261220151619_merge_bot_staging_left_log.up.sql
+20261221001222_meaning_vectors_fill_progress_at.up.sql
+20261221010251_merge_bot_merges_refusals.up.sql
+20261221015400_backlink_counts.up.sql
+20261221015401_backlink_counts_artifacts_triggers.up.sql
+20261221015402_backlink_counts_ask_block_refs_triggers.up.sql
+20261221015403_backlink_counts_ask_blocks_triggers.up.sql
+20261221015404_backlink_counts_block_refs_triggers.up.sql
+20261221015405_backlink_counts_comment_block_refs_triggers.up.sql
+20261221015406_backlink_counts_comment_blocks_triggers.up.sql
+20261221015407_backlink_counts_document_blocks_triggers.up.sql
+20261221015408_backlink_counts_graph_nodes_triggers.up.sql
+20261221015409_backlink_counts_graph_tuples_triggers.up.sql
+20261221015410_backlink_counts_message_block_refs_triggers.up.sql
+20261221015411_backlink_counts_message_blocks_triggers.up.sql
+20261221015412_backlink_counts_refs_triggers.up.sql
+20261221052955_check_results_commit_sha256.up.sql
+20261221052956_spec_check_results_commit_sha256.up.sql
+20261221052957_deploys_commit_sha256.up.sql
+20261221052958_spec_check_run_reads_head_sha256.up.sql
+20261221052959_check_states_sha256_remark.up.sql
+20261221081300_text_trees_legacy_check.up.sql
+20261221081301_text_trees_legacy_validate.up.sql
+20261221081302_text_trees_partitioned.up.sql
+20261221082654_owner_lock_gate_retired.up.sql
