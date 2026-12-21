@@ -185,6 +185,12 @@ import Cores.Workflow.Faults.OnMainWaitingPasses
 import Cores.Workflow.SignOffJoined
 import Cores.Workflow.Faults.SignOffRefused
 import Cores.Workflow.Faults.SignOffJoinedReplaces
+import Cores.Workflow.SettleFixpoint
+import Cores.Workflow.Witnesses.SettleAgain
+import Cores.Workflow.Faults.FinishOwed
+import Cores.Workflow.Faults.StaleJoinUnrejoined
+import Cores.Workflow.Faults.AttestationReleasable
+import Cores.Workflow.LackingOnce
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

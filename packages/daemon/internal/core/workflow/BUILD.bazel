@@ -57,6 +57,7 @@ go_test(
         "return_while_waiting_test.go",
         "review_round_table_test.go",
         "revoke_table_test.go",
+        "settle_fixpoint_table_test.go",
         "settle_gen0_test.go",
         "settle_workstands_test.go",
         "start_handed_off_test.go",
