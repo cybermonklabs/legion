@@ -24,7 +24,7 @@
  *  written in the stubbed layer from the start, keyed by that file: such a row never moved, so
  *  neither sentence about a move is true of it. */
 export const unchangedByTheMove =
-  "unchanged - the move renames the file, lifts the shared seeding into the fixture and adds the lane tag to the title, and touches no line of what the row asserts";
+  "unchanged - the move renames the file and lifts the shared seeding into the fixture, and touches no line of what the row asserts";
 
 /** What the map says of a row INFRA-3135 (cybermonklabs/legion#3729) wrote for the stubbed layer:
  *  no copy of it ran before, so it has no assertions from before a move for `unchangedByTheMove`
@@ -51,45 +51,45 @@ const newInInfra6781 =
 /** The rows `unchangedByTheMove` is false for, keyed by the spec file and the title the listing
  *  gives, joined by ` › `. */
 export const movedRowNotes: Record<string, string> = {
-  "agent-name.stub.e2e.ts › a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent @pr":
+  "agent-name.stub.e2e.ts › a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent":
     'the List\'s row is read inside the issues table this branch ships (`getByRole("table", { name: "Project issues table" })`), since `[data-issue-row]` alone now also matches the Board\'s own rows; every key, link and address it asserts is main\'s',
-  "keyboard-issue.stub.e2e.ts › j and k cross a collapsed band instead of dead-ending in it, and reach its rows once it opens @pr":
+  "keyboard-issue.stub.e2e.ts › j and k cross a collapsed band instead of dead-ending in it, and reach its rows once it opens":
     "the bands are the table's status groups: the row opens `?group=status&sort=key&nofilter=1`, collapses Todo through its heading button rather than a `details` summary, and walks the same four rows in the same order with the same keys. What it asserts - that j steps over a collapsed group and k comes back, and that opening it puts its rows between the two they sit between - is main's",
-  "keyboard-issue.stub.e2e.ts › the project List view roves with j/k and opens the focused row with Enter and o @pr":
+  "keyboard-issue.stub.e2e.ts › the project List view roves with j/k and opens the focused row with Enter and o":
     "the three rows are read inside the issues table rather than through the old `Todo issues` list; the roving, Enter, o and the shortcuts dialog are main's",
-  "keyboard-issue.stub.e2e.ts › with every band collapsed j and k do nothing and ? greys them, and opening one restores both @pr":
+  "keyboard-issue.stub.e2e.ts › with every band collapsed j and k do nothing and ? greys them, and opening one restores both":
     "the bands are the table's status groups, collapsed through their heading buttons; what the row asserts - no rows, the keys doing nothing, the two shortcuts greyed, and both restored when one group opens - is main's",
-  "keyboard-palette.stub.e2e.ts › a List row's own row runs on the row that opened the palette, and its movement keys are no rows @pr":
+  "keyboard-palette.stub.e2e.ts › a List row's own row runs on the row that opened the palette, and its movement keys are no rows":
     "the row is read inside the issues table; everything the palette does in it is main's",
-  "polish.stub.e2e.ts › project filters stay collapsed until needed and margin asks use the compact composer @pr":
+  "polish.stub.e2e.ts › project filters stay collapsed until needed and margin asks use the compact composer":
     "the project list half is the table: there is no collapsed filter strip to open, so the row asserts the table is drawn with no popover open, picks a label in the column filter and reads the trigger's own name. The board, inbox, margin and agents halves, and every screenshot, are main's",
-  "project.stub.e2e.ts › a 1,000-character table search stays inside the page @phone @pr":
+  "project.stub.e2e.ts › a 1,000-character table search stays inside the page @phone":
     'renamed from "a 1,000-character search filter\'s chip ends in an ellipsis inside its row": the table has no filter chip, so the claim the same 1,000 characters make is that the search box and the page stay inside the viewport at both widths',
-  "project.stub.e2e.ts › a table keeps its key whole and uses its title cell without overflowing the phone @phone @pr":
+  "project.stub.e2e.ts › a table keeps its key whole and uses its title cell without overflowing the phone @phone":
     "renamed from \"a list row keeps its key whole and gives the title the row's width\": the row is a table row, so the title's room is its own cell rather than the row, and the row also asserts that the box scrolls sideways instead of the page",
-  "project.stub.e2e.ts › clearing the table search keeps the next keystroke in the search box @pr":
+  "project.stub.e2e.ts › clearing the table search keeps the next keystroke in the search box":
     "renamed from \"clearing the issue search keeps the strip open and the next keystroke in the search box\": the table's toolbar holds the search box with no strip to keep open, and what is left - the address, the cleared value, focus and the next keystroke - is main's",
-  "project.stub.e2e.ts › status groups stay expandable and the project key sits beside its name @pr":
+  "project.stub.e2e.ts › status groups stay expandable and the project key sits beside its name":
     "renamed from \"status bands stay expandable...\": the bands are the table's groups, reached by letting Done through the Status filter and grouping by status, and collapsed through the heading button rather than a `details` summary. The header half - the key pill beside the name, the gap and the title attribute - is main's",
-  "project.stub.e2e.ts › the project page fits a phone screen with touch-sized tabs, filters and document controls @phone @phone-only @pr":
+  "project.stub.e2e.ts › the project page fits a phone screen with touch-sized tabs, filters and document controls @phone @phone-only":
     "the Issues tab draws the table rather than a collapsed filter strip, so the row waits for the table instead of opening the strip, and the Status option it measures carries its count in its name; the fit and every other touch target are main's",
-  "keyboard-palette.stub.e2e.ts › g d opens the route's project Documents, from an issue key or a project path, and g p picks a project @pr":
+  "keyboard-palette.stub.e2e.ts › g d opens the route's project Documents, from an issue key or a project path, and g p picks a project":
     "changed in one assertion, and this is the one row of the move that changed at all: the count of rows the query leaves is the Projects group's rather than main's dialog-wide one. Measured in this issue's pod, the row runs in two modes and they differ: on replay the bar's search is aborted, because no recording answers `/api/v1/search/results`, and `Operations` is the only row; in a recording run against the real harness the bar also offers `Make a new issue from \"operations\"`. The Projects group holds one row in both. Everything else is main's, Enter included: `g d` reads the route's project before and after, the group is visible, and Enter on the highlighted row opens `/projects/OPS/issues`",
-  "table-controls.stub.e2e.ts › each page draws every shared control its design gives it, and no other @pr":
+  "table-controls.stub.e2e.ts › each page draws every shared control its design gives it, and no other":
     newInInfra3135,
-  "table-controls.stub.e2e.ts › each page's pager, selection bar and column filters take the size the page passes: compact on the List, comfortable on the Inbox @pr":
+  "table-controls.stub.e2e.ts › each page's pager, selection bar and column filters take the size the page passes: compact on the List, comfortable on the Inbox":
     newInInfra3135,
-  "table-controls.stub.e2e.ts › one search box and chip across the Inbox and the Board, one bar trigger across the Board and the List, and the List's compact row behaving alike @pr":
+  "table-controls.stub.e2e.ts › one search box and chip across the Inbox and the Board, one bar trigger across the Board and the List, and the List's compact row behaving alike":
     newInInfra3135,
-  "table-controls.stub.e2e.ts › the Inbox is rows with their marks and no table, and opening one opens the reading pane at its own width @pr":
+  "table-controls.stub.e2e.ts › the Inbox is rows with their marks and no table, and opening one opens the reading pane at its own width":
     newInInfra3135,
-  "table-controls.stub.e2e.ts › k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone @pr": `${newInInfra6781}; the Inbox drawer's and the desktop Inbox's header lines are read on each page's single visit, with every assertion, with no narrowing and with six at each of their original widths`,
-  "table-controls.stub.e2e.ts › k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone @pr":
+  "table-controls.stub.e2e.ts › k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone": `${newInInfra6781}; the Inbox drawer's and the desktop Inbox's header lines are read on each page's single visit, with every assertion, with no narrowing and with six at each of their original widths`,
+  "table-controls.stub.e2e.ts › k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone":
     newInInfra6781,
-  "table-controls.stub.e2e.ts › k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone @pr":
+  "table-controls.stub.e2e.ts › k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone":
     newInInfra6781,
-  "table-controls.stub.e2e.ts › k-one-row: the phone Inbox keeps its list bar, reading strip and selection to one line @phone @phone-only @pr":
+  "table-controls.stub.e2e.ts › k-one-row: the phone Inbox keeps its list bar, reading strip and selection to one line @phone @phone-only":
     newInInfra6781,
-  "table-controls.stub.e2e.ts › k-bar: the phone Inbox lists its controls in Options and badges three narrowings @phone @phone-only @pr":
+  "table-controls.stub.e2e.ts › k-bar: the phone Inbox lists its controls in Options and badges three narrowings @phone @phone-only":
     newInInfra6781,
 };

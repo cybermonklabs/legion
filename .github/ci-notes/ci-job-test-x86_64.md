@@ -18,7 +18,7 @@ Other legs do not resolve or restore those builds.
 A release dispatch names `two-builds-previous` and starts `targets` and `test-x86_64`.
 Only `release-comparison` targets run, with the input inherited as `TWO_BUILDS_PREVIOUS`.
 The same-build scenario has no release-comparison tag and is not selected by this route.
-The two-build work keeps `merge-group-placement`, so it runs on a reached group selection, schedule or applicable dispatch, not a pull request.
+A merge group, train or daily run, and a dispatch of `main` or of `test-x86_64`, runs the two-build work where the graph reaches it; a pull request leaves it out, as its targets are `external` ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)).
 The [release workflow notes](release-envoy-listener.md#why-release_publish-dispatches-the-release-comparison-at-the-tag-it-pushed) explain why the explicit previous release is necessary.
 
 ## Why the legs restore go-envoy-test after go-daemon
@@ -37,13 +37,6 @@ The step between them makes the module cache writable; when the go-daemon restor
 The build cache needs no such step: it is writable, and a build cache output file is named by the hash of its content, so a file both entries hold is the same in each.
 Each run's go-envoy-test restore log shows whether that held: no `Cannot open: File exists` line, and the key it restored.
 
-## Ask-card placement
-
-`//packages/dispatch:e2e_ask_card` is an x86_64 target with `merge-group-excluded`.
-It runs when reached on a pull request, on scheduled full and on named `test-x86_64` dispatches.
-It is excluded from merge groups and authorized trains, and from full runs started by a dispatch of main, including the bypass check's dispatch.
-No new route or label override admits it there.
-
 ## The listener image
 
 The x86_64 class, `test-x86_64`, holds the tests tagged x86_64 and not browser, among them the release route's release-comparison population and the Dispatch Playwright targets that take their Chromium and Postgres from the leg (tagged leg-prepare:dispatch-host).
@@ -57,6 +50,7 @@ The image leg's prepare step (.github/scripts/ci-leg.sh) builds the listener ima
 It then reads each image back with `docker image inspect` and fails the leg unless Docker holds it under its tag on linux/amd64.
 Both image targets carry `ci-shared-image`, so no route selects either as a test: the held-port target inherits both image variables, and selected, it would be built in prepare for itself and again in the ordinary run. A part that holds either fails prepare by name. The readers hold the image targets in their data, so a change to an image's inputs reaches them.
 No other leg builds the image, and no job waits for it. With no reader selected, the job has no image leg.
+A pull request leaves every reader out ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)), so its run has no image leg.
 A reader outside the x86_64 class refuses the selection, as the image is linux/amd64.
 
 A `smoke-image` job built the image before: after `targets`, and before any x86_64 or browser leg could start, since both jobs needed it for its artifact.
@@ -65,9 +59,7 @@ No browser target reads the image.
 
 ## Other image builds
 
-The worker image target keeps `merge-group-placement`; the real-cluster sandbox rigs that need a head-built image also retain their group and daily placement.
-It is not a pull-request image build.
-Other image targets use their graph inputs and any separately recorded slow hold rather than inheriting the worker image's placement.
+The worker image target builds where the graph reaches it in a merge group, train or daily run, and on a dispatch of `main` or of `test-x86_64` ([where CI builds it](ci-job-worker-image.md#where-ci-builds-the-worker-image)); a pull request leaves it out, as it is `external` and its timeout is eternal, so a pull request's run builds no image.
 CI builds and probes without publishing; the release workflows own publication and attestation.
 
 ## The intake receiver's image

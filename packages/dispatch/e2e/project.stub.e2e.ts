@@ -90,7 +90,7 @@ const longTitleTest = stubbed(async () => {
 // phone viewport can break: the project page fits its screen, and the tabs, filters and document
 // controls a finger presses are touch-sized.
 phoneTest(
-  "the project page fits a phone screen with touch-sized tabs, filters and document controls @phone @phone-only @pr",
+  "the project page fits a phone screen with touch-sized tabs, filters and document controls @phone @phone-only",
   async ({ page, scene }) => {
     await page.goto(`/projects/${scene.project}/documents`);
     // The page draws a loading skeleton first, and one of its placeholder rows is 472 px wide,
@@ -120,7 +120,7 @@ phoneTest(
 // The search filter holds up to 1,000 characters, and its chip stays inside its row: that text
 // on one line makes the page 7,535 px wide at 1280, and a phone zooms out until it is 1,560 px.
 filterTest(
-  "a 1,000-character table search stays inside the page @phone @pr",
+  "a 1,000-character table search stays inside the page @phone",
   async ({ page, scene }, testInfo) => {
     // The desktop case this row ran in `chromium` on the real stack, at the width that makes
     // the claim: that text on one line makes the page 7,535 px wide at 1280.
@@ -144,7 +144,7 @@ filterTest(
 // Clearing the box leaves the reader in it: the input they were typing in stays on screen and
 // focused, so the next key lands there rather than in the page.
 filterTest(
-  "clearing the table search keeps the next keystroke in the search box @pr",
+  "clearing the table search keeps the next keystroke in the search box",
   async ({ page, scene }) => {
     await page.goto(`/projects/${scene.project}/issues`);
     const search = page.getByRole("searchbox", { name: "Search issues" });
@@ -163,7 +163,7 @@ filterTest(
 );
 
 referencesTest(
-  "an issue's Artifacts tab lists its reference closure and a document page lists its referrers @pr",
+  "an issue's Artifacts tab lists its reference closure and a document page lists its referrers",
   async ({ page, scene }, testInfo) => {
     await page.goto(`/issues/${scene.issue}/artifacts`);
     // One hop out: the issue's own document and its comment both link to Design notes, which is
@@ -217,7 +217,7 @@ referencesTest(
 // this surface was being polished: a group heading that does not toggle, and a title allowed to
 // grow pushed the project key hundreds of pixels from a short name.
 bandsTest(
-  "status groups stay expandable and the project key sits beside its name @pr",
+  "status groups stay expandable and the project key sits beside its name",
   async ({ page, scene }) => {
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto(`/projects/${scene.project}/issues`);
@@ -268,7 +268,7 @@ bandsTest(
 // which would make the key and the title two flex columns: the key would break mid-key (`CORE-`
 // over `1`) and a long title would wrap in whatever the cell's other content left.
 longTitleTest(
-  "a table keeps its key whole and uses its title cell without overflowing the phone @phone @pr",
+  "a table keeps its key whole and uses its title cell without overflowing the phone @phone",
   async ({ page, scene }, testInfo) => {
     // The desktop case this row ran in `chromium` on the real stack: below 1280 px every link
     // is an inline-flex box, so the claim needs both widths.

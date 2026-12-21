@@ -62,7 +62,7 @@ Version `6.8` alone never identifies the corrected binary.
 
 The [`install-strace` action](../../.github/actions/install-strace/action.yml) restores only the exact `prepush-strace-<os>-<arch>-<platform-hash>-<inputs-hash>` key.
 There are no broad restore keys.
-A miss builds from source, including on a pull request before main has filled the new key.
+A miss builds from source, including on a pull request, in a merge group or in a train before main has filled the new key.
 A hit must pass the installer's identity check.
 Only main's [`ci-caches.yaml`](../../.github/workflows/ci-caches.yaml) fill saves entries.
 A runner image rollout changes the platform identity, so each new image builds from source until main fills its key.
