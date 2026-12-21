@@ -127,7 +127,7 @@ func runCmd(ctx context.Context, args []string) error {
 	standIn.SetWorld(world)
 	fmt.Printf("world generated in %s: %d heads, %d runs, %d deliveries; traffic starts at %s (the start file's earliest: %s)\n",
 		time.Since(generated).Round(time.Millisecond), len(world.Heads), len(world.Runs), len(world.Deliveries), cfg.Start.Format(time.RFC3339),
-		orUnknown(formatTime(notBefore)))
+		earliestText(notBefore))
 	if time.Now().After(cfg.Start) {
 		fmt.Printf("WARNING: the world took past its start (%s) to generate; its first deliveries go out late\n", cfg.Start.Format(time.RFC3339))
 	}
@@ -215,10 +215,10 @@ func trafficStart(earliest, notBefore time.Time) time.Time {
 	return start
 }
 
-// formatTime is t in RFC 3339, "" for the zero time.
-func formatTime(t time.Time) string {
+// earliestText is the start file's time in RFC 3339, or "none" where the file holds no time.
+func earliestText(t time.Time) string {
 	if t.IsZero() {
-		return ""
+		return "none"
 	}
 	return t.UTC().Format(time.RFC3339Nano)
 }
