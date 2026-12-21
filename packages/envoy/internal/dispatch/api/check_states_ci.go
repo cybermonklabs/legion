@@ -226,7 +226,8 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 // takes it and it carries `ci_target`) from the reports CI stored at head's commit, read through
 // q, as the results route does (targetCheckCI), and answers each by block id. It reads no CI
 // record. A read that failed makes its check unread for read_failed, and the first such error is
-// answered, so the settle tries again.
+// answered, so the settle tries again. Its detail is kept whole: the settler stores and publishes
+// a read's state and case alone (stateAtSubject), so no reader sees the detail to need it cut.
 func checkStatesTargetsAt(ctx context.Context, q cireports.Querier, head checkStateHead) (map[string]checkStateCI, error) {
 	var answers map[string]checkStateCI
 	var failed error
@@ -245,7 +246,7 @@ func checkStatesTargetsAt(ctx context.Context, q cireports.Querier, head checkSt
 				failed = err
 			}
 			detail := fmt.Sprintf("Dispatch could not read CI's reports of %s at %s: %v.", label, head.sha, err)
-			ci, result = ciUnconcluded(check, label, &at, model.CIStateUnread, ciCaseReadFailed, text.HeadRunes(detail, ciUnreadDetailRunes), lineWords{}), nil
+			ci, result = ciUnconcluded(check, label, &at, model.CIStateUnread, ciCaseReadFailed, detail, lineWords{}), nil
 		}
 		answers[check.BlockID] = checkStateCI{ci: ci, result: result}
 	}
