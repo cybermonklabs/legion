@@ -465,6 +465,26 @@ func TestMergedStandsTable(t *testing.T) {
 				"effect record_defect", "effect notice", "effect end_step task=m result=failed returnedTo=0"},
 			also: msDefects(Defect{Task: "m", Role: Tester, Head: "m1", Why: "Step 2 (tester) of task m of L-7 failed task m, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-test): tests fail"})},
+		// Site 3 with no commit: the contract lets a tester's completion name none. The failure
+		// stands as above, and its defect holds the head of m's work on main the state records, its
+		// merged pull request's head, m1: a defect names a full commit ID (the defects table's check),
+		// which the empty commit is not.
+		{name: "site3_attests_false_merged_no_commit",
+			start: msImplementing(PullRequestMerged, implTest, 2, Tester, "t", ReviewDecision{}, nil, false),
+			event: NewReport(200, msTesterReport("m", "", nil)),
+			want: []string{"task m: at=2 state=done wait= pass=0 pull=merged joinAttempt=0",
+				"effect record_defect", "effect notice", "effect end_step task=m result=failed returnedTo=0"},
+			also: msDefects(Defect{Task: "m", Role: Tester, Head: "m1", Why: "Step 2 (tester) of task m of L-7 failed task m, " +
+				"whose work is already on main, so no return can take it back. Its report (record rec-test): tests fail"})},
+		// The control: a completion that names a commit, m2, other than the merged head, gives the
+		// defect that commit.
+		{name: "site3_attests_false_merged_named_commit_control",
+			start: msImplementing(PullRequestMerged, implTest, 2, Tester, "t", ReviewDecision{}, nil, false),
+			event: NewReport(200, msTesterReport("m", "m2", nil)),
+			want: []string{"task m: at=2 state=done wait= pass=0 pull=merged joinAttempt=0",
+				"effect record_defect", "effect notice", "effect end_step task=m result=failed returnedTo=0"},
+			also: msDefects(Defect{Task: "m", Role: Tester, Head: "m2", Why: "Step 2 (tester) of task m of L-7 failed task m, " +
+				"whose work is already on main, so no return can take it back. Its report (record rec-test): tests fail"})},
 		{name: "site3_control_attests_false_open",
 			start: msImplementing(PullRequestOpen, implTest, 2, Tester, "t", ReviewDecision{}, nil, false),
 			event: NewReport(200, msTesterReport("m", "m1", nil)),

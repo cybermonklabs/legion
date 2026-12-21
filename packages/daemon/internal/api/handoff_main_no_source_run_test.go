@@ -223,3 +223,103 @@ func loadedPull(s coreworkflow.State) string {
 	}
 	return s.Tasks[0].PullState
 }
+
+// A tester's failure of task default, whose own pull request merged at headSHA (on main), on a
+// plan that does not attest, where the contract lets the tester's completion name no commit
+// (legion-api.ts, `commit`: a report naming no head leaves the tester's completion without one).
+// The failure stands (R7): the completion is taken, the issue records a defect of the task, and the
+// task goes on, its tester's step ended failed. A defect names a full commit ID (the defects
+// table's check), so where the completion named none, the defect holds the head of the work on main
+// the record holds: the merged pull request's head. The control names a commit, pushedSHA, which
+// the defect holds instead.
+//
+// The fault it catches is the defect written with the completion's empty commit, which the
+// defects table refuses, failing the completion 500 FACT_APPLY_FAILED.
+func TestMainFailureCompletionWithNoCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name, commit, head string
+	}{
+		{name: "no commit: the merged pull request's head", commit: "", head: headSHA},
+		{name: "control: the commit the completion names", commit: pushedSHA, head: pushedSHA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-208"
+			probe := &noSourceRunProbe{}
+			h, _ := newHandoffHarnessWith(t, newHandoffGitHub(t), nil, nil, func(o *Options) {
+				engine := handoffEngine()
+				probe.pool = o.Pool
+				probe.core = workflowcore.New(o.Record, engine)
+				probe.runner = coreRunner(o.Pool, o.Record, engine)
+				o.Completions = probe
+			})
+			seedIssueAt(t, h, key, phase.Testing)
+			records := record.NewStore()
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				if err := records.MarkRunStarted(ctx, tx, key, 1, key, time.Now(), true); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `update run_retros set task_attestations = false where issue = $1 and generation = 1`, key); err != nil {
+					return err
+				}
+				if err := records.SetPassedHead(ctx, tx, key, 1, plan.DefaultTask, headSHA); err != nil {
+					return err
+				}
+				if err := records.SetJoinedHeads(ctx, tx, key, 1, plan.DefaultTask, headSHA, nil); err != nil {
+					return err
+				}
+				return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42,
+					Branch: claim.IssueBranch(key), Base: "main", State: record.PullRequestMerged, HeadSHA: headSHA,
+					MergeSHA: headSHA, Failing: []string{}})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			tester := untaskedClaim(t, h, key, claim.RoleTester)
+			holdingTask(t, h, tester, supervise.RequestDeliver{ID: "outbox:913", Task: "Test the task.", Phase: phase.Testing,
+				Generation: 1, Entry: 0, Role: claim.RoleTester, PlanTask: plan.DefaultTask})
+
+			response := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests failed", Verdict: "fail", Commit: tc.commit,
+				Report: tester.report("test", 1)})
+			if response.Code != http.StatusOK {
+				t.Fatalf("completion answered %d %s, want 200", response.Code, response.Body.String())
+			}
+			if probe.calls != 1 || probe.loadErr != nil || probe.runnerErr != nil {
+				t.Fatalf("the route did not apply through an inspectable core: calls=%d load error=%v runner error=%v", probe.calls, probe.loadErr, probe.runnerErr)
+			}
+			if loadedPull(probe.loaded) != coreworkflow.PullRequestMerged || probe.loaded.Attests {
+				t.Fatalf("the core loaded pull request %s, attests %t; want merged (on main) on a plan that does not attest", loadedPull(probe.loaded), probe.loaded.Attests)
+			}
+			var effects []string
+			for _, effect := range probe.result.Effects {
+				if effect.Part != composed.PartWorkflow {
+					continue
+				}
+				if f := effect.Workflow; f.Kind == coreworkflow.EffectEndStep {
+					effects = append(effects, fmt.Sprintf("%s(%s/%d/%s %s)", f.Kind, f.Step.Task, f.Step.Place, f.Step.Role, f.Step.Result))
+				} else {
+					effects = append(effects, string(f.Kind))
+				}
+			}
+			if !slices.Contains(effects, "end_step(default/3/tester failed)") || !slices.Contains(effects, string(coreworkflow.EffectRecordDefect)) {
+				t.Fatalf("the core's effects are %q; want the defect recorded and the tester's step ended failed", effects)
+			}
+			var id int64
+			var kind, role, head string
+			var defects int
+			if err := h.store.Pool().QueryRow(t.Context(), `select count(*) over (), id, kind, role, head from defects where issue = $1 order by id`, key).
+				Scan(&defects, &id, &kind, &role, &head); err != nil {
+				t.Fatalf("read the issue's defects: %v", err)
+			}
+			if defects != 1 || kind != "defect" || role != string(claim.RoleTester) || head != tc.head {
+				t.Fatalf("the issue holds %d defects, the first of kind %s, role %s, head %s; want one defect of the tester at %s", defects, kind, role, head, tc.head)
+			}
+			var linked *int64
+			if err := h.store.Pool().QueryRow(t.Context(), `select main_failure_defect_id from phases where issue = $1 and role = 'tester'
+				and handoff_record = 'handoff-LEGION-208-test-v1'`, key).Scan(&linked); err != nil {
+				t.Fatalf("read the tester's row holding the report: %v", err)
+			}
+			if linked == nil || *linked != id {
+				t.Fatalf("the tester's row marks defect %v; want defect %d, the failure's", linked, id)
+			}
+		})
+	}
+}
