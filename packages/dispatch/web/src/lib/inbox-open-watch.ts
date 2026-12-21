@@ -224,8 +224,7 @@ function frameAt(frames: FrameSamples, time: number): number | undefined {
 function endAt(open: OpenWatch, moment: number, inView: readonly Element[]) {
   noteCrossings(open, open.crossings.takeRecords());
   return inboxOpenEnd({
-    enteredView: (element, after, until) =>
-      open.sightings.get(element)?.entered.find((at) => at > after && at <= until),
+    enteredView: () => undefined,
     entries: open.offered,
     frameSampledAt: open.frameSampledAt,
     inView,
