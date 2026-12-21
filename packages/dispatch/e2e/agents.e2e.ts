@@ -96,8 +96,7 @@ const archivist: FakeSession = {
 // SLOW(>=2s): one page tour over four sessions - order, groups, pills, pin, clipboard and an
 // issue-less BTW conversation. Every second is a step the row asserts, and the seed's order is
 // what "who needs you first" is read against, so its writes keep theirs.
-// @pr: The Agents page's own tour - order, groups, pills, a pin and a BTW conversation - so the page is never silent on a pull request.
-test("Agents puts who needs you first, groups the rest by what each is doing, shows one whose-turn pill per side, pins a card, copies identifiers, and holds an issue-less BTW conversation @pr", async ({
+test("Agents puts who needs you first, groups the rest by what each is doing, shows one whose-turn pill per side, pins a card, copies identifiers, and holds an issue-less BTW conversation", async ({
   browser,
 }, testInfo) => {
   await setLiveSessions([planner, reviewer, silent, archivist]);
@@ -1746,8 +1745,7 @@ test("a second broadcast pressed while the first is on the wire waits its turn, 
   }
 });
 
-// @pr: A write the server refuses: the refused broadcast keeps its row after a later send lands, and Retry sends exactly what was refused.
-test("a send the server refuses keeps its row after a later send succeeds, and Retry sends it again as it was @pr", async ({
+test("a send the server refuses keeps its row after a later send succeeds, and Retry sends it again as it was", async ({
   browser,
 }) => {
   const pair = planners(40, 40).slice(0, 2);

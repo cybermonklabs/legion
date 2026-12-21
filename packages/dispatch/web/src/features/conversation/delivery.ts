@@ -3,11 +3,13 @@ import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import {
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
-  DELIVERY_DUPLICATE_WINDOW_HOURS,
-  DELIVERY_DUPLICATE_WINDOW_MS,
   type DeliveryAttemptState,
   POSSIBLY_DELIVERED_CAUSES,
 } from "@legion/contracts/dispatch-api-constants";
+import {
+  DELIVERY_DUPLICATE_WINDOW_HOURS,
+  DELIVERY_DUPLICATE_WINDOW_MS,
+} from "@legion/contracts/dispatch-api-limits";
 
 import type { AgentPart } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";

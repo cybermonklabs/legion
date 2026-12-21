@@ -4,9 +4,11 @@
  * server string and a client pattern that can drift apart. Other readers take some of them:
  * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
  * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads build and
- * access log markers, live socket settings, timing routes, `DOCUMENT_DELETED_CLOSE_CODE`,
- * `DISPATCH_ASKS_HEADER`, `DISPATCH_AGENT_HISTORY_PROBE_HEADER` and the GitHub snippet headers with
- * their reader, `readGitHubSnippetMetadata`, here. Most other constants the dashboard reads are in
+ * access log markers, live socket settings, timing routes, the delivery duplicate window
+ * (`DELIVERY_DUPLICATE_WINDOW_MS`, `DELIVERY_DUPLICATE_WINDOW_HOURS`),
+ * `DOCUMENT_DELETED_CLOSE_CODE`, `DISPATCH_ASKS_HEADER`, `DISPATCH_AGENT_HISTORY_PROBE_HEADER` and
+ * the GitHub snippet headers with their reader, `readGitHubSnippetMetadata`, here. Most other
+ * constants the dashboard reads are in
  * `dispatch-api-constants.ts`. This module builds no schema either: it imports only types, the
  * ones it derives from that module's constants. The dashboard takes a value of this module through
  * its own subpath, `@legion/contracts/dispatch-api-limits`, never through
@@ -128,6 +130,87 @@ export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
  * tell whether a frame's wait behind its bridge's hold falls inside it.
  */
 export const DELIVERY_ACCEPT_WINDOW_MS = 60 * 1000;
+
+/**
+ * How long a repeated delivery is recognised, in milliseconds: the window behind the dashboard's
+ * promise that a same-mode Retry "won't deliver it twice". This comment is where that promise is
+ * stated; every other place that relies on it points here.
+ *
+ * Dispatch keys a targeted message's send by message and mode (`<message>:<mode>`) and a comment
+ * mention's by comment, target and the mode the comment recorded on that mention
+ * (`<comment>:<target>:<the mention's mode>`, whatever mode each attempt went in), the same for
+ * every attempt, and the listener makes that key, scoped to the recipient
+ * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a send that already landed -
+ * in the same mode, or in any mode at all for a mention - therefore repeats that frame's dedupe
+ * key, and only that: the listener mints a new
+ * `event_id` for every send. Two things recognise the repeat inside this window. The notification
+ * stream recognises a repeat of every send or publish that names its `idempotency_key` on the
+ * listener's routes, whatever the key's form, and of every key that names its event
+ * (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key does). Each host recognises
+ * only a key that names its event. A recipient is protected by whichever of them sits between it
+ * and the bus:
+ *
+ * - The notification stream stores such a frame under a MsgId of its dedupe key and topic, so it
+ *   keeps one copy and answers the repeat as a duplicate, which the attempt records as
+ *   `duplicate`. Every session is reached from that stored copy — by the relay of its own
+ *   consumer, or by the listener's push to its serve port — so the stream's check sits between
+ *   the bus and each of them.
+ * - Each host hands its agent at most one frame per such key inside this window, through
+ *   `createDeliveryDedupe` in `@legion/envoy-client/delivery`, which catches a repeat the
+ *   stream's own window no longer holds. A frame the host answered with an error instead (a BTW
+ *   whose side turn failed) was never handed over, so the host releases its key and a same-mode
+ *   re-send of it reaches the agent.
+ *
+ * It fails in three places. A host's `createDeliveryDedupe` holds its keys in memory, so a host
+ * that keeps nothing else and restarts after the first frame landed has forgotten it, and a Retry
+ * reaches that agent a second time; that is ordinary, not rare: `claude --resume` starts a new
+ * channel process on the same conversation, and a Sandbox pod resumes its session in a new
+ * process. pi-envoy and claude-envoy, from the releases that carry
+ * `@legion/envoy-client/delivery-ledger`, also keep a ledger of the frames their session was handed (pi-envoy in the session's
+ * transcript, claude-envoy in a file per session id) and drop a repeat it holds after a restart,
+ * for 72 hours and up to 20,000 frames; only a crash between the hand-over and the ledger write
+ * still lets that Retry through. Older plugins still forget, and the dashboard cannot tell which
+ * one a session runs. The stream stores a re-send of an attempt the session answered with an
+ * error no more than any other repeat, so a session the listener pushes to never receives it, and
+ * its attempt reads as a duplicate. The dashboard therefore offers no same-mode Retry for such an
+ * attempt and points at a mode change, which is a new key for a targeted message - a comment
+ * mention's mode change repeats the mention's one key, so it delivers nothing once an attempt of
+ * that mention reached the session; sending that Retry under a new key is
+ * LEGION-431. And a host keeps at most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest
+ * past it, so a re-send of a key it was handed before that many later ones reaches the agent
+ * again. The limit is two and a half times what the whole stream stored in
+ * one window when it was set, so a host reaches it only once traffic grows past that or a
+ * producer floods a topic it follows.
+ *
+ * Past the window neither remembers the key, and a same-mode retry is a second delivery. A repeat
+ * under a key of the caller's own form is recognised by the stream alone, so after this window it
+ * is stored and delivered again. The dashboard makes the promise only inside the window, and names
+ * the restart (`packages/dispatch/web/src/features/conversation/delivery.ts`).
+ * `scripts/gen-go.ts` emits this as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go`
+ * uses for both the stream's duplicate window and its retention.
+ *
+ * It also bounds webhook redelivery dedupe: a GitHub or Slack envelope is stored under a MsgId
+ * of its delivery id, and GitHub redelivers deliveries up to three days old, so a window shorter
+ * than that lets a GitHub redelivery be stored, and handed to a host, twice.
+ *
+ * This window bounds a *delivery* retry, not a repeated *write*: a write's `Idempotency-Key`
+ * (`IDEMPOTENCY_KEY_HEADER`) is recognised for `IDEMPOTENCY_KEY_TTL_MS`, however late within
+ * that the repeat arrives.
+ */
+export const DELIVERY_DUPLICATE_WINDOW_MS = 72 * 60 * 60 * 1000;
+
+/** `DELIVERY_DUPLICATE_WINDOW_MS` in whole hours, for text that names the window. */
+export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_600_000;
+
+/**
+ * The longest keep window Dispatch can ask the listener to use for a role message (`keep_for`):
+ * a kept lane holds the message up to this long before it stores the copy for its holder, so a
+ * copy can reach the stream this long after its frame. Generated into Go as
+ * `contracts.KeptRoleWindowMax`, the bound the bus and the listener hold a keep request to; the
+ * Claude Code bridge adds it to `DELIVERY_DUPLICATE_WINDOW_MS` for how long Envoy may still store
+ * a copy of a frame it handed over.
+ */
+export const KEPT_ROLE_WINDOW_MAX_MS = 3 * 60 * 60 * 1000;
 
 /**
  * How many failed deliveries of one frame a session's relay takes before it gives the frame up and
