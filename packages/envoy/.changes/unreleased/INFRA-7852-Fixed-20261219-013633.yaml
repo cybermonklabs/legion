@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  A send or a publish that names its `idempotency_key` is stored once under it, whatever the key's
+  form. The listener's send and publish routes now publish such a message under the stream message
+  id of its dedupe key (`bus.PublishAckByKeyWithinKeptFor`, `bus.PublishAckByKeyOn`), so a repeat
+  under the same key inside the stream's duplicate window stores nothing new and is answered the
+  first copy with `duplicate`. Before, only a key that names its event, such as the transport's
+  minted UUID, earned that message id. A key of the caller's own form got the request's fresh event
+  id, so a resend after `503 maybe_stored`, which `maybe_stored` invites, was stored and delivered a
+  second time: the daemon's answer loop sends under such keys, as does `envoy-send
+  --idempotency-key`. A minted key keeps the message id it had, and so does a publish's explicit
+  `dedupe_key`. Past the duplicate window a repeat under a key of the caller's own form is still
+  stored and delivered again, since no host recognises such a key. The early 413 size check now
+  measures the message id the publish will carry.
+time: 2026-12-19T01:36:33Z
+custom:
+  Issue: INFRA-7852

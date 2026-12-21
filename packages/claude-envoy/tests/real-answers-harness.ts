@@ -510,8 +510,8 @@ export function referenceNats(skip: boolean): () => string {
   return () => server.url
 }
 
-/** Frames exist before resume but none reaches real NATS until release(). `url` is the server
- *  the session's plugin connects to (`referenceNats`). */
+/** Relays frames to the session's subject on `url`, the server the session's plugin connects to
+ *  (`referenceNats`): a held frame reaches NATS only at its `release()`, a `send` at once. */
 export async function heldRelay(session: string, cleanup: Cleanup, url: string) {
   const connection = await connect({ servers: url })
   cleanup.push(() => connection.close())
@@ -541,6 +541,29 @@ export async function heldRelay(session: string, cleanup: Cleanup, url: string) 
           })
         },
       }
+    },
+    /** An Envoy message another session sent this one (`envoy_send`), relayed at once. */
+    async send(body: string) {
+      const id = randomUUID()
+      released.push(id)
+      await sendRelayFrame({
+        connection,
+        newHeaders: headers,
+        sessionID: session,
+        subject: `notifications.agent.${session}`,
+        payload: codec.encode(
+          JSON.stringify({
+            dedupe_key: `agent-${id}`,
+            event_id: `agent-${id}`,
+            issued_at: Date.now(),
+            payload_summary: body,
+            source: "agent",
+            source_session: "real-reference-peer",
+            topic: `notifications.agent.${session}`,
+          }),
+        ),
+        seq: ++seq,
+      })
     },
   }
 }

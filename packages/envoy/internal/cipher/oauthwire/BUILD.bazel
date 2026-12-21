@@ -4,6 +4,7 @@ go_library(
     name = "oauthwire",
     srcs = [
         "connection.go",
+        "delegation.go",
         "oauthwire.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/oauthwire",

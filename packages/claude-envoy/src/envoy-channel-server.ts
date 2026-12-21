@@ -6,6 +6,7 @@ import { setImmediate as nextTurn } from "node:timers/promises"
 import {
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
+  LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
   MOVED_ACCEPTED_SEND_REPLY,
   ROLE_TOPIC_PREFIX,
@@ -613,6 +614,11 @@ export interface ChannelSessionOptions {
    * runs the call without waiting it out.
    */
   readonly scheduleRetry?: (run: () => void, delayMs: number) => () => void
+  /**
+   * Writes this session's role record (`writeRoleRecord`): `writePersistedRole` unless a test
+   * passes its own, so a test can see when a record write starts and wait for it to land.
+   */
+  readonly writePersistedRole?: typeof writePersistedRole
   /**
    * `${CLAUDE_PLUGIN_DATA}`: role state per session id, the per-process handoff files, and the
    * delivery state per session id.
@@ -1652,12 +1658,19 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   /** Deregisters a session this server has stopped heartbeating: its own at shutdown, and the
    *  pre-`/clear` id a handoff leaves behind, once that session's registration has settled or
    *  `settleFor` has passed. The DELETE carries this process's client instance id, so the
-   *  listener removes only a record this instance's registration wrote. */
-  const deregister = async (sessionID: string, settleFor = settleMs): Promise<void> => {
+   *  listener removes only a record this instance's registration wrote. A `timeoutMs` makes it
+   *  one attempt, the call's last (`unregisterSession`), so a trade still unanswered at shutdown
+   *  does not hold it past the pane's kill grace. */
+  const deregister = async (
+    sessionID: string,
+    settleFor = settleMs,
+    timeoutMs?: number,
+  ): Promise<void> => {
     if (registrationInFlight !== undefined) await settledOrGivenUp(registrationInFlight, settleFor)
     await options.client.unregisterSession({
       sessionID,
       clientInstanceID: options.clientInstanceID,
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
     })
   }
 
@@ -2393,7 +2406,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    */
   const writeRoleRecord = async (file: string, role: string): Promise<void> => {
     if (shuttingDown) return
-    await writePersistedRole(file, {
+    await (options.writePersistedRole ?? writePersistedRole)(file, {
       session_id: identity.id,
       role,
       client_instance_id: options.clientInstanceID,
@@ -3269,7 +3282,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
             )
             return false
           })
-          if (!retain) await deregister(identity.id, Math.max(0, settleBy - Date.now()))
+          if (!retain) {
+            await deregister(
+              identity.id,
+              Math.max(0, settleBy - Date.now()),
+              LISTENER_CALL_TIMEOUT_MS,
+            )
+          }
         })
         .then(
           () => undefined,
@@ -3688,16 +3707,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
       const legionRuntime: LegionToolRuntime = {
         daemon,
         claim: () => claim?.capability(),
-        // The pane's own environment and PATH's jj, and the Dispatch this session's envoy.json
-        // names, which the pane's `dispatch handoff-write` wrote the record to.
+        // The pane's own environment and PATH's jj: the report the call gives goes to the daemon,
+        // which writes the handoff record.
         env: process.env,
-        handoffReport: paneHandoffReport(
-          configFile,
-          process.env,
-          directory,
-          identity.id,
-          CLAUDE_ENVOY_USER_AGENT,
-        ),
+        handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
       }
       // The request's signal aborts on the client's notifications/cancelled, which ends a wait
@@ -3781,7 +3794,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     // The token keeper stops before the session drains its connection: a renewal it ran on a
     // draining connection would be refused and warned about as a failure, at an ordinary stop.
     stopNatsKeeper()
-    // A reminder waiting on a 15-minute WAITING wait holds no shutting-down server open.
+    // An armed reminder timer holds no shutting-down server open.
     phaseHook?.stop()
     void modLink?.close().catch(() => undefined)
     if (agentStream === undefined) paneCards?.move(undefined)

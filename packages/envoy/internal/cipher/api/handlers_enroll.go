@@ -132,6 +132,9 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		Projects:   body.Projects,
 		Claim:      body.Claim,
 	})
+	if answered, _ := writePodPersonRefusal(w, err); answered {
+		return
+	}
 	switch {
 	case errors.Is(err, enroll.ErrUnauthenticated):
 		writeError(w, http.StatusUnauthorized, "LAUNCHER_INVALID", "the launcher credential is not valid")
@@ -141,6 +144,9 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		return
 	case errors.Is(err, enroll.ErrInvalidClaim):
 		writeError(w, http.StatusBadRequest, "INVALID_CLAIM", err.Error())
+		return
+	case errors.Is(err, enroll.ErrSessionReserved):
+		writeError(w, http.StatusBadRequest, "SESSION_RESERVED", err.Error())
 		return
 	case errors.Is(err, enroll.ErrOperatorMismatch):
 		writeError(w, http.StatusForbidden, "OPERATOR_MISMATCH", err.Error())
@@ -451,6 +457,10 @@ func (s *server) renewEnrollment(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	renewal, err := s.deps.Enroll.Renew(r.Context(), id, derefOr(body.PodToken, ""))
+	if answered, _ := writePodPersonRefusal(w, err); answered {
+		slog.Warn("broker: person's pod renewal refused", "enrollment", id, "reason", err.Error())
+		return
+	}
 	switch {
 	case errors.Is(err, enroll.ErrNotLive):
 		writeError(w, http.StatusUnauthorized, "ENROLLMENT_NOT_LIVE", "enrollment is not live")
