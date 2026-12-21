@@ -53,7 +53,7 @@ func TestAStartRefusedUnderAnAgentsTurnIsMadeAgainWhenThatTurnEnds(t *testing.T)
 	}
 	gate.release <- struct{}{}
 	h.settle(h.m)
-	h.conn.SetStreaming(true) // the agent is in a turn the sweep now asks about
+	h.conn.SetStreaming(true)
 
 	h.wantState(StateWorking)
 	h.wantCalls("StartAtBranch", 1)
