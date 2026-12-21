@@ -521,9 +521,38 @@ func TestReadholdRefusesABucketItDoesNotKnow(t *testing.T) {
 	}
 }
 
+// lateHold is a relay holding one read, under a limit, since began, with its release file in place,
+// and the log its release line goes to.
+func lateHold(t *testing.T, limit time.Duration, began time.Time) (*readholdRelay, *heldRead, *bytes.Buffer) {
+	t.Helper()
+	control := t.TempDir()
+	if err := os.WriteFile(filepath.Join(control, "release"), nil, 0o600); err != nil {
+		t.Fatalf("create the release file: %v", err)
+	}
+	log := &bytes.Buffer{}
+	relay := &readholdRelay{cfg: readholdConfig{control: control, log: log, limit: limit}}
+	phase := &holdPhase{name: "late", stream: "KV_late", conn: 1, sid: "7"}
+	held := &heldRead{phase: phase, link: &holdLink{number: 1, toClient: bufio.NewWriter(io.Discard)}, sid: "7", began: began}
+	relay.hold = held
+	return relay, held, log
+}
+
+// wantLimited fails t unless log holds one release line with cause limit and a hold of limit or
+// longer.
+func wantLimited(t *testing.T, log *bytes.Buffer, limit time.Duration) {
+	t.Helper()
+	var release holdEntry
+	if err := json.Unmarshal(log.Bytes(), &release); err != nil {
+		t.Fatalf("read the relay's release line %q: %v", log.String(), err)
+	}
+	if release.Event != holdRelease || release.Cause != releaseLimit || time.Duration(release.Held) < limit {
+		t.Fatalf("release line %+v, want cause %s after a hold of %s or longer", release, releaseLimit, limit)
+	}
+}
+
 // A hold that has run past its limit ends as one that reached it, cause limit, also where the
-// release file is already there when the relay looks, and also where the relay saw the file before
-// the limit and releases after it: the judge makes only a limit release INVALID, so an observed
+// release file is there when the relay looks, and also where the relay saw the file before the
+// limit and releases after it: the judge makes only a limit release INVALID, so an observed
 // release with a hold past the limit would pass a phase that a pause of the machine decided.
 func TestReadholdReleasesAHoldPastItsLimitAsLimited(t *testing.T) {
 	const limit = 200 * time.Millisecond
@@ -531,29 +560,42 @@ func TestReadholdReleasesAHoldPastItsLimitAsLimited(t *testing.T) {
 		name    string
 		release func(*testing.T, *readholdRelay, *heldRead)
 	}{
-		{"the release file there at the look", func(t *testing.T, r *readholdRelay, h *heldRead) { r.awaitRelease(testnats.Context(t), h) }},
+		{"a look once the hold has run past its limit", func(t *testing.T, r *readholdRelay, h *heldRead) { r.awaitRelease(testnats.Context(t), h) }},
 		{"an observed release that comes past the limit", func(_ *testing.T, r *readholdRelay, h *heldRead) { r.release(h, releaseObserved) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			control := t.TempDir()
-			if err := os.WriteFile(filepath.Join(control, "release"), nil, 0o600); err != nil {
-				t.Fatalf("create the release file: %v", err)
-			}
-			var log bytes.Buffer
-			relay := &readholdRelay{cfg: readholdConfig{control: control, log: &log, limit: limit}}
-			phase := &holdPhase{name: "late", stream: "KV_late", conn: 1, sid: "7"}
-			held := &heldRead{phase: phase, link: &holdLink{number: 1, toClient: bufio.NewWriter(io.Discard)}, sid: "7", began: time.Now().Add(-2 * limit)}
-			relay.hold = held
+			relay, held, log := lateHold(t, limit, time.Now().Add(-2*limit))
 			c.release(t, relay, held)
-			var release holdEntry
-			if err := json.Unmarshal(log.Bytes(), &release); err != nil {
-				t.Fatalf("read the relay's release line %q: %v", log.String(), err)
-			}
-			if release.Event != holdRelease || release.Cause != releaseLimit || time.Duration(release.Held) < limit {
-				t.Fatalf("release line %+v, want cause %s after a hold of %s or longer", release, releaseLimit, limit)
-			}
+			wantLimited(t, log, limit)
 		})
 	}
+}
+
+// An observed release called before the limit that gets the client connection only after it, as
+// a release does behind a frame being written, is logged as reaching the limit: the release's time
+// is the time it holds the connection and writes the held frames, not the time it was called.
+func TestReadholdTimesAReleaseOnceItHoldsTheConnection(t *testing.T) {
+	const limit = 300 * time.Millisecond
+	began := time.Now().Add(50*time.Millisecond - limit)
+	relay, held, log := lateHold(t, limit, began)
+	held.link.mu.Lock()
+	called, released := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(released)
+		close(called)
+		relay.release(held, releaseObserved)
+	}()
+	<-called
+	if time.Since(began) >= limit {
+		held.link.mu.Unlock()
+		t.Fatal("the release was called after the hold's limit, so this run cannot tell when it took its time")
+	}
+	testwait.Eventually(t, "the hold to pass its limit while the release waits for the connection", func() bool {
+		return time.Since(began) >= limit
+	})
+	held.link.mu.Unlock()
+	testwait.Receive(t, "the release to return", released)
+	wantLimited(t, log, limit)
 }
 
 // Only a record of the bound watch's own subscription begins the hold: a record of another
