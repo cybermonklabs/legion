@@ -894,6 +894,8 @@ var githubRoutes = []githubRouteRow{
 	{GitHubOperation{http.MethodPost, githubEventSubscriptionsPath}, "event-subscriptions", "", ""},
 	{GitHubOperation{http.MethodGet, githubEventSubscriptionsPath + "/{subscription_id}"}, "event-subscription", "", ""},
 	{GitHubOperation{http.MethodDelete, githubEventSubscriptionsPath + "/{subscription_id}"}, "event-subscription", "", ""},
+	{GitHubOperation{http.MethodGet, githubEventSubscriptionsPath + "/{subscription_id}/"}, "event-subscription", "", ""},
+	{GitHubOperation{http.MethodDelete, githubEventSubscriptionsPath + "/{subscription_id}/"}, "event-subscription", "", ""},
 	{GitHubOperation{http.MethodGet, githubEventSubscriptionsPath + "/{subscription_id}/events"}, "event-stream", "", ""},
 	{GitHubOperation{http.MethodGet, "/{owner}/{repo}.git/{path...}"}, "git", "contents", "read"},
 	{GitHubOperation{http.MethodPost, "/{owner}/{repo}.git/{path...}"}, "git", "contents", "read"},

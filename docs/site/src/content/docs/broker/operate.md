@@ -3723,8 +3723,7 @@ line.
 
 A GitHub request bound to an App installation slot also logs `account`, the account of that slot,
 and `account_source`, where the account came from: `header`, `path`, `graphql`, `search`,
-`node-id`, `resource_url`, `subscription` or `only-installation`. When the release identifies
-the token's installation, the line also has `installation`.
+`node-id`, `resource_url`, `subscription` or `only-installation`.
 
 A carried call whose answer stopped before its end still writes its one call line, with
 `aborted` `true`: the command went away, the service broke off its answer, or the grant stopped
@@ -3736,7 +3735,8 @@ is no second call line. A call whose answer reached its end names no `aborted`.
 
 Each forwarded call also records `upstream_status`, the status that the service answered.
 A call that the proxy handled for a GitHub installation token also records `installation`, the id
-of the GitHub App installation whose token the proxy swapped in.
+of the GitHub App installation whose token the proxy swapped in, where its release names that
+installation.
 A transport failure has no upstream status.
 The existing `status` field remains the status given to the caller.
 Each GET to `api.github.com` also records `cache`:
@@ -3979,7 +3979,7 @@ The proxy is the one producer of this series, and no log line is counted into it
 
 Each sample has three labels:
 
-- `installation`: the id of the GitHub App installation whose token the proxy swapped in. The proxy reads it from the value generation that it selected for the call: the installation of the slot whose token it swapped in. On a name of several installations, the account that the path names selects that slot. A credential of no installation, such as a stored token or an App's JSON Web Token, has an empty `installation`. The proxy never takes an installation from the call's path, from its headers or from an account name.
+- `installation`: the id of the GitHub App installation whose token the proxy swapped in. The proxy reads it from the value generation that it selected for the call: the installation of the slot whose token it swapped in. On a name of several installations, the account that the proxy binds the call to selects that slot: the account that the call names in its path, its `Cipher-Repository` header, its GraphQL document, a node id or a search qualifier, or the one its Event Streams subscription was made under, as its call line's `account_source` says. A call that the proxy cannot bind to one account of the name is refused, and is not counted. A credential of no installation, such as a stored token or an App's JSON Web Token, has an empty `installation`. The proxy never takes an installation from the call's path, from its headers or from an account name.
 - `profile`: the configured profile or secret name that the call was handled for.
 - `repeat`: `true` or `false`.
 

@@ -688,7 +688,7 @@ func TestEveryAirlockValueKindHasAMetadataRow(t *testing.T) {
 // the shape a minter writes, with each placeholder where the value's token would be. Where the
 // rig's upstreams answer the proxy's read (AirlockValues), that read's slots are the release's,
 // and it carries the installation identity of each slot for the installations and the bare-token
-// forms, which the proxy reads when it spends the slot.
+// forms, in both forms the proxy reads when it spends the slot (Installations and GitHubScopes).
 func TestSlotsComeFromEachTypesMetadata(t *testing.T) {
 	t.Parallel()
 	r := newMintRig(t)
@@ -723,6 +723,9 @@ func TestSlotsComeFromEachTypesMetadata(t *testing.T) {
 			}
 			if !maps.Equal(read.Installations, row.installations) {
 				t.Fatalf("the proxy's read of %s carries the installations %v; want %v", row.name, read.Installations, row.installations)
+			}
+			if want := tokenScopesOf(row.installations); !maps.Equal(read.GitHubScopes, want) {
+				t.Fatalf("the proxy's read of %s carries the GitHub scopes %v; want %v", row.name, read.GitHubScopes, want)
 			}
 		})
 	}
@@ -878,6 +881,66 @@ func TestACheckThatMintsHandsItsTokenToTheProxy(t *testing.T) {
 			t.Fatal("the pod's proxy still holds a value generation of the ended grant")
 		}
 	})
+}
+
+// TestAHandedValueNamesItsSlotsInstallation: the value a release whose check must mint hands its
+// pod's proxy carries, as the proxy's read of the hand-off answers it (HandedValues.Read), the
+// installation of its slot in both forms the proxy reads, Installations and GitHubScopes, from the
+// check's one mint; the read mints nothing more.
+//
+// The negative control: drop the scopes mintForCheck copies from its mint, and the handed value
+// carries no GitHubScopes.
+func TestAHandedValueNamesItsSlotsInstallation(t *testing.T) {
+	t.Parallel()
+	r := newMintRig(t)
+	m := r.machine()
+	pod := &handOffPod{}
+	m.AirlockPod = pod
+	before := r.count()
+	r.release(t, m, r.ask(t, m, "AUTO_PROOFS"), "AUTO_PROOFS")
+	if pod.handed == nil {
+		t.Fatal("the release of AUTO_PROOFS, whose check mints, handed its pod nothing")
+	}
+	values, _, err := pod.handed.Read(t.Context())
+	if err != nil {
+		t.Fatalf("the read of the hand-off: %v", err)
+	}
+	r.requireMints(t, before, 1, 0, "after the release, whose check minted, and the read of its hand-off")
+	installations := map[string]secrets.Installation{requests.SlotValue: {Account: standInOwner, ID: mintRigInstallationAda}}
+	read := values["AUTO_PROOFS"]
+	if !maps.Equal(read.Installations, installations) {
+		t.Fatalf("the handed value carries the installations %v; want %v", read.Installations, installations)
+	}
+	if want := tokenScopesOf(installations); read.GitHubScopes == nil || !maps.Equal(read.GitHubScopes, want) {
+		t.Fatalf("the handed value carries the GitHub scopes %v; want %v", read.GitHubScopes, want)
+	}
+}
+
+// handOffPod is an AirlockPod that holds no value generation and takes every hand-off, so a test
+// reads the handed values as the proxy's first read of them would.
+type handOffPod struct {
+	handed *requests.HandedValues
+}
+
+func (p *handOffPod) HoldsValues(string) bool { return false }
+
+func (p *handOffPod) HandOff(_ string, _ *time.Time, handed *requests.HandedValues) bool {
+	p.handed = handed
+	return true
+}
+
+// tokenScopesOf is each slot's installation of installations as a minter names it in
+// secrets.Minted.Scopes, its account lowercased, which the proxy's read answers by slot
+// (requests.AirlockSecret.GitHubScopes); nil for nil.
+func tokenScopesOf(installations map[string]secrets.Installation) map[string]secrets.TokenScope {
+	if installations == nil {
+		return nil
+	}
+	scopes := make(map[string]secrets.TokenScope, len(installations))
+	for slot, installation := range installations {
+		scopes[slot] = secrets.TokenScope{Account: strings.ToLower(installation.Account), InstallationID: installation.ID}
+	}
+	return scopes
 }
 
 // TestAReleaseWhoseCheckMintsListsTheAppOnce: a release whose provider check must mint lists the

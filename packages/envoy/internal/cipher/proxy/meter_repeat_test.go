@@ -446,13 +446,14 @@ func TestTheMeterCountsARepeatedGetOfOneURL(t *testing.T) {
 // installation of the slot whose token the proxy swapped in, as the value generation it selected
 // names it, and its profile label is the configured name the call was handled for. On a github-app
 // name of two installations the account the call names selects the slot (bindGitHubAccount). A
-// path parameter and an account the grant holds no installation on never become an installation:
-// such a call names no account the grant holds, so it is refused before it leaves and counted
-// under no label. A slot the generation names no installation for is labelled with none, and so
-// is a stored token of no installation. The broker's own release of a GitHub profile, in each
-// value form, labels its calls with the installation GitHub's mint answered. Each sample carries
-// installation, profile and repeat alone, and no label holds a credential, a placeholder, a grant
-// id, a URL or an account name.
+// path parameter and an account the grant holds no installation on never become an installation.
+// On that name such a call names no account the grant holds, so it is refused before it leaves and
+// counted under no label; on a bare token's name, one slot that no account binding reads, it is
+// forwarded and labelled with that slot's installation. A slot the generation names no
+// installation for is labelled with none, and so is a stored token of no installation. The
+// broker's own release of a GitHub profile, in each value form, labels its calls with the
+// installation GitHub's mint answered. Each sample carries installation, profile and repeat alone,
+// and no label holds a credential, a placeholder, a grant id, a URL or an account name.
 //
 // The negative control: label a call with the installation of the slot the carried placeholder
 // names, before bindGitHubAccount selects (serveBound), and the zed rows fail.
@@ -486,6 +487,8 @@ func TestRepeatLabelsUseTrustedInstallationAndProfile(t *testing.T) {
 			{partial, "/repos/acme/widgets", githubAcmeToken, "33", 0, ""},
 			{pat, "/user", patToken, "", 0, ""},
 			{readA, repeatURL, repeatToken, strconv.Itoa(repeatInstallation), 0, ""},
+			{readA, "/app/installations/987654321", repeatToken, strconv.Itoa(repeatInstallation), 0, ""},
+			{readA, "/repos/ghost/widgets", repeatToken, strconv.Itoa(repeatInstallation), 0, ""},
 		} {
 			if row.code != "" {
 				sent := len(r.requests())
