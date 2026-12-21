@@ -1044,6 +1044,19 @@ func markCases(seed markSeed) map[string][]markCase {
 		item, second := seed.items[kind][0], seed.items[kind][1]
 		node := itemBlockNodeID(kind, item, "b1")
 		block, key := kind.BlockKind(), kind.BlockKind()+"_key"
+		// A block moved from one key to another: the mark names both keys, so the references at
+		// each are counted again. A comment's or a message's block keeps its node; the guard of the
+		// ask's kept count (backlink_mark_ask_blocks) refuses an ask_blocks row whose node_id is not
+		// ask/<ask_id>#<block_id>, so an ask's block moves with its node, and the mark names both.
+		moveBlock, moveItem := ``, ``
+		movedBlock := [][2]string{{block, node}, {key, item + "/b1"}, {key, item + "/b9"}}
+		movedItem := [][2]string{{block, node}, {key, item + "/b1"}, {key, second + "/b1"}}
+		if kind == ItemAsk {
+			moveBlock = `, node_id = 'ask/' || ask_id || '#b9'`
+			moveItem = `, node_id = 'ask/' || ` + quoted(second) + ` || '#' || block_id`
+			movedBlock = append(movedBlock, [2]string{block, itemBlockNodeID(kind, item, "b9")})
+			movedItem = append(movedItem, [2]string{block, itemBlockNodeID(kind, second, "b1")})
+		}
 		cases[tables.blocks] = []markCase{
 			{name: "insert", write: func(t *testing.T, tx pgx.Tx) []backlinkMark {
 				insertItemBlock(t, tx, kind, item, "b2", 1)
@@ -1051,12 +1064,10 @@ func markCases(seed markSeed) map[string][]markCase {
 			}},
 			statementCase("update position", `update `+tables.blocks+` set position = 1`,
 				issue("update", tables.blocks, nil, [2]string{block, node}, [2]string{key, item + "/b1"})),
-			// A block moved from one key to another, its node kept: the mark names both keys, so
-			// the references at each are counted again.
-			statementCase("update block_id", `update `+tables.blocks+` set block_id = 'b9'`,
-				issue("update", tables.blocks, nil, [2]string{block, node}, [2]string{key, item + "/b1"}, [2]string{key, item + "/b9"})),
-			statementCase("update "+tables.item, `update `+tables.blocks+` set `+tables.item+` = `+quoted(second)+`::uuid`,
-				issue("update", tables.blocks, nil, [2]string{block, node}, [2]string{key, item + "/b1"}, [2]string{key, second + "/b1"})),
+			statementCase("update block_id", `update `+tables.blocks+` set block_id = 'b9'`+moveBlock,
+				issue("update", tables.blocks, nil, movedBlock...)),
+			statementCase("update "+tables.item, `update `+tables.blocks+` set `+tables.item+` = `+quoted(second)+`::uuid`+moveItem,
+				issue("update", tables.blocks, nil, movedItem...)),
 			statementCase("update of an uncounted column", `update `+tables.blocks+` set excerpt = 'edited'`),
 			statementCase("delete", `delete from `+tables.blocks,
 				issue("delete", tables.blocks, nil, [2]string{block, node}, [2]string{key, item + "/b1"})),
@@ -1096,7 +1107,15 @@ func unchangedCases(relation backlinkMarkedRelation) []markCase {
 		statementCase("delete of no row", "delete from "+table+" where false"),
 	}
 	for _, other := range relation.named {
-		cases = append(cases, statementCase("update "+other+" alone", "update "+table+" set "+other+" = "+other+" || '-moved'"))
+		statement := "update " + table + " set " + other + " = " + other + " || '-moved'"
+		// The guard of the ask's kept count refuses an ask_blocks row whose node_id is not
+		// ask/<ask_id>#<block_id>, so no write moves an ask block's node alone. The case turns that
+		// guard off in its own transaction, which the check rolls back, to show the count's
+		// triggers leave no mark of a node_id moved alone all the same.
+		if relation.name == "ask_blocks" && other == "node_id" {
+			statement = "alter table public.ask_blocks disable trigger backlink_mark_ask_blocks_update; " + statement
+		}
+		cases = append(cases, statementCase("update "+other+" alone", statement))
 	}
 	return cases
 }
@@ -1351,8 +1370,12 @@ func TestEachMarkStatementIsPlannedOnceOnAConnection(t *testing.T) {
 	}
 	config := database.Pool.Config().ConnConfig.Copy()
 	plannings := 0
+	// The relations carry the triggers of the ask's kept count too (backlink_mark_*), whose
+	// functions plan statements of their own on a write of no row; a planning whose context names
+	// one of them is that count's, not this one's.
+	keptCount := regexp.MustCompile(`function "?(public\.)?backlink_`)
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
-		if notice.Message == "PLANNER STATISTICS" {
+		if notice.Message == "PLANNER STATISTICS" && !keptCount.MatchString(notice.Where) {
 			plannings++
 		}
 	}

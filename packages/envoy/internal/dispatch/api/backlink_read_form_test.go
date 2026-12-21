@@ -159,8 +159,7 @@ func TestTheIssueReadTraceEndsABatchBeforeAStandaloneQuery(t *testing.T) {
 }
 
 // backlinkCountText is the text of the live statement of a node kind's backlink count of one id,
-// as a read queues it (refs.QueueBacklinkCounts): the issue's own, with no exclusion, and an open
-// ask's, with refs.AskBacklinkExclusions, which the issue read's second batch sends beside it.
+// as a read queues it (refs.QueueBacklinkCounts).
 func backlinkCountText(t *testing.T, toKind string, excluded []string) string {
 	t.Helper()
 	batch := &pgx.Batch{}
@@ -169,6 +168,21 @@ func backlinkCountText(t *testing.T, toKind string, excluded []string) string {
 	}
 	if len(batch.QueuedQueries) != 1 {
 		t.Fatalf("the %s count queued %d statements, want one", toKind, len(batch.QueuedQueries))
+	}
+	return batch.QueuedQueries[0].SQL
+}
+
+// askCountText is the text of the one read of an open ask's count, its kept count or its live one
+// (refs.QueueAskBacklinkCounts), for one ask, which the issue read's second batch sends beside the
+// issue's own count.
+func askCountText(t *testing.T) string {
+	t.Helper()
+	batch := &pgx.Batch{}
+	if err := refs.QueueAskBacklinkCounts(context.Background(), batch, model.Actor{}, []string{"00000000-0000-0000-0000-000000000001"}, map[string]int{}); err != nil {
+		t.Fatalf("queue the ask's count: %v", err)
+	}
+	if len(batch.QueuedQueries) != 1 {
+		t.Fatalf("the ask's count queued %d statements, want one", len(batch.QueuedQueries))
 	}
 	return batch.QueuedQueries[0].SQL
 }
@@ -192,7 +206,7 @@ type countTrace struct {
 // and in no other, and none of them anywhere else.
 func requireCountTrace(t *testing.T, what string, sent *issueReadStatements, want countTrace) {
 	t.Helper()
-	issue, ask, stored := backlinkCountText(t, "issue", nil), backlinkCountText(t, "ask", refs.AskBacklinkExclusions), storedReadText()
+	issue, ask, stored := backlinkCountText(t, "issue", nil), askCountText(t), storedReadText()
 	if issue == ask {
 		t.Fatalf("the issue's count and an ask's are one text, so a trace cannot tell them apart:\n%s", issue)
 	}
@@ -536,14 +550,14 @@ func (r *backlinkFormRig) changedBlockRefListed(t *testing.T, marker string) str
 // (changedBlockRefListed) and one that changes the type of a column the count reads, both of
 // which the definition's fingerprint reads, and two that change nothing the count reads.
 const (
-	// countedColumnTypeMigration retypes graph_nodes.attributes to a domain over jsonb, so every
+	// countedColumnTypeMigration retypes block_refs.artifact_id to a domain over uuid, so every
 	// read and write of it works as before. Postgres refuses to change the type of a column that a
 	// trigger's WHEN clause or column list or a view names (SQLSTATE 0A000); of the columns the
-	// count reads, attributes is the one none names that no foreign key ties to another column's
-	// type.
+	// count reads, artifact_id is one none names, since the marking triggers of the ask's kept
+	// count name graph_nodes' columns in their WHEN clauses.
 	countedColumnTypeMigration = `
-		create domain public.graph_node_attributes as jsonb;
-		alter table public.graph_nodes alter column attributes type public.graph_node_attributes`
+		create domain public.block_ref_artifact as uuid;
+		alter table public.block_refs alter column artifact_id type public.block_ref_artifact`
 	unrelatedTableMigration = `create table public.backlink_unrelated (id int primary key)`
 	unreadColumnMigration   = `alter table public.issues add column backlink_unread text`
 )

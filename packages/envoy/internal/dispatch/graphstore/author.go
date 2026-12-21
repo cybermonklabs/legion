@@ -154,6 +154,32 @@ func ActingCredential(actor model.Actor) any {
 	return encoded
 }
 
+// AuthorKeySQL is the stored side of AuthorIsSQL alone: the author a node's `made_by` column
+// records, as the rule compares it, and null for one that names nobody. BoundAuthorKeySQL is the
+// bound side, so AuthorIsSQL is true exactly where the two are equal. A count kept for every
+// reader stores what a node reserved for its author adds under this key (refs' kept counts). It is
+// AuthorSQL, so a change of AuthorSQL changes the keys of both the ask's kept count and the issue's
+// backlink count.
+func AuthorKeySQL(column string) string { return AuthorSQL(column) }
+
+// BoundAuthorKeySQL is the author the credential bound at param proved, as AuthorIsSQL compares
+// it. It is an object of two nulls, never null, for a credential that proves none, which equals
+// no stored author.
+func BoundAuthorKeySQL(param string) string {
+	bound := `(` + param + `::jsonb -> 'author')`
+	return authorKeySQL(bound+`->>'kind'`, bound+`->>'id'`)
+}
+
+// CredentialKeySQL is the stored side of AuthorCredentialIsSQL alone: the credential a node's
+// `made_by` column records, and null where it names none. BoundCredentialKeySQL is the bound
+// side, so AuthorCredentialIsSQL is true exactly where the two are equal.
+func CredentialKeySQL(column string) string {
+	return `case when (` + namesCredentialSQL(column) + `) then ` + authorNameSQL(column) + ` end`
+}
+
+// BoundCredentialKeySQL is the credential bound at param as AuthorCredentialIsSQL compares it.
+func BoundCredentialKeySQL(param string) string { return actingCredentialSQL(param) }
+
 // AuthorIsSQL is the SQL half of the one rule: true when the author a node's `made_by` column
 // records proved somebody, and that somebody is the author bound at param (ActingCredential). It
 // states in SQL exactly what provedAuthor states of a credential, so a read and a route cannot

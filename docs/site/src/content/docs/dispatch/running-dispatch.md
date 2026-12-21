@@ -454,9 +454,18 @@ An `anthropic` group's `_ENDPOINT` is https, or http to a host inside the cluste
 The group is unset by default.
 A group set in part, a setting its kind does not read, and an http endpoint outside the cluster stop Dispatch from starting, naming the setting.
 
-The [shared pacer](/legion/dispatch/server/rewrite-and-define/#one-pacer-per-deployment) owns the quota, per-call charge and boot-refusal rules for Rewrite, Define and the answerer.
+The [shared pacer](/legion/dispatch/server/rewrite-and-define/#one-pacer-per-deployment) owns the quota, per-call charge and boot-refusal rules for Rewrite, Define and the command bar's card.
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and [Rewrite and Define](/legion/dispatch/server/rewrite-and-define/) says what each part does.
+
+## The command bar's card
+
+The command bar's card answers a question from what Dispatch holds ([Answering a question](/legion/dispatch/server/answering-a-question/)).
+It is off until you set its model group, `DISPATCH_COMMAND_BAR_MODEL_*`, and on whenever it is set.
+Its `_KIND` is `anthropic` alone, and it takes `_ENDPOINT`, `_DEPLOYMENT`, `_KEY_FILE` and `_TOKENS_PER_MINUTE`.
+Its `_ENDPOINT` is https, or http to a host inside the cluster (localhost, a loopback address, or a Service name ending `.svc` or `.cluster.local`), since each call carries the group's key.
+The group is unset by default.
+A group set in part, a kind other than `anthropic`, an http endpoint outside the cluster, and a `_TOKENS_PER_MINUTE` at or below the least charge of one call stop Dispatch from starting, naming the setting.
 
 ## Health check
 
@@ -1004,14 +1013,16 @@ count leaves the marks in place; the next version with it counts them.
 A write that fires no trigger leaves no mark, so the counts it changed are not counted again:
 
 - **A restore.** `pg_restore` and a plain dump's SQL load every table's rows before they make its
-  triggers. `packages/envoy/scripts/restore-dispatch-dump.sh` ends by marking every issue, after its
-  restore and before it prints the new database's `DATABASE_URL`, and fails, printing none, when
-  that mark fails; a dump made before the backlink count existed holds no stored count, and is
-  restored as before, its counts filled once a server migrates it. After a restore of your own, run
+  triggers. The move of `packages/envoy/scripts/dev-postgres.sh` to a new container prints
+  commands that mark each restored database, and stop at a mark that fails. A dump made before the
+  backlink count existed holds no stored count and no such function, and is restored as before,
+  its counts filled once a server migrates it. After a restore of your own, run
   `psql "$DATABASE_URL" -c "select issue_backlink_mark_every_issue('restore')"` on the restored database.
 - **A bulk load with the triggers off**, under `session_replication_role = replica` or with
   `alter table … disable trigger`: end it by running
   `DATABASE_URL='<your database URL>' envoy-dispatch mark-backlink-counts`.
+  `packages/envoy/scripts/corpus-copy.sh`, the copy run's restore of the evaluation export, loads
+  its rows so, and ends its load with the same mark.
 - **A migration that replaces or rewrites a table the count reads**, rather than writing its rows:
   such a migration marks every issue twice in its own transaction, before its first change and as
   its last statement, and a test of the build fails on one that does not.
@@ -1358,8 +1369,11 @@ moment may land twice. Rolling back to a build whose keyed layer passes a caller
 resolve on to the handler, rather than answering that caller itself, brings the double write back
 too, for as long as that build serves: a `dispatch` command that sends a failed write again
 without reading `/healthz` can have that build run it once with no key and again under its key.
-Once your sessions run such a command, do not roll Dispatch back past `b1c42d1d7d` (the first
-build whose keyed layer answers that caller itself, cybermonklabs/legion#4350); fix forward instead.
+Do not roll Dispatch back past `91be99d7ce57`, the rollback floor and the first build with
+`/api/v2`; it carries `b1c42d1d7d`, the first build whose keyed layer answers that caller itself
+(cybermonklabs/legion#4350). The database refuses the dashboard publish and the registration of a
+build before `dca0357eb`, which has no owner lock protocol. A build from `dca0357eb` up to the floor
+is admitted, and only the floor keeps it out; fix forward instead.
 Once a later release has dropped the broadcast send's old key table (migration `0141`),
 rolling back past this version also stops broadcasts: the earlier version's broadcast send reads and
 writes that table, so every broadcast send fails while the rest of that version keeps working. A tab opened

@@ -135,13 +135,12 @@ list_databases=(docker exec "$container" psql -U postgres -Atc 'select datname f
 count_dispatch=(docker exec "$container" psql -U postgres -d dispatch -Atc "select count(*), coalesce(sum((xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', schemaname, tablename), false, true, '')))[1]::text::bigint), 0) from pg_tables where schemaname = 'public'")
 # The restore loads every table's rows before it makes the triggers, so no row it loads leaves the
 # mark Dispatch's background backlink count keeps each issue's count by. So once the counts above
-# match, every issue of each restored database is marked for counting again, with the call
-# restore-dispatch-dump.sh makes after its restore (issue_backlink_mark_every_issue): the first psql
-# writes, for each database the listing names, a \connect to it and that call, and the second runs
-# them, stopping at the first that fails. The pipeline has pipefail in its own subshell, so a
-# failed listing cannot pass as a successful empty input to the second psql. In a database whose
-# migrations have not made the function the call does nothing. It comes after the count, which
-# its mark would move by a row.
+# match, every issue of each restored database is marked for counting again
+# (issue_backlink_mark_every_issue): the first psql writes, for each database the listing names, a
+# \connect to it and that call, and the second runs them, stopping at the first that fails. The
+# pipeline has pipefail in its own subshell, so a failed listing cannot pass as a successful empty
+# input to the second psql. In a database whose migrations have not made the function the call
+# does nothing. It comes after the count, which its mark would move by a row.
 mark_every_issue="do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$"
 sql_quote="'"
 mark_each_database=(docker exec "$container" psql -U postgres -Atc "select format('\\connect %I', datname) || chr(10) || '${mark_every_issue//$sql_quote/$sql_quote$sql_quote};' from pg_database where not datistemplate order by 1")

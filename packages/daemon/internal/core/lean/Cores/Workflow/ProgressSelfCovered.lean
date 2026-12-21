@@ -232,9 +232,9 @@ theorem selfCovered_unpassed {s : State} {i : Nat} {t : Task} (hid : t.id = (s.t
 `EngineWrite` but the engine's review writes (`reviewHandler`, `roundSettle`: R6, `round_write_breaks`) and `unlisted`
 (the writes no constructor models), which admits any state. Each is an engine write (`ModelledWrite.write`). -/
 inductive ModelledWrite : State → State → Prop
-  | readAnswer (s : State) (i : Nat) (inputs : List Input) (digest : String) : i < s.tasks.length →
+  | readAnswer (s : State) (i : Nat) (inputs : List Input) (digest compared : String) : i < s.tasks.length →
       Attesting (s.tasks.getD i default) → ReadDue s (s.tasks.getD i default) → ReadAnswerOK s i inputs →
-      ModelledWrite s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest))
+      ModelledWrite s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest compared))
   | joinAnswer (s : State) (i : Nat) (head : String) (inputs : List Input) :
       (s.tasks.getD i default).wait = WaitJoin →
       ModelledWrite s
@@ -277,7 +277,7 @@ inductive ModelledWrite : State → State → Prop
 /-- Each modelled write is an engine write. -/
 theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, EngineWrite s s' Q R := by
   cases h with
-  | readAnswer i inputs digest h1 h2 h3 h4 => exact ⟨_, _, .readAnswer s i inputs digest h1 h2 h3 h4⟩
+  | readAnswer i inputs digest compared h1 h2 h3 h4 => exact ⟨_, _, .readAnswer s i inputs digest compared h1 h2 h3 h4⟩
   | joinAnswer i head inputs h1 => exact ⟨_, _, .joinAnswer s i head inputs h1⟩
   | startRun r h1 h2 => exact ⟨_, _, .startRun s r h1 h2⟩
   | runEnd r h1 h2 => exact ⟨_, _, .runEnd s r h1 h2⟩
