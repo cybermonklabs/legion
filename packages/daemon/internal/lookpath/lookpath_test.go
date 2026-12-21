@@ -7,15 +7,16 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
 )
 
 // On resolves an executable on the PATH it is given, skipping a relative element (as
-// exec.LookPath refuses the result it would give), an empty one, a directory sharing the name,
-// and a file without an execute bit; among several matches the first element wins; a name on no
-// element answers false.
+// exec.LookPath refuses the result it would give), an empty one, a directory sharing the name, a
+// file that is no regular one (a fifo with an execute bit) and a file without an execute bit;
+// among several matches the first element wins; a name on no element answers false.
 func TestOnReadsThePATHItIsGiven(t *testing.T) {
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -35,7 +36,14 @@ func TestOnReadsThePATHItIsGiven(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workdir, "relative", "bin", "tool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	searchPath := "relative/bin:" + bin
+	fifos := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(fifos, "tool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(fifos, "tool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	searchPath := "relative/bin:" + fifos + ":" + bin
 	if got, ok := On(searchPath, "tool"); !ok || got != filepath.Join(bin, "tool") {
 		t.Errorf("On(tool) = %q, %t, want %s", got, ok, filepath.Join(bin, "tool"))
 	}

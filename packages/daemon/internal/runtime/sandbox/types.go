@@ -160,8 +160,7 @@ type Pod struct {
 	ControllerServiceAccount string
 }
 
-// ProvisionTokens mints the installation token workspace-init clones the repository with, for the
-// repository it clones, which the token names and reaches.
+// ProvisionTokens mints the installation token workspace-init uses to clone a repository.
 // The daemon's is appauth; a harness's may be a token file read on every call.
 type ProvisionTokens interface {
 	Token(ctx context.Context, repo ghrepo.Repository) (string, error)
@@ -488,17 +487,14 @@ type Options struct {
 	// default is refused rather than written. Required: configure refuses nil as it refuses a nil
 	// GitHubBundles.
 	ControllerCredential runtime.ControllerCredential
-	// GitHubDirs are the directories a gh bundle built now would hold for repo alone
-	// (appauth.GitHubDirs), sorted: the directory repo routes to and any configured rename
-	// alias, or, for the controller's zero repo, one per owner of the project's live
-	// repositories, less every directory the mints of roles' own Apps found GitHub refuses a
-	// lease for, which no bundle of those Apps holds and so no pod of them projects
-	// (appauth.LeftOut). A
-	// running pod's projection is fixed at the directories of its
-	// creation (manifest's volumes), so an owner directory this answers that the pod's volume
-	// does not name is a pod whose gh lacks it (movedGhDirs); the `<owner>/<repo>` directories
-	// are no address a pod is replaced for, and movedGhDirs compares the owner directories of
-	// this set alone. repo is the pod's own, read from its workspace-init (fetchRepository), and
+	// GitHubDirs are the directories the gh bundle of a pod created now for repo would hold
+	// (appauth.GitHubDirs), sorted: one per owner every one of roles' Apps was last read installed
+	// on, lowercased, with every configured rename alias, less every directory the mints of roles'
+	// own Apps found GitHub refuses a lease for, which no bundle of those Apps holds and so no pod
+	// of them projects (appauth.LeftOut). A running pod's projection is fixed at the directories of
+	// its creation (manifest's volumes), so an owner directory this answers that the pod's volume
+	// does not name is a pod whose gh lacks it (movedGhDirs, and narrowedGhOwners, which asks it
+	// for one slot's App alone). repo is the pod's own, read from its workspace-init (fetchRepository), and
 	// the zero Repository for a pod that runs none, the controller's; roles are the Apps that
 	// pod's own roles run as (podAppRoles), both of them for an issue pod and the review App
 	// alone for the project controller's, so what a mint of an App the pod does not run found
