@@ -140,7 +140,7 @@ signing certificate for and `attestations: write` to store the attestation
 blocks declare, so `release.yaml`'s calls grant them all.
 A dispatch on a branch gets these scopes too; its attestation is still refused, because its
 certificate names the branch, never `refs/heads/main`.
-`docs/kubernetes.md`, "Pin by digest, never by tag", gives the verification command.
+`docs/kubernetes/pin-by-digest-never-by-tag.md`, "Pin by digest, never by tag", gives the verification command.
 
 ## Why the CI build pushes and attests nothing
 
@@ -224,7 +224,7 @@ Only a release's own build may move an existing `sha-<commit>` tag:
 - A release build finds the tag: it keeps the image only when main's attestation for this commit verifies and the image's `org.opencontainers.image.version` label equals the release's version.
   The `meta` step's non-empty `release_version` output marks a release build: on main with `legion_version` set, it is the version the same step writes as the version label.
   The script receives it as `RELEASE_VERSION`; every other run receives an empty value.
-  The verify uses the consumers' terms from `docs/kubernetes.md`, "Pin by digest, never by tag", also used by `.github/workflows/release.yaml#worker_image_release`: `--repo` this repository, `--cert-identity` this workflow at `refs/heads/main`, `--source-ref refs/heads/main`, `--source-digest` `BUILT_SHA` and `--deny-self-hosted-runners`.
+  The verify uses the consumers' terms from `docs/kubernetes/pin-by-digest-never-by-tag.md`, "Pin by digest, never by tag", also used by `.github/workflows/release.yaml#worker_image_release`: `--repo` this repository, `--cert-identity` this workflow at `refs/heads/main`, `--source-ref refs/heads/main`, `--source-digest` `BUILT_SHA` and `--deny-self-hosted-runners`.
   Only an attempt of that release writes its version as the label on main, so a release keeps only an image that an earlier attempt of it built and attested.
 
 - Otherwise the release builds, probes and pushes its own image and moves the tag to it.
@@ -374,7 +374,7 @@ A branch dispatch publishes its commit's `sha-` tag too, where no tag exists yet
 A tag alone therefore cannot say which run published an image.
 The attestation's Sigstore certificate carries this workflow file's identity, ref and commit and the calling run's repository, ref and commit.
 Those come from the run's OIDC token, which no workflow edit can change.
-The `gh attestation verify` command in `docs/kubernetes.md`, "Pin by digest, never by tag", accepts only a digest this repository's main attested.
+The `gh attestation verify` command in `docs/kubernetes/pin-by-digest-never-by-tag.md`, "Pin by digest, never by tag", accepts only a digest this repository's main attested.
 
 A branch's attestation names the branch, so that command refuses it.
 Consumers name this workflow file in that command, so moving the attestation to another workflow breaks every one of them.

@@ -56,7 +56,7 @@ export function runnerFrom(args: readonly string[], declaredGuardMs?: number): R
  * A process's command line as `ps` prints it, for a host with no `/proc` (macOS). `-ww` asks for
  * the whole line, which a `ps` that sizes its output to a terminal would otherwise cut. `ps` is
  * the program asked: its test hands it a stand-in, since procps-ng's `ps -p` reads every process
- * on the machine (docs/testing.md, "A test that looks for a process it started").
+ * on the machine (docs/testing/a-test-that-looks-for-a-process-it-started.md, "A test that looks for a process it started").
  */
 export function psCommandLine(pid: number, ps = "ps"): string[] {
   const run = Bun.spawnSync([ps, "-ww", "-o", "args=", "-p", String(pid)]);

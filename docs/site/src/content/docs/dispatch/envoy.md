@@ -1001,7 +1001,7 @@ refusal: create them all, restart onto them, have Dispatch and GitHub events
 acknowledged, and read their lag as `legion state` does. The daemon logs every refusal at error as
 `NATS refused the daemon a permission: its NATS user lacks that grant`, with the operation and the
 subject. `packages/daemon/internal/daemon/nats_permissions_test.go` in the repository runs that
-proof against the server images the hub runs, and `docs/kubernetes.md` says how the daemon's
+proof against the server images the hub runs, and `docs/kubernetes/probing-a-configuration-before-the-daemon-boots-on-it.md` says how the daemon's
 credential is configured.
 
 ## Running the listener

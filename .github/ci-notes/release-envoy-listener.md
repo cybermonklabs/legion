@@ -731,7 +731,7 @@ whole. The first release has no release before it, so the step only warns there.
 
 Build provenance for the host binaries a mise pin installs, linux or darwin, which the release step
 uploads exactly. `--repo` alone accepts an archive any workflow of this repository attested, so the
-check pins the signer as docs/kubernetes.md ("Pin by digest, never by tag") does:
+check pins the signer as docs/kubernetes/pin-by-digest-never-by-tag.md ("Pin by digest, never by tag") does:
 
 ```sh
 gh attestation verify agent-secrets-<asset>.tar.gz --repo cybermonklabs/legion \

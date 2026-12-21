@@ -20,7 +20,7 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITECTURE.md` lists.
 
 - `packages/daemon/`: the daemon, the `legion` CLI, the role prompts it embeds (`internal/prompts/roles/`) and the worker image (`docker/`);
-  `docs/deployment.md` and `docs/kubernetes.md` say how it runs.
+  `docs/deployment.md` covers host deployments, and `docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md` covers the Kubernetes runtime.
 
 - `packages/envoy/` (guide): the Envoy listener, Dispatch's server and the secrets broker, in Go;
   `cmd/dispatch/` has a guide, and so does `infra/`, the Pulumi components.
@@ -78,7 +78,7 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 ## Documentation
 
-- `docs/testing.md`: the rules a test must follow that the code does not show.
+- `docs/testing/`: the rules a test must follow that the code does not show.
 
 - `docs/site/src/content/docs/legion/concepts.md`: admission, the design gate, the merge and the production check.
 

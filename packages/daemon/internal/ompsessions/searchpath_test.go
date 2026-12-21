@@ -345,7 +345,7 @@ type poolTarget struct {
 // docker mounts into the container, and on no TCP port. A port is the machine's: one the test
 // probed and released for PgBouncer to bind by number was taken by another process in between on
 // a shared box (dispatch://INFRA-3904), and a port Docker picks comes from its own record, which
-// picked one already held (docs/testing.md, on the host side of a port Docker publishes). The
+// picked one already held (docs/testing/containers-a-test-starts.md, on the host side of a port Docker publishes). The
 // socket's directory is the test's alone, mode 0700, so no other user's process can bind there
 // before PgBouncer does, and PgBouncer runs as the test's own user (poolUser) so that it can, and so
 // that it can reach a server's socket in another directory of the test's, which docker mounts at
@@ -356,7 +356,7 @@ type poolTarget struct {
 //
 // The container runs on the host's network, so it reaches a TCP server as the test does. Its
 // configuration reaches it through its environment, never its command line, so no process list
-// holds a password. It runs with 1 CPU and 256 MiB, as docs/testing.md asks of every container a
+// holds a password. It runs with 1 CPU and 256 MiB, as docs/testing/containers-a-test-starts.md asks of every container a
 // test starts.
 func startPool(t *testing.T, docker string, target poolTarget, settings pool) string {
 	t.Helper()
@@ -438,7 +438,7 @@ func poolInFrontOf(t *testing.T, docker, direct string, settings pool) string {
 // args, the image and its command among them, and answers its name; what names the container in a
 // failure ("the pool"). env is put in docker's own environment, for args that pass a value by
 // -e NAME alone, so that no process list holds it. The container is removed with its anonymous
-// volumes when the test ends (docs/testing.md, "Containers a test starts"), and its removal is
+// volumes when the test ends (docs/testing/containers-a-test-starts.md, "Containers a test starts"), and its removal is
 // registered before docker runs, so a container docker made but could not start goes too.
 func runContainer(t *testing.T, docker, prefix, what string, env []string, args ...string) string {
 	t.Helper()

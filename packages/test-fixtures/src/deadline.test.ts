@@ -147,7 +147,7 @@ test("restartRowGuard counts a guard of its own from the call, not from the row'
 // `psCommandLine` is the reading of a host with no `/proc` (macOS). Here it asks a stand-in for
 // `ps` that answers the one call it makes as procps-ng does, from that one process's
 // `/proc/<pid>/cmdline` (its words joined by spaces), and refuses any other: a real `ps -p` reads
-// every process on the machine, about a second a call on a loaded box (docs/testing.md, "A test
+// every process on the machine, about a second a call on a loaded box (docs/testing/a-test-that-looks-for-a-process-it-started.md, "A test
 // that looks for a process it started"). The two are compared through what the runner reads, since
 // `ps` joins the words by spaces: an argument that holds a space (`-t "a row"`) splits in two there
 // and nowhere else.

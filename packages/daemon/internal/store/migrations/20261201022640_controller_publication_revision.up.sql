@@ -3,7 +3,7 @@
 -- If the row does not exist, the daemon publishes a null session at revision 0.
 --
 -- Dispatch keeps its highest revision after a clear and ignores lower revisions.
--- See the controller rollback and recovery procedure in docs/kubernetes.md.
+-- See the controller rollback and recovery procedure in docs/kubernetes/the-controller.md.
 --
 -- It carries no way back: leave the revision column in place on rollback.
 alter table controllers add column publication_revision bigint not null default 1;

@@ -6,7 +6,7 @@
 //
 // A test that drives real processes, a real database or a real socket waits for something it
 // cannot make happen on its own: a delivery, the transaction that answers it, a line in a log. Such
-// a wait goes through this package, and docs/testing.md, in "The fixtures a test takes rather than
+// a wait goes through this package, and docs/testing/the-fixtures-a-test-takes-rather-than-copies.md, in "The fixtures a test takes rather than
 // copies", says why it takes no bound of the caller's.
 //
 // # The bound
