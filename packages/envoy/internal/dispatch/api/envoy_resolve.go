@@ -418,6 +418,39 @@ func (s *server) newTakeoverRetry() takeoverRetry {
 	}
 }
 
+// TakeoverTryOffsets is the schedule a sender plans its tries at a listener being replaced on, in
+// the window every deployment runs (listenerTakeoverWindow): after n waits, a sender's next try is
+// planned at the n-th offset from its first try, the first try's zero first. It runs the senders'
+// own loop (takeoverRetry.retry) on a clock that each wait moves at once, so no try takes any time
+// and each stands where the loop planned it. It is read only, for a test outside this package
+// that maps a try to its planned moment rather than copying the schedule.
+func TakeoverTryOffsets() []time.Duration {
+	planning := &planningClock{Clock: clock.Real()}
+	takeover := (&server{deps: Deps{Clock: planning}}).newTakeoverRetry()
+	var offsets []time.Duration
+	// A try that holds nothing has nothing to renew, so retry answers no error.
+	_ = takeover.retry(context.Background(), func() string {
+		offsets = append(offsets, planning.Now().Sub(takeover.first))
+		return listenerUnreachablePrefix + "the schedule is being read"
+	}, nil)
+	return offsets
+}
+
+// planningClock is the clock TakeoverTryOffsets reads the schedule on: a wait (Sleep) moves its
+// time on by the wait at once. takeoverRetry reads only Now and Sleep; the rest is the real
+// clock's.
+type planningClock struct {
+	clock.Clock
+	now time.Time
+}
+
+func (c *planningClock) Now() time.Time { return c.now }
+
+func (c *planningClock) Sleep(_ context.Context, d time.Duration) error {
+	c.now = c.now.Add(d)
+	return nil
+}
+
 // retry is the one take-over loop every sender runs: it makes a try, and while again allows
 // another after a take-over's failure, renews and tries again. try makes one try and returns its
 // failure, "" for one that succeeded, leaving whatever else the try produced - the outcome the
