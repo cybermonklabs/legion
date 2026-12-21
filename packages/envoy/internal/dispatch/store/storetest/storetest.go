@@ -55,7 +55,7 @@
 // with the database: JIT is off (testdb.WithoutJIT), as on production's database, and the login's
 // role starts each session there at store.RoleStatementTimeout
 // (testdb.WithRoleStatementTimeout), the default that migration
-// 20261220164500_role_statement_timeout gives the server's role in production's database, which a
+// 20261221053000_role_statement_timeout gives the server's role in production's database, which a
 // copy of a database does not keep. So each test runs under production's statement bound, and a
 // statement path that outlasts it fails the test as it would fail its caller. Open's template also
 // turns autovacuum off for two tables, embeddings and search_items, which each clone copies
@@ -232,9 +232,8 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // pool copied from it keeps too. pgxpool's own count would not do: it counts a connection given
 // back closed, busy or inside a transaction as acquired while it destroys it on a goroutine of its
 // own, after Release has returned, so a fill whose statement was cancelled, which closes that
-// statement's connection, failed though it had given every connection back
-// (TestAFillFailsItsTemplateForTheConnectionsItStillHoldsNotThoseItsPoolsAreStillClosing). A
-// connection store.Pool.Listener or Dedicated takes out of its pool (pgxpool's Hijack) is acquired
+// statement's connection, failed though it had given every connection back. A connection
+// store.Pool.Listener or Dedicated takes out of its pool (pgxpool's Hijack) is acquired
 // and never released: it stays in the count, which split reads as closed once fill has closed it,
 // and the record takes its backend, since no pool closes it.
 //
@@ -553,9 +552,8 @@ func createFrom(from string, again func() (string, error), create func(from stri
 //
 // The shared wait gives up at the connect end (testdb.ConnectEnd and testwait.GiveUpAt name the
 // same moment), and past it asks once and fails, so in a cleanup that starts at or past that end,
-// as the cleanups of a test that makes its statements past it do
-// (TestATestsAdminStatementPastTheConnectEndStillRuns), it would give up on a Close still
-// destroying the pool's idle connections. There Close waits until the hang guard's moment
+// as the cleanups of a test that makes its statements past it do, it would give up on a Close
+// still destroying the pool's idle connections. There Close waits until the hang guard's moment
 // (hangGuardAt) instead: a correct Close returns once each idle connection is destroyed, and only
 // a connection never given back holds it, which the guard then names.
 func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
@@ -590,20 +588,6 @@ const hangGuardMargin = 5 * time.Second
 // against a hang, never a bound a row proves.
 func hangGuardAt(end time.Time) time.Time {
 	return end.Add(testwait.Margin - hangGuardMargin)
-}
-
-// untilHangGuard asks holds until it reports true, at the shared wait's pace, or until the hang
-// guard's moment past end, and reports whether it held: a wait for a fact past the connect end,
-// where the shared wait cannot serve.
-func untilHangGuard(end time.Time, holds func() bool) bool {
-	guard := hangGuardAt(end)
-	for !holds() {
-		if !time.Now().Before(guard) {
-			return holds()
-		}
-		time.Sleep(testwait.Poll)
-	}
-	return true
 }
 
 // Empty returns the connection string of a new database that holds nothing, not even the
@@ -1119,17 +1103,15 @@ func adminExec(t testing.TB, statement string, timing *cloneTiming) error {
 // TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld). The statement
 // itself then runs with no bound of this package's, so a test that makes one after its connect
 // end, on a server that answers, still gets its database once its wait has a connection within
-// that second (TestATestsAdminStatementPastTheConnectEndStillRuns): a deadline on the statement
-// failed docs' leak-check child, whose template, under load, was still being made 5 s past its
-// connect end. So a statement that hangs once it has its connection, on a server that accepted it
-// and never answers, is bounded only by go test's alarm, as at main, and in TestMain, where m.Run
-// has not started that alarm yet, by cmd/go's kill: the connect end is too short a bound for it,
-// and this package names no other. Without bounded (a t that names no deadline, or TestMain under
-// -timeout 0) the wait has none. A failed wait says how long it waited and its bound ("wait for an
-// admin connection (waited 1.001s of a 1s bound)"), so a reader can tell a wait that ran out from
-// one that never waited (TestATestsAdminStatementPastTheConnectEndStillRuns skips only on the
-// first). The wait is measured from before its deadline is set, so one that ran out reads at least
-// its bound.
+// that second: a deadline on the statement failed docs' leak-check child, whose template, under
+// load, was still being made 5 s past its connect end. So a statement that hangs once it has its
+// connection, on a server that accepted it and never answers, is bounded only by go test's alarm,
+// as at main, and in TestMain, where m.Run has not started that alarm yet, by cmd/go's kill: the
+// connect end is too short a bound for it, and this package names no other. Without bounded (a t
+// that names no deadline, or TestMain under -timeout 0) the wait has none. A failed wait says how
+// long it waited and its bound ("wait for an admin connection (waited 1.001s of a 1s bound)"), so
+// a reader can tell a wait that ran out from one that never waited. The wait is measured from
+// before its deadline is set, so one that ran out reads at least its bound.
 //
 // A non-nil timing records the wait and the statement's run in the clone summary.
 func adminExecUntil(end time.Time, bounded bool, statement string, timing *cloneTiming) error {
@@ -1248,8 +1230,7 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // the -timeout, counted from the start of the tests, and five minutes from their end under
 // -timeout 0). go test's alarm stops when the tests return, so a wait with no bound for a drop the
 // server never answers held the binary until cmd/go's kill ("ran too long", which names no drop
-// and no database), and for ever under -timeout 0
-// (TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered). No drop has a deadline of its own: a
+// and no database), and for ever under -timeout 0. No drop has a deadline of its own: a
 // cancel request does end a drop's barrier wait, and ends the drop with it, leaving the database
 // on the server (measured on PostgreSQL 18.6 and 16), so each drop runs to its end or to the
 // process's exit, whose closed socket the server does not read while a drop waits: the server
@@ -1642,7 +1623,7 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 		return fmt.Errorf("parse admin database URL: %w", err)
 	}
 	// The name each admin connection gives the server, this binary's alone, so a row can hold
-	// this pool's logins and no other client's (TestALaterAdminConnectionEndsByTheConnectEnd).
+	// this pool's logins and no other client's (TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool).
 	config.ConnConfig.RuntimeParams["application_name"] = adminApplicationName()
 	// Drops run concurrently on this pool. Its default size is the CPU count, and on a large
 	// machine the packages testing against one server at once would exceed its connection limit.

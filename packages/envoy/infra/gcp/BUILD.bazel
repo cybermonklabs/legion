@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags natslive
+
 go_library(
     name = "gcp",
     srcs = [
@@ -171,6 +173,9 @@ go_test(
     deadline = 1800,  # keep
     embed = [":gcp"],
     race = "on",  # keep
+    # resources:memory: its processes held 1,113 MB at once (run 50601219288's test-arm64 (10),
+    # its leg's `ci-leg: machine` line at 08:38:25Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1300"],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/natschart",
