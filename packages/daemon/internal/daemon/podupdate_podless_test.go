@@ -122,7 +122,7 @@ func wantRoundPodEnd(t *testing.T, rig *podUpdateRig, by string, bounded bool, l
 	wantField(t, line, "unansweredMembers", lost...)
 	members, _ := line["unansweredMembers"].([]any)
 	for _, role := range answered {
-		if slices.Contains(members, any(string(role))) {
+		if slices.Contains(members, any(holdName(t, role))) {
 			t.Errorf("the replacement's line names the %s, which answered the round, as a member that had not: %+v", role, line)
 		}
 	}

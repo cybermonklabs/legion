@@ -5,3 +5,5 @@ body: |-
   `CLAIM_REQUIRED` when the role has multiple non-retired claims. An ambiguous spawn names
   the `planTask` selector in its refusal, and a stop answer names the claim stopped.
 time: 2026-12-20T16:22:13Z
+custom:
+  Issue: pr11269
