@@ -838,6 +838,20 @@ func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.
 					return !held, !held
 				})
 			}
+			// The pass deleted keys the prepared change stored, so it wrote its collection record on
+			// the head the change was prepared on: that record refuses the change's commit. A head the
+			// pass deleted afterwards keeps the record only in ENVOY_NOTIFICATIONS, where the pass
+			// waited for it to land before the delete.
+			left := r.writer.Head(c.sid, c.ctx)
+			recorded := left.Value != nil && left.Value.Collect != nil || left.Creation != nil && left.Creation.Collect != nil
+			if left.Value == nil && left.Creation == nil {
+				for _, record := range r.writer.Records(c.sid, c.ctx) {
+					recorded = recorded || record.Value != nil && record.Value.Collect != nil || record.Creation != nil && record.Creation.Collect != nil
+				}
+			}
+			if !recorded {
+				t.Fatalf("the pass that deleted the prepared change's keys wrote no collection record: head %+v", left)
+			}
 			if !row.registration {
 				// The library's retry of the follow stopped before its commit finds the text the
 				// collection deleted missing, stores it again and commits.

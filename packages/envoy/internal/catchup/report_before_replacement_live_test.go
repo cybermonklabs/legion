@@ -207,13 +207,17 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryState(t *testing.T) {
 				h := r.writer.Head(c.sid, c.ctx)
 				return h.Revision, h.Revision == 0
 			})
+			early := challengeOf(t, r, c, "the registration again without acknowledges, within 72 hours of the first acknowledgement", c.registerRequest(alphaTopic))
+			if !sameButAt(first.Challenge, early.Challenge) || early.Challenge.At.Equal(first.Challenge.At) {
+				t.Errorf("the challenge of the registration again %+v, want the first %+v in every field but at", early.Challenge, first.Challenge)
+			}
 			// The first binding can come back only once a retirement, a collection and its marker's
 			// expiry have each taken 72 hours, which the test's 1-second marker skips.
 			clock.advance(72*time.Hour + time.Minute)
 			again := c.registerRequest(alphaTopic)
 			second := challengeOf(t, r, c, "the registration again without acknowledges", again)
-			if !sameButAt(first.Challenge, second.Challenge) || second.Challenge.At.Equal(first.Challenge.At) {
-				t.Errorf("the second challenge %+v, want the first %+v in every field but at", second.Challenge, first.Challenge)
+			if !sameButAt(first.Challenge, second.Challenge) || !second.Challenge.At.After(first.Challenge.At.Add(72*time.Hour)) {
+				t.Errorf("the second challenge %+v, want the first %+v in every field but at, read more than 72 hours later", second.Challenge, first.Challenge)
 			}
 			stale := challengeOf(t, r, c, "the registration again acknowledging the first binding", acknowledging(again, first.Challenge))
 			if !sameButAt(stale.Challenge, second.Challenge) {
