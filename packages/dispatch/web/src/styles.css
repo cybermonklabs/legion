@@ -1267,6 +1267,12 @@ html[data-issue-page-drawn] {
     inset-block-start: 4px;
   }
 
+  /* The expanded key target can cross line two. Keep the age a direct press on the row. */
+  [data-inbox-phone-row] [data-inbox-row-age] {
+    position: relative;
+    z-index: 1;
+  }
+
   .inbox-compact-row a[data-inbox-key]:has([title]) {
     min-inline-size: 64px;
   }

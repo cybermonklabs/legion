@@ -996,6 +996,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
     const item = row(page, id);
     if ((await item.count()) === 0) await showDoneRow(page, id);
     const block = item.locator("[data-inbox-phone-row]");
+    if (hit === "age") await expect(block).toHaveCSS("height", "56px");
     await block.locator(hit === "age" ? "[data-inbox-row-age] time" : "a[data-inbox-key]").tap();
     await expect(readingViewOf(page, id)).toBeVisible();
     expect(new URL(page.url()).pathname).toBe("/");
