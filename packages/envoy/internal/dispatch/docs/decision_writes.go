@@ -505,12 +505,13 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 			return kept(block), nil
 		}
 	}
+	// The row is the block's plain reading, so its backticks are text (lineWriter).
 	budget := pmdoc.NewWriteBudget()
-	content, err := questionBlocks(normalizeAskQuestion(decided.Question), budget)
+	content, err := questionBlocks(normalizeAskQuestion(decided.Question), budget, inlineWithHardBreaks)
 	if err != nil {
 		return nil, fmt.Errorf("write the question of ask %s: %w", restore.row.ID, err)
 	}
-	if list, err := editedOptionList(nil, normalizeAskOptions(decided.Options), budget); err != nil {
+	if list, err := editedOptionList(nil, normalizeAskOptions(decided.Options), budget, inlineWithHardBreaks); err != nil {
 		return nil, fmt.Errorf("write the options of ask %s: %w", restore.row.ID, err)
 	} else if list != nil {
 		content = append(content, list)

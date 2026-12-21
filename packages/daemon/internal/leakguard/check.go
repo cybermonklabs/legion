@@ -128,10 +128,11 @@ func (g *Guard) Resolve() (string, error) {
 }
 
 // unusableOnPath is the first file of the check's name on an entry of searchPath that lookpath.On
-// passed over — a dangling link, a file with no execute bit, a directory — or "" where no entry
-// holds anything of that name. lookpath.On reads the entries it searches, absolute and non-empty,
-// so this reads the same ones. Such a file is somebody's install of the check that does not run,
-// which is a broken setup and not a check named nowhere.
+// passed over — a dangling link, a file with no execute bit, a directory, any other file that is
+// no regular one — or "" where no entry holds anything of that name. lookpath.On reads the
+// entries it searches, absolute and non-empty, so this reads the same ones. Such a file is
+// somebody's install of the check that does not run, which is a broken setup and not a check
+// named nowhere.
 func unusableOnPath(searchPath string) string {
 	for _, dir := range filepath.SplitList(searchPath) {
 		if dir == "" || !filepath.IsAbs(dir) {

@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# ShellCheck at error severity over every shell-class file a change adds or edits, as a script its
-# Bazel target runs (//.github/scripts:shellcheck_changed, in a test leg of ci.yaml, through
-# .github/scripts/with-legion-base.sh, which sets BASE).
+# ShellCheck at error severity over every shell-class file a change adds or edits, as ci.yaml's
+# pr-title job runs it on a pull request that is not a draft and its Bazel target runs it in a test
+# leg (//.github/scripts:shellcheck_changed), each through .github/scripts/with-legion-base.sh,
+# which sets BASE.
 #
 # The files are the tracked files whose .gitattributes quality-class is shell that the diff from
 # BASE to HEAD adds or edits; every such file when that diff changes .gitattributes, which decides
 # the class, or this script or the version pin below, which decide the check.
 #
 # ShellCheck is the program named shellcheck first on PATH: the Bazel target declares it
-# (bazel/tools/defs.bzl's tool of that name, the release .github/ci-tools.yaml's row pins), so no
-# host program answers. It must print the version
+# (bazel/tools/defs.bzl's tool of that name) and the pr-title job installs it
+# (.github/actions/install-shellcheck), each the release .github/ci-tools.yaml's shellcheck rows
+# pin, so no host program answers. It must print the version
 # `tools/quality/internal/tools/shellcheck.go#shellcheckVersion` names, the one the quality report
 # holds its own ShellCheck to, so the gate and the report run one ShellCheck release, and a new
 # release reaches the gate only with a change to that line, which checks every shell file.
