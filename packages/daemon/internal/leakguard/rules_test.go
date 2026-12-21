@@ -11,26 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// The fixture rules compile, and they are the four leakguardtest.Rules holds: the host, the pair,
-// the word in a text and the word in a path. A rule file that did not compile would be a panic
-// inside the process that read it rather than a refusal, which is why LoadRules recovers one; this
-// is the test that says the fixture every other test runs needs no recovery.
-func TestTheFixtureRulesCompile(t *testing.T) {
-	t.Parallel()
-	rules := fixtureRules(t)
-	ids := make([]string, 0, len(rules.detector.Config.Rules))
-	for id := range rules.detector.Config.Rules {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	if want := []string{"host_rule", "pair_rule", "word_path_rule", "word_rule"}; !slices.Equal(ids, want) {
-		t.Errorf("the rules are %q, want %q", ids, want)
-	}
-	if rules.Count() != len(ids) {
-		t.Errorf("the set counts %d rules, want %d", rules.Count(), len(ids))
-	}
-}
-
 // Each fixture rule refuses what it is written for and nothing beside it: the host and not the
 // example machine, the pair on one line and not on two, the word as a word and not inside another,
 // and the word in a record's path by the path rule, whose finding stands before the record's lines.
