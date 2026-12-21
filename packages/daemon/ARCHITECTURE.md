@@ -68,14 +68,16 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The daemon alone starts phase workers, and an architect hands code, tests, reviews and merges to them rather than starting their processes itself; phase state lives in the daemon's record, not in GitHub or Dispatch labels.
 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
-  An architect uses `sign_off`, `retry_or_escalate`, `close_root` and, from accepting, `request_backward_move`.
-  Completion writes stay with the daemon.
+  An architect moves phases through `sign_off`, `retry_or_escalate`, `close_root` and, from accepting, `request_backward_move`; so does a status write Dispatch authorized, and the workflow acts on GitHub's review and merge events.
+  The daemon keeps its own status writes at the completion of work.
 
-- Dispatch decides who may set a child's lifecycle status.
+- Dispatch decides who may set a child's lifecycle status (`status_rights` on the event).
   A managing architect can set its own unstarted, unpaused child to `todo`; a person or the project's controller can park, resume a paused child, or close it by hand.
-  The daemon applies the authorized Dispatch event rather than writing a status for the caller.
-  The workflow checks the stored phase before a child's first start, so replay does not start work again.
-  A committed parent change can move a parked member and its descendants without resuming them or replacing their records.
+  The daemon applies the authorized Dispatch event rather than writing a status for the caller; the routes that wrote one for their caller answer 410 `ROUTE_REMOVED`.
+  The workflow core decides a child's first start on its stored phase (`ChildFirstStartPending`), so a replayed or relisted `todo` starts no work again.
+  A committed parent change moves a parked member and its descendants into a live tree without resuming them or replacing their records.
+
+- A session's status write on a running root that Dispatch did not authorize, and that is not the controller's, is set back (`foreignRootStatusWrite`, `internal/workflow/engine_dispatch.go`); the root's architect is told when the session holds no claim in the tree.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   `admission_cap` caps the counted slot holders, roots and children alike; under the main admission rule, P0 issues hold slots outside it, under a bound of their own.
