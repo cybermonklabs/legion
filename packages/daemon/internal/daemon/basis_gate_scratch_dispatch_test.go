@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -1999,6 +2001,15 @@ func TestPendingBasisOnAnotherProjectOpensAtTheTick(t *testing.T) {
 }
 
 func TestDispatchBacklogStopsTheLinkedTree(t *testing.T) {
+	testDispatchStopsTheLinkedTree(t, false)
+}
+
+func TestDispatchLabelRemovalStopsTheLinkedTreeDuringATurn(t *testing.T) {
+	testDispatchStopsTheLinkedTree(t, true)
+}
+
+func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
+	t.Helper()
 	rootProject, childProject := crossProjectRigs(t, 4)
 	rootProject.boot()
 	childProject.boot()
@@ -2050,6 +2061,7 @@ func TestDispatchBacklogStopsTheLinkedTree(t *testing.T) {
 	}
 	pause := func(edit func()) {
 		t.Helper()
+		rootCalls, childCalls := len(rootProject.rt.Calls()), len(childProject.rt.Calls())
 		began := time.Now()
 		edit()
 		for {
@@ -2067,6 +2079,12 @@ func TestDispatchBacklogStopsTheLinkedTree(t *testing.T) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
+		for _, call := range append(rootProject.rt.Calls()[rootCalls:], childProject.rt.Calls()[childCalls:]...) {
+			switch call.Method {
+			case "WorkspaceWork", "PodWorkspaceWork", "SaveWorkspaceWork":
+				t.Errorf("stopping the tree must not scan or save a workspace: %s for %s", call.Method, call.Issue)
+			}
+		}
 		for _, m := range tree {
 			testwait.Eventually(t, m.key+" to give its admission slot back", func() bool {
 				return !slotHeld(t, m.rig.pool, m.key)
@@ -2080,6 +2098,18 @@ func TestDispatchBacklogStopsTheLinkedTree(t *testing.T) {
 		if stopped(member{rig: childProject, key: unrelated}) || !slotHeld(t, childProject.pool, unrelated) {
 			t.Fatalf("the unrelated issue %s lost its process or admission slot", unrelated)
 		}
+	}
+	if removeLabel {
+		for _, m := range tree {
+			architect := m.rig.architects[m.key]
+			sh := dialShim(t, waveStreamAddress(t, m.rig.logs), architect.launch.BootToken)
+			sh.send(shimwire.AgentStart{})
+			testwait.Eventually(t, m.key+" to be in its turn", func() bool {
+				return storedClaimState(t, m.rig.pool, architect.launch.Claim) == supervise.StateWorking
+			})
+		}
+		pause(func() { rootProject.patch(root, asPerson, map[string]any{"labels": []string{}}) })
+		return
 	}
 	pause(func() { rootProject.setStatus(root, "backlog") })
 
