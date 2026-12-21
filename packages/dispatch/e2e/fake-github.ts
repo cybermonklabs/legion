@@ -58,9 +58,10 @@ import { harnessPorts } from "./harness-ports";
 // read whole through the compare of its base and head, which the counts key apart as
 // `compare_history`. A repository that pages its commits' pull requests
 // (`FakeRepo.commit_pulls_paged`) answers them 30 a page with next links. A `history` delay
-// (/__fixture/delays) holds every history call (`isHistoryCall`). The core counter
-// (/__fixture/rate_limit) answers GET /rate_limit and puts GitHub's X-RateLimit-* headers on
-// each answer of the fake's own to a REST call an installation's token makes (`chargeCore`).
+// (/__fixture/delays) holds every history call (`isHistoryCall`), and an `every_nth` delay each
+// n-th request of a route for longer than the rest, as a latency profile's slower tail. The core
+// counter (/__fixture/rate_limit) answers GET /rate_limit and puts GitHub's X-RateLimit-* headers
+// on each answer of the fake's own to a REST call an installation's token makes (`chargeCore`).
 //
 // It is also the GitHub a person links an account at (e2e/fake-github-oauth.ts): the web flow
 // at /login/oauth/*, which Dispatch reaches through DISPATCH_GITHUB_WEB_ORIGIN, GET /user, token
@@ -964,10 +965,23 @@ let lastAnswers = new Map<string, AnsweredRequest>();
 const inFlight = new Map<string, number>();
 let peakInFlight = new Map<string, number>();
 
-// What a fixture set: a delay in milliseconds for each route, and under `history` one for every
-// history call (`isHistoryCall`), the faults and what each has spent for each key, and the gate.
-// All three are empty until a fixture sets them, and no seed resets them.
+// What a fixture set: a delay in milliseconds for each route, under `history` one for every
+// history call (`isHistoryCall`), and under `every_nth` a longer one for each n-th request of a
+// route; the faults and what each has spent for each key; and the gate. All are empty until a
+// fixture sets them, and no seed resets them.
 let delays = new Map<string, number>();
+
+/** The slower answers of a route a fixture sets (`every_nth` of PUT /__fixture/delays): each
+ *  `nth` request of the route waits `ms`, where that is longer than the route's own delay. */
+interface EveryNth {
+  readonly nth: number;
+  readonly ms: number;
+}
+
+let everyNth = new Map<string, EveryNth>();
+/** The requests of each route `everyNth` counts: since the delays were set, or since the last
+ *  PUT /__fixture/requests, so each read the counts are emptied for meets the same profile. */
+let routeOrdinals = new Map<string, number>();
 let faults: readonly FakeFault[] = [];
 let faultsSpent = new Map<string, number>();
 let gate:
@@ -1010,6 +1024,7 @@ function forgetRequests(): void {
   keyCounts = new Map();
   lastAnswers = new Map();
   peakInFlight = new Map(inFlight);
+  routeOrdinals = new Map();
 }
 
 function now(): number {
@@ -1097,6 +1112,37 @@ function coreRateState(): Record<string, unknown> | null {
   };
 }
 
+/** The delays a body of PUT /__fixture/delays sets, or why it sets none: each route's, and
+ *  `history`'s, a number of milliseconds from 0, and `every_nth` an object of routes, each with a
+ *  whole `nth` from 2 and the `ms` its n-th requests wait. */
+function delaySettingOf(
+  body: unknown
+): { readonly delays: Map<string, number>; readonly everyNth: Map<string, EveryNth> } | string {
+  const isObject = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  const isMs = (value: unknown): value is number =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0;
+  if (!isObject(body)) return "the delays must be an object";
+  const set = { delays: new Map<string, number>(), everyNth: new Map<string, EveryNth>() };
+  for (const [name, value] of Object.entries(body)) {
+    if (name !== "every_nth") {
+      if (!isMs(value)) return `the delay of ${name} must be a number of milliseconds from 0`;
+      set.delays.set(name, value);
+      continue;
+    }
+    if (!isObject(value)) return "every_nth must be an object of routes";
+    for (const [route, slower] of Object.entries(value)) {
+      const nth = isObject(slower) ? slower.nth : undefined;
+      const ms = isObject(slower) ? slower.ms : undefined;
+      if (typeof nth !== "number" || !Number.isInteger(nth) || nth < 2 || !isMs(ms)) {
+        return `every_nth.${route} must be {"nth": <a whole number from 2>, "ms": <milliseconds from 0>}`;
+      }
+      set.everyNth.set(route, { ms, nth });
+    }
+  }
+  return set;
+}
+
 /** The fault that answers a request of `at`, spending one of its answers for that key, or
  *  undefined. */
 function spendFault(at: RequestKey): FakeFault | undefined {
@@ -1125,10 +1171,11 @@ function bump(counts: Map<string, number>, name: string, by: number): number {
 }
 
 /** Answers one request of GitHub's API through `answer`, the fake's own answer, and counts it:
- *  the delay a fixture set for its route, or for a history call, first; then the gate's answer
- *  for the request that fires it, or a fault that matches the request; and else, for a request
- *  the gate holds, the wait for the release, then the fake's answer, with the core counter's
- *  headers on a core call while a fixture keeps it on (`chargeCore`). */
+ *  the longest delay a fixture set for its route, for a history call or for the route's n-th
+ *  request (`everyNth`), first; then the gate's answer for the request that fires it, or a fault
+ *  that matches the request; and else, for a request the gate holds, the wait for the release,
+ *  then the fake's answer, with the core counter's headers on a core call while a fixture keeps
+ *  it on (`chargeCore`). */
 async function answerCounted(
   request: Request,
   server: { timeout(request: Request, seconds: number): void },
@@ -1143,9 +1190,12 @@ async function answerCounted(
     last.t1 > 0 &&
     (last.status === 502 || last.status === 504 || last.aborted);
   const historyDelay = delays.get("history") ?? 0;
+  const slower = everyNth.get(at.route);
+  const ordinal = bump(routeOrdinals, at.route, 1);
   const delay = Math.max(
     delays.get(at.route) ?? 0,
-    historyDelay > 0 && isHistoryCall(at) ? historyDelay : 0
+    historyDelay > 0 && isHistoryCall(at) ? historyDelay : 0,
+    slower !== undefined && ordinal % slower.nth === 0 ? slower.ms : 0
   );
   let phase: GatePhase | null = null;
   if (gate !== undefined && installation === gate.spec.installation) {
@@ -1249,6 +1299,7 @@ function answeredRequests(): Record<string, unknown> {
   }
   return {
     delays_ms: Object.fromEntries(delays),
+    every_nth: Object.fromEntries(everyNth),
     faults,
     gate: gate === undefined ? null : { ...gate.spec, fired: gate.fired, released: gate.released },
     log: answeredLog,
@@ -1329,11 +1380,16 @@ const fake = {
       return Response.json({ ok: true });
     }
 
-    // `{"<route>": <ms>}`: each request of a route waits that long before it is answered, and
-    // `{"history": <ms>}` each history call (`isHistoryCall`); a request both name waits the
-    // longer.
+    // `{"<route>": <ms>}`: each request of a route waits that long before it is answered,
+    // `{"history": <ms>}` each history call (`isHistoryCall`), and
+    // `{"every_nth": {"<route>": {"nth": <n>, "ms": <ms>}}}` each n-th request of a route, counted
+    // from this setting and from each PUT /__fixture/requests; a request more than one names waits
+    // the longest. A body of any other shape answers 400 and leaves the delays as they were.
     if (request.method === "PUT" && url.pathname === "/__fixture/delays") {
-      delays = new Map(Object.entries((await request.json()) as Record<string, number>));
+      const setting = delaySettingOf(await request.json());
+      if (typeof setting === "string") return Response.json({ error: setting }, { status: 400 });
+      ({ delays, everyNth } = setting);
+      routeOrdinals = new Map();
       return Response.json({ ok: true });
     }
 

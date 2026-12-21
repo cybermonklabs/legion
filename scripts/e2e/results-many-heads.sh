@@ -34,30 +34,37 @@
 # (results-many-heads-proxy.ts), which records each answer's status, its bytes and whether it ended.
 # The driver beside this script (results-many-heads.ts) seeds the case once, on the baseline server,
 # has the prior build seed a copy of it for the cells that start from the prior build's writes,
+# has the head make one cold read of another copy at production's latency for the cold-read cells,
 # runs each cell's steps before its server starts (the fake's and its database's, and the server's
 # own settings), and runs and judges each cell; the cells are its `cells` list, and
 # RESULTS_MANY_HEADS_CELLS=<id,...> chooses some of them (each id whole or a prefix ending in `*`,
-# beside the cells each is judged against).
+# beside the cells each is judged against). A cold-read cell's server reads its database through
+# the delay proxy (lib/pg-delay-proxy.ts), which holds each chunk each way for a hold the head's
+# cold read sets from this runner's own cost of a statement, so a statement costs about what
+# production's did; RESULTS_MANY_HEADS_PG_DELAY=off has those cells read the database directly,
+# the negative control of their judge of that cost.
 #
 #   DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     [RESULTS_MANY_HEADS_BASELINE=<commit>] [RESULTS_MANY_HEADS_PRIOR=<commit>] \
 #     [RESULTS_MANY_HEADS_CELLS=<id,...>] [RESULTS_MANY_HEADS_EVIDENCE_DIR=<dir>] \
-#     [RESULTS_MANY_HEADS_CACHE_DIR=<dir>] bash scripts/e2e/results-many-heads.sh
+#     [RESULTS_MANY_HEADS_CACHE_DIR=<dir>] [RESULTS_MANY_HEADS_PG_DELAY=on|off] \
+#     bash scripts/e2e/results-many-heads.sh
 #
 # DATABASE_URL is required and names a loopback PostgreSQL (127.0.0.1, localhost or ::1, as
 # scripts/e2e/lib/loopback-dsn.py reads the DSN with libpq's own parser) whose role may create
-# databases: the run creates up to three of its own there, the seeded one, the prior build's seed
-# and each cell's copy, and drops them when it passes. The checkout needs
-# `bun install --frozen-lockfile` run at its root, which the pack and the drivers read.
+# databases: the run creates up to four of its own there, the seeded one, the prior build's seed,
+# the head's cold read's seed and each cell's copy, and drops them when it passes. The checkout
+# needs `bun install --frozen-lockfile` run at its root, which the pack and the drivers read.
 # RESULTS_MANY_HEADS_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed)
-# receives the manifest, provenance.json, timings.txt, each cell's directory and the summary; the
-# work directory, under TMPDIR, holds the binaries, the clients and the named commits' sources, and
-# is removed when the run passes. The ports are RESULTS_MANY_HEADS_DISPATCH_PORT (19071),
-# RESULTS_MANY_HEADS_PROXY_PORT (19072), RESULTS_MANY_HEADS_ENVOY_PORT (19073) and
-# RESULTS_MANY_HEADS_GITHUB_PORT (19075), each refused when something already answers on it. The run
-# exits non-zero when a head cell fails, an oracle read fails, a control does not fail as it must,
-# or a negative control of cell 8 does not fail. No credential is printed: the agent token and the
-# App key are minted for the run and reach only its own processes.
+# receives the manifest, provenance.json, timings.txt, calibration.json, each cell's directory and
+# the summary; the work directory, under TMPDIR, holds the binaries, the clients and the named
+# commits' sources, and is removed when the run passes. The ports are
+# RESULTS_MANY_HEADS_DISPATCH_PORT (19071), RESULTS_MANY_HEADS_PROXY_PORT (19072),
+# RESULTS_MANY_HEADS_ENVOY_PORT (19073), RESULTS_MANY_HEADS_GITHUB_PORT (19075) and
+# RESULTS_MANY_HEADS_PG_PROXY_PORT (19076), each refused when something already answers on it. The
+# run exits non-zero when a head cell fails, an oracle read fails, a control does not fail as it
+# must, or a negative control of cell 8 does not fail. No credential is printed: the agent token
+# and the App key are minted for the run and reach only its own processes.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -92,6 +99,8 @@ dispatch_port=${RESULTS_MANY_HEADS_DISPATCH_PORT:-19071}
 proxy_port=${RESULTS_MANY_HEADS_PROXY_PORT:-19072}
 envoy_port=${RESULTS_MANY_HEADS_ENVOY_PORT:-19073}
 github_port=${RESULTS_MANY_HEADS_GITHUB_PORT:-19075}
+pg_proxy_port=${RESULTS_MANY_HEADS_PG_PROXY_PORT:-19076}
+pg_delay=${RESULTS_MANY_HEADS_PG_DELAY:-on}
 registry=https://registry.npmjs.org
 
 # A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
@@ -108,10 +117,12 @@ done
 work=''
 seed_db=''
 prior_db=''
+read_db=''
 cell_db=''
 # Set once the run has created that database, so a failure names only the databases it made.
 seed_created=''
 prior_created=''
+read_created=''
 cell_created=''
 stack_dir=''
 nats_pid=''
@@ -119,16 +130,24 @@ fake_envoy_pid=''
 fake_github_pid=''
 dispatch_pid=''
 dispatch_proxy_pid=''
+pg_delay_proxy_pid=''
+# The delay proxy's hold, which the head's cold read sets (calibration.json), and the PostgreSQL
+# server it forwards to, the address and port DATABASE_URL's server accepts this run on.
+pg_hold_ms=''
+pg_upstream_host=''
+pg_upstream_port=''
 
 # stop_stack stops one cell's processes, the proxy first and NATS last, and drops what a cold
 # start makes again (the NATS store, the empty web build and the server's TMPDIR).
 stop_stack() {
   stop_pid "$dispatch_proxy_pid"
   stop_pid "$dispatch_pid"
+  stop_pid "$pg_delay_proxy_pid"
   stop_pid "$fake_github_pid"
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
   nats_pid='' fake_envoy_pid='' fake_github_pid='' dispatch_pid='' dispatch_proxy_pid=''
+  pg_delay_proxy_pid=''
   if [ -n "$stack_dir" ]; then
     rm -rf "${stack_dir:?}/nats-store" "${stack_dir:?}/web-dist" "${stack_dir:?}/tmp"
   fi
@@ -149,6 +168,7 @@ cleanup() {
   stop_stack
   if run_passed "$rc"; then
     [ -z "$cell_db" ] || admin_sql "drop database if exists $cell_db with (force)"
+    [ -z "$read_db" ] || admin_sql "drop database if exists $read_db with (force)"
     [ -z "$prior_db" ] || admin_sql "drop database if exists $prior_db with (force)"
     [ -z "$seed_db" ] || admin_sql "drop database if exists $seed_db with (force)"
     [ -z "$work" ] || rm -rf "$work"
@@ -159,6 +179,7 @@ cleanup() {
   if ! run_passed "$rc"; then
     [ -z "$seed_created" ] || kept+=("$seed_db")
     [ -z "$prior_created" ] || kept+=("$prior_db")
+    [ -z "$read_created" ] || kept+=("$read_db")
     [ -z "$cell_created" ] || kept+=("$cell_db")
     [ "${#kept[@]}" -eq 0 ] || echo "the run's databases kept on the DATABASE_URL server: ${kept[*]}" >&2
   fi
@@ -183,26 +204,35 @@ esac
 require_loopback_dsn db_host DATABASE_URL "$database_url" "this run creates and drops databases there" || fail "$db_host"
 [[ "$baseline" =~ ^[0-9a-f]{40}$ ]] || fail "RESULTS_MANY_HEADS_BASELINE=$baseline is not a 40-hex commit"
 [[ "$prior" =~ ^[0-9a-f]{40}$ ]] || fail "RESULTS_MANY_HEADS_PRIOR=$prior is not a 40-hex commit"
-for port in "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port"; do
+case "$pg_delay" in
+  on | off) ;;
+  *) fail "RESULTS_MANY_HEADS_PG_DELAY=$pg_delay is neither on nor off" ;;
+esac
+for port in "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port" "$pg_proxy_port"; do
   if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
     fail "'$port' is not a port"
   fi
   port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
 done
-[ "$(printf '%s\n' "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port" | sort -u | wc -l)" -eq 4 ] ||
-  fail "the Dispatch, proxy, fake Envoy and fake GitHub ports are not four different ports"
+[ "$(printf '%s\n' "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port" "$pg_proxy_port" | sort -u | wc -l)" -eq 5 ] ||
+  fail "the Dispatch, proxy, fake Envoy, fake GitHub and delay proxy ports are not five different ports"
 # The cells the run chooses (RESULTS_MANY_HEADS_CELLS, every cell where it is unset), each with
-# its server and the seed it starts from; the driver refuses a name that chooses no cell.
+# its server, the seed it starts from and whether its server reads its database through the delay
+# proxy; the driver refuses a name that chooses no cell.
 cell_list=$(bun "$root/scripts/e2e/results-many-heads.ts" cells) ||
   fail "the driver could not list the cells RESULTS_MANY_HEADS_CELLS chooses (above)"
 [ -n "$cell_list" ] || fail "the driver listed no cells"
 mapfile -t cells <<<"$cell_list"
 need_prior=''
 need_prior_seed=''
+# The head's cold read seeds the template of the cold read after expiry and sets the delay proxy's
+# hold, so a run that chooses any delayed cell makes it.
+need_read_seed=''
 for line in "${cells[@]}"; do
-  read -r _ server template <<<"$line"
+  read -r _ server template db <<<"$line"
   [ "$server" != prior ] || need_prior=1
   [ "$template" != prior ] || need_prior=1 need_prior_seed=1
+  if [ "$template" = read ] || [ "$db" = delayed ]; then need_read_seed=1; fi
 done
 note "${#cells[@]} cells chosen${RESULTS_MANY_HEADS_CELLS:+ by RESULTS_MANY_HEADS_CELLS=$RESULTS_MANY_HEADS_CELLS}"
 # The run's databases, named for this run alone, on the server DATABASE_URL names; the
@@ -210,14 +240,17 @@ note "${#cells[@]} cells chosen${RESULTS_MANY_HEADS_CELLS:+ by RESULTS_MANY_HEAD
 run_tag=$(openssl rand -hex 4)
 seed_db=results_many_heads_${run_tag}_seed
 prior_db=results_many_heads_${run_tag}_prior
+read_db=results_many_heads_${run_tag}_read
 cell_db=results_many_heads_${run_tag}_cell
 run_database_url seed_url DATABASE_URL "$database_url" "$seed_db" "this run creates and drops databases there" ||
   fail "$seed_url"
 run_database_url prior_url DATABASE_URL "$database_url" "$prior_db" "this run creates and drops databases there" ||
   fail "$prior_url"
+run_database_url read_url DATABASE_URL "$database_url" "$read_db" "this run creates and drops databases there" ||
+  fail "$read_url"
 run_database_url cell_url DATABASE_URL "$database_url" "$cell_db" "this run creates and drops databases there" ||
   fail "$cell_url"
-note "database host $db_host (URL not printed); the run's databases are $seed_db, $prior_db and $cell_db"
+note "database host $db_host (URL not printed); the run's databases are $seed_db, $prior_db, $read_db and $cell_db"
 pass
 
 # timed NAME FROM appends NAME and its seconds since FROM to timings.txt, which the timeouts of the
@@ -368,7 +401,7 @@ start_fakes() {
   stack_dir=$dir
   evidence=$dir
   mkdir -p "$dir/logs" "$dir/exchanges" "$dir/web-dist" "$dir/tmp"
-  for port in "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port"; do
+  for port in "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port" "$pg_proxy_port"; do
     port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
   done
   start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$dir/nats-store"
@@ -441,7 +474,19 @@ start_server() {
   await_start dispatch_proxy "$dispatch_proxy_pid" 60 "the capturing proxy to listen" port_answers "$proxy_port"
 }
 
-# start_stack DIR SERVER DATABASE starts one whole cold stack with no setting of a cell's own.
+# start_pg_delay_proxy starts the delay proxy (lib/pg-delay-proxy.ts) of the stack start_fakes
+# began, on pg_proxy_port in front of the PostgreSQL server DATABASE_URL names, holding each chunk
+# each way for the hold the head's cold read set.
+start_pg_delay_proxy() {
+  PG_DELAY_PROXY_PORT=$pg_proxy_port PG_DELAY_PROXY_HOLD_MS=$pg_hold_ms \
+    PG_DELAY_PROXY_UPSTREAM_HOST=$pg_upstream_host PG_DELAY_PROXY_UPSTREAM_PORT=$pg_upstream_port \
+    start_process pg_delay_proxy bun "$root/scripts/e2e/lib/pg-delay-proxy.ts"
+  await_start pg_delay_proxy "$pg_delay_proxy_pid" 60 "the delay proxy to listen" \
+    port_answers "$pg_proxy_port"
+}
+
+# start_stack DIR SERVER DATABASE [SETTING...] starts one whole cold stack, its server with the
+# settings named.
 start_stack() {
   start_fakes "$1"
   start_server "$@"
@@ -492,9 +537,44 @@ if [ -n "$need_prior_seed" ]; then
   pass
 fi
 
+if [ -n "$need_read_seed" ]; then
+  begin seed-read
+  read_started=$SECONDS
+  # The head migrates a copy of the baseline's seed and makes one cold read of the main issue at
+  # production's latency with no delay proxy: the template of the cold read after expiry, and the
+  # read whose statement cost on this runner sets the proxy's hold (calibration.json). Its server
+  # takes the far reconcile interval every head server of a cell takes (results-many-heads.ts,
+  # farReconcileInterval), so no reconcile pass runs inside the read.
+  admin_sql "drop database if exists $read_db with (force)" || fail "could not drop a database of an earlier run"
+  admin_sql "create database $read_db template $seed_db" || fail "could not copy the seeded database for the head's cold read"
+  read_created=1
+  start_stack "$evidence_root/seed-read" "$head_bin" "$read_url" DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=8760h
+  driver_db=$read_url
+  status=0
+  driver seed-read "$evidence_root/seed-read/stack.json" || status=$?
+  stop_stack
+  [ "$status" -eq 0 ] || fail "the head's cold read stopped with status $status; see $evidence_root/seed-read/logs"
+  pg_hold_ms=$(jq -r .hold_ms "$work/calibration.json") || fail "could not read the delay proxy's hold from $work/calibration.json"
+  [[ "$pg_hold_ms" =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail "calibration.json names the hold '$pg_hold_ms'"
+  # The proxy forwards to the address and port the server accepts this run's connections on.
+  pg_upstream_host=$(psql "$database_url" -X -Atq -v ON_ERROR_STOP=1 -c 'select host(inet_server_addr())') ||
+    fail "could not read the address of the PostgreSQL server DATABASE_URL names"
+  pg_upstream_port=$(psql "$database_url" -X -Atq -v ON_ERROR_STOP=1 -c 'select inet_server_port()') ||
+    fail "could not read the port of the PostgreSQL server DATABASE_URL names"
+  [ -n "$pg_upstream_host" ] && [[ "$pg_upstream_port" =~ ^[1-9][0-9]*$ ]] ||
+    fail "the PostgreSQL server DATABASE_URL names accepted this run on no TCP address and port"
+  if [ "$pg_delay" = on ]; then
+    note "the delay proxy holds each chunk $pg_hold_ms ms each way in front of $pg_upstream_host:$pg_upstream_port"
+  else
+    note "RESULTS_MANY_HEADS_PG_DELAY=off: each cold-read cell's server reads its database directly"
+  fi
+  timed seed-read "$read_started"
+  pass
+fi
+
 driver_db=$cell_url
 for line in "${cells[@]}"; do
-  read -r id server template <<<"$line"
+  read -r id server template db <<<"$line"
   check=$id
   cell_started=$SECONDS
   case "$server" in
@@ -506,7 +586,12 @@ for line in "${cells[@]}"; do
   case "$template" in
     base) from=$seed_db ;;
     prior) from=$prior_db ;;
+    read) from=$read_db ;;
     *) fail "the driver names the seed '$template' for cell $id" ;;
+  esac
+  case "$db" in
+    direct | delayed) ;;
+    *) fail "the driver names the database path '$db' for cell $id" ;;
   esac
   admin_sql "drop database if exists $cell_db with (force)" || fail "could not drop the last cell's database"
   cell_created=''
@@ -525,7 +610,14 @@ for line in "${cells[@]}"; do
     [[ "$setting" =~ ^DISPATCH_TEST_[A-Z_]+=[A-Za-z0-9.]+$ ]] ||
       fail "the driver names the setting '$setting' for cell $id"
   done
-  start_server "$dir" "$bin" "$cell_url" "${cell_settings[@]}"
+  server_db=$cell_url
+  if [ "$db" = delayed ] && [ "$pg_delay" = on ]; then
+    start_pg_delay_proxy
+    # libpq and pgx each read the last value a connection string gives a keyword, so the server
+    # reaches the cell's database through the proxy with every other keyword the string names.
+    server_db="$cell_url host='127.0.0.1' port='$pg_proxy_port'"
+  fi
+  start_server "$dir" "$bin" "$server_db" "${cell_settings[@]}"
   driver cell "$id" "$dir/stack.json" || status=$?
   kill -0 "$dispatch_pid" 2>/dev/null || note "envoy-dispatch exited during cell $id; see $dir/logs/dispatch.log"
   stop_stack

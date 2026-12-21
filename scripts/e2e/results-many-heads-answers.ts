@@ -1226,6 +1226,105 @@ export function githubCallsByInstallation(metrics: string, caller: string): Reco
   return out;
 }
 
+// --- the cold read at production's latency ----------------------------------------------------
+
+/** `resultsReadCallCap` (api): the most GitHub calls one results computation keeps in flight. */
+export const resultsReadCallCap = 32;
+/** The longest a cold read's request may take (its line's elapsed_ms): 10 s inside the client's
+ *  60 s. */
+export const coldReadBoundMs = 50_000;
+/** The least a cold read's statements must cost on average (its line's db_ms over db_calls), so
+ *  the read is known to have run at production's database latency. */
+export const coldReadStatementMs = 3.0;
+/** The fewest commit-pulls calls a cold read must keep in flight at its peak: past half the cap,
+ *  so a read held to the eight calls of the build before fails. */
+const coldReadCommitPullsPeak = 17;
+
+/** What a cold-read cell records of its read: its request line's elapsed_ms, db_calls, db_ms and
+ *  github_calls, and the fake's peak in flight of each route (`*` for every route together). */
+export interface ColdReadFigures {
+  readonly elapsed_ms: number | null;
+  readonly db_calls: number | null;
+  readonly db_ms: number | null;
+  readonly github_calls: number | null;
+  readonly peak_in_flight: Readonly<Record<string, number>>;
+}
+
+/** The milliseconds a statement of the read cost on average, or null where its line counts no
+ *  statement or no time. */
+export function statementMsOf(figures: ColdReadFigures): number | null {
+  const { db_calls: calls, db_ms: ms } = figures;
+  return calls === null || ms === null || calls === 0 ? null : ms / calls;
+}
+
+/** A cold read of this build at production's latency: it ends inside coldReadBoundMs, its
+ *  statements cost coldReadStatementMs or more each, its commit-pulls calls peak between
+ *  coldReadCommitPullsPeak and resultsReadCallCap in flight, and its line counts its GitHub
+ *  calls. */
+export function coldReadProblems(figures: ColdReadFigures): string[] {
+  const problems: string[] = [];
+  const { elapsed_ms: elapsed } = figures;
+  if (elapsed === null) problems.push("its request line carries no elapsed_ms");
+  else if (elapsed > coldReadBoundMs) {
+    problems.push(`its request took ${elapsed} ms (elapsed_ms), past ${coldReadBoundMs}`);
+  }
+  const statement = statementMsOf(figures);
+  if (statement === null) problems.push("its request line counts no db_calls or no db_ms");
+  else if (statement < coldReadStatementMs) {
+    problems.push(
+      `its statements cost ${statement.toFixed(2)} ms each (db_ms ${figures.db_ms} over db_calls ${figures.db_calls}), under ${coldReadStatementMs} ms: the read did not run at production's database latency`
+    );
+  }
+  const peak = figures.peak_in_flight.commit_pulls ?? 0;
+  if (peak < coldReadCommitPullsPeak) {
+    problems.push(
+      `commit_pulls peaked at ${peak} in flight, want at least ${coldReadCommitPullsPeak}`
+    );
+  } else if (peak > resultsReadCallCap) {
+    problems.push(`commit_pulls peaked at ${peak} in flight, past ${resultsReadCallCap}`);
+  }
+  if (figures.github_calls === null) problems.push("its request line carries no github_calls");
+  return problems;
+}
+
+/** The prior build's cold read, the control: it shows the cell can fail when it ends past
+ *  coldReadBoundMs, by its line's elapsed_ms, or by its client's wall time where the server wrote
+ *  no line for it. */
+export function coldReadControlProblems(figures: ColdReadFigures, wallMs: number): string[] {
+  const took = figures.elapsed_ms ?? wallMs;
+  return took > coldReadBoundMs
+    ? []
+    : [
+        `the prior build's read ended in ${took} ms, inside the ${coldReadBoundMs} ms this build's is held to`,
+      ];
+}
+
+/** What a cold read asked GitHub, by the fake's counts of it (`routes`): a branch compare of each
+ *  commit of `compared`, the 48 the default_branch checks' results are at, and a commit list of
+ *  each pull request of `listed` (`<repo>#<number>`), the rows a first read after a deploy reads
+ *  again. */
+export function coldReadRouteProblems(
+  routes: JsonValue,
+  want: { readonly compared: readonly string[]; readonly listed: readonly string[] }
+): string[] {
+  const problems: string[] = [];
+  const compares = Object.keys(objectOf(objectOf(routes).compare));
+  const uncompared = want.compared.filter((sha) => !compares.some((key) => key.includes(sha)));
+  if (uncompared.length > 0) {
+    problems.push(
+      `${uncompared.length} of the ${want.compared.length} commits off the default branch were compared with no branch, ${uncompared.map((sha) => sha.slice(0, 12)).join(", ")}`
+    );
+  }
+  const lists = objectOf(objectOf(routes).pull_commits);
+  const unlisted = want.listed.filter((key) => lists[key] === undefined);
+  if (unlisted.length > 0) {
+    problems.push(
+      `${unlisted.length} of the ${want.listed.length} pull requests credited by title had no commit list read, ${unlisted.join(", ")}`
+    );
+  }
+  return problems;
+}
+
 // --- credentials ------------------------------------------------------------------------------
 
 /** One row of the credential table: a credential class, the request it made, and what the

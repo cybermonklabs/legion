@@ -7,8 +7,9 @@
 // negative controls.
 //
 //   bun results-many-heads.ts cells
-//       prints each cell's id, the server it runs on (base, head or prior) and the seeded database
-//       it starts from (base or prior), one cell a line, in order
+//       prints each cell's id, the server it runs on (base, head or prior), the seeded database
+//       it starts from (base, prior or read) and how its server reaches that database (direct, or
+//       delayed through the delay proxy), one cell a line, in order
 //   bun results-many-heads.ts released
 //       prints the label of each released client a chosen cell runs (cell 4's, then cell 5h's),
 //       one per line
@@ -19,6 +20,10 @@
 //   ... bun results-many-heads.ts seed-prior <stack.json>
 //       has the prior build write what the history cells that start from its writes read: the
 //       seeded pull request's intake and a read of the issue it holds a result commit of
+//   ... bun results-many-heads.ts seed-read <stack.json>
+//       has the head make one cold read of the main issue at production's latency, the template
+//       of the cold-read cell that reads after its records expire, and writes the delay proxy's
+//       hold from that read's statement cost to <work>/calibration.json
 //   ... bun results-many-heads.ts before <id> <stack.json>
 //       runs one cell's steps before its server starts, the fake GitHub's and its database's, and
 //       prints each setting of its server's own environment as NAME=value, one a line
@@ -59,14 +64,20 @@ import {
   publishRoleHolders,
   runDispatchCommand,
 } from "./lib/dispatch-results-rig";
+import { holdForStatementCost, productionStatementMs } from "./lib/pg-delay-proxy";
 import {
   atAnswerProblems,
+  type ColdReadFigures,
   type CredentialRow,
   type CredentialWant,
   causeLinesOf,
   checkBlockOf,
   checkOf,
   checksOfAnswer,
+  coldReadBoundMs,
+  coldReadControlProblems,
+  coldReadProblems,
+  coldReadRouteProblems,
   credentialProblems,
   type DiagnosedRead,
   type DiagnosedTarget,
@@ -109,8 +120,10 @@ import {
   rateReadingProblems,
   readFailedWordsProblems,
   reconcileProblems,
+  resultsReadCallCap,
   type StoredHead,
   standsOf,
+  statementMsOf,
   textDiff,
   textOf,
   unreadAttributionProblems,
@@ -162,14 +175,29 @@ const releasedClients = ["latest", "21.93.0", "21.56.0"] as const;
  *  predates the head's words. */
 const wordsClient = "21.104.0";
 /** The latency the fake GitHub serves every history call at (a pull request's commit pages, its
- *  read, and its history's compare pages) in the cells that time the history read: the slowest
- *  compare page timed from an issue pod for a 4,205-commit history of cybermonklabs/legion. Every
- *  other read keeps its own cost; none is held to a measured latency here. */
+ *  read, and its history's compare pages) in the cells that time the history read, whose other
+ *  reads keep their own cost, and in the cold-read cells: the slowest compare page timed from an
+ *  issue pod for a 4,205-commit history of cybermonklabs/legion. */
 const historyLatencyMs = 1_050;
+/** Production's latency on every route a cold read of the main issue takes, as the fake GitHub's
+ *  delays of the cold-read cells: a commit's pull requests at 750 ms, the median timed on
+ *  2026-12-21 at 32 calls at once, and every tenth of them at 1,200 ms, the slowest tenth then;
+ *  every history call at historyLatencyMs; and a pull request's read, a head's check runs, the
+ *  branch and holds compares and the repository's read at 750 ms, a stated value. */
+const productionLatency = {
+  check_runs: 750,
+  commit_pulls: 750,
+  compare: 750,
+  every_nth: { commit_pulls: { ms: 1_200, nth: 10 } },
+  history: historyLatencyMs,
+  pull: 750,
+  repository: 750,
+} as const;
 /** How long the 9i cell holds the announced pull request's compare pages: past the intake's own
  *  history deadline (delivery's historyTimeout, two thirds of the intake's 60 s). */
 const intakeHoldMs = 45_000;
-/** The delivery reconcile interval of every head server but the reconcile cell's: its first head
+/** The delivery reconcile interval of every head server but the reconcile cell's, and of the
+ *  head's cold read that results-many-heads.sh seeds the cold-read template with: its first head
  *  pass falls anywhere in its first interval (duty/ticker.go), and the head's migration leaves the
  *  template's at-risk rows unproven, so a pass inside a judged read would fetch a key twice. */
 const farReconcileInterval = "8760h";
@@ -182,12 +210,17 @@ const agentToken = process.env.RESULTS_MANY_HEADS_AGENT_TOKEN ?? "";
 const databaseUrl = process.env.RESULTS_MANY_HEADS_DATABASE_URL ?? "";
 const workDir = process.env.RESULTS_MANY_HEADS_WORK ?? "";
 const evidenceDir = process.env.RESULTS_MANY_HEADS_EVIDENCE ?? "";
+/** Whether results-many-heads.sh put the delay proxy in front of a cold-read cell's database:
+ *  `off` runs those cells on the database directly, the negative control of their statement
+ *  cost. */
+const pgDelay = process.env.RESULTS_MANY_HEADS_PG_DELAY ?? "on";
 
 function usage(): never {
   process.stderr.write(
     "usage: bun results-many-heads.ts cells | released | seed <stack.json> |\n" +
-      "  seed-prior <stack.json> | before <id> <stack.json> | cell <id> <stack.json> | report\n" +
-      "  seed, seed-prior, before, cell and report read RESULTS_MANY_HEADS_AGENT_TOKEN,\n" +
+      "  seed-prior <stack.json> | seed-read <stack.json> | before <id> <stack.json> |\n" +
+      "  cell <id> <stack.json> | report\n" +
+      "  each mode but cells and released reads RESULTS_MANY_HEADS_AGENT_TOKEN,\n" +
       "  RESULTS_MANY_HEADS_DATABASE_URL, RESULTS_MANY_HEADS_WORK and RESULTS_MANY_HEADS_EVIDENCE\n"
   );
   process.exit(2);
@@ -213,9 +246,12 @@ function writeJson(path: string, value: unknown): void {
 // --- the cells -------------------------------------------------------------------------------
 
 type ServerLabel = "base" | "head" | "prior";
-/** The seeded database a cell's own is copied from: the baseline's seed, or the prior build's
- *  seed on a copy of it (seed-prior). */
-type Template = "base" | "prior";
+/** The seeded database a cell's own is copied from: the baseline's seed, the prior build's seed
+ *  on a copy of it (seed-prior), or the head's cold read on another copy of it (seed-read). */
+type Template = "base" | "prior" | "read";
+/** The cold read of the main issue a cold-read cell makes: the first read after a deploy, or a
+ *  read after the records of the read before it expired. */
+type ColdRead = "first" | "expired";
 type Form = "full" | "brief" | "json" | "at-open" | "at-none" | "v2";
 type FaultName = "5a" | "5b" | "5b2" | "5c" | "5d" | "5e" | "5f" | "5g";
 /** The issue a read reads: the ten-head case's two, or one of the history case's. */
@@ -261,7 +297,8 @@ interface ReadSpec {
  *  head's client prints beside the text the `released` client prints, each read on the cell's
  *  one stack. `history` is a head cell of the history case, held beside a prior cell's answer
  *  where `beside` names one, and `history-control` is a prior cell that must show the defect the
- *  head repairs. */
+ *  head repairs. `cold-read` is a head cell of the cold-read cells, and `cold-read-control` the
+ *  prior build's cold read, which must end past the bound the head's is held to. */
 type Judge =
   | { readonly kind: "oracle" }
   | { readonly kind: "client-oracle" }
@@ -273,11 +310,13 @@ type Judge =
   | { readonly kind: "concurrent"; readonly to: string }
   | { readonly kind: "credentials"; readonly base: string }
   | { readonly kind: "history"; readonly beside?: string }
-  | { readonly kind: "history-control" };
+  | { readonly kind: "history-control" }
+  | { readonly kind: "cold-read" }
+  | { readonly kind: "cold-read-control" };
 
 interface Cell {
   readonly id: string;
-  /** The cell's number in `docs/results-many-heads.md`: 1 to 7, 5a to 5h, 5b2, or 9a to 9j. */
+  /** The cell's number in `docs/results-many-heads.md`: 1 to 7, 5a to 5h, 5b2, or 9a to 9l. */
   readonly plan: string;
   readonly server: ServerLabel;
   readonly delayMs: number;
@@ -296,6 +335,9 @@ interface Cell {
   readonly history?: HistoryCaseName;
   /** A diagnostics cell's planted failure. */
   readonly diagnosis?: Diagnosis;
+  /** A cold-read cell's read, which decides its setup; its server reads its database through the
+   *  delay proxy. */
+  readonly coldRead?: ColdRead;
 }
 
 const mainRead = (form: Form, client = "head"): ReadSpec => ({ client, form, issue: "main" });
@@ -464,8 +506,48 @@ function cellsOf(): Cell[] {
       server,
     });
   }
-  cells.push(...historyCellsOf());
+  cells.push(...historyCellsOf(), ...coldReadCellsOf());
   return cells;
+}
+
+/** The cold-read cells (docs/results-many-heads.md, "The cold-read cells"): the main issue read
+ *  whole at production's latency (productionLatency) on a database the delay proxy holds each
+ *  statement of. 9k is the first read after a deploy, on the prior build's seed, beside the prior
+ *  build's read of it, its control; 9l is a read after the records of a read before it expired, on
+ *  the head's. Each reads with the head's packed client in `--json`. */
+function coldReadCellsOf(): Cell[] {
+  return [
+    {
+      coldRead: "first",
+      delayMs: 0,
+      id: "c9k-first-read-prior",
+      judge: { kind: "cold-read-control" },
+      plan: "9k",
+      reads: [mainRead("json")],
+      server: "prior",
+      template: "prior",
+    },
+    {
+      coldRead: "first",
+      delayMs: 0,
+      id: "c9k-first-read-head",
+      judge: { kind: "cold-read" },
+      plan: "9k",
+      reads: [mainRead("json")],
+      server: "head",
+      template: "prior",
+    },
+    {
+      coldRead: "expired",
+      delayMs: 0,
+      id: "c9l-expired-read-head",
+      judge: { kind: "cold-read" },
+      plan: "9l",
+      reads: [mainRead("json")],
+      server: "head",
+      template: "read",
+    },
+  ];
 }
 
 const historyRead = (issue: HistoryRole): ReadSpec => ({ client: "head", form: "json", issue });
@@ -1021,14 +1103,15 @@ function exchangesOf(dir: string): Exchange[] {
   return out.sort((a, b) => a.n - b.n);
 }
 
-/** The server's access-log line for a read: its status, elapsed_ms, db_calls and bytes, its path,
- *  its GitHub calls and those of its history reads, and its request's id (log_id). */
+/** The server's access-log line for a read: its status, elapsed_ms, db_calls, db_ms and bytes, its
+ *  path, its GitHub calls and those of its history reads, and its request's id (log_id). */
 interface AccessLine {
   readonly line: string;
   readonly path: string;
   readonly status: number | null;
   readonly elapsed_ms: number | null;
   readonly db_calls: number | null;
+  readonly db_ms: number | null;
   readonly bytes: number | null;
   readonly github_calls: number | null;
   readonly github_history_calls: number | null;
@@ -1050,6 +1133,7 @@ function accessLinesOf(log: string, from: number): AccessLine[] {
     out.push({
       bytes: fieldNumber(fields, "bytes"),
       db_calls: fieldNumber(fields, "db_calls"),
+      db_ms: fieldNumber(fields, "db_ms"),
       elapsed_ms: fieldNumber(fields, "elapsed_ms"),
       github_calls: fieldNumber(fields, "github_calls"),
       // A request that made no history call writes no github_history_calls (accesslog).
@@ -1098,6 +1182,10 @@ interface ReadRecord {
     readonly peak_in_flight: number;
     readonly peak_commit_pulls_in_flight: number;
     readonly peak_compare_history_in_flight: number;
+    /** The peak in flight of each route, and of every route together under `*`. */
+    readonly peaks: Readonly<Record<string, number>>;
+    /** The requests of each route, the fake's count beside the server's github_calls. */
+    readonly requests_by_route: Readonly<Record<string, number>>;
     /** The history calls of the read, the fake's count: its pull requests' commit pages, its
      *  reads of a pull request with a history, and its history compare pages. */
     readonly history_calls: number;
@@ -1262,8 +1350,17 @@ async function runReads(
     peak_commit_pulls_in_flight: numberOf(peaks.commit_pulls) ?? 0,
     peak_compare_history_in_flight: numberOf(peaks.compare_history) ?? 0,
     peak_in_flight: numberOf(peaks["*"]) ?? 0,
+    peaks: Object.fromEntries(
+      Object.entries(peaks).map(([route, peak]) => [route, numberOf(peak) ?? 0])
+    ),
     repeated_keys: repeated,
     requests: numberOf(totals.requests) ?? 0,
+    requests_by_route: Object.fromEntries(
+      Object.entries(objectOf(totals.routes)).map(([route, total]) => [
+        route,
+        numberOf(objectOf(total).requests) ?? 0,
+      ])
+    ),
   };
   return runs.map((run, index) => {
     const read = reads[index] ?? mainRead("full");
@@ -1414,9 +1511,11 @@ function historyFaultsOf(cell: Cell, manifest: Manifest): Record<string, unknown
   return [];
 }
 
-/** The delays a cell sets on the fake GitHub before its reads: the measured history latency for
- *  the cells that time the history read and the reconcile's, and the control delay elsewhere. */
-function delaysOf(cell: Cell): Record<string, number> {
+/** The delays a cell sets on the fake GitHub before its reads (PUT /__fixture/delays): the
+ *  measured history latency for the cells that time the history read and the reconcile's,
+ *  production's latency for the cold-read cells, and the control delay elsewhere. */
+function delaysOf(cell: Cell): Readonly<Record<string, unknown>> {
+  if (cell.coldRead !== undefined) return productionLatency;
   if (cell.history === "merged31" || cell.history === "sized" || cell.history === "reconcile") {
     return { history: historyLatencyMs };
   }
@@ -1637,11 +1736,69 @@ function reconcileSeedSQL(manifest: Manifest): string {
   ].join("; ");
 }
 
+/** A cold-read cell's steps before its server starts, on its copy of the template
+ *  (docs/results-many-heads.md, "The cold-read cells"). Every commit-pulls record moves past its
+ *  settle, and each branch answer of the 48 commits off the default branch past its five minutes,
+ *  as production's had at the read the cells stand for. 9k also credits the 41 merged pull
+ *  requests of manifest.cold_read by title, which the head's migration leaves unproven and its
+ *  read reads again through their commit lists, and has the fake serve each with a branch and a
+ *  body that name no issue, so the title alone credits it. 9l requires the 48 branch answers its
+ *  template's read wrote. */
+async function prepareColdRead(cold: ColdRead, stack: Stack, manifest: Manifest): Promise<void> {
+  const { off_branch_commits: offBranch, title_credited: credited } = manifest.cold_read;
+  const own = manifest.own;
+  const offBranchRows = `repo = '${own}' and branch = 'main' and sha in (${offBranch.map((commit) => `'${commit}'`).join(", ")})`;
+  const creditedRows = `lower(repo) = lower('${own}') and number in (${credited.join(", ")})`;
+  if (cold === "expired") {
+    const held = await psql(
+      databaseUrl,
+      `select count(*) from branch_commits where ${offBranchRows} and not on_branch`
+    );
+    if (held !== String(offBranch.length)) {
+      throw new Error(
+        `the template's read stored ${held} of the ${offBranch.length} answers that a commit off the default branch is not on it`
+      );
+    }
+  }
+  const statements = [
+    "update commit_pull_reads set not_before = now() - interval '1 second'",
+    `update branch_commits set checked_at = now() - interval '6 minutes' where ${offBranchRows}`,
+  ];
+  if (cold === "first") {
+    statements.push(
+      `update pull_request_heads set attribution_source = 'title_body' where ${creditedRows}`
+    );
+  }
+  await psql(databaseUrl, statements.join("; "));
+  if (cold !== "first") return;
+  const titled = await psql(
+    databaseUrl,
+    `select count(*) from pull_request_heads where ${creditedRows} and issue_key = '${manifest.issue}' and attribution_source = 'title_body' and attribution_complete`
+  );
+  if (titled !== String(credited.length)) {
+    throw new Error(
+      `${titled} of the ${credited.length} merged pull requests are credited to ${manifest.issue} by title, complete`
+    );
+  }
+  // A copy of the own repository's seed, whose pull requests the fake answers in place of its own.
+  const repo = objectOf(parsedJson(JSON.stringify(manifest.github_seed[own] ?? null)));
+  const pulls = objectOf(repo.pulls);
+  for (const number of credited) {
+    pulls[String(number)] = {
+      ...objectOf(pulls[String(number)]),
+      body: "Merged work.",
+      head_ref: `work/merged-${number}`,
+    };
+  }
+  await fixture(stack, "PATCH", `/__fixture/repos/${own}`, { pulls });
+}
+
 /** Runs a cell's steps before its server starts and prints its server's own settings, one
  *  NAME=value a line: every head server's far reconcile interval but the reconcile cell's, whose
  *  pass runs as the process starts over the rows its SQL writes, at the measured history latency;
- *  and the rate-reading cell's core counter and reading lead, since the reading's first pass runs
- *  at boot. The baseline and the prior build take no setting of their own. */
+ *  the rate-reading cell's core counter and reading lead, since the reading's first pass runs at
+ *  boot; and a cold-read cell's steps (prepareColdRead). The baseline and the prior build take no
+ *  setting of their own. */
 async function beforeServer(id: string, stack: Stack): Promise<void> {
   const cell = cellsOf().find((each) => each.id === id);
   if (cell === undefined) throw new Error(`no cell ${id}`);
@@ -1659,6 +1816,7 @@ async function beforeServer(id: string, stack: Stack): Promise<void> {
     await psql(databaseUrl, reconcileSeedSQL(manifest));
     settings.DISPATCH_TEST_RECONCILE_AT_START = "1";
   }
+  if (cell.coldRead !== undefined) await prepareColdRead(cell.coldRead, stack, manifest);
   for (const [name, value] of Object.entries(settings)) console.log(`${name}=${value}`);
 }
 
@@ -1696,6 +1854,64 @@ async function seedPrior(stack: Stack): Promise<void> {
   }
   console.log(
     `seed-prior: the prior build credited ${historyRepo}#${seeded.number} to ${issues.y_seeded} from ${stored.source} and settled ${issues.x_seeded}'s result commit; ${Math.round((Date.now() - started) / 1000)} s`
+  );
+}
+
+/** Has the head make one cold read of the main issue at production's latency
+ *  (productionLatency) on its migrated copy of the baseline's seed, the template of cell 9l,
+ *  whose read comes after this read's records expire (docs/results-many-heads.md, "The cold-read
+ *  cells"). The read runs on the database with no delay, its statements overlapping its GitHub
+ *  calls as a cell's do, so its request line's db_ms over db_calls is this runner's own cost of a
+ *  statement, which sets the delay proxy's hold (holdForStatementCost), kept in
+ *  <work>/calibration.json and the evidence directory's. */
+async function seedRead(stack: Stack): Promise<void> {
+  const started = Date.now();
+  const manifest = readOwn<Manifest>(join(workDir, "manifest.json"));
+  const nats = await connect({ name: "results-many-heads-seed-read", servers: stack.nats_url });
+  await awaitDeliveryIntake(nats, 60_000, 250);
+  await nats.close();
+  // As before a cell's first read, the boot's own GitHub calls end before the counts are emptied.
+  await Bun.sleep(1_000);
+  await fixture(stack, "PUT", "/__fixture/delays", productionLatency);
+  await fixture(stack, "PUT", "/__fixture/requests", {});
+  const logFrom = existsSync(stack.server_log) ? statSync(stack.server_log).size : 0;
+  await dispatchCall(stack.dispatch_url, "GET", issuePath(manifest.issue, "/results"), {
+    Authorization: `Bearer ${agentToken}`,
+  });
+  const requests = await fixture(stack, "GET", "/__fixture/requests");
+  writeJson(join(stack.cell_dir, "read.github-requests.json"), requests);
+  // The request line follows the answer by a moment.
+  const issuePrefix = `/issues/${encodeURIComponent(manifest.issue)}/`;
+  const deadline = Date.now() + 10_000;
+  let request: AccessLine | undefined;
+  while (request === undefined && Date.now() < deadline) {
+    request = accessLinesOf(stack.server_log, logFrom).find((line) =>
+      line.path.includes(issuePrefix)
+    );
+    if (request === undefined) await Bun.sleep(250);
+  }
+  const calls = request?.db_calls ?? 0;
+  const ms = request?.db_ms ?? null;
+  if (request === undefined || calls === 0 || ms === null) {
+    throw new Error(
+      `the head's cold read of ${manifest.issue} wrote no request line counting its statements and their time within 10 s of its answer`
+    );
+  }
+  const statementMs = ms / calls;
+  const holdMs = Number(holdForStatementCost(statementMs).toFixed(3));
+  const calibration = {
+    db_calls: calls,
+    db_ms: ms,
+    elapsed_ms: request.elapsed_ms,
+    github_calls: request.github_calls,
+    hold_ms: holdMs,
+    production_statement_ms: productionStatementMs,
+    statement_ms: statementMs,
+  };
+  writeJson(join(workDir, "calibration.json"), calibration);
+  writeJson(join(evidenceDir, "calibration.json"), calibration);
+  console.log(
+    `seed-read: the head's cold read of ${manifest.issue} took ${request.elapsed_ms} ms, ${calls} statements in ${ms} ms (${statementMs.toFixed(2)} ms each) and ${request.github_calls} GitHub calls; the delay proxy holds each chunk ${holdMs} ms each way, for ${productionStatementMs} ms a statement; ${Math.round((Date.now() - started) / 1000)} s`
   );
 }
 
@@ -1903,6 +2119,8 @@ interface StoredCell {
   readonly credentials: readonly CredentialRow[];
   readonly history: HistoryEvidence | null;
   readonly diagnosed: readonly DiagnosedRead[];
+  /** A cold-read cell's five figures. */
+  readonly cold_read: ColdReadFigures | null;
   readonly notes: readonly string[];
   readonly problems: readonly string[];
   readonly ok: boolean;
@@ -1994,15 +2212,20 @@ function boundProblems(read: LoadedRead, routes: JsonObject, once: boolean): str
 const commitOf = (key: string) => key.slice(key.indexOf("@") + 1);
 
 /** The commits of 5(b2)'s answer whose discovery failed: the one the gate answered, and each of
- *  the own repository whose results the manifest places at no basis (or at the unannounced head)
- *  and whose commit-pulls the fake was never asked for, since the hold refused it unsent. */
+ *  the own repository whose `before_merge` results the manifest places at no basis (or at the
+ *  unannounced head) and whose commit-pulls the fake was never asked for, since the hold refused
+ *  it unsent. A result of another check is compared with a branch, never discovered. */
 function heldCommits(routes: JsonObject, record: ReadRecord, manifest: Manifest): Set<string> {
   const asked = objectOf(routes.commit_pulls);
   const commits = new Set<string>();
   if (record.github.gate_fired_key !== null) commits.add(commitOf(record.github.gate_fired_key));
   const unannounced = commitOf(manifest.targets.unannounced_head);
+  const beforeMerge = new Set(
+    manifest.checks.filter((check) => check.when === "before_merge").map((check) => check.id)
+  );
   for (const result of manifest.recorded) {
     if (result.issue !== "main" || result.repo !== manifest.own) continue;
+    if (!beforeMerge.has(result.check)) continue;
     const discovered = result.stands === "other_commit" || result.commit === unannounced;
     if (discovered && asked[`${manifest.own}@${result.commit}`] === undefined) {
       commits.add(result.commit);
@@ -2302,10 +2525,13 @@ function historyVerdict(
         (problem) => `read ${index + 1}: ${problem}`
       )
     );
-    // One results computation keeps at most 8 GitHub calls in flight; two at once may hold 16.
+    // One results computation keeps at most resultsReadCallCap GitHub calls in flight; two at once
+    // may hold twice that.
     if (once) {
       problems.push(
-        ...historyPeakProblems(read.record.github.peak_compare_history_in_flight, { atMost: 8 })
+        ...historyPeakProblems(read.record.github.peak_compare_history_in_flight, {
+          atMost: resultsReadCallCap,
+        })
       );
     }
   }
@@ -2607,8 +2833,60 @@ function historyVerdict(
   return { diagnosed, notes, problems };
 }
 
-/** Judges one cell from what it kept, and answers its problems, its notes, and the reads its
- *  diagnostics judge held to their causes. */
+/** The problems and notes of a cold-read cell and the five figures it records
+ *  (docs/results-many-heads.md, "The cold-read cells"). A head cell's read answers what the
+ *  manifest says inside the client's bound, asks GitHub each key once, and is held to
+ *  coldReadProblems and coldReadRouteProblems; the prior build's, the control, must end past the
+ *  bound the head's is held to. */
+function coldReadVerdict(
+  cell: Cell,
+  dir: string,
+  read: LoadedRead | undefined,
+  manifest: Manifest
+): { problems: string[]; notes: string[]; figures: ColdReadFigures | null } {
+  if (read === undefined) return { figures: null, notes: [], problems: ["the cell kept no read"] };
+  const request = read.record.request;
+  const figures: ColdReadFigures = {
+    db_calls: request?.db_calls ?? null,
+    db_ms: request?.db_ms ?? null,
+    elapsed_ms: request?.elapsed_ms ?? null,
+    github_calls: request?.github_calls ?? null,
+    peak_in_flight: read.record.github.peaks,
+  };
+  const statement = statementMsOf(figures);
+  const calibration = join(workDir, "calibration.json");
+  const hold = existsSync(calibration) ? readOwn<{ hold_ms: number }>(calibration).hold_ms : null;
+  const notes = [
+    `five figures: elapsed_ms ${figures.elapsed_ms ?? "none"}, db_calls ${figures.db_calls ?? "none"}, db_ms ${figures.db_ms ?? "none"} (${statement === null ? "no" : statement.toFixed(2)} ms a statement), github_calls ${figures.github_calls ?? "none"}, peak in flight by route ${JSON.stringify(figures.peak_in_flight)}`,
+    `the fake's requests by route, recorded beside github_calls and not compared with it: ${JSON.stringify(read.record.github.requests_by_route)}`,
+    `latency: production's on each route the read takes, ${JSON.stringify(productionLatency)}; database: ${pgDelay === "off" ? "read directly, as RESULTS_MANY_HEADS_PG_DELAY=off asks" : `the delay proxy held each chunk ${hold ?? "an unknown number of"} ms each way`}`,
+  ];
+  if (cell.judge.kind === "cold-read-control") {
+    return { figures, notes, problems: coldReadControlProblems(figures, read.record.wall_ms) };
+  }
+  const routes = routesOf(dir, read.record);
+  const answer = answerOf(read);
+  const listed =
+    cell.coldRead === "first"
+      ? manifest.cold_read.title_credited.map((number) => `${manifest.own}#${number}`)
+      : [];
+  return {
+    figures,
+    notes,
+    problems: [
+      ...boundProblems(read, routes, true),
+      ...(answer === undefined ? [] : defaultAnswerProblems(answer, manifest)),
+      ...coldReadProblems(figures),
+      ...historyPeakProblems(read.record.github.peak_compare_history_in_flight, {
+        atMost: resultsReadCallCap,
+      }),
+      ...coldReadRouteProblems(routes, { compared: manifest.cold_read.off_branch_commits, listed }),
+    ],
+  };
+}
+
+/** Judges one cell from what it kept, and answers its problems, its notes, the reads its
+ *  diagnostics judge held to their causes, and a cold-read cell's five figures. */
 function judge(
   cell: Cell,
   dir: string,
@@ -2616,7 +2894,12 @@ function judge(
   rows: readonly CredentialRow[],
   manifest: Manifest,
   evidence: HistoryEvidence | null
-): { problems: string[]; notes: string[]; diagnosed: DiagnosedRead[] } {
+): {
+  problems: string[];
+  notes: string[];
+  diagnosed: DiagnosedRead[];
+  cold_read: ColdReadFigures | null;
+} {
   const problems: string[] = [];
   const notes: string[] = [];
   const diagnosed: DiagnosedRead[] = [];
@@ -2636,7 +2919,7 @@ function judge(
     );
     for (const line of read.record.access) {
       notes.push(
-        `access: status=${line.status} elapsed_ms=${line.elapsed_ms} db_calls=${line.db_calls} bytes=${line.bytes}`
+        `access: status=${line.status} elapsed_ms=${line.elapsed_ms} db_calls=${line.db_calls} db_ms=${line.db_ms} bytes=${line.bytes}`
       );
     }
     const answer = answerOf(read);
@@ -2787,7 +3070,14 @@ function judge(
       `history latency: ${historyLatencyMs} ms added by the fake GitHub to each history call, the slowest compare page timed for a 4,205-commit history; every other read keeps its own cost`
     );
   }
-  return { diagnosed, notes, problems };
+  let coldRead: ColdReadFigures | null = null;
+  if (cell.coldRead !== undefined) {
+    const verdict = coldReadVerdict(cell, dir, first, manifest);
+    problems.push(...verdict.problems);
+    notes.push(...verdict.notes);
+    coldRead = verdict.figures;
+  }
+  return { cold_read: coldRead, diagnosed, notes, problems };
 }
 
 /** Runs one cell against the stack the script started cold for it, and writes cell.json. */
@@ -2817,7 +3107,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   const server = provenance.servers[cell.server];
   if (server === undefined) throw new Error(`provenance.json names no ${cell.server} server`);
   console.log(
-    `== ${id}: plan cell ${cell.plan}, the ${cell.server} server ${server.commit.slice(0, 12)}${cell.template === "prior" ? " on the prior build's seed" : ""}, ${cell.delayMs > 0 ? `a control delay of ${cell.delayMs} ms on each commit-pulls request` : "no control delay"}${cell.fault === undefined ? "" : `, fault ${cell.fault}`}${cell.history === undefined ? "" : `, history case ${cell.history}`}`
+    `== ${id}: plan cell ${cell.plan}, the ${cell.server} server ${server.commit.slice(0, 12)}${cell.template === "prior" ? " on the prior build's seed" : cell.template === "read" ? " on the head's cold read's seed" : ""}, ${cell.delayMs > 0 ? `a control delay of ${cell.delayMs} ms on each commit-pulls request` : "no control delay"}${cell.fault === undefined ? "" : `, fault ${cell.fault}`}${cell.history === undefined ? "" : `, history case ${cell.history}`}${cell.coldRead === undefined ? "" : `, a ${cell.coldRead} cold read at production's latency`}`
   );
   const envelopes = envelopesOf(cell);
   let published: PublishedEnvelope[] = [];
@@ -2889,6 +3179,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
         };
   const verdict = judge(cell, stack.cell_dir, reads, rows, manifest, evidence);
   const stored: StoredCell = {
+    cold_read: verdict.cold_read,
     cpus: provenance.cpus,
     credentials: rows,
     delay_ms: cell.delayMs,
@@ -3211,6 +3502,45 @@ function negativeControls(
     },
     (problem) => problem.includes("leaving under")
   );
+  // The cold-read judge, fed a head cell's own figures with one of them moved past its bound.
+  const figuresOf = (value: JsonValue): ColdReadFigures => {
+    const figures = objectOf(value);
+    return {
+      db_calls: numberOf(figures.db_calls),
+      db_ms: numberOf(figures.db_ms),
+      elapsed_ms: numberOf(figures.elapsed_ms),
+      github_calls: numberOf(figures.github_calls),
+      peak_in_flight: Object.fromEntries(
+        Object.entries(objectOf(figures.peak_in_flight)).map(([route, peak]) => [
+          route,
+          numberOf(peak) ?? 0,
+        ])
+      ),
+    };
+  };
+  const firstRead = "c9k-first-read-head";
+  const firstFigures = loadCell(firstRead)?.cold_read ?? null;
+  plant(
+    `${firstRead}'s request line with elapsed_ms moved to ${coldReadBoundMs + 1}`,
+    [firstRead],
+    firstFigures === null ? undefined : { ...firstFigures, elapsed_ms: coldReadBoundMs + 1 },
+    (value) => coldReadProblems(figuresOf(value)),
+    (problem) => problem.includes("(elapsed_ms), past")
+  );
+  const expiredRead = "c9l-expired-read-head";
+  const expiredFigures = loadCell(expiredRead)?.cold_read ?? null;
+  plant(
+    `${expiredRead}'s commit_pulls peak moved to 8 in flight, the build before's calls of one read`,
+    [expiredRead],
+    expiredFigures === null
+      ? undefined
+      : {
+          ...expiredFigures,
+          peak_in_flight: { ...expiredFigures.peak_in_flight, commit_pulls: 8 },
+        },
+    (value) => coldReadProblems(figuresOf(value)),
+    (problem) => problem.startsWith("commit_pulls peaked at 8 in flight, want at least")
+  );
   return { controls: out, skipped };
 }
 
@@ -3235,7 +3565,7 @@ function report(): number {
     }
     let verdict = stored.ok ? "pass" : "FAIL";
     if (kind === "recorded") verdict = "recorded";
-    if (kind === "timeout" || kind === "history-control") {
+    if (kind === "timeout" || kind === "history-control" || kind === "cold-read-control") {
       verdict = stored.ok ? "failed, as the control must" : "DID NOT FAIL";
     }
     if (!stored.ok) failures.push(`${cell.id}: ${stored.problems.slice(0, 3).join("; ")}`);
@@ -3245,6 +3575,7 @@ function report(): number {
     rows.push({
       access: stored.reads.flatMap((read) => read.access.map((line) => line.line)),
       clients: stored.reads.map((read) => `${read.client.label} ${read.client.version}`),
+      cold_read: stored.cold_read,
       credentials: stored.credentials,
       delay_ms: stored.delay_ms,
       exits: stored.reads.map((read) => read.code),
@@ -3266,7 +3597,12 @@ function report(): number {
   for (const control of controls) {
     if (!control.rejected) failures.push(`cell 8: the checker did not reject ${control.name}`);
   }
+  const calibrationFile = join(workDir, "calibration.json");
+  const calibration = existsSync(calibrationFile)
+    ? readOwn<{ hold_ms: number; statement_ms: number }>(calibrationFile)
+    : null;
   writeJson(join(evidenceDir, "summary.json"), {
+    calibration,
     cells: rows,
     control_delay_ms: controlDelayMs,
     cpus: provenance.cpus,
@@ -3274,6 +3610,7 @@ function report(): number {
     history_latency_ms: historyLatencyMs,
     negative_controls: controls,
     negative_controls_skipped: skipped,
+    production_latency: productionLatency,
     provenance,
   });
   const lines = [
@@ -3290,6 +3627,11 @@ function report(): number {
     ),
     `The ${controlDelayMs} ms delay on each commit-pulls request of cells 3, 4 and 6 is a stated control, not a GitHub latency.`,
     `The ${historyLatencyMs} ms latency on each history call of cells 9a, 9b and 9c is the slowest compare page timed for a 4,205-commit history; every other read keeps its own cost and is timed at no measured latency.`,
+    ...(calibration === null
+      ? []
+      : [
+          `Cells 9k and 9l read at production's latency on each route their read takes (${JSON.stringify(productionLatency)}), through a delay proxy that held each database chunk ${calibration.hold_ms} ms each way, from this runner's own ${calibration.statement_ms.toFixed(2)} ms a statement to ${productionStatementMs} ms${pgDelay === "off" ? "; this run read the database directly (RESULTS_MANY_HEADS_PG_DELAY=off)" : ""}.`,
+        ]),
     "",
     ...table,
     "",
@@ -3322,7 +3664,9 @@ function report(): number {
 if (mode === "cells") {
   try {
     for (const cell of chosenCells()) {
-      console.log(`${cell.id} ${cell.server} ${cell.template ?? "base"}`);
+      console.log(
+        `${cell.id} ${cell.server} ${cell.template ?? "base"} ${cell.coldRead === undefined ? "direct" : "delayed"}`
+      );
     }
   } catch (error) {
     stopped("choosing the cells", error);
@@ -3336,7 +3680,9 @@ if (mode === "released") {
   }
   process.exit(0);
 }
-if (!["seed", "seed-prior", "before", "cell", "report"].includes(mode ?? "")) usage();
+if (!["seed", "seed-prior", "seed-read", "before", "cell", "report"].includes(mode ?? "")) {
+  usage();
+}
 requireEnvironment();
 if (mode === "report") process.exit(report());
 const [first, second] = args;
@@ -3348,6 +3694,10 @@ if (mode === "seed") {
 } else if (mode === "seed-prior") {
   await seedPrior(readOwn<Stack>(first)).catch((error: unknown) =>
     stopped("the prior build's seed", error)
+  );
+} else if (mode === "seed-read") {
+  await seedRead(readOwn<Stack>(first)).catch((error: unknown) =>
+    stopped("the head's cold read", error)
   );
 } else if (mode === "before") {
   await beforeServer(first, readOwn<Stack>(second ?? "")).catch((error: unknown) =>

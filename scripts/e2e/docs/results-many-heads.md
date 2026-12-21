@@ -10,11 +10,12 @@
   the head's packed client prints such a check's pass with the cause first and the heads Dispatch knows, where the released 21.104.0 prints its tally alone;
   one read asks GitHub each dependency key once;
   every credential class a process reaches without a broker or an OIDC issuer is answered at the head as at the baseline;
-  and the default read and Delivery read a pull request's whole history where GitHub lists its newest 250 commits alone, inside the client's bound at a measured history latency, with each not-known answer's cause written at Info on its own request, beside a prior build that counts the cut list whole
+  the default read and Delivery read a pull request's whole history where GitHub lists its newest 250 commits alone, inside the client's bound at a measured history latency, with each not-known answer's cause written at Info on its own request, beside a prior build that counts the cut list whole;
+  and a cold read of the large issue at production's latency, on GitHub and on its database, ends 10 s inside the client's bound with its time, statements, GitHub calls and calls in flight recorded, beside the prior build's, which does not
 
 - `results-many-heads-history.sh`
 
-  the history cells of `results-many-heads.sh` alone ([its own document](./results-many-heads-history.md))
+  the history cells and the cold-read cells of `results-many-heads.sh` alone ([its own document](./results-many-heads-history.md))
 
 ```sh
 # On a GitHub-hosted runner, the way it runs (scripts/e2e/docs/github-hosted-runner.md):
@@ -27,16 +28,21 @@ gh run download <databaseId> --repo cybermonklabs/legion --dir "$(mktemp -d "$TM
 DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   [RESULTS_MANY_HEADS_BASELINE=<commit>] [RESULTS_MANY_HEADS_PRIOR=<commit>] \
   [RESULTS_MANY_HEADS_CELLS=<id,...>] [RESULTS_MANY_HEADS_EVIDENCE_DIR=<dir>] \
-  [RESULTS_MANY_HEADS_CACHE_DIR=<dir>] \
+  [RESULTS_MANY_HEADS_CACHE_DIR=<dir>] [RESULTS_MANY_HEADS_PG_DELAY=on|off] \
   bash scripts/e2e/results-many-heads.sh     # → "results many heads e2e: PASS in <n>s (evidence: <dir>)", exit 0
 
 # One cell in an issue pod, as iteration, on a database of the pod's PostgreSQL server:
 DATABASE_URL="$LEGION_TEST_PG_DSN" RESULTS_MANY_HEADS_CELLS=c9e-a10-head bash scripts/e2e/results-many-heads.sh
+
+# The cold read after expiry in an issue pod, then the same with no delay proxy, which must fail its statement-cost judge:
+DATABASE_URL="$LEGION_TEST_PG_DSN" RESULTS_MANY_HEADS_CELLS=c9l-expired-read-head bash scripts/e2e/results-many-heads.sh
+DATABASE_URL="$LEGION_TEST_PG_DSN" RESULTS_MANY_HEADS_CELLS=c9l-expired-read-head RESULTS_MANY_HEADS_PG_DELAY=off \
+  bash scripts/e2e/results-many-heads.sh     # → "FAIL c9l-expired-read-head: its statements cost … under 3 ms …", exit 1
 ```
 
 The run's `headSha` is the head a result is recorded at.
 It needs `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum` and `base64`, reaches the checkout's origin for the baseline and the prior commit and the npm registry for the released clients a chosen cell reads, and starts no container.
-A whole run builds three servers, seeds twice and makes about a hundred cold reads, so it runs on a hosted runner; its row of `.github/e2e-scripts.json` gives it 75 minutes, and `results-many-heads-history.sh`'s row 50.
+A whole run builds three servers, seeds three times (the third seed the head's cold read of the large issue) and makes about a hundred cold reads, so it runs on a hosted runner; its row of `.github/e2e-scripts.json` gives it 75 minutes, and `results-many-heads-history.sh`'s row 50.
 An issue pod runs one cell at a time through `RESULTS_MANY_HEADS_CELLS`, as iteration and never as the check: the builds there are the program the check drives and may pass three minutes, the cache keeps the baseline's and the prior build's binaries and the packed client between runs, so only the head rebuilds, and a cell whose own run passes three minutes goes to the hosted row instead.
 `timings.txt` in the evidence directory records the builds, the clients, each seed and each cell apart, which the rows' timeouts are set from.
 Both rows are `dispatch_only`, so the nightly run of `main` runs neither: only a dispatch at a branch does, on that branch's head.
@@ -50,6 +56,7 @@ a failed discovery of a result's pull requests leaves the check not known, and a
 Cell 5h proves the words the head's client prints for that answer beside a released client's.
 The once-per-key gate proves that one read asks GitHub for each dependency key once, by the fake GitHub's own counts.
 The history cells (9a to 9j) prove the history read of `delivery/commit_history.go` on the same wire and through Delivery's intake and reconcile: a pull request whose commits GitHub lists only the newest 250 of is attributed from its whole history, read side by side inside the history deadline, and every not-known answer of a planted failure names its cause on its own request.
+The cold-read cells (9k and 9l) prove the whole default read of that issue, its answer phase included, at production's latency on GitHub and on the database: the first read after a deploy, which also reads again 41 merged rows credited by title, and a read after the records of the read before expired each end at least 10 s inside the client's 60 s, beside the prior build's first read, which does not.
 
 The delay of cells 3, 4 and 6 is 130 ms on each commit-pulls request, which the fake GitHub holds.
 It is a stated control, not a measured GitHub latency:
@@ -57,7 +64,10 @@ the baseline asks for 486 historical commits one at a time, so 130 ms each is pa
 Every line of the run that names the delay says so.
 
 The history cells' fake GitHub serves each history call (a pull request's commit pages, its read and its history's compare pages) at 1,050 ms in cells 9a, 9b and 9c: the slowest compare page timed from an issue pod for a 4,205-commit history of cybermonklabs/legion (pull request 10241).
-Only the history routes are slowed, as only theirs was measured; every other read keeps its own cost and is timed at no measured latency here.
+Only the history routes are slowed there, as only theirs was measured; every other read keeps its own cost and is timed at no measured latency in those cells.
+
+The cold-read cells' fake GitHub serves production's latency on every route their read takes (`productionLatency` in `results-many-heads.ts`): a commit's pull requests at 750 ms, the median timed on 2026-12-21 at 32 calls at once, and every tenth of them at 1,200 ms, the slowest tenth then; each history call at 1,050 ms; and a pull request's read, a head's check runs, the branch and holds compares and the repository's read at 750 ms, a stated value no measurement gives.
+Their server reads its database through the delay proxy ([`lib/pg-delay-proxy.ts`](#the-delay-proxy)), so a statement costs about the 3.5 ms production's did on 2026-12-21 (29,902 ms over 8,532 statements).
 
 ## Inputs
 
@@ -66,7 +76,7 @@ Each item below names an input and its default, then what it means.
 - `DATABASE_URL` — required
 
   a PostgreSQL server on `127.0.0.1`, `localhost` or `::1` ([`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer), whose role may create databases.
-  The run creates up to three databases of its own there, `results_many_heads_<tag>_seed`, `results_many_heads_<tag>_prior` (where a chosen cell starts from the prior build's writes) and `results_many_heads_<tag>_cell`, through [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `run_database_url`, and drops them when it passes; a failed run keeps those it created and names them.
+  The run creates up to four databases of its own there, `results_many_heads_<tag>_seed`, `results_many_heads_<tag>_prior` (where a chosen cell starts from the prior build's writes), `results_many_heads_<tag>_read` (where a cold-read cell is chosen) and `results_many_heads_<tag>_cell`, through [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `run_database_url`, and drops them when it passes; a failed run keeps those it created and names them.
   The CI job's service, whose role is `postgres`, serves it: `.github/workflows/e2e.yaml` sets `DATABASE_URL` to `postgres://postgres:ci@localhost:5432/postgres?sslmode=disable`.
 
 - `RESULTS_MANY_HEADS_BASELINE` — `f6e969538d9747d457ad3cf40e39593b7e7e07c6`
@@ -83,7 +93,7 @@ Each item below names an input and its default, then what it means.
 
 - `RESULTS_MANY_HEADS_CELLS` — unset
 
-  the cells the run runs, comma-separated, each an id whole or a prefix ending in `*` (`c9*` is every history cell), beside the cells each one is judged against (its oracle, its base or the prior cell it stands beside); unset, every cell.
+  the cells the run runs, comma-separated, each an id whole or a prefix ending in `*` (`c9*` is every history cell and both cold-read cells), beside the cells each one is judged against (its oracle, its base or the prior cell it stands beside); unset, every cell.
   A name that chooses no cell stops the run at its prerequisites.
   The released clients a chosen cell reads are the only ones downloaded, and cell 8 runs only the negative controls whose input cells ran.
 
@@ -95,15 +105,20 @@ Each item below names an input and its default, then what it means.
 
   where the run writes what it keeps (below); the hosted job sets it to the directory it uploads
 
-- `RESULTS_MANY_HEADS_DISPATCH_PORT` (`19071`), `RESULTS_MANY_HEADS_PROXY_PORT` (`19072`), `RESULTS_MANY_HEADS_ENVOY_PORT` (`19073`) and `RESULTS_MANY_HEADS_GITHUB_PORT` (`19075`)
+- `RESULTS_MANY_HEADS_PG_DELAY` — `on`
 
-  the ports of the server, the proxy, the fake Envoy and the fake GitHub, each refused when something already answers on it, and the four must differ
+  whether a cold-read cell's server reads its database through the delay proxy (`on`) or directly (`off`).
+  `off` is the negative control of the cells' judge of a statement's cost, which a read on the database directly fails.
+
+- `RESULTS_MANY_HEADS_DISPATCH_PORT` (`19071`), `RESULTS_MANY_HEADS_PROXY_PORT` (`19072`), `RESULTS_MANY_HEADS_ENVOY_PORT` (`19073`), `RESULTS_MANY_HEADS_GITHUB_PORT` (`19075`) and `RESULTS_MANY_HEADS_PG_PROXY_PORT` (`19076`)
+
+  the ports of the server, the proxy, the fake Envoy, the fake GitHub and the delay proxy, each refused when something already answers on it, and the five must differ
 
 ## The processes
 
 The servers are the real `envoy-dispatch`: the head, built from the checkout, and the baseline and the prior build, each built from an archive of its commit's `packages/envoy`.
 The run prints each one's commit and SHA-256.
-Every head server takes `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=8760h`, but the reconcile cell's: a reconcile's first head pass falls anywhere in its first interval, and the head's migration leaves the seeded at-risk rows unproven, so a pass inside a judged read would fetch a key twice.
+Every head server takes `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=8760h`, but the reconcile cell's, and so does the head's cold read the cold-read seed makes: a reconcile's first head pass falls anywhere in its first interval, and the head's migration leaves the seeded at-risk rows unproven, so a pass inside a judged read would fetch a key twice.
 The baseline and the prior build keep their environment.
 The driver's `before` mode names any other setting a cell's server takes of its own, and runs the cell's steps before its server starts: the fake GitHub's and its database's.
 
@@ -123,8 +138,9 @@ The fake GitHub (`packages/dispatch/e2e/fake-github.ts`) answers every route the
 A key is what the results read keys a dependency by: a repository and a commit for a commit's pull requests and a head's check runs, a repository and a number for a pull request and its commits, a repository and the two sides of a comparison, a repository for its installation and repository reads, and an installation id for its grant and token.
 A request is the next attempt of the one before it at that key and page only where that one was answered 502 or 504, or its caller went away first, the answers Dispatch's GitHub reads retry;
 a fetch is the first page of a key at a first attempt, so a key fetched again later in the read is a second fetch.
-The driver sets each cell's delay (`PUT /__fixture/delays`, by route, or for every history call under `history`), faults (`PUT /__fixture/faults`, a status and a count for each key) and gate (`PUT /__fixture/gate`, `POST /__fixture/gate/release`), and empties the counts before each read (`PUT /__fixture/requests`).
+The driver sets each cell's delay (`PUT /__fixture/delays`, by route, for every history call under `history`, and for each n-th request of a route under `every_nth`, `{"<route>": {"nth": <n>, "ms": <ms>}}`, counted again from each emptying of the counts), faults (`PUT /__fixture/faults`, a status and a count for each key) and gate (`PUT /__fixture/gate`, `POST /__fixture/gate/release`), and empties the counts before each read (`PUT /__fixture/requests`).
 None of them is set until a fixture sets it.
+The counts keep each route's peak of requests in flight.
 It also answers a seeded pull request's commits from its `messages` list, an empty list when unset, and 404 for an unseeded pull request.
 A pull request with a `history` lists its newest 250 commits with next links, answers its count of commits and its base commit, and is read whole through the compare of its base and head, which the counts key apart as `compare_history`, page by page; a repository with `commit_pulls_paged` answers its commits' pull requests 30 a page with next links; and `PUT /__fixture/rate_limit` turns on a core counter, which answers `GET /rate_limit` and puts GitHub's `X-RateLimit-*` headers on each REST answer to an installation's token, its reset the setting's seconds after the first core call, a moment `GET /__fixture/requests` answers as `rate_limit.first_core_read_ms`.
 None of these answers is given to a fixture that does not ask for it.
@@ -134,7 +150,16 @@ It drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable
 Each stack gets a NATS of its own, the fake Envoy, the fake GitHub, the server with only the settings it names, given through its environment (`start_with_settings`), with an agent token minted for the run and a throwaway RSA App key, and the proxy.
 No credential is printed or written.
 
-Every cell starts cold: the cell's database is dropped and copied again from the seeded one (`CREATE DATABASE … TEMPLATE`), the baseline's or, for a cell that starts from the prior build's writes, the prior build's, and a new NATS, fakes, server and proxy start for it, so no cell takes another's claims, branch answers or learned heads.
+Every cell starts cold: the cell's database is dropped and copied again from the seeded one (`CREATE DATABASE … TEMPLATE`), the baseline's, or for a cell that starts from the prior build's writes the prior build's, or for the cold read after expiry the head's cold-read seed, and a new NATS, fakes, server and proxy start for it, so no cell takes another's claims, branch answers or learned heads.
+
+### The delay proxy
+
+A cold-read cell's server reaches its database through `lib/pg-delay-proxy.ts`, a TCP proxy on `127.0.0.1` in front of the address and port the PostgreSQL server accepts the run on.
+It holds each chunk for one hold before it forwards it, in each direction and in the order the chunks came, so a burst of chunks waits one hold and a statement's round trip about two; it reads nothing of the protocol.
+The server's connection string is the cell's with the proxy's `host` and `port` after it, the values libpq and pgx read of a keyword given twice.
+The hold is half of 3.5 ms less this runner's own cost of a statement, which the head's cold read on the cold-read seed measures with no proxy (its request line's `db_ms` over `db_calls`), its statements overlapping its GitHub calls as a cell's do: on a runner whose statements cost 0.86 ms the hold is 1.32 ms each way.
+A timer fires on whole milliseconds, so a hold with a fraction of one waits up to that millisecond more; the cells judge the cost a statement then has, never the hold.
+`calibration.json` keeps the measured cost and the hold, and `bun test scripts/e2e/lib/pg-delay-proxy.test.ts` shows the hold on one round trip.
 
 ## The represented case
 
@@ -153,7 +178,11 @@ So in every head cell a read finds each of those six heads incomplete at its res
 
 - `h-selectors` holds a pass at nine heads and none at the tenth, so it reads `no`; `h-root` holds a pass at every head and reads `yes`; `h-view-scope` holds a pass at one head beside a fail at another and reads `no`.
 
-- `c-left-behind` holds a pass at the head a push left behind (`other_commit`); `c-retracted` holds a pass at every head with the one at #402 retracted; `c-closed` holds passes at earlier heads of closed pull requests only; `c-ci` is proved by CI, from a passing check run at each head; `c-after` is an `after_merge` check and `c-default` a `default_branch` one, each with a pass at a merge commit the default branch holds; empty checks make the document's 34.
+- `c-left-behind` holds a pass at the head a push left behind (`other_commit`); `c-retracted` holds a pass at every head with the one at #402 retracted; `c-closed` holds passes at earlier heads of closed pull requests only; `c-ci` is proved by CI, from a passing check run at each head; `c-after` is an `after_merge` check and `c-default` a `default_branch` one, each with a pass at a merge commit the default branch holds; empty checks make the document's 38.
+
+- Four more `default_branch` checks, `d-branch-1` to `d-branch-4`, hold 64 passes at 48 commits the default branch does not hold: the earlier heads of the five closed pull requests that had one, and 43 commits of the own repository that no pull request holds, which the fake's branch compare answers as not on `main`.
+  Each result stands `other_commit` and each pass reads `no`.
+  The seed leaves no answer of `branch_commits` for those commits, so each cold read compares all 48 with the branch.
 
 - The own repository's #404 is announced by no envelope.
   Its head is the commit of recorded results, the fake's commit-pulls answer of that commit names it, its title, body and branch name no issue, and its commit message names the issue, so only the read's discovery and attribution make it one of the ten.
@@ -201,6 +230,15 @@ The prior build's intake reads #12200's envelope and credits `y_seeded`, whom th
 Then its read of `x_seeded`, whose result commit #12200 holds, settles that commit's pull requests in `commit_pull_reads`.
 The seed-prior step fails where either is not so.
 The cells of 9g start from that copy, so the head migrates the prior build's writes as a release that rolls over it does.
+The first cold read of 9k starts from it too, since the prior build's seed reads nothing of the main issue.
+
+## The cold-read seed
+
+Where a chosen cell is a cold-read cell, the run copies the baseline's seed and starts the head on the copy with the far reconcile interval (the driver's `seed-read` mode).
+The head migrates it forward and makes one default read of the main issue at production's latency, on the database with no delay proxy, and stops.
+Its request line's `db_ms` over `db_calls` is this runner's own cost of a statement, from which the delay proxy's hold is set (["The delay proxy"](#the-delay-proxy)); `calibration.json` keeps the read's elapsed time, statements, statement time, GitHub calls and the hold.
+The cell of 9l starts from that copy, whose commit-pulls records and branch answers the read wrote.
+The seed-read step fails where the read's request line counts no statement.
 
 ## Equal to the oracle
 
@@ -288,7 +326,7 @@ The driver's `cells` list is the order they run in.
 
 - 8, the checker's own negative controls, run by the report over what the cells kept
 
-  each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference), `c5b-head`'s answer with one linked result that reads `unknown` for `read_failed` naming its linked repository, whose discoveries all answered under (b) (that result's repository, by `failedDiscoveryProblems` under (b)'s rule), `c5b-head`'s answer with `c-after`'s own result and pass put back to the oracle's, `at_basis` and `yes`, under the own repository's failed discovery (that result, by `failedDiscoveryProblems` under (b)'s rule), `c5h-head`'s head text with `h-selectors`' words replaced by the released tally line (`h-selectors`' pass line, by `readFailedWordsProblems` under 5h's rule), `c9j-commit-pulls-502-head`'s log with its cause lines taken out (a not-known check no line names, by `diagnosticsProblems`), `c9h-overlap-head`'s log with its two requests' `log_id` swapped on their cause lines (a cause line naming the other read's failure), `c9i-a15-head`'s log with no `earlier_log_id` (the earlier read no cause line carries), `c9h-claim-head`'s log with no `earlier_at` and no `earlier_error` (the earlier read's moment and error its cause line leaves out), and `c9a-merged31-head`'s last history page moved to 31 s after its request started (the history deadline's margin, by `historyTimingProblems`).
+  each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference), `c5b-head`'s answer with one linked result that reads `unknown` for `read_failed` naming its linked repository, whose discoveries all answered under (b) (that result's repository, by `failedDiscoveryProblems` under (b)'s rule), `c5b-head`'s answer with `c-after`'s own result and pass put back to the oracle's, `at_basis` and `yes`, under the own repository's failed discovery (that result, by `failedDiscoveryProblems` under (b)'s rule), `c5h-head`'s head text with `h-selectors`' words replaced by the released tally line (`h-selectors`' pass line, by `readFailedWordsProblems` under 5h's rule), `c9j-commit-pulls-502-head`'s log with its cause lines taken out (a not-known check no line names, by `diagnosticsProblems`), `c9h-overlap-head`'s log with its two requests' `log_id` swapped on their cause lines (a cause line naming the other read's failure), `c9i-a15-head`'s log with no `earlier_log_id` (the earlier read no cause line carries), `c9h-claim-head`'s log with no `earlier_at` and no `earlier_error` (the earlier read's moment and error its cause line leaves out), `c9a-merged31-head`'s last history page moved to 31 s after its request started (the history deadline's margin, by `historyTimingProblems`), `c9k-first-read-head`'s figures with `elapsed_ms` moved to 50,001 (the read's bound, by `coldReadProblems`), and `c9l-expired-read-head`'s figures with its commit-pulls peak moved to 8 in flight (the read's calls in flight, by `coldReadProblems`).
   A control whose input cells the run did not choose is skipped, and the summary names it
 
 The once-per-key gate holds every head cell that runs one read at a time (cells 2 to 5 and 9): a key fetched twice in that read, a page past the route's bound, or a page past three attempts fails the cell.
@@ -298,7 +336,7 @@ Cell 6's GitHub counts are recorded and not gated.
 ## The history cells
 
 Each item below names a cell of the history case, then what it runs and what must hold.
-Every one reads with the head's packed client in `--json`, and every head cell's read exits 0 inside the client's bound with a complete answer, fetches no key twice, and keeps `compare_history` at most 8 in flight, one results computation's call slots, but for the reconcile cell, which makes no read, and the overlap cell, whose two computations run at once.
+Every one reads with the head's packed client in `--json`, and every head cell's read exits 0 inside the client's bound with a complete answer, fetches no key twice, and keeps `compare_history` at most 32 in flight, the most one results computation takes of the process's results calls, but for the reconcile cell, which makes no read, and the overlap cell, whose two computations run at once.
 A prior cell is a control: it must show the defect the head repairs, and one that does not fails the run as a negative control that did not fail does.
 
 - 9a, the merged issue held by 31 open pull requests (`c9a-merged31-prior`, `c9a-merged31-head`) — `merged31` read at 1,050 ms a history call
@@ -350,9 +388,39 @@ A prior cell is a control: it must show the defect the head repairs, and one tha
 - 9j, a planted 502 and 429 on each dependency the comparison reads (`c9j-<dependency>-<status>-head`) — 3 answers of the status for each key the fault matches (a 429 with GitHub's secondary-limit body and `retry-after: 60`), on the commit pulls of the unannounced #404's head (`commit-pulls`), #12003's history compare and its read (`history`, `pull`, each read through `y3`), every compare of the own repository (`merge`), the check runs of #401's head (`check-runs`), and the own repository's read (`repository`)
 
   some check reads not known, and each not-known check's cause names it on its own request; a diagnostic line of that request names the planted read's repository, its keys and the planted status in its error (["Diagnostics"](#diagnostics)).
-  The one compare the main issue's read makes of the own repository is the merge read of `c-default`'s result, whether the issue's last merge (#1196's merge commit) holds #1100's, so the `merge` cells' line names that `commit` and `merge`; the read makes no branch compare, since the branch's commits it reads are stored.
+  The main issue's read makes one merge read of the own repository, whether the issue's last merge (#1196's merge commit) holds #1100's, where `c-default`'s result is, so the `merge` cells' line names that `commit` and `merge`; the fault fails the read's branch compares of the 48 commits of the four `d-branch` checks too, whose checks then read not known on causes of their own.
   A 429 on #12003's history or pull read is a rate limit, which the read answers up as the failure of the commit's pull-request read: the cause line names that commit, and Delivery's line of the failed history read names #12003.
   A failed read of the stored heads and a timeout of the reading request itself (three 20 s tries pass the client's 60 s) cannot be planted in the real process; the rows of `packages/envoy/internal/dispatch/api/results_diagnostics_test.go` prove them, and each 9j cell's notes say so
+
+## The cold-read cells
+
+Each item below names a cold-read cell, then what it runs and what must hold.
+Each reads the main issue once with the head's packed client in `--json`, the answer phase included, at production's latency on every route its read takes, and its server reads its database through the delay proxy (["The delay proxy"](#the-delay-proxy)).
+Before its server starts, the cell moves every `commit_pull_reads` record past its settle and the `branch_commits` answers of the 48 commits of the `d-branch` checks past their five minutes, as production's were at the read the cells stand for.
+Each records five figures: its request line's `elapsed_ms`, `db_calls`, `db_ms` and `github_calls`, and the fake's peak in flight of each route.
+The fake's request counts by route are recorded beside `github_calls` and not compared with it, since a server loop running during the read (the redelivery sweep, the rate reading's boot pass) asks GitHub too.
+A head cell's read exits 0 inside the client's bound with a complete answer that the manifest's checks accept (`defaultAnswerProblems`), fetches no key twice and keeps `compare_history` at most 32 in flight, and `coldReadProblems` holds it to:
+
+- `elapsed_ms` at most 50,000, 10 s inside the client's 60 s;
+
+- `db_ms` over `db_calls` at least 3.0 ms a statement, so the read ran at production's database latency, which a read on the database directly (`RESULTS_MANY_HEADS_PG_DELAY=off`) fails;
+
+- the commit-pulls route's peak in flight at least 17 and at most 32, the most one read takes of the process's results calls;
+
+- and a `github_calls` count on its line.
+
+`coldReadRouteProblems` holds it to a branch compare of each of the 48 commits, as each cold read compares all of them.
+The Go route tests hold the exact counts, peaks and order at small scale; only the real process at the fake's latency and through the delay proxy shows the whole read's time.
+
+- 9k, the first read after a deploy (`c9k-first-read-prior`, `c9k-first-read-head`) — from the prior build's seed, on which the prior build read nothing of the main issue.
+  Before its server starts the cell credits 41 of the 196 merged pull requests, #1101 to #1141, by title (`title_body`) with no whole read's marker, which the head's migration leaves unproven, and the fake serves each with a branch and a body that name no issue and a title that names it
+
+  the head reads each of those 41 again once, through its commit list, and credits it to the main issue by its title: `coldReadRouteProblems` also holds the read to a commit list of each of the 41.
+  The prior build's read is the control: it asks a commit's pull requests 8 at a time, which at 750 ms alone takes about 46 s, so it must end past 50 s, by its request line's `elapsed_ms` or, where the server wrote none, the client's wall time; one that ends inside 50 s fails the run as a negative control that did not fail does, and its five figures are recorded
+
+- 9l, a read after expiry (`c9l-expired-read-head`) — from the cold-read seed (["The cold-read seed"](#the-cold-read-seed)), whose commit-pulls records and branch answers the head's read before wrote; the server starts fresh, so no claim of its own holds a commit
+
+  the head reads the main issue whole again, as above, asking every commit's pull requests whose record expired and comparing all 48 commits with the branch again
 
 ## Diagnostics
 
@@ -380,7 +448,7 @@ A read whose answer is not known nowhere fails, since its planted failure reache
 
 Each cell's directory, `cells/<id>/` under the evidence directory, holds:
 
-- `cell.json`: the server's label, commit and binary SHA-256, each read's client with its version and integrity, its command, exit status, wall time, its answers (status, bytes, whether each ended, and when its request reached the proxy and its answer ended), the server's access-log lines for it (`elapsed_ms`, `db_calls`, `bytes`, `github_calls`, `github_history_calls`, `log_id`) and its own request line, its GitHub requests and fetches in total with the peak in flight, the history calls and when the last ended, and the keys fetched twice, the delay, faults and gate the cell set, the runner's CPU count, the credential table of cell 7, a history cell's evidence (the envelopes it published, its judged pull requests' head rows after the intake and after its reads, `/metrics`' `commit_history` calls by installation, the first core read, the reconcile's pass) and the reads its diagnostics judge held to their causes, the notes and the verdict
+- `cell.json`: the server's label, commit and binary SHA-256, each read's client with its version and integrity, its command, exit status, wall time, its answers (status, bytes, whether each ended, and when its request reached the proxy and its answer ended), the server's access-log lines for it (`elapsed_ms`, `db_calls`, `db_ms`, `bytes`, `github_calls`, `github_history_calls`, `log_id`) and its own request line, its GitHub requests and fetches in total, its requests by route and the peak in flight in total and by route, the history calls and when the last ended, and the keys fetched twice, the delay, faults and gate the cell set, the runner's CPU count, the credential table of cell 7, a history cell's evidence (the envelopes it published, its judged pull requests' head rows after the intake and after its reads, `/metrics`' `commit_history` calls by installation, the first core read, the reconcile's pass) and the reads its diagnostics judge held to their causes, a cold-read cell's five figures (`cold_read`), the notes and the verdict
 
 - `<read>.stdout` and `<read>.stderr`, whole
 
@@ -394,5 +462,5 @@ Each cell's directory, `cells/<id>/` under the evidence directory, holds:
 
 - `metrics.txt` for 9b, `/metrics` after its read, and `pass.github-requests.json` for 9c, the fake's counts since its server started
 
-The evidence directory also holds `manifest.json`, `provenance.json`, `timings.txt`, the seed's `seed/` directory, the prior build's `seed-prior/` where it ran, and `summary.json` and `summary.md`, which lay every chosen cell side by side with the negative controls and every failure.
-The run prints `results many heads e2e: PASS` and exits 0 only when every head cell and oracle passed, both negative controls of cell 3 and every prior control of the history cells failed as they must, and every planted input of cell 8 was rejected.
+The evidence directory also holds `manifest.json`, `provenance.json`, `timings.txt`, the seed's `seed/` directory, the prior build's `seed-prior/` where it ran, the head's cold read's `seed-read/` and `calibration.json` where a cold-read cell was chosen, and `summary.json` and `summary.md`, which lay every chosen cell side by side with the negative controls and every failure.
+The run prints `results many heads e2e: PASS` and exits 0 only when every head cell and oracle passed, both negative controls of cell 3 and every prior control of the history and cold-read cells failed as they must, and every planted input of cell 8 was rejected.

@@ -13,7 +13,8 @@
 // discovery and attribution make it one of the ten. Beside the six checks the issue has a check
 // whose pass is at a head a push left behind, one whose pass at a head is retracted, one whose
 // passes are at earlier heads of closed pull requests only, one CI proves from runs at the heads,
-// an `after_merge` and a `default_branch` check, and empty checks to make 34. A second issue of
+// an `after_merge` and a `default_branch` check, four `default_branch` checks holding 64 results at
+// 48 commits the default branch does not hold, and empty checks to make 38. A second issue of
 // the same project has merged pull requests only, as far as Dispatch's envelopes tell it, and one
 // open pull request that only the discovery of one historical result's commit reveals.
 //
@@ -223,6 +224,35 @@ const historyChecks = [
   "h-view-scope",
 ] as const;
 
+/** The `default_branch` checks of the main issue's answer phase: 64 results at the 48 commits
+ *  offBranchCommitsOf names, none of which the default branch holds, so no pass of them stands and
+ *  a cold read compares each of those commits with the branch. */
+const offBranchChecks = ["d-branch-1", "d-branch-2", "d-branch-3", "d-branch-4"] as const;
+
+/** 43 commits of the own repository that no pull request holds, among the 48. */
+const ownOffBranchCommits = Array.from({ length: 43 }, (_, index) =>
+  sha(`own-off-branch-${index}`)
+);
+
+/** The 48 commits the default_branch checks' results are at: the earlier heads of the five
+ *  closed pull requests that had one, and ownOffBranchCommits. */
+function offBranchCommitsOf(pulls: readonly Pull[]): string[] {
+  const closed = pulls
+    .filter((each) => each.issue === "main" && each.state === "closed" && each.history.length > 0)
+    .map((each) => each.history[0] ?? "");
+  return [...closed, ...ownOffBranchCommits];
+}
+
+/** The merged pull requests the first cold-read cell credits by title (Manifest.cold_read): 41 of
+ *  the 196, #1101 to #1141, among which neither c-after's merge (#1196) nor c-default's (#1100)
+ *  is. */
+function titleCreditedOf(pulls: readonly Pull[]): number[] {
+  return pulls
+    .filter((each) => each.issue === "main" && each.state === "merged")
+    .slice(100, 141)
+    .map((each) => each.number);
+}
+
 /** Every check of both issues, each issue's in its document's order. */
 function checksOf(): CheckPlan[] {
   const main = (id: string, pass: "yes" | "no" | null, extra: Partial<CheckPlan> = {}) => ({
@@ -246,6 +276,7 @@ function checksOf(): CheckPlan[] {
     main("c-ci", null, { ci: ciRun }),
     main("c-after", null, { when: "after_merge" }),
     main("c-default", null, { when: "default_branch" }),
+    ...offBranchChecks.map((id) => main(id, "no", { when: "default_branch" })),
   ];
   for (let index = 1; index <= 22; index++) {
     checks.push(main(`q-${String(index).padStart(2, "0")}`, "no"));
@@ -363,6 +394,17 @@ export function resultsOf(pulls: readonly Pull[]): PlannedResult[] {
   add("c-after", { commit: pullOf(pulls, own, 1196).merge_commit ?? "", repo: own }, null);
   add("c-default", { commit: pullOf(pulls, own, 1100).merge_commit ?? "", repo: own }, null);
 
+  // The four default_branch checks: 64 passes at the 48 commits off the default branch, a third of
+  // them for each of the first three checks and every third for the fourth.
+  const offBranch = offBranchCommitsOf(pulls).map((commit) => ({ commit, repo: own }));
+  for (const [index, check] of offBranchChecks.entries()) {
+    const at =
+      index < 3
+        ? offBranch.slice(index * 16, index * 16 + 16)
+        : offBranch.filter((_, place) => place % 3 === 0);
+    for (const commit of at) add(check, commit, "other_commit");
+  }
+
   // m-final, of the second issue: a pass at the final head of its last merge, and a pass at the
   // earlier head of the open pull request no envelope announced.
   const finalHead = pullOf(pulls, own, 2003).head;
@@ -464,7 +506,7 @@ export function githubSeedOf(
       },
       check_runs: checkRuns,
       commit_pulls: commitPulls,
-      commits: [mainHead, ...withheld],
+      commits: [mainHead, ...withheld, ...(repo === own ? ownOffBranchCommits : [])],
       contents: "read",
       default_branch: "main",
       installation_id: installations[repo],
@@ -584,6 +626,15 @@ export interface Manifest {
     readonly merged_only_revealing: string;
   };
   readonly cardinality: Cardinality;
+  /** What the cold-read cells read of the main issue (docs/results-many-heads.md, "The cold-read
+   *  cells"). */
+  readonly cold_read: {
+    /** The 48 commits off the default branch the four default_branch checks' results are at. */
+    readonly off_branch_commits: readonly string[];
+    /** The 41 merged pull requests cell 9k credits by title with no whole read's marker, and whose
+     *  branch, links and body the fake then serves naming no issue. */
+    readonly title_credited: readonly number[];
+  };
   /** The history case (historyCaseOf), as the history cells read it. */
   readonly history: HistoryManifest;
 }
@@ -606,6 +657,10 @@ export function manifestOf(
     at_open: pullOf(pulls, own, 401).head,
     cardinality: cardinalityOf(planned),
     checks: checksOf(),
+    cold_read: {
+      off_branch_commits: offBranchCommitsOf(pulls),
+      title_credited: titleCreditedOf(pulls),
+    },
     github_seed: githubSeedOf(pulls, "read", history),
     history: historyManifestOf(history),
     installations,

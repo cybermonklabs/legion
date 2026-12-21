@@ -232,10 +232,12 @@ interface KeyPages {
 
 interface Requests {
   readonly delays_ms: Readonly<Record<string, number>>;
+  readonly every_nth: Readonly<Record<string, { readonly nth: number; readonly ms: number }>>;
   readonly log: readonly {
     readonly route: string;
     readonly delay_ms: number;
     readonly t0: number;
+    readonly t1: number;
   }[];
   readonly peak_in_flight: Readonly<Record<string, number>>;
   readonly rate_limit: {
@@ -599,5 +601,74 @@ test("a history delay holds each history call and no other read, and a route's o
       ["pull", 0],
       ["compare", 0],
     ]);
+  });
+});
+
+test("a latency profile holds each route its own time and each tenth commit-pulls answer longer, counted afresh for each read, keeps each route's peak in flight, and refuses a delay it cannot keep", async () => {
+  await withFakeGithub(async (origin) => {
+    expect((await putFixture(origin, "/__fixture/repos", seed)).status).toBe(200);
+    const profile = {
+      check_runs: 20,
+      commit_pulls: 20,
+      compare: 20,
+      every_nth: { commit_pulls: { ms: 60, nth: 10 } },
+      history: 40,
+      pull: 20,
+      repository: 20,
+    };
+    expect((await putFixture(origin, "/__fixture/delays", profile)).status).toBe(200);
+    const commitPulls = `/repos/acme/widgets/commits/${"9".repeat(40)}/pulls`;
+    // Each answer's status is the fixture's own business; the row reads the delay it was held for.
+    for (const path of [
+      "/repos/acme/widgets/pulls/42",
+      "/repos/acme/widgets/pulls/41",
+      `/repos/acme/widgets/compare/main...${branchEarlier}`,
+      `/repos/acme/widgets/commits/${branchHead}/check-runs`,
+      "/repos/acme/widgets",
+      "/repos/acme/widgets/pulls/42/commits",
+      ...Array.from({ length: 20 }, () => commitPulls),
+    ]) {
+      await (await ask(origin, path)).arrayBuffer();
+    }
+    const profiled = await okJSON<Requests>(origin, "/__fixture/requests");
+    expect(profiled.log.map((entry) => [entry.route, entry.delay_ms])).toEqual([
+      ["pull", 20],
+      ["pull", 40],
+      ["compare", 20],
+      ["check_runs", 20],
+      ["repository", 20],
+      ["pull_commits", 40],
+      ...Array.from({ length: 20 }, (_, index) => ["commit_pulls", index % 10 === 9 ? 60 : 20]),
+    ]);
+    for (const entry of profiled.log) {
+      expect(entry.t1 - entry.t0).toBeGreaterThanOrEqual(entry.delay_ms - 1);
+    }
+    const { every_nth: _slower, ...routes } = profile;
+    expect([profiled.delays_ms, profiled.every_nth]).toEqual([routes, profile.every_nth]);
+
+    // Ten at once after the counts are emptied: one of them is the tenth, and all ten are in flight
+    // together, each held long enough to overlap.
+    const wide = { commit_pulls: 200, every_nth: { commit_pulls: { ms: 400, nth: 10 } } };
+    expect((await putFixture(origin, "/__fixture/delays", wide)).status).toBe(200);
+    expect((await putFixture(origin, "/__fixture/requests", {})).status).toBe(200);
+    const answers = await Promise.all(Array.from({ length: 10 }, () => ask(origin, commitPulls)));
+    await Promise.all(answers.map((answer) => answer.arrayBuffer()));
+    const together = await okJSON<Requests>(origin, "/__fixture/requests");
+    const delays = together.log.map((entry) => entry.delay_ms).sort((a, b) => a - b);
+    expect(delays).toEqual([...Array.from({ length: 9 }, () => 200), 400]);
+    expect(together.peak_in_flight.commit_pulls).toBe(10);
+
+    for (const refused of [
+      [],
+      { commit_pulls: "750" },
+      { commit_pulls: -1 },
+      { every_nth: { commit_pulls: { ms: 60, nth: 1 } } },
+      { every_nth: { commit_pulls: { nth: 10 } } },
+      { every_nth: { commit_pulls: 60 } },
+    ]) {
+      expect((await putFixture(origin, "/__fixture/delays", refused)).status).toBe(400);
+    }
+    const kept = await okJSON<Requests>(origin, "/__fixture/requests");
+    expect([kept.delays_ms, kept.every_nth]).toEqual([{ commit_pulls: 200 }, wide.every_nth]);
   });
 });
