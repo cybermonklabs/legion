@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -160,6 +161,83 @@ func TestARestartWhereNothingVerifiesWritesNoOwnState(t *testing.T) {
 	}
 	if issue := issueOf(t, pool, engine, root.Key); issue.OwnState != record.IssueStateNone || issue.Phase != phase.Implementing {
 		t.Fatalf("after the todo %s stands in %s with own state %q, want implementing with no own state", root.Key, issue.Phase, issue.OwnState)
+	}
+}
+
+// A person's review of the pull request of a reviewer held for the verifying decides nothing. After
+// the request for changes of TestARejectedReviewWhileATaskVerifiesReturnsNoInput, r runs at its
+// review step waiting for the verifying, and a stays passed waiting for it. A second request for
+// changes at r's head stands where r stands, at reviewing, so before the guard it was taken as the
+// round's decision and settled again: the engine's return wrote r's attestation wait over its
+// verifying wait before the hold wrote it back. Now nothing re-attests while a task verifies: the
+// review is no decision of r's round (its row keeps the first decision), and both waits stay. The
+// control is the same two reviews with m's pull request still open: the second is the round's
+// decision, which the probe reads on r's row.
+func TestAPersonsReviewOfAReviewerHeldForTheVerifyingDecidesNothing(t *testing.T) {
+	t.Parallel()
+	for _, merged := range []bool{true, false} {
+		name := "m verifies"
+		if !merged {
+			name = "control: m's pull request still open"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := reviewerBesideA(t, merged)
+			review := func(id string, n int64, body string) {
+				mustTake(t, "the request for changes "+id, applyFactsRaw(t, rig.pool, rig.engine)(id, intake.PullRequestReview{Repo: waitRepo,
+					Number: 45, ID: n, SubmittedAt: stepClock.Add(time.Duration(n) * time.Second), State: "changes_requested",
+					CommitID: "head-r", HeadSHA: "head-r", Author: "maintainer", AuthorCanWrite: true, Body: body}))
+			}
+			decided := func() string {
+				var body string
+				applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+					phases, err := rig.engine.store.Phases(ctx, tx, waitRoot)
+					if err != nil {
+						return err
+					}
+					for _, row := range phases {
+						if row.Role == claim.RoleReviewer && row.StepTask == "r" && row.StepPlace == 1 && row.Decision != nil {
+							body = row.Decision.Body
+						}
+					}
+					return nil
+				})
+				return body
+			}
+			review("r-rejects-a", 1, "A fails its review.")
+			before := tasksOf(t, rig.pool, rig.engine, waitRoot)
+			if merged && (before["r"].StepWait != record.StepWaitVerifying || before["a"].StepWait != record.StepWaitVerifying) {
+				t.Fatalf("after the first request for changes r waits for %q and a for %q, want each held for the verifying",
+					before["r"].StepWait, before["a"].StepWait)
+			}
+			if got := decided(); got != "A fails its review." {
+				t.Fatalf("after the first request for changes r's row holds the decision %q, want the first review's", got)
+			}
+
+			review("r-rejects-a-again", 2, "A fails its review again.")
+			after := tasksOf(t, rig.pool, rig.engine, waitRoot)
+			got := decided()
+			if !merged {
+				if got != "A fails its review again." {
+					t.Fatalf("with nothing verifying r's row holds the decision %q after the second review, want the second review's", got)
+				}
+				return
+			}
+			if got != "A fails its review." {
+				t.Fatalf("while m verifies the second review was taken as r's round's decision (%q): a review of a reviewer held for the verifying decides nothing", got)
+			}
+			for _, id := range []string{"a", "r"} {
+				b, a := before[id], after[id]
+				sameSince := a.StepWaitSince != nil && b.StepWaitSince != nil && a.StepWaitSince.Equal(*b.StepWaitSince)
+				if a.State != b.State || a.StepWait != record.StepWaitVerifying || !sameSince {
+					t.Errorf("task %s after the second review is %s waiting for %q since %v, want it as it was: %s waiting for the verifying since %v",
+						id, a.State, a.StepWait, a.StepWaitSince, b.State, b.StepWaitSince)
+				}
+			}
+			if issue := rig.issue(waitRoot); issue.Phase != phase.Verifying || issue.OwnState != record.IssueVerifying {
+				t.Fatalf("after the second review the issue stands in %s with own state %q, want verifying", issue.Phase, issue.OwnState)
+			}
+		})
 	}
 }
 
