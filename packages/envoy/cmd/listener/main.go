@@ -1489,8 +1489,8 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 var processStart = time.Now()
 
 // main runs the listener, whose start on NATS waits out a refusal of its credential for up to
-// listenerCredentialWait (newNATSStart, Phase 5; TestTheListenerStartEndsAtTheCredentialBound
-// reads its start in the source).
+// listenerCredentialWait (newNATSStart, Phase 5;
+// TestTheProductionStartWaitsTheBoundAndNoOtherCallerWaits reads its start in the source).
 func main() {
 	instance, err := listenerInstance()
 	if err != nil {

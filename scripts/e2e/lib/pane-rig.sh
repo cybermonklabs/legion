@@ -519,7 +519,7 @@ pane_rig_launch_daemon() {
   local command
   pane_rig_daemon_environment
   command="exec python3 $(printf '%q' "$root/scripts/e2e/lib/held-port.py") exec"
-  command+=" --from $(printf '%q' "$work/daemon_keeper.sock") --fd-env LEGION_LISTEN_FD"
+  command+=" --from $(printf '%q' "${rig_keeper_socket[daemon_keeper]}") --fd-env LEGION_LISTEN_FD"
   command+=" --env TMUX_TMPDIR=$(printf '%q' "$tmux_tmpdir") --"
   command+=" $(printf '%q' "$legion") start --config $(printf '%q' "$work/legion.yaml")"
   command+=" >>$(printf '%q' "$evidence/logs/daemon.log") 2>&1"

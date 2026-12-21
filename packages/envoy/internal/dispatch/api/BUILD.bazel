@@ -1,5 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "NO_DATABASE")  # keep
 
 # gazelle:build_tags basebuild
@@ -186,6 +187,7 @@ go_library(
         "live_subscriptions.go",
         "maintenance.go",
         "markdown_round_trip.go",
+        "me_inbox.go",
         "meaning_vectors_fill.go",
         "meaning_vectors_indexes.go",
         "merge_bot.go",
@@ -684,6 +686,7 @@ go_library(
         "route_api_v2_me_definitions+get.go",
         "route_api_v2_me_github-account+delete.go",
         "route_api_v2_me_github-account+get.go",
+        "route_api_v2_me_inbox+get.go",
         "route_api_v2_me_marks+get.go",
         "route_api_v2_me_marks+patch.go",
         "route_api_v2_me_marks_{kind}_{id}+get.go",
@@ -849,6 +852,7 @@ go_library(
         "//packages/envoy/agentloop",
         "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -892,6 +896,8 @@ go_library(
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/inbox",
+        "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/issuelist",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
@@ -994,6 +1000,7 @@ CORPUS_MEASUREMENTS = [
     "TestCaptureSearchTaskOriginBaseline",
     "TestDismissedScaleHoldsTheInboxsReads",
     "TestExpertPressRoutesOnSeededCorpus",
+    "TestMeInboxNoSlowerOnSeededCorpus",
     "TestNearCopyRefusalReplay",
     "TestRelatedCheckLatencyOnRecallCorpus",
     "TestRelatedRecallOnDuplicates",
@@ -1126,6 +1133,7 @@ go_test(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/goingtest",
@@ -1204,6 +1212,8 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/inbox",
+        "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legiontest",
@@ -1511,8 +1521,9 @@ go_test_part(
 )
 
 # The walks of the list of terms (NORACE_COUNTED) on the plain binary (shared) and api_test's
-# Postgres: each builds a counted test binary with the declared go and module proxy
-# (spec_form_terms_counted_test.go) in the tree of the module's files (source_tree).
+# Postgres: each builds a counted test binary of this package with the declared go and module proxy
+# (spec_form_terms_counted_test.go) in the tree of the files declared here (source_tree): the
+# sources of the plain test and of every package of this repository it imports (counted_go_srcs).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -1521,7 +1532,7 @@ go_test_part(
         "-test.run",
         anchored(NORACE_COUNTED),
     ],
-    data = ["//packages/envoy:tree"],
+    data = [":counted_go_srcs"],
     deadline = 480,
     shared = True,
     # The in-test `go test -c` of the package compiles beside the walks (spec_form_terms_counted_test.go).
@@ -1530,6 +1541,15 @@ go_test_part(
         "go",
         "source_tree",
     ],
+)
+
+# What api_norace_counted_test's `go test -c` of this package compiles: the plain test's sources
+# and those of every package of this repository they import (bazel/go/srcs.bzl).
+# keep
+go_srcs(
+    name = "counted_go_srcs",
+    testonly = True,
+    deps = [":api_norace_test"],
 )
 
 # The mention sender's claim model and its SQL rules, in //go:build !race files, alone on a runner,

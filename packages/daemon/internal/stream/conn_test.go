@@ -106,7 +106,7 @@ func TestPromptReturnsATransportErrorWhenTheConnectionClosesFirst(t *testing.T) 
 		t.Fatalf("Prompt = %v, want ErrClosed", err)
 	}
 	// And after the close, at once, with nothing written.
-	if event := h.next(); event != (Closed{Claim: testClaim}) {
+	if event := h.next(); event != (Closed{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want Closed", event)
 	}
 	if _, err := conn.Prompt(context.Background(), "delivery-2", "again"); !isClosed(err) {
@@ -341,7 +341,7 @@ func TestEventsCarryTheTurnInWireOrderAndNoAck(t *testing.T) {
 		ToolStep{Claim: testClaim, Tool: "bash", CallID: "toolu_turn1_0",
 			ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: conn.Sequence()},
 		TurnEnd{Claim: testClaim},
-		Closed{Claim: testClaim},
+		Closed{Claim: testClaim, Generation: testGeneration},
 	}
 	var got []Event
 	for range want {
@@ -369,7 +369,7 @@ func TestAToolStepEventRecordsACallsEndAndAnUnmodelledFrameIsDropped(t *testing.
 	if got := h.next(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("event = %#v, want %#v", got, want)
 	}
-	if got := h.next(); got != (Closed{Claim: testClaim}) {
+	if got := h.next(); got != (Closed{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event after the unmodelled frame = %#v, want the close: that frame is no event", got)
 	}
 	if rest := h.stop(); len(rest) != 0 {
@@ -393,7 +393,7 @@ func TestAMessageEndNamesTheModelThatAnswered(t *testing.T) {
 	if got := h.next(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("event = %#v, want %#v: the user's and the synthetic message name no model that answered", got, want)
 	}
-	if got := h.next(); got != (Closed{Claim: testClaim}) {
+	if got := h.next(); got != (Closed{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event after the answer = %#v, want the close", got)
 	}
 	if rest := h.stop(); len(rest) != 0 {
@@ -419,7 +419,7 @@ func TestAMessageEndNamingAModelNoStoreTakesAnswersWithNoModel(t *testing.T) {
 		Answered{Claim: testClaim, Generation: testGeneration},
 		Answered{Claim: testClaim, Generation: testGeneration},
 		Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration},
-		Closed{Claim: testClaim},
+		Closed{Claim: testClaim, Generation: testGeneration},
 	} {
 		if got := h.next(); !reflect.DeepEqual(got, want) {
 			t.Fatalf("event = %#v, want %#v: a model or a provider holding U+0000 answers with no model", got, want)
@@ -451,7 +451,7 @@ func TestAWorkersExtensionErrorIsLogged(t *testing.T) {
 	p.expect(shimwire.TypeHelloAck)
 	p.send(shimwire.Raw{Type: "extension_error", JSON: json.RawMessage(`{"type":"extension_error","extensionPath":"/opt/legion/pi-legion/dist/legion.js","event":"session_start","error":"LEGION_DAEMON_URL is required for Legion"}`)})
 	p.conn.Close()
-	for _, want := range []Event{Hello{Claim: testClaim, Generation: testGeneration}, Closed{Claim: testClaim}} {
+	for _, want := range []Event{Hello{Claim: testClaim, Generation: testGeneration}, Closed{Claim: testClaim, Generation: testGeneration}} {
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
 		}
@@ -646,7 +646,7 @@ func TestALateRefusalIsOneEventCarryingTheDeliveryID(t *testing.T) {
 		TurnStart{Claim: testClaim},
 		LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "Agent is busy", Outcome: runtime.OutcomeUnrecognised,
 			ConnSequence: conn.Sequence(), Request: frame.ID},
-		Closed{Claim: testClaim},
+		Closed{Claim: testClaim, Generation: testGeneration},
 	}
 	var got []Event
 	for range want {
@@ -665,6 +665,53 @@ func TestALateRefusalIsOneEventCarryingTheDeliveryID(t *testing.T) {
 		!strings.HasPrefix(logs[1], "worker-stream: the agent refused a prompt with no machine-readable code") ||
 		!strings.HasPrefix(logs[2], "worker-stream: refusal for a prompt request this connection is not waiting on") {
 		t.Fatalf("logs = %q, want the late refusal, that it carried no code, and then the unattributable repeat", logs)
+	}
+}
+
+// A prompt whose wait ran out before any answer came may still be answered: OMP took it late and
+// refused it. That refusal is the prompt's own answer, and says it ran no turn, so it is one event
+// naming the delivery and marked unanswered; a repeat of it is no longer late for anything. A late
+// success for such a prompt is no event either, since the turn it starts is read from the turn's
+// own frames.
+func TestARefusalOfAPromptWhoseWaitRanOutIsOneUnansweredEvent(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		success bool
+	}{
+		{name: "the prompt is refused late", success: false},
+		{name: "the prompt is acknowledged late", success: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := startListener(t, harnessOptions{rpcTimeout: 300 * time.Millisecond})
+			p := h.connect(testToken)
+			frame, result := h.prompt(p, "delivery-1", "verify #41")
+			if err := awaitResult(t, result); !errors.Is(err, runtime.ErrPromptUnanswered) {
+				t.Fatalf("Prompt with no answer within its wait = %v, want runtime.ErrPromptUnanswered", err)
+			}
+			conn := h.conn()
+			answer := shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: test.success}
+			if !test.success {
+				answer.Error = "Agent is busy"
+			}
+			p.send(answer)
+			p.send(answer)
+			p.conn.Close()
+			want := []Event{Closed{Claim: testClaim}}
+			if !test.success {
+				want = append([]Event{LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "Agent is busy",
+					Outcome: runtime.OutcomeUnrecognised, Unanswered: true, ConnSequence: conn.Sequence(), Request: frame.ID}}, want...)
+			}
+			var got []Event
+			for range want {
+				got = append(got, h.next())
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("events = %#v, want %#v", got, want)
+			}
+			if rest := h.stop(); len(rest) != 0 {
+				t.Fatalf("further events = %#v, want none", rest)
+			}
+		})
 	}
 }
 
@@ -711,7 +758,7 @@ func TestARefusalForNoAcknowledgedPromptEmitsNothingAndLogsOnce(t *testing.T) {
 			p, id := test.drive(h, h.connect(testToken))
 			p.send(refusal(id))
 			p.conn.Close()
-			if event := h.next(); event != (Closed{Claim: testClaim}) {
+			if event := h.next(); event != (Closed{Claim: testClaim, Generation: testGeneration}) {
 				t.Fatalf("event = %#v, want only Closed", event)
 			}
 			logs := h.logs.Lines()
@@ -736,7 +783,7 @@ func TestARefusalReplayedOnAReplacementConnectionNamesItsDelivery(t *testing.T) 
 	}
 	first := h.conn()
 	p.conn.Close()
-	if event := h.next(); event != (Closed{Claim: testClaim}) {
+	if event := h.next(); event != (Closed{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want Closed", event)
 	}
 	replacement := h.connect(testToken)
@@ -746,7 +793,7 @@ func TestARefusalReplayedOnAReplacementConnectionNamesItsDelivery(t *testing.T) 
 	want := []Event{
 		LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "Agent is busy", Outcome: runtime.OutcomeUnrecognised,
 			Replayed: true, ConnSequence: replaced.Sequence(), Request: frame.ID},
-		Closed{Claim: testClaim},
+		Closed{Claim: testClaim, Generation: testGeneration},
 	}
 	var got []Event
 	for range want {
@@ -940,7 +987,7 @@ func TestShutdownWritesTheFrame(t *testing.T) {
 	}
 	p.expect(shimwire.TypeShutdown)
 	p.conn.Close()
-	if event := h.next(); event != (Closed{Claim: testClaim}) {
+	if event := h.next(); event != (Closed{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want Closed", event)
 	}
 	if err := conn.Shutdown(context.Background()); !isClosed(err) {
@@ -1951,7 +1998,7 @@ func TestTheCannotReadAnswerBelongsToItsConnection(t *testing.T) {
 		t.Fatalf("the first connection's read = %v, want runtime.ErrShimCannotReadWorkspace", err)
 	}
 	first.conn.Close()
-	if event := h.next(); event != (Closed{Claim: testClaim}) {
+	if event := h.next(); event != (Closed{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want Closed", event)
 	}
 
@@ -1981,7 +2028,6 @@ func TestTheFrameDecidesNotTheText(t *testing.T) {
 		answer     func(id string) shimwire.Frame
 		cannotRead bool
 	}{
-		{"a response frame with Oh My Pi's words", func(id string) shimwire.Frame { return olderShimRefusal(id) }, true},
 		{"a result frame with Oh My Pi's words", func(id string) shimwire.Frame {
 			return shimwire.WorkspaceWorkResult{ID: id, OK: false, Error: "Unknown command: workspace-work"}
 		}, false},
@@ -2155,7 +2201,7 @@ func TestAFinalTotalsFrameIsAnEventOfItsLaunch(t *testing.T) {
 	p.conn.Close()
 	for _, want := range []Event{
 		FinalTotals{Claim: testClaim, Generation: testGeneration, Totals: someTotals()},
-		Closed{Claim: testClaim},
+		Closed{Claim: testClaim, Generation: testGeneration},
 	} {
 		if got := h.next(); !reflect.DeepEqual(got, want) {
 			t.Fatalf("event = %#v, want %#v", got, want)
@@ -2222,7 +2268,7 @@ func pipeConn(t *testing.T, rpcTimeout time.Duration) (*Conn, net.Conn) {
 		shimEnd.Close()
 		events.close()
 	})
-	conn := newConn(daemonEnd, testClaim, rpcTimeout, slog.New(&logRecorder{}), events)
+	conn := newConn(daemonEnd, testClaim, testGeneration, rpcTimeout, slog.New(&logRecorder{}), events)
 	conn.modelTotals = true
 	return conn, shimEnd
 }

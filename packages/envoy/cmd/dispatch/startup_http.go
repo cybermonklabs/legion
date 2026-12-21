@@ -271,7 +271,8 @@ func (state *startupState) serve() {
 	// (pglisten.Hub.Wake).
 	embeddingStopped := state.startEmbeddingQueue()
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
-	// loops, whose goroutines prepareServer started, begin, and search upkeep starts. Search
+	// loops, whose goroutines prepareServer started, begin, as does the search items refresh once
+	// the search items fill before it is done (startStoreLoops), and search upkeep starts. Search
 	// upkeep's and the embedding queue's releases of their holds as the process stops are bounded
 	// like the keyword fill's (boot.SearchFillReleaseTimeout), which only a test process shortens.
 	close(serving)

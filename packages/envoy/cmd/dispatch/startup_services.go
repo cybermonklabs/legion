@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -156,6 +157,11 @@ func (startup *startupState) configureRuntime() {
 	// Per-process worker.
 	go receipts.Run(ctx)
 
+	// The answers reads this process serves, each timed from the moment it enters the route's
+	// handler chain, as its access-log line times it: the API records them, and the search items
+	// refresh (api.RunSearchItemsRefresh, in startStoreLoops) pauses on them, so they share this one
+	// Latency.
+	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
 		WebDistDir:     webDistDir,
@@ -180,6 +186,7 @@ func (startup *startupState) configureRuntime() {
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
+		AnswersLatency: answersLatency,
 	}
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
 	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps
@@ -229,9 +236,11 @@ func (startup *startupState) configureRuntime() {
 	}
 	startup.embedder = embedder
 	startup.gitHubCalls = gitHubCalls
+	startup.answersLatency = answersLatency
 	// serving is closed once this process serves (serve, once the registry of live server processes
-	// admits it). The keyword fill takes nothing and writes nothing before it, so it is made here,
-	// before prepareServer starts the fill.
+	// admits it). The keyword fill and the search items refresh take nothing and write nothing
+	// before it, and the refresh pauses on answersLatency, which a process that does not serve times
+	// no answers read into, so it is made here, before startStoreLoops and prepareServer start them.
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.met = met
@@ -256,6 +265,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.Settle = boot.SettleDelay
 	built.MarkWait = boot.MarkWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
+	built.RoomQueryDeadline = boot.RoomQueryDeadline
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections

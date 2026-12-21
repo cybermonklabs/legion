@@ -54,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -347,6 +348,12 @@ type Deps struct {
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
+	// AnswersLatency times each answers read this process serves, GET
+	// /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike
+	// (sessionAnswersRoute, sessionAnswersV2Route), from the moment it enters the route's handler
+	// chain, as the access-log line times it (routeHandler), for the search items refresh's pause,
+	// which shares it (RunSearchItemsRefresh); nil times none.
+	AnswersLatency *sessionanswers.Latency
 	// DashboardEntry is the entry chunk (`/assets/index-*.js`) of the dashboard build this process
 	// serves, "" when it serves none; GET /api/v1/dashboard/builds answers it as serving, and GET
 	// /api/v2/dashboard-builds marks the build whose entry it is as serving.
@@ -386,14 +393,15 @@ type Deps struct {
 	// test-hook call's timeout and its poll (testHookFanout.call), the moment each agent-state
 	// cutoff is judged against (parseAgentStateCutoff refuses a cutoff that stands more than
 	// agentStateCutoffSkew ahead of this clock's reading) and the time each access-log line records
-	// (accesslog.HandlerOn). A test that hands the server a fake standing at another moment than the
-	// wall clock therefore sends its marks from that fake. This clock also runs the keyed run bound
-	// (IdempotencyRunLimit), the claim, settlement and release bookkeeping bounds (claimRequestKey,
-	// settleRequestKey, releaseRequestKey), the ticker for lease renewals (keyedLeaseRenewal,
-	// renewRequestKeyLease), and the slow-write hook's delay (waitSlowWrite). It runs the related-item
-	// check's meaning deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace),
-	// its record and retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on
-	// embedQuery (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
+	// (accesslog.HandlerOn), which a test hands AnswersLatency's clock too. A test that hands the
+	// server a fake standing at another moment than the wall clock therefore sends its marks from
+	// that fake. This clock also runs the keyed run bound (IdempotencyRunLimit), the claim,
+	// settlement and release bookkeeping bounds (claimRequestKey, settleRequestKey,
+	// releaseRequestKey), the ticker for lease renewals (keyedLeaseRenewal, renewRequestKeyLease),
+	// and the slow-write hook's delay (waitSlowWrite). It runs the related-item check's meaning
+	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record
+	// and retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
+	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
 	// /api/v2/deploys) judge a deploy's deployed_at, and stamp a deploy that names none, at
@@ -583,6 +591,9 @@ type DepsInput struct {
 	CheckStatesCurrentHeadExpiry bool
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
+	// AnswersLatency times the answers reads for the search items refresh's pause; see
+	// Deps.AnswersLatency.
+	AnswersLatency *sessionanswers.Latency
 	// DashboardEntry is this process's dashboard entry chunk; see Deps.DashboardEntry.
 	DashboardEntry string
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
@@ -725,6 +736,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		OutboxPublishes:          input.OutboxPublishes,
 		CIRecords:                input.CIRecords,
 		Metrics:                  input.Metrics,
+		AnswersLatency:           input.AnswersLatency,
 		DashboardEntry:           input.DashboardEntry,
 		BuildCommit:              input.BuildCommit,
 		QuestionMapETagKeys:      input.QuestionMapETagKeys,
@@ -1297,10 +1309,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// (linkSuccessor), which answers nothing itself, so it records what every layer
 	// answered - a keyed replay, a refused login, an early answer the drain held - and the
 	// caller the first of them resolved. Compression sits just inside it, with nothing between
-	// them but the conditional-read layer below, so every one of those answers is compressed for a
-	// caller that takes gzip and the line counts the bytes that went on the wire. The two
-	// websockets register mounts beside the table carry no compressed answer: the upgrade is not a
-	// body, and the frames after it are the socket's
+	// them but the conditional-read layer and the answers read's timing below, so every one of
+	// those answers is compressed for a caller that takes gzip and the line counts the bytes that
+	// went on the wire. The two websockets register mounts beside the table carry no compressed
+	// answer: the upgrade is not a body, and the frames after it are the socket's
 	// (compressAnswers). The route and its version are put on the request before any of them, so
 	// every layer that refuses answers for the version, and the code behind reads the route rather
 	// than the path (withMountedRoute).
@@ -1312,6 +1324,13 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// line, so the line records the 304 a reader holding that tag is answered
 		// (conditional_reads.go).
 		served = tagAnswers(served)
+	}
+	if name := route.Method + " " + route.Pattern; (name == sessionAnswersRoute || name == sessionAnswersV2Route) && s.deps.AnswersLatency != nil {
+		// Just inside the access-log line, so the time of an answers read the search items
+		// refresh pauses on is the time the line records for it, every layer of the chain
+		// included. The line is timed on the server's clock, which a test hands the Latency too,
+		// so the two read one clock.
+		served = timedAnswersReads(s.deps.AnswersLatency, served)
 	}
 	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Logger)
 	if route.Version == apiV1 {
@@ -2489,7 +2508,10 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 			next(w, r)
 			return
 		}
-		if queryDecoded {
+		// A decoded row's decoder refuses a key its query does not declare, as_of among them, so
+		// the gate reads as_of only where the row answers it and its query declares it
+		// (asOfQuery): GET /api/v2/me/inbox (v2AsOf).
+		if queryDecoded && !answers {
 			next(w, r)
 			return
 		}

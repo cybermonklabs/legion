@@ -396,7 +396,10 @@ exports_files(
     [
         ".gitattributes",
     ],
-    visibility = ["//tools/quality/internal/census:__pkg__"],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//tools/quality/internal/census:__pkg__",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -422,6 +425,7 @@ exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
+        ".github/ci-tools/ci-tools.Dockerfile",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
@@ -843,6 +847,7 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:all_files",
         "//packages/envoy/cmd/natstail:all_files",
         "//packages/envoy/cmd/spec-check:all_files",
+        "//packages/envoy/commitid:all_files",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/consumernames/pgstore:all_files",
         "//packages/envoy/deploy/scripts:all_files",
@@ -1045,6 +1050,8 @@ filegroup(
         "//packages/envoy/internal/dispatch/hnswfreeze/freezetest:all_files",
         "//packages/envoy/internal/dispatch/horizontest:all_files",
         "//packages/envoy/internal/dispatch/identity:all_files",
+        "//packages/envoy/internal/dispatch/inbox:all_files",
+        "//packages/envoy/internal/dispatch/inbox/inboxsql:all_files",
         "//packages/envoy/internal/dispatch/issuelist:all_files",
         "//packages/envoy/internal/dispatch/issuerecords:all_files",
         "//packages/envoy/internal/dispatch/itemblocks:all_files",
@@ -1164,6 +1171,7 @@ filegroup(
         "//packages/envoy/internal/integration:all_files",
         "//packages/envoy/internal/kvchunk:all_files",
         "//packages/envoy/internal/kvchunk/kvchunktest:all_files",
+        "//packages/envoy/internal/kvpublish:all_files",
         "//packages/envoy/internal/kvwatch:all_files",
         "//packages/envoy/internal/kvwatch/kvwatchtest:all_files",
         "//packages/envoy/internal/legionagents:all_files",
@@ -1293,6 +1301,7 @@ filegroup(
         "//packages/envoy/internal/wirecheck:all_files",
         "//packages/envoy/legiontasks:all_files",
         "//packages/envoy/listenerwire:all_files",
+        "//packages/envoy/listenerwire/native:all_files",
         "//packages/envoy/listenfd:all_files",
         "//packages/envoy/loadtest:all_files",
         "//packages/envoy/loadtest/browsertype:all_files",
@@ -1304,6 +1313,7 @@ filegroup(
         "//packages/envoy/mergegroupcancel/mergegroupcanceltest:all_files",
         "//packages/envoy/migrationid:all_files",
         "//packages/envoy/modelreplay:all_files",
+        "//packages/envoy/modelreplay/deliverypromise:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",
         "//packages/envoy/natsconn:all_files",
         "//packages/envoy/natscred:all_files",
@@ -1314,6 +1324,8 @@ filegroup(
         "//packages/envoy/oplimit:all_files",
         "//packages/envoy/pgdsn:all_files",
         "//packages/envoy/poolguard:all_files",
+        "//packages/envoy/positions:all_files",
+        "//packages/envoy/presence:all_files",
         "//packages/envoy/programfile:all_files",
         "//packages/envoy/rolegeneration:all_files",
         "//packages/envoy/rolegeneration/rolegenerationtest:all_files",

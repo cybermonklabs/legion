@@ -123,6 +123,10 @@ func (releaseOnlyStore) ClaimByBootTokenHash(context.Context, []byte) (supervise
 	return supervise.Claim{}, false, nil
 }
 
+func (releaseOnlyStore) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
+	return supervise.Claim{}, 0, false, nil
+}
+
 func (s releaseOnlyStore) ReleaseHolds(context.Context, supervise.Claim, []supervise.Hold) ([]supervise.Hold, error) {
 	return nil, s.err
 }

@@ -167,6 +167,15 @@ func (r *stateGoldenRig) stamped(t *testing.T, live time.Time) time.Time {
 	return time.Time{}
 }
 
+func (r *stateGoldenRig) fixedKey(t *testing.T, key string) string {
+	t.Helper()
+	id, createdAt, ok := record.ParseOutboxKey(key)
+	if !ok || createdAt.IsZero() {
+		t.Fatalf("a state message went out under %q, which names no row and its created_at", key)
+	}
+	return record.OutboxPublishKey(id, r.stamped(t, createdAt))
+}
+
 // onFixedClock is a time the state serves, put on the fixed clock: nil where the state serves none,
 // the time itself where it is the instant of a step, since every time the rig hands a write is its
 // clock's instant (now), and otherwise the fixed instant of a time the database stamped (stamped),
@@ -286,7 +295,7 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 		decodeState(t, publish.topic, publish.message, publish.key, encoded)
 		step.Messages = append(step.Messages, listenerEnvelope{
 			EventID: stateGoldenID("event", message.FirstSeq), Source: "agent", SourceEventID: stateGoldenID("source event", message.FirstSeq),
-			Topic: publish.topic, DedupeKey: publish.key, IssuedAt: at.UnixMilli(), PayloadSummary: publish.message,
+			Topic: publish.topic, DedupeKey: r.fixedKey(t, publish.key), IssuedAt: at.UnixMilli(), PayloadSummary: publish.message,
 			Payload: string(encoded), TraceID: stateGoldenID("trace", message.FirstSeq),
 		})
 	}

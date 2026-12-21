@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Search finds a part of a name joined by dots or colons. Postgres reads
+  `R:DS-wq-queue.slub-flushwq-fallible.1` as `r`, the host `ds-wq-queue.slub`, `flushwq-fallible`
+  and `1`, and keeps `BankSourceCases.single`, `node.js` and a URL's path whole, so
+  `"slub-flushwq-fallible.1"`, `BankSourceCases` or a CI run's id never found the item that wrote
+  them. The search table now adds, beside each run that holds a letter and a dot or a colon
+  between two letters or digits, the run's words with its punctuation read as spaces, in the text
+  the BM25 indexes read and in the vector the conditions and the count read. The run stays, so a
+  query that writes it whole matches as before, and a file name in a path stays one word beside
+  its parts. The rows stored before this release are written again by the search items refresh;
+  where this release also carries the slash words, one refresh pass writes both.
+time: 2026-12-17T14:52:06Z
+custom:
+  Issue: search-dotted-words

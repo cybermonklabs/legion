@@ -192,6 +192,9 @@ func dispatchTriggers() []triggerListing {
 		add(table, table+"_search_items_queue", table+"_search_items_queue", "keyword")
 	}
 	add("document_search", "document_search_items_queue", "document_search_items_queue", "keyword")
+	// The search table's words (20261221014431_search_items_slash_words): each row inserted into
+	// search_items takes the words of its slash-joined and dotted tokens.
+	add("search_items", "search_items_words", "search_items_add_words", "keyword")
 	for _, table := range []string{"delivery_pull_requests", "delivery_runs", "delivery_run_jobs", "delivery_session_groups", "delivery_settings"} {
 		add(table, table+"_changed", table+"_changed", "delivery")
 	}
@@ -212,6 +215,19 @@ func dispatchTriggers() []triggerListing {
 	// The meaning vector fill's progress time (migration 20261221001222): it sets progress_at on the
 	// fill's own row and writes no upkeep input.
 	add("meaning_vectors_fill", "meaning_vectors_fill_progress", "meaning_vectors_fill_progress", "meaning vectors")
+	// The kept backlink counts (migrations 20261221015400 to 20261221015412): each write of a table
+	// a backlink count reads marks the counts refs.KeptCounts folds, and the guards keep the count
+	// tables to their writers. None writes an upkeep input.
+	for _, table := range []string{"backlink_marks", "backlink_pending", "backlink_counts", "backlink_count_epochs"} {
+		add(table, table+"_guard", "backlink_counts_guard", "backlink counts")
+	}
+	add("backlink_count_epochs", "backlink_count_epochs_rise", "backlink_count_epochs_rise", "backlink counts")
+	for _, table := range []string{"artifacts", "ask_block_refs", "ask_blocks", "block_refs", "comment_block_refs", "comment_blocks", "document_blocks", "graph_nodes", "graph_tuples", "message_block_refs", "message_blocks", "refs"} {
+		for _, event := range []string{"insert", "update", "delete"} {
+			add(table, "backlink_mark_"+table+"_"+event, "backlink_mark_"+table, "backlink counts")
+		}
+		add(table, "backlink_mark_"+table+"_truncate", "backlink_mark_truncate", "backlink counts")
+	}
 	// The check states owed (migrations 20261206090017 to 20261206090024 and 20261216210824).
 	add("check_results", "check_states_owe_check_results", "check_states_owe_result", "check states")
 	add("check_result_retractions", "check_states_owe_check_result_retractions", "check_states_owe_retraction", "check states")

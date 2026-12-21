@@ -15,7 +15,7 @@ With a long test name and a socket under it, or under a directory made from it (
   only when that passes the system's limit (`maxSocketPath`: 107 bytes on Linux, 103 on macOS and on every other system), or `TMPDIR` holds no directory at all, does it fall back to `/tmp`, and it says so with `t.Logf` when it does.
   `Without` and `WithoutAccepting` choose paths that omit characters their tools cannot take.
   [A test names its temporary paths as its tool reads them](a-test-names-its-temporary-paths-as-its-tool-reads-them.md) describes when to use them.
-  Each module's `internal/testtmp` keeps a test that fails a new `os.TempDir()`, or a new `os.MkdirTemp` whose first argument is a string literal naming a directory, anywhere in that module's tests.
+  `packages/envoy/internal/testtmp` keeps a test that fails a new `os.TempDir()`, or a new `os.MkdirTemp` whose first argument is a string literal naming a directory, anywhere in the envoy module's tests.
   It reads no other shape: a directory named by a variable or a constant, or an `os.CreateTemp`, is left to review.
 
 - Two kinds of site keep a directory of their own on purpose.
