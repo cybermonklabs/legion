@@ -13,8 +13,9 @@ and check-pr-text.sh over the text).
 
 The term list, PRIVATE_NAME_TERMS, is a secret, and a pull request could print any secret a job it can change reads.
 On `pull_request`, `pull_request_review` and `merge_group` GitHub runs the pull request's own workflow files, and a push or a dispatched run of any branch runs that branch's, so no job a pull request can change holds a secret, and every other job reads one only from a GitHub Environment that admits main alone.
-The graph-selected private-name test, docs-site.yaml's build job and both pr-title jobs run the check public-only (PRIVATE_NAME_PUBLIC_ONLY=yes):
+ci.yaml's private-names job, the graph-selected Bazel tests that run the check (over the tree, the built site, and the packed Claude Code plugin's dist/ and legion/, less the community skills it bundles), docs-site.yaml's build job, both pr-title jobs and ci-proof-reader.yaml's read job (through `ci-test-results proof`, over a window reading's printed lines before it publishes them) run the check public-only (PRIVATE_NAME_PUBLIC_ONLY=yes):
 the rules the script spells, on every event, with no list.
+Such a run's stdout says, beside its verdict, that the list was not checked, names the jobs that check it and what each reads (this workflow, the head and text of a same-repository pull request; docs-pages.yaml's site_names job, the built site; the names jobs of the release workflows, each release's changelog entries and, in pi_envoy_names and pi_legion_names, the whole packed pi-envoy and pi-legion packages and, in claude_envoy_names, the packed Claude Code plugin's dist/ and legion/, less the community skills it bundles, and the whole packed Codex plugin) and gives the command that checks it by hand with public-only off, `agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no .github/scripts/check-private-names.sh [path...]`: a public-only pass is no pass of the list.
 
 This workflow is where the list meets a pull request.
 GitHub takes its file, and every file it runs, from main: the trigger is `pull_request_target`.
