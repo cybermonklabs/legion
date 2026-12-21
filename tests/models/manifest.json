@@ -291,6 +291,18 @@
           "violates": "NoStartAfterNewerReconcile"
         },
         {
+          "name": "start-despite-refused-write",
+          "patch": "tests/models/agentsession/faults/start-despite-refused-write.patch",
+          "violates": "NoSecondStart",
+          "tests": ["staleRunStartsNothingTest"]
+        },
+        {
+          "name": "start-without-log-refusals",
+          "patch": "tests/models/agentsession/faults/start-without-log-refusals.patch",
+          "violates": "NoSecondStart",
+          "tests": ["runAfterResultRefusedTest"]
+        },
+        {
           "name": "reconcile-during-run",
           "patch": "tests/models/agentsession/faults/reconcile-during-run.patch",
           "violates": "NoStartAfterNewerReconcile"

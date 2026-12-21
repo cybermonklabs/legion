@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -38,6 +39,8 @@ var (
 	fetch       = regexp.MustCompile(`(?m)^\s*(?:Fetching (Rust evaluator)|Downloading (Apalache))\b`)
 	quintFailed = regexp.MustCompile(`(?m)^\s*[1-9][0-9]* failed\s*$`)
 	quintPassed = regexp.MustCompile(`(?m)^\s*[1-9][0-9]* passing \([0-9]+ms\)`)
+	// quintTestFailure is a failed run's line in quint test's summary: `1) name failed after ...`.
+	quintTestFailure = regexp.MustCompile(`(?m)^\s*[1-9][0-9]*\) (` + manifest.Ident + `) failed after `)
 )
 
 // Fetched names the tool a Quint command tried to download, or "" when it fetched none.
@@ -96,4 +99,26 @@ func QuintTest(out checker.Output) Verdict {
 		return Verdict{Status: Pass, Detail: "Quint tests passed"}
 	}
 	return Unavailable(out, "Quint reported no completed tests")
+}
+
+// TestFault reads quint test on a fault's patched model, run for its named tests: the fault is
+// caught when one of them failed, and escaped when the run passed.
+func TestFault(out checker.Output, tests []string) Verdict {
+	v := QuintTest(out)
+	switch v.Status {
+	case Pass:
+		return Verdict{Status: Fail, Detail: "fault escaped: " + strings.Join(tests, ", ") + " passed"}
+	case Fail:
+		var failed []string
+		for _, m := range quintTestFailure.FindAllStringSubmatch(manifest.NormalizeLines(out.Text), -1) {
+			if slices.Contains(tests, m[1]) && !slices.Contains(failed, m[1]) {
+				failed = append(failed, m[1])
+			}
+		}
+		if len(failed) == 0 {
+			return Verdict{Status: NoResult, Detail: "Quint tests failed, but none of " + strings.Join(tests, ", "), Trace: out.Text}
+		}
+		return Verdict{Status: Pass, Detail: "caught: " + strings.Join(failed, ", ") + " failed", Trace: out.Text}
+	}
+	return v
 }

@@ -140,8 +140,29 @@ type GoTest struct {
 	Parallel                         int
 }
 
-// Timeout, when set, replaces the fault kind's TLC bound for this fault's run.
-type Fault struct{ Name, Patch, Violates, Stage, Timeout string }
+// Timeout, when set, replaces the fault kind's TLC bound for this fault's run. Tests, when set,
+// names Quint runs of quint.tests: the fault is then checked in the test stage, and caught when one
+// of them fails on the patched model.
+type Fault struct {
+	Name, Patch, Violates, Stage, Timeout string
+	Tests                                 []string
+}
+
+// InTest reports whether the test stage checks f, by its named scripted runs, in place of a search.
+func (f Fault) InTest() bool { return len(f.Tests) != 0 }
+
+// TestStageFaults are the faults with tests that m's test stage runs at depth: those whose
+// property m selects and checks there. In a CI leg, m selects only the properties the leg decides.
+func (m Model) TestStageFaults(depth string) []Fault {
+	var faults []Fault
+	for _, f := range m.Faults {
+		if f.InTest() && slices.ContainsFunc(m.Properties, func(p Property) bool { return p.Name == f.Violates && p.ChecksAt(depth) }) {
+			faults = append(faults, f)
+		}
+	}
+	return faults
+}
+
 type Input struct {
 	Path, Depth, Use, Family, Timeout string
 	Generate                          []string
@@ -224,7 +245,7 @@ func (m Manifest) Models() []Model {
 				return in
 			}),
 			Faults: array(o, "faults", func(t object) Fault {
-				return Fault{Name: t.text("name"), Patch: t.text("patch"), Violates: t.text("violates"), Stage: t.text("stage"), Timeout: t.text("timeout")}
+				return Fault{Name: t.text("name"), Patch: t.text("patch"), Violates: t.text("violates"), Stage: t.text("stage"), Timeout: t.text("timeout"), Tests: texts(t, "tests")}
 			}),
 			Depths: profiles, root: root,
 		}
