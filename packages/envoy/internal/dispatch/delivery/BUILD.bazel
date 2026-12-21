@@ -265,6 +265,7 @@ go_test(
         "window_events_test.go",
         "window_facts_test.go",
         "window_file_choose_test.go",
+        "window_github_readiness_test.go",
         "window_group_evidence_test.go",
         "window_head_repair_test.go",
         "window_link_issue_test.go",
