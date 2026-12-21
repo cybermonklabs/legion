@@ -56,7 +56,7 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, restoreNotAvailable(artifact))
 		return
 	}
 	if refusal := deletedNotDocumentRefusal(artifact); refusal != nil {
