@@ -441,11 +441,9 @@ shared rule, kept on `infra-6532/row7-late-refusal` for a decision against R7. -
 def onMainFailure (s : State) (failed : List String) : Bool :=
   !failed.isEmpty && failed.all fun id => onMain (taskOf s.tasks id).1
 
-/-- The current report `r` would send `t` back: a test or step that fails, or, where `t` stands at its review, the
-reviewer's row requests changes on `t`'s own pull request, which rejects the round (`pullRound`). -/
-def returnsTask (t : Task) (row : Row) (r : Report) : Bool :=
-  (standing t == Testing || standing t == StepPhase) && r.verdict == VerdictFail ||
-    standing t == Reviewing && row.decision.state == DecisionChangesRequested
+/-- A test or configured step returns directly; the review round handles its own rejection on main. -/
+def returnsTask (t : Task) (_row : Row) (r : Report) : Bool :=
+  (standing t == Testing || standing t == StepPhase) && r.verdict == VerdictFail
 
 /-- `t`'s own pull request merged to main, and the current report `r` would send it back (`returnsTask`). LEGION's rule
 of 2026-12-17 22:52Z (INFRA-3570): no step changes a task whose own pull request merged to main, except to close it;
@@ -505,6 +503,8 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     return ([], code, words)
   else if r.role == Reviewer && failed.length > 0 && row.decision.state == DecisionApproved then
     return ([], "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords)
+  else if r.role == Reviewer && fails && onMain t then
+    return ([], "", "")
   else if !late && onMainFailure s failed then
     return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id failed)
   else if inputs.length == 0 && !(stepAt t t.«at»).1.implements || late then

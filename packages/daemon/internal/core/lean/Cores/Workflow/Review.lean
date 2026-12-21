@@ -92,44 +92,15 @@ def stuckMergeStateWords (pr : PullRequest) (outcome : MergeOutcome) : String :=
     held := s!" GitHub holds {pr.reviewRequests} review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet."
   return s!"the reviewer approved head {pr.head} on pull request {prName pr.repo pr.number}, and GitHub reports that head {pr.mergeState} rather than one it would merge.{held} {pr.checks}. The issue waits in reviewing until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open"
 
-/-- What a stuck round's words say of the review App's reviews under `PullRequest.commentReviews`, where the reviewer's
-verdict at its completion decides its round (Go `commentReviewsDecideNothing`, `core/workflow/words_review.go:64` at
-CoreDeletions-2's 20f9ea3c). -/
-def commentReviewsDecideNothing : String :=
-  "under review_on_github comment no review of the review App decides a round"
-
-/-- What ends a round stuck on another head's approval under `PullRequest.commentReviews`, where the reviewer decides by
-the verdict of its completion and not on GitHub (Go `verdictEnds`, `words_review.go:69-71` at 20f9ea3c). -/
+/-- A review completion is the source of a verdict, even when GitHub has reviews. -/
 def verdictEnds (head : String) : String :=
-  s!"only the reviewer's verdict at its completion at {head} or a REQUEST_CHANGES ends the round"
+  s!"complete the review with approve or changes and commit {head} through handoff_complete; GitHub reviews do not decide the round"
 
-/-- Go `personApprovalUnreadWords` (`words_review.go:73-83` at 20f9ea3c): under `commentReviews` the reviewer's verdict
-ends the round (`verdictEnds`). -/
-def personApprovalUnreadWords (completedAt approved : String) (pr : PullRequest) : String := Id.run do
-  let mut completedAt := completedAt
-  if completedAt == "" then
-    completedAt := "no head"
-  let ends := if pr.commentReviews then verdictEnds pr.head
-    else s!"only the reviewer's own APPROVE of {pr.head} or a REQUEST_CHANGES ends the round"
-  return s!"a person approved head {approved} on pull request {prName pr.repo pr.number}, and the reviewer completed its round at {completedAt}, so it has not read the approved code: {ends}"
+def undecidedWords (pr : PullRequest) : String :=
+  s!"the reviewer has not recorded a verdict on pull request {prName pr.repo pr.number}: {verdictEnds pr.head}"
 
-/-- Go `undecidedWords` (`words_review.go:85-96` at 20f9ea3c): under `commentReviews` no review of the review App
-decides, so the words name the reviewer's verdict at its completion and a writer's review. -/
-def undecidedWords (d : ReviewDecision) (pr : PullRequest) : String := Id.run do
-  let mut words :=
-    s!"the reviewer completed its round on pull request {prName pr.repo pr.number} with no review that decides it: only an APPROVE of head {pr.head} or a REQUEST_CHANGES ends the round, from an account with write access to the repository or from the reviewer's own submit_review, which the daemon posts as the review App at the head its record holds (a review-App review the daemon did not submit for the reviewer's claim, or one it posted at a head the pull request has left, decides nothing), and a COMMENT decides nothing"
-  if pr.commentReviews then
-    words := s!"the reviewer completed its round on pull request {prName pr.repo pr.number} with no verdict that decides it: {commentReviewsDecideNothing}, so only the reviewer's verdict approve or changes at its completion at head {pr.head}, or an APPROVE of that head or a REQUEST_CHANGES from an account with write access to the repository, ends the round"
-  if d.refused != "" then
-    words := words ++ "; a review that would otherwise have decided this round was set aside - " ++ d.refused
-  return words
-
-/-- Go `setAsideWords` (`words_review.go:98-105` at 20f9ea3c): under `commentReviews` the reviewer's verdict ends the
-round (`verdictEnds`). -/
 def setAsideWords (approved : String) (pr : PullRequest) : String :=
-  let ends := if pr.commentReviews then verdictEnds pr.head
-    else s!"only an APPROVE of {pr.head} or a REQUEST_CHANGES ends the round"
-  s!"the reviewer approved {approved} on pull request {prName pr.repo pr.number}, which does not approve head {pr.head}: a push since may have changed code, so {ends}"
+  s!"the reviewer approved {approved} on pull request {prName pr.repo pr.number}, which does not approve head {pr.head}: a push since may have changed code, so {verdictEnds pr.head}"
 
 def stuckRoleMessageWords (reason : String) : String :=
   "The round you approved is stuck: " ++ reason ++ "."
@@ -161,12 +132,9 @@ def mergeHoldWords (pr : PullRequest) (why : String) : String :=
 def codeOnItsWay (pr : PullRequest) : Bool :=
   pr.pushes.any fun p => p.sha != noCommit && (p.before == "" || p.before == pr.head)
 
-/-- An approval of `reviewed` stands for the round, and no push is on its way: the review approves the pull request's
-head (doc.go lines 717-718), or on the task's own pull request (`own`) R13's approval reads yes (spec v117), so a merge
-of main since the review keeps the round's approval (R27: "A forward merge of main (R13) is no change of the task's
-work"). It reads no commit an approval approved. -/
+/-- The task's own approval stays valid across a merge of main, but a pending push prevents it from standing. -/
 def approvalStands (pr : PullRequest) (own : Bool) (reviewed : String) : Bool :=
-  reviewed != "" && (reviewed == pr.head || own && pr.approval.yes) && !codeOnItsWay pr
+  reviewed != "" && (own && pr.approval.yes || !own && reviewed == pr.head) && !codeOnItsWay pr
 
 /-- An approval of `reviewed` is set aside where it does not stand and no push is on its way (doc.go line 725). -/
 def approvalSetAside (pr : PullRequest) (own : Bool) (reviewed : String) : Bool :=
@@ -209,27 +177,36 @@ def mergeOutcomeOf (pr : PullRequest) («at» : Core.Time) : MergeOutcome := Id.
 
 def roundWaitsOnMergeState (d : ReviewDecision) (pr : PullRequest) (own : Bool) : Bool :=
   pr.state == PullRequestOpen && d.state == DecisionApproved && approvalStands pr own d.head &&
-    mergeOutcomeOf pr pr.stateReadAt != .mergeEndsRound && !conflictRound pr
+    (conflictRound pr || mergeOutcomeOf pr pr.stateReadAt != .mergeEndsRound)
 
 def worksLinks (t : Task) : Bool :=
   t.id == "" || t.line.any fun step => step.phase == Merging
 
+def deferredFor (row : Row) (pr : PullRequest) : Bool :=
+  let waiting := row.decision.deferred
+  pr.state == PullRequestOpen && waiting.repo == pr.repo && waiting.number == pr.number && waiting.head == pr.head &&
+    waiting.record == row.record && waiting.version == row.version
+
+/-- A persisted verdict can decide the round only if it came from a completed run at the reported commit. -/
+def completionDecided (row : Row) (d : ReviewDecision) : Bool :=
+  row.completed != 0 && row.commit != "" && d.head == row.commit && d.entry > 0 &&
+    d.review == 0 && !d.person &&
+    (row.verdict == VerdictPass && d.state == DecisionApproved ||
+      row.verdict == VerdictFail && d.state == DecisionChangesRequested)
+
 def pullRound («at» : Core.Time) (row : Row) (d : ReviewDecision) (pr : Option PullRequest) (own : Bool) : Round := Id.run do
-  let completed := row.commit != "" || row.record != ""
-  if d.state == DecisionChangesRequested then
+  let completed := row.completed != 0 && row.commit != ""
+  let decided := completionDecided row d
+  if decided && row.verdict == VerdictFail && d.state == DecisionChangesRequested then
     return { (default : Round) with outcome := .roundRejected, body := d.body }
   let some pr := pr | return default
-  if d.state == DecisionApproved && approvalStands pr own d.head then
-    if d.person then
-      if !completed then
-        return default
-      if own && row.commit != d.head then
-        return { (default : Round) with outcome := .roundStuck, cause := .stuckApprovedOtherCode, head := pr.head,
-                                        reason := personApprovalUnreadWords row.commit d.head pr }
+  if decided && row.verdict == VerdictPass && d.state == DecisionApproved && approvalStands pr own d.head then
     if pr.state == PullRequestClosed then
       return default
     else if pr.state == PullRequestMerged then
       return { (default : Round) with outcome := .roundApproved }
+    if deferredFor row pr then
+      return default
     if !roundWaitsOnMergeState d pr own then
       return { (default : Round) with outcome := .roundApproved }
     let outcome := mergeOutcomeOf pr «at»
@@ -239,9 +216,9 @@ def pullRound («at» : Core.Time) (row : Row) (d : ReviewDecision) (pr : Option
                                     state := pr.mergeState, hold := outcome.hold, reason := stuckMergeStateWords pr outcome }
   else if !completed then
     return default
-  else if d.state == "" then
+  else if !decided then
     return { (default : Round) with outcome := .roundStuck, cause := .stuckUndecided, head := pr.head,
-                                    reason := undecidedWords d pr }
+                                    reason := undecidedWords pr }
   else if approvalSetAside pr own d.head then
     return { (default : Round) with outcome := .roundStuck, cause := .stuckApprovedOtherCode, head := pr.head,
                                     reason := setAsideWords d.head pr }
@@ -260,14 +237,7 @@ def reviewRerun (t : Task) : Bool :=
 def roundStands (t : Task) : Bool :=
   standing t == Reviewing || reviewRerun t
 
-/-- The task `t` is held from its round's place: `TaskHeld` where, running there, its round would stand
-(`roundStands`). The engine counts a hold from reviewing as standing there (`TaskScope.reviewRoundStands` reads
-`standsAt`, `workflow/scope.go:158-161` at 3e5132c7), so a review given during the hold decides the held round: the
-review event returns early only where the round does not stand so (`workflow/review.go:1170-1181` at 3e5132c7), and
-both a person's decision and Legion's own are recorded (`reviewer.Decision = &decision`). The release keeps the same
-run: the operator's retry (`workflow/engine_retry.go` on `origin/infra-3570/s3-review-round` at 4083fac6) runs the
-held task again at its place (`releaseTask`) and hands the core the retry (`roundChanged(…, byRetry)`, lines 502-503),
-whose round settles on the decision the reviewer's row kept. -/
+/-- Facts can still update the pull request of a task held at its review place. -/
 def roundHeld (t : Task) : Bool :=
   t.state == TaskHeld && roundStands { t with state := TaskRunning }
 
@@ -277,28 +247,15 @@ def reviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round 
   let mut own : Option PullRequest := none
   if s.pullRequest.state != "" then
     own := some s.pullRequest
-  let mut r := pullRound «at» row row.decision own true
-  if r.outcome == .roundRejected || !worksLinks t then
-    return r
-  let mut i := 0
-  for other in s.linked do
-    if other.state != PullRequestOpen || !mergesInRound other false then
-      i := i + 1
-      continue
-    let o := { pullRound «at» row other.decision (some other) false with other := i + 1 }
-    if o.outcome == .roundRejected then
-      return o
-    else if o.outcome == .roundStuck && r.outcome != .roundStuck || o.outcome == .roundOpen && r.outcome == .roundApproved then
-      r := o
-    i := i + 1
-  return r
+  return pullRound «at» row row.decision own true
 
 def openMergeForHead (pr : PullRequest) : Bool :=
   let mf := pr.mergeForward
   pr.state == PullRequestOpen && mf.head != "" && mf.head == pr.head && mf.landed == "" && !mf.withdrawn
 
 def reviewedConflictingHead (row : Row) (pr : PullRequest) : Bool :=
-  pr.state == PullRequestOpen && conflictRound pr && row.record != "" && row.commit == pr.head && row.decision.state == ""
+  pr.state == PullRequestOpen && conflictRound pr && row.record != "" && row.commit == pr.head &&
+    row.decision.state == DecisionApproved && row.verdict == VerdictPass
 
 def reviewerClaim (s : State) (t : Task) : String :=
   let place := rolePlace t Reviewer
@@ -382,27 +339,15 @@ def enteredRow (s : State) (t : Task) (step : LineStep) : Row × Bool := Id.run 
     row := { row with reviewedHead := own.head }
   return (row, kept || row.reviewedHead != "" || row.reviews.length != 0)
 
-/-- Go's `unreported`: `row`, a reviewer's row, holds only the completion a rejoin kept (`rejoinedRow`): a completion and
-no report (no Commit and no Record), and no reviewer's own approval to decide its round. A person's approval on it waits
-for a report on the current join (LEGION's ruling (A), 2026-12-19 12:50:38Z: "its reviewer row holding only the
-completion the rejoin kept"). Another role's row is never unreported: its completion stands as it did. -/
+/-- The rejoin kept a completion time, but not a report that can decide the new round. -/
 def unreported (row : Row) : Bool :=
-  row.role == Reviewer && row.completed != 0 && row.commit == "" && row.record == "" &&
-    !(row.decision.state == DecisionApproved && !row.decision.person)
+  row.role == Reviewer && row.completed != 0 && row.commit == "" && row.record == ""
 
-/-- Go's `rejoinedRow`: `row`, the row of the step a rejoin enters (`rejoinAttester`), as the rejoin leaves it: as an
-entry leaves it (`enteredRow`), its completion and decision cleared and its claim and review history kept, but for the
-completion's time and verdict, the report's two fields the settle's rejoin of a waiting task reads
-(`settleAttestations`). The kept report so serves only as that rejoin's trigger: no round reads it as a report on the
-new join, and no decision from before the rejoin stays to decide that round (LEGION 2026-12-19 11:30:16Z). One decision
-stays: a person's approval on an `unreported` row, which waited for a report on the join this rejoin replaces; it stays
-held for the report of the new join (LEGION's ruling (A), 2026-12-19 12:50:38Z). -/
+/-- The old completion's time and verdict can trigger a rejoin, but its decision cannot decide that join. -/
 def rejoinedRow (row : Row) : Row :=
   { (default : Row) with task := row.task, place := row.place, role := row.role, claim := row.claim,
                          verdict := row.verdict, completed := row.completed, reviewedHead := row.reviewedHead,
-                         reviews := row.reviews,
-                         decision := if unreported row && row.decision.state == DecisionApproved then row.decision
-                                     else default }
+                         reviews := row.reviews }
 
 def withoutLinkedDecisions (linked : List PullRequest) : List PullRequest :=
   if !linked.any (fun pr => decisionHeld pr.decision) then linked
@@ -418,10 +363,6 @@ def clearRejoinedRound (st : Stepping) (t : Task) (place : Int64) (step : LineSt
     st := { st with s.linked := withoutLinkedDecisions st.s.linked }
   return st
 
-def deferredFor (row : Row) (pr : PullRequest) : Bool :=
-  let waiting := row.decision.deferred
-  pr.state == PullRequestOpen && waiting.repo == pr.repo && waiting.number == pr.number && waiting.head == pr.head &&
-    waiting.record == row.record && waiting.version == row.version
 
 /-- The row with no deferred technical read. A decision left with no review is no decision; since S3 it keeps its
 told marks of the stuck causes (N2). -/
@@ -432,18 +373,11 @@ def withoutDeferred (row : Row) : Row := Id.run do
     d := { (default : ReviewDecision) with stuck := d.stuck }
   return { row with decision := d }
 
-/-- The round of `t` waits on GitHub (N1, LEGION 2026-12-17 23:05Z; INFRA-3570 spec v109, R27, "The wait on GitHub"): a
-report at a conflicting head defers its notice to GitHub's merge state (the core's rule 17), or an approval of a pull
-request of the round waits on its merge state. The round's pull requests are `reviewRound`'s: the task's own and each
-open linked one that merges in it, a linked draft not (`mergesInRound`; the engine owes no read of GitHub's merge state
-for a linked pull request outside the round, `mergeStateOwed`, `workflow/review.go:2097` at 3e5132c7). -/
+/-- The round is waiting for merge-state evidence on the task's own pull request. -/
 def roundWaits (s : State) (t : Task) : Bool :=
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
-  roundStands t &&
-    (s.pullRequest.state != "" && deferredFor row s.pullRequest ||
-     s.pullRequest.state != "" && roundWaitsOnMergeState row.decision s.pullRequest true ||
-     worksLinks t && s.linked.any fun pr =>
-       pr.state == PullRequestOpen && mergesInRound pr false && roundWaitsOnMergeState pr.decision pr false)
+  roundStands t && s.pullRequest.state != "" &&
+    (deferredFor row s.pullRequest || roundWaitsOnMergeState row.decision s.pullRequest true)
 
 def toldFindings (d : ReviewDecision) (head : String) : List StuckTold :=
   if d.toldHead != head then []
@@ -671,7 +605,7 @@ def tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : St
 route's work-point tell says to the reviewer; right also for an approval that waits on GitHub. -/
 def roundWords (task : String) (place : Int64) : String :=
   s!"task {task}'s review round at place {place} has answered nothing: no task moved and none returned. " ++
-    "Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. " ++
+    "If you have not sent a verdict, complete the review with approve or changes and the commit you reviewed. " ++
     "The architect is told if the round stays open."
 
 /-- The round effect of task `t`'s review whose completion `worked` records: the reviewer's claim, its task, place and

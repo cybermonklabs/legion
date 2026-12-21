@@ -254,10 +254,6 @@ def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mo
     st := mootAgentTask st t.id Core.EntrySuperseded
     let (row, stands) := enteredRow st.s t step
     if stands then st := { st with s.rows := putRow st.s.rows row }
-  else if step.role == Reviewer then
-    let (row, stands) := rowOf st.s.rows t.id t.«at» step.role
-    if stands && !row.decision.person && row.decision.state != "" then
-      st := { st with s.rows := putRow st.s.rows { row with decision := default } }
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
   if step.phase == Merging && takesMergeNow st.s t then
     return takeMerge st t step claim ended
@@ -664,7 +660,7 @@ order; A8). A rejection that returns no work (`rejectedAttestation`) tells the r
 completion: the engine at 3e5132c7 asked it inside its `rejectedAttestation`, where that returned no work
 (`workflow/attestation.go:449-455`). -/
 def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : Core.Time) (carried : Handoff)
-    (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+    (ended : Notice) (worked : StepRecord) (returnTo : Int64 := 0) : Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
   let r := reviewRound st.s t row «at»
@@ -685,10 +681,9 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
     if !returns then
       return roundOpens (tellRejection st t row r.other by_) ti by_ worked
     if reviewRerun t then
-      -- Q2: the return leaves the merge, and the stale steps run again in order on the way back; the request for
-      -- changes already ended the approval (`reviewOn`, A5(d)).
+      -- A failure returns from the merge; normal entry runs the invalidated steps in order.
       st := clearReruns st ti
-    return returnWork st ti 0 carried r.body ended worked
+    return returnWork st ti returnTo carried r.body ended worked
   else if r.outcome == .roundApproved then
     if reviewRerun t then
       return rerunPassed st ti (rolePlace t Reviewer) worked
@@ -762,28 +757,24 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
-    -- A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
-    -- of any role not completed, or no row at all (the zero row `rowAt` answers), stands not yet.
-    if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+    if row.completed == 0 then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
     -- A rejected or stale wait rejoins an attester whose own work is on main too, as main's engine does
     -- (`workflow/attestation.go:719` at 6ad3bb3e; LEGION 2026-12-19 02:28:59Z, its 20:16Z rule for this branch): the
     -- rejoin runs its attesting step again and sends none of its merged work back, since it implements nothing. Moved
     -- on instead, such a task passes at its rejected row's head ("" where it never passed), which no finish takes.
-    -- A row that holds only the completion a rejoin kept holds no report on this join: the task is joined again,
-    -- whatever a person decided, unless its reviewer's own approval decides it (`unreported`; LEGION's ruling (A),
-    -- 2026-12-19 12:50:38Z, (2a)'s recovery widened).
+    -- The time left by a rejoin is not a report on the new join.
     if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
-    -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge. A
-    -- person's approval waits for its reviewer's report, as the round reads it (`pullRound`): a row the rejoin cleared
-    -- holds none (`rejoinedRow`; LEGION 2026-12-19 11:30:16Z).
-    if step.phase == Reviewing && !onMain t &&
-        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
-          (!row.decision.person || row.commit != "" || row.record != "")) then
-      continue
+    if step.phase == Reviewing && !onMain t then
+      let pr := settled.pullRequest
+      let stands :=
+        if t.pullNumber != 0 && t.pullNumber == pr.number && t.pullRepo == pr.repo then pr.approval.yes
+        else row.commit == t.pullHead
+      if !stands || !completionDecided row row.decision || row.verdict != VerdictPass then
+        continue
     -- S3: a task does not leave its merge while a stale step still has to pass again, here as at its entry
     -- (`takesMergeNow`) and at a return (`clearReruns`): LEGION 2026-12-18 16:27Z, "the take waits until every owed
     -- rerun has passed again"; A8; R24's order.
@@ -1308,31 +1299,18 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return endRound st ti
 
-/-- The widened `pull_request` event (S3; Go `roundEvent`, `core/workflow/approval.go:714-749` at 1d26d7c0). A change
-only the review round reads (`roundOnly`) changes nothing where the round neither stands nor is held from its place. At
-implementing, any other change of the task's own pull request is the implementing gate's, as before
-(`pullRequestEvent`). Elsewhere the review event, the comparison's answer or the change applies, then the round settles
-(`roundAfter`), except for a passed task whose work is on main: as S1's `pullRequestEvent` does, the event writes the
-round's own record and moves nothing, so the pass is kept (LEGION 2026-12-17 22:52Z: no step changes such a task except
-to close it). -/
+/-- GitHub reviews are not workflow verdicts and must not reach round settlement. -/
 def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
+  if p.cause == CauseReview then return (s, [])
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
   if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
-  if standing t == Implementing && p.cause != CauseReview then
+  if standing t == Implementing then
     return pullRequestEvent s «at» p
-  let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
-  -- The reviewer's own review given after its report is its answer (R27, "A stuck round"; the engine's
-  -- `reviewersAnswer`); under `review_on_github: comment` no review of the review App is (Go `roundEvent`,
-  -- `core/workflow/approval.go:738` at 20f9ea3c).
-  let answered := p.cause == CauseReview && p.review.byApp && !s.pullRequest.commentReviews &&
-    p.review.claim == reviewerClaim s t && p.review.claim != "" && row.completed != 0 &&
-    p.review.submitted > row.completed + answerSkew
   let st : Stepping := { s, effects := [], «at» }
-  let st := if p.cause == CauseReview then reviewOn st ti p.review else changeOn st ti p
-  let by_ := if p.cause == CauseReview then (if answered then byAnswer else byOtherReview) else p.cause
-  let st := if onMain t && stepsPassed t then st else roundAfter st ti by_
+  let st := changeOn st ti p
+  let st := if onMain t && stepsPassed t then st else roundAfter st ti p.cause
   return (st.s, st.effects)
 
 /-- Go's `Step` at a `pull_request` event: the implementing gate's own event, or the widened one (S3). -/
@@ -1364,6 +1342,39 @@ def runsAt (s : State) (p : Phase) (role : String) : Bool := Id.run do
     if ok && t.state == TaskRunning && step.phase == p && step.role == role && runsStep s t step then
       return true
   return false
+
+/-- The role or its run can identify a review even when the report uses `StepPhase`. -/
+def effectiveReview (t : Task) (place : Int64) (entry : Run) (r : Report) : Bool :=
+  r.role == Reviewer || (stepAt t place).1.type == TypeReview || entry.reviewType
+
+/-- A completion replaces the decision but preserves the round's notification deduplication marks. -/
+def reviewDecision (old : ReviewDecision) (entry : Run) (r : Report) : ReviewDecision :=
+  { takenBack old with
+    state := if r.verdict == VerdictFail then DecisionChangesRequested else DecisionApproved,
+    head := r.commit, body := r.body, entry := entry.entry }
+
+def reviewRefusal (ran : Bool) (entry : Run) (r : Report) : Option (Int64 × String × String) :=
+  if !ran || !entry.given || r.claim == "" || r.claim != entry.claim then
+    some (403, "VERDICT_CALLER_FORBIDDEN", "only the claim of the running review step can report its verdict")
+  else if entry.entry == 0 || r.entry != entry.entry then
+    some (409, "HANDOFF_STALE_ENTRY", "this verdict is not of the review step's current run")
+  else if r.commit == "" then
+    some (400, "VERDICT_COMMIT_REQUIRED", "a review verdict must name the commit it reviewed")
+  else if r.verdict != VerdictPass && r.verdict != VerdictFail then
+    some (400, "REVIEWER_VERDICT_REQUIRED", "a review completion must report approve or changes")
+  else none
+
+def reviewHeadMoved (pr : PullRequest) (r : Report) : Bool :=
+  pr.state == PullRequestOpen && pr.head != "" && (r.commit != pr.head || codeOnItsWay pr)
+
+def reviewRow (decides : Bool) (row : Row) (entry : Run) (r : Report) : Row :=
+  if decides then { row with decision := reviewDecision row.decision entry r } else row
+
+def recordReviewApproval (st : Stepping) (r : Report) : Stepping :=
+  let pr := st.s.pullRequest
+  if pr.state != "" && pr.head == r.commit then
+    { st with s.pullRequest.approval := { yes := r.verdict == VerdictPass } }
+  else st
 
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
@@ -1404,6 +1415,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
   if place == 0 && ran then
     row := rowAt s.rows entry.task entry.place r.role
+  let reviews := effectiveReview t place entry r
   let mut worker := entry.claim
   let (_, ok) := stepAt t place
   if ok && !ran then
@@ -1444,6 +1456,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
+  if reviews then
+    if let some (status, code, words) := reviewRefusal ran entry r then
+      return refuse st status code words
   if r.returnTo > 0 then
     let mut site := stepOfRole t r.role
     if current then
@@ -1455,6 +1470,11 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if fenced then
     return refuseSpent st r "HANDOFF_HEAD_MERGED_FORWARD" words
   let lateReview := current && lateReviewReport s t row entry r
+  let decides := reviews && current && !lateReview
+  if decides && reviewHeadMoved s.pullRequest r then
+    return refuse st 409 "REVIEW_HEAD_MOVED"
+      s!"the review reported {r.commit}, but that is no longer the pull request's standing head; nothing was recorded"
+  row := reviewRow decides row entry r
   let (kept, code, words) := attestationOf s t row entry r current lateReview
   if code != "" then
     return refuse st 409 code words
@@ -1476,6 +1496,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
   row := { row with completed := «at», failedTasks := r.failedTasks }
+  if decides then
+    row := reviewedHead s row entry r
+    st := recordReviewApproval st r
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row
@@ -1528,8 +1551,6 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if phase == Testing || phase == StepPhase then
-    if phase == StepPhase then
-      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
     if r.verdict == VerdictPass then
       st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
@@ -1545,7 +1566,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
         st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
     st := clearRound st ti
-    st := settleRound st ti row byCompletion «at» carried ended worked
+    st := settleRound st ti row byCompletion «at» carried ended worked r.returnTo
     st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with

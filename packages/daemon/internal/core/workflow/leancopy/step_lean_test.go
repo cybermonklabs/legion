@@ -5017,6 +5017,95 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 	}
 }
 
+func TestReviewCompletionAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	pr := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: workflow.MergeStateClean}
+	start := caseReviewing(workflow.ReviewDecision{}, pr, false)
+	approve := caseReviewer()
+	approve.Verdict = workflow.VerdictPass
+	changes := approve
+	changes.Verdict, changes.ReturnTo = workflow.VerdictFail, 2
+
+	refuse := func(code string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+		return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			t.Helper()
+			want := start
+			want.LastEffect++
+			if !reflect.DeepEqual(states[0], want) || len(effects[0]) != 1 ||
+				effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Code != code {
+				t.Fatalf("want unchanged state and %s; effects: %+v", code, effects[0])
+			}
+		}
+	}
+	decision := func(r workflow.Report, place, next int64, want string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+		return func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+			t.Helper()
+			row, exists := genRowOf(states[0].Rows, workflow.Row{Task: r.Task, Role: r.Role, Place: place})
+			if !exists || row.Decision.State != want || row.Decision.Head != r.Commit || row.Decision.Body != r.Body ||
+				row.Decision.Entry != r.Entry || states[0].Tasks[0].At != next {
+				t.Fatalf("want %s at %d and move to %d; row = %+v, task = %+v", want, place, next, row, states[0].Tasks[0])
+			}
+		}
+	}
+	noHead, noVerdict, wrongHead := approve, approve, approve
+	noHead.Commit, noVerdict.Verdict, wrongHead.Commit = "", "", "h1"
+	custom := caseAt(3, false)
+	custom.Tasks[0].Line[2] = workflow.LineStep{Phase: workflow.StepPhase, Type: workflow.TypeReview, Role: "auditor", Claim: genClaim("auditor")}
+	custom.Runs[2] = caseRun("a", 3, "auditor", 1)
+	audit := caseReport("audit", "auditor", 1, workflow.VerdictPass, "reviewed", "")
+	cases := []stepCase{
+		{name: "approve", start: start, events: []workflow.Event{workflow.NewReport(200, approve)}, check: decision(approve, 4, 5, workflow.DecisionApproved)},
+		{name: "changes with return", start: start, events: []workflow.Event{workflow.NewReport(200, changes)}, check: decision(changes, 4, 2, workflow.DecisionChangesRequested)},
+		{name: "missing head", start: start, events: []workflow.Event{workflow.NewReport(200, noHead)}, check: refuse("VERDICT_COMMIT_REQUIRED")},
+		{name: "missing verdict", start: start, events: []workflow.Event{workflow.NewReport(200, noVerdict)}, check: refuse("REVIEWER_VERDICT_REQUIRED")},
+		{name: "different head", start: start, events: []workflow.Event{workflow.NewReport(200, wrongHead)}, check: refuse("REVIEW_HEAD_MOVED")},
+		{name: "configured review records at its place", start: custom, events: []workflow.Event{workflow.NewReport(200, audit)}, check: decision(audit, 3, 4, workflow.DecisionApproved)},
+	}
+	reviewEvent := func(rvState string) workflow.Event {
+		return workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Cause: workflow.CauseReview, PullRequest: pr,
+			Review: workflow.Review{Repo: pr.Repo, Number: pr.Number, Head: pr.Head, ID: 1, State: rvState, CanWrite: true}})
+	}
+	for _, rv := range []string{workflow.DecisionApproved, workflow.DecisionChangesRequested, workflow.ReviewDismissed} {
+		cases = append(cases, stepCase{name: "ignore GitHub " + rv, start: start,
+			events: []workflow.Event{reviewEvent(rv), workflow.NewReport(200, approve), reviewEvent(rv)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				t.Helper()
+				if !reflect.DeepEqual(states[0], start) || len(effects[0]) != 0 ||
+					!states[1].PullRequest.Approval.Yes || !reflect.DeepEqual(states[2], states[1]) || len(effects[2]) != 0 {
+					t.Fatalf("GitHub %s changed state or effects: %+v", rv, effects)
+				}
+			}})
+	}
+	for _, newWork := range []bool{false, true} {
+		afterPush := pr
+		afterPush.Head = "h3"
+		cases = append(cases, stepCase{name: fmt.Sprintf("approval carry (new work: %t)", newWork), start: start,
+			events: []workflow.Event{workflow.NewReport(200, approve),
+				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Cause: "synchronize", PullRequest: afterPush, NewWork: newWork})},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				t.Helper()
+				if !states[0].PullRequest.Approval.Yes || states[1].PullRequest.Head != "h3" ||
+					states[1].PullRequest.Approval.Yes == newWork {
+					t.Fatalf("approval after synchronization = %+v; new work = %t", states[1].PullRequest.Approval, newWork)
+				}
+			}})
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			states, effects := c.answers()
+			c.check(t, states, effects)
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, c.start, c.events, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatal(d)
+			}
+		})
+	}
+}
+
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
