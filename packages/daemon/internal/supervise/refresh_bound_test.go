@@ -13,9 +13,6 @@ package supervise
 // TimerRelaunch. Path 2 is a start whose session hold the store did not answer
 // (errHoldUnanswered), then its retry. Path 3 is the retry a refused lifecycle check arms
 // (relaunchRefused). Path 4 is a let-out of the project pause's gate (letOutHeldLaunch).
-//
-// This file uses only identifiers that exist in internal/supervise on main at 8868205a18f3, so
-// that the negative control compiles and runs against main as well as against the change.
 
 import (
 	"context"
