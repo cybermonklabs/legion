@@ -231,6 +231,10 @@ type Sweeper struct {
 	// App the client signs as gives the new App a hook and leaves the old one's sweep without.
 	// Any other name is one ValidHook takes.
 	Hook string
+	// Gate makes the sweep wait for the hook's gate (gateKey, hold.go): before every request it
+	// reads the gate, and sends nothing unless the gate stays open for more than gateSendBound
+	// (limitHeld). The listener sets it; false sends whatever the gate holds.
+	Gate bool
 	// Open opens the sweep's state bucket (OpenState) under the sweep's context, at the start of
 	// every sweep (openState): a sweep it fails for returns its error and asks GitHub nothing, so a
 	// sweeper made while NATS is down sweeps from the first sweep that finds NATS connected.

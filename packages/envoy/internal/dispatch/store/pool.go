@@ -363,7 +363,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Twenty-six names are leased. The thirteen timer loops also record each pass in duty_passes
+// Twenty-seven names are leased. The thirteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -405,6 +405,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     (api.RunParentStatusFixAtBoot).
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
+//   - webhook-redelivery: the lease every sweep of a Dispatch before the release that moved the
+//     webhook redelivery sweep to the Envoy listener ran under, which the redelivery gate takes
+//     and holds for the life of the process that gets it (cmd/dispatch, redelivery_gate.go), so
+//     no such sweep runs beside the listener's; it records no pass of its own, and fences those
+//     builds' rows of duty_passes instead.
 //
 // Each name has one caller; each intake takes its own durable's name from its own goroutine,
 // so each of them can be inside Exclusive at once.
@@ -453,13 +458,14 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
 // one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
 // window's evaluator one more, the search items fill one more, the meaning vector fill one more,
-// the check states settler one more and the HNSW freeze one more. The HNSW freeze also opens one
-// direct work connection (HNSWFreezeConnections), so a serving process opens at most 127
-// connections (ConnectionsPerProcess). Three such processes need 381 connections against the
-// Dispatch deployment's configured 800. A tier with max_connections=500 and three reserved slots
-// admits three processes at that ceiling, not four: 4*127=508 exceeds 497. A tier with 800 admits
-// six (762 of 797), not seven. Count serving, surge and terminating pods and other clients
-// together, and read SHOW max_connections before changing a deployment's replica or roll limits.
+// the check states settler one more, the HNSW freeze one more and the webhook redelivery gate one
+// more. The HNSW freeze also opens one direct work connection (HNSWFreezeConnections), so a
+// serving process opens at most 128 connections (ConnectionsPerProcess). Three such processes
+// need 384 connections against the Dispatch deployment's configured 800. A tier with
+// max_connections=500 and three reserved slots admits three processes at that ceiling, not four:
+// 4*128=512 exceeds 497. A tier with 800 admits six (768 of 797), not seven. Count serving, surge
+// and terminating pods and other clients together, and read SHOW max_connections before changing
+// a deployment's replica or roll limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -473,7 +479,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 35
+const LeasePoolSize = 36
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

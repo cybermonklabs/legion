@@ -177,7 +177,10 @@ func gitHubAPIBaseRefusal(raw string) error {
 // envoy_webhook_redelivery at replicas copies (ENVOY_NATS_REPLICAS), opened over client's
 // connection at the start of each sweep (redeliver.Sweeper.Open): a sweep while the client has no
 // connection fails, logged, and asks GitHub nothing, and one after the client replaced a closed
-// connection opens the bucket on the new one.
+// connection opens the bucket on the new one. It waits for the gate (redeliver.Sweeper.Gate): it
+// sends GitHub nothing unless a Dispatch of this release holds the lease of the sweep an earlier
+// Dispatch ran, and has carried that Dispatch's limits into the sweep's hold
+// (cmd/dispatch, redelivery_gate.go).
 func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client, replicas int, logger *slog.Logger) *redeliver.Sweeper {
 	open := func(ctx context.Context) (bus.KeyValue, error) {
 		conn := client.ConnectedConn()
@@ -189,6 +192,7 @@ func newWebhookRedeliverySweeper(settings *webhookRedelivery, client *bus.Client
 	return &redeliver.Sweeper{
 		GitHub:      settings.github,
 		Hook:        settings.hook,
+		Gate:        true,
 		Open:        open,
 		Logger:      logger,
 		Requests:    settings.requests,

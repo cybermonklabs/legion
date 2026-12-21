@@ -112,15 +112,25 @@ func (startup *startupState) startGitHubLoops() {
 	// Dispatch build ran it with its hold in the GitHub rate limits: each process carries the hold
 	// of the hook DISPATCH_REDELIVERY_HOOK names between those limits and the listener's bucket,
 	// at start and every holdCarryInterval, with no lease (holdCarry), so neither sweep asks GitHub
-	// inside a limit the other met, the rollout's and a rollback's alike.
+	// inside a limit the other met, the rollout's and a rollback's alike. Beside it the gate takes
+	// the lease every sweep of that build ran under, fences that build's passes and opens the gate
+	// the listener's sweep waits for, and at shutdown hands the lease back (redeliveryGate), so the
+	// two sweeps never run at once. gateStopped closes once the hand-back is done; every way out
+	// that waits for the merge-group cancel waits for it too (waitCancel), before the pool closes.
+	gateStopped := make(chan struct{})
 	if natsClient != nil {
 		carry := newHoldCarry(natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook)
 		slog.Info("dispatch: carrying the webhook redelivery hold between the GitHub rate limits and the listener's bucket",
 			"hook", boot.RedeliveryHook, "interval", holdCarryInterval)
 		// Woken loop with a pass at start and a due time every interval.
 		go duty.RunWoken(ctx, duty.WokenLoop{MinGap: holdCarryInterval, Pass: carry.pass})
+		gate := newRedeliveryGate(leases.redeliveryGate, carry)
+		gateStopped = gate.stopped
+		// Held for the process's life: the earlier sweep's lease, and the gate it opens.
+		go gate.run(ctx)
 	} else {
-		slog.Info("dispatch: webhook redelivery hold not carried: it needs NATS")
+		slog.Info("dispatch: webhook redelivery hold not carried and gate not kept: they need NATS")
+		close(gateStopped)
 	}
 	// mergeWindow holds no repository without the App's key, so a mode that writes is checked
 	// against the configured list, before the switch below would only log the window off.
@@ -213,8 +223,12 @@ func (startup *startupState) startGitHubLoops() {
 	default:
 		close(cancelStopped)
 	}
-	// waitCancel waits for the merge-group cancel's worker to stop; only a cancelled ctx stops it.
-	startup.waitCancel = func() { <-cancelStopped }
+	// waitCancel waits for the merge-group cancel's worker to stop and for the redelivery gate's
+	// hand-back; only a cancelled ctx stops either.
+	startup.waitCancel = func() {
+		<-cancelStopped
+		<-gateStopped
+	}
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
 	// Set with NATS or without: the hold's row in the database, whichever process holds it, decides

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
@@ -188,5 +190,119 @@ func TestACarriedHoldShortensNothingAndKeepsTheLaterStrike(t *testing.T) {
 	}
 	if hooked, kept := h.holdAt("other-app.hold"); kept {
 		t.Fatalf("hook other-app keeps the hold %+v, want none: the App hook's is its own", hooked)
+	}
+}
+
+// A sweep that waits for the gate (Sweeper.Gate) sends GitHub nothing, neither a listing nor a
+// redelivery, unless the gate Dispatch writes stays open for more than githubapp.RequestTimeout and
+// five seconds more: so every request it sends ends before the gate does. Here a delivery is due,
+// and the gated sweep sends nothing with no gate in the bucket, with a gate Dispatch closed (until
+// zero), and with a gate that ends exactly that bound after now, and logs each time that the gate
+// is closed; with the gate a nanosecond longer it lists and asks for the delivery. A sweep that
+// does not wait for the gate, as every sweep before the gate, lists with no gate at all.
+func TestAGatedSweepSendsNothingUnlessTheGateOutlastsItsRequests(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	failed := h.fail("guid-gated", http.StatusServiceUnavailable, time.Minute)
+	gated := func() *redeliver.Sweeper {
+		s := h.sweeper()
+		s.Gate = true
+		return s
+	}
+	bound := githubapp.RequestTimeout + 5*time.Second
+	var revision uint64
+	gate := func(until time.Time) {
+		t.Helper()
+		written, err := redeliver.WriteGate(h.state, "", redeliver.GateState{Until: until, Holder: "dispatch-test", Epoch: 7}, revision)
+		if err != nil {
+			t.Fatalf("write the gate until %s: %v", until, err)
+		}
+		revision = written
+	}
+	closed := 0
+	for _, step := range []struct {
+		name  string
+		write func()
+	}{
+		{"no gate in the bucket", func() {}},
+		{"a gate Dispatch closed", func() { gate(time.Time{}) }},
+		{"a gate that ends exactly the bound after now", func() { gate(h.clock.Now().Add(bound)) }},
+	} {
+		step.write()
+		listings := h.webhook.Listings()
+		report, err := gated().Sweep(t.Context())
+		if err != nil {
+			t.Fatalf("%s: sweep: %v", step.name, err)
+		}
+		if h.webhook.Listings() != listings || len(h.webhook.Requests()) != 0 {
+			t.Fatalf("%s: the gated sweep sent %d listings and the redelivery requests %v; want none",
+				step.name, h.webhook.Listings()-listings, h.webhook.Requests())
+		}
+		if report.Complete || !report.RateLimitedUntil.IsZero() {
+			t.Fatalf("%s: the gated sweep reported complete %v, rate-limited until %s; want an unfinished sweep naming no limit",
+				step.name, report.Complete, report.RateLimitedUntil)
+		}
+		closed++
+		if logged := h.logs.count("webhook redelivery gate closed: no Dispatch of the release that moved the sweep here holds the lease of the sweep Dispatch ran before, so this sweep sends GitHub nothing"); logged != closed {
+			t.Fatalf("%s: the closed gate was logged %d times over %d closed sweeps:\n%s", step.name, logged, closed, h.logs.String())
+		}
+	}
+	gate(h.clock.Now().Add(bound + time.Nanosecond))
+	listings := h.webhook.Listings()
+	if _, err := gated().Sweep(t.Context()); err != nil {
+		t.Fatalf("the gated sweep with the gate open: %v", err)
+	}
+	if h.webhook.Listings() == listings {
+		t.Fatal("the gated sweep sent no listing with the gate open past the bound")
+	}
+	if got := h.webhook.Requests(); len(got) != 1 || got[0] != failed.ID {
+		t.Fatalf("the gated sweep asked for %v with the gate open, want delivery %d once", got, failed.ID)
+	}
+	if err := h.state.Delete("gate"); err != nil {
+		t.Fatalf("delete the gate: %v", err)
+	}
+	listings = h.webhook.Listings()
+	h.sweep()
+	if h.webhook.Listings() == listings {
+		t.Fatal("a sweep that does not wait for the gate sent no listing with no gate in the bucket")
+	}
+}
+
+// Dispatch writes the gate by compare-and-set (redeliver.WriteGate), so a writer that read the
+// gate before another wrote it cannot write over that write: a Dispatch that lost the lease while
+// it renewed the gate cannot open one its successor closed. Here the gate is created at revision
+// zero, a write at the revision read takes, and a second write at that same stale revision fails
+// with a conflict, leaving the first. ReadGate answers what the bucket holds, and a named hook's
+// gate is its own key, <hook>.gate.
+func TestTheGateIsWrittenOnlyOverTheRevisionItsWriterRead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	until := h.clock.Now().Add(time.Minute)
+	created, err := redeliver.WriteGate(h.state, "", redeliver.GateState{Until: until, Holder: "first", Epoch: 1}, 0)
+	if err != nil {
+		t.Fatalf("create the gate: %v", err)
+	}
+	renewed, err := redeliver.WriteGate(h.state, "", redeliver.GateState{Until: until.Add(time.Minute), Holder: "first", Epoch: 1}, created)
+	if err != nil {
+		t.Fatalf("write the gate at the revision read: %v", err)
+	}
+	if _, err := redeliver.WriteGate(h.state, "", redeliver.GateState{Holder: "stale", Epoch: 1}, created); !bus.IsCASConflict(err) {
+		t.Fatalf("a write at the stale revision %d answered %v, want a compare-and-set conflict", created, err)
+	}
+	gate, revision, err := redeliver.ReadGate(h.state, "")
+	if err != nil {
+		t.Fatalf("read the gate: %v", err)
+	}
+	if revision != renewed || gate.Holder != "first" || !gate.Until.Equal(until.Add(time.Minute)) || gate.Epoch != 1 {
+		t.Fatalf("the gate reads %+v at revision %d, want the renewal's at %d", gate, revision, renewed)
+	}
+	if _, err := redeliver.WriteGate(h.state, "other-app", redeliver.GateState{Until: until, Holder: "hooked", Epoch: 2}, 0); err != nil {
+		t.Fatalf("create other-app's gate: %v", err)
+	}
+	if _, err := h.state.Get("other-app.gate"); err != nil {
+		t.Fatalf("other-app's gate is not under other-app.gate: %v", err)
+	}
+	if gate, _, err := redeliver.ReadGate(h.state, ""); err != nil || gate.Holder != "first" {
+		t.Fatalf("the App hook's gate reads %+v, %v after other-app's was written, want the App hook's own", gate, err)
 	}
 }
