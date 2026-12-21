@@ -661,10 +661,12 @@ done
 }
 
 # fill_run <name> <binary> <db> <port> [VAR=value...]: the server started (with the settings given),
-# the slot samples in /work/locks-<name>.txt, until the fill's end (or FILL_SECONDS).
+# the slot samples in /work/locks-<name>.txt, until the fill's end (or FILL_SECONDS): each sample's
+# time, the fill slots held and the backends holding them, which are the count transactions at
+# once, since one count may hold several slots.
 fill_run() {
   local name=$1 binary=$2 db=$3 port=$4 t0 sampler ended=0
-  printf '%s\n' "select (extract(epoch from clock_timestamp()) * 1000)::bigint, count(*) from pg_catalog.pg_locks where locktype = 'advisory' and classid = $FILL_CLASSID and objsubid = 2 and granted" '\watch 0.1' |
+  printf '%s\n' "select (extract(epoch from clock_timestamp()) * 1000)::bigint, count(*), count(distinct pid) from pg_catalog.pg_locks where locktype = 'advisory' and classid = $FILL_CLASSID and objsubid = 2 and granted" '\watch 0.1' |
     psql -X -q -tA -F ' ' -h 127.0.0.1 -p 5432 -U postgres -d postgres > "/work/locks-$name.txt" 2>&1 &
   sampler=$!
   start_server "$name" "$binary" "$db" "$port" "${@:5}"
@@ -1045,12 +1047,12 @@ clone copy cs_fill
 fill_run fill "$HEAD_BIN" cs_fill 8827
 fill_times fill cs_fill
 logged=$(grep 'msg="dispatch: backlink count fill passes"' /work/server-fill.log | grep -oE '(^| )passes=[0-9]+' | head -1 | cut -d= -f2)
-grep -E '^[0-9]+ [0-9]+$' /work/locks-fill.txt > /work/locks-fill.clean
+grep -E '^[0-9]+ [0-9]+ [0-9]+$' /work/locks-fill.txt > /work/locks-fill.clean
 peak=$(awk 'BEGIN {m = 0} $2 > m {m = $2} END {print m}' /work/locks-fill.clean)
 void=""
 [ "${logged:-0}" -ge "$DEFAULT_PASSES" ] || void="the process logged ${logged:-no} passes, below the default $DEFAULT_PASSES"
 [ "$peak" -ge "$DEFAULT_PASSES" ] || void="${void:+$void; }the most fill passes holding a slot at once was $peak, below the default $DEFAULT_PASSES"
-say "SLOTS fill default=$DEFAULT_PASSES logged_passes=${logged:-none} samples=$(wc -l < /work/locks-fill.clean) peak=$peak held:samples=[$(awk '{c[$2]++} END {for (v in c) printf "%s:%s ", v, c[v]}' /work/locks-fill.clean)] ${void:+VOID: $void}"
+say "SLOTS fill default=$DEFAULT_PASSES logged_passes=${logged:-none} samples=$(wc -l < /work/locks-fill.clean) peak=$peak counts_at_once_peak=$(awk 'BEGIN {m = 0} $3 > m {m = $3} END {print m}' /work/locks-fill.clean) held:samples=[$(awk '{c[$2]++} END {for (v in c) printf "%s:%s ", v, c[v]}' /work/locks-fill.clean)] ${void:+VOID: $void}"
 # sweep_run <name> <db> <port> <label>: one whole sweep through the test hook, its length and what
 # it compared, against every counted issue of the copy and 24 hours.
 sweep_run() {
@@ -1173,7 +1175,8 @@ if [ "$ROLE" = diagnostic ]; then
   if [ "$DIAG_HEAD_WORKER" = on ]; then
     live_reset diag-fill
     fill_run diag-fill "$HEAD_BIN" "$LIVE_HEAD_DB" 8830 "${HEAD_PASSES_ENV[@]}"
-    say "DIAG-FILL-PASSES diag-fill $(grep -m1 'msg="dispatch: backlink count fill passes"' /work/server-diag-fill.log | grep -oE '(passes|setting|value)=[^ ]+' | paste -sd' ') slots_held_at_once_peak=$(grep -E '^[0-9]+ [0-9]+$' /work/locks-diag-fill.txt | awk 'BEGIN {m = 0} $2 > m {m = $2} END {print m}')"
+    grep -E '^[0-9]+ [0-9]+ [0-9]+$' /work/locks-diag-fill.txt > /work/locks-diag-fill.clean
+    say "DIAG-FILL-PASSES diag-fill $(grep -m1 'msg="dispatch: backlink count fill passes"' /work/server-diag-fill.log | grep -oE '(passes|setting|value)=[^ ]+' | paste -sd' ') slots_held_at_once_peak=$(awk 'BEGIN {m = 0} $2 > m {m = $2} END {print m}' /work/locks-diag-fill.clean) counts_at_once_peak=$(awk 'BEGIN {m = 0} $3 > m {m = $3} END {print m}' /work/locks-diag-fill.clean) slots/counts:samples=[$(awk '{c[$2 "/" $3]++} END {for (v in c) printf "%s:%s ", v, c[v]}' /work/locks-diag-fill.clean)]"
     fill_times diag-fill "$LIVE_HEAD_DB"
     diag_fill_sweep diag-fill "$LIVE_HEAD_DB"
     stop_server diag-fill
