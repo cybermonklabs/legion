@@ -16,6 +16,12 @@ import (
 func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	t.Parallel()
 	ServerDSN(t)
+	// An unrelated test run's database can still exist on the same server.
+	PlainDatabase(t, "legion_testdb_template")
+	prefix, err := RandomName("legion_testdb_tpl")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var fixture Template
 	migrations := 0
 	var databases []string
@@ -30,7 +36,7 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	clonesClosed := make(chan struct{})
 	completed := make(chan int, 1)
 	go func() {
-		completed <- fixture.Main("legion_testdb_template", func(ctx context.Context, dsn string) error {
+		completed <- fixture.Main(prefix, func(ctx context.Context, dsn string) error {
 			migrations++
 			pool, err := pgxpool.New(ctx, dsn)
 			if err != nil {
@@ -48,8 +54,8 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 				ctx := context.Background()
 				// The first clone is made when it is asked for; the second, of Main's prefix, is
 				// one the spare makers made ahead of it.
-				for _, prefix := range []string{"legion_testdb_template_clone", "legion_testdb_template"} {
-					pool, err := pgxpool.New(ctx, fixture.Clone(t, prefix))
+				for _, clonePrefix := range []string{prefix + "_clone", prefix} {
+					pool, err := pgxpool.New(ctx, fixture.Clone(t, clonePrefix))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -128,7 +134,7 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	// makers held when the run ended.
 	var remaining []string
 	rows, err := pool.Query(context.Background(), "select datname::text from pg_database where datname = any($1) or starts_with(datname, $2)",
-		databases, "legion_testdb_template_")
+		databases, prefix+"_")
 	if err != nil {
 		t.Fatal(err)
 	}
