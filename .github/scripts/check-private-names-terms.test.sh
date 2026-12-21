@@ -608,14 +608,13 @@ check "its path is masked in the report" "$(contains "$out" 'compound-engineerin
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 rm "$audited_root/docs/$planted-notes.md"
 
-echo "case: the packed Pi Envoy plugin's NATS fragment passes only as audited"
-# check-private-names.sh lets the NATS client's property pass the host rule in the Pi Envoy
-# bundle once, only while the property's line and the line on each side are the 62 bytes the
-# client compiles to, built here from pieces. The bundle around them carries a release version,
-# as pi_envoy_build stamps it before the bundle is built; the action lays the pi-envoy tarball's
-# whole package/ tree out at packages/pi-envoy and scans that path, as run_tree does.
+echo "case: the packed Pi Envoy plugin's NATS fragments pass only as audited"
+# The packed bundle can include the same audited fragment from two upstream service modules.
+# Bun's source comment identifies which module contains each copy.
 nats_fragment="$work/nats-fragment"
 printf '      if (%s) {\n        this.%s.push(sv);\n      }\n' "$internal" "$internal" > "$nats_fragment"
+nats_source='// ../../node_modules/.bun/nats@2.29.3/node_modules/nats/lib/nats-base-client/service.js'
+nats_ws_source='// ../../node_modules/.bun/nats.ws@1.30.3/node_modules/nats.ws/lib/nats-base-client/service.js'
 check "the fragment is 62 bytes" "$(is "$(($(wc -c < "$nats_fragment")))" 62)"
 check "with three line feeds and no carriage return" \
   "$(is "$(($(tr -cd '\n' < "$nats_fragment" | wc -c)))/$(($(tr -cd '\r' < "$nats_fragment" | wc -c)))" 3/0)"
@@ -626,14 +625,14 @@ envoy_package="$envoy_tree/packages/pi-envoy"
 pi_bundle_file="$envoy_package/dist/envoy.js"
 mkdir -p "$envoy_package/dist"
 printf '{}\n' > "$envoy_package/package.json"
-# pi_bundle <fragment file> <version> <filler lines> [line]: writes the Pi Envoy bundle: its
-# version stamp on two lines, that many filler lines, the fragment file's bytes, the extra line
-# when given, and a last line. The fragment's second line is line <filler lines> + 4.
+# pi_bundle <fragment file> <version> <module header + filler line count> [extra line].
+# The fragment's second line is line <line count> + 4.
 pi_bundle() {
   local i
   {
     printf '// @sjawhar/pi-envoy %s\nvar VERSION = "%s";\n' "$2" "$2"
-    for ((i = 0; i < $3; i++)); do printf 'var filler%d = %d;\n' "$i" "$i"; done
+    printf '%s\n' "$nats_source"
+    for ((i = 1; i < $3; i++)); do printf 'var filler%d = %d;\n' "$i" "$i"; done
     cat "$1"
     if [ $# -gt 3 ]; then printf '%s\n' "$4"; fi
     printf 'export { VERSION };\n'
@@ -645,6 +644,40 @@ check "the version-stamped bundle holding the fragment passes on a merge group" 
 pi_bundle "$nats_fragment" 1.4.1-rc.2 40
 run_tree "$envoy_tree" packages/pi-envoy
 check "another version stamp, with the fragment on another line, still passes" "$(is "$status" 0)"
+
+{
+  printf '%s\n' "$nats_source"
+  cat "$nats_fragment"
+  printf '%s\n' "$nats_ws_source"
+  cat "$nats_fragment"
+} > "$pi_bundle_file"
+run_tree "$envoy_tree" packages/pi-envoy
+check "the Node and WebSocket copies pass together" "$(is "$status" 0)"
+printf 'var url = "https://listener.%s.%s";\n' "$internal" "$private_host_suffix" >> "$pi_bundle_file"
+run_tree "$envoy_tree" packages/pi-envoy
+check "with both audited copies present, a planted internal host still fails" "$(is "$status" 1)"
+check "as the only finding" "$(contains "$out" '^check-private-names: 1 finding(s)')"
+check "under the host rule at the planted line" \
+  "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:9: names a private internal host$')"
+
+{ printf '%s\n' '// ../../packages/pi-envoy/extensions/envoy.ts'; cat "$nats_fragment"; } > "$pi_bundle_file"
+run_tree "$envoy_tree" packages/pi-envoy
+check "an identical fragment under a different source marker fails" "$(is "$status" 1)"
+{ printf '%s\n' "${nats_ws_source/@1.30.3/@1.30.4}"; cat "$nats_fragment"; } > "$pi_bundle_file"
+run_tree "$envoy_tree" packages/pi-envoy
+check "a WebSocket version stamp alone does not invalidate the unchanged fragment" "$(is "$status" 0)"
+{ printf '%s\n' "${nats_ws_source/..\/../..\/..\/..}"; cat "$nats_fragment"; } > "$pi_bundle_file"
+run_tree "$envoy_tree" packages/pi-envoy
+check "a fragment under a different bundle path prefix fails" "$(is "$status" 1)"
+{
+  printf '%s\n' "$nats_ws_source"
+  cat "$nats_fragment"
+  printf '%s\n' 'var between = 1;'
+  cat "$nats_fragment"
+} > "$pi_bundle_file"
+run_tree "$envoy_tree" packages/pi-envoy
+check "a second fragment in the WebSocket module fails" "$(is "$status" 1)"
+check "at the second copy's line" "$(contains "$out" 'packages/pi-envoy/dist/envoy\.js:7: names a private internal host$')"
 
 sed 's/(sv)/(sw)/' "$nats_fragment" > "$work/nats-changed"
 pi_bundle "$work/nats-changed" 1.4.0 5

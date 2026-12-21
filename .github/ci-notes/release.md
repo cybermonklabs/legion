@@ -54,11 +54,11 @@ entries publish writes into the release's body and, for each plugin, the packed 
 hands npm.
 The Pi tarballs hold public upstream text that the check's committed rules mistake for private
 names, so `check-private-names.sh` lets two audited units of it pass, keyed by their packed paths,
-and nothing else. The first is the NATS client's property in `packages/pi-envoy/dist/envoy.js`,
-once, and only while it stands in the 62 bytes the client compiles to; a version stamp elsewhere
-in that bundle does not matter. The second is the listed matches of the company's capitalized
-word in six files of the compound-engineering package that pi-legion bundles, only while each
-file's whole bytes are the audited ones. A Bun or NATS change to those 62 bytes, or a
+and nothing else. The first is the NATS client's property in `packages/pi-envoy/dist/envoy.js`.
+It passes once under each of the two Bun source paths for the `nats` and `nats.ws` service
+modules, only in the same 62 audited bytes. The second is the listed matches of the company's
+capitalized word in six files of the compound-engineering package that pi-legion bundles, only
+while each file's whole bytes are the audited ones. A Bun or NATS change to those 62 bytes, or a
 compound-engineering update that changes one of the six files, fails that package's names job
 until a person approves a new inventory in the script. Neither unit excuses a term of the list.
 A names job runs no dependency code, and publish runs a package's release only when its names job

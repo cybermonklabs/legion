@@ -1,0 +1,5 @@
+kind: Fixed
+body: The release scan no longer mistakes a property in the bundled NATS WebSocket client for a private hostname.
+time: 2026-12-21T11:32:19Z
+custom:
+    Issue: pi-envoy-release-scan

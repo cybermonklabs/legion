@@ -27,12 +27,11 @@
 #      `.internal.example`, optionally `.com`, `.net` or `.org`) passes, and so does the NATS
 #      client's own `this` property of that name in the Claude plugin's bundle that vendors it
 #      (packages/claude-envoy/dist/envoy-channel.js, which reaches this check on main and through
-#      packages/claude-envoy/scripts/verify-build.sh, never in a pull request's diff). In the Pi
-#      Envoy bundle, packages/pi-envoy/dist/envoy.js, which vendors the client too, the property
-#      passes once a run, as `this`, the property and `.push`, case-sensitively, while its line
-#      and the line on each side of it are the 62 bytes the client compiles to, as audited (their
-#      SHA-256 is listed below), whatever the bundle's other bytes are; a second copy of those
-#      lines, or a changed byte in them, is refused. The property passes nowhere else. A
+#      packages/claude-envoy/scripts/verify-build.sh, never in a pull request's diff). In
+#      packages/pi-envoy/dist/envoy.js, the same property passes once in each bundled service
+#      module from `nats` and `nats.ws`, under their Bun source paths. The match is
+#      case-sensitive, and its line and the line on each side must be the 62 audited bytes
+#      (their SHA-256 is listed below). Copies under other source paths and changed bytes fail. A
 #      namespace passes too: a name holding a capital letter, then a segment spelled
 #      exactly `Internal` and a full stop, as a Lean module or function or an OCaml value path
 #      has, one label in front included (`Std.Internal.` passes). That is the one shape a host and
@@ -245,29 +244,31 @@ lean_option='Lean[.]internal[.]cmdlineSnapshots([.][[:alnum:]]+)?'
 # each held to the bytes it was audited in, so a changed copy, another path or another rule gains
 # nothing. permitted (below) reads them, each for the one rule it is listed under.
 #
-# The NATS client's property in the Pi Envoy bundle: one whole match of the host rule, read
-# case-sensitively, at that path from the scan root, while the match's line and the line on each
-# side of it are the 62 bytes the client compiles to (three lines, each ending in a line feed),
-# whose SHA-256 this is; and only the run's first such match there, so a second copy of those
-# lines is refused. The bundle's other bytes, its version stamp among them, may differ.
+# Match the same audited three lines once per NATS service module in the Pi Envoy bundle.
+# The rest of the bundle, including its release version, need not match.
 pi_nats_bundle='packages/pi-envoy/dist/envoy.js'
 pi_nats_property='this[.]internal[.]push'
 pi_nats_bytes=62
 pi_nats_sha256=93d5199339a13d6379b7f9039ad982c69e997089c59111cf205b615e0a242771
-pi_nats_used=no
-# permitted_pi_nats <file> <line> <match>: whether this whole match of the host rule is that
-# property in those 62 bytes, and the run's first.
+pi_nats_source='^// [.][.]/[.][.]/node_modules/[.]bun/(nats|nats[.]ws)@[^/[:space:]]+/node_modules/(nats|nats[.]ws)/lib/nats-base-client/service[.]js$'
+declare -A pi_nats_used=()
+# permitted_pi_nats <file> <line> <match>: allow the audited property once per source package.
 permitted_pi_nats() {
-  local text sum
+  local text sum source package
   local -a lines=()
-  [ "$pi_nats_used" = no ] && [ "$1" = "$pi_nats_bundle" ] && [[ $3 =~ ^$pi_nats_property$ ]] &&
+  [ "$1" = "$pi_nats_bundle" ] && [[ $3 =~ ^$pi_nats_property$ ]] &&
     [ "$2" -ge 2 ] || return 1
   mapfile -s $(($2 - 2)) -n 3 lines < "$1" || return 1
   printf -v text '%s' "${lines[@]}"
   [ "$(byte_length "$text")" = "$pi_nats_bytes" ] || return 1
   sum=$(printf '%s' "$text" | sha256sum) || return 1
   [ "${sum%% *}" = "$pi_nats_sha256" ] || return 1
-  pi_nats_used=yes
+  # A source marker only limits where the already verified bytes may pass; it proves no origin.
+  source=$(awk -v stop="$2" 'NR >= stop { exit } index($0, "// ") == 1 { source = $0 } END { print source }' "$1") || return 1
+  [[ $source =~ $pi_nats_source ]] && [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ] || return 1
+  package=${BASH_REMATCH[1]}
+  [ -z "${pi_nats_used[$package]:-}" ] || return 1
+  pi_nats_used[$package]=yes
 }
 
 # Six files of the compound-engineering package that the Pi Legion plugin bundles, as
