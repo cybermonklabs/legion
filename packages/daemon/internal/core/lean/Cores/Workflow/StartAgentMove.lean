@@ -878,9 +878,9 @@ theorem takeMerge_calm (st : Stepping) (t : Task) (step : LineStep) (claim : Str
       (takeMerge st t step claim default).s.owed = st.s.owed := by
     unfold takeMerge tellEnded emit
     simp only [Id.run_bind, Id.run_pure, hd, Bool.false_eq_true, ↓reduceIte]
-    exact ⟨rfl, rfl, rfl, rfl⟩
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl
   refine ⟨hf.1, hf.2.1, hf.2.2.1, ?_, ?_⟩
-  · rw [ht, putTask, C5Frames.map_id_set hid]
+  · rw [ht, putTask, C5Frames.map_id_set (x := { t with state := TaskVerifying }) hid]
   · intro u hu hl _
     rw [ht, putTask] at hu
     rcases List.mem_or_eq_of_mem_set hu with hu | hu

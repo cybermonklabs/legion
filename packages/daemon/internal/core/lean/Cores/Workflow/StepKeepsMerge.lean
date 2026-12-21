@@ -728,8 +728,10 @@ theorem Stays.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRec
   rcases Rows.rerunPassed_tasks x ti place w with e | e | ⟨ht, -, e⟩
   · exact Stays.tasks h e
   · exact Stays.ofList (StaysIn.set h (HoldsOf.drop (h.getD ti))) e
-  · exact Stays.ofList (StaysIn.set (StaysIn.set h (HoldsOf.drop (h.getD ti)))
-      (HoldsOf.free (Rows.rerunTakes_reruns ht))) e
+  · have h1 : StaysIn id (putTask x.s.tasks ti (Rows.passedRerun x ti)) := StaysIn.set h (HoldsOf.drop (h.getD ti))
+    show StaysIn id _
+    rw [e]
+    exact StaysIn.set h1 (HoldsOf.free (Rows.rerunTakes_reruns ht))
 
 set_option maxHeartbeats 2000000 in
 theorem Stays.enter {x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}

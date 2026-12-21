@@ -3054,6 +3054,49 @@ func takeOwnCheck(t *testing.T, s workflow.State, effects []workflow.Effect, wan
 	}
 }
 
+// rerunAtMerge is TestTheLastRerunsPassTakesAMergeAlreadyMade's tmAtMerge (approval_reset_rerun_test.go at S3's Go
+// head 1d26d7c0): task a idle at its merge (place 6) with the tester's step at place 3 stale and its run in flight on
+// entry 2, the reviewer's row approved at h2, the approval reset by a new commit, the merger told to hold at h2;
+// change then alters it.
+func rerunAtMerge(change func(*workflow.State)) workflow.State {
+	s := caseAt(6, false)
+	s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer),
+		Commit: "h2", Summary: "reviewed", Record: "rec-review", Version: 1, Report: caseReviewBody, Session: "s-reviewer",
+		Completed: 160, Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}})
+	s.PullRequest.ResetWhy = "a new commit that is no merge of main: a change of the task's work, a rebase or a force-push"
+	s.PullRequest.MergerTold = "hold@h2"
+	s.Tasks[0].Reruns = []int64{3}
+	s.Runs = append(s.Runs, caseRun("a", 3, workflow.Tester, 2))
+	s.LastEffect = 3
+	change(&s)
+	return s
+}
+
+// rerunMergedByHand is the pull request of a merged by hand while its rerun ran.
+func rerunMergedByHand(s *workflow.State) {
+	s.PullRequest.State, s.PullRequest.Repo, s.PullRequest.Number = workflow.PullRequestMerged, "o/r", 7
+	s.Tasks[0].PullState, s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = workflow.PullRequestMerged, "o/r", 7
+}
+
+// rerunTakeCheck holds Go's answer to the tester's rerun pass on rerunAtMerge: the rerun at 3 ended passed, a still
+// running, no merge taken; the merger told it may merge at h2 where toldMerger, and the reviewer's start owed at owes
+// where owes is not 0.
+func rerunTakeCheck(t *testing.T, s workflow.State, effects []workflow.Effect, toldMerger bool, owes int64) {
+	t.Helper()
+	var takes, ended, owed bool
+	for _, f := range effects {
+		takes = takes || f.Kind == workflow.EffectTakeMerge
+		ended = ended || f.Kind == workflow.EffectEndStep && f.Step.Place == 3 && f.Step.Result == workflow.ResultPassed
+		owed = owed || f.Kind == workflow.EffectOweTask && f.Owe.Role == workflow.Reviewer && f.Owe.Place == owes
+	}
+	told := s.PullRequest.MergerTold == "merge@h2"
+	if takes || !ended || told != toldMerger || owed != (owes != 0) || s.Tasks[0].State != workflow.TaskRunning {
+		t.Fatalf("took the merge %v, ended the rerun %v, told the merger it may merge %v, owed the reviewer at %d %v, "+
+			"task %s; want no take, ended, told %v, owed %v, running: %v", takes, ended, told, owes, owed, s.Tasks[0].State,
+			toldMerger, owes != 0, kinds(effects))
+	}
+}
+
 func stepCases() []stepCase {
 	back := caseRun("a", 2, workflow.Implementer, 2)
 	back.MovedBack = true
@@ -3215,6 +3258,30 @@ func stepCases() []stepCase {
 				if states[0].Tasks[0].State != workflow.TaskRunning || states[0].Tasks[0].At != 4 {
 					t.Fatalf("other issue base state: %+v", states[0].Tasks[0])
 				}
+			},
+		},
+		// TestTheLastRerunsPassTakesAMergeAlreadyMade's controls (b) and (c) (approval_reset_rerun_test.go at S3's Go
+		// head 1d26d7c0; the copy's Faults/LastRerunIdles.lean control_open and control_stale): the tester's pass of
+		// its rerun, the last one with the pull request still open and the approval yes, tells the merger it may merge
+		// and takes nothing; with the reviewer's step still stale it owes that start and takes nothing. Go's rerun is
+		// S3's: these fail against a Go before 1d26d7c0 and run on the branch that pairs S3's Go with the copy.
+		{
+			name:   "last_rerun_open_tells_merger",
+			start:  rerunAtMerge(func(s *workflow.State) { s.PullRequest.Approval.Yes = true }),
+			events: []workflow.Event{workflow.NewReport(400, caseReport("tester-rerun", workflow.Tester, 2, workflow.VerdictPass, "tests pass", caseTestBody))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				rerunTakeCheck(t, states[0], effects[0], true, 0)
+			},
+		},
+		{
+			name: "last_rerun_reviewer_stale_owes",
+			start: rerunAtMerge(func(s *workflow.State) {
+				rerunMergedByHand(s)
+				s.Tasks[0].Reruns = []int64{3, 4}
+			}),
+			events: []workflow.Event{workflow.NewReport(400, caseReport("tester-rerun", workflow.Tester, 2, workflow.VerdictPass, "tests pass", caseTestBody))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				rerunTakeCheck(t, states[0], effects[0], false, 4)
 			},
 		},
 		{

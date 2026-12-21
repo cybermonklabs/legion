@@ -2203,8 +2203,10 @@ theorem KK.clearReruns {x : Stepping} {ti : Nat} (h : KK A x) : KK A (clearRerun
   ro_unfold [Workflow.clearReruns]
   repeat' ro_step
 
-theorem KK.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : KK A x) :
-    KK A (rerunPassed x ti place w) := by
+/-- A stale step's pass at the merge; past the last rerun of a task whose own pull request merged to main it takes that
+merge (bc1627a4), which writes the task, of `A`'s key at its index where the ids are distinct. -/
+theorem KK.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : KK A x)
+    (hN : (A.map (·.id)).Nodup) (hti : ti < A.length) : KK A (rerunPassed x ti place w) := by
   ro_unfold [Workflow.rerunPassed]
   repeat' ro_step
 
