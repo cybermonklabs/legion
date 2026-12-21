@@ -72,11 +72,13 @@ func TestOnMainTable(t *testing.T) {
 				"evidence a<-c read",
 				"told attestation-failure-on-main L-7:3:c:1:1:o/r#13:l1",
 				"effect " + msFailureOnMainA,
-				"effect round to=v task=c place=1 entry=1"},
+				"effect round to=v task=c place=1 entry=1",
+				"effect read_merge_state id=3 pull=o/r#12"},
 			control: []string{"task a: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1",
 				"evidence a<-c fail",
-				"effect owe_task task=a place=1", "effect open", "effect end_step task=c result=failed returnedTo=0"}},
+				"effect owe_task task=a place=1", "effect open", "effect end_step task=c result=failed returnedTo=0",
+				"effect read_merge_state id=4 pull=o/r#12"}},
 		// Site 1, the settle's stale join, reads no on-main fact: it rejoins an attester on main as main
 		// does (merged_stands_table's site1 cases).
 		// Site 5, a passed task's own pull request event before its line's end, reads no on-main fact

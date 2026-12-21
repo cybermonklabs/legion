@@ -160,6 +160,7 @@ func techreadSequences() []sequence {
 	reentering := with(atTesting(), func(s *State) {
 		s.PullRequest = trPullRequest()
 		s.Rows = append(s.Rows, reviewerBefore)
+		s.TechnicalReads = []WorkPoint{{Kind: ObligationTechnicalRead, Subject: technicalReadPointSubject, Episode: 7}}
 		s.LastEffect = 7
 	})
 	unserved := trCriticReport("c0ffee")

@@ -68,24 +68,31 @@ func TestStep(t *testing.T) {
 	}
 }
 
-// The composed step ignores a close or a moot of an episode it already closed, and refuses one of an
-// episode never opened, so every close and every moot this core emits must name an obligation it
-// opened: one of this run of events, or, for a task the start state already owes, the open that owed
-// it. This walks the effects of every case of every event-sequence table, as the core emits them,
-// rather than a list written beside them.
+// Every close and moot must name an open obligation: one opened by an earlier effect or already
+// live in the supplied state. A technical review row alone is not evidence of a live obligation;
+// the loader gets those identities from the composed table.
 func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 	t.Parallel()
 	for _, c := range allSequences() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			opened := map[string]bool{}
+			initiallyOpen := func(named string) {
+				if opened[named] {
+					t.Errorf("the initial state lists %s twice", named)
+				}
+				opened[named] = true
+			}
 			for _, o := range c.start.Owed {
-				opened[episodeOf(ObligationStep, subjectOf(c.start.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))] = true
+				initiallyOpen(episodeOf(ObligationStep, subjectOf(c.start.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect)))
 			}
 			for _, w := range c.start.AgentWaiters {
 				if w.Episode != 0 {
-					opened[episodeOf("start", fmt.Sprintf("%s/%s/%d/%s/agent-wait", c.start.Issue, w.Task, w.Place, w.Role), int64(w.Episode))] = true
+					initiallyOpen(episodeOf("start", fmt.Sprintf("%s/%s/%d/%s/agent-wait", c.start.Issue, w.Task, w.Place, w.Role), int64(w.Episode)))
 				}
+			}
+			for _, ref := range c.start.TechnicalReads {
+				initiallyOpen(episodeOf(ref.Kind, ref.Subject, ref.Episode))
 			}
 			s := c.start
 			for i, st := range c.steps {
@@ -93,16 +100,33 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 				for _, e := range effects {
 					switch e.Kind {
 					case EffectOpen:
-						opened[episodeOf(e.Open.Kind, e.Open.Subject, e.Open.Episode)] = true
+						named := episodeOf(e.Open.Kind, e.Open.Subject, e.Open.Episode)
+						if _, seen := opened[named]; seen {
+							t.Errorf("event %d (%s) opened %s twice", i+1, st.event.Kind, named)
+						} else {
+							opened[named] = true
+						}
 					case EffectClose:
-						if named := episodeOf(e.Close.Kind, e.Close.Subject, e.Close.Episode); !opened[named] {
-							t.Errorf("event %d (%s) closed %s as %s, and no open of this sequence names it",
+						named := episodeOf(e.Close.Kind, e.Close.Subject, e.Close.Episode)
+						if !opened[named] {
+							t.Errorf("event %d (%s) closed %s as %s, but it was never opened or already ended",
 								i+1, st.event.Kind, named, e.Close.Outcome)
+						} else {
+							opened[named] = false
+						}
+						if e.Close.Kind == ObligationTechnicalRead && e.Close.Outcome != core.Answered {
+							t.Errorf("event %d (%s) closed %s as %s, want %s", i+1, st.event.Kind, named, e.Close.Outcome, core.Answered)
 						}
 					case EffectMoot:
-						if named := episodeOf(e.Moot.Kind, e.Moot.Subject, e.Moot.Episode); !opened[named] {
-							t.Errorf("event %d (%s) withdrew %s by %s, and no open of this sequence names it",
+						named := episodeOf(e.Moot.Kind, e.Moot.Subject, e.Moot.Episode)
+						if !opened[named] {
+							t.Errorf("event %d (%s) withdrew %s by %s, but it was never opened or already ended",
 								i+1, st.event.Kind, named, e.Moot.By)
+						} else {
+							opened[named] = false
+						}
+						if e.Moot.Kind == ObligationTechnicalRead && e.Moot.By != core.NoLongerWanted {
+							t.Errorf("event %d (%s) withdrew %s by %s, want %s", i+1, st.event.Kind, named, e.Moot.By, core.NoLongerWanted)
 						}
 					}
 				}
