@@ -415,7 +415,8 @@ func famReplayRunCase(t *testing.T, h *identifierRefusalsHarness, upgraded *iden
 }
 
 // famReplaySend sends c's repeat to stack as W sent the stored request, W's credential and key
-// included, in a request capture of its own, and holds the repeat to no effect. The capture
+// included, with c's side tokens, which the send protects, or c's reason for carrying none, in a
+// request capture of its own, and holds the repeat to no effect. The capture
 // compares the default tables and the table guard holds every other one unchanged, since a repeat
 // changes no row: a table a list builder reads after the request (identifierWToBAfterTables) would
 // be kept whole on W's repeat until its case runs. It answers what stack answered, the observation
@@ -429,7 +430,7 @@ func famReplaySend(t *testing.T, stack *identifierRoleStack, c famReplayCase, us
 	}
 	req := identifierBuiltRequest{
 		Method: c.Method, Path: c.Path, Body: c.Body, Headers: famKeyedCloneHeaders(c.Headers), Credential: credential,
-		UserAgent: userAgent, inventoryEffects: &identifierRequestEffectDelta{},
+		UserAgent: userAgent, SideTokens: c.Tokens, UnprotectedLoneCR: c.UnprotectedLoneCR, inventoryEffects: &identifierRequestEffectDelta{},
 	}
 	ans, te, win, logLines, clocks := stack.sendBuiltWitnessed(t, req)
 	for _, problem := range famReplayEffectProblems(req.inventoryEffects) {
