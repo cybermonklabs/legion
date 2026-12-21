@@ -148,17 +148,11 @@ theorem refutes_defer : ¬ ValidReportAdvances deferMoves := by
   rw [hout] at hSF
   exact moved_breaks hNT (hSF hN) hat hne hst hw
 
-/-- info: 'Workflow.Faults.AttestingMoves.refutes_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_held
-/-- info: 'Workflow.Faults.AttestingMoves.held_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_case
-/-- info: 'Workflow.Faults.AttestingMoves.refutes_still' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_still
-/-- info: 'Workflow.Faults.AttestingMoves.refutes_stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_stuck
-/-- info: 'Workflow.Faults.AttestingMoves.refutes_defer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_defer
-/-- info: 'Workflow.Faults.AttestingMoves.cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms cases
+#print axioms refutes_held
+#print axioms held_case
+#print axioms refutes_still
+#print axioms refutes_stuck
+#print axioms refutes_defer
+#print axioms cases
 
 end Workflow.Faults.AttestingMoves

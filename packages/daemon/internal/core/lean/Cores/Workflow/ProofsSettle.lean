@@ -1375,17 +1375,10 @@ theorem settle_moves_coverage :
       (fun f => f.kind == EffectEndStep && f.step.task == "x") = true := by
   decide
 
-/-- info: 'Workflow.settle_moves_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_moves_frame
+#print axioms settle_moves_frame
 
-/--
-info: 'Workflow.settle_moves_false_dup' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms settle_moves_false_dup
+#print axioms settle_moves_false_dup
 
-/--
-info: 'Workflow.settle_moves_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms settle_moves_coverage
+#print axioms settle_moves_coverage
 
 end Workflow

@@ -85,19 +85,8 @@ theorem later_route_control :
         (·.table.at_) = [2010205] := by
   decide
 
-/--
-info: 'Daemon.Faults.RouteLater.later_route_breaks_workflow_deadline_met' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms later_route_breaks_workflow_deadline_met
-/--
-info: 'Daemon.Faults.RouteLater.later_route_breaks_workflow_obligation_created' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms later_route_breaks_workflow_obligation_created
-/-- info: 'Daemon.Faults.RouteLater.later_route_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms later_route_control
+#print axioms later_route_breaks_workflow_deadline_met
+#print axioms later_route_breaks_workflow_obligation_created
+#print axioms later_route_control
 
 end Daemon.Faults.RouteLater

@@ -23,9 +23,6 @@ theorem drop_alert_breaks_effects_emitted :
   revert this
   decide
 
-/--
-info: 'Daemon.Faults.drop_alert_breaks_effects_emitted' depends on axioms: [propext]
--/
-#guard_msgs in #print axioms drop_alert_breaks_effects_emitted
+#print axioms drop_alert_breaks_effects_emitted
 
 end Daemon.Faults

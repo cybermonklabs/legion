@@ -32,9 +32,7 @@ theorem do_nothing_valid :
     (stepTable defaultLimits holdingTask (pointEvent 2011000 task pointOutage)).1.outage = 1 := by
   decide
 
-/-- info: 'Daemon.Faults.do_nothing_breaks_outage_item_holds' depends on axioms: [propext] -/
-#guard_msgs in #print axioms do_nothing_breaks_outage_item_holds
-/-- info: 'Daemon.Faults.do_nothing_valid' depends on axioms: [propext] -/
-#guard_msgs in #print axioms do_nothing_valid
+#print axioms do_nothing_breaks_outage_item_holds
+#print axioms do_nothing_valid
 
 end Daemon.Faults

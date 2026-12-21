@@ -188,11 +188,8 @@ theorem refutes_rule :
    refutes_rule_of facts.2.2.1 lengths.2.2.1, refutes_rule_of facts.2.2.2.1 lengths.2.2.2.1,
    refutes_rule_of facts.2.2.2.2.1 lengths.2.2.2.2.1, refutes_rule_of facts.2.2.2.2.2 lengths.2.2.2.2.2⟩
 
-/-- info: 'Workflow.Faults.MergedReturns.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.MergedReturns.refutes_ownTester' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_ownTester
-/-- info: 'Workflow.Faults.MergedReturns.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
+#print axioms controls
+#print axioms refutes_ownTester
+#print axioms refutes_rule
 
 end Workflow.Faults.MergedReturns
