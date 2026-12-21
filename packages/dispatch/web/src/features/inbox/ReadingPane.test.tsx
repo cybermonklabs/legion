@@ -927,6 +927,8 @@ function expectApprovalControls(
   );
 }
 
+const APPROVAL_CHIP_NAME = /^(?:Awaiting approval|Approved v\d+)$/;
+
 function expectReviewChip(controls: HTMLElement, name: string): HTMLElement {
   const chip = within(controls).getByRole("button", { name });
   expect(chip).toHaveAttribute("aria-haspopup", "dialog");
@@ -939,9 +941,7 @@ function expectReviewChip(controls: HTMLElement, name: string): HTMLElement {
   );
   const pane = screen.getByTestId("inbox-pane");
   // Count approval chips across the pane, not every button that can open a dialog.
-  expect(
-    within(pane).queryAllByRole("button", { name: /^(?:Awaiting approval|Approved v\d+)$/ })
-  ).toEqual([chip]);
+  expect(within(pane).queryAllByRole("button", { name: APPROVAL_CHIP_NAME })).toEqual([chip]);
   return chip;
 }
 
@@ -956,7 +956,7 @@ function approvalItem(): HTMLElement {
 
 function expectNoApprovalState(container: HTMLElement): void {
   expect(container.querySelector("[data-request-awaits]")).toBeNull();
-  expect(container.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
+  expect(within(container).queryAllByRole("button", { name: APPROVAL_CHIP_NAME })).toHaveLength(0);
 }
 
 function expectNoRequestWaitingState(item: HTMLElement): void {
