@@ -341,6 +341,9 @@ go_test(
     ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
+    # resources:memory: its processes held 1,368 MB at once (run 50592398535's test-arm64 (8), its
+    # leg's `ci-leg: machine` line at 06:53:15Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1600"],  # keep
     deps = [
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/contracts",
