@@ -101,13 +101,16 @@ const settleRows = "internal/dispatch/api/rows_settle.go"
 // passes where its package's summary lists it as running nothing (settings.Window.Seconds, and
 // settings.skew.Seconds, a method of an unexported type), and reports where no summary lists it
 // (settings.lockName, unexported); a hook its summary holds (settings.Cleanup.Fire) is walked as
-// any function. A call of a method of an interface declared outside the module enters the method
-// of a type of the module only where a function the walk ran converts that type to an interface
-// (rows_gate.go: the judge's stepBuffer, never the ledgerWriter another route's handler
-// converts), and only where the type implements the interface the call's operand has, one that
+// any function. A call of an interface method, of an interface declared outside the module or of
+// one of its own, enters the method of a type of the module only where a function the walk ran
+// converts that type to an interface (rows_gate.go: the judge's stepBuffer, never the ledgerWriter
+// another route's handler converts, neither its Write nor its markStep, which noteStep reaches by
+// an assertion), and only where the type implements the interface the call's operand has, one that
 // embeds the method's own included (sealStep's strategy.SealedSink, never stepSink, a Sink
-// alone). A pgx QueuedQuery's Query registers the function that scans the queued statement's
-// rows, which the walk follows, and sends nothing. A local that takes a
+// alone). A row's Scan on a row read on the server's pool, whose rows the census cannot tell,
+// enters every admitted row type's Scan (rows_built.go's reads reach stashRow, which stash, a
+// function no route runs, makes). A pgx QueuedQuery's Query registers the function that scans the queued
+// statement's rows, which the walk follows, and sends nothing. A local that takes a
 // package-level variable passes as its declared text only while no function assigns the variable
 // or takes its address. A judgment whose locking form is a path of its own (lockedSpecForm) takes
 // no lock on a judge's walk. A statement built at run time passes under its entry of
@@ -153,6 +156,8 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 			"Census.Resolution names its Commit 1, which the walk from the capability route's handler does not reach as a statement that writes nothing"),
 		reported("internal/dispatch/api/rows_built.go", 57, checkUnread, "api.readRewritten", "it calls rewrite, a func value the census cannot follow"),
 		reported("internal/dispatch/api/rows_built.go", 57, "writes", "api.readRewritten", "it calls rewrite, a func value that holds no function the census can name"),
+		reported("internal/dispatch/api/rows_gate.go", 79, "writes", "api.stashRow.Scan",
+			`it sends "insert into stash_reads (key) values ($1)", a write off the check's read-only transaction`),
 		reported(settleRows, 103, "writes", "api.readSettledQueries", "it sends a statement whose SQL the census cannot read"),
 		reported(settleRows, 108, "writes", "api.readSettledQueries", "it sends a statement whose SQL the census cannot read"),
 		reported(settleRows, 116, "writes", "api.auditHook.Fire", `it sends "insert into hook_audits (fired_at) values (now())", a write off the check's read-only transaction`),
@@ -174,13 +179,21 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 // routeLayerTable Census.CheckLayers names convert, and no other row's (testdata/writelayers): the
 // writer of the row that wraps every route writes at the handler's answer and reports, and the
 // writer of a row that wraps no route is never the handler's, so it is silent. A name that is the
-// wrap of no row reports.
+// wrap of no row reports. A statement sent on the check's transaction runs only the types the
+// transaction can be, and a row's Scan on a row read on it only the row types a statement on the
+// transaction can answer, on every walk. judgeStep scans the step's count on q itself, then hands
+// the judge q or, in its place, an unreadQueryer it stores in q. The judge passes its read through
+// readWith and invokeRead to a literal of scanLater's (capability.go). Only their actual invocation
+// arguments establish the callback's q; an escape gives no such proof. label's stepName and
+// stepNote have no statement method and answer nothing. So no walk enters poolQueryer's
+// QueryRow, nor the stashRow that stash, a function no route runs, makes (rows_rows.go: scanStep),
+// and neither their hooks, which no walk could follow, nor stashRow's write reports.
 func TestTheCheckAdmitsTheWritersOfItsOwnLayersAlone(t *testing.T) {
 	t.Parallel()
 	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, CheckLayers: []string{"api.server.countAnswers", "api.server.goneLayer"}}, "writelayers")
 	var writes []string
 	for _, line := range linttest.Reported(t, filepath.Join(analysistest.TestData(), "writelayers"), newAnalyzer(census), linttest.Unmatched, apiTree) {
-		if strings.Contains(line, "capabilitycensus: writes:") {
+		if strings.Contains(line, "capabilitycensus: writes:") || strings.Contains(line, "api.stashRow") || strings.Contains(line, "api.poolQueryer") {
 			writes = append(writes, line)
 		}
 	}

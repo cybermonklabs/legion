@@ -90,10 +90,10 @@ var (
 
 // statementMethods are the methods of a statement receiver the walk judges as statements, never
 // entering them: a receiver outside the module, an interface, or one of program.DatabaseReceivers.
-var statementMethods = []string{"Exec", "Query", "QueryRow", "SendBatch", "CopyFrom", "Begin", "BeginTx", "BeginFunc", "Commit", "Rollback"}
+var statementMethods = []string{"Exec", "Query", "QueryRow", "SendBatch", "CopyFrom", "Begin", "BeginCurrent", "BeginTx", "BeginFunc", "Commit", "Rollback"}
 
 // transactionMethods are the statement methods that begin or end a transaction, by what each does.
-var transactionMethods = map[string]statementKind{"Begin": begins, "BeginTx": begins, "BeginFunc": begins, "Commit": commits, "Rollback": rollsBack}
+var transactionMethods = map[string]statementKind{"Begin": begins, "BeginCurrent": begins, "BeginTx": begins, "BeginFunc": begins, "Commit": commits, "Rollback": rollsBack}
 
 // answerTypes are net/http's types through which a route reads its request and writes its answer:
 // their methods change nothing another request reads.
@@ -182,6 +182,21 @@ type heldCall struct {
 	judging bool
 }
 
+// rowRead is a call of a row's Scan or of a method of a batch's results whose receiver comes
+// from a statement the walk reads (rowOrigin), held until the walk has met every caller of the
+// function whose parameter it is sent on: method is the statement's (QueryRow, Query, SendBatch),
+// recv what it is sent on (onTx, onOther or a parameter of the calling function or of the one
+// that declares it), judging whether a judge's walk met the call, and entered each callee the walk
+// entered for it.
+type rowRead struct {
+	site    *program.CallSite
+	call    writeSite
+	method  string
+	recv    sentOn
+	judging bool
+	entered map[*node]bool
+}
+
 // writesWalk is one walk of the reader: the capability route's, or the one beneath a Drops stop
 // (drops), which holds no route transaction and makes items rather than findings.
 type writesWalk struct {
@@ -215,9 +230,12 @@ type writesWalk struct {
 	// assignedVars is each package-level variable the program assigns or takes the address of
 	// (program.Package.AssignedVars), once read.
 	assignedVars map[string]bool
-	// gate holds each call of a method of an interface declared outside the module until a type
-	// its callee implements it for is admitted, as it holds the census's walks (typeGate).
+	// gate holds each call of an interface method until a type its callee implements it for is
+	// admitted, as it holds the census's walks for an interface declared outside the module
+	// (typeGate): a value reaches an interface, the module's own or another's, only by a conversion.
 	gate typeGate[heldCall]
+	// rowReads is each rowRead the walk met, which settleRowReads enters.
+	rowReads []*rowRead
 }
 
 // writes is each finding of the walk of the capability route's writes, and of the entries of
@@ -250,6 +268,7 @@ func (c *checker) writes(r *run, table Census, judges map[string]judge) []findin
 	}
 	w.judging = false
 	w.visit(handler)
+	w.settleRowReads()
 	w.judgeStatements()
 	w.judgeParamCalls()
 	findings = append(findings, w.findings...)
@@ -287,6 +306,7 @@ func (c *checker) dropWrites(r *run, nodes []*node) map[string]int {
 	for _, n := range nodes {
 		w.visit(n)
 	}
+	w.settleRowReads()
 	w.judgeStatements()
 	return w.items
 }
@@ -385,7 +405,7 @@ func (c *checker) routeTransaction(handler *node) (*types.Var, *ast.CallExpr) {
 			return true
 		}
 		fn := c.calledFunc(call)
-		if fn == nil || (fn.Name() != "BeginTx" && fn.Name() != "Begin") || !readOnly(call) {
+		if fn == nil || (fn.Name() != "BeginTx" && fn.Name() != "Begin" && fn.Name() != "BeginCurrent") || !readOnly(call) {
 			return true
 		}
 		ident, ok := assign.Lhs[0].(*ast.Ident)
@@ -556,7 +576,7 @@ func (w *writesWalk) readCall(n *node, x *ast.CallExpr, site *program.CallSite, 
 	fn := w.c.calledFunc(x)
 	// ruleAtCallOf stores its rule in the answer for the write to call; the check never runs it.
 	if fn == nil || funcName(fn) != ruleAtCallOfName {
-		passed := writeSite{caller: n, at: at, passed: true}
+		passed := writeSite{caller: n, at: at, expr: x, site: site, passed: true}
 		for _, argument := range x.Args {
 			if value := w.c.functionValue(argument); value != nil && value.lit == nil {
 				w.edge(value, passed)
@@ -753,17 +773,23 @@ func assigned(info *types.Info, body *ast.BlockStmt, variable *types.Var) bool {
 }
 
 // implementations walks each function site runs: what it names, what its variable or field holds,
-// but a Scan of a row no function hands on as a pgx.Row (rowCallee), and, for a call of a method
-// of an interface declared outside the module, the method of a type the gate has not admitted.
+// but a Scan of a row no function hands on as a pgx.Row (rowCallee), and, for a call of an
+// interface method, the method of a type the gate has not admitted.
 func (w *writesWalk) implementations(site *program.CallSite, call writeSite) {
-	outside := outsideInterfaceCall(site)
+	if rowReadCall(site) {
+		if method, recv, ok := w.c.rowOrigin(call.caller, call.expr, call.site, w.tx); ok {
+			w.rowReads = append(w.rowReads, &rowRead{site: site, call: call, method: method, recv: recv, judging: w.judging, entered: map[*node]bool{}})
+			return
+		}
+	}
+	gated := len(site.Implementers) > 0
 	for callee := range site.Runs() {
 		node := w.c.nodes[callee]
 		if node == nil || !w.c.rowCallee(site, node) {
 			continue
 		}
 		held := heldCall{callee: node, site: shifted(node, call, site.Call.Arity), judging: w.judging}
-		if outside {
+		if gated {
 			if types, ok := w.c.implementing(site, callee); ok && !w.gate.admits(types) {
 				w.gate.hold(types, held)
 				continue
@@ -771,6 +797,96 @@ func (w *writesWalk) implementations(site *program.CallSite, call writeSite) {
 		}
 		w.edge(held.callee, held.site)
 	}
+}
+
+// settleRowReads enters, for each rowRead, the callees its statement lets it run: each one where
+// some reading of the statement's receiver is no transaction of the check's, or the census cannot
+// tell; where every reading is the check's transaction, those of a type a statement of that
+// method on the transaction can answer (txAnswered). Entering meets more callers and more row
+// reads, so it goes on until a pass enters nothing.
+func (w *writesWalk) settleRowReads() {
+	for changed := true; changed; {
+		changed = false
+		for _, read := range w.rowReads {
+			var allowed map[string]bool
+			if w.onTxAlone(read.recv.fn, read.recv.param, map[sentOn]bool{}) {
+				allowed = w.gate.run.txAnswered(read.method)
+			}
+			for callee := range read.site.Runs() {
+				node := w.c.nodes[callee]
+				if node == nil || read.entered[node] || !w.c.rowCallee(read.site, node) {
+					continue
+				}
+				types, typed := w.c.implementing(read.site, callee)
+				if allowed != nil && typed && !slices.ContainsFunc(types, func(key string) bool { return allowed[key] }) {
+					continue
+				}
+				read.entered[node], changed = true, true
+				held := heldCall{callee: node, site: shifted(node, read.call, read.site.Call.Arity), judging: read.judging}
+				if typed && !w.gate.admits(types) {
+					w.gate.hold(types, held)
+					continue
+				}
+				w.release(held)
+			}
+		}
+	}
+}
+
+// onTxAlone reports whether every reading of recv, what a statement of fn is sent on, is the
+// check's transaction: onTx, or a parameter each reached call of fn hands the transaction, or a
+// parameter that is so in turn (sentArg). A passed callback counts only where its receiver's
+// summary follows every use through calls or argument forwarding (passedOnTx).
+func (w *writesWalk) onTxAlone(fn *node, recv int, seen map[sentOn]bool) bool {
+	switch {
+	case recv == onTx:
+		return true
+	case recv < 0:
+		return false
+	}
+	if seen[sentOn{fn, recv}] {
+		return true
+	}
+	seen[sentOn{fn, recv}] = true
+	sites := w.sites[fn]
+	if len(sites) == 0 {
+		return false
+	}
+	for _, site := range sites {
+		if site.passed {
+			if !w.passedOnTx(fn, recv, site, seen) {
+				return false
+			}
+			continue
+		}
+		sent, ok := w.sentArg(site, recv)
+		if !ok || !w.onTxAlone(sent.fn, sent.param, seen) {
+			return false
+		}
+	}
+	return true
+}
+
+// sentArg is what site hands its callee's parameter index, as sentValue reads it in package api's
+// syntax, and as the summary's Holds read it in any other; ok is false where the census reads no
+// argument there.
+func (w *writesWalk) sentArg(site writeSite, index int) (sentOn, bool) {
+	at := index + site.shift
+	switch {
+	case site.passed || at < 0:
+	case site.expr != nil:
+		if at < len(site.expr.Args) && !(site.expr.Ellipsis.IsValid() && at == len(site.expr.Args)-1) {
+			return w.c.sentValue(site.caller, site.expr.Args[at], w.tx), true
+		}
+	case site.site != nil && at < site.site.Call.Arity:
+		for _, held := range site.site.Call.Holds {
+			if held.Arg == at {
+				return sentOn{site.caller, held.Param}, true
+			}
+		}
+		return sentOn{site.caller, onOther}, true
+	}
+	return sentOn{}, false
 }
 
 // shifted is call for callee, an api function call runs through a value: a method run through a
@@ -1017,7 +1133,7 @@ func statementCall(fn *types.Func, x *ast.CallExpr) (statementKind, int, bool) {
 			return 0, 0, false
 		}
 		return sendsSQL, 1, true
-	case "Begin", "BeginTx", "BeginFunc":
+	case "Begin", "BeginCurrent", "BeginTx", "BeginFunc":
 		return begins, -1, true
 	case "Commit":
 		return commits, -1, true
@@ -1091,7 +1207,7 @@ func (w *writesWalk) readSummary(n *node) {
 				continue
 			}
 			statement.sql, statement.text, statement.known, statement.texts = pool.SQL.Param, pool.SQL.Text, pool.SQL.Known, w.constants(pool.SQL.Texts, pool.SQL.TextVars)
-		case "Begin", "BeginTx", "BeginFunc":
+		case "Begin", "BeginCurrent", "BeginTx", "BeginFunc":
 			statement.kind = begins
 		case "CopyFrom":
 			statement.kind = copies
@@ -1149,10 +1265,10 @@ func (w *writesWalk) readSummary(n *node) {
 		at := placeOf(n, site.Call.At)
 		call := writeSite{caller: n, at: at, site: site}
 		for _, handed := range site.Handed {
-			w.edge(w.c.nodes[handed], writeSite{caller: n, at: at, passed: true})
+			w.edge(w.c.nodes[handed], writeSite{caller: n, at: at, site: site, passed: true})
 		}
 		for _, passed := range site.Passed {
-			w.edge(w.c.nodes[passed], writeSite{caller: n, at: at, passed: true})
+			w.edge(w.c.nodes[passed], writeSite{caller: n, at: at, site: site, passed: true})
 		}
 		method := site.Callee.Name[strings.LastIndex(site.Callee.Name, ".")+1:]
 		recv := ""

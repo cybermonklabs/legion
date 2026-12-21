@@ -70,6 +70,8 @@ type run struct {
 	readFirst map[string]string
 	// unread is what the walks find of the calls they cannot follow (unread.go).
 	unread *unreading
+	// rows is what every walk reads rows by (rowreads.go), once.
+	rows *rowFacts
 	// carry is the carry rule's state (carry.go).
 	carry *carrying
 }
@@ -120,6 +122,8 @@ type walk struct {
 	origins []*node
 	reach   *carryReach
 	cut     bool
+	// rowWatches is, by function, each parameter whose readings a rowHold waits on (rowreads.go).
+	rowWatches map[*node][]rowWatch
 }
 
 type edge struct {
@@ -346,18 +350,29 @@ func (w *walk) enter(n *node) {
 	}
 }
 
-// enterCall walks what c, a call of n's, runs.
+// enterCall walks what c, a call of n's, runs; a row's Scan, a batch's method or a statement only
+// what the check's transaction can answer or be where it is sent on it (txCallees).
 func (w *walk) enterCall(n *node, c *call) {
-	for _, callee := range w.callees(n, c) {
-		held := edge{caller: n, call: c, callee: callee}
-		if types, ok := c.implements[callee]; ok && !w.admits(types) {
-			w.hold(types, held)
-			continue
-		}
-		w.edges = append(w.edges, held)
-		w.argue(held)
-		w.walk(callee)
+	callees := w.callees(n, c)
+	if rowReadCall(c.site) || statementSite(c.site) {
+		callees = w.txCallees(n, c, callees)
 	}
+	for _, callee := range callees {
+		w.enterEdge(n, c, callee)
+	}
+}
+
+// enterEdge walks callee, which c, a call of n's, runs, once the walk admits a type it implements
+// a method of an interface declared outside the module for.
+func (w *walk) enterEdge(n *node, c *call, callee *node) {
+	held := edge{caller: n, call: c, callee: callee}
+	if types, ok := c.implements[callee]; ok && !w.admits(types) {
+		w.hold(types, held)
+		return
+	}
+	w.edges = append(w.edges, held)
+	w.argue(held)
+	w.walk(callee)
 }
 
 // enterValue runs the value of a field write in a function the walk does not run as a whole: the

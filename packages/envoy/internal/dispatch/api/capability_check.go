@@ -59,7 +59,7 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := store.WithRun(r.Context(), "")
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.BeginCurrent(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("begin the capability check's transaction: %w", err))
 		return

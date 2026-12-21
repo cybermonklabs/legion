@@ -208,9 +208,13 @@ func (w *walk) argue(e edge) {
 		args.dispatched[e.callee] = true
 	}
 	if !w.run.runs(e.caller, e.call, e.callee) {
+		if w.valueCall(e) {
+			w.watchIncoming(e)
+		}
 		return
 	}
 	args.incoming[e.callee] = append(args.incoming[e.callee], e)
+	w.watchIncoming(e)
 	for _, use := range slices.Clone(args.uses[e.callee]) {
 		for _, fn := range w.argumentAt(use.in, use.call, e, use.index, map[argued]bool{}) {
 			held := edge{caller: use.in, call: use.call, callee: fn}

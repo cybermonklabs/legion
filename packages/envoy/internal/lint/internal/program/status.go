@@ -1703,7 +1703,7 @@ var DatabaseReceivers = []string{
 }
 
 // databaseStatements are the methods of a DatabaseReceivers type whose error is the database's own.
-var databaseStatements = []string{"Begin", "BeginTx", "Commit", "CopyFrom", "Exec", "Query", "Rollback", "SendBatch"}
+var databaseStatements = []string{"Begin", "BeginCurrent", "BeginTx", "Commit", "CopyFrom", "Exec", "Query", "Rollback", "SendBatch"}
 
 // wrapped is each operand c, a call of fn, wraps where fn wraps errors: fmt.Errorf's %w operands,
 // read off its constant format, and errors.Join's operands. ok is false for any other function,
