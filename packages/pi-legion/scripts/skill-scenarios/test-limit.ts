@@ -8,7 +8,7 @@ import { fileLimit, onRowClock, ROW_MARGIN_MS, type Wait } from "@legion/test-fi
  * a load of about 690, a test's afterAll took 36 s to remove its copies of the role texts in this
  * process. 60 s is past both.
  */
-export const ROW_WORK_MS = 60_000;
+const ROW_WORK_MS = 60_000;
 
 /**
  * The limit of a row of this directory's test files, in milliseconds: the bound of each thing the
@@ -69,7 +69,7 @@ export const RIG_STEP: Wait = { part: "a rig.sh step", boundMs: 240_000 };
  * builds, Docker calls and omp runs. In 19 green CI pull-request and merge-queue runs, the
  * slowest measured complete judge row took 2,519.76 to 5,445.92 ms.
  */
-export const JUDGE_ROW_WORK: Wait = { part: "a judge-omp row's normal work", boundMs: 5_446 };
+const JUDGE_ROW_WORK: Wait = { part: "a judge-omp row's normal work", boundMs: 5_446 };
 
 /**
  * The margin a judge's Docker call gets over the slowest measured one: the margin
@@ -106,7 +106,7 @@ export const JUDGE_DOCKER_CALL: Wait = {
  * of which one judge's stand-in run is a part. The stalled-run row supplies shorter bounds for
  * both Docker and omp; its Docker stand-in never starts omp.
  */
-export const JUDGE_STANDIN_OMP: Wait = { part: "the judge's stand-in omp", boundMs: 120_000 };
+const JUDGE_STANDIN_OMP: Wait = { part: "the judge's stand-in omp", boundMs: 120_000 };
 
 /**
  * The wait of one row of judge-omp's describe in rig.test.ts, and of each judge it starts: the
