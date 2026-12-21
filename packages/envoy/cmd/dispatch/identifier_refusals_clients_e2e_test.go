@@ -76,6 +76,15 @@ func (rec famClientAttemptRecord) answer() httpAnswer {
 	return httpAnswer{status: rec.Status, header: rec.Header, body: rec.Answer}
 }
 
+// sent is the request the client sent in the attempt, as the proxy recorded it.
+func (rec famClientAttemptRecord) sent() identifierBuiltRequest {
+	path := rec.Path
+	if rec.Query != "" {
+		path += "?" + rec.Query
+	}
+	return identifierBuiltRequest{Method: rec.Method, Path: path, Body: string(rec.RawBody), Headers: http.Header{"Content-Type": {rec.ContentType}}}
+}
+
 // famClientStep routes one upload attempt. A Gate holds the attempt until the test opens it and
 // sends it to the stack it opens with; an attempt its client gives up on first is recorded and
 // never forwarded. Detach forwards on a context of its own and hangs up on the client once Held
@@ -561,7 +570,7 @@ func famClientOutcome(t *testing.T, label string, run famClientCLIRun) (famClien
 // beforeLog, and the CLI's printed output for either side token.
 func famClientCheckNoLeak(t *testing.T, label string, stack *identifierRoleStack, beforeLog int, rec famClientAttemptRecord, run famClientCLIRun, tokens []identifierSideTokenPair) {
 	t.Helper()
-	identifierLeakScan(t, label, rec.answer(), famClientLogLinesSince(t, label, stack, beforeLog), tokens)
+	identifierLeakScan(t, label, rec.sent(), rec.answer(), famClientLogLinesSince(t, label, stack, beforeLog), tokens)
 	printed := []string{string(run.Stdout), string(run.Stderr)}
 	if findings := scanIdentifierLeaks(nil, nil, printed, identifierLeakScanConfig{CaseID: label + "/cli", Tokens: tokens}); len(findings) != 0 {
 		t.Errorf("%s: CLI output leaked a lone-CR identifier side token: %s", label, formatLeakFindingsSummary(findings))
@@ -1050,14 +1059,18 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 				{Field: "actor", Body: []byte(`{"kind":"session","id":"` + idRefSharedAgentSess + `"}`)},
 				{Field: "file", Filename: "e.md", ContentType: "text/markdown", Body: []byte("# E\n")},
 			})
-			ans, _, _ := head.sendBuilt(t, identifierBuiltRequest{
+			tokens := []identifierSideTokenPair{{FieldID: "form:name", Left: left, Right: right}}
+			req := identifierBuiltRequest{
 				Method:     http.MethodPost,
 				Path:       "/api/v1/issues/" + issueKey + "/artifacts?name=",
 				Body:       string(mp),
 				Headers:    http.Header{"Content-Type": {ct}},
 				Credential: credPersonalPerson,
 				UserAgent:  h.nextUserAgent("upload-empty-qname"),
-			})
+				SideTokens: tokens,
+			}
+			ans, _, logLines := head.sendBuilt(t, req)
+			identifierLeakScan(t, "upload-clients/v1-query-precedence/explicit-empty-query-name-wins-over-lone-cr-part", req, ans, logLines, tokens)
 			// r.FormValue returns the explicit empty query value first, so the handler refuses blank name (not lone CR).
 			if ans.status != http.StatusBadRequest {
 				t.Fatalf("explicit empty ?name= status=%d, want 400", ans.status)
@@ -1134,7 +1147,7 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 					{Field: "actor", Body: []byte(`{"kind":"session","id":"` + idRefSharedAgentSess + `"}`)},
 					{Field: "file", Filename: "v2dup.md", ContentType: "text/markdown", Body: []byte("# V2\n")},
 				})
-				ans, _, logLines := head.sendBuilt(t, identifierBuiltRequest{
+				req := identifierBuiltRequest{
 					Method:     http.MethodPost,
 					Path:       "/api/v2/issues/" + issueKey + "/artifacts",
 					Body:       string(mp),
@@ -1142,13 +1155,14 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 					Credential: credPersonalPerson,
 					UserAgent:  h.nextUserAgent("upload-v2-dup-" + tc.name),
 					SideTokens: tc.tokens,
-				})
+				}
+				ans, _, logLines := head.sendBuilt(t, req)
 				if ans.status != http.StatusBadRequest {
 					t.Fatalf("v2 duplicate name (%s): status=%d, want 400", tc.name, ans.status)
 				}
 				fieldRowRequireCode(t, ans, "INVALID_BODY")
 				if tc.tokens != nil {
-					identifierLeakScan(t, "upload-clients/v2-duplicate-fields-invalid-body/"+tc.name, ans, logLines, tc.tokens)
+					identifierLeakScan(t, "upload-clients/v2-duplicate-fields-invalid-body/"+tc.name, req, ans, logLines, tc.tokens)
 				}
 			})
 		}
@@ -1414,7 +1428,7 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 		}
 		// The CLI prints the answer of B, the unprotected baseline that stored the name, so only the
 		// head's answer and lines are held to the tokens.
-		identifierLeakScan(t, label, attempts[0].answer(), famClientLogLinesSince(t, label, head, beforeLog), tokens)
+		identifierLeakScan(t, label, attempts[0].sent(), attempts[0].answer(), famClientLogLinesSince(t, label, head, beforeLog), tokens)
 		if attempts[1].TargetRole != sharedBase.Role || attempts[1].Status != http.StatusCreated || !attempts[1].KeyEchoed {
 			t.Errorf("%s: attempt 2 role=%s status=%d keyEchoed=%v, want %s 201 keyEchoed=true",
 				label, attempts[1].TargetRole, attempts[1].Status, attempts[1].KeyEchoed, sharedBase.Role)

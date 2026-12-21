@@ -1792,7 +1792,7 @@ func actRowRegisterDefs(defs []actRowEntryDef, routeFn actRowRouteBuilder) {
 					req.IdempotencyKey = fmt.Sprintf("actrow-%s-%s-%d", entry.ID, form, env.Seq)
 				}
 				actRowApplyCredential(t, env.Stack, &req, credKind, def.NeedsApprove)
-				if credKind == actRowCredBrokerOwn && len(sideToks) == 0 && r4StringHoldsLoneCR(val) {
+				if credKind == actRowCredBrokerOwn && len(sideToks) == 0 && r4StringHoldsLoneCR(val) && strings.Trim(val, "\r") != "" {
 					req.UnprotectedLoneCR = actRowOwnSessionLoneCR(t, env.Stack, def.NeedsApprove, val)
 				}
 				hasAccessLogNote := slices.Contains(entry.Effects, "accesslog-note")
