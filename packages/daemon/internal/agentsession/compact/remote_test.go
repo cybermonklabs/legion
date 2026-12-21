@@ -174,20 +174,27 @@ func TestRemoteUnavailable(t *testing.T) {
 		api                   agentloop.Kind
 		enabled               bool
 		window, limit, normal int
+		opening               agentloop.Kind
 		why                   string
 	}{
-		{"not enabled", agentloop.OpenAIResponses, false, 0, 32000, 4096, "not enabled"},
-		{"chat completions", agentloop.OpenAIChat, true, 0, 32000, 4096, "openai-chat"},
-		{"window too small", agentloop.AnthropicMessages, true, 1, 0, 4096, "context window"},
-		{"model output cap too low", agentloop.OpenAIResponses, true, 0, 19999, 32000, "20000"},
-		{"unknown model output cap", agentloop.OpenAIResponses, true, 0, 0, 4096, "output limit is unknown"},
-		{"exactly fits the window", agentloop.AnthropicMessages, true, 2, 0, 4096, ""},
-		{"exactly meets the minimum", agentloop.OpenAIResponses, true, 0, 20000, 4096, ""},
+		{"not enabled", agentloop.OpenAIResponses, false, 0, 32000, 4096, "", "not enabled"},
+		{"chat completions", agentloop.OpenAIChat, true, 0, 32000, 4096, "", "openai-chat"},
+		{"window too small", agentloop.AnthropicMessages, true, 1, 0, 4096, "", "context window"},
+		{"model output cap too low", agentloop.OpenAIResponses, true, 0, 19999, 32000, "", "20000"},
+		{"unknown model output cap", agentloop.OpenAIResponses, true, 0, 0, 4096, "", "output limit is unknown"},
+		{"exactly fits the window", agentloop.AnthropicMessages, true, 2, 0, 4096, "", ""},
+		{"exactly meets the minimum", agentloop.OpenAIResponses, true, 0, 20000, 4096, "", ""},
+		{"after a Responses compaction", agentloop.OpenAIResponses, true, 0, 20000, 4096, agentloop.OpenAIResponses, "Responses compaction"},
+		{"after an Anthropic compaction", agentloop.OpenAIResponses, true, 0, 20000, 4096, agentloop.AnthropicMessages, ""},
+		{"Anthropic after a Responses compaction", agentloop.AnthropicMessages, true, 0, 0, 4096, agentloop.OpenAIResponses, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := Input{Model: modelcall.Route{Model: agentloop.Model{Endpoint: agentloop.Endpoint{Kind: tc.api}},
 				Entry: agentdef.ModelEntry{RemoteCompaction: tc.enabled, ContextWindow: tc.window, OutputLimit: tc.limit}},
 				Window: modelcall.Request{System: "12345678", OutputTokens: tc.normal}}
+			if tc.opening != "" {
+				in.Source.Checkpoint = &event.Checkpoint{Method: event.MethodRemote, Provider: &event.ProviderRef{API: string(tc.opening)}}
+			}
 			ok, why := NewRemote().Available(in)
 			if ok != (tc.why == "") || (ok && why != "") || !strings.Contains(why, tc.why) {
 				t.Errorf("Available = %t, %q; want reason containing %q", ok, why, tc.why)

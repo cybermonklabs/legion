@@ -35,6 +35,11 @@ func (remote) Available(in Input) (bool, string) {
 		case limit == 0 && in.Window.OutputTokens < minimum:
 			return false, fmt.Sprintf("the model's output limit is unknown and the configured limit of %d is below the Responses compaction minimum of %d", in.Window.OutputTokens, minimum)
 		}
+		if cp := in.Source.Checkpoint; cp != nil && cp.RemoteItem() && cp.Provider != nil && cp.Provider.API == string(agentloop.OpenAIResponses) {
+			// The native request does not count the readable opening that a second Responses
+			// checkpoint would copy. Repeating this would grow the checkpoint with session age.
+			return false, "the window opens with a Responses compaction, whose readable items a second one would copy"
+		}
 	case agentloop.AnthropicMessages, agentloop.AzureAnthropic:
 	default:
 		return false, fmt.Sprintf("remote compaction is not supported on API %q", api)
