@@ -341,8 +341,7 @@ async function seedInbox(): Promise<SeededInbox> {
 // requests, a reply thread and an answered message, mints a token on Settings, runs the real
 // `dispatch inbox` in a fresh `bun` process, then makes five writes under the token around eight
 // loads of Settings, the Inbox, the answers page, the Agents page and two issues.
-// @pr: Sign-in and tokens: `dispatch inbox` under a person's own token lists what the page lists, and every act it makes is theirs.
-test("dispatch inbox under the person's own token lists the Inbox page's own rows, and every act the token makes is the person's with their agent beside it @pr", async ({
+test("dispatch inbox under the person's own token lists the Inbox page's own rows, and every act the token makes is the person's with their agent beside it", async ({
   browser,
 }) => {
   // Fresh `bun` processes for the command, a seeded workspace and a page of its own.
