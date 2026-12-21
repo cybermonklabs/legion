@@ -426,34 +426,34 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		// word, which the english configuration drops as a stop word, so the query beside it reads
 		// as it would without it: plain words, or the phrases side by side that it requires.
 		{`"sad cat" or "fat rat"`, `sad cat fat rat`, `'sad' <-> 'cat' & 'fat' <-> 'rat'`, []string{"phrase"}},
-		{`in a day or two`, `in a day or two`, ``, []string{}},
+		{`in a day or two`, `in a day "or" two`, ``, []string{}},
 		// Paragraph-length prompts whose prose or, read as OR, made a condition of 35 to 63 nodes no
 		// row met, so the narrow read walked each kind's ordered scan to the statement bound: plain words.
-		{`check the deploy logs or something`, `check the deploy logs or something`, ``, []string{}},
-		{`ask Parth or other GCP folks`, `ask Parth or other GCP folks`, ``, []string{}},
+		{`check the deploy logs or something`, `check the deploy logs "or" something`, ``, []string{}},
+		{`ask Parth or other GCP folks`, `ask Parth "or" other GCP folks`, ``, []string{}},
 		{`The rollout failed again, so check the deploy logs or something and ask Parth or other GCP folks whether the quota moves in a day or two`,
-			`The rollout failed again, so check the deploy logs or something and ask Parth or other GCP folks whether the quota moves in a day or two`, ``, []string{}},
+			`The rollout failed again, so check the deploy logs "or" something and ask Parth "or" other GCP folks whether the quota moves in a day "or" two`, ``, []string{}},
 		{`alpha OR beta`, `alpha beta`, `'alpha' | 'beta'`, []string{"or"}},
-		{`alpha Or beta`, `alpha Or beta`, ``, []string{}},
-		{`alpha oR beta`, `alpha oR beta`, ``, []string{}},
-		{`alpha (or) beta`, `alpha (or) beta`, ``, []string{}},
-		{`alpha or, beta`, `alpha or, beta`, ``, []string{}},
+		{`alpha Or beta`, `alpha "Or" beta`, ``, []string{}},
+		{`alpha oR beta`, `alpha "oR" beta`, ``, []string{}},
+		{`alpha (or) beta`, `alpha ("or") beta`, ``, []string{}},
+		{`alpha or, beta`, `alpha "or," beta`, ``, []string{}},
 		{`alpha or -beta`, `alpha`, `'alpha' & !'beta'`, []string{"exclude"}},
 		{`alpha or OR beta`, `alpha beta`, `'alpha' | 'beta'`, []string{"or"}},
 		// Inside double quotes an or is the phrase's own word, as it always was.
 		{`"x or y"`, `x y`, `'x' <2> 'y'`, []string{"phrase"}},
 		{`-or`, `-or`, ``, []string{}},
-		{`or`, `or`, ``, []string{}},
+		{`or`, `"or"`, ``, []string{}},
 		// An or inside a word is no or of the query's: a URL or path that holds /or/ stays whole,
 		// one plain word, and the or after it is a word too.
-		{`example.com/or/x or y`, `example.com/or/x or y`, ``, []string{}},
+		{`example.com/or/x or y`, `example.com/or/x "or" y`, ``, []string{}},
 		// A word that begins with or and goes on past a mark that is not a letter, a digit, a dash
 		// or an underscore is one word too: the rewrite quotes the whole word, not its or, so a
 		// path, an address or a host that begins with or reads as Postgres reads it unquoted.
-		{`or/x or y`, `or/x or y`, ``, []string{}},
-		{`or/x foo`, `or/x foo`, ``, []string{}},
-		{`or@theorem.dev`, `or@theorem.dev`, ``, []string{}},
-		{`or.example.com`, `or.example.com`, ``, []string{}},
+		{`or/x or y`, `"or/x" "or" y`, ``, []string{}},
+		{`or/x foo`, `"or/x" foo`, ``, []string{}},
+		{`or@theorem.dev`, `"or@theorem.dev"`, ``, []string{}},
+		{`or.example.com`, `"or.example.com"`, ``, []string{}},
 		{`foo OR or.example.com`, `foo or.example.com`, `'foo' | 'or.example.com'`, []string{"or"}},
 		{`"red -ferry"`, `red ferry`, `'red' <-> 'ferri'`, []string{"phrase"}},
 		{`the -ferry`, ``, `!'ferri'`, []string{"exclude"}},
@@ -468,16 +468,16 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`INFRA-8556 bm25`, `INFRA-8556 bm25`, ``, []string{}},
 		{`well-known fact`, `well-known fact`, ``, []string{}},
 		{`search.go OR bm25`, `search.go bm25`, `'search.go' | 'bm25'`, []string{"or"}},
-		{`search.go or bm25`, `search.go or bm25`, ``, []string{}},
+		{`search.go or bm25`, `search.go "or" bm25`, ``, []string{}},
 		// A command-line flag is not an exclusion: this exact every-project query timed out on
 		// 2026-12-19 (search record 0e2a85b2), after the double dash made it an operator query.
-		{`prlimit --as=2147483648 data script cap 2 GiB exception`, `prlimit --as=2147483648 data script cap 2 GiB exception`, ``, []string{}},
-		{`alpha --flag`, `alpha --flag`, ``, []string{}},
-		{`alpha ---flag`, `alpha ---flag`, ``, []string{}},
+		{`prlimit --as=2147483648 data script cap 2 GiB exception`, `prlimit "--as=2147483648" data script cap 2 GiB exception`, ``, []string{}},
+		{`alpha --flag`, `alpha "--flag"`, ``, []string{}},
+		{`alpha ---flag`, `alpha "---flag"`, ``, []string{}},
 		{`alpha x=y`, `alpha x=y`, ``, []string{}},
-		{`alpha (--flag)`, `alpha (--flag)`, ``, []string{}},
-		{`alpha --first --second=2`, `alpha --first --second=2`, ``, []string{}},
-		{`alpha --url=https://x/a`, `alpha --url=https://x/a`, ``, []string{}},
+		{`alpha (--flag)`, `alpha ("--flag")`, ``, []string{}},
+		{`alpha --first --second=2`, `alpha "--first" "--second=2"`, ``, []string{}},
+		{`alpha --url=https://x/a`, `alpha "--url=https://x/a"`, ``, []string{}},
 		// The flag is a word beside real operators too; the single dash and capital OR keep their
 		// meaning, and the flag's positive terms stay in the ranked text.
 		{`alpha --as=2147483648 -beta`, `alpha 2147483648`, `'alpha' & '2147483648' & !'beta'`, []string{"exclude"}},
@@ -485,14 +485,14 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		// A flag after a mark is a word too, and the marks stay outside its quotes, as they do for a
 		// word with a colon: the mark before it, any of ( ! & | <, and ( ) ! & | < after it. So a run of
 		// dashes joined to a word after a mark holds no NOT, past the parser's 32 as well.
-		{`alpha !--flag`, `alpha !--flag`, ``, []string{}},
-		{`(--https://example.com/a)`, `example.com /a)`, `'example.com/a' <-> 'example.com' <-> '/a'`, []string{"phrase"}},
-		{"!" + strings.Repeat("-", 33) + "w", "!" + strings.Repeat("-", 33) + "w", ``, []string{}},
+		{`alpha !--flag`, `alpha !"--flag"`, ``, []string{}},
+		{`(--https://example.com/a)`, `("--https://example.com/a")`, ``, []string{}},
+		{"!" + strings.Repeat("-", 33) + "w", `!"` + strings.Repeat("-", 33) + `w"`, ``, []string{}},
 		// A flag joined to the mark before it, with marks between its dashes and its word, or with
 		// marks after it, is a word as well.
-		{`while(--n)`, `while(--n)`, ``, []string{}},
-		{`--!flag`, `--!flag`, ``, []string{}},
-		{`--flag)(`, `--flag)(`, ``, []string{}},
+		{`while(--n)`, `while("--n")`, ``, []string{}},
+		{`--!flag`, `"--!flag"`, ``, []string{}},
+		{`--flag)(`, `"--flag")(`, ``, []string{}},
 		// A full-width space, which a Japanese input method types, is inside a word to
 		// websearch_to_tsquery, as an em space is: a plain word, not a phrase.
 		{"日本語\u3000テスト", "日本語\u3000テスト", ``, []string{}},
@@ -500,23 +500,28 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		// A word that holds a colon is read as the parser reads it, as the item's own text is, and
 		// not ended at the colon: a URL with its scheme or a host with its port is a plain word, and
 		// beside an operator its tokens are its conditions and what the query ranks by.
-		{`https://github.com/example/orrery/pull/42`, `https://github.com/example/orrery/pull/42`, ``, []string{}},
-		{`db.example.com:5432 replica`, `db.example.com:5432 replica`, ``, []string{}},
+		{`https://github.com/example/orrery/pull/42`, `"https://github.com/example/orrery/pull/42"`, ``, []string{}},
+		{`db.example.com:5432 replica`, `"db.example.com:5432" replica`, ``, []string{}},
 		// A real search of every project on 2026-12-19 (record b1af3ea2, 19:31:12Z) ran 15 s down
 		// the narrow read and timed out: websearch_to_tsquery read its time `18:55` as two words,
 		// '18' & '55', where phraseto_tsquery reads '18' <-> '55', so the question read as one that
 		// writes an operator. Quoted as a colon word, it is a plain word and the search stays wide.
-		{`merge train window 2b merge train head into pull request 18:55`, `merge train window 2b merge train head into pull request 18:55`, ``, []string{}},
+		{`merge train window 2b merge train head into pull request 18:55`, `merge train window 2b merge train head into pull request "18:55"`, ``, []string{}},
 		// A filename with a line number after the colon is one plain word too, as the parser reads
 		// it in an item's text, so the search finds the item that writes that exact reference
 		// (reported production query multiprocess_test.go:7906, 2026-12-19 23:43Z).
-		{`multiprocess_test.go:7906`, `multiprocess_test.go:7906`, ``, []string{}},
+		{`multiprocess_test.go:7906`, `"multiprocess_test.go:7906"`, ``, []string{}},
 		{`https://github.com/example/orrery/pull/42 -review`, `github.com/example/orrery/pull/42 github.com /example/orrery/pull/42`,
 			`'github.com/example/orrery/pull/42' <-> 'github.com' <-> '/example/orrery/pull/42' & !'review'`, []string{"phrase", "exclude"}},
 		{`review -http://example.com`, `review`, `'review' & !'example.com'`, []string{"exclude"}},
 		{`"see https://example.com/a"`, `see example.com/a example.com /a`, `'see' <-> 'example.com/a' <-> 'example.com' <-> '/a'`, []string{"phrase"}},
 		{`"review" https://example.com/a`, `review example.com/a example.com /a`, `'review' & 'example.com/a' <-> 'example.com' <-> '/a'`, []string{"phrase"}},
-		{`(https://example.com/a)`, `example.com /a)`, `'example.com/a' <-> 'example.com' <-> '/a'`, []string{"phrase"}},
+		// The parentheses around a pasted URL are punctuation: the word is the quoted URL, which
+		// phraseto_tsquery and the tsquery read alike, so the query is plain.
+		{`(https://example.com/a)`, `("https://example.com/a")`, ``, []string{}},
+		// A URL that holds one of websearch_to_tsquery's marks (here &) is one quoted word too, not
+		// split at the mark into words the whole URL's phrase would differ from.
+		{`see https://x.com/a?b=1&c=2 for details`, `see "https://x.com/a?b=1&c=2" for details`, ``, []string{}},
 		// A ! inside a URL's lexeme is no exclusion.
 		{`https://example.com/x!y OR foo`, `example.com/x!y example.com foo`, `'example.com/x!y' <-> 'example.com' <-> '/x!y' | 'foo'`, []string{"phrase", "or"}},
 		// The words that hold a colon are quoted before an or is (searchColonWordsText, then
@@ -525,7 +530,25 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		// the phrase x:y and the word or.example.com beside it, which the other order makes. (A
 		// bare or after the colon word reads alike in either order, since the english
 		// configuration drops it.)
-		{`x:y)or.example.com`, `x:y)or.example.com`, ``, []string{}},
+		{`x:y)or.example.com`, `"x:y)or.example.com"`, ``, []string{}},
+		// websearch_to_tsquery splits a word at its marks ( ) ! & | <, and reads the parts as words
+		// side by side, where phraseto_tsquery reads them as a phrase: a word that holds one is a
+		// plain word, as `v72(b)` in a rule's name or a call such as `f(x)`. Each mark has a row.
+		{`rule v72(b) frozen object keeps address and bytes`, `rule v72(b) frozen object keeps address and bytes`, ``, []string{}},
+		{`f(x)`, `f(x)`, ``, []string{}},
+		{`foo.bar(baz)`, `foo.bar(baz)`, ``, []string{}},
+		{`x!y`, `x!y`, ``, []string{}},
+		{`x&y`, `x&y`, ``, []string{}},
+		{`x|y`, `x|y`, ``, []string{}},
+		{`x<y`, `x<y`, ``, []string{}},
+		{`<div>`, `<div>`, ``, []string{}},
+		// Controls: a mark Postgres does not split a word at stays inside the word, which both read
+		// as a phrase of its parts, so the word is plain without any split.
+		{`a/b`, `a/b`, ``, []string{}},
+		{`x[1]`, `x[1]`, ``, []string{}},
+		// An exclusion or an OR next to such a mark is still Postgres's operator.
+		{`f(-x)`, `f`, `'f' & !'x'`, []string{"exclude"}},
+		{`x(OR)y`, `x y`, `'x' | 'y'`, []string{"or"}},
 	}
 	for _, c := range cases {
 		engine, err := readSearchEngine(t.Context(), database.Pool, c.q)

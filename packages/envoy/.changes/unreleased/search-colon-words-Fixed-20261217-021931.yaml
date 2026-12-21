@@ -9,11 +9,14 @@ body: |-
   is a plain word that matches an item holding any of its words, names no operator, and beside an
   operator is a condition of its own: `https://github.com/example/orrery/pull/42 -review` leaves
   out the items that hold review, and `-https://…` leaves out the items that hold the URL. A URL
-  written in parentheses or followed by `!` or `:` reads as the URL alone. A search at a past
-  time finds such a URL too, and a hit's snippet marks it. A host with its port now matches the
-  items that write `host:port` together, which Postgres reads as one host token, and no longer
-  the items that write the host and the port apart. A URL's scheme alone (`https://`) holds no
-  word and finds nothing, now and at a past time.
+  written in parentheses or followed by `!` or `:`, or a host and path followed by `:`, reads as
+  the bare URL does, as plain words: its marks are punctuation, so the query keeps the wide read
+  and finds the items that hold only its host as well. A query of plain words matches and ranks
+  by its words with such a word in double quotes, so the items that hold the whole URL rank first.
+  A search at a past time finds such a URL too, and a hit's snippet marks it. A host with its port
+  now matches the items that write `host:port` together, which Postgres reads as one host token,
+  and no longer the items that write the host and the port apart. A URL's scheme alone
+  (`https://`) holds no word and finds nothing, now and at a past time.
 time: 2026-12-17T02:19:31Z
 custom:
     Issue: search-colon-words

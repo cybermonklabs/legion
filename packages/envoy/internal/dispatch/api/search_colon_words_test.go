@@ -29,8 +29,9 @@ const (
 // query ranks by, which a search of those words alone shows first, so only the condition keeps it
 // out. A bare URL is plain words: it names no operator and matches an item that holds any of its
 // words, so the URL of another pull request on the same host finds the comments by their host, as
-// BM25 over the query's own text does. A URL written in parentheses, or with a ! or a colon after
-// it, is the URL the comments hold. The snippet of a hit marks the URL's host.
+// BM25 over the query's own text does, and ranks the comments that hold the whole URL above them.
+// A URL written in parentheses, or with a ! or a colon after it, reads as the bare URL does: the
+// marks are punctuation, not an operator. The snippet of a hit marks the URL's host.
 //
 // Each wrong reading below fails some of the cases. A reading that gives websearch_to_tsquery
 // the query as typed asks for 'https' and '/github.com/example/orrery/pull/42', since it ends an
@@ -78,14 +79,15 @@ func TestSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 		{`"` + orreryPull + ` for review"`, []string{review}, []string{merged, notes, reversed, other}, []string{"phrase"}},
 		// A URL after the person's closed quotes is outside them.
 		{`"review" ` + orreryPull, []string{review, reversed}, []string{merged, notes, other}, []string{"phrase"}},
-		// The marks websearch_to_tsquery drops from the edges of a word without a colon are dropped
-		// from a URL's too, so the URL is the one the comments hold, not one with the mark in its
-		// token, and the other pull request on the same host, which holds only the host, stays out.
-		// Postgres reads a word whose own phrase keeps the mark as one that writes an operator.
-		{"(" + orreryPull + ")", []string{review, merged, reversed}, []string{other}, []string{"phrase"}},
-		{orreryPull + "!", []string{review, merged, reversed}, []string{other}, []string{"phrase"}},
-		{orreryPull + ":", []string{review, merged, reversed}, []string{other}, []string{"phrase"}},
-		{"github.com/example/orrery/pull/42:", []string{review, merged, reversed}, []string{other}, []string{"phrase"}},
+		// A URL with a mark at its edge reads as the bare URL does, as plain words (#10924's rule,
+		// which this pull request carries in its reconcile): the marks around a pasted link are
+		// punctuation, not an operator, so the query keeps the wide read, and the comments of
+		// another pull request on the same host are found by their host. BM25 still ranks each
+		// comment that holds the whole URL above them (below).
+		{"(" + orreryPull + ")", []string{review, merged, reversed}, nil, []string{}},
+		{orreryPull + "!", []string{review, merged, reversed}, nil, []string{}},
+		{orreryPull + ":", []string{review, merged, reversed}, nil, []string{}},
+		{"github.com/example/orrery/pull/42:", []string{review, merged, reversed}, nil, []string{}},
 	}
 	for _, c := range cases {
 		if len(c.excluded) > 0 {
@@ -114,6 +116,22 @@ func TestSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 			for _, id := range c.excluded {
 				if slices.Contains(ids, id) {
 					t.Errorf("q=%q keywords_only=%s answered %s, which a condition of the query leaves out", c.q, keywordsOnly, names[id])
+				}
+			}
+			// A plain query that writes pull request 42's URL, bare or with a mark at its edge,
+			// finds the other pull request's comment by its host, and ranks each comment that holds
+			// the whole URL above it: the exact link comes first.
+			if len(c.operators) == 0 && strings.Contains(c.q, "/pull/42") {
+				at := slices.Index(ids, other)
+				if at < 0 {
+					t.Errorf("q=%q keywords_only=%s answered %v without %s, so the plain reading did not find it by its host",
+						c.q, keywordsOnly, ids, names[other])
+				}
+				for _, id := range c.want {
+					if i := slices.Index(ids, id); at >= 0 && (i < 0 || i > at) {
+						t.Errorf("q=%q keywords_only=%s answered %v, which ranks %s at %d, below %s at %d",
+							c.q, keywordsOnly, ids, names[id], i, names[other], at)
+					}
 				}
 			}
 			if c.q != orreryPull {

@@ -1267,9 +1267,9 @@ const searchFlagWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|
 // so, and not the items that write the host and the port apart, which the word read as typed
 // asks for.
 //
-// A word is a run between ASCII white space, as searchEngineReadingSQL splits words, that holds
-// no double quote; it stands outside the person's quotes where an even number of double quotes
-// stands before it, since websearch_to_tsquery opens and closes a phrase at each. What stays
+// A word is a run between ASCII white space that holds no double quote; it stands outside the
+// person's quotes where an even number of double quotes stands before it, since
+// websearch_to_tsquery opens and closes a phrase at each. What stays
 // outside the added quotes is what websearch_to_tsquery drops from the edges of a word written
 // without a colon: the dashes and the operator marks ( ! & | < before it, in any order, so
 // `-https://…` and `(-https://…)` exclude the URL, the marks ) ! & | < after it, and colons after
@@ -1307,17 +1307,35 @@ const searchWebsearchText = `regexp_replace(` + searchColonWordsText + `, '(^|[ 
 // searchWebsearchText gives it, and whether the query writes an operator. It does where the person
 // writes a double quote, websearch_to_tsquery's phrase mark, which it reads in $1, so the quotes
 // searchWebsearchText adds write none, and where its tsquery differs from the AND of each of its
-// words read alone as phraseto_tsquery reads it, as an exclusion and an OR make it differ. A word
-// is a run between ASCII white space, the only space websearch_to_tsquery splits at (a full-width
-// or an em space is inside a word to it). A word alone that Postgres reads as a phrase of its
-// parts - a hyphenated word, an issue key, a date, a snake_case or dotted name, a URL with its
-// scheme - is the same in both, so `search_items fill` and `NAVI-1042 bm25` are plain words,
-// which match any of their words, and only the quote tells `"search_items"`, the phrase search
-// items, from `search_items`. Its columns are searchEngine's:
-// the text BM25 ranks by, the conditions, the operator forms the tsquery holds, and the tsquery's
-// nodes (numnode), which runSearch reads for a query of no lexeme rather than parse the query in a
-// statement of its own. The exclusion form is a ! outside the tsquery's quoted lexemes, since a
-// URL's lexeme may hold one (`#!/topic`).
+// words read alone as phraseto_tsquery reads it, as an exclusion and an OR make it differ. The
+// words are those of the query as searchWebsearchText gives it, which is the text the tsquery is
+// made from: each double-quoted span is one word, so a flag or a word with a colon that
+// searchWebsearchText quotes, a URL with its scheme among them, is one word on both sides of the
+// comparison and a plain word, and the rest splits where websearch_to_tsquery ends a word: at ASCII
+// white space, the only space it splits at (a full-width or an em space is inside a word to it), at
+// its operator marks ( ) ! & | <, where it splits a word into words side by side that
+// phraseto_tsquery would read as a phrase, and at a colon, which websearch_to_tsquery ends an
+// unquoted word at and drops. Every word that holds a colon before its last character is quoted
+// first, unless the marks after it hold a `(`, which the colon rule keeps none of (so `Foo::bar()`
+// splits at its colons); every other colon left outside quotes stands at a word's edge: `v72(b)`
+// and `f(x)` are plain words, as they are to Postgres, `f(-x)` still excludes x, and the
+// parentheses around a pasted URL (`(https://example.com/a)`) and a colon after a host and path
+// (`github.com/x/y:`) are punctuation. A word alone that Postgres reads as a phrase of its parts -
+// a hyphenated word, an issue key, a date, a snake_case or dotted name - is the same in both, so
+// `search_items fill` and `INFRA-8556 bm25` are plain words, which match any of their words, and
+// only the quote tells `"search_items"`, the phrase search items, from `search_items`. Its columns
+// are searchEngine's: the text BM25 matches and ranks by, the conditions, the operator forms the
+// tsquery holds, and the tsquery's nodes (numnode), which runSearch reads for a query of no lexeme
+// rather than parse the query in a statement of its own. The exclusion form is a ! outside the
+// tsquery's quoted lexemes, since a URL's lexeme may hold one (`#!/topic`).
+//
+// The text BM25 matches and ranks a query of no operator by is the query as searchWebsearchText
+// gives it, with each colon outside its quotes written as a space, so its quotes and colons fall
+// where websearch_to_tsquery reads them. A query such as `(https://example.com/a)` so ranks by
+// `("https://example.com/a")`, where a quote ends the URL's token as it ends in an item's text, and
+// not by the query as typed, where the parser would keep the ) in the URL's token and BM25 would
+// match only the host. Such a query writes no quote of the person's, so every quote of its text is
+// one searchWebsearchText adds.
 //
 // The text BM25 ranks a query of operators by is the query's own tokens, as Postgres's English
 // parser splits them (ts_debug), each once, in the query's order, that its positive part holds:
@@ -1329,7 +1347,7 @@ const searchWebsearchText = `regexp_replace(` + searchColonWordsText + `, '(^|[ 
 // both to_bm25query and plainto_tsquery stem what they are given; and they are the parser's tokens,
 // not a split of the text, so a token it keeps whole (node.js, 1.5.1, search.go, an address) keeps
 // the lexeme the query's tsquery holds.
-const searchEngineReadingSQL = `select case when not q.operators then $1
+const searchEngineReadingSQL = `select case when not q.operators then regexp_replace(q.text, '(?<=^[^"]*(?:"[^"]*"[^"]*)*):', ' ', 'g')
             when querytree(q.full)::text = 'T' then ''
             else coalesce((select string_agg(w.token, ' ' order by w.at)
                              from (select distinct on (lower(d.token)) d.token, d.at
@@ -1343,17 +1361,19 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
        q.operators and position(' | ' in q.full::text) > 0,
        q.operators and position('!' in regexp_replace(q.full::text, '''(?:[^'']|'''')*''', '', 'g')) > 0,
        numnode(q.full)
-  from (select w.full, w.full <> coalesce(
+  from (select w.full, w.text, w.full <> coalesce(
                  (select string_agg('(' || p.alone::text || ')', ' & ' order by t.at)
-                    from regexp_split_to_table($1, '[ \t\n\r\f\v]+') with ordinality as t(word, at)
-                    cross join lateral (select phraseto_tsquery('english', t.word) as alone) p
+                    from regexp_matches(w.text, '"[^"]*"|[^ \t\n\r\f\v()!&|<":]+', 'g') with ordinality as t(word, at)
+                    cross join lateral (select phraseto_tsquery('english', t.word[1]) as alone) p
                    where numnode(p.alone) > 0)::tsquery, ''::tsquery)
                  or position('"' in $1) > 0 as operators
-          from (select websearch_to_tsquery('english', ` + searchWebsearchText + `) as full) w) q`
+          from (select websearch_to_tsquery('english', r.text) as full, r.text
+                  from (select ` + searchWebsearchText + ` as text) r) w) q`
 
 // searchEngine is a query as Postgres reads it (searchEngineReadingSQL). A query that writes no
 // operator matches an item that holds any of its analysed words, ranked by BM25 over its own text
-// (ranked is the query). A query that writes one matches the items its websearch_to_tsquery
+// as searchWebsearchText gives it, each colon outside its quotes a space (ranked), so it ranks by
+// the words it matches by. A query that writes one matches the items its websearch_to_tsquery
 // matches (conditions), ranked by BM25 over its own tokens whose lexemes are its positive part's
 // (ranked), so an excluded word ranks nothing; one with no positive part (`the -ferry`) ranks by
 // nothing, and its body list is the newest items that meet the conditions. phrase, or and exclude

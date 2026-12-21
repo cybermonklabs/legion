@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A search of plain words that holds a word with a parenthesis or another of Postgres's operator
+  marks ( ) ! & | < inside it, such as `rule v72(b) frozen object` or `f(x)`, reads as plain words
+  again: it matches items that hold any of its words, ranked by BM25, and no longer forces the
+  narrow read. Before, Postgres split such a word into its parts while the check for operators read
+  them as a phrase, so the query counted as writing an operator: every one of its words became a
+  required condition, and the search took the narrow read, which timed out on production. A real
+  exclusion or OR next to such a mark, as in `f(-x)`, is still read as one. A word with a colon
+  inside it, a URL with its scheme among them, is read whole as one plain word, as in
+  `(https://example.com/a)` or `https://x.com/a?b=1&c=2`.
+time: 2026-12-19T17:14:23Z
+custom:
+  Issue: INFRA-8556
