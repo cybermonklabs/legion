@@ -238,6 +238,11 @@ func TestARetryForwardsPastEachWithdrawnFrameOfItsChain(t *testing.T) {
 	rig.relayed(b, answerDone)
 	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
 	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
+	// The handover A's claim started sets back the takeover record of B's first claim while A
+	// holds the role. Left to run once B claims again, it finds B holding the role, and the record
+	// goes on from where it stopped: it copies the retry's forward, which A has read, to the kept
+	// lane ahead of the forward's withdrawal mark.
+	rig.idle(rig.cfg(), role)
 	first := requireAnswered(t, "the first retry", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
 	got := framesOf(crashAwaitEvents(t, back, []string{first.EventID}, nil, a+", from the first retry"), message)
 	if len(got) != 1 {
