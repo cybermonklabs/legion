@@ -243,11 +243,11 @@ func stepWords(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 
 // A later version adds, changes and removes tasks by the state of each. Of tasks a (`implementer
 // reviewer`, running at its implementer's step), g (`implementer`, needing a), k (`tester`,
-// needing a) and z (`implementer tester`, needing g and k, the task that merges), each step its own
-// agent's, version 2 adds f (`implementer tester`, needing nothing, which z now needs in place of
-// k), changes g's steps to `implementer reviewer` and removes k, neither of which has started:
-// z's own tester attests it, so the change of z's needs is no change of a task no step
-// attests (plan.UnattestedSince), and Legion takes it, f runs in the same transaction, g waits
+// needing a) and z (`implementer tester`, needing g and k, the task that merges), each step its
+// own agent's, version 2 adds f (`implementer tester`, needing nothing, which z now needs in place
+// of k), changes g's steps to `implementer reviewer` and removes k, neither of which has started:
+// z's own tester attests it, so the change of z's needs is no change of a task no step attests
+// (plan.UnattestedSince), and Legion takes it, f runs in the same transaction, g waits
 // with its two steps, and k is gone, never started. Version 3 changes the steps of the running a
 // and is refused with the one reason that names a, and a keeps the steps it started with: its
 // implementation passes, on stepRoot's #42 on the issue's branch, which a holds, and its review
