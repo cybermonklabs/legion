@@ -1112,6 +1112,14 @@ go_test(
         "testdata/listing-main-8d354c25-unpaged.sql",
         "testdata/priorities-read-corpus.sql",
         "testdata/expert_press_baseline.json",
+        "capability_matrix_asks_test.go",
+        "capability_matrix_comments_test.go",
+        "capability_matrix_documents_test.go",
+        "capability_matrix_issue_creates_test.go",
+        "capability_matrix_issues_test.go",
+        "capability_matrix_messages_test.go",
+        "capability_matrix_records_test.go",
+        "capability_matrix_uploads_test.go",
     ],
     env = _API_ENV,  # keep
     # Service identities come from runtime.bazelrc, never env_inherit: an inherited client value
