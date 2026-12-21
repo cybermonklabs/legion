@@ -84,7 +84,7 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 		return nil
 	}
 	generation := issue.Generation
-	readAt := r.now().UTC()
+	readAt := r.closeReadStartedAt()
 	heads, err := r.closeHeadsOf(ctx, *issue)
 	if err != nil {
 		err = fmt.Errorf("read the passed heads and merges of %s for the read of its checks: %w", row.Issue, err)
@@ -112,6 +112,13 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	log.Info(ended, "outcome", "fact_committed", "generation", generation, "read_at", readAt,
 		"answered", readErr == nil, "failure", fact.Failure, "refusal", refusal, "duplicate", result.Duplicate, "unspent", result.Unspent)
 	return readErr
+}
+
+func (r *outbox) closeReadStartedAt() time.Time {
+	if r.closeReadClock != nil {
+		return r.closeReadClock().UTC()
+	}
+	return r.now().UTC()
 }
 
 // completeSnapshotFromGitHub reads from GitHub the pull request that issue's incomplete merge
