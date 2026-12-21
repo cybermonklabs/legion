@@ -60,7 +60,7 @@ func TestEachRouteIntoVerifyingNamesOneTask(t *testing.T) {
 }
 
 // verifyingOverVersion is the migration that adds plan_tasks.verifying_over.
-const verifyingOverVersion = 20261220070322
+const verifyingOverVersion = 20261221042131
 
 // asTheReleaseBefore leaves the rig's rows as a release before the name of the task an issue's
 // verifying stands over left them: dropped is the database that release ran, the column and its

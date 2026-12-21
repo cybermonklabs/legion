@@ -1,4 +1,4 @@
--- 20261220070321_ended_unmerged.up.sql — a task carried from an ended change whose work did not merge.
+-- 20261221042130_ended_unmerged.up.sql — a task carried from an ended change whose work did not merge.
 --
 -- A version that adds a task to an issue in verifying starts one next change of the issue, and the
 -- plan goes on in it with its run state (workflow's versionChange, record's CarryPlan): each task the
@@ -17,5 +17,5 @@
 -- task that needs a marked task waits for that head again, as it did before this release.
 --
 -- alter table if exists plan_tasks drop column if exists ended_unmerged;
--- delete from schema_version where version = 20261220070321;
+-- delete from schema_version where version = 20261221042130;
 alter table plan_tasks add column ended_unmerged boolean not null default false;

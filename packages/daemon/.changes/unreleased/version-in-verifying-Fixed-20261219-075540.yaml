@@ -20,7 +20,7 @@ body: >-
   close and its next change never ran. A todo on a root that a release before held for a task
   stopped while a task verified leaves the stop standing and writes the root's status back with
   why, where it restarted the task at the generation whose work merged. The migrations
-  `20261220070321` and `20261220070322` add the two columns; each way back is in its header.
+  `20261221042130` and `20261221042131` add the two columns; each way back is in its header.
 time: 2026-12-19T07:55:40Z
 custom:
     Issue: INFRA-3570

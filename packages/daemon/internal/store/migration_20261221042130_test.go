@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// 20261220070321 adds plan_tasks.ended_unmerged, the mark of a task carried from an ended change
+// 20261221042130 adds plan_tasks.ended_unmerged, the mark of a task carried from an ended change
 // whose work did not merge. Every row the release before wrote reads false; a row written after
 // reads what it was written with; and a row inserted as the release before inserts one, naming none
 // of the column, reads false, so a daemon one release older still reads and writes the table. Its
@@ -17,7 +17,7 @@ import (
 // a roll forward fails or skips the column, and one that fails run a second time.
 func TestTheEndedUnmergedMigrationMarksNoRowBeforeIt(t *testing.T) {
 	t.Parallel()
-	const version = 20261220070321
+	const version = 20261221042130
 	ctx := t.Context()
 	st := emptyStore(t)
 	migrateThrough(t, st, version-1)
@@ -29,7 +29,7 @@ func TestTheEndedUnmergedMigrationMarksNoRowBeforeIt(t *testing.T) {
 	}
 	const marks = `select task || ' ' || ended_unmerged::text from plan_tasks where issue = 'LEGION-2' order by task`
 	const column = `select count(*)::text from information_schema.columns where table_name = 'plan_tasks' and column_name = 'ended_unmerged'`
-	const recorded = `select count(*)::text from schema_version where version = 20261220070321`
+	const recorded = `select count(*)::text from schema_version where version = 20261221042130`
 	task := func(id string) {
 		t.Helper()
 		exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, passed_head)

@@ -862,13 +862,13 @@ const claimStartObligationVersion = 20261217084906
 // name it, so a fixture below it that reads through record applies it first (applyVersion).
 const coreAgentWaitVersion = 20261217084907
 
-// endedUnmergedVersion and verifyingOverVersion are the versions of 20261220070321_ended_unmerged
-// and 20261220070322_verifying_over, which add plan_tasks.ended_unmerged and verifying_over: record's
+// endedUnmergedVersion and verifyingOverVersion are the versions of 20261221042130_ended_unmerged
+// and 20261221042131_verifying_over, which add plan_tasks.ended_unmerged and verifying_over: record's
 // reads of a plan's tasks name both, so a fixture below them that reads a plan through record applies
 // them with coreAgentWaitVersion (applyVersion). Each only adds a column with a default.
 const (
-	endedUnmergedVersion = 20261220070321
-	verifyingOverVersion = 20261220070322
+	endedUnmergedVersion = 20261221042130
+	verifyingOverVersion = 20261221042131
 )
 
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
