@@ -35,10 +35,12 @@ module agentsession {
     covers: int,
     headEpoch: int,
     headLive: bool,
+    hooked: bool,
+    mcp: bool,
   }
 
   // A tool process start, with what the log and the executor held at that moment.
-  type Start = { call: str, epoch: int, afterOutcome: bool, afterNewer: bool, afterCancel: bool }
+  type Start = { call: str, epoch: int, afterOutcome: bool, afterNewer: bool, afterCancel: bool, mcp: bool, allow: bool, committedStart: bool }
 
   // protocol's command type, which this module's actions name.
   type Cmd = { kind: str, call: str, calls: Set[str], epoch: int, driver: str }
@@ -54,6 +56,8 @@ module agentsession {
     covers: 0,
     headEpoch: 0,
     headLive: false,
+    hooked: false,
+    mcp: false,
   }
 
   var log: List[Entry]
@@ -92,6 +96,18 @@ module agentsession {
   def oStartedIn(c: str): bool = anyIn(log, e => e.kind == "tool_started" and e.call == c)
 
   def oStartedEpoch(c: str): int = log.foldl(0, (n, e) => if (e.kind == "tool_started" and e.call == c) e.epoch else n)
+
+  def oHook(c: str): bool = anyIn(log, e => e.kind == "tool_planned" and e.call == c and e.hooked)
+
+  def oMCP(c: str): bool = anyIn(log, e => e.kind == "tool_planned" and e.call == c and e.mcp)
+
+  def oHookCount(c: str): int = countIn(log, e => e.kind == "hook_ran" and e.call == c)
+
+  def oHookAnswer(c: str): str = log.foldl("", (s, e) => if (e.kind == "hook_ran" and e.call == c) e.status else s)
+
+  def oHookEpoch(c: str): int = log.foldl(0, (n, e) => if (e.kind == "hook_ran" and e.call == c) e.epoch else n)
+
+  def oActCount(c: str, mcp: bool): int = startList.select(s => s.call == c and s.mcp == mcp).length()
 
   def oResultIdx(c: str): int = firstIdx(log, e => e.kind == "tool_result" and e.call == c)
 
@@ -151,6 +167,9 @@ module agentsession {
       afterOutcome: oFinished(c),
       afterNewer: oNewerThan(c, e),
       afterCancel: cancelIdx >= 0 and cancelIdx < lastIdx(log, x => x.kind == "tool_started" and x.call == c),
+      mcp: false,
+      allow: not(oHook(c)) or oHookAnswer(c) == "allow",
+      committedStart: oStartedIn(c),
     }
   }
 
@@ -161,8 +180,8 @@ module agentsession {
   val oOneResultPerCall = CALLS.forall(c => oResults(c) <= 1)
 
   val oNoSecondStart =
-    CALLS.forall(c => startList.select(s => s.call == c).length() <= 1) and
-    startList.foldl(true, (b, s) => b and not(s.afterOutcome))
+    CALLS.forall(c => oActCount(c, false) <= 1) and
+    startList.foldl(true, (b, s) => b and (s.mcp or not(s.afterOutcome)))
 
   val oFencedWrites = log.foldl(true, (b, e) => b and (e.author == "driver" implies (e.epoch == e.headEpoch and e.headLive)))
 
@@ -171,12 +190,12 @@ module agentsession {
   val oMayHaveRunOnlyWithoutRecord =
     log.foldl(true, (b, e) => b and ((e.kind == "tool_result" and e.status == "may_have_run") implies P::records.get(e.call) == "none"))
 
-  val oNoStartAfterNewerReconcile = startList.foldl(true, (b, s) => b and not(s.afterNewer))
+  val oNoStartAfterNewerReconcile = startList.foldl(true, (b, s) => b and (s.mcp or not(s.afterNewer)))
 
-  val oNoStartAfterCancel = startList.foldl(true, (b, s) => b and not(s.afterCancel))
+  val oNoStartAfterCancel = startList.foldl(true, (b, s) => b and (s.mcp or not(s.afterCancel)))
 
   val oNotStartedOnlyWithoutStart =
-    log.foldl(true, (b, e) => b and ((e.kind == "tool_result" and e.status == "not_started") implies startList.select(s => s.call == e.call).length() == 0))
+    log.foldl(true, (b, e) => b and ((e.kind == "tool_result" and e.status == "not_started") implies oActCount(e.call, false) == 0))
 
   // dupSeen read as one flag, some delivery committed again, beside u1's acknowledgement: u1 is the
   // one delivery sent twice.
@@ -205,6 +224,11 @@ module agentsession {
   val NoStartAfterNewerReconcile = P::NoStartAfterNewerReconcile
   val NoStartAfterCancel = P::NoStartAfterCancel
   val NotStartedOnlyWithoutStart = P::NotStartedOnlyWithoutStart
+  val NoStartWithoutAllow = P::NoStartWithoutAllow
+  val DeniedNeverStarts = P::DeniedNeverStarts
+  val OneHookFact = P::OneHookFact
+  val NoMCPResend = P::NoMCPResend
+  val NoSendWithoutStarted = P::NoSendWithoutStarted
   val duplicateAcknowledged = P::duplicateAcknowledged
   val staleDriverActive = P::staleDriverActive
   val attachedAfterReconcile = P::attachedAfterReconcile
@@ -242,7 +266,16 @@ module agentsession {
     not(P::logEmpty) == (oBoundary > 0),
     P::coverNow._1 == CALLS.filter(c => oReplyIdx(c) >= 0 and oReplyIdx(c) < oBoundary),
     P::coverNow._2 == CALLS.filter(c => oResultIdx(c) >= 0 and oResultIdx(c) < oBoundary),
-    P::starts == CALLS.mapBy(c => startList.select(s => s.call == c).length()),
+    P::starts == CALLS.mapBy(c => oActCount(c, false)),
+    P::hooked == CALLS.filter(c => oHook(c)),
+    P::mcp == CALLS.filter(c => oMCP(c)),
+    P::hookFacts == CALLS.mapBy(c => (oHookCount(c), oHookAnswer(c), oHookEpoch(c))),
+    P::mcpSends == CALLS.mapBy(c => oActCount(c, true)),
+    NoStartWithoutAllow == startList.foldl(true, (ok, s) => ok and s.allow),
+    DeniedNeverStarts == CALLS.forall(c => oHookAnswer(c).in(Set("deny", "fail")) implies (oActCount(c, false) + oActCount(c, true) == 0)),
+    OneHookFact == CALLS.forall(c => oHookCount(c) <= 1),
+    NoMCPResend == CALLS.forall(c => oActCount(c, true) <= 1),
+    NoSendWithoutStarted == startList.foldl(true, (ok, s) => ok and (s.mcp implies s.committedStart)),
     NoLostInput == oNoLostInput,
     OneResultPerCall == oOneResultPerCall,
     NoSecondStart == oNoSecondStart,
@@ -299,22 +332,73 @@ module agentsession {
     startList' = startList,
   }
 
-  action replyWith(d: str, calls: Set[str]): bool = all {
-    P::replyWith(d, calls),
+  action replyWithExtensions(d: str, calls: Set[str], beforeHooks: Set[str], driverMCP: Set[str]): bool = all {
+    P::reply(d, calls, beforeHooks, driverMCP),
     val e = P::drvEpoch.get(d)
     val t = oRunning
-    val plans = oCallEntries(calls, { ...oDriverEntry("tool_planned", e), turn: t })
+    val plans = CALL_ORDER.select(c => calls.contains(c)).foldl([], (l, c) =>
+      l.append({ ...oDriverEntry("tool_planned", e), turn: t, call: c, hooked: beforeHooks.contains(c), mcp: driverMCP.contains(c) }))
     val end = if (calls == Set()) [{ ...oDriverEntry("turn_ended", e), turn: t, status: "done" }] else []
     log' = log.append({ ...oDriverEntry("model_reply", e), turn: t }).concat(plans).concat(end),
     startList' = startList,
   }
 
+  action replyWith(d: str, calls: Set[str]): bool = replyWithExtensions(d, calls, Set(), Set())
+
   // The append needs the pick, so the pick is made here, from protocol's domain.
   action reply(d: str): bool =
     nondet calls = P::replyPicks.oneOf()
-    replyWith(d, calls)
+    nondet beforeHooks = calls.powerset().oneOf()
+    nondet driverMCP = calls.powerset().oneOf()
+    replyWithExtensions(d, calls, beforeHooks, driverMCP)
 
   action sendRun(d: str, c: str): bool = all { P::sendRun(d, c), keepHistory }
+
+  action runHook(d: str, c: str, outcome: str): bool = all { P::runHook(d, c, outcome), keepHistory }
+
+  action writeHookFact(d: str, c: str): bool = all {
+    P::writeHookFact(d, c),
+    val e = P::drvEpoch.get(d)
+    val answer = P::hookAnswer(c)
+    val facts = log.append({ ...oDriverEntry("hook_ran", e), call: c, status: answer })
+    all {
+      log' = if (answer == "allow") facts else facts.append({ ...oDriverEntry("tool_result", e), call: c, status: "error" }),
+    },
+    startList' = startList,
+  }
+
+  action writeDriverStarted(d: str, c: str): bool = all {
+    P::writeDriverStarted(d, c),
+    log' = log.append({ ...oDriverEntry("tool_started", P::drvEpoch.get(d)), call: c }),
+    startList' = startList,
+  }
+
+  action sendMCP(d: str, c: str): bool = all {
+    P::sendMCP(d, c),
+    log' = log,
+    startList' = startList.append({ ...oStartOf(c, P::drvEpoch.get(d)), mcp: true }),
+  }
+
+  action applyMCP(c: str): bool = all { P::applyMCP(c), keepHistory }
+
+  action writeMCPResult(d: str, c: str): bool = all {
+    P::writeMCPResult(d, c),
+    log' = log.append({ ...oDriverEntry("tool_result", P::drvEpoch.get(d)), call: c, status: "ok" }),
+    startList' = startList,
+  }
+
+  action extensionDriverStep(d: str, c: str): bool = any {
+    nondet outcome = P::HOOK_OUTCOMES.oneOf()
+    runHook(d, c, outcome),
+    writeHookFact(d, c),
+    writeDriverStarted(d, c),
+    sendMCP(d, c),
+    writeMCPResult(d, c),
+  }
+
+  action mcpServerStep =
+    nondet c = CALLS.oneOf()
+    applyMCP(c)
 
   action applyCancel(d: str): bool = all {
     P::applyCancel(d),
@@ -413,7 +497,7 @@ module agentsession {
       applyCancel(d),
       compact(d),
       nondet c = CALLS.oneOf()
-      any { sendRun(d, c), sendKill(d, c) },
+      any { sendRun(d, c), sendKill(d, c), extensionDriverStep(d, c) },
       resendReconcile(d),
       driverFenced(d),
     }
@@ -429,7 +513,7 @@ module agentsession {
     any { procExit(c), exCollect(c), exForget(c) },
   }
 
-  action progress = any { gatewayStep, driverStep, executorStep, expireOrphan }
+  action progress = any { gatewayStep, driverStep, executorStep, mcpServerStep, expireOrphan }
 
   action fault = any {
     gwCrash,
@@ -537,7 +621,7 @@ module agentsession {
       .then(sendRun("d2", "c1"))
       .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
       .then(exStart)
-      .expect(startList == [{ call: "c1", epoch: 2, afterOutcome: false, afterNewer: false, afterCancel: false }])
+      .expect(startList.length() == 1 and startList[0].call == "c1" and startList[0].epoch == 2 and oNoSecondStart and oNoStartAfterNewerReconcile and oNoStartAfterCancel)
       .expect(Agrees)
 
   // A cancel during a running tool: the driver applies it, kills the process and the executor
@@ -823,6 +907,59 @@ module agentsession {
       .then(compact("d1"))
       .expect(oCheckpointCoversCall and oCheckpointKeepsPairs and log[6].covers == 6)
       .expect(Agrees)
+
+  action extensionTurn = init
+    .then(acquire("d1"))
+    .then(clientSend("u1"))
+    .then(gwCommit("u1"))
+    .then(startTurn("d1"))
+
+  run hookRefusesBothPlacementsTest = extensionTurn
+    .then(replyWithExtensions("d1", Set("c1", "c2"), Set("c1", "c2"), Set("c2")))
+    .then(runHook("d1", "c1", "deny"))
+    .then(writeHookFact("d1", "c1"))
+    .then(runHook("d1", "c2", "fail"))
+    .then(writeHookFact("d1", "c2"))
+    .expect(log[5].kind == "hook_ran" and log[6].kind == "tool_result")
+    .expect(log[7].kind == "hook_ran" and log[8].kind == "tool_result")
+    .expect(oStatuses("c1") == Set("error") and oStatuses("c2") == Set("error"))
+    .expect(startList == [] and not(oStartedIn("c1")) and not(oStartedIn("c2")))
+    .expect(DeniedNeverStarts and OneHookFact and Agrees)
+
+  run hookAllowSurvivesCrashTest = extensionTurn
+    .then(replyWithExtensions("d1", Set("c1"), Set("c1"), Set()))
+    .then(runHook("d1", "c1", "allow"))
+    .then(writeHookFact("d1", "c1"))
+    .then(driverCrash("d1"))
+    .then(expireOrphan)
+    .then(acquire("d2"))
+    .then(sendRun("d2", "c1"))
+    .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
+    .then(exStart)
+    .expect(oHookCount("c1") == 1 and oActCount("c1", false) == 1)
+    .expect(NoStartWithoutAllow and Agrees)
+
+  run mcpInDoubtAfterApplyTest = extensionTurn
+    .then(replyWithExtensions("d1", Set("c1"), Set("c1"), Set("c1")))
+    .then(runHook("d1", "c1", "allow"))
+    .then(writeHookFact("d1", "c1"))
+    .then(writeDriverStarted("d1", "c1"))
+    .then(sendMCP("d1", "c1"))
+    .then(applyMCP("c1"))
+    .then(pause("d1"))
+    .then(acquire("d2"))
+    .then(markMayHaveRun("d2"))
+    .expect(oStatuses("c1") == Set("may_have_run") and oActCount("c1", true) == 1)
+    .expect(NoMCPResend and NoSendWithoutStarted and NoStartWithoutAllow and Agrees)
+
+  run mcpCompletesTest = extensionTurn
+    .then(replyWithExtensions("d1", Set("c1"), Set(), Set("c1")))
+    .then(writeDriverStarted("d1", "c1"))
+    .then(sendMCP("d1", "c1"))
+    .then(applyMCP("c1"))
+    .then(writeMCPResult("d1", "c1"))
+    .expect(oStatuses("c1") == Set("ok") and oActCount("c1", true) == 1)
+    .expect(NoMCPResend and NoSendWithoutStarted and Agrees)
 }
 
 // The module of the sampled runs: the witnesses, the holds again on Quint's evaluator, and the
@@ -843,6 +980,11 @@ module agentsessionSim {
   val NoStartAfterNewerReconcile = P::NoStartAfterNewerReconcile
   val NoStartAfterCancel = P::NoStartAfterCancel
   val NotStartedOnlyWithoutStart = P::NotStartedOnlyWithoutStart
+  val NoStartWithoutAllow = P::NoStartWithoutAllow
+  val DeniedNeverStarts = P::DeniedNeverStarts
+  val OneHookFact = P::OneHookFact
+  val NoMCPResend = P::NoMCPResend
+  val NoSendWithoutStarted = P::NoSendWithoutStarted
   val duplicateAcknowledged = P::duplicateAcknowledged
   val staleDriverActive = P::staleDriverActive
   val attachedAfterReconcile = P::attachedAfterReconcile
@@ -872,6 +1014,11 @@ module agentsessionTlc {
   val NoStartAfterNewerReconcile = P::NoStartAfterNewerReconcile
   val NoStartAfterCancel = P::NoStartAfterCancel
   val NotStartedOnlyWithoutStart = P::NotStartedOnlyWithoutStart
+  val NoStartWithoutAllow = P::NoStartWithoutAllow
+  val DeniedNeverStarts = P::DeniedNeverStarts
+  val OneHookFact = P::OneHookFact
+  val NoMCPResend = P::NoMCPResend
+  val NoSendWithoutStarted = P::NoSendWithoutStarted
   val duplicateAcknowledged = P::duplicateAcknowledged
   val staleDriverActive = P::staleDriverActive
   val attachedAfterReconcile = P::attachedAfterReconcile
@@ -892,6 +1039,7 @@ module agentsessionTlc {
     (P::startEpoch, P::startCancelled, P::results, P::statuses, P::maxEpoch, P::unfenced),
     (P::checkpointed, P::coveredReplies, P::coveredResults, P::crashes),
     (P::reconciledAt, P::starts, P::startedAfterOutcome, P::startedAfterNewer, P::startedAfterCancel, P::dupSeen),
+    (P::hooked, P::mcp, P::hookPending, P::hookFacts, P::mcpSends, P::mcpApplied, P::earlyUse, P::earlySend),
   )
 
   // Every driver-keyed map, and each command's driver, with d1 and d2 swapped.
@@ -905,7 +1053,7 @@ module agentsessionTlc {
       P::drvMissing.keys().mapBy(d => P::drvMissing.get(swap(d))),
     ),
     (P::inbox.map(m => { ...m, driver: swap(m.driver) }), P::busyCall, P::busyEpoch, P::newest, P::records),
-    View._4, View._5, View._6, View._7, View._8,
+    View._4, View._5, View._6, View._7, View._8, View._9,
   )
 
   val ViewSym = Set(View, Swapped)
@@ -930,13 +1078,18 @@ module agentsessionInd {
   val NoStartAfterNewerReconcile = P::NoStartAfterNewerReconcile
   val NoStartAfterCancel = P::NoStartAfterCancel
   val NotStartedOnlyWithoutStart = P::NotStartedOnlyWithoutStart
+  val NoStartWithoutAllow = P::NoStartWithoutAllow
+  val DeniedNeverStarts = P::DeniedNeverStarts
+  val OneHookFact = P::OneHookFact
+  val NoMCPResend = P::NoMCPResend
+  val NoSendWithoutStarted = P::NoSendWithoutStarted
 
   pure val EPOCHS = 0.to(MAX_EPOCH)
   // Bounds keeps turns within the deliveries and call-planning replies within the calls: 2 each.
   pure val TURNS = 0.to(2)
   pure val PHASES = Set("idle", "reconciling", "reconciled", "active")
   pure val RECORDS = Set("none", "starting", "running", "ok", "cancelled", "not_started")
-  pure val STATUSES = Set("ok", "cancelled", "not_started", "may_have_run")
+  pure val STATUSES = Set("ok", "cancelled", "not_started", "may_have_run", "error")
   pure val CMDS =
     tuples(Set("run", "kill"), CALLS, 1.to(MAX_EPOCH), DRIVERS).map(t => { kind: t._1, call: t._2, calls: Set(), epoch: t._3, driver: t._4 })
       .union(tuples(CALLS.powerset(), 1.to(MAX_EPOCH), DRIVERS).map(t => { kind: "reconcile", call: "", calls: t._1, epoch: t._2, driver: t._3 }))
@@ -995,5 +1148,5 @@ module agentsessionInd {
     P::plans <= CALLS.filter(c => P::planned(c)).size(),
   }
 
-  val IndInv = TypeOK and Bounds and P::Inv
+  val IndInv = TypeOK and Bounds and P::Inv and P::ExtensionTypes and P::InvExtensions
 }
