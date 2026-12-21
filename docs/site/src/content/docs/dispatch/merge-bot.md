@@ -740,8 +740,13 @@ retains the collected evidence, including an unsuccessful check.
   that `ci.yaml` on `main`, bound to its git blob hash, keeps the `merge_group` trigger that the
   rollback needs.
 - `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
-- `writer` compares queue entry/removal evidence with the journal, and checks the bypass list as
-  `required-set` does.
+- `writer` checks that every commit that landed on `main` on a UTC day (by its pull request's
+  `merged_at`, not its committer date) is the squash commit of a layer of a journal row the bot
+  counts as its merge, merged by `legion-implementer[bot]` at the tested head on the commit main
+  held at the row's write, with the bot's `merge-bot` success standing there; that no `merge-bot`
+  run GitHub lets through stands at the day's end on a head the bot was not merging; and checks the
+  bypass list as `required-set` does. It reads `main` with git at `--main-ref`, fetched after the
+  day, which GitHub's `main` must hold.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
 - `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 
