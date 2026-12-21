@@ -1185,7 +1185,7 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 	record := pendingRemoval{RequestID: request.ID, CreatedAt: request.CreatedAt, Owner: own, SessionID: session, Topics: topics, By: actor}
 	completed := make(chan completion, 1)
 	go func() {
-		outcome, err := served.completeSubscriptionRemoval(ctx, record, actor, TurnOnState{}, nil)
+		outcome, err := served.completeSubscriptionRemoval(ctx, record, actor, TurnOnState{}, nil, false)
 		completed <- completion{outcome: outcome, err: err}
 	}()
 	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the removal's completion", completed); answered {

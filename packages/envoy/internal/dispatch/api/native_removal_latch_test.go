@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -103,7 +104,7 @@ func storeOfRoleWithout(t *testing.T, database *store.Store, revoked string) *st
 	if _, err := database.Pool.Exec(ctx, "create role "+role+" login password '"+password+"'"); err != nil {
 		t.Fatalf("create role %s: the database refused it (%v); this test needs a login that may create roles (CREATEROLE) or a superuser", role, err)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		for _, statement := range []string{
 			"revoke all on all tables in schema public from " + role,
 			"revoke all on all sequences in schema public from " + role,
@@ -180,7 +181,10 @@ func TestARemovalWaitsForCatchUpWhileTheTurnOnRecordExists(t *testing.T) {
 // whose setting is off, whose database user may not read the record's table while every other read
 // and write answers, refuses a person's subscriber DELETE of a session's legacy follow on both
 // versions, asks the listener nothing and records no event of it. Its sweep cannot read the record
-// for a pending removal's attempt either, so the removal stays pending, with no listener call.
+// for a pending removal's attempt either, so the removal stays pending, with no listener call. A
+// completion whose own read of the record fails, for a database user that loses select on the
+// record's table after the request's first reads, answers 503 ENVOY_UNAVAILABLE with Retry-After,
+// never 500, and leaves the removal pending.
 func TestARemovalWhoseRecordReadFailsAnswers503(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -224,6 +228,25 @@ func TestARemovalWhoseRecordReadFailsAnswers503(t *testing.T) {
 	if calls := frame.listener.unsubscribeCalls(); len(calls) != 0 {
 		t.Fatalf("the sweep made listener calls %#v, want none", calls)
 	}
+
+	completing := storetest.Open(t)
+	served := storeOfRoleWithout(t, completing, "insert on native_removal_latch")
+	var role string
+	if err := served.Pool.QueryRow(ctx, `select current_user`).Scan(&role); err != nil {
+		t.Fatalf("read the served store's role: %v", err)
+	}
+	late := newLatchFrame(t, completing, served)
+	late.served.removalHooks.beforeCompletion = func(context.Context, pendingRemoval) {
+		if _, err := completing.Pool.Exec(context.Background(), "revoke select on native_removal_latch from "+role); err != nil {
+			t.Errorf("revoke the completion's read of the turn-on record: %v", err)
+		}
+	}
+	response := dispatchRequest(t, late.handler, http.MethodDelete, "/api/v1/issues/"+late.key+"/subscribers/"+late.session, nil, "alice")
+	if response.Code != http.StatusServiceUnavailable || responseCode(t, response) != apicode.EnvoyUnavailable.Name() || response.Header().Get("Retry-After") == "" {
+		t.Fatalf("DELETE whose completion cannot read the record: status=%d Retry-After=%q body=%s, want 503 ENVOY_UNAVAILABLE with Retry-After",
+			response.Code, response.Header().Get("Retry-After"), response.Body.String())
+	}
+	requireRemovalPending(t, late, completing)
 }
 
 // requireRemovalPending requires the frame's session to hold one pending removal of the frame's
@@ -357,11 +380,14 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 	// The setting is off and no record exists: a removal of the session's legacy follow runs main's
 	// path, and the record is written after its listener call and before its completion's
 	// transaction. The completion reads the record under the owner's lock, writes no
-	// subscription.removed, and the request answers 503 ENVOY_UNAVAILABLE with the removal pending.
+	// subscription.removed but the legacy part's success, subscription.remove_legacy_done, and the
+	// request answers 503 ENVOY_UNAVAILABLE with the removal pending. The next attempt, the sweep's
+	// with the step on, asks the listener nothing again and completes the removal through catch-up.
 	t.Run("row_05", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		frame := newLatchFrame(t, database, database)
+		remover := &fakeRemoval{}
+		frame := newLatchFrameWith(t, database, database, NewLatch(database.Pool, false, false, "", clock.Real()), remover)
 		frame.served.removalHooks.beforeCompletion = func(context.Context, pendingRemoval) {
 			if len(frame.listener.unsubscribeCalls()) == 1 {
 				writeTurnOnRecord(t, database)
@@ -372,6 +398,16 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 			t.Fatalf("DELETE whose completion finds the record: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", response.Code, response.Body.String())
 		}
 		requireRemovalPending(t, frame, database)
+		if done := countEventsOfType(t, database, "subscription.remove_legacy_done"); done != 1 {
+			t.Errorf("the store holds %d subscription.remove_legacy_done, want the request's legacy part recorded once", done)
+		}
+		maintenancePass(context.Background(), database.Pool, nil, frame.served.resumePendingRemovals)
+		if calls := frame.listener.unsubscribeCalls(); len(calls) != 1 {
+			t.Fatalf("listener unsubscribe calls = %#v, want the request's one alone", calls)
+		}
+		if removed, sent := countEventsOfType(t, database, "subscription.removed"), remover.sent(); removed != 1 || len(sent) != 1 {
+			t.Fatalf("after the sweep %d subscription.removed and catch-up was sent %+v, want the removal completed through catch-up", removed, sent)
+		}
 	})
 
 	// The first read of the record fails, for a database user without select on its table: the
@@ -543,7 +579,7 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the renewal: %v", err)
 		}
-		t.Cleanup(func() { _ = renewal.Rollback(context.Background()) })
+		testcleanup.Add(t, func() { _ = renewal.Rollback(context.Background()) })
 		if err := processes.TakeRegistryLock(ctx, renewal); err != nil {
 			t.Fatalf("the renewal: %v", err)
 		}

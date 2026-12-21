@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -170,7 +171,7 @@ func registerThisBuild(t *testing.T, database *store.Store) *processes.Registrat
 	if err != nil {
 		t.Fatalf("register a process of this build: %v, want it admitted", err)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := registration.Deregister(context.Background()); err != nil {
 			t.Errorf("deregister this build: %v", err)
 		}
@@ -535,7 +536,7 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the racing registration: %v", err)
 		}
-		t.Cleanup(func() { _ = registration.Rollback(context.Background()) })
+		testcleanup.Add(t, func() { _ = registration.Rollback(context.Background()) })
 		instance := uuid.NewString()
 		if err := registerOlderBuild(ctx, registration, instance); err != nil {
 			t.Fatalf("the racing registration before the record: %v, want it admitted", err)

@@ -417,9 +417,10 @@ describe("a follow removal's events as the native removal step writes them", () 
     seq: 0,
     native_removal_protocol: 1,
     no_legacy_follow: true,
+    none_removed: true,
   } as const;
 
-  test("the written removal reads who asked, the change id, catch-up's seq, the step's mark and no_legacy_follow, and a payload without them as before", () => {
+  test("the written removal reads who asked, the change id, catch-up's seq, the step's mark, no_legacy_follow and none_removed, and a payload without them as before", () => {
     expect(WrittenSubscriptionRemovedEventPayloadSchema.parse(marked)).toEqual(marked);
     const bySession = { ...marked, asker: { kind: "session", id: "ses_one" }, seq: 7 } as const;
     expect(WrittenSubscriptionRemovedEventPayloadSchema.parse(bySession)).toEqual(bySession);
@@ -441,6 +442,8 @@ describe("a follow removal's events as the native removal step writes them", () 
     ["the mark at 0", { native_removal_protocol: 0 }],
     ["the mark at 2", { native_removal_protocol: 2 }],
     ["no_legacy_follow as text", { no_legacy_follow: "true" }],
+    ["none_removed false, which is written only as true", { none_removed: false }],
+    ["none_removed as text", { none_removed: "true" }],
   ])("the written removal refuses %s", (_name, fields) => {
     expect(
       WrittenSubscriptionRemovedEventPayloadSchema.safeParse({ ...marked, ...fields }).success

@@ -253,7 +253,6 @@ func (state *startupState) serve() {
 	// read the numbers and before the installer could reach the registration.
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
-	// Boot pass (unleased).
 	recordStartTime(ctx, database)
 	// The CI reconcile loop started before this, so it has been reading the holder and finding
 	// nothing; from here each of its passes records its counts under this process's row.

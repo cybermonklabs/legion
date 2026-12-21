@@ -498,7 +498,8 @@ func (s *server) subscriptionRemoverV1(w http.ResponseWriter, r *http.Request, o
 // subscription.remove_requested carries NoLegacyFollow where the session held no legacy follow of
 // the owner, so the removal asks catch-up alone. subscription.removed carries the native removal
 // step's mark at either value of the step, and the asker, the change id and catch-up's seq where
-// catch-up's part ran.
+// catch-up's part ran, with NoneRemoved where the removal removed nothing: the record has no legacy
+// follow, and catch-up removed the topics from no context or answered not_native.
 type subscriptionRemovedPayload struct {
 	SessionID             string        `json:"session_id"`
 	By                    model.Actor   `json:"by"`
@@ -510,6 +511,7 @@ type subscriptionRemovedPayload struct {
 	Change                string        `json:"change,omitempty"`
 	Seq                   *uint64       `json:"seq,omitempty"`
 	NativeRemovalProtocol int           `json:"native_removal_protocol,omitempty"`
+	NoneRemoved           bool          `json:"none_removed,omitempty"`
 }
 
 // subscriptionOwnerColumn is the events column a subscription removal's owner
@@ -584,17 +586,23 @@ func (s *server) pendingSubscriptionRemovals(
 // completeSubscriptionRemoval ends record with subscription.removed, as completer, in one
 // transaction under the owner's lock: it reads the turn-on record there, and where step, the
 // attempt's own read, found the native removal step off and this read finds the record, it writes
-// nothing and leaves the record pending, so the next attempt runs with the step on. It writes nothing
-// either where subscription.removed or subscription.remove_refused already answers the request, and
-// answers that end. The event carries the step's mark, and, from native where catch-up's part ran,
-// the asker, the change id and catch-up's seq; the transaction deletes the record's attempt row. A
-// test's hook runs before the transaction (removalHooks.beforeCompletion).
+// no subscription.removed and leaves the record pending, so the next attempt runs with the step on;
+// where legacyUnrecorded says this attempt's own listener call succeeded and nothing recorded it,
+// that transaction appends subscription.remove_legacy_done, so the next attempt does not remove a
+// follow made since. A read of the turn-on record that fails leaves the record pending too, cause
+// unavailable, and never stands for the setting. It writes nothing either where subscription.removed
+// or subscription.remove_refused already answers the request, and answers that end. The event
+// carries the step's mark, and, from native where catch-up's part ran, the asker, the change id,
+// catch-up's seq, and none_removed where the record has no legacy follow and catch-up's part
+// removed nothing; the transaction deletes the record's attempt row. A test's hook runs before the
+// transaction (removalHooks.beforeCompletion).
 func (s *server) completeSubscriptionRemoval(
 	ctx context.Context,
 	record pendingRemoval,
 	completer model.Actor,
 	step TurnOnState,
 	native *nativeCompletion,
+	legacyUnrecorded bool,
 ) (removalOutcome, error) {
 	if hook := s.removalHooks.beforeCompletion; hook != nil {
 		hook(ctx, record)
@@ -609,10 +617,19 @@ func (s *server) completeSubscriptionRemoval(
 	}
 	now, err := ReadTurnOnRecord(ctx, tx)
 	if err != nil {
-		return removalOutcome{}, err
+		s.log().Warn("dispatch: a follow removal's completion could not read the native removal step's turn-on record; the removal stays pending",
+			"request_event_id", record.RequestID, "session", record.SessionID, "error", err)
+		return pendingOutcome(removalCauseUnavailable), nil
 	}
 	if !step.On() && now.On() {
-		return pendingOutcome(removalCauseStepTurnedOn), nil
+		if !legacyUnrecorded {
+			return pendingOutcome(removalCauseStepTurnedOn), nil
+		}
+		if _, err := s.appendEvent(ctx, tx, record.Owner.event("subscription.remove_legacy_done", completer,
+			subscriptionRemoveLegacyDonePayload{RequestEventID: record.RequestID})); err != nil {
+			return removalOutcome{}, err
+		}
+		return pendingOutcome(removalCauseStepTurnedOn), tx.Commit(ctx)
 	}
 	ending, err := readRemovalEnding(ctx, tx, record.RequestID)
 	if err != nil {
@@ -636,6 +653,7 @@ func (s *server) completeSubscriptionRemoval(
 		payload.Asker = &removalAsker{Kind: native.asker.Kind.Wire(), ID: native.asker.ID}
 		payload.Change = native.change
 		payload.Seq = native.seq
+		payload.NoneRemoved = record.NoLegacyFollow && native.noneRemoved
 	}
 	event, err := s.appendEvent(ctx, tx, record.Owner.event("subscription.removed", completer, payload))
 	if err != nil {
@@ -647,7 +665,7 @@ func (s *server) completeSubscriptionRemoval(
 	if err := tx.Commit(ctx); err != nil {
 		return removalOutcome{}, err
 	}
-	return removalOutcome{end: removalCompleted, event: &event}, nil
+	return removalOutcome{end: removalCompleted, noneRemoved: payload.NoneRemoved, event: &event}, nil
 }
 
 // endUnprovenRemovals ends each of sessionID's pending removal records of own whose stored actor
@@ -706,7 +724,7 @@ func (s *server) finishPendingRemoval(
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	outcome, err := s.completeSubscriptionRemoval(r.Context(), records[0], actor, step, nil)
+	outcome, err := s.completeSubscriptionRemoval(r.Context(), records[0], actor, step, nil, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -829,8 +847,9 @@ func (s *server) advanceRequestRemoval(w http.ResponseWriter, r *http.Request, s
 // topic keeps main's 409 NOT_REMOVABLE, at either value, before any record. With the step off it
 // answers as main does: it commits the record, calls the listener itself with no legacy lock, and
 // completes the record, answering 502 with the record pending where the listener refuses, and 503
-// pending where the completion's read finds the turn-on record. With the step on the record takes its
-// attempt (advanceRemoval), and a failed read of the listener's follow answers 503 saying nothing was
+// pending where the completion's read finds the turn-on record, which records the listener call's
+// success (subscription.remove_legacy_done). With the step on the record takes its attempt
+// (advanceRemoval), and a failed read of the listener's follow answers 503 saying nothing was
 // recorded.
 func (s *server) unsubscribeSession(
 	w http.ResponseWriter,
@@ -887,7 +906,7 @@ func (s *server) unsubscribeSession(
 		writeError(w, r, apicode.EnvoyUnsubscribeFailed, err.Error())
 		return
 	}
-	outcome, err := s.completeSubscriptionRemoval(r.Context(), record, actor, step, nil)
+	outcome, err := s.completeSubscriptionRemoval(r.Context(), record, actor, step, nil, true)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

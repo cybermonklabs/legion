@@ -127,6 +127,11 @@ var Stops = []Exception{
 	// the store sends the batch in a read-only transaction of its own (store.Pool.SendBatch),
 	// which refuses every write.
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
+	// The give-back of a session-level advisory lock and of the connection that holds it, which a
+	// follow removal's legacy part takes through store.WithSessionKeyPair: pg_advisory_unlock, then
+	// the reset of the connection's session (pgmigrate.ResetSession) before the connection goes
+	// back to its pool. The unlock and the reset write nothing of the request's.
+	{Function: Function{"internal/dispatch/duty/session_lock.go", "FreeSessionLockThenReset"}, Reason: "gives back a session advisory lock and resets its connection, which writes nothing of the request's"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},

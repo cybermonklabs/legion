@@ -27,12 +27,14 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // fakeRemoval is a test's NativeRemoval: catch-up and the transfer reads as each row scripts them,
 // recording every call. A nil func answers as a healthy stack does: no transfer key, no bucket, and a
-// removal from one context with seq 7.
+// removal from one context with seq 7. A transfer read whose context has ended by the time it would
+// answer answers the context's error, as a NATS read does.
 type fakeRemoval struct {
 	mu sync.Mutex
 	// transfer answers the call-th transfer read (from 1) of sessionID.
@@ -48,18 +50,26 @@ type fakeRemoval struct {
 	waits     []time.Duration
 }
 
-func (f *fakeRemoval) TransferBucket(context.Context) (time.Time, bool, error) {
+func (f *fakeRemoval) TransferBucket(ctx context.Context) (time.Time, bool, error) {
 	f.mu.Lock()
 	f.buckets++
 	answer := f.bucket
 	f.mu.Unlock()
-	if answer == nil {
-		return time.Time{}, false, nil
+	var (
+		created time.Time
+		present bool
+		err     error
+	)
+	if answer != nil {
+		created, present, err = answer()
 	}
-	return answer()
+	if ctx.Err() != nil {
+		return time.Time{}, false, ctx.Err()
+	}
+	return created, present, err
 }
 
-func (f *fakeRemoval) Transfer(_ context.Context, sessionID string) (TransferState, error) {
+func (f *fakeRemoval) Transfer(ctx context.Context, sessionID string) (TransferState, error) {
 	f.mu.Lock()
 	if f.transfers == nil {
 		f.transfers = map[string]int{}
@@ -67,10 +77,14 @@ func (f *fakeRemoval) Transfer(_ context.Context, sessionID string) (TransferSta
 	f.transfers[sessionID]++
 	call, answer := f.transfers[sessionID], f.transfer
 	f.mu.Unlock()
-	if answer == nil {
-		return TransferAbsent, nil
+	state, err := TransferAbsent, error(nil)
+	if answer != nil {
+		state, err = answer(sessionID, call)
 	}
-	return answer(sessionID, call)
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	return state, err
 }
 
 func (f *fakeRemoval) Remove(ctx context.Context, request NativeRemovalRequest, wait time.Duration) (NativeRemovalResult, error) {
@@ -750,7 +764,7 @@ func TestARequestAndTheSweepNeverRunTheLegacyPartOfOneRecordTogether(t *testing.
 		// A test that fails while the first request's listener call is held releases it first, so
 		// the listener's close does not wait on that call for ever.
 		releaseOnce := sync.OnceFunc(func() { close(release) })
-		t.Cleanup(releaseOnce)
+		testcleanup.Add(t, releaseOnce)
 		frame.listener.mu.Lock()
 		frame.listener.holdUnsubscribe = func() {
 			entered <- struct{}{}
@@ -899,7 +913,11 @@ func TestAPendingRemovalSurvivesARestartAndTheNextProcessSweepsIt(t *testing.T) 
 // maintenancePass still ran; (d) with no responders the pass goes on through every removal; (e) two
 // processes on one database count an overdue removal once, after the pass's own attempt, and never
 // one that pass completes; (f) a record an older build committed, with no attempt row, comes first.
-// The step also starts no removal once it has run 20 s.
+// The step also starts no removal once it has run 20 s. One transfer read is bounded at 1 s as a
+// whole: a Transfer that answers just under 1 s and a bucket read after it time the read out at 1 s,
+// and the step stops there. The step ends 34 s after its start, its database waits included: an
+// attempt waiting on its attempt row, which the test's transaction holds, ends there, logged, and
+// leaves the record pending.
 func TestThePendingRemovalStepStopsAtItsFirstTimeoutAndTakesTheOldestAttemptFirst(t *testing.T) {
 	t.Parallel()
 	sessions := []string{"s1", "s2", "s3", "s4", "s5"}
@@ -1004,6 +1022,79 @@ func TestThePendingRemovalStepStopsAtItsFirstTimeoutAndTakesTheOldestAttemptFirs
 		frame.sweep(t)
 		if sent := frame.removal.sent(); len(sent) != 3 {
 			t.Fatalf("the pass started %d removals with each taking 9 s, want three: none starts past 20 s", len(sent))
+		}
+	})
+	t.Run("the_transfer_read_bound", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(time.Date(2026, time.December, 21, 9, 0, 0, 0, time.UTC))
+		frame := newRemovalFrame(t, removalFrameOptions{stepOn: true, clock: fake})
+		sighted := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+		if _, err := frame.database.Pool.Exec(context.Background(), `insert into envoy_transfers_sighting (created_at) values ($1)`, sighted); err != nil {
+			t.Fatalf("record the sighting: %v", err)
+		}
+		for _, session := range []string{"s1", "s2"} {
+			frame.seedRequest(t, session, aliceActor, true)
+		}
+		frame.removal.transfer = func(string, int) (TransferState, error) {
+			fake.Advance(time.Second - time.Millisecond)
+			return TransferAbsent, nil
+		}
+		frame.removal.bucket = func() (time.Time, bool, error) {
+			fake.Advance(2 * time.Millisecond)
+			return sighted, true, nil
+		}
+		frame.sweep(t)
+		if sent, later := frame.removal.sent(), frame.removal.transferReads("s2"); len(sent) != 0 || later != 0 {
+			t.Fatalf("the pass sent %+v and made %d transfer reads of the next removal, want the first read timed out at 1 s and the step stopped there",
+				sent, later)
+		}
+		for _, session := range []string{"s1", "s2"} {
+			if open := frame.open(t, session); len(open) != 1 {
+				t.Fatalf("%s: %d pending, want the removal pending", session, len(open))
+			}
+		}
+	})
+	t.Run("the_step_deadline", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(time.Date(2026, time.December, 21, 9, 0, 0, 0, time.UTC))
+		frame := newRemovalFrame(t, removalFrameOptions{stepOn: true, clock: fake})
+		record := frame.seedRequest(t, "s1", aliceActor, true)
+		ctx := context.Background()
+		holder, err := frame.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the attempt row's holder: %v", err)
+		}
+		testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+		if _, err := holder.Exec(ctx, `
+			insert into subscription_removal_attempts (request_event_id, first_answered_at, last_tried_at) values ($1, now(), now())`,
+			record.RequestID); err != nil {
+			t.Fatalf("hold the removal's attempt row: %v", err)
+		}
+		deadline := fake.Now().Add(34 * time.Second)
+		swept := make(chan bool, 1)
+		go func() { swept <- frame.sweep(t) }()
+		if state := testwait.Until(t, "the sweep's attempt to wait on the attempt row the test holds, or the sweep to return", func() (string, bool) {
+			select {
+			case <-swept:
+				return "returned", true
+			default:
+			}
+			waiting, err := storetest.LockWaiters(ctx, holder)
+			if err != nil {
+				t.Fatalf("read the waiters behind the attempt row: %v", err)
+			}
+			return "waiting", waiting > 0
+		}); state != "waiting" {
+			t.Fatal("the sweep returned before its attempt waited on the attempt row")
+		}
+		fake.AwaitArmedAt(t, "the step's deadline, 34 s after its start", deadline)
+		fake.Set(deadline)
+		testwait.Receive(t, "the sweep's return at the step's deadline", swept)
+		if open, removed := frame.open(t, "s1"), frame.removed(t, "s1"); len(open) != 1 || len(removed) != 0 {
+			t.Fatalf("%d pending and %d removals after the step's deadline, want the removal pending", len(open), len(removed))
+		}
+		if got := frame.logged("a pending removal's attempt failed"); got != 1 {
+			t.Fatalf("%d lines of the failed attempt, want one; the server logged:\n%s", got, frame.logs.String())
 		}
 	})
 }
@@ -1151,9 +1242,12 @@ func (f removalFrame) keyedRemoval(t *testing.T, session, key string) *httptest.
 // A keyed /api/v2 repeat of a removal whose attempt ran with the step on resumes its record and
 // answers it as it stands, with Idempotency-Replayed: 503 while catch-up has no responders, 204 once
 // it removed the topics, never 409 KEY_COMMITTED; a record catch-up refused answers 502 again with no
-// new record and no request to catch-up, and one the scope refusal ended 403. At either value of the
-// step a repeat after a 204 answers 204 with one subscription.removed. With the step off a repeat
-// after the legacy part's 502 answers 409 KEY_COMMITTED, as main does.
+// new record and no request to catch-up, and one the scope refusal ended 403. A repeat of a removal
+// the sweep completed answers 404 where its subscription.removed carries none_removed, a record with
+// no legacy follow whose catch-up part counted no context, and 204 for a record with a legacy follow
+// whose catch-up part counted none, whose subscription.removed carries no none_removed. At either
+// value of the step a repeat after a 204 answers 204 with one subscription.removed. With the step off
+// a repeat after the legacy part's 502 answers 409 KEY_COMMITTED, as main does.
 func TestAKeyedRepeatOfAPendingRemovalResumesItsRecord(t *testing.T) {
 	t.Parallel()
 	frame := newRemovalFrame(t, removalFrameOptions{stepOn: true})
@@ -1196,6 +1290,45 @@ func TestAKeyedRepeatOfAPendingRemovalResumesItsRecord(t *testing.T) {
 		t.Fatalf("end the record with the scope refusal: %v", err)
 	}
 	requireAnswer(t, "the scope-refused record's repeat", frame.keyedRemoval(t, "scope", "k3"), http.StatusForbidden, apicode.OAuthScopeRequired.Name())
+
+	frame.removal.answeringErr(ErrNoResponders)
+	frame.follow("counted")
+	for _, session := range []string{"nofollow", "counted"} {
+		requireAnswer(t, session+"'s first DELETE", frame.keyedRemoval(t, session, "k-"+session), http.StatusServiceUnavailable, apicode.EnvoyUnavailable.Name())
+	}
+	frame.removal.answering(func(context.Context, NativeRemovalRequest, int) (NativeRemovalResult, error) {
+		return NativeRemovalResult{}, nil
+	})
+	frame.sweep(t)
+	for _, row := range []struct {
+		session string
+		status  int
+		code    string
+		mark    string
+	}{
+		{"nofollow", http.StatusNotFound, apicode.SubscriberNotFound.Name(), "true"},
+		{"counted", http.StatusNoContent, "", ""},
+	} {
+		repeat := frame.keyedRemoval(t, row.session, "k-"+row.session)
+		requireAnswer(t, row.session+"'s repeat after the sweep's completion", repeat, row.status, row.code)
+		if !replayed(repeat) {
+			t.Fatalf("%s: the repeat after the sweep's completion was not replayed", row.session)
+		}
+		var mark *string
+		if err := frame.database.Pool.QueryRow(context.Background(), `
+			select payload ->> 'none_removed' from events
+			where issue_key = $1 and type = 'subscription.removed' and payload ->> 'session_id' = $2`,
+			frame.key, row.session).Scan(&mark); err != nil {
+			t.Fatalf("%s: read the sweep's subscription.removed: %v", row.session, err)
+		}
+		got := ""
+		if mark != nil {
+			got = *mark
+		}
+		if got != row.mark {
+			t.Fatalf("%s: the sweep's subscription.removed carries none_removed %q, want %q (empty: no member)", row.session, got, row.mark)
+		}
+	}
 
 	off := newRemovalFrame(t, removalFrameOptions{})
 	off.follow("planner")

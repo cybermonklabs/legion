@@ -6,11 +6,15 @@ import (
 	"time"
 )
 
-// removalSweepStartBound is how long into a pass the pending-removal step still starts a removal:
-// one removal waits at most 14 s (removalSweepBounds: the legacy call at 2 s, two transfer reads at
-// 1 s each, catch-up at 10 s), so the step ends within 34 s of its start, inside the sweep's minute,
-// even when every answer comes just under its bound, and the passes keep their interval.
+// removalSweepStartBound is how long into a pass the pending-removal step still starts a removal.
 const removalSweepStartBound = 20 * time.Second
+
+// removalSweepStepBound is the pending-removal step's deadline, its database waits included: the
+// start bound and then one removal's longest wait (removalSweepBounds: the legacy call, two transfer
+// reads and catch-up's request, 14 s), so a removal started just inside the start bound still has
+// each call's own bound, and the step ends within 34 s of its start, inside the sweep's minute, so
+// the passes keep their interval.
+var removalSweepStepBound = removalSweepStartBound + removalSweepBounds.legacy + 2*removalSweepBounds.transfer + removalSweepBounds.catchUp
 
 // resumePendingRemovals is the pending-removal step, the last step of maintenancePass, under the
 // maintenance lease, so two passes never overlap. It first reads the transfer bucket's creation time
@@ -23,16 +27,20 @@ const removalSweepStartBound = 20 * time.Second
 // request's is. A "no responders" answer leaves that removal pending and the step goes on, but the
 // first call of any attempt that runs out its bound stops the step, and so does the start bound
 // (removalSweepStartBound): the rest wait for the next pass, and a removal that timed out, whose
-// last attempt is then the newest, goes to the end. A record whose legacy lock is held, or for which
-// no slot of the legacy locks is free, is skipped for the pass. After its attempt, a record still
-// open is counted once as overdue where its first answer is one sweep interval old
-// (countOverdueRemoval).
+// last attempt is then the newest, goes to the end. The whole step, its database calls among them,
+// runs under one deadline on the server's clock (removalSweepStepBound): an attempt that the
+// deadline ends is logged and leaves its record pending, as a failed attempt does. A record whose
+// legacy lock is held, or for which no slot of the legacy locks is free, is skipped for the pass.
+// After its attempt, a record still open is counted once as overdue where its first answer is one
+// sweep interval old (countOverdueRemoval).
 func (s *server) resumePendingRemovals(ctx context.Context) error {
 	if s.deps.Store == nil {
 		return nil
 	}
 	clk := s.clock()
 	started := clk.Now()
+	ctx, cancel := clk.WithTimeout(ctx, removalSweepStepBound)
+	defer cancel()
 	s.sightTransfersBucket(ctx)
 	records, err := s.openRemovalRequests(ctx)
 	if err != nil {
@@ -96,7 +104,6 @@ func (s *server) openRemovalRequests(ctx context.Context) ([]pendingRemoval, err
 	return records, rows.Err()
 }
 
-// openRemovalRequestsRead is openRemovalRequests' statement.
 const openRemovalRequestsRead = `
 	select ` + pendingRemovalColumns + `
 	from events e

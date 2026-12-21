@@ -13,4 +13,4 @@ body: |-
   hook `POST /api/v1/native-removal/_test/tick` runs one tick now.
 time: 2026-12-21T10:39:47Z
 custom:
-  Issue: INFRA-9377
+  Issue: pr11657

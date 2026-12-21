@@ -13,4 +13,4 @@ body: |-
   `scripts/dispatch-build-pins.txt`, built as `//packages/envoy/scripts:dispatch_pre_step_release`).
 time: 2026-12-21T11:06:28Z
 custom:
-  Issue: INFRA-9377
+  Issue: pr11657

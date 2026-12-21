@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // namingSession is a subscriber or follower DELETE's body whose actor names session, with origin
@@ -140,7 +141,7 @@ func startLatchWith(t *testing.T, database *store.Store, options latchOptions) *
 		cancel()
 		<-stopped
 	})
-	t.Cleanup(stop)
+	testcleanup.Add(t, stop)
 	return &servingLatch{latch: latch, fake: fake, stop: stop}
 }
 
@@ -605,7 +606,7 @@ func TestALatchTickWhoseHeartbeatWaitsEndsAtItsBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the start row: %v", err)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 	if _, err := holder.Exec(t.Context(), `update unproven_session_removals_since set heartbeat_at = heartbeat_at`); err != nil {
 		t.Fatalf("hold the start row: %v", err)
 	}

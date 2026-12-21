@@ -39,6 +39,11 @@ export const subscriptionRemovedEventPayloadFields = {
   /** On `subscription.remove_requested`: the session had no legacy follow of the owner, so the
    *  removal asks catch-up alone. */
   no_legacy_follow: z.boolean().optional(),
+  /** On `subscription.removed`: the removal removed nothing, written only as true, where no legacy
+   *  follow matched when the record was committed (`no_legacy_follow`) and catch-up's part removed
+   *  the topics from no context or answered `not_native`. A keyed repeat of the ended removal
+   *  answers 404 where it holds, and 204 otherwise. */
+  none_removed: z.literal(true).optional(),
 };
 
 export const WrittenSubscriptionRemovedEventPayloadSchema = z

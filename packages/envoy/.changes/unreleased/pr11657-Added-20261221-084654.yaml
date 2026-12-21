@@ -8,4 +8,4 @@ body: |-
   the development stack, the load test's stacks, the end-to-end scripts and the test harnesses.
 time: 2026-12-21T08:46:54Z
 custom:
-  Issue: INFRA-9377
+  Issue: pr11657

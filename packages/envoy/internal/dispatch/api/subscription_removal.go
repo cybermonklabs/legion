@@ -44,7 +44,6 @@ type NativeRemoval interface {
 // TransferState is a session's state in the transfer bucket, as NativeRemoval.Transfer reads it.
 type TransferState int
 
-// The transfer states.
 const (
 	TransferAbsent TransferState = iota
 	TransferNoBucket
@@ -93,7 +92,6 @@ func (e *NativeRefusedError) Error() string {
 // AskerKind is who asked for a removal, as catch-up is told.
 type AskerKind int
 
-// The askers' kinds.
 const (
 	AskerPerson AskerKind = iota + 1
 	AskerSession
@@ -230,7 +228,6 @@ type pendingRemoval struct {
 	NoLegacyFollow bool
 }
 
-// change is the record's change id (removalChangeID).
 func (p pendingRemoval) change() string { return removalChangeID(p.RequestID, p.CreatedAt) }
 
 // pendingRemovalColumns are the columns of events a pendingRemoval is read from (scanPendingRemoval).
@@ -312,7 +309,8 @@ const (
 // removalOutcome is the end of one attempt: a pending one's cause, catch-up's retry interval where it
 // gave one, and whether a call of the attempt ran out its bound; a refused one's code and reason; and
 // a completed one's subscription.removed, nil where another attempt had ended the record first, with
-// whether catch-up found no context to remove (noneRemoved).
+// whether the subscription.removed that ended it says the removal removed nothing (noneRemoved, its
+// none_removed).
 type removalOutcome struct {
 	end         removalEnd
 	cause       string
@@ -324,7 +322,6 @@ type removalOutcome struct {
 	event       *model.Event
 }
 
-// pendingOutcome is a pending removal for cause.
 func pendingOutcome(cause string) removalOutcome {
 	return removalOutcome{end: removalPending, cause: cause}
 }
@@ -427,7 +424,7 @@ func (s *server) advanceRemoval(
 		if outcome, _, stop, err := s.runLegacyPart(ctx, record, completer, bounds); err != nil || stop {
 			return outcome, err
 		}
-		return s.completeSubscriptionRemoval(ctx, record, completer, step, nil)
+		return s.completeSubscriptionRemoval(ctx, record, completer, step, nil, false)
 	}
 	asker, ok := askerOf(record.By, record.SessionID)
 	if !ok {
@@ -496,15 +493,11 @@ func (s *server) askCatchUp(
 	var refused *NativeRefusedError
 	switch {
 	case err == nil:
-		outcome, err := s.completeSubscriptionRemoval(ctx, record, completer, step,
-			&nativeCompletion{asker: asker, change: request.Change, seq: result.Seq})
-		outcome.noneRemoved = result.Contexts == 0
-		return outcome, err
+		return s.completeSubscriptionRemoval(ctx, record, completer, step,
+			&nativeCompletion{asker: asker, change: request.Change, seq: result.Seq, noneRemoved: result.Contexts == 0}, false)
 	case errors.Is(err, ErrNotNative):
-		outcome, err := s.completeSubscriptionRemoval(ctx, record, completer, step,
-			&nativeCompletion{asker: asker, change: request.Change})
-		outcome.noneRemoved = true
-		return outcome, err
+		return s.completeSubscriptionRemoval(ctx, record, completer, step,
+			&nativeCompletion{asker: asker, change: request.Change, noneRemoved: true}, false)
 	case errors.Is(err, ErrNoResponders):
 		return pendingOutcome(removalCauseNoResponders), nil
 	case errors.Is(err, ErrNativeTimeout) || expired:
@@ -528,33 +521,33 @@ func (s *server) askCatchUp(
 	}
 }
 
-// nativeCompletion is what catch-up's part adds to subscription.removed: the asker, the change id
-// and catch-up's sequence, where its answer carried one.
+// nativeCompletion is what catch-up's part adds to subscription.removed: the asker, the change id,
+// catch-up's sequence, where its answer carried one, and whether catch-up removed the topics from no
+// context or answered not_native (noneRemoved).
 type nativeCompletion struct {
-	asker  Asker
-	change string
-	seq    *uint64
+	asker       Asker
+	change      string
+	seq         *uint64
+	noneRemoved bool
 }
 
-// readTransferRoute reads sessionID's transfer state once, each call bounded at bound: Transfer,
+// readTransferRoute reads sessionID's transfer state once, bounded at bound as a whole: Transfer,
 // then, where sighted holds a sighting and the bucket is not absent, the bucket's creation time
-// against it. It answers the route and whether a call ran out its bound.
+// against it, both under the one deadline, so one read waits at most bound. It answers the route
+// and whether the read ran out its bound.
 func (s *server) readTransferRoute(
 	ctx context.Context, remover NativeRemoval, sessionID string, sighted *time.Time, bound time.Duration,
 ) (transferRoute, bool) {
 	readCtx, cancel := s.clock().WithTimeout(ctx, bound)
+	defer cancel()
 	state, err := remover.Transfer(readCtx, sessionID)
-	expired := errors.Is(readCtx.Err(), context.DeadlineExceeded)
-	cancel()
 	read := transferRead{State: state, Err: err, Sighted: sighted != nil}
 	if err == nil && sighted != nil && state != TransferNoBucket {
-		bucketCtx, cancel := s.clock().WithTimeout(ctx, bound)
-		created, present, err := remover.TransferBucket(bucketCtx)
-		expired = expired || errors.Is(bucketCtx.Err(), context.DeadlineExceeded)
-		cancel()
+		created, present, err := remover.TransferBucket(readCtx)
 		read.Err = err
 		read.BucketChanged = err == nil && (!present || !created.Equal(*sighted))
 	}
+	expired := errors.Is(readCtx.Err(), context.DeadlineExceeded)
 	if read.Err != nil {
 		s.log().Warn("dispatch: a follow removal's transfer read failed; the removal stays pending",
 			"session", sessionID, "error", read.Err)
@@ -670,7 +663,6 @@ func (s *server) markRemovalAttempt(ctx context.Context, requestID int64) error 
 	return tx.Commit(ctx)
 }
 
-// upsertRemovalAttempt is markRemovalAttempt's statement, in tx.
 func upsertRemovalAttempt(ctx context.Context, tx pgx.Tx, requestID int64) error {
 	if _, err := tx.Exec(ctx, `
 		insert into subscription_removal_attempts (request_event_id, first_answered_at, last_tried_at)
@@ -682,34 +674,37 @@ func upsertRemovalAttempt(ctx context.Context, tx pgx.Tx, requestID int64) error
 	return nil
 }
 
-// removalEnding is the event that ended a removal record, where one has.
+// removalEnding is the event that ended a removal record, where one has: whether it is
+// subscription.removed, a refusal's code, and a removal's none_removed.
 type removalEnding struct {
-	ended   bool
-	removed bool
-	code    string
+	ended       bool
+	removed     bool
+	code        string
+	noneRemoved bool
 }
 
-// readRemovalEnding reads whether subscription.removed or subscription.remove_refused answers
-// requestID, through q, and with what.
+// readRemovalEnding reads the first subscription.removed or subscription.remove_refused that answers
+// requestID, through q.
 func readRemovalEnding(ctx context.Context, q queryer, requestID int64) (removalEnding, error) {
 	var (
-		typ  string
-		code *string
+		typ         string
+		code        *string
+		noneRemoved bool
 	)
 	err := q.QueryRow(ctx, `
-		select type, payload ->> 'code' from events
+		select type, payload ->> 'code', coalesce((payload ->> 'none_removed')::boolean, false) from events
 		where type in ('subscription.removed', 'subscription.remove_refused')
 		  and (payload ->> 'request_event_id')::bigint = $1
 		order by id
 		limit 1
-	`, requestID).Scan(&typ, &code)
+	`, requestID).Scan(&typ, &code, &noneRemoved)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return removalEnding{}, nil
 	}
 	if err != nil {
 		return removalEnding{}, fmt.Errorf("read the end of removal %d: %w", requestID, err)
 	}
-	ending := removalEnding{ended: true, removed: typ == "subscription.removed"}
+	ending := removalEnding{ended: true, removed: typ == "subscription.removed", noneRemoved: noneRemoved}
 	if code != nil {
 		ending.code = *code
 	}
@@ -719,7 +714,7 @@ func readRemovalEnding(ctx context.Context, q queryer, requestID int64) (removal
 // endedOutcome is the outcome of an attempt that found its record already ended by another.
 func endedOutcome(ending removalEnding) removalOutcome {
 	if ending.removed {
-		return removalOutcome{end: removalCompleted}
+		return removalOutcome{end: removalCompleted, noneRemoved: ending.noneRemoved}
 	}
 	return removalOutcome{end: removalRefused, code: ending.code}
 }
@@ -787,20 +782,21 @@ func writeRemovalNotRecorded(w http.ResponseWriter, r *http.Request, message str
 
 // writeRemovalOutcome answers a subscriber DELETE, or a keyed repeat of one, by the outcome of its
 // record's attempt, and publishes the completion it made. A completed record answers 204, or 404
-// SUBSCRIBER_NOT_FOUND for a record with no legacy follow where catch-up removed the topic from no
-// context. A refused one answers its refusal: 403 OAUTH_SCOPE_REQUIRED for a stored actor that proves
-// no asker, and 502 ENVOY_UNSUBSCRIBE_FAILED for catch-up's. A step-off request's failed listener
-// call answers main's 502. A pending one answers 503 ENVOY_UNAVAILABLE, with catch-up's retry
-// interval rounded up to whole seconds as Retry-After where it gave one, else the sweep's interval,
-// and a message that the removal is recorded and finishes by itself; a "no responders" cause is
-// counted and written as the unavailable line, and every other cause is logged with its cause.
+// SUBSCRIBER_NOT_FOUND where its subscription.removed says the removal removed nothing
+// (none_removed). A refused one answers its refusal: 403 OAUTH_SCOPE_REQUIRED for a stored actor
+// that proves no asker, and 502 ENVOY_UNSUBSCRIBE_FAILED for catch-up's. A step-off request's
+// failed listener call answers main's 502. A pending one answers 503 ENVOY_UNAVAILABLE, with
+// catch-up's retry interval rounded up to whole seconds as Retry-After where it gave one, else the
+// sweep's interval, and a message that the removal is recorded and finishes by itself; a "no
+// responders" cause is counted and written as the unavailable line, and every other cause is logged
+// with its cause.
 func (s *server) writeRemovalOutcome(w http.ResponseWriter, r *http.Request, record pendingRemoval, outcome removalOutcome) {
 	switch outcome.end {
 	case removalCompleted:
 		if outcome.event != nil {
 			s.publish(r.Context(), *outcome.event)
 		}
-		if record.NoLegacyFollow && outcome.noneRemoved {
+		if outcome.noneRemoved {
 			writeError(w, r, apicode.SubscriberNotFound, "session is not subscribed")
 			return
 		}
@@ -841,8 +837,9 @@ type removalRecovery struct {
 // replayRemoval is the keyed replay of the /api/v2 subscriber DELETEs. A key that holds its first
 // answer, a 204 or a 404 SUBSCRIBER_NOT_FOUND, replays it as stored. Otherwise its first answer was a
 // 5xx the keyed layer keeps no copy of, and the repeat answers its record as it stands now: the
-// refusal that ended it, 403 or 502, or 204 for a completion, and for a record still pending, its
-// next attempt (advanceRemoval), with the record's stored actor as the completer.
+// refusal that ended it, 403 or 502, or for a completion 404 where its subscription.removed carries
+// none_removed and 204 otherwise, and for a record still pending, its next attempt
+// (advanceRemoval), with the record's stored actor as the completer.
 func (s *server) replayRemoval(w http.ResponseWriter, r *http.Request, held heldRequestKey, _ []byte) {
 	if held.status != nil {
 		s.replayStoredAnswer(w, r, keyedRoute{}, held, false)

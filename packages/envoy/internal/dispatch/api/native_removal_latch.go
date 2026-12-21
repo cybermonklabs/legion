@@ -34,7 +34,6 @@ type TurnOnState struct {
 // the setting says.
 func (s TurnOnState) On() bool { return s.record != nil }
 
-// Record is the record the read found, and whether it found one.
 func (s TurnOnState) Record() (TurnOnRecord, bool) {
 	if s.record == nil {
 		return TurnOnRecord{}, false
@@ -147,8 +146,7 @@ type Latch struct {
 	clock          clock.Clock
 	// logger is where the minute tick writes its failures; nil is the default logger.
 	logger *slog.Logger
-	// hooks are a test's hold on the turn-on write's transaction (turnOnHooks).
-	hooks turnOnHooks
+	hooks  turnOnHooks
 	// unprovenRemovals is the copy of the record of unproven session removals that /healthz
 	// reports: the minute tick's last read of it, and nil until a read succeeds and while the last
 	// one failed, so /healthz adds no statement of its own for it.
@@ -319,14 +317,11 @@ func ReadTurnOnFacts(ctx context.Context, q store.Queryer, inboxPrefixSet bool) 
 	return append(pending, belowProtocolFacts(below)...), nil
 }
 
-// utcTime is at in UTC, as a pending fact carries it.
 func utcTime(at time.Time) *time.Time {
 	at = at.UTC()
 	return &at
 }
 
-// belowProtocolFacts is the pending fact of each of below, a live process below the native removal
-// step's protocol.
 func belowProtocolFacts(below []processes.Process) TurnOnPending {
 	facts := make(TurnOnPending, 0, len(below))
 	for _, process := range below {
@@ -421,7 +416,6 @@ func (l *Latch) writeTurnOnRecord(ctx context.Context) (TurnOnPending, error) {
 	return nil, tx.Commit(ctx)
 }
 
-// log is the logger the latch writes its lines to.
 func (l *Latch) log() *slog.Logger {
 	if l.logger != nil {
 		return l.logger
