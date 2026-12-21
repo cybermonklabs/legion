@@ -278,10 +278,10 @@ def mergeTrigger (s : State) (t : Task) (linked : PullRequestKey) : PullRequestK
 merge the step applies, `default` for none) and a read of its branch found nothing its base lacks at the head the
 daemon last heard (`branchClear`): `movedAt` is the step's time, and the merge finishes (`finishMerge`), named by what
 finished it. Where all but that read hold, it asks the read (`read_branch`, naming the task's merge as `finish_merge`
-would) and finishes nothing: a commit on the branch that its base lacks is work no merge took, and the read's answer
-opens the task's pull request for it, or clears the branch, after which a settle finishes the merge here. The merger's
-report at the merge, the merge of a linked pull request and every settle run it, so a finish a hold or a missing read
-kept back is judged again once that hold or read changes, with no new report. -/
+would) and finishes nothing: a commit on the branch its base lacks is work no merge took, and the read's answer clears
+the branch, or records the task's pull request as its own (the one open on its branch, or one the read opens), after
+which a settle finishes the merge here. The merger's report at the merge, the merge of a linked pull request and every
+settle run it, so a finish a hold or missing read kept back is judged again once either changes, with no new report. -/
 def settleMergeFinish (st : Stepping) (ti : Nat) (linked : PullRequestKey) : Stepping :=
   let t := st.s.tasks.getD ti default
   if !mergeFinishes st.s t then st

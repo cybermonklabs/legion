@@ -20,14 +20,20 @@ every task of the state, with no filter.
 2. where it merges: once its work is on main (`MergingDoneOnMain`). Done here is `isDone`, verifying or done: the
    merge's take makes a task verifying (`takeMerge`), the merge's finish makes a task with nothing left to merge
    verifying (`finishMerge`), the move past a merging task's line makes it done (`moveOn`, through `doneState`). "Its
-   work is on main" is one of three cases (LEGION's decision of 2026-12-20 18:50Z, `WorkOnMain`): its own pull request
-   merged, the copy's one predicate `onMain` (the task's own pull request merged to main, or its last passed head on
-   main, LEGION's decision of 2026-12-18 00:51Z); no pull request of its own and each pull request the issue links
-   merged; or no pull request of its own and none linked. A linked pull request closed unmerged meets none. The merge's
+   work is on main" is one of three cases (LEGION's decision of 2026-12-20 18:50Z, `WorkOnMain`): (i) its own pull
+   request merged, the copy's one predicate `onMain` (the task's own pull request merged to main, or its last passed
+   head on main, LEGION's decision of 2026-12-18 00:51Z); (ii) no pull request of its own, and the issue's link set
+   holds a link and each one merged onto the base (`AllLinksMerged`); (iii) no pull request of its own and no link at
+   all (`NothingLinked`). (ii) and (iii) read the loader's summary of the set as the merge's finish reads it: no link
+   holds the close (`closeHeld`), none ended without merging as the issue's (`linkedClosed`), and `linkedMerged`
+   splits the two; each needs the task's branch read clear at the last head heard (`branchClear`), as the finish does.
+   A link open, unread, closed unmerged or merged into another issue's branch meets none of the three. The merge's
    take decides from the moving task's own pull request (LEGION's decision of 2026-12-18 01:51Z); before it, the copy
-   read the event's, and both traces of that defect are planted faults (`Faults/MergeTakenOffMain.lean`). The statement
-   reads the loader's contract on tasks that merge (`MergeContract`) and on the links (`LinkContract`), and no conjunct
-   on how many merge;
+   read the event's, and both traces of that defect are planted faults (`Faults/MergeTakenOffMain.lean`). A finish
+   judged by the earlier case split, which read only the open links (`linked`), no hold and no branch read, is planted
+   in `Faults/MergeFinishOldSplit.lean`, with `Faults/MergeFinishRead.lean`'s finish on a branch with no clear read.
+   The statement reads the loader's contract on tasks that merge (`MergeContract`) and on the link set
+   (`LinkContract`), and no conjunct on how many merge;
 3. on a plan that does not attest: past its last step (`UnattestedDonePastLast`, `PastLast`: the move past the line,
    `moveOn`'s first branch, `Step.lean:290`).
 
@@ -54,58 +60,112 @@ instance (t : Task) : Decidable (PastLast t) := by unfold PastLast; infer_instan
 
 /-! ## 7a -/
 
-/-- R12's "its work is on main" for a task `T` that merges, read at the step's input `s`, the state the step reads:
-its own pull request merged (`onMain`); or it has no pull request of its own, no pull request the issue links ended
-without merging as the issue's (`linkedClosed` false), and each pull request the issue links merged to main
-(`mergedToMain`: a merge into another issue's branch is no merge of the issue, LEGION 2026-12-20 19:24Z); or it has no
-pull request of its own, none linked ended so, and the issue links none. The loader leaves a link merged into another
-issue's branch out of `linked` and sets `linkedClosed`, so `linkedClosed` false is what keeps (iii) from an issue whose
-one link merged elsewhere. A linked pull request closed unmerged, or merged into another issue's branch, meets none of
-the three. -/
-def WorkOnMain (s : State) (T : Task) : Prop :=
-  onMain T = true ∨
-    (∀ U ∈ s.tasks, U.id = T.id → U.pullState = "") ∧ s.linkedClosed = false ∧ s.linked ≠ [] ∧
-      (∀ p ∈ s.linked, mergedToMain p = true) ∨
-    (∀ U ∈ s.tasks, U.id = T.id → U.pullState = "") ∧ s.linkedClosed = false ∧ s.linked = []
+/-- One link of the issue's set, as the loader's reads of the set find it (`setHolds`, `workflow/links.go`;
+`LinkedClosed` and `LinkedMerged`, `workflow/core_doors.go`): its pull request open as the issue's (`opened`); no read
+of it (`unread`: no row of its pull request yet, or the link refused as unserved or unreadable,
+`LinkRefusal.HoldsClose`); closed without merging (`closed`); merged into another issue's branch (`mergedOffBase`); or
+merged onto the base as the issue's (`mergedOnBase`, `record.IssueMerged`). The set holds the links the loader counts:
+no link refused out of the set (a fork's, or one of another issue, `LinkRefusal.OutOfSet`), none whose read found its
+pull request outside the issue's run (`ClearedRead`), none whose pull request's row is another issue's, and not the
+pull request of the task the event names (the loader's `own`, which `LinkedClosed` and `LinkedMerged` leave out). -/
+inductive LinkRead where
+  | opened
+  | unread
+  | closed
+  | mergedOffBase
+  | mergedOnBase
+  deriving DecidableEq, Repr
 
-instance (s : State) (T : Task) : Decidable (WorkOnMain s T) := by unfold WorkOnMain; infer_instance
+/-- The loader's contract on the issue's link set `set`, which 7a(2) reads (doc.go: `CloseHeld`, `LinkedClosed`,
+`LinkedMerged`): a set with no link sets neither `linkedClosed` nor `linkedMerged` (`empty`); a link open or unread
+holds the issue's close (`held`, the engine's `setHolds`); one closed without merging or merged into another issue's
+branch sets `linkedClosed` (`closed`); one merged onto the base sets `linkedMerged` (`merged`). `closeHeld` can hold
+with no link: this process's boot has not yet taken the links of the running issues (`awaitsBoot`, read by
+`Engine.CloseHeld`). The loader keeps it: `TestPremiseTheLoaderReadsEachLinkByTheLinkContract`
+(`corerun/workflowcore/premise_link_contract_test.go`), the set with no link among its cases. -/
+structure LinkContract (s : State) (set : List LinkRead) : Prop where
+  empty : set = [] → s.linkedClosed = false ∧ s.linkedMerged = false
+  held : ∀ l ∈ set, l = .opened ∨ l = .unread → s.closeHeld = true
+  closed : ∀ l ∈ set, l = .closed ∨ l = .mergedOffBase → s.linkedClosed = true
+  merged : ∀ l ∈ set, l = .mergedOnBase → s.linkedMerged = true
+
+instance (s : State) (set : List LinkRead) : Decidable (LinkContract s set) :=
+  decidable_of_iff ((set = [] → s.linkedClosed = false ∧ s.linkedMerged = false) ∧
+      (∀ l ∈ set, l = .opened ∨ l = .unread → s.closeHeld = true) ∧
+      (∀ l ∈ set, l = .closed ∨ l = .mergedOffBase → s.linkedClosed = true) ∧
+      (∀ l ∈ set, l = .mergedOnBase → s.linkedMerged = true))
+    ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun h => ⟨h.1, h.2, h.3, h.4⟩⟩
+
+/-- Where no link holds the close and none ended without merging as the issue's, each link of the set merged onto the
+base. -/
+theorem LinkContract.onBase {s : State} {set : List LinkRead} (h : LinkContract s set) (hc : s.closeHeld = false)
+    (hl : s.linkedClosed = false) : ∀ l ∈ set, l = .mergedOnBase := by
+  intro l hm
+  cases l with
+  | opened => rw [h.held _ hm (Or.inl rfl)] at hc; exact absurd hc (by decide)
+  | unread => rw [h.held _ hm (Or.inr rfl)] at hc; exact absurd hc (by decide)
+  | closed => rw [h.closed _ hm (Or.inl rfl)] at hl; exact absurd hl (by decide)
+  | mergedOffBase => rw [h.closed _ hm (Or.inr rfl)] at hl; exact absurd hl (by decide)
+  | mergedOnBase => rfl
+
+/-- Where no link holds the close, none ended without merging as the issue's and none merged onto the base, the set
+holds no link. -/
+theorem LinkContract.noLink {s : State} {set : List LinkRead} (h : LinkContract s set) (hc : s.closeHeld = false)
+    (hl : s.linkedClosed = false) (hm : s.linkedMerged = false) : set = [] := by
+  cases set with
+  | nil => rfl
+  | cons l ls =>
+    rw [h.merged l List.mem_cons_self (h.onBase hc hl l List.mem_cons_self)] at hm
+    exact absurd hm (by decide)
+
+/-- Where a link merged onto the base, the set holds a link. -/
+theorem LinkContract.someLink {s : State} {set : List LinkRead} (h : LinkContract s set)
+    (hm : s.linkedMerged = true) : set ≠ [] := by
+  intro he
+  rw [(h.empty he).2] at hm
+  exact absurd hm (by decide)
+
+/-- `T` has nothing of its own left to merge, as the step's input `s` holds it: no pull request of its own (`pullState`
+empty), and the last read of its branch found nothing its base lacks at the last head the daemon heard
+(`branchClear`). The merge's finish needs both (`mergesWithNoPull`, `settleMergeFinish`). -/
+def NoOwnWorkLeft (s : State) (T : Task) : Prop :=
+  ∀ U ∈ s.tasks, U.id = T.id → U.pullState = "" ∧ U.branchClear = true
+
+instance (s : State) (T : Task) : Decidable (NoOwnWorkLeft s T) := by unfold NoOwnWorkLeft; infer_instance
+
+/-- Case (ii) of "its work is on main": `T` has nothing of its own left to merge; no link holds the close, none ended
+without merging as the issue's, and one merged onto the base (the loader's summary, as the merge's finish reads it);
+and the set holds a link, each merged onto the base. -/
+def AllLinksMerged (s : State) (set : List LinkRead) (T : Task) : Prop :=
+  NoOwnWorkLeft s T ∧ s.closeHeld = false ∧ s.linkedClosed = false ∧ s.linkedMerged = true ∧ set ≠ [] ∧
+    ∀ l ∈ set, l = .mergedOnBase
+
+instance (s : State) (set : List LinkRead) (T : Task) : Decidable (AllLinksMerged s set T) := by
+  unfold AllLinksMerged; infer_instance
+
+/-- Case (iii): `T` has nothing of its own left to merge; no link holds the close, none ended without merging as the
+issue's, and none merged onto the base (the loader's summary); and the set holds no link at all. -/
+def NothingLinked (s : State) (set : List LinkRead) (T : Task) : Prop :=
+  NoOwnWorkLeft s T ∧ s.closeHeld = false ∧ s.linkedClosed = false ∧ s.linkedMerged = false ∧ set = []
+
+instance (s : State) (set : List LinkRead) (T : Task) : Decidable (NothingLinked s set T) := by
+  unfold NothingLinked; infer_instance
+
+/-- R12's "its work is on main" for a task `T` that merges, read at the step's input `s`, the state the step reads, and
+the issue's link set `set` the loader read for it: (i) its own pull request merged (`onMain`); (ii) every link merged
+onto the base (`AllLinksMerged`); or (iii) no link at all (`NothingLinked`). A link open, unread, closed without
+merging or merged into another issue's branch meets none of the three. -/
+def WorkOnMain (s : State) (set : List LinkRead) (T : Task) : Prop :=
+  onMain T = true ∨ AllLinksMerged s set T ∨ NothingLinked s set T
+
+instance (s : State) (set : List LinkRead) (T : Task) : Decidable (WorkOnMain s set T) := by
+  unfold WorkOnMain; infer_instance
 
 /-- 7a(2) at one step: each task of the output that merges and is verifying or done, and that the input `s` does
-not hold verifying or done, has its work on main. -/
-def MergingDoneOnMainAt (s : State) (out : State × List Effect) : Prop :=
+not hold verifying or done, has its work on main, the issue's link set being `set`. -/
+def MergingDoneOnMainAt (s : State) (set : List LinkRead) (out : State × List Effect) : Prop :=
   ∀ T ∈ out.1.tasks, merges T = true → isDone T = true → (∀ U ∈ s.tasks, U.id = T.id → isDone U = false) →
-    WorkOnMain s T
-
-/-- The loader's contract on the pull requests the issue links, which 7a(2) reads (doc.go: `Linked`, `CloseHeld`,
-`LinkedClosed`): each is read open, merged or closed (`read`); one open holds the issue's close (`openHolds`, the
-engine's setHolds); and `LinkedClosed` is set where one ended without merging as the issue's: closed without merging,
-or merged into another issue's branch (`closed`; the loader leaves such a merge out of `linked` and sets
-`LinkedClosed`). The loader keeps it: `TestPremiseTheLoaderReadsEachLinkByTheLinkContract`
-(`corerun/workflowcore/premise_link_contract_test.go`). -/
-structure LinkContract (s : State) : Prop where
-  read : ∀ p ∈ s.linked, p.state = PullRequestOpen ∨ p.state = PullRequestMerged ∨ p.state = PullRequestClosed
-  openHolds : ∀ p ∈ s.linked, p.state = PullRequestOpen → s.closeHeld = true
-  closed : ∀ p ∈ s.linked, p.state = PullRequestClosed ∨ p.state = PullRequestMerged ∧ p.mergedIntoIssueBase = true →
-    s.linkedClosed = true
-
-instance (s : State) : Decidable (LinkContract s) :=
-  decidable_of_iff ((∀ p ∈ s.linked, p.state = PullRequestOpen ∨ p.state = PullRequestMerged ∨
-      p.state = PullRequestClosed) ∧ (∀ p ∈ s.linked, p.state = PullRequestOpen → s.closeHeld = true) ∧
-      (∀ p ∈ s.linked, p.state = PullRequestClosed ∨ p.state = PullRequestMerged ∧ p.mergedIntoIssueBase = true →
-        s.linkedClosed = true))
-    ⟨fun ⟨a, b, c⟩ => ⟨a, b, c⟩, fun h => ⟨h.1, h.2, h.3⟩⟩
-
-/-- Where no link holds the close and none ended without merging as the issue's, each pull request the issue links
-merged to main. -/
-theorem LinkContract.merged {s : State} (h : LinkContract s) (hc : s.closeHeld = false) (hl : s.linkedClosed = false) :
-    ∀ p ∈ s.linked, mergedToMain p = true := by
-  intro p hp
-  rcases h.read p hp with ho | hm | hx
-  · rw [h.openHolds p hp ho] at hc; exact absurd hc (by decide)
-  · cases hb : p.mergedIntoIssueBase
-    · simp [mergedToMain, hm, hb]
-    · rw [h.closed p hp (Or.inr ⟨hm, hb⟩)] at hl; exact absurd hl (by decide)
-  · rw [h.closed p hp (Or.inl hx)] at hl; exact absurd hl (by decide)
+    WorkOnMain s set T
 
 /-- The loader's contract on the tasks that merge, which 7a(2) reads, each part the plan's or the record's:
 
@@ -135,11 +195,12 @@ instance (s : State) : Decidable (MergeContract s) :=
       (∀ t ∈ s.tasks, (stepAt t t.«at»).1.phase = Merging → t.wait ≠ WaitAttestation))
     ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun h => ⟨h.1, h.2, h.3, h.4⟩⟩
 
-/-- 7a(2): over every event, from every state whose tasks meet the rows' contract and the loader's contracts on tasks
-that merge and on the links, a task that merges is made verifying or done only once its work is on main. -/
+/-- 7a(2): over every event, from every state whose tasks meet the rows' contract and the loader's contract on tasks
+that merge, and every link set the state meets the loader's contract on, a task that merges is made verifying or done
+only once its work is on main. -/
 def MergingDoneOnMain (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), Rows.Contract s → MergeContract s → LinkContract s →
-    MergingDoneOnMainAt s (stepFn s e)
+  ∀ (s : State) (e : Event) (set : List LinkRead), Rows.Contract s → MergeContract s → LinkContract s set →
+    MergingDoneOnMainAt s set (stepFn s e)
 
 /-- 7a(3) at one step: on a plan that does not attest, each task the output holds done that the input `s` does not
 holds done stands past its last step. -/
@@ -175,12 +236,14 @@ def RunDoneAsR7 (stepFn : State → Event → State × List Effect) : Prop :=
       PastLastAt (runOf stepFn s (es.take k)) (stepFn (runOf stepFn s (es.take k)) (es.getD k default))
 
 /-- 7a(2) over every run from a state whose tasks meet the rows' contract and the loader's contract on tasks that
-merge, at each step whose input meets the loader's contract on the links: the loader reads `Linked`, `CloseHeld` and
-`LinkedClosed` afresh at every event (doc.go), and no step writes them but a decision on a link. -/
+merge, at each step, for every link set its input meets the loader's contract on: the loader reads the issue's link
+set and its summary (`CloseHeld`, `LinkedClosed`, `LinkedMerged`) afresh at every event (doc.go), and no step writes
+the summary. -/
 def RunMergingDoneOnMain (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (es : List Event), Rows.Contract s → MergeContract s → ∀ k < es.length,
-    LinkContract (runOf stepFn s (es.take k)) →
-    MergingDoneOnMainAt (runOf stepFn s (es.take k)) (stepFn (runOf stepFn s (es.take k)) (es.getD k default))
+  ∀ (s : State) (es : List Event), Rows.Contract s → MergeContract s → ∀ k < es.length, ∀ set : List LinkRead,
+    LinkContract (runOf stepFn s (es.take k)) set →
+    MergingDoneOnMainAt (runOf stepFn s (es.take k)) set
+      (stepFn (runOf stepFn s (es.take k)) (es.getD k default))
 
 /-! ## 8a -/
 

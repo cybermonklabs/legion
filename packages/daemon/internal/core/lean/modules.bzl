@@ -525,6 +525,7 @@ MODULES = {
         "Cores.Workflow.Faults.LateReportTaken",
         "Cores.Workflow.Faults.LateReviewAnyTask",
         "Cores.Workflow.Faults.LegacyWaitUnconverted",
+        "Cores.Workflow.Faults.MergeFinishOldSplit",
         "Cores.Workflow.Faults.MergeFinishRead",
         "Cores.Workflow.Faults.MergeFinishSettle",
         "Cores.Workflow.Faults.MergeFinishStalls",
@@ -906,6 +907,10 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LegacyWaitUnconverted": [
         "Cores.Workflow.LegacyWaitsTable",
+    ],
+    "Cores.Workflow.Faults.MergeFinishOldSplit": [
+        "Cores.Workflow.Faults.MergeFinishRead",
+        "Cores.Workflow.Faults.MergeFinishStalls",
     ],
     "Cores.Workflow.Faults.MergeFinishRead": [
         "Cores.Workflow.ProgressStalls",
@@ -1854,6 +1859,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.HeldReleaseEarly",
+            "Cores.Workflow.Faults.MergeFinishOldSplit",
             "Cores.Workflow.Faults.MergeFinishRead",
             "Cores.Workflow.Faults.MergeFinishSettle",
             "Cores.Workflow.Faults.MergeFinishStalls",

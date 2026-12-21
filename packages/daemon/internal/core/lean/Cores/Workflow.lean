@@ -187,6 +187,7 @@ import Cores.Workflow.Faults.MergePullIgnored
 import Cores.Workflow.Faults.MergeFinishStalls
 import Cores.Workflow.Faults.MergeFinishSettle
 import Cores.Workflow.Faults.MergeFinishRead
+import Cores.Workflow.Faults.MergeFinishOldSplit
 import Cores.Workflow.Faults.EmptyPassJoin
 import Cores.Workflow.SettleFixpoint
 import Cores.Workflow.Witnesses.SettleAgain

@@ -30,10 +30,12 @@ first (`Faults/MergeFinishRead.lean`).
 - `linked_finishes`: the merge of the one pull request the issue links finishes `m`'s merge once the merger's report
   was taken, named by that pull request. `off_branch_finishes_nothing`: its merge into another issue's branch, no merge
   of the issue (LEGION 2026-12-20 19:24Z), finishes nothing; its merge to main, the control, finishes.
-- 7a(2) in LEGION's three cases (`DoneKept.WorkOnMain`, 2026-12-20 18:50Z): `none_linked_on_main` (no pull request of
-  its own and none linked), `all_merged_on_main` (each linked pull request merged to main), and the plant
+- 7a(2) in LEGION's three cases (`DoneKept.WorkOnMain`, 2026-12-20 18:50Z), each over the issue's link set the
+  loader reads: `none_linked_on_main` (no pull request of its own and no link: case (iii), `NothingLinked`),
+  `all_merged_on_main` (the one link merged onto the base: case (ii), `AllLinksMerged`), and the plant
   `finishesClosed`, a finish though a linked pull request closed unmerged, which meets none of the three and which
-  7a(2) refutes (`closed_refuted`).
+  7a(2) refutes (`closed_refuted`). `Faults/MergeFinishOldSplit.lean` plants a finish though an unread link holds the
+  close.
 -/
 
 namespace Workflow.Faults.MergeFinishStalls
@@ -162,14 +164,18 @@ theorem off_branch_finishes_nothing :
 
 /-! ## 7a(2) in LEGION's three cases -/
 
-/-- **(iii)**: the finish of `m`, with no pull request of its own and none linked, meets 7a(2). -/
+/-- **(iii)**: the finish of `m`, with no pull request of its own and no link, meets 7a(2) by case (iii). -/
 theorem none_linked_on_main :
-    LinkContract mergeOwed ∧ WorkOnMain mergeOwed ((step mergeOwed e1).1.tasks.getD 0 default) := by
+    LinkContract mergeOwed [] ∧ NothingLinked mergeOwed [] ((step mergeOwed e1).1.tasks.getD 0 default) := by
   decide +kernel
 
-/-- **(ii)**: the finish of `m` at the merge of the one linked pull request meets 7a(2). -/
+/-- `linkMerged` as the loader gives it: #5, the issue's one link, merged onto the base sets `linkedMerged`. -/
+def linkMergedLoaded : State := { linkMerged with linkedMerged := true }
+
+/-- **(ii)**: the finish of `m` at the merge of the one linked pull request meets 7a(2) by case (ii). -/
 theorem all_merged_on_main :
-    LinkContract linkMerged ∧ WorkOnMain linkMerged ((step linkMerged linkMerge).1.tasks.getD 0 default) := by
+    LinkContract linkMergedLoaded [.mergedOnBase] ∧
+      AllLinksMerged linkMergedLoaded [.mergedOnBase] ((step linkMergedLoaded linkMerge).1.tasks.getD 0 default) := by
   decide +kernel
 
 /-- The plant's answer: the copy's finish as if `o/r#5` had not closed, `LinkedClosed` as the loader gave it. -/
@@ -187,18 +193,18 @@ theorem closed_at : finishesClosed linkClosed e1 = closedOut := by
 /-- The plant fires: `m` merges, runs in the input and is verifying in the output, while its work meets none of
 the three cases: no pull request of its own, and its one linked pull request closed unmerged. -/
 theorem closed_fires :
-    Rows.Contract linkClosed ∧ MergeContract linkClosed ∧ LinkContract linkClosed ∧
+    Rows.Contract linkClosed ∧ MergeContract linkClosed ∧ LinkContract linkClosed [.closed] ∧
     (closedOut.1.tasks.getD 0 default) ∈ closedOut.1.tasks ∧
     merges (closedOut.1.tasks.getD 0 default) = true ∧ isDone (closedOut.1.tasks.getD 0 default) = true ∧
     (∀ U ∈ linkClosed.tasks, U.id = (closedOut.1.tasks.getD 0 default).id → isDone U = false) ∧
-    ¬ WorkOnMain linkClosed (closedOut.1.tasks.getD 0 default) := by
+    ¬ WorkOnMain linkClosed [.closed] (closedOut.1.tasks.getD 0 default) := by
   refine ⟨by unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel, ?_⟩
   decide +kernel
 
 theorem closed_refuted : ¬ MergingDoneOnMain finishesClosed := by
   intro h
   obtain ⟨hc, hm, hL, hmem, hg, hd, hU, hoff⟩ := closed_fires
-  exact hoff (h linkClosed e1 hc hm hL _ (by rw [closed_at]; exact hmem) hg hd hU)
+  exact hoff (h linkClosed e1 [.closed] hc hm hL _ (by rw [closed_at]; exact hmem) hg hd hU)
 
 /-- info: 'Workflow.Faults.MergeFinishStalls.case_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms case_holds

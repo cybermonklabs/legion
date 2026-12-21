@@ -5,16 +5,19 @@ import Cores.Workflow.DoneKeptStep
 /-!
 # 7a(2) over every step and every run: a task that merges is made verifying or done only once its work is on main
 
-`merging_done_on_main`: every event of the copy's `step`, from every state whose tasks meet the rows' contract, the
-loader's contract on tasks that merge (`DoneKept.MergeContract`) and on the links (`DoneKept.LinkContract`), makes a task
-that merges verifying or done only where its work is on main (`DoneKept.MergingDoneOnMain`). Each event's output is a
-stepping the walk (`MergeDoneWalk.lean`) reaches from the input (`MainOut`). A taken report reaches its move through
-`RReach`, which keeps the branch it takes and that the report's task stands at a step of its line that is no merge, or
-judges the finish of a merge with nothing left to merge (`settleMergeFinish`), as the merge of a linked pull request
-and the settle's last pass (`settleMergeFinishes`) do: the walk keeps from the input the task's own pull request state
-and the links' facts the finish reads. The settle of the attestations moves only a task that waits for its
-attestation, which no task does at a merge. `run_merging_done_on_main` is 7a(2) at each step of every run: a step keeps
-both contracts on tasks (`step_keeps_mergeContract`).
+`merging_done_on_main`: every event of the copy's `step`, from every state whose tasks meet the rows' contract and the
+loader's contract on tasks that merge (`DoneKept.MergeContract`), and every link set the state meets the loader's
+contract on (`DoneKept.LinkContract`), makes a task that merges verifying or done only where its work is on main
+(`DoneKept.MergingDoneOnMain`). Each event's output is a stepping the walk (`MergeDoneWalk.lean`) reaches from the input
+(`MainOut`). A taken report reaches its move through `RReach`, which keeps the branch it takes and that the report's
+task stands at a step of its line that is no merge, or judges the finish of a merge with nothing left to merge
+(`settleMergeFinish`), as the merge of a linked pull request and the settle's last pass (`settleMergeFinishes`) do: the
+walk keeps from the input the task's own pull request state, its branch read and the links' facts the finish reads.
+The input's `linkedMerged` then splits the finish into case (ii) and case (iii), and the link contract reads the set
+from the summary (`LinkContract.onBase`, `LinkContract.someLink`, `LinkContract.noLink`). The settle of the
+attestations moves only a task that waits for its attestation, which no task does at a merge.
+`run_merging_done_on_main` is 7a(2) at each step of every run: a step keeps both contracts on tasks
+(`step_keeps_mergeContract`).
 -/
 
 namespace Workflow
@@ -27,9 +30,11 @@ open DoneOnly DoneKept MergedNeverBack
 
 theorem joinedOf_wait (u : Task) (r : Report) :
     (MergedNeverBack.joinedOf u r).wait = u.wait ∧
-      (MergedNeverBack.joinedOf u r).passedHeadOnMain = u.passedHeadOnMain := by
+      (MergedNeverBack.joinedOf u r).passedHeadOnMain = u.passedHeadOnMain ∧
+      (MergedNeverBack.joinedOf u r).branchClear = u.branchClear := by
   unfold MergedNeverBack.joinedOf
-  refine forIn_inv (fun t : Task => t.wait = u.wait ∧ t.passedHeadOnMain = u.passedHeadOnMain) ⟨rfl, rfl⟩ ?_
+  refine forIn_inv (fun t : Task => t.wait = u.wait ∧ t.passedHeadOnMain = u.passedHeadOnMain ∧
+    t.branchClear = u.branchClear) ⟨rfl, rfl, rfl⟩ ?_
   intro a _ b hb
   dsimp only
   split
@@ -61,7 +66,7 @@ theorem KeepsMain.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {kep
       simp only [MergedNeverBack.shape, Prod.mk.injEq] at h1'
       exact h1'.2.2.2.2
     exact KeepsMain.put hK rfl (TaskMain.congr (hK.task ti) hsh
-      (onMainFacts_of_fields h2 h3 (joinedOf_wait _ r).2 hhd) h3 h6 (joinedOf_wait _ r).1 h5)
+      (onMainFacts_of_fields h2 h3 (joinedOf_wait _ r).2.1 hhd (joinedOf_wait _ r).2.2) h3 h6 (joinedOf_wait _ r).1 h5)
 
 /-- One pass of the settle's loop: it leaves the stepping, rejoins a task, or moves on a task that waits for its
 attestation at a step of its line. -/
@@ -161,9 +166,11 @@ theorem mainOut_same {s : State} (hc : Rows.Contract s) (hm : MergeContract s) (
     MainOut s (s, E) :=
   ⟨{ s, effects := E, «at» := 0 }, rfl, KeepsMain.refl_of (X := { s, effects := E, «at» := 0 }) hc hm⟩
 
-/-- The statement, of an output the walk reached, where the input meets the loader's contract on the links. -/
-theorem mergingDoneOnMainAt_of {s : State} {out : State × List Effect} (h : MainOut s out) (hL : LinkContract s) :
-    MergingDoneOnMainAt s out := by
+/-- The statement, of an output the walk reached, where the input meets the loader's contract on the link set `set`:
+the walk gives a task made verifying or done with nothing of its own left to merge where no link holds the close and
+none ended unmerged, and the input's `linkedMerged` puts it in case (ii) or case (iii). -/
+theorem mergingDoneOnMainAt_of {s : State} {set : List LinkRead} {out : State × List Effect} (h : MainOut s out)
+    (hL : LinkContract s set) : MergingDoneOnMainAt s set out := by
   intro T hT hm hd hU
   obtain ⟨x, hx, hk⟩ := h
   rw [hx] at hT
@@ -178,13 +185,13 @@ theorem mergingDoneOnMainAt_of {s : State} {out : State × List Effect} (h : Mai
     have := hk.task i
     rw [hgi] at this
     exact this
-  rcases hT'.2.2.2.2.2 hm hd with h1 | h1 | ⟨hps, hcl, hlc⟩
+  rcases hT'.2.2.2.2.2 hm hd with h1 | h1 | ⟨hps, hbc, hcl, hlc⟩
   · have hU' := hU (s.tasks.getD i default) (Rows.getD_mem hlen) (DoneOnly.shape_eq hT'.1).1.symm
     rw [hU'] at h1
     exact absurd h1 (by decide)
   · exact Or.inl (onMain_of_own h1)
   · have hnd : (s.tasks.map (·.id)).Nodup := hk.1
-    have hno : ∀ U ∈ s.tasks, U.id = x.s.tasks[i].id → U.pullState = "" := by
+    have hno : NoOwnWorkLeft s x.s.tasks[i] := by
       intro U hU' hid
       obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hU'
       have hgj : s.tasks.getD j default = s.tasks[j] := by
@@ -195,10 +202,10 @@ theorem mergingDoneOnMainAt_of {s : State} {out : State × List Effect} (h : Mai
         rw [← Rows.taskIndex_nodup hnd hj, hid', Rows.taskIndex_nodup hnd hlen]
       subst hji
       rw [← hgj]
-      exact hps
-    by_cases hl : s.linked = []
-    · exact Or.inr (Or.inr ⟨hno, hlc, hl⟩)
-    · exact Or.inr (Or.inl ⟨hno, hlc, hl, hL.merged hcl hlc⟩)
+      exact ⟨hps, hbc⟩
+    cases hlm : s.linkedMerged
+    · exact Or.inr (Or.inr ⟨hno, hcl, hlc, hlm, hL.noLink hcl hlc hlm⟩)
+    · exact Or.inr (Or.inl ⟨hno, hcl, hlc, hlm, hL.someLink hlm, hL.onBase hcl hlc⟩)
 
 /-- The output's state meets the loader's contract on tasks that merge. -/
 theorem mergeContract_of {s : State} {out : State × List Effect} (h : MainOut s out) : MergeContract out.1 := by
@@ -617,7 +624,7 @@ open DoneKept
 
 /-- 7a(2): the copy's `step` makes a task that merges verifying or done only once its work is on main. -/
 theorem merging_done_on_main : MergingDoneOnMain step :=
-  fun s e hc hm hL => mergingDoneOnMainAt_of (step_mainOut s e hc hm) hL
+  fun s e _ hc hm hL => mergingDoneOnMainAt_of (step_mainOut s e hc hm) hL
 
 /-- Every state a run of the copy's `step` reaches from a state that meets the rows' contract and the loader's contract
 on tasks that merge meets both. -/
@@ -630,9 +637,9 @@ theorem run_keeps_contracts {s : State} (es : List Event) (hc : Rows.Contract s)
 
 /-- 7a(2) at each step of every run of the copy's `step`. -/
 theorem run_merging_done_on_main : RunMergingDoneOnMain step := by
-  intro s es hc hm k _ hL
+  intro s es hc hm k _ set hL
   obtain ⟨hc', hm'⟩ := run_keeps_contracts (es.take k) hc hm
-  exact merging_done_on_main _ _ hc' hm' hL
+  exact merging_done_on_main _ _ set hc' hm' hL
 
 /-- 7a whole over every step of the copy: (1) `done_only_through_attestation`, (2) `merging_done_on_main`, (3)
 `unattested_done_past_last`. -/

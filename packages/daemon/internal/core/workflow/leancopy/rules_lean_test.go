@@ -2795,6 +2795,48 @@ func TestLean_Faults_MergeFinishRead_cleared_settle_finishes(t *testing.T) {
 	faultsMergeFinishRead.Check(t, "Workflow.Faults.MergeFinishRead.cleared_settle_finishes")
 }
 
+var faultsMergeFinishOldSplit = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeFinishOldSplit",
+	"Workflow.Faults.MergeFinishOldSplit.merged_only_cases",
+	"Workflow.Faults.MergeFinishOldSplit.unread_only_cases",
+	"Workflow.Faults.MergeFinishOldSplit.unread_fires",
+	"Workflow.Faults.MergeFinishOldSplit.unread_refuted",
+	"Workflow.Faults.MergeFinishOldSplit.copy_holds",
+	"Workflow.Faults.MergeFinishOldSplit.control",
+	"Workflow.Faults.MergeFinishOldSplit.branch_unread_fires",
+	"Workflow.Faults.MergeFinishOldSplit.branch_unread_refuted")
+
+func TestLean_Faults_MergeFinishOldSplit_merged_only_cases(t *testing.T) {
+	faultsMergeFinishOldSplit.Check(t, "Workflow.Faults.MergeFinishOldSplit.merged_only_cases")
+}
+
+func TestLean_Faults_MergeFinishOldSplit_unread_only_cases(t *testing.T) {
+	faultsMergeFinishOldSplit.Check(t, "Workflow.Faults.MergeFinishOldSplit.unread_only_cases")
+}
+
+func TestLean_Faults_MergeFinishOldSplit_unread_fires(t *testing.T) {
+	faultsMergeFinishOldSplit.Check(t, "Workflow.Faults.MergeFinishOldSplit.unread_fires")
+}
+
+func TestLean_Faults_MergeFinishOldSplit_unread_refuted(t *testing.T) {
+	faultsMergeFinishOldSplit.Check(t, "Workflow.Faults.MergeFinishOldSplit.unread_refuted")
+}
+
+func TestLean_Faults_MergeFinishOldSplit_copy_holds(t *testing.T) {
+	faultsMergeFinishOldSplit.Check(t, "Workflow.Faults.MergeFinishOldSplit.copy_holds")
+}
+
+func TestLean_Faults_MergeFinishOldSplit_control(t *testing.T) {
+	faultsMergeFinishOldSplit.Check(t, "Workflow.Faults.MergeFinishOldSplit.control")
+}
+
+func TestLean_Faults_MergeFinishOldSplit_branch_unread_fires(t *testing.T) {
+	faultsMergeFinishOldSplit.Check(t, "Workflow.Faults.MergeFinishOldSplit.branch_unread_fires")
+}
+
+func TestLean_Faults_MergeFinishOldSplit_branch_unread_refuted(t *testing.T) {
+	faultsMergeFinishOldSplit.Check(t, "Workflow.Faults.MergeFinishOldSplit.branch_unread_refuted")
+}
+
 var faultsEmptyPassJoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.EmptyPassJoin",
 	"Workflow.Faults.EmptyPassJoin.copy_joinReady",
 	"Workflow.Faults.EmptyPassJoin.old_fires",

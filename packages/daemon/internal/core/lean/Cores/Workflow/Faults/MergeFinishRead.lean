@@ -9,9 +9,9 @@ its merge that holds no pull request of its own wherever nothing else was left t
 task's branch can hold commits its base lacks: no pull request was opened for them, or they came after the last read
 of the branch. That copy made the task verifying and the runner took the merge, with that work on no merge. The copy
 now finishes such a merge only where the last read of the task's branch found nothing its base lacks at the last head
-the daemon heard (`branchClear`); else it asks the read (`read_branch`) and finishes nothing. The read's answer opens
-the task's pull request or clears the branch, after which a `Settle` finishes the merge (`settleMergeFinish`, Go's
-`step.go`).
+the daemon heard (`branchClear`); else it asks the read (`read_branch`) and finishes nothing. The read's answer clears
+the branch, or records the task's pull request as its own (the one open on its branch, or one the read opens), after
+which a `Settle` finishes the merge (`settleMergeFinish`, Go's `step.go`).
 
 - `reportBefore`, `stepBefore`: the plant, the copy at 0a811fc5's report. Where the report is valid and reads the
   branch (`ReadsBranch`), it finishes the merge from rule 17's step as that copy did; every other event is the copy's.

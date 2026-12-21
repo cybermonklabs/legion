@@ -615,8 +615,8 @@ def EffectFinishMerge : EffectKind := "finish_merge"
 /-- Go's `EffectReadBranch`: the runner reads whether the branch of the task `step` names (its task, place and role, as
 `finish_merge` names them) holds a commit its base lacks (the outbox's `task_branch_read`): the task's merge has what
 finishes it, but its branch has no clear read at the head the daemon last heard (`branchClear` false,
-`settleMergeFinish`). The read's answer clears the branch or opens the task's pull request, and the settle it raises
-judges the finish again. -/
+`settleMergeFinish`). The read's answer clears the branch, or records the task's pull request as its own (the one
+open on its branch, or one the read opens), and the settle it raises judges the finish again. -/
 def EffectReadBranch : EffectKind := "read_branch"
 /-- Go's `EffectRunPullRequest`: the open run `step` names takes the work of the pull request `merge` names, the
 task's own pull request that opened while that run works its merge (rule 2, INFRA-6532). -/

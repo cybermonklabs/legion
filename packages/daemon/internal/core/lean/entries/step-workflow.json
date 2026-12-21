@@ -144,6 +144,7 @@
       "Cores.Workflow.Faults.MergeFinishStalls",
       "Cores.Workflow.Faults.MergeFinishSettle",
       "Cores.Workflow.Faults.MergeFinishRead",
+      "Cores.Workflow.Faults.MergeFinishOldSplit",
       "Cores.Workflow.Faults.EmptyPassJoin"
     ],
     "archive": "Cores.Workflow.Link"
@@ -8312,6 +8313,31 @@
       "test": "TestLean_Faults_MergeFinishRead_cleared_settle_finishes"
     },
     {
+      "name": "Workflow.Faults.MergeFinishOldSplit.merged_only_cases",
+      "module": "Cores.Workflow.Faults.MergeFinishOldSplit",
+      "test": "TestLean_Faults_MergeFinishOldSplit_merged_only_cases"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishOldSplit.unread_only_cases",
+      "module": "Cores.Workflow.Faults.MergeFinishOldSplit",
+      "test": "TestLean_Faults_MergeFinishOldSplit_unread_only_cases"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishOldSplit.unread_fires",
+      "module": "Cores.Workflow.Faults.MergeFinishOldSplit",
+      "test": "TestLean_Faults_MergeFinishOldSplit_unread_fires"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishOldSplit.copy_holds",
+      "module": "Cores.Workflow.Faults.MergeFinishOldSplit",
+      "test": "TestLean_Faults_MergeFinishOldSplit_copy_holds"
+    },
+    {
+      "name": "Workflow.Faults.MergeFinishOldSplit.branch_unread_fires",
+      "module": "Cores.Workflow.Faults.MergeFinishOldSplit",
+      "test": "TestLean_Faults_MergeFinishOldSplit_branch_unread_fires"
+    },
+    {
       "name": "Workflow.Faults.EmptyPassJoin.copy_joinReady",
       "module": "Cores.Workflow.Faults.EmptyPassJoin",
       "test": "TestLean_Faults_EmptyPassJoin_copy_joinReady"
@@ -10886,6 +10912,26 @@
       "test": "TestLean_Faults_MergeFinishRead_refutes",
       "valid": "Workflow.Faults.MergeFinishRead.control",
       "valid_test": "TestLean_Faults_MergeFinishRead_control"
+    },
+    {
+      "id": "merge-finish-old-split",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeFinishOldSplit",
+      "refutes": "Workflow.merging_done_on_main",
+      "witness": "Workflow.Faults.MergeFinishOldSplit.unread_refuted",
+      "test": "TestLean_Faults_MergeFinishOldSplit_unread_refuted",
+      "valid": "Workflow.Faults.MergeFinishOldSplit.control",
+      "valid_test": "TestLean_Faults_MergeFinishOldSplit_control"
+    },
+    {
+      "id": "merge-finish-branch-unread-off-main",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeFinishOldSplit",
+      "refutes": "Workflow.merging_done_on_main",
+      "witness": "Workflow.Faults.MergeFinishOldSplit.branch_unread_refuted",
+      "test": "TestLean_Faults_MergeFinishOldSplit_branch_unread_refuted",
+      "valid": "Workflow.Faults.MergeFinishOldSplit.control",
+      "valid_test": "TestLean_Faults_MergeFinishOldSplit_control"
     },
     {
       "id": "empty-pass-join",
