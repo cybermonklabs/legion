@@ -120,6 +120,17 @@ func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(
 	}
 }
 
+// A re-admitted orphan whose task b waits at its merge with stale steps (Reruns [2 3]) starts the
+// first of them, the tester at place 2, once, told why it runs again: the reason its approval last
+// reset, which the pull request's record keeps (the settle loads that pull request, workflowcore's
+// settleSubject). The reviewer at place 3 waits for it. The carried wait on the merge row is the
+// rerun's, so it starts no merger with the rerun's start (StartCarriedAgentWaits skips it). The
+// promotion still brings back the merger of the merge b stands at (admit's startMidPhaseMembers,
+// StartPromotedWorker) on its own resume task, as the core's entry into a merge with stale steps
+// owes its merger and then the first rerun (core/workflow's enter, afterEntry): that merger holds,
+// told hold at the new head, and it is the one told to merge once the stale steps pass
+// (rerunPassed, tellMerger). The control is a merge wait with no rerun, whose one start is the
+// merger told what its wait kept.
 func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -128,9 +139,15 @@ func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
 		wantPhase phase.Phase
 		wantRole  string
 		wantTask  string
+		// resumesMerger says the merger's resume of its own merge work may start beside the start
+		// told wantTask; wantTold is what the merger was last told of the head.
+		resumesMerger bool
+		wantTold      string
 	}{
-		{name: "a held tester rerun", reruns: []int64{2, 3}, wantPhase: phase.Testing, wantRole: "tester", wantTask: "Task b waits at its merge"},
-		{name: "an ordinary merge wait", wantPhase: phase.Merging, wantRole: "merger", wantTask: "Merge the widget at the recorded head."},
+		{name: "a held tester rerun", reruns: []int64{2, 3}, wantPhase: phase.Testing, wantRole: "tester",
+			wantTask: "Task b waits at its merge: the head changed without a forward merge of main.", resumesMerger: true, wantTold: "hold@head-after"},
+		{name: "an ordinary merge wait", wantPhase: phase.Merging, wantRole: "merger", wantTask: "Merge the widget at the recorded head.",
+			wantTold: "merge@head-before"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -244,8 +261,24 @@ func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
 					starts = append(starts, start)
 				}
 			}
-			if len(starts) != 1 || starts[0].Phase != tc.wantPhase || string(starts[0].Role) != tc.wantRole || !strings.Contains(starts[0].Task, tc.wantTask) {
-				t.Fatalf("task b's generation 2 starts = %+v, want only the %s in %s told %q", starts, tc.wantRole, tc.wantPhase, tc.wantTask)
+			var told, others []record.SuperviseRequest
+			for _, start := range starts {
+				if start.Phase == tc.wantPhase && string(start.Role) == tc.wantRole {
+					told = append(told, start)
+				} else {
+					others = append(others, start)
+				}
+			}
+			if len(told) != 1 || !strings.Contains(told[0].Task, tc.wantTask) {
+				t.Fatalf("task b's generation 2 starts = %+v, want one %s in %s told %q", starts, tc.wantRole, tc.wantPhase, tc.wantTask)
+			}
+			// The rerun's words (core/workflow's rerunWords) belong to the rerun's start alone.
+			for _, other := range others {
+				if !tc.resumesMerger || len(others) > 1 || string(other.Role) != "merger" || other.Phase != phase.Merging ||
+					strings.Contains(other.Task, "waits at its merge") {
+					t.Fatalf("task b's generation 2 starts = %+v, want beside the %s told %q at most the merger's resume of its own merge work",
+						starts, tc.wantRole, tc.wantTask)
+				}
 			}
 			inTx(t, pool, func(tx pgx.Tx) {
 				stored, err := records.Plan(ctx, tx, child, 2)
@@ -254,6 +287,13 @@ func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
 				}
 				if b, ok := stored.TaskOf("b"); !ok || b.Place != merge || b.StepWait != record.StepWaitNone || !slices.Equal(b.Reruns, tc.reruns) {
 					t.Fatalf("carried task b = %+v, want it still at the merge with no wait and reruns %v", b, tc.reruns)
+				}
+				pr, err := records.PullRequestRowByNumber(ctx, tx, repo, 43)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if pr == nil || pr.Approval == nil || pr.Approval.MergerTold != tc.wantTold {
+					t.Fatalf("the merger of carried task b was last told %+v, want %s", pr, tc.wantTold)
 				}
 			})
 		})
