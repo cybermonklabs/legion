@@ -434,6 +434,9 @@ func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	for index := range reviews {
+		reviews[index].CarriesVersion = nil
+	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	reads := artifactReviewReads(reviews, reader)
 	reader.resolve()
