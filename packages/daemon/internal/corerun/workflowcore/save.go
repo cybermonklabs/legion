@@ -148,6 +148,12 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		}
 		sameReport := written.HandoffRecord == row.Record && written.HandoffVersion == int(row.Version) && written.HandoffCommit == row.Commit &&
 			written.HandoffSession == row.Session && TimeOf(written.CompletedAt) == row.Completed
+		// The tasks a row's report named failed go with the report, under the stamp of the report
+		// that named them (record.PhaseRow.ReportStamp, NamedFailedTasks): a report this fact
+		// accepted writes its list and stamps it; a save of the report the row already holds leaves
+		// the pair as the store keeps it, so a list a daemon of the release before left behind a
+		// report of its own stays under the stamp of the report that named it, and reads as no
+		// record; and a row with no completion keeps neither.
 		switch {
 		case row.Completed == 0:
 			written.FailedTasks, written.FailedTasksReport = nil, ""
@@ -157,11 +163,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
-		// The list is kept under the report it belongs to: the stamp of the row as that report
-		// stands (record.PhaseRow.ReportStamp), so a reader takes the list only beside the report
-		// that named it (NamedFailedTasks), whatever a daemon of the release before wrote on the row
-		// in between.
-		if written.FailedTasks != nil {
+		if !sameReport && written.FailedTasks != nil {
 			written.FailedTasksReport = written.ReportStamp()
 		}
 		if !row.MainFailureRecorded || row.ReportKey != written.HandoffKey || row.MainFailureNoRun != written.MainFailureNoRun ||
@@ -370,7 +372,7 @@ func (c Core) saveEvidence(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		}
 		if err := c.store.PutAttestation(ctx, tx, record.Attestation{Issue: issue.Key, Generation: issue.Generation, Task: a.Task,
 			Attester: a.Attester, Position: int(a.Position), Entry: a.Entry, Attempt: int(a.Attempt), SourceHead: a.SourceHead,
-			ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report}); err != nil {
+			ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report, Returned: a.Returned}); err != nil {
 			return err
 		}
 	}
