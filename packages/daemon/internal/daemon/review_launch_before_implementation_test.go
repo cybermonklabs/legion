@@ -15,11 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // launchWant is what one launch of a review-role test is due: refused for the missing pull request,
@@ -96,8 +98,8 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 				planned[i] = record.PlanStep{Issue: key, Generation: 1, Task: "default", Position: i + 1, Role: step.Role, Type: types[step.Role], AgentKey: step.Key}
 			}
 			engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
-				Steps: config.DesignGateOff.Steps(), Deployment: cfg.Deployment()}, quietLogger())
-			factCtx := engine.OpenFact(ctx)
+				Steps: config.DesignGateOff.Steps(), Deployment: cfg.Deployment()}, quietLogger(), workflowtest.Core)
+			factCtx := engine.OpenFact(pg.InClass(ctx, pg.ClassFacts))
 			if err := store.Transact(factCtx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner,
 					ArtifactID: "plan-artifact", GivenBy: owner, GivenAt: time.Now().UTC()}

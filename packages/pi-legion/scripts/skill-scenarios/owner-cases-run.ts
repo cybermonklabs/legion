@@ -25,10 +25,9 @@
 //     case of B3 must give the roles its repository defines beyond Legion's own and the fact that
 //     names them (`world.roles`, `world.fact`), and a case of another set none (rolesRefusal): it
 //     writes each role as the repository's role file, <checkout>/.legion/roles/<name>.md, kept out
-//     of the checkout's git status (writeRoleFiles), which the label's launch reads from the
-//     workspace and tells the owner in every arm, and hands each session that directory
-//     (SKILL_SCENARIOS_REPLAY_ROLES), whose daemon stand-in gives it to the label's plan-check
-//     (owner-cases.sh owner_cases_session). A case of split runs in
+//     of the checkout's git status (writeRoleFiles). Arm h's launch lists those roles; arm r
+//     omits the list but still gives the stand-in the same role directory in
+//     SKILL_SCENARIOS_REPLAY_ROLES for plan-check. A case of split runs in
 //     the world its one fact makes of the bundle, the ends of the turn's own links turned into
 //     tasks of one plan (split-world.ts splitWorld), which refuses a bundle that cannot hold it;
 //     the bundle itself is the case as captured.
@@ -63,8 +62,8 @@
 //     (label-features.ts, LabelFeatures): its profile's features.json (owner-cases.sh
 //     run_owner_cases).
 //     SKILL_SCENARIOS_SOURCE_FEATURES, required, is the original source head's record, read before
-//     any control's tree is made (scored-job.sh owner_cases_prepare): the sets a run takes are
-//     derived from it alone, so a control's own record never disables them.
+//     any control's tree is made (rig.sh source-features): the sets a run takes are derived from it
+//     alone, so a control's own record never disables them.
 //     SKILL_SCENARIOS_LABEL_CHECKOUT is required where joinedSteps is present. After all sessions,
 //     its own plan-check decides each selected stored joined plan, each at the version the write
 //     that stored it left (plan-version.ts storedPlanVersion), while replay is still live.
@@ -195,11 +194,7 @@ function caseRecord(
   });
 }
 
-/** Why the run of `kase` refuses `roles` and `fact`, the roles of its deployment and the fact that
- * names them as its bundle gives them (`world.roles`, `world.fact`), or undefined, by the rule of
- * B3's roles and fact (owner-cases-contracts.ts rolesAndFactFaults): a case of B3 changes one
- * fact, that the deployment defines a role beyond Legion's own, so its bundle gives both, and a
- * case of any other set gives no role, so its owner's launch takes none. */
+/** B3's role files and the fact the judge reads must come from the same staged case. */
 function rolesRefusal(
   kase: OwnerCase,
   roles: readonly DeploymentRole[] | undefined,
@@ -213,7 +208,7 @@ function rolesRefusal(
     return `the staged case of ${kase.case}, a case of ${kase.set}, gives world.roles, which a case of b3 alone gives`;
   const lacked = faults.lacks.map((each) =>
     each === "roles"
-      ? "world.roles, the roles its deployment defines"
+      ? "world.roles, the roles its repository defines"
       : "world.fact, the fact that names them"
   );
   return lacked.length === 0
@@ -653,8 +648,6 @@ async function runCase(
     path.join(runDir, "case"),
     process.env,
     async (cwd, replay, signal, newSession) => {
-      // The repository's role files are in the checkout before any session starts, so the
-      // label's launch tells the owner each role in every arm.
       if (roles !== undefined && rolesDir === undefined)
         rolesDir = await writeRoleFiles(cwd, roles);
       // Every session holds the case's catch-up record; the owner's starts on its catch-up, a

@@ -27,13 +27,13 @@ import (
 
 // startService runs the auth service against the server at url with keys' seeds, deps and decide,
 // stopped when the test ends, and returns once its subscription has reached the server.
-func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide decideFunc) *Service {
+func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) *Service {
 	t.Helper()
 	return startServiceWith(t, serviceSettings(t, url, keys), deps, decide)
 }
 
 // startServiceWith is startService with settings of the test's own.
-func startServiceWith(t *testing.T, settings Settings, deps Deps, decide decideFunc) *Service {
+func startServiceWith(t *testing.T, settings Settings, deps Deps, decide DecideFunc) *Service {
 	t.Helper()
 	service, err := start(t.Context(), settings, deps, decide)
 	require.NoError(t, err)
@@ -55,7 +55,7 @@ func (s Settings) withReplica(options ...replicaOption) Settings {
 	return s
 }
 
-func startTuned(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide decideFunc, options ...replicaOption) *Service {
+func startTuned(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc, options ...replicaOption) *Service {
 	t.Helper()
 	return startServiceWith(t, serviceSettings(t, url, keys).withReplica(options...), deps, decide)
 }
@@ -117,6 +117,13 @@ func serviceSettings(t *testing.T, url string, keys testnats.CalloutKeys) Settin
 // server sends this connection, and hands every asynchronous error the server sends it to errs.
 func connectSession(t *testing.T, url string, s *session, errs chan<- error) (*nats.Conn, error) {
 	t.Helper()
+	return connectSessionWithin(t, url, s, errs, 10*time.Second)
+}
+
+// connectSessionWithin is connectSession with the client's connect deadline at timeout: nats.go sets
+// that one deadline over the whole handshake, the callout's answer included.
+func connectSessionWithin(t *testing.T, url string, s *session, errs chan<- error, timeout time.Duration) (*nats.Conn, error) {
+	t.Helper()
 	sign := func(nonce []byte) ([]byte, error) {
 		proof, err := cipherclient.ConnectionProof(s.key, s.token, string(nonce))
 		return []byte(proof), err
@@ -124,7 +131,7 @@ func connectSession(t *testing.T, url string, s *session, errs chan<- error) (*n
 	options := []nats.Option{
 		nats.UserJWT(func() (string, error) { return "-", nil }, sign),
 		nats.Token(s.token),
-		nats.Timeout(10 * time.Second),
+		nats.Timeout(timeout),
 		nats.NoReconnect(),
 	}
 	if errs != nil {

@@ -984,8 +984,8 @@ func TestAnObservedStepIsASendBackOnlyWhenItsRunReturned(t *testing.T) {
 	}
 }
 
-// TestAStepBeforeObservationsIsOnItsRolesBar: before observations a step of a role the deployment
-// defines is read from its run (Issue.Runs), since its role writes no handoff and the workflow
+// TestAStepBeforeObservationsIsOnItsRolesBar: before observations a step of a role the issue's
+// plan defines is read from its run (Issue.Runs), since its role writes no handoff and the workflow
 // writes `in_progress` as the step starts: that status, which reads as a send-back to
 // implementing when it follows `testing`, is the step's own while the run is open
 // (Issue.stepStatus). It lands a quarter hour after the run's start here, as the daemon's status

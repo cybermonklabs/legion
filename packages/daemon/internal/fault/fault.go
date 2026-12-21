@@ -5,6 +5,7 @@ package fault
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -64,6 +65,10 @@ func (e *Error) Error() string {
 
 // Unwrap returns the original error.
 func (e *Error) Unwrap() error { return e.Err }
+
+// RecognizedTransient distinguishes a named retry condition from the unknown
+// default, for callers that retry only a specific answer in place.
+func (e Error) RecognizedTransient() bool { return e.Class == Transient && e.Code != UnknownCode }
 
 // UnknownCode is the recorded code for a failure no policy knows.
 const UnknownCode = "unknown"
@@ -146,18 +151,33 @@ func matchRule[T any](op Op, rows []ruleRow[T], input T) *rule[T] {
 }
 
 func classifyRules[T any](boundary Boundary, op Op, err error, rows []ruleRow[T], input T) *Error {
-	r := matchRule(op, rows, input)
+	failure := classifyRuleValue(boundary, op, err, matchRule(op, rows, input), input)
+	if failure.Class == 0 {
+		return nil
+	}
+	return &failure
+}
+
+func classifyErrorValue[T any](boundary Boundary, op Op, err error, rows []ruleRow[T], input T) Error {
+	if err == nil {
+		return Error{Boundary: boundary, Op: op}
+	}
+	return classifyRuleValue(boundary, op, err, matchRule(op, rows, input), input)
+}
+
+// An answer can be a failure even when there is no underlying Go error.
+func classifyRuleValue[T any](boundary Boundary, op Op, err error, r *rule[T], input T) Error {
 	if r == nil {
-		return Unknown(boundary, op, err)
+		return *Unknown(boundary, op, err)
 	}
 	if r.class == 0 {
-		return nil
+		return Error{Boundary: boundary, Op: op}
 	}
 	code := cmp.Or(r.code, r.input)
 	if r.codeFrom != nil {
 		code = cmp.Or(r.codeFrom(input), UnknownCode)
 	}
-	return &Error{boundary, op, r.class, code, err}
+	return Error{boundary, op, r.class, code, err}
 }
 
 func ruleOperations[T any](boundary Boundary, rows []ruleRow[T]) []Operation {
@@ -176,5 +196,12 @@ func ruleOperations[T any](boundary Boundary, rows []ruleRow[T]) []Operation {
 
 // Operations lists the operations of every boundary. The returned slices belong to the caller.
 func Operations() []Operation {
-	return append(append(postgresOperations(), procOperations()...), providerOperations()...)
+	return slices.Concat(
+		postgresOperations(),
+		procOperations(),
+		providerOperations(),
+		kubernetesOperations(),
+		natsOperations(),
+		envoyOperations(),
+	)
 }

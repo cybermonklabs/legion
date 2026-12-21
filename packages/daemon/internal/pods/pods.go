@@ -5,7 +5,6 @@
 package pods
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -363,6 +362,9 @@ type RunningRow struct {
 	At            int    `json:"at"`
 	OfAnotherRole bool   `json:"of_another_role"`
 	Lead          string `json:"lead"`
+	// AgentWaitEffect is plan_tasks.agent_wait_effect: positive where the workflow core owns the
+	// task's wait for its agent (the id of its await-agent effect), zero for a legacy wait or none.
+	AgentWaitEffect int64 `json:"agent_wait_effect"`
 }
 
 // RunningColumn is the one read of an issue's running steps from its plan rows: an SQL expression
@@ -371,16 +373,20 @@ type RunningRow struct {
 // issue's pod (store.readIdleView, PodKeepOf): the store and record
 // import neither each other, and both import this package. It is NULL where the run has no plan
 // rows (issue_plans holds none at its generation), and otherwise a JSON array of one RunningRow
-// for each step of each task of the run in the state running or held whose step's start was
-// delivered (plan_tasks.step_wait is empty), standing at a step its plan rows hold, at its retro
-// or at its merge, in task id order and then in place order: at a step, the step at the task's
-// place and each step the plan joins to it, those whose report the join has taken left out
-// (plan_tasks.join_reported). A held task stands at its place as the running task of a held issue
-// does, and its row says it is held. A step that waits for its agent is in no row, and neither is
-// a task at no act, waiting, stopped, done or left, or a task whose every step at its place has
-// reported. DecodeRunning reads it.
+// for each step of each task of the run in the state running or held whose step does not wait
+// (plan_tasks.step_wait is empty: no wait for its join, its agent or its attestation, which says
+// nothing of whether its start was delivered; a start the workflow core owes and has not delivered
+// yet is read), standing at a step its plan rows hold, at its retro or at its merge, in task id
+// order and then in place order: at a step, the step at the task's place and each step the plan
+// joins to it, those whose report the join has taken left out (plan_tasks.join_reported). The task
+// id order is byte order (COLLATE "C"), whatever the database's collation, the order of the
+// workflow core's copy, whose running agents the loader reads from this (the copy's
+// RunningSnapshot). A held task stands at its place as the running task of a held issue does, and
+// its row says it is held. A step that waits for its agent is in no row, and neither is a task at
+// no act, waiting, stopped, done or left, or a task whose every step at its place has reported.
+// DecodeRunning reads it.
 func RunningColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task`)
+	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task collate "C"`)
 }
 
 // JoinedReviewColumn is the read of the tasks of an issue's run that stand at a join holding a
@@ -450,7 +456,7 @@ func AgentWaitersColumn(key, generation string) string {
 func stepsColumn(key, generation, which, order string) string {
 	return (`case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((with task_steps as materialized (`) +
-		(`select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, t.step_wait_since,
+		(`select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, t.step_wait_since, t.agent_wait_effect,
 			a.role, a.agent_key, a.agent, a.position as at,
 			case when t.running_kind = 'step' then coalesce((select l.role from plan_steps l
 			where l.issue = t.issue and l.generation = t.generation and l.task = t.task and l.position = t.position), '') else '' end as lead
@@ -465,54 +471,18 @@ func stepsColumn(key, generation, which, order string) string {
 			` + AgentRolesCTE("task_steps") + ` `) +
 		(`select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind,
 			'position', t.position, 'role', coalesce(t.role, ''), 'key', coalesce(t.agent_key, ''), 'agent', coalesce(t.agent, ''),
-			'at', coalesce(t.at, 0), 'lead', t.lead, 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
+			'at', coalesce(t.at, 0), 'lead', t.lead, 'agent_wait_effect', t.agent_wait_effect, 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
 			`, false)) order by ` + order + `, t.at)
 			from task_steps t ` + AgentRoleJoinSQL("t") + `), '[]') end`)
 }
 
-// ClaimRolesOf lists canonical role-claim identities from the deployment, including Legion's
-// standing roles, then the deployment's own in name order, so each reader built from one
-// deployment holds an equal catalogue. This catalogue reserves tokens; it never supplies an
-// agent's origin role.
-func ClaimRolesOf(deployment plan.Deployment) []claim.Role {
-	roles := make([]claim.Role, 0, len(claim.Roles)+len(deployment.Roles))
-	roles = append(roles, claim.Roles...)
-	for name := range deployment.Roles {
-		role := claim.Role(name)
-		if !slices.Contains(roles, role) {
-			roles = append(roles, role)
-		}
-	}
-	slices.Sort(roles[len(claim.Roles):])
-	return roles
-}
-
-type claimRolesKey struct{}
-
-// WithClaimRoles carries the configured canonical identities to plan and running-step reads.
-// Callers retain the immutable slice for their engine, server or runtime. A context that already
-// carries an equal catalogue is returned as it is, so each fact allocates no second value.
-func WithClaimRoles(ctx context.Context, roles []claim.Role) context.Context {
-	if len(roles) == 0 {
-		return ctx
-	}
-	if held, ok := ctx.Value(claimRolesKey{}).([]claim.Role); ok && slices.Equal(held, roles) {
-		return ctx
-	}
-	return context.WithValue(ctx, claimRolesKey{}, roles)
-}
-
-// ClaimNameReserved says whether name is another configured role's canonical claim identity.
-// Exact identity, not a prefix or numbered-name grammar, protects retained role-shaped names.
-func ClaimNameReserved(ctx context.Context, name claim.Agent, role claim.Role) bool {
+// ClaimNameReserved says whether name is another built-in role's canonical claim identity.
+// The exact name matters, not its prefix or the spelling of a numbered agent.
+func ClaimNameReserved(name claim.Agent, role claim.Role) bool {
 	if name == "" || name == claim.Agent(role) {
 		return false
 	}
-	roles, ok := ctx.Value(claimRolesKey{}).([]claim.Role)
-	if !ok {
-		roles = claim.Roles
-	}
-	return slices.Contains(roles, claim.Role(name))
+	return slices.Contains(claim.Roles, claim.Role(name))
 }
 
 // AgentRoleSQL is the own role of a named agent identified by issue, generation and agent.
@@ -565,7 +535,7 @@ func OfAnotherRoleSQL(step string) string {
 
 // DecodeRunning reads what RunningColumn, StoppedColumn and ActsColumn answer: planned is false
 // for NULL, a run with no plan rows, and rows is the array otherwise, in its order.
-func DecodeRunning(ctx context.Context, raw []byte) (rows []RunningRow, planned bool, err error) {
+func DecodeRunning(raw []byte) (rows []RunningRow, planned bool, err error) {
 	if raw == nil {
 		return nil, false, nil
 	}
@@ -575,7 +545,7 @@ func DecodeRunning(ctx context.Context, raw []byte) (rows []RunningRow, planned 
 	for i := range rows {
 		row := &rows[i]
 		row.OfAnotherRole = row.OfAnotherRole ||
-			ClaimNameReserved(ctx, plan.StoredAgentName(row.Key, claim.Agent(row.Agent)), claim.Role(row.Role))
+			ClaimNameReserved(plan.StoredAgentName(row.Key, claim.Agent(row.Agent)), claim.Role(row.Role))
 	}
 	return rows, true, nil
 }

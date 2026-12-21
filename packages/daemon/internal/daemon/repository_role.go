@@ -406,7 +406,7 @@ func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repositor
 // repository GitHub serves repo under (repositories.serving).
 func (r *repositoryRoles) readClient(ctx context.Context, repo ghrepo.Repository) (githubrest.Client, error) {
 	served := r.repos.serving(repo)
-	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner(), []string{served.Name()})
+	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner())
 	if err != nil {
 		return githubrest.Client{}, fmt.Errorf("mint the implement App's read token for %s: %w", served.Owner(), err)
 	}

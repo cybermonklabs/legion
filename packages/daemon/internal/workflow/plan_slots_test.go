@@ -266,7 +266,7 @@ func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 			pool := migratedPool(t)
 			cfg := returnEngine().cfg
 			cfg.Deployment = tc.deployment
-			engine := New(record.NewStore(), cfg, nil)
+			engine := New(record.NewStore(), cfg, nil, testCore)
 			root := stepRoot(t, pool, phase.Admitted)
 			if tc.heldName != "" {
 				if _, err := pool.Exec(t.Context(), `insert into plan_key_names (issue, name, agent_key, generation)
@@ -325,7 +325,7 @@ func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 				reportsAtEntry(t, pool, engine, "impl-pass", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitW, 0)
 				if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning ||
 					task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
-					t.Fatalf("the configured role never started after implementation: %+v", task)
+					t.Fatalf("the plan-defined worker never started after implementation: %+v", task)
 				}
 				if tc.wantClaim != "" {
 					want, err := claim.AgentToken("legion", root.Key, tc.wantClaim)

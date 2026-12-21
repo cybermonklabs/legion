@@ -158,10 +158,9 @@ func TestEveryFactEqualsTheIndependentReadingOfTheRequirement(t *testing.T) {
 // hold them (metrics.ProjectFactsClosed) grown to now, beside the same facts under the default
 // steps and the population they were computed from. The defaults are computed from that one
 // population with every issue's plans taken out, so each issue reads the order of the default
-// steps: what that order makes of the same history, its runs of the steps of roles the deployment
-// defines included. No rule of the computation writes to the population it reads
-// (metrics.Population.at), so the second computation reads the inputs the first read, less the
-// plans, and the population answered holds no plan.
+// steps: what that order makes of the same history, including runs of roles the plans defined.
+// The computation does not write to its input (metrics.Population.at), so the second computation
+// reads the same input without the plans, and the returned population has no plan.
 func computedFacts(t *testing.T, pool *store.Pool, project string, now time.Time) (computed, defaults map[string]metrics.IssueFacts, population *metrics.Population) {
 	t.Helper()
 	population, err := metrics.ReadProject(t.Context(), pool, project, now)
@@ -488,8 +487,7 @@ func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing
 				t.Errorf("the plan moves hours into another phase: %t, want %t; by the plan %v, by the default steps %v",
 					moved, row.moves, theirs.PhaseHours, defaults[c.key].PhaseHours)
 			}
-			// Each side on its own holds the row's hours on the bar of each role the deployment
-			// defines, so two sides that both lost a run cannot pass as agreeing.
+			// Check each side's hours against the expected bars so losing the same run cannot pass.
 			for side, bars := range map[string]map[string]float64{"the reading": mine.StepBars, "the computation": stepBarsOf(theirs.Bars)} {
 				for _, role := range slices.Sorted(maps.Keys(union(bars, row.bars))) {
 					if math.Abs(bars[role]-row.bars[role]) > hourTolerance {

@@ -168,7 +168,6 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 		envoyToken: "claude-layout-" + randomSuffix(t), repo: burstableLiveRepository}
 	r.tools.operatorTokenFile = r.tools.secretFile("operator-token", testOperatorToken)
 	r.tools.envoyTokenFile = r.tools.secretFile("envoy-token", r.tools.envoyToken)
-	r.tools.dispatchTokenFile = r.tools.secretFile("dispatch-token", "placeholder-layout-dispatch")
 	r.board = newLiveDispatch(t, r.project)
 	r.front = serveRoleProfileDispatch(t, r.tools)
 	r.front.use(r.board, r.project)
@@ -187,7 +186,7 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 		if _, ok := r.model.take(w, req); !ok {
 			return
 		}
-		streamAnthropicBlocks(w, stepModelsClaudeModel, "end_turn", anthropicText("WAITING on the capture driver's next task."))
+		streamAnthropicBlocks(w, stepModelsClaudeModel, "end_turn", anthropicText("Standing by for the capture driver's next task."))
 	}))
 	r.tools.natsURL = r.tools.startNATS()
 	r.tools.startListener()
@@ -264,7 +263,7 @@ func (r *layoutCaptureRun) configuration(image string) config.Config {
 		Dir: r.work, Project: r.project, StateDir: filepath.Join(r.work, "state"), DSN: r.storeDSN,
 		Bind: r.tools.bind, AdvertiseHost: r.tools.host, Port: r.apiPort, WorkerStreamPort: r.streamPort,
 		DaemonURL: r.answers.url, EnvoyURL: r.tools.listener, DispatchURL: r.front.url, NatsURLs: []string{r.tools.natsURL},
-		EnvoyTokenFile: r.tools.envoyTokenFile, OperatorTokenFile: r.tools.operatorTokenFile, DispatchFile: r.tools.dispatchTokenFile,
+		EnvoyTokenFile: r.tools.envoyTokenFile, OperatorTokenFile: r.tools.operatorTokenFile, Broker: kindBrokerFromEnv(r.t),
 		Image: image, Kubeconfig: r.kubeconfig, Context: r.kubeContext, PodEnv: podEnv,
 		ProviderKeys: map[string]string{claudeKeyVariable: "ANTHROPIC_API_KEY_STANDIN"},
 	})
@@ -300,9 +299,7 @@ func (r *layoutCaptureRun) boot(name, image string) {
 				opts.RoleApps = roleApps
 				opts.GitHubBundles = appauth.GitHubBundles(layoutBundleTokens{}, func(repo ghrepo.Repository) bool {
 					return strings.EqualFold(repo.String(), burstableLiveRepository.String())
-				}, ghrepo.Renames{}, nil, nil, opts.RoleApps, nil,
-
-					opts.Log)
+				}, ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
 
 			})
 			return rt, err
@@ -405,7 +402,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 	capture.TaskMarker = "claude-layout-" + name + "-" + randomSuffix(r.t)
 	r.awaitStartupDrained(name, held)
 	capture.DeliveredAt = time.Now().UTC()
-	r.requireAccepted(token, "deliver", api.DeliverRequest{Task: capture.TaskMarker + ": end your turn with WAITING on the capture driver."})
+	r.requireAccepted(token, "deliver", api.DeliverRequest{Task: capture.TaskMarker + ": end your turn with one line saying you wait on the capture driver."})
 	held = testwait.Until(r.t, name+": model task marker and a fresh completed turn", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)

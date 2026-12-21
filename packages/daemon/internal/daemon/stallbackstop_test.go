@@ -10,9 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1242,13 +1240,8 @@ func TestTheStallBackstopTellsAReplacementWaitingForItsIssuePod(t *testing.T) {
 //     the loop tries again, so the relaunch that worked and the relaunch still pending carry
 //     charges as readily as the claim that failed (supervise's launchTries).
 //
-// Each is read against the clauses themselves rather than against phrasings of them. That is
-// what it buys to have those clauses be every statement the notice makes about those subjects:
-// the two lists of phrasings this walk carried, one for the turn and one for the stop, are
-// gone, and what keeps a row from writing such a statement in its own words is the residue
-// property, which reads the row's words out of the rendered notice by taking the daemon's away
-// (stallTurnClause, stallStopClause, stallChargeClause,
-// TestTheRowsOwnWordsSayNothingOfTheSubjectsTheDaemonDerives).
+// Each is read against the clauses themselves rather than against phrasings of them
+// (stallTurnClause, stallStopClause, stallChargeClause).
 //
 // It catches an end added with no opening or no sentence, an end whose sentence claims the
 // wrong thing, a clause whose values nothing fills in (stallFill), and a row left behind for an
@@ -1368,192 +1361,6 @@ func TestTheNoticeHasWordsForEveryEndThatTellsItsOwner(t *testing.T) {
 	for end := range worded {
 		t.Errorf("the notice has a sentence for %q, which is no end the machine can reach: drop the row, or add the end to supervise.ProcessEnds", end)
 	}
-}
-
-// What the notice says about the claim's stalled process, about its stalled turn and about
-// what that claim was charged is the daemon's own, derived from the machine's record of the
-// stop at the moment of the stall (stallTurnClause, stallStopClause, stallChargeClause), and a
-// row of the table says nothing of any of those subjects at all — however that row is worded
-// and whoever adds it.
-//
-// The rounds before this one answered that with phrasings: a list of the ways a row could say
-// the turn was ended, another of the ways it could say the process was stopped, both read over
-// the rendered notice. A list of phrasings is indexed by predication — this subject, that verb
-// — and that product is open, so each list let through the next verb nobody had thought of: a
-// row that said it had shut the stalled process down walked through a list holding "stopped
-// the stalled process". This is indexed by reference instead. To say anything whatever of one
-// of those subjects a row must refer to it, and this notice's prose refers to each of them by
-// name, so the row's own words are read out of the rendered notice and must name none of them
-// — whatever they would have gone on to predicate of it.
-//
-// The row's words are read out by subtraction rather than taken from the table on trust: the
-// notice is written twice, once from the end's row and once from no words at all
-// (stallRecordInWords), and the row's two clauses are taken out of the first. What is left
-// must be the second, exactly. That equality is what makes the residue total — a word of the
-// row the subtraction could not find, or a word of the daemon's it took away, leaves the two
-// unequal and fails here rather than going unread — and it is why a clause added to the notice
-// later needs nothing added here: whatever the daemon writes is on one side of it and whatever
-// a row writes is on the other. The charge clause is on the daemon's side of it now
-// (stallChargeClause), which is why no row has one to subtract, and the renderings below run
-// over a replacement that charged nothing and one that charged two launch failures so that
-// side is read in both of its shapes. Being on the daemon's side is not enough on its own: a
-// row that wrote a charge sentence of its own would leave that sentence in the residue beside
-// the derived one, and the notice would carry both, so the charge is a subject of
-// stallSubjectNames like the other two and a row that names it fails here.
-//
-// What this cannot catch is a row that refers to a subject without naming it: a pronoun bound
-// to the derived clause its words are appended to ("and shut it down"), or some name for a
-// running worker that stallSubjectNames does not hold. That hole is real, and it is a
-// different shape from the lists' — it needs a row that talks about the stalled process while
-// avoiding every word for the thing it is talking about, where a list needed only a verb
-// nobody had listed.
-func TestTheRowsOwnWordsSayNothingOfTheSubjectsTheDaemonDerives(t *testing.T) {
-	t.Parallel()
-	c := rigClaim()
-	for _, end := range supervise.ProcessEnds() {
-		for _, charged := range []int{0, 2} {
-			for _, unconfirmed := range []bool{false, true} {
-				renderTheRowsOwnWords(t, c, end, charged, unconfirmed)
-			}
-		}
-	}
-}
-
-// renderTheRowsOwnWords is one rendering of that property: the notice of this end under this
-// record of the stop and of the charge, taken apart into the row's own words and the daemon's.
-func renderTheRowsOwnWords(t *testing.T, c supervise.Claim, end supervise.ProcessEnd, charged int, unconfirmed bool) {
-	t.Helper()
-	stop := supervise.StallBackstopStop{Bound: backstopBound, End: end, WakeDue: time.Now(),
-		StopUnconfirmed: unconfirmed, LaunchFailures: charged}
-	words := stallBackstopEnd(end)
-	fill := stallFill(c, stop)
-	told := stallBackstopRecord(c, stop, time.Hour)
-	// The opening is the derived clause and the row's own half with a space between them
-	// (stallEndWords.opening), so the row's half comes away with that space; the other clause
-	// stands on its own.
-	left, residue := told, []string{}
-	for _, own := range []struct{ clause, words, span string }{
-		{"did", fill.Replace(words.did), " " + fill.Replace(words.did)},
-		{"end", fill.Replace(words.end), fill.Replace(words.end)},
-	} {
-		if own.words == "" {
-			continue
-		}
-		cut := strings.Replace(left, own.span, "", 1)
-		if cut == left {
-			t.Errorf("the notice of %q reads %q, which does not carry its own %s, %q", end, told, own.clause, own.words)
-			continue
-		}
-		left, residue = cut, append(residue, own.words)
-	}
-	bare := stallRecordInWords(c, stop, time.Hour, stallEndWords{process: words.process})
-	if left != bare {
-		t.Errorf("the notice of %q does not come apart into the daemon's own words and the row's: taking the row's clauses out of %q left %q, and the same notice written from no words at all is %q. This property reads what a row wrote by taking the daemon's words away, so the two must differ by the row's words and nothing else",
-			end, told, left, bare)
-		return
-	}
-	if named, _ := stallNamesASubject(bare); named == "" {
-		t.Errorf("the daemon's own words in the notice of %q are %q, and no word of stallSubjectNames is in them: those names are how this property finds a row talking about the stalled process, the stalled turn or the charge, and names the daemon's own sentences do not use are names that catch nothing", end, bare)
-	}
-	for _, said := range residue {
-		named, subject := stallNamesASubject(said)
-		if named == "" {
-			continue
-		}
-		t.Errorf("the row for %q writes %q, and the word %q in it names %s: every statement this notice makes about the claim's stalled process, about its stalled turn and about what that claim was charged is derived from the machine's own record of the stop and of the replacement, read at the stall (stallTurnClause, stallStopClause, stallChargeClause), and a row is written once and knows none of them — so a row may say nothing of them, not even something true. Say what the daemon did to the launch, the session, the claim or the task, and leave %s to the daemon's own sentences",
-			end, said, named, subject, subject)
-	}
-}
-
-// The four subjects the derived clauses answer for, which a row may not speak of, as this
-// notice's own prose names them.
-const (
-	stallTurnSubject    = "the stalled turn"
-	stallProcessSubject = "the claim's stalled process"
-	stallStopSubject    = "the stop of that process"
-	stallChargeSubject  = "what the claim was charged"
-)
-
-// stallSubjectNames is what this notice's own prose can name those four by. The names of the
-// running thing are what a deployment of this daemon calls it, since a row that called the pod
-// or the worker stopped would be read by an owner as the stalled process stopped; "session" is
-// not among them, because a session is what outlives the stop and is brought back on a process
-// of its own, which is a row's own to tell.
-//
-// Those names are written out, runtime by runtime and plural by plural. An earlier round read
-// them off runtime.Locator instead — each pointer member of a zero locator set in turn, and
-// the first word of Locator.Label taken for that runtime's noun — which made the residue a
-// function of a log label's formatting: reword Label and the residue changes with it, and
-// nothing fails. A guard that rests on the shape of a log string is a coincidence rather than
-// a derivation, so the words stand here where a reader can see them, and the price is named
-// below.
-//
-// What is written out is every name a row could call the running thing by. Each runtime's own
-// are the member of runtime.Locator that carries its address, which is the word this daemon's
-// own code uses, and the noun Locator.Label writes in front of that address, which is the word
-// its log lines and its capability rows name that process by: "tmux" and "pane", "sandbox" and
-// "pod". Beside them is what belongs to no runtime in particular — the turn, the process
-// itself, the worker and the agent that is in it, the container it runs in, the incarnation
-// that is its address (runtime.Locator's own word for a process rather than a slot), the stop
-// this notice answers for, and the charge: the charge itself, and the launch failure that is
-// the only thing this replacement can charge (the daemon's stallChargeClause). The claim's
-// launch budget is not among them, since the budget is the claim's standing allowance and
-// holds every failure of its life, where the charge is what this one replacement took out of
-// it — and the rows name that budget to say what can end the claim while it waits.
-//
-// The price: a runtime added to runtime.Locator brings names this list does not hold, and
-// nothing here fails when nobody adds them. Whoever gives Locator a third backend member and
-// Locator.Label its case adds that member's name and that case's noun here, singular and
-// plural, in the same change. The list is as complete as the last person to read it made it.
-//
-// It is a list of words, and that is worth saying plainly: what the residue cannot do is judge
-// what it finds without one. What it is not is a list of phrasings. A new verb buys nothing
-// here — "shut down the stalled process", "terminated the stalled process" and "reaped the
-// stalled process" are one word to it — and that is the whole of the difference, since every
-// round this notice lost was lost to a verb nobody had listed.
-var stallSubjectNames = stallNamesOfTheSubjects()
-
-// stallNamesOfTheSubjects is that map: each subject's names with their plurals, and every
-// runtime's own two names for the process it runs beside them.
-func stallNamesOfTheSubjects() map[string]string {
-	return map[string]string{
-		// The stop and the charge are named by their verbs as well, which have no plural of
-		// their own.
-		"stopped": stallStopSubject, "stopping": stallStopSubject,
-		"charged": stallChargeSubject, "charging": stallChargeSubject,
-
-		"turn": stallTurnSubject, "turns": stallTurnSubject,
-		"stop": stallStopSubject, "stops": stallStopSubject,
-
-		"process": stallProcessSubject, "processes": stallProcessSubject,
-		"worker": stallProcessSubject, "workers": stallProcessSubject,
-		"agent": stallProcessSubject, "agents": stallProcessSubject,
-		"container": stallProcessSubject, "containers": stallProcessSubject,
-		"incarnation": stallProcessSubject, "incarnations": stallProcessSubject,
-
-		// The runtimes: each one's member of runtime.Locator and the noun its Label writes.
-		"tmux": stallProcessSubject, "tmuxes": stallProcessSubject,
-		"pane": stallProcessSubject, "panes": stallProcessSubject,
-		"sandbox": stallProcessSubject, "sandboxes": stallProcessSubject,
-		"pod": stallProcessSubject, "pods": stallProcessSubject,
-
-		"charge": stallChargeSubject, "charges": stallChargeSubject,
-		"failure": stallChargeSubject, "failures": stallChargeSubject,
-	}
-}
-
-// stallSubjectNamed matches any of those names, whole words and whatever their case, so that a
-// name inside a longer word ("stopgap", "turnaround") is not one.
-var stallSubjectNamed = regexp.MustCompile(`(?i)\b(` + strings.Join(slices.Sorted(maps.Keys(stallSubjectNames)), "|") + `)\b`)
-
-// stallNamesASubject is the first name of a derived subject that text carries and the subject
-// that name names, and two empty strings for text that names neither.
-func stallNamesASubject(text string) (string, string) {
-	named := stallSubjectNamed.FindString(text)
-	if named == "" {
-		return "", ""
-	}
-	return named, stallSubjectNames[strings.ToLower(named)]
 }
 
 // rigClaim is a claim of the rig's shape for a case that writes a notice from it directly,

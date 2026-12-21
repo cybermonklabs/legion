@@ -4,6 +4,7 @@ evidence, the graph checks, the change base and fetches, and the Go and Bun reco
 Each is a target of //.github/scripts: its BUILD.bazel calls ci_run_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 def ci_run_targets():
     """Declares the targets."""
@@ -35,16 +36,32 @@ def ci_run_targets():
         env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
 
+    # Job test-arm64: ci-graph.sh, the build graph a leg makes for the tests that read it, over
+    # scratch repositories and a stand-in Bazel: the tree record and the sorted rules, the same
+    # bytes and digests from one tree, --env's three lines and what moves the tree digest, a GIT_DIR
+    # of another repository, empty and partial graphs, query and write failures, and usage errors.
+    harness_test(
+        name = "ci_graph_test",
+        src = "ci-graph.test.sh",
+        data = [
+            "ci-graph.sh",
+            "test-lib.sh",
+            "//bazel:bazel_patterns.py",
+        ],
+    )
+
     # Job test-arm64: the evidence a leg keeps beside a run's BEP (leg-evidence.sh), over the
-    # captured cold and flaky shapes.
+    # captured cold and flaky shapes, its Go results converted with the Go SDK's test2json.
     harness_test(
         name = "leg_evidence_test",
         src = "leg-evidence.test.sh",
         data = [
             "leg-evidence.sh",
             "test-lib.sh",
+            "//bazel/go:test2json",
             "//tools:bazelci_testdata_leg",
         ],
+        env = {"LEG_EVIDENCE_TEST_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
     )
 
     harness_test(
@@ -98,6 +115,17 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: the check that a leg's Postgres service allows the connections a Dispatch
+    # test lane needs, the number Bazel's build of the connections program prints.
+    harness_test(
+        name = "pg_connection_ceiling_test",
+        src = "pg-connection-ceiling.test.sh",
+        data = [
+            "pg-connection-ceiling.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the e2e proof selector. Cases read this repository's proof list and the proofs
     # under scripts/e2e.
     harness_test(
@@ -111,8 +139,8 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the Darwin vet command that
-    # //bazel/go:defs.bzl's go_vet_darwin runs for each set.
+    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the vet commands that
+    # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set.
     harness_test(
         name = "go_build_tags_test",
         src = "go-build-tags.test.sh",
@@ -230,25 +258,33 @@ def ci_run_targets():
 
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
-    # remote).
-    harness_test(
+    # remote). Its verdict-name case reads the merge bot's verdict names (ready.go),
+    # merge-bot-check's staging verdict and the merge bot runtime stand-in's job list. It reads
+    # ci.yaml with the declared PyYAML.
+    tool_harness_test(
         name = "workflow_expressions_test",
         src = "workflow-expressions.test.sh",
         data = [
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
-            "workflow_expression_unit_cases.py",
             "workflow_expressions.py",
             "//:.github/workflows/ci.yaml",
+            "//packages/envoy/cmd/dispatch:testdata/merge-bot-runtime/jobs.json",
+            "//packages/envoy/cmd/merge-bot-check:staging.go",
+            "//packages/envoy/internal/dispatch/mergebot:ready.go",
         ],
+        tools = ["pyyaml"],
     )
 
     # ci.yaml's routes: ci-route.sh's one case per route and per refusal, each run through the
     # script and through each job condition of ci.yaml with the shared evaluator, the broken copies
     # that must disagree, ci-ok's verdict over fixtures of its needs, the jobs each route starts
-    # with each test job at its most legs (targets.py's JOBS), the steps an empty leg runs, and the
-    # gate's outputs, from gate.sh over the stand-in GitHub, through ci.yaml's wiring.
-    harness_test(
+    # with each test job at its most legs (targets.py's JOBS), the steps an empty leg runs, every
+    # step and composite-action step a merge group runs that the merge bot's staging push runs too,
+    # each step that push runs, the runner's own included, placed as setup (mergebot's
+    # stagingSetupSteps) or as work, and the gate's outputs, from gate.sh over the stand-in GitHub,
+    # through ci.yaml's wiring. It reads the workflows with the declared PyYAML.
+    tool_harness_test(
         name = "ci_route_test",
         src = "ci-route.test.sh",
         data = [
@@ -261,17 +297,23 @@ def ci_run_targets():
             "ci-targets/pr-state.sh",
             "ci-targets/targets.py",
             "gh-read.sh",
+            "leg_selection.py",
             "workflow_expressions.py",
+            "//.github/actions:tree",
             "//:github_workflows",
+            "//packages/envoy/internal/dispatch/mergebot:staging_recovery.go",
         ],
+        tools = ["pyyaml"],
     )
 
-    # The targets job's selection: each route's population, the classes, the slow,
-    # merge-group-placement, merge-group-excluded and graph-audit exclusions, the
-    # release population, the bootstrap's dealt partition and the times table's packed one, each
-    # leg's flags and time limit, the manifest and the browser rows it writes, and bazel-diff's
-    # invocation, over a fixture graph a fake `bazel query` answers and a fake bazel-diff over a
-    # scratch git repository.
+    # The targets job's selection: each route's population, the classes, the merge-group-excluded,
+    # graph-audit and ci-shared-image exclusions, a pull request's impacted tests, its leaving out
+    # of each test whose timeout is long or eternal, that is external or that reads the listener
+    # image, and its build list, the release population, the bootstrap's dealt partition and the
+    # times table's packed one, each leg's flags and time limit, the manifest and the browser rows
+    # it writes, and bazel-diff's invocation, over a fixture graph a fake `bazel query` answers and
+    # a fake bazel-diff over a scratch git repository; and that --config=ci keeps going after a
+    # failure, over .bazelrc and setup-bazel's home rc.
     harness_test(
         name = "ci_targets_test",
         src = "ci-targets/targets.test.sh",
@@ -283,10 +325,10 @@ def ci_run_targets():
         ],
     )
 
-    # The pull request's gate (gate.py): each row of its decision table and of the approval's, each
-    # with a planted fault its row catches; and gate.sh, pr-state.sh, cancel-runs.sh and
-    # start-approved-tests.sh over a stand-in gh that counts their calls, two heads in either order
-    # and label runs crossed with a change of head among them.
+    # The pull request's gate (gate.py): each row of its decision table, each with a planted fault
+    # its row catches; and gate.sh, pr-state.sh and cancel-runs.sh over a stand-in gh that counts
+    # their calls, two heads in either order and label runs crossed with a change of head among
+    # them.
     harness_test(
         name = "ci_gate_test",
         src = "ci-targets/gate.test.sh",
@@ -296,7 +338,6 @@ def ci_run_targets():
             "ci-targets/gate.py",
             "ci-targets/gate.sh",
             "ci-targets/pr-state.sh",
-            "ci-targets/start-approved-tests.sh",
             "gh-read.sh",
         ],
     )
@@ -304,12 +345,24 @@ def ci_run_targets():
     # Job test-arm64: graph-checks.sh, the one command of the graph checks, over stand-ins of the
     # programs it runs: their order, each ceiling, a failed and a stopped check, the ExecutedByCI
     # file it hands the graph-input checker, given or asked of Bazel, and the one rule-graph file
-    # (--rules) it hands every check, a new one for each run.
+    # (--rules) it hands the inventory and the audit's two programs, a new one for each run.
     harness_test(
         name = "graph_checks_test",
         src = "graph-checks.test.sh",
         data = [
             "graph-checks.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: check-planted-modes.sh, which graph-checks.sh runs on the checkout, over a
+    # scratch repository that stores one planted file 100644 and one 100755: the executable one
+    # fails, the stored mode is read and not the file system's, and a listing of nothing is refused.
+    harness_test(
+        name = "check_planted_modes_test",
+        src = "check-planted-modes.test.sh",
+        data = [
+            "check-planted-modes.sh",
             "test-lib.sh",
         ],
     )

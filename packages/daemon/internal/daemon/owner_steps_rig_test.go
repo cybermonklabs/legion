@@ -97,7 +97,7 @@ func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatc
 			createdIssue
 			PrimaryArtifactID string `json:"primary_artifact_id"`
 		}
-		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": walkTitles[place],
+		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": ownerStepsTitle(t, place),
 			"spec": "The issue's change, as its owner states it.\n"}, http.StatusCreated, &spec)
 		if spec.PrimaryArtifactID == "" {
 			t.Fatalf("Dispatch created %s with no primary document", spec.Key)
@@ -105,14 +105,34 @@ func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatc
 		created := spec.createdIssue
 		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &created)
 		r.specs[created.Key] = spec.PrimaryArtifactID
-		r.issues = append(r.issues, walkIssue{key: created.Key, title: walkTitles[place], number: int(number) + 1 + place})
+		r.issues = append(r.issues, walkIssue{key: created.Key, title: ownerStepsTitle(t, place), number: int(number) + 1 + place})
 		r.on(created.Key)
 		r.seedAdmitted(created.Rank, created.LastSeq)
 	}
 	return r
 }
 
-// registerArchitects registers each tree's architect after boot.
+// ownerStepsTitles are the titles of the issues this rig creates past the walk's own
+// (walkTitles), in order. Dispatch refuses a new issue whose title is a near copy of an open
+// one's, so no two of all of them share a word that counts.
+var ownerStepsTitles = []string{"Sixth ticket completes with its report", "Seventh entry idles until CI settles"}
+
+// ownerStepsTitle is the title of the issue at place: the walk's own where walkTitles holds one,
+// else this rig's.
+func ownerStepsTitle(t *testing.T, place int) string {
+	t.Helper()
+	if place < len(walkTitles) {
+		return walkTitles[place]
+	}
+	if beyond := place - len(walkTitles); beyond < len(ownerStepsTitles) {
+		return ownerStepsTitles[beyond]
+	}
+	t.Fatalf("the rig has no title for the issue at place %d: walkTitles holds %d and ownerStepsTitles %d", place, len(walkTitles), len(ownerStepsTitles))
+	return ""
+}
+
+// registerArchitects registers each tree's architect, whose launch the boot relaunched
+// (seedAdmitted), and moves the walk's steps to the first issue.
 func (r *ownerStepsRig) registerArchitects() {
 	r.t.Helper()
 	for _, issue := range r.issues {

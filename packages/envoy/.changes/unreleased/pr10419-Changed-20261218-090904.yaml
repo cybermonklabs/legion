@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `merge-bot-check staging` records the run's `actor` and attempt 1's `triggering_actor`, each as
+  GitHub's login and id, and fails a run whose actor or triggering actor is anyone but App
+  5341240's bot user, `legion-implementer[bot]` with id 343353655, naming who it was. A record
+  that lacks either, or lacks its login or id, is UNKNOWN.
+time: 2026-12-18T09:09:04.461348988Z
+custom:
+  Issue: pr10419

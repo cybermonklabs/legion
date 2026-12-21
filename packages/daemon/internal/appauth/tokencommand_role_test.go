@@ -88,7 +88,7 @@ func TestTokenModeNamesTheRole(t *testing.T) {
 	apps := RoleApps{Plan: func(context.Context, string, claim.Role) (Planned, error) {
 		return Planned{Defines: true, Type: plan.TypeImplementation}, nil
 	}}
-	bundles := GitHubBundles(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, nil, quietBundleLog())()
+	bundles := GitHubBundles(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, quietBundleLog())()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleMerger, claim.RoleReviewer, claim.RoleTester}
 	for _, role := range roles {
 		if _, err := bundles.Bundle(context.Background(), "LEGION-1", role, ghrepo.MustParse("acme/widgets")); err != nil {
@@ -134,7 +134,7 @@ func TestTokenModeNamesAPlanRoleByItsType(t *testing.T) {
 		{"designer", "architect"},
 	} {
 		recorder := newRoleRecorder(t)
-		credential := GitHubCredential(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, nil, quietBundleLog())
+		credential := GitHubCredential(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, quietBundleLog())
 		if _, err := credential(context.Background(), "LEGION-43", tc.role, ghrepo.MustParse("acme/widgets")); err != nil {
 			t.Fatalf("the %s's bundle: %v", tc.role, err)
 		}
@@ -144,18 +144,17 @@ func TestTokenModeNamesAPlanRoleByItsType(t *testing.T) {
 	}
 }
 
-// A role an issue's plan defines whose type is none of Legion's five — no type at all, the word
-// none, or a type of the deployment's own role_types — has no permission set to name, so in token
-// mode its bundle fails naming the role and the command is asked for no lease of it. In key mode,
-// where a role's App alone decides what it mints, the same role's bundle is built as before.
+// A plan role with an empty or unknown type has no permission set to name in token mode.
+// In key mode the role's App alone decides what to mint.
 func TestTokenModeGivesNoTokenToAPlanRoleOfNoKnownType(t *testing.T) {
 	recorder := newRoleRecorder(t)
 	types := map[claim.Role]plan.Type{"untyped": "", "nothing": "none", "auditor": "security"}
 	apps := RoleApps{Plan: func(_ context.Context, _ string, role claim.Role) (Planned, error) {
-		return Planned{Defines: true, Type: types[role]}, nil
+		typ, defined := types[role]
+		return Planned{Defines: defined, Type: typ}, nil
 	}}
-	credential := GitHubCredential(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, nil, quietBundleLog())
-	keyed := GitHubCredential(sourceOf(ownerTokens{}, installedEverywhere("acme/widgets")), servesOneOf("acme/widgets"), ghrepo.Renames{}, nil, nil, apps, nil, quietBundleLog())
+	credential := GitHubCredential(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, quietBundleLog())
+	keyed := GitHubCredential(sourceOf(ownerTokens{}, installedEverywhere("acme/widgets")), servesOneOf("acme/widgets"), ghrepo.Renames{}, nil, nil, apps, quietBundleLog())
 	for role := range types {
 		bundle, err := credential(context.Background(), "LEGION-1", role, ghrepo.MustParse("acme/widgets"))
 		if !errors.Is(err, ErrUnknownRoleType) || !strings.Contains(err.Error(), string(role)) || len(bundle.Dirs) != 0 {
@@ -184,10 +183,10 @@ func TestTokenModeNamesNoRoleForTheDaemonsOwnCalls(t *testing.T) {
 	if _, err := recorder.tokens.InstalledOwners(ctx, Implement); err != nil {
 		t.Fatalf("InstalledOwners: %v", err)
 	}
-	if _, err := recorder.tokens.ReadToken(ctx, Implement, "acme", []string{"widgets"}); err != nil {
+	if _, err := recorder.tokens.ReadToken(ctx, Implement, "acme"); err != nil {
 		t.Fatalf("ReadToken: %v", err)
 	}
-	if _, err := recorder.tokens.Token(ctx, Review, "acme", []string{"widgets"}); err != nil {
+	if _, err := recorder.tokens.Token(ctx, Review, "acme"); err != nil {
 		t.Fatalf("Token: %v", err)
 	}
 	runs := recorder.runs(t)

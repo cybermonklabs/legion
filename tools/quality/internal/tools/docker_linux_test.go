@@ -82,7 +82,7 @@ func startDockerContainer(t *testing.T, parent context.Context, root string) *do
 		}
 	})
 	go func() {
-		_, c.err = dockerRunNamed(ctx, root, c.name, "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", ShellCheckImage,
+		_, c.err = dockerRunNamed(ctx, root, c.name, dockerCleanupWait, "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", ShellCheckImage,
 			"-c", "echo quality-container-ready; exec sleep 300")
 		close(c.done)
 	}()

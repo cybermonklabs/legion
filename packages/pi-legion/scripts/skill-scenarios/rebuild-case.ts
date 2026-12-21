@@ -250,7 +250,7 @@ export const CaseWorld = z
         code: "custom",
         path: ["fact"],
         message:
-          "world.fact must name the one fact the case changed where world.roles gives the deployment's roles: each role, its type and the part of the issue it checks",
+          "world.fact must name the one fact the case changed where world.roles gives repository roles: each role, its type and the part of the issue it checks",
       });
     }
     // Acts go with a catch-up world alone, and every catch-up world names them, since its case

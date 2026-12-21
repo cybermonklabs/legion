@@ -77,7 +77,8 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // for one it does not), whether the version is of the issue's own generation (recorded, false for
 // a plan waiting at generation 0), the plan in force at the fact's generation (nil for none, and
 // for one passedOver), and the tasks the version changes, adds or removes over it
-// (plan.ChangedTasks), but a running task whose text alone it changes (plan.RunningChange), which
+// (plan.ChangedTasks), but a running task whose text alone it changes (plan.RunningChange), or the
+// definition of the role of the step whose start the engine refused (definesRefusedRole), which
 // keeps its steps and where it stands, as a task the version leaves as it was does. Those running
 // tasks are textOnly, which the log of the version names. It also holds whether the version is
 // the one in force (taken), which planGiven writes nothing of but its giver, the version in force
@@ -88,9 +89,13 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // source the version is stored with (givenRows): the owner's, but for an issue whose group runs
 // the project's default steps (takesNoPlan), whose one version taken changes nothing but the text
 // of the task default and keeps the source default, as the steps it runs are still the project's.
+// released says the version waits at generation 0 for a release by the giver's tree
+// (intake.PlanGiven.Adopting, releasedToFirstStep), whose first step judges its givers in that
+// tree (compareVersion).
 type givenVersion struct {
 	issue      *record.Issue
 	recorded   bool
+	released   bool
 	stored     *record.StoredPlan
 	changed    []string
 	textOnly   []string
@@ -133,7 +138,11 @@ func (g givenVersion) writesAnew(task string) bool {
 // is refused. A plan given at generation 0, for an issue the route read unrecorded, of an issue the
 // daemon recorded since, waits at generation 0 only while that issue stands before its first step
 // with no plan rows at its own generation (waitsAtZero); once its first step took a plan, it is of
-// a run that started without it, and is refused PLAN_STALE_GENERATION.
+// a run that started without it, and is refused PLAN_STALE_GENERATION. A plan given at generation
+// 0 for an issue the record holds in another tree, by an architect of the tree whose release would
+// take it to a first step (fact.Adopting, releasedToFirstStep), waits there while the record still
+// holds it outside that tree, whatever its own generation holds, and its linger is the giver's
+// tree's; once the release took it, it waits as any plan given at generation 0 does.
 //
 // Before the first step of the generation the version is given at, a version in force there that
 // only earlier owners gave is one that step passes over (record.GivenByEarlierOwners, read through
@@ -154,7 +163,8 @@ func (g givenVersion) writesAnew(task string) bool {
 // refused, but over version 0 of the default steps, which no document wrote, and so is a version
 // below it (laterVersionRefusal). Whatever the plan's count of tasks, a task the
 // version adds waits, and each task it changes or removes must wait or be stopped, but for a
-// running task whose text alone it changes, which it takes (plan.RunningChange): every other change
+// running task whose text alone it changes, which it takes (plan.RunningChange), and a running task
+// whose refused step's role it alone defines (definesRefusedRole): every other change
 // of a running task, a held one among them, is refused, one reason for each, and so is a version
 // that moves the merge away from a running task (mergeMovedFromRunning), one that moves a running
 // task's base or runs the step it stands at as another agent (startedTasksMoved), and any change of
@@ -195,13 +205,25 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if err != nil {
 		return givenVersion{}, nil, err
 	}
-	// The route gives generation 0 to an issue it found unrecorded, and such a plan waits at
-	// generation 0 for the issue's first step; recorded is a plan of the issue's own generation.
+	// The route gives generation 0 to an issue it found unrecorded, or recorded in another tree
+	// that the giver's release would adopt (fact.Adopting), and such a plan waits at generation 0
+	// for the issue's first step; recorded is a plan of the issue's own generation. released is
+	// the second kind, while the record still holds the issue outside the giver's tree: its run
+	// there is a new generation, whose first step takes the newest plan its owner gave, so no plan
+	// of the generation the record holds now keeps it waiting (releasedToFirstStep).
 	given := givenVersion{issue: issue, recorded: issue != nil && fact.Generation != 0, changed: []string{}, source: record.PlanSourceOwner}
 	if issue != nil && !given.recorded {
-		waits, err := e.waitsAtZero(ctx, tx, *issue)
-		if err != nil || !waits {
-			return givenVersion{}, refusalUnless(err, intake.PlanStaleGeneration(fact.Issue, fact.Generation, issue.Generation)), err
+		if given.released, err = e.releasedToFirstStep(ctx, tx, *issue, fact.Adopting); err != nil {
+			return givenVersion{}, nil, err
+		}
+		waits := given.released
+		if !waits {
+			if waits, err = e.waitsAtZero(ctx, tx, *issue); err != nil {
+				return givenVersion{}, nil, err
+			}
+		}
+		if !waits {
+			return givenVersion{}, intake.PlanStaleGeneration(fact.Issue, fact.Generation, issue.Generation), nil
 		}
 	}
 	refusal, err := e.compareVersion(ctx, tx, fact, &given)
@@ -224,9 +246,15 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return givenVersion{}, refusal, nil
 	}
 	if issue != nil {
-		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+		// A plan waiting for a release runs in the giver's tree, so that tree's linger is the one
+		// that refuses it, and the one the refusal names, not the linger a parked tree's close armed.
+		judged := *issue
+		if given.released {
+			judged.Tree = fact.Adopting
+		}
+		lingers, err := record.TreeLingers(ctx, e.store, tx, judged.Tree)
 		if err != nil || lingers {
-			return givenVersion{}, refusalUnless(err, refusedLingering(*issue, fmt.Sprintf("version %d of the owner's plan", fact.Plan.Version)).Refusal), err
+			return givenVersion{}, refusalUnless(err, refusedLingering(judged, fmt.Sprintf("version %d of the owner's plan", fact.Plan.Version)).Refusal), err
 		}
 	}
 	if given.taken {
@@ -259,7 +287,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if !e.cfg.Deployment.PodSlots && len(e.cfg.Deployment.PodVolumes) == 0 && !e.cfg.Deployment.GHDirBesideFiles {
 		return given, nil, nil
 	}
-	slots := record.AssignedPlanSlots(ctx, given.steps, claims, fact.Plan.Roles)
+	slots := record.AssignedPlanSlots(given.steps, claims, fact.Plan.Roles)
 	if refused := plan.AssignedSlotRefusals(fact.Plan, e.cfg.Deployment, slots); len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
@@ -284,18 +312,25 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 
 // compareVersion reads into given the plan in force at fact's generation and what fact's version
 // changes over it (versionRefusal's second and third paragraphs), and answers the refusal that
-// comparison makes, nil for none. Before the generation's first step, a version in force that only
-// earlier owners gave is passed over (passedOver), and the version is judged as the generation's
-// first plan; a give of the version in force itself is taken (sameVersion), and compares nothing.
-// A later version is compared with the plan in force only where the route read that version before
-// the fact (intake.HeldPlan.Reads), and else refused (intake.HeldPlanChanged).
+// comparison makes, nil for none. Before the first step that will run the version, a version in
+// force that only earlier owners gave is passed over (passedOver), and the version is judged as the
+// first plan of that step: before the generation's first step, and for every plan waiting at
+// generation 0, whose first step is the next one. Those owners are judged in the tree that step
+// runs in: the giver's tree for a plan waiting for its release (givenVersion.released), the
+// issue's own otherwise. A give of the version in force itself is taken (sameVersion), and compares
+// nothing. A later version is compared with the plan in force only where the route read that
+// version before the fact (intake.HeldPlan.Reads), and else refused (intake.HeldPlanChanged).
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
 		return nil, err
 	}
-	if given.stored != nil && given.issue != nil && beforeItsWork(*given.issue) {
-		earlier, err := record.GivenByEarlierOwners(ctx, e.store, tx, given.stored.Version, *given.issue)
+	if given.stored != nil && given.issue != nil && (!given.recorded || beforeItsWork(*given.issue)) {
+		judged := *given.issue
+		if given.released {
+			judged.Tree = fact.Adopting
+		}
+		earlier, err := record.GivenByEarlierOwners(ctx, e.store, tx, given.stored.Version, judged)
 		if err != nil {
 			return nil, err
 		}
@@ -336,7 +371,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			given.changed = append(given.changed, id)
 			continue
 		}
-		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil {
+		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil && !e.definesRefusedRole(fact, given.stored, task, held) {
 			running = append(running, *refusal)
 			continue
 		}
@@ -412,6 +447,36 @@ func mergeMovedToPassed(stored *record.StoredPlan, next plan.Plan, refused []pla
 		return nil
 	}
 	return []plan.Refusal{intake.MergeMovedToPassedTask(sinks[0])}
+}
+
+// definesRefusedRole says whether fact's version changes task, a task of stored that runs, in
+// nothing but the definition of the role of the step it stands at, where the engine refused that
+// step's start because the deployment no longer lists its model (Walk.lostWork, refuseLostStart).
+// No agent works that step, so a version that keeps its role and replaces the unavailable model
+// is taken. It starts on the original obligation once the version is written (CoreEvents.HandBack).
+// Compare the rest of the plan with the current role definition restored: an owed start names
+// its role, so this exception must not allow the version to change the step's role.
+func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.StoredPlan, task record.PlanTask, held plan.Plan) bool {
+	if task.State != record.TaskRunning {
+		return false
+	}
+	merging, _ := stored.MergingTask()
+	w := walkOfTask(fact.Issue, stored, task, merging)
+	_, role, lost := w.lostWork(w.Place, e.cfg.Deployment)
+	if !lost {
+		return false
+	}
+	w.Roles = roleRows(fact)
+	if _, _, still := w.lostWork(w.Place, e.cfg.Deployment); still {
+		return false
+	}
+	named := func(r plan.PlanRole) bool { return r.Name == role }
+	kept := fact.Plan
+	kept.Roles = slices.DeleteFunc(slices.Clone(fact.Plan.Roles), named)
+	if i := slices.IndexFunc(held.Roles, named); i >= 0 {
+		kept.Roles = append(kept.Roles, held.Roles[i])
+	}
+	return plan.RunningChange(held, kept, task.Task) == nil
 }
 
 // startedTasksMoved is the refusal of the version for each task of the plan in force that runs or
@@ -508,7 +573,9 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			written.started = written.started || task.Place.Started()
 		}
 	}
-	if given.issue != nil {
+	// Only a version of the issue's own generation changes a task its live slot binding names: a
+	// plan waiting at generation 0 is no task of the generation the binding is of.
+	if given.recorded {
 		if binding := given.issue.LiveSlotBinding(); binding != nil &&
 			(slices.Contains(given.changed, binding.Task) || slices.Contains(removed, binding.Task)) {
 			if err := e.endSlotBinding(ctx, tx, given.issue); err != nil {
@@ -640,7 +707,9 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 // nothing is written or sent for it: every start of it composed after the version reads the text
 // from the plan in force (standingPart), and every start task sent for it after the version, a
 // stored one among them, takes the text of its own task at its send (supervise's Deps.TaskText,
-// SentTask). Each other running task the version leaves as it was goes on as it stood too.
+// SentTask). Each other running task the version leaves as it was goes on as it stood too. Last,
+// once the work started, each refused start whose role has a listed model in the new version
+// can start on its original obligation (CoreEvents.HandBack).
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
 	issue := *given.issue
 	ended := stopsEnded(fact, given, written)
@@ -692,7 +761,10 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			return err
 		}
 	}
-	return e.startReady(ctx, tx, *now, stored, "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version))
+	if err := e.startReady(ctx, tx, *now, stored, "", fmt.Sprintf("the owner gave version %d of the plan", fact.Plan.Version)); err != nil {
+		return err
+	}
+	return e.coreEvents.HandBack(ctx, tx, issue.Key)
 }
 
 // SentTask is held, a start's task that a claim holds, as its send gives it on stored, the plan in
@@ -760,18 +832,24 @@ func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersio
 	return ended
 }
 
-// waitsAtZero says whether a plan given at generation 0 for issue, which the daemon recorded after
-// the route read it unrecorded, still waits there for the issue's first step: the issue stands
-// before that step (beforeItsWork), and its generation holds no plan the step keeps — none, or
-// only one earlier owners gave (record.GivenByEarlierOwners), which the step passes over
+// waitsAtZero says whether a plan given at generation 0 for issue, which the daemon recorded, still
+// waits there for the issue's next first step. An issue the route read unrecorded waits while it
+// stands before that step (beforeItsWork), and its generation holds no plan the step keeps — none,
+// or only one earlier owners gave (record.GivenByEarlierOwners), which the step passes over
 // (passOverEarlierOwners) — so the step takes the newest plan its owner gave, or passes it over
 // too for an issue whose group takes none (planFirstStep). Once a plan of the generation is the
 // one its run walks, the default steps the step wrote or a plan of its owner's, the run went on
-// without the one given at generation 0.
+// without the one given at generation 0. A child parked at done waits for the run its next todo
+// starts where that todo runs it again at a first step (record.ReentersAtFirstStep): that run is
+// a new generation, whose first step takes the newest plan its owner gave, whatever the parked
+// generation holds.
 // versionRefusal reads the group only after this judgement, so a plan given at generation 0 for an
 // issue whose group takes none is answered PLAN_STALE_GENERATION once its run went on, and
 // PLAN_NOT_TAKEN while it still waits.
 func (e *Engine) waitsAtZero(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if reenters, err := record.ReentersAtFirstStep(ctx, e.store, tx, issue); err != nil || reenters {
+		return reenters, err
+	}
 	if !beforeItsWork(issue) {
 		return false, nil
 	}

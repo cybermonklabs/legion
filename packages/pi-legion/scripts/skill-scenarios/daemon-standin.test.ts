@@ -1,10 +1,9 @@
 // daemon-standin.ts as the rig runs it: a real process on a port of its own. Each row starts its
-// own stand-in and reads what it answered and what it wrote to its log. register_plan's rows, with
-// a stub Dispatch and a planted label entry, are daemon-standin-plan.test.ts's; what both files
-// share is daemon-standin-harness.ts.
+// own stand-in and reads what it answered and what it wrote to its log, with the helpers of
+// daemon-standin-harness.ts.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   LegionErrorResponse,
@@ -14,6 +13,7 @@ import {
 } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   DEFAULT_BRANCH,
@@ -34,6 +34,7 @@ import {
   withStandin,
 } from "./daemon-standin-harness";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
+import { PlanRequest } from "./scored-runs-contracts";
 
 // Each row starts a Bun process, and the rows of a phase worker ask daemon-pane.go for the role's
 // phase, which `go run` compiles: those get a bound of their own, as daemon-pane.test.ts's do.
@@ -438,12 +439,14 @@ test("the state lists the world's issues with their tree", async () => {
   );
 });
 
-// Catches: a record or a state that holds the claim's issue at generation 1 where the command line
-// names another: an owner's catch-up states the generation the owner's issue stands at, and the
-// owner's read_record would answer it otherwise; any other issue moved off generation 1, where the
-// label's world records it (rig_world_test.go generationOfSubject); or the registration's
-// generation, the launch's, which the catch-up states as its launch 1, moved with it.
-test("the record and the state hold the claim's issue at the generation --generation names, and every other issue at 1", async () => {
+// Catches: a record or a state that holds the issue `--generation` names at generation 1 where the
+// command line names another: an owner's catch-up states the generation the owner's issue stands
+// at, the owner's read_record would answer it otherwise, and a sub-owner's stand-in, whose claim is
+// of another issue, holds the owner's issue at it (`--generation <n> <owner>`); any other issue
+// moved off generation 1, where the label's world records it (rig_world_test.go
+// generationOfSubject); or the registration's generation, the launch's, which the catch-up states
+// as its launch 1, moved with it.
+test("the record and the state hold the issue --generation names, the claim's without a key, at that generation, and every other issue at 1", async () => {
   const dir = freshDir();
   const issuesFile = path.join(dir, "issues.json");
   writeFileSync(
@@ -453,9 +456,59 @@ test("the record and the state hold the claim's issue at the generation --genera
       { key: worldIssueKey(2), tree: worldIssueKey(1), phase: "planning", status: "in_progress" },
     ])
   );
-  await withStandin(
-    dir,
-    [
+  const held = async (standin: Standin) => {
+    const recorded = async (key: string) => {
+      const answered = await fetch(`${standin.url}/legion/v1/issues/${key}/record`);
+      return LegionIssueRecordResponse.parse(await answered.json()).generation;
+    };
+    const state = LegionStateResponse.parse(
+      await (await fetch(`${standin.url}/legion/v1/state`)).json()
+    );
+    return {
+      registration: (await register(standin)).generation,
+      record: [await recorded(worldIssueKey(2)), await recorded(worldIssueKey(1))],
+      state: [
+        state.issues[worldIssueKey(2)]?.generation,
+        state.issues[worldIssueKey(1)]?.generation,
+      ],
+    };
+  };
+  const claim = [
+    PROJECT,
+    worldIssueKey(2),
+    "architect",
+    ...REPO,
+    "planning",
+    "--tree",
+    worldIssueKey(1),
+    "--issues",
+    issuesFile,
+  ];
+  // The claim's issue, number 2, without a key; then the tree root, number 1, which a sub-owner's
+  // stand-in names where its claim is of another issue.
+  await withStandin(dir, [...claim, "--generation", "3"], async (standin) => {
+    expect(await held(standin)).toEqual({ registration: 1, record: [3, 1], state: [3, 1] });
+  });
+  await withStandin(dir, [...claim, "--generation", "3", worldIssueKey(1)], async (standin) => {
+    expect(await held(standin)).toEqual({ registration: 1, record: [1, 3], state: [1, 3] });
+  });
+});
+
+// Catches: a `--generation` whose key names an issue the stand-in records nothing of, served as a
+// stand-in that states that generation nowhere: the rig would read the owner's issue at 1 and see
+// no refusal.
+test("a --generation that names an issue the stand-in records nothing of is refused, naming it", () => {
+  const dir = freshDir();
+  const issuesFile = path.join(dir, "issues.json");
+  writeFileSync(
+    issuesFile,
+    JSON.stringify([
+      { key: worldIssueKey(1), tree: worldIssueKey(1), phase: "implementing", status: "todo" },
+      { key: worldIssueKey(3), tree: worldIssueKey(1), phase: null, status: "backlog" },
+    ])
+  );
+  for (const key of [worldIssueKey(3), worldIssueKey(9)]) {
+    const result = refused(dir, [
       PROJECT,
       worldIssueKey(2),
       "architect",
@@ -467,25 +520,13 @@ test("the record and the state hold the claim's issue at the generation --genera
       issuesFile,
       "--generation",
       "3",
-    ],
-    async (standin) => {
-      const recorded = async (key: string) => {
-        const answered = await fetch(`${standin.url}/legion/v1/issues/${key}/record`);
-        return LegionIssueRecordResponse.parse(await answered.json()).generation;
-      };
-      const state = LegionStateResponse.parse(
-        await (await fetch(`${standin.url}/legion/v1/state`)).json()
-      );
-      expect({
-        registration: (await register(standin)).generation,
-        record: [await recorded(worldIssueKey(2)), await recorded(worldIssueKey(1))],
-        state: [
-          state.issues[worldIssueKey(2)]?.generation,
-          state.issues[worldIssueKey(1)]?.generation,
-        ],
-      }).toEqual({ registration: 1, record: [3, 1], state: [3, 1] });
-    }
-  );
+      key,
+    ]);
+    expect({ key, code: result.code }).toEqual({ key, code: 2 });
+    expect(result.stderr).toContain(
+      `--generation 3 ${key}: this stand-in records nothing of ${key}, so no record of it states that generation`
+    );
+  }
 });
 
 // Catches: a generation that is no positive whole number served as the claim's issue's, which no
@@ -612,6 +653,129 @@ test("a --roles directory named by a relative path is refused with exit 2 before
   expect(result.stderr).toContain("--roles .legion/roles");
 });
 
+test("register_plan passes an optional rolesDir to the label and reports an unsupported field as a check failure", async () => {
+  const rolesDir = path.join(freshDir(), ".legion", "roles");
+  mkdirSync(rolesDir, { recursive: true });
+  writeFileSync(
+    path.join(rolesDir, "security-reviewer.md"),
+    "---\ntype: review\n---\nCheck refusals.\n"
+  );
+  const issue = worldIssueKey(7);
+  const artifactId = randomUUID();
+  const route = `/api/v1/artifacts/${artifactId}`;
+  const markdown = ':::plan_task{#a steps="implementer security-reviewer"}\nCheck refusals.\n:::';
+  const dispatch = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch(request) {
+      const { pathname, search } = new URL(request.url);
+      if (request.method === "GET" && pathname === route && search === "")
+        return Response.json({ issue_key: issue, approval: { latest_version: 1 } });
+      if (
+        request.method === "GET" &&
+        pathname === `${route}/versions/1` &&
+        search === "?blocks=true"
+      )
+        return Response.json({
+          markdown,
+          number: 1,
+          blocks: [
+            {
+              id: "a",
+              type: "plan_task",
+              from: 0,
+              to: markdown.length,
+              attributes: [{ name: "steps", value: "implementer security-reviewer", kind: "string" }],
+            },
+          ],
+        });
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
+    for (const directory of [undefined, rolesDir]) {
+      const dir = freshDir();
+      const { label, entryDir } = plantLabel(dir, OWN_CONTRACT);
+      const request: PlanRequest = {
+        artifactId,
+        version: 1,
+        latestVersion: 1,
+        blocks: [
+          {
+            id: "a",
+            type: "plan_task",
+            attributes: { steps: "implementer security-reviewer" },
+            text: "Check refusals.",
+          },
+        ],
+        ...(directory === undefined ? {} : { rolesDir: directory }),
+      };
+      const answer = { status: 200, body: '{"taken":true}' };
+      writeFileSync(
+        path.join(entryDir, "planted-feature-answers.json"),
+        JSON.stringify({ plans: [{ request, answer }] })
+      );
+      await withStandin(
+        dir,
+        [
+          PROJECT,
+          issue,
+          "architect",
+          ...REPO,
+          "planning",
+          "--label",
+          label,
+          "--dispatch",
+          dispatch.url.origin,
+          ...(directory === undefined ? [] : ["--roles", directory]),
+        ],
+        async (standin) => {
+          const claim = await register(standin);
+          const accepted = await post(standin, "/legion/v1/plans/register", {
+            grantId: await grant(standin, claim),
+            issue,
+            artifactId,
+            version: 1,
+          });
+          expect({ status: accepted.status, body: await accepted.text() }).toEqual(answer);
+          expect(
+            PlanRequest.parse(
+              JSON.parse(readFileSync(path.join(entryDir, "feature-requests.jsonl"), "utf8"))
+            )
+          ).toEqual(request);
+
+          if (directory !== undefined) {
+            writeFileSync(
+              path.join(entryDir, "label-texts.sh"),
+              [
+                "#!/usr/bin/env bash",
+                'jq -e \'has("rolesDir")\' "$2" >/dev/null || exit 2',
+                "echo 'json: unknown field \"rolesDir\"' >&2",
+                "echo FAIL >&2",
+                "exit 1",
+                "",
+              ].join("\n")
+            );
+            const refused = await post(standin, "/legion/v1/plans/register", {
+              grantId: await grant(standin, claim),
+              issue,
+              artifactId,
+              version: 1,
+            });
+            expect(refused.status).toBe(500);
+            expect(LegionErrorResponse.parse(await refused.json())).toMatchObject({
+              code: "PLAN_CHECK_FAILED",
+              error: expect.stringContaining('unknown field "rolesDir"'),
+            });
+          }
+        }
+      );
+    }
+  } finally {
+    await dispatch.stop(true);
+  }
+});
+
 // Catches: tasks/stop, release_children (its route is POST /legion/v1/waves/release) or
 // gates/register answered 404, answered with something other than {}, or logged without its body,
 // a refused one included.
@@ -699,7 +863,7 @@ test.skipIf(skipGo)(
           },
         };
         expect((await post(standin, "/legion/v1/claims/activity", report)).status).toBe(204);
-        // A completion that names no test record is refused, so the phase stays open.
+        // A completion that carries no test handoff report is refused, so the phase stays open.
         const completion = await post(standin, "/legion/v1/handoff/complete", {
           grantId: await grant(standin, claim),
           summary: "the tests pass",
@@ -707,7 +871,7 @@ test.skipIf(skipGo)(
         });
         expect(completion.status).toBe(400);
         expect(LegionErrorResponse.parse(await completion.json()).code).toBe(
-          "HANDOFF_RECORD_REQUIRED"
+          "HANDOFF_REPORT_REQUIRED"
         );
         expect(await phaseNow()).toBe("testing");
       }

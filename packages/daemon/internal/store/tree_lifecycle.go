@@ -292,6 +292,9 @@ type TreeReleaser interface {
 	CleanupTree(ctx context.Context, tree string) error
 }
 
+// releasingTree is a tree whose reserved cleanup a caller runs now (Store.releasing).
+type releasingTree struct{ project, tree string }
+
 // CleanupReservedTree finishes the cleanup of tree that its caller reserved at epoch, for the
 // workflow (ReserveWorkflowTreeCleanup) or the operator (ReserveOperatorTreeCleanup). One short
 // transaction proves epoch is still the tree's unconfirmed reservation and reads the tree's claims:
@@ -300,12 +303,23 @@ type TreeReleaser interface {
 // the tree's next epoch. A caller whose reservation is no longer current releases nothing. A retry
 // after a failed release runs it again: releasing what is already gone succeeds.
 //
+// One caller runs a tree's cleanup at a time. Every close row of a workflow tree drives its one
+// reservation (the outbox's reservedTreeClose), and the rows come due together when the tree's
+// linger ends, so a cleanup of a tree another caller is running is a wait and releases nothing.
+// One whose reservation another caller has confirmed meanwhile releases nothing and answers
+// treelifecycle.ErrLifecycleClosed, so the tree is released once.
+//
 // The release deletes every pod of the tree, so the transaction that confirms it also ends the
 // pause's hold of each of them (endTreePausePodHoldsTx, decision 13 of dispatch://INFRA-3759): a
 // hold of a deleted pod would hold nothing, and a project release would name a pod that is gone.
 // The confirmation goes first, since it takes treelifecycle.Serialize, which every writer of a
 // pod hold takes before the issue's lock (LockIssueForPause).
 func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser TreeReleaser) error {
+	running := releasingTree{project: project, tree: tree}
+	if _, taken := s.releasing.LoadOrStore(running, struct{}{}); taken {
+		return wait.Errorf("cleanup of tree %s waits for another caller's cleanup of it to end", tree)
+	}
+	defer s.releasing.Delete(running)
 	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.CheckReservation(ctx, tx, project, tree, epoch); err != nil {
 			return err
@@ -420,7 +434,7 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			}
 			name := claim.Agent(stored)
 			// Reserved names use their step's canonical slot instead (record.PlaceAgents).
-			if pods.ClaimNameReserved(ctx, name, claim.Role(role)) {
+			if pods.ClaimNameReserved(name, claim.Role(role)) {
 				continue
 			}
 			agents[name] = claim.Role(role)

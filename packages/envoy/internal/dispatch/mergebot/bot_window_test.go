@@ -42,6 +42,7 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 	w := &botWindow{h: h, store: mergebotstore.New(database.Pool), gh: newFakeReads(t)}
 	w.head = h.Commit(h.Origin.SHA("main"), "p edits p", map[string]string{"p.txt": "p\n"})
 	h.Issue("ACME-1", "ACME", 2, "M")
+	h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present) values ('ACME-1', now(), true, true)`)
 	h.Open(1, "ACME-1", w.head, "b1", "main")
 	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
 	h.Approve(1, w.head)
@@ -49,7 +50,7 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 	h.Settle(1, w.head)
 	h.Reconcile()
 	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, GroupSizes: mergebot.GroupSizes{mergewindowtest.Repo: 4}, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,
-		Results: func(_ context.Context, issue, head, _, _ string, _ int) (mergebot.IssueResults, error) {
+		Results: func(_ context.Context, issue, head, _, _ string, _ int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.asked++
@@ -118,7 +119,7 @@ func TestMergeBotReadsResultsForTheAdmittedPullRequest(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	w := newBotWindow(t, mergebot.ModePrint)
-	w.bot.Results = func(_ context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+	w.bot.Results = func(_ context.Context, issue, head, repo, base string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 		if issue != "ACME-1" || head != w.head || repo != mergewindowtest.Repo || base != w.h.Origin.SHA("main") || number != 1 {
 			return mergebot.IssueResults{Read: true, Failing: []string{"wrong-pull-request"}}, nil
 		}

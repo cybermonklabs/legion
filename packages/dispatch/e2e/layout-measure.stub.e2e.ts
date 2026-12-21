@@ -2,8 +2,8 @@
  *  The layout instrument's own controls: `measureLayout` (`e2e/layout-measure.ts`) and
  *  `judgeReading` (`e2e/layout-check.ts`) read small pages this file writes into the browser with
  *  `page.setContent`, so the rows need no answer at all - no recording, no server, no seed - and
- *  run on every pull request with the stubbed layer (packages/dispatch/e2e/stub/README.md, "The
- *  stubbed layer"). Each defect the layout rule names is drawn once and must be reported, by kind
+ *  run with the stubbed layer (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Each
+ *  defect the layout rule names is drawn once and must be reported, by kind
  *  and by the locator a failing row prints; each case the rule allows is drawn beside the others
  *  and must report nothing; and the judgement is held to failing every breach, its required groups
  *  and its floor. An instrument whose clean reading has never been seen to fail
@@ -18,12 +18,19 @@ import { webDistOf } from "./harness-processes";
 import {
   expectDrawnInPinnedFaces,
   judgeReading,
-  type LayoutFailure,
   PINNED_FACE_SHEET,
   PINNED_FAMILIES,
   pinFontFaces,
 } from "./layout-check";
-import { type LayoutBreach, type LayoutReading, measureLayout } from "./layout-measure";
+import { type LayoutReading, measureLayout } from "./layout-measure";
+import {
+  type DrawnBreach,
+  entries,
+  failureIdentities,
+  LONG,
+  measure,
+  missedBreaches,
+} from "./layout-measure-page";
 import { openCappedGroups } from "./layout-routes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import {
@@ -36,9 +43,6 @@ import { stubbed } from "./stub/stub-test";
 // No row takes a `scene`, so no seed ever runs and no recording is read or written.
 const test = stubbed(async () => ({}));
 
-/** Words enough to run past any box below. */
-const LONG = "a line of words much wider than the box it is drawn in, with no place to break it";
-
 /** An 80-character path with no space, which no line of a narrow box can hold; the browser may
  *  break it at its hyphens. */
 const PATH = "packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh";
@@ -49,43 +53,6 @@ const BARE_PATH = "packages/dispatch/e2e/acceptance/convertedverificationcheckwi
 /** A one-pixel picture, drawn as wide as an `img` is told to be. */
 const PIXEL = `data:image/png;base64,${ONE_PIXEL_PNG}`;
 
-/** `count` spans, each one entry of a group. */
-function entries(count: number): string {
-  return Array.from({ length: count }, (_, index) => `<span>entry ${index + 1}</span>`).join(" ");
-}
-
-/** What names each failure of `judgeReading`, without its message: its type and its place, and
- *  for a breach its kind, locator and count. */
-function failureIdentities(failures: readonly LayoutFailure[]): unknown[] {
-  return failures.map((failure) =>
-    failure.type === "breach"
-      ? {
-          count: failure.count,
-          element: failure.element,
-          kind: failure.kind,
-          place: failure.place,
-          type: failure.type,
-        }
-      : { place: failure.place, type: failure.type }
-  );
-}
-
-/** The viewport the controls draw in: a phone's width. */
-const PHONE_SIZE = { height: 900, width: 360 } as const;
-
-/** Draws `body` as a page's own region at a phone's width, and reads it as a layout row reads a
- *  page. The viewport is written only when it is another size: a row's later cases find it set. */
-async function measure(page: Page, body: string): Promise<LayoutReading> {
-  const size = page.viewportSize();
-  if (size === null || size.width !== PHONE_SIZE.width || size.height !== PHONE_SIZE.height) {
-    await page.setViewportSize(PHONE_SIZE);
-  }
-  await page.setContent(
-    `<!doctype html><html><body style="margin: 0"><main data-testid="main-content">${body}</main></body></html>`
-  );
-  return await page.evaluate(measureLayout);
-}
-
 /** A row of chips that scrolls sideways: the defect the judgement controls below list. */
 const chipStrip = {
   body: `<div data-testid="strip" style="overflow-x: auto; white-space: nowrap; width: 200px">${entries(12)}</div>`,
@@ -95,12 +62,7 @@ const chipStrip = {
 } as const;
 
 /** Each defect the rule names, the page that draws it, and the breach it must be reported as. */
-const defects: readonly {
-  readonly name: string;
-  readonly body: string;
-  readonly kind: LayoutBreach["kind"];
-  readonly locator: string;
-}[] = [
+const defects: readonly DrawnBreach[] = [
   {
     body: '<div data-testid="wide" style="height: 20px; width: 900px"></div>',
     kind: "page-scroll",
@@ -503,21 +465,16 @@ const allowed = [
   entries(120),
 ].join("");
 
-test("the layout measure reports each defect the rule names, by kind and by locator @pr", async ({
+test("the layout measure reports each defect the rule names, by kind and by locator", async ({
   page,
 }) => {
-  const missed: string[] = [];
-  for (const defect of defects) {
-    const reading = await measure(page, defect.body);
-    const said = reading.breaches.map((breach) => `${breach.kind} ${breach.locator}`);
-    if (said.join(" | ") !== `${defect.kind} ${defect.locator}`) {
-      missed.push(`${defect.name}: read as [${said.join(" | ")}]`);
-    }
-  }
-  expect(missed, "defects the measure did not report as their one breach").toEqual([]);
+  expect(
+    await missedBreaches(page, defects),
+    "defects the measure did not report as their one breach"
+  ).toEqual([]);
 });
 
-test("the layout measure reports nothing of what the rule allows @pr", async ({ page }) => {
+test("the layout measure reports nothing of what the rule allows", async ({ page }) => {
   const reading = await measure(page, allowed);
   expect(
     reading.breaches.map((breach) => `${breach.kind} ${breach.where}: ${breach.detail}`)
@@ -545,7 +502,7 @@ const OVERRIDDEN_STACKS: readonly { selector: string; property: string; why: str
   },
   {
     property: "--font-sans",
-    selector: "html:has([data-issue-page])",
+    selector: "html[data-issue-page-drawn]",
     why: "the new issue page's, which opens with the Inter the build ships (Dispatch Inter)",
   },
 ];
@@ -598,7 +555,7 @@ function unpinnedStacks(pinned: readonly string[]): string[] {
 // (this tree's dist's `assets/`), reads the computed stack of the root's text, Tailwind's
 // `font-mono` and `font-sans`, the `code` that takes `font-mono`, the editor's code and a
 // document's words, and shows that a sheet that adds an unpinned stack fails it.
-test("every font stack the app sets opens with a pinned face @pr", async ({ page }) => {
+test("every font stack the app sets opens with a pinned face", async ({ page }) => {
   const assets = join(webDistOf("a"), "assets");
   const sheets = readdirSync(assets).filter((name) => name.endsWith(".css"));
   expect(sheets.length, `no built sheet under ${assets}: build the SPA first`).toBeGreaterThan(0);
@@ -641,7 +598,7 @@ test("every font stack the app sets opens with a pinned face @pr", async ({ page
 // A page that scrolls sideways reads the same scrolled as not: the measure reads the elements
 // the page holds in the document, so a window a state left scrolled to the right reports the one
 // page-scroll breach and the same cut at the page's left edge.
-test("a window scrolled sideways reads as it does unscrolled @pr", async ({ page }) => {
+test("a window scrolled sideways reads as it does unscrolled", async ({ page }) => {
   const row =
     '<div data-testid="left-cut" style="height: 10px; margin-left: -60px; width: 100px"></div>' +
     '<div data-testid="row" style="display: flex; justify-content: space-between; width: 900px">' +
@@ -653,7 +610,7 @@ test("a window scrolled sideways reads as it does unscrolled @pr", async ({ page
   expect(said(unscrolled)).toEqual(expected);
   await page.evaluate(() => window.scrollTo(540, 0));
   expect(await page.evaluate(() => window.scrollX)).toBe(540);
-  expect(said(await page.evaluate(measureLayout))).toEqual(expected);
+  expect(said(await page.evaluate(measureLayout, { column: false }))).toEqual(expected);
 });
 
 // A row that measures text requires each pinned face to load (`pinFontFaces`, which it calls once,
@@ -668,7 +625,7 @@ test("a window scrolled sideways reads as it does unscrolled @pr", async ({ page
 // one pinned face loaded, and still passes with the bold face answered with a 404, which fails a
 // page whose words hold bold (`Inter` 700); a 404 for the face of its words fails the page of
 // words (`Inter` 400).
-test("a pinned face that does not load fails pinFontFaces, one the page draws fails a reading, and the layout sheet reaches a document the page replaces @pr", async ({
+test("a pinned face that does not load fails pinFontFaces, one the page draws fails a reading, and the layout sheet reaches a document the page replaces", async ({
   page,
 }) => {
   const origin = "http://layout-fonts.test";
@@ -758,11 +715,7 @@ const LET_GO_AT_POLL = 3;
 // return in its second poll, which reads the number final again, before it. The row lets each go
 // once the wait has begun its third poll (`LET_GO_AT_POLL`), counted where each poll begins, at
 // its read of the requests in flight, or once the wait has answered, whichever comes first.
-//
-// Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
-// the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
-// given away). That lane is at 329 of the 350 rows dispatch://INFRA-1407's R1 allows.
-test("the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox count reads, and on no replaced one's @pr", async ({
+test("the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox count reads, and on no replaced one's", async ({
   page,
 }) => {
   const origin = "http://layout-settle.test";
@@ -856,7 +809,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   ]);
 });
 
-test("a layout reading fails on a blank page, and on any breach of a drawn one @pr", async ({
+test("a layout reading fails on a blank page, and on any breach of a drawn one", async ({
   page,
 }) => {
   const place = { route: "control", width: 360 } as const;
@@ -875,9 +828,9 @@ test("a layout reading fails on a blank page, and on any breach of a drawn one @
       `<nav>${"<span>shell</span> ".repeat(200)}</nav>`
     );
   });
-  expect(failureIdentities(judgeReading(place, await page.evaluate(measureLayout)))).toEqual([
-    { place, type: "too-few-elements" },
-  ]);
+  expect(
+    failureIdentities(judgeReading(place, await page.evaluate(measureLayout, { column: false })))
+  ).toEqual([{ place, type: "too-few-elements" }]);
 
   const drawn = await measure(page, entries(120));
   expect(judgeReading(place, drawn)).toEqual([]);
@@ -889,7 +842,7 @@ test("a layout reading fails on a blank page, and on any breach of a drawn one @
   ]);
 });
 
-test("a layout reading counts the breaches of one element as one failure @pr", async ({ page }) => {
+test("a layout reading counts the breaches of one element as one failure", async ({ page }) => {
   const place = { route: "counted", width: 360 } as const;
   // Two cut blocks in one named region, whose nearest name is the region's.
   const cut = '<div style="height: 20px; width: 400px">a block wider than its box</div>';
@@ -904,7 +857,7 @@ test("a layout reading counts the breaches of one element as one failure @pr", a
   expect(failures[0]?.message).toContain("(2 of them)");
 });
 
-test("a layout reading fails on a required group no shown entry marks, and names a page-scroll breach by its own locator @pr", async ({
+test("a layout reading fails on a required group no shown entry marks, and names a page-scroll breach by its own locator", async ({
   page,
 }) => {
   const place = { route: "grouped", width: 360 } as const;
@@ -957,7 +910,7 @@ function closedGroups(count: number): string {
   ).join("");
 }
 
-test("openCappedGroups opens every closed group, one press each, and stops at its bound @pr", async ({
+test("openCappedGroups opens every closed group, one press each, and stops at its bound", async ({
   page,
 }) => {
   await measure(page, closedGroups(3));

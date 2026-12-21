@@ -119,8 +119,8 @@ commands. No setting names the file.
 - The controller reads the file of its project's default repository in Dispatch, from that
   repository's default branch. A project with no default repository gives the controller no file.
   The controller you start with `legion controller start` gets the file from the daemon.
-- A repository without the file for a role gives that role Legion's text alone. A role an issue's
-  plan defines reads no file.
+- Without a repository file for a built-in role, its launch uses Legion's text alone. Launches
+  of roles named by a plan block or a custom role file use the definition recorded with the plan.
 - The daemon reads the file from GitHub at each launch until it has heard a push to the default
   branch since a launch first read the branch, then again only after a push moves the default
   branch, and an hour after it last learned the branch's commit. So a change to the file applies
@@ -171,8 +171,8 @@ it takes a changed role file only at its next fresh session.
 
 A file at `.legion/roles/<role>.md` whose name is none of Legion's roles, such as `fuzzer.md`,
 defines a role that a step of an issue's plan in that repository may name. Its front matter names
-the role's `type`, one of Legion's five or a type the deployment's `role_types` adds, and may name
-its `model`, which the deployment must list. The text after the front matter is the role's prompt.
+the role's `type`, one of Legion's five or another label that follows the role grammar.
+If it names a `model`, the deployment must list that model. The text after the front matter is the role's prompt.
 Such a file has no `mode`:
 
 ```markdown
@@ -184,10 +184,9 @@ model: <a model the deployment lists>
 Fuzz each parser the change touches for ten minutes, and fail with the inputs that break it.
 ```
 
-When the issue's owner gives a plan whose step names the role, and the plan defines no role of that
-name, `register_plan` reads the file, every file of one give at one commit of the default branch,
-and records the role with that version of the plan. A later version keeps the definition that the
-plan in force records for a role a file defined; the file is read again only for a version whose
-plan in force holds no role of that name from a role file. A file holds at most 64 KiB, and a file that defines no
-role refuses the plan, naming the file and what is wrong
+When the issue's plan names the role without defining it in a `plan_role` block, `register_plan`
+reads the file and records its definition with that version of the plan. It reads all files for
+one registration at the same commit of the default branch. Later versions reuse a role the
+current plan got from a file rather than reading it again. A file may be at most 64 KiB.
+An invalid file refuses the plan, naming the file and what is wrong
 ([Concepts](/legion/legion/concepts/#the-plan-of-an-issue)).

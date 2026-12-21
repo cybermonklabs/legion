@@ -1,6 +1,6 @@
-// What daemon-standin.test.ts and daemon-standin-plan.test.ts share: starting daemon-standin.ts as
-// the rig runs it, on a port of its own, and reading what it answered and logged; its claim and
-// grant; and a planted label checkout. It holds no state: each test file keeps its own directories.
+// What the tests of daemon-standin.ts share: starting it as the rig runs it, on a port of its
+// own, and reading what it answered and logged; its claim and grant; and a planted label checkout.
+// It holds no state: each test file keeps its own directories.
 import { expect } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -164,13 +164,8 @@ export async function grant(
 /** A label checkout with the parts the stand-in reads: its plugin's `package.json`, which states
  *  its contract as a number, or, given `released` and `entries`, states none and leaves it to the
  *  checkout's frozen list and its count of entry fixtures (one file beside them is no entry); and a
- *  stub of the entry at the path the rig calls it by. The stub takes exactly
- *  the entry's interface for `plan-check` (exit 2 for a usage error), keeps the request it was
- *  given as `request-seen.json` beside itself, then: with `planted-no-answer` beside it, prints
- *  its PASS line and exits 0 with no answer file; with `planted-answer.json`, answers that; and
- *  otherwise fails as a run whose test did not pass: lines on stderr, the last of them
- *  `planted-failure.txt`'s, and exit 1. With `planted-feature-answers.json` beside it, the stub
- *  logs each request to `feature-requests.jsonl` and answers the feature reader instead
+ *  stub of the entry at the path the rig calls it by. With `planted-feature-answers.json` beside it,
+ *  the stub logs each request to `feature-requests.jsonl` and answers the feature reader
  *  (label-features.test.ts): a `plan-check` with the planted answer of the identical request, and
  *  a `launch` with the planted prompt, to which it adds the planted role's sentence where the
  *  request's workspace holds `.legion/roles/zqprobedrole.md` and the file's `roles` is true; a
@@ -240,24 +235,8 @@ export function plantLabel(
       "  else exit 2; fi",
       "  exit 0",
       "fi",
-      'if [ "$#" -ne 3 ] || [ "$1" != plan-check ]; then',
-      '  echo "usage: label-texts.sh plan-check <request> <answer>" >&2',
-      "  exit 2",
-      "fi",
-      'cp "$2" "$here/request-seen.json"',
-      'if [ -f "$here/planted-no-answer" ]; then',
-      '  echo "--- PASS: TestRigPlanCheck"',
-      "  exit 0",
-      "fi",
-      'if [ -f "$here/planted-answer.json" ]; then',
-      '  cp "$here/planted-answer.json" "$3"',
-      '  echo "--- PASS: TestRigPlanCheck"',
-      "  exit 0",
-      "fi",
-      'echo "=== RUN   TestRigPlanCheck" >&2',
-      'echo "--- FAIL: TestRigPlanCheck" >&2',
-      'cat "$here/planted-failure.txt" >&2',
-      "exit 1",
+      'echo "label-texts.sh stub: answers only with planted-feature-answers.json beside it" >&2',
+      "exit 2",
       "",
     ].join("\n"),
     { mode: 0o755 }

@@ -132,8 +132,8 @@ func growthBetween(first, later IssueFacts) Growth {
 // but the clock.
 //
 // The issue's own inputs are all of them: its opening and close, its merge, its role events, its
-// handoffs, its statuses, the start and end of each run of its steps of roles the deployment
-// defines, every observation of it and its ask turns. Two rules read another issue, and each
+// handoffs, its statuses, the start and end of each run of its steps of roles its plan defines,
+// every observation of it and its ask turns. Two rules read another issue, and each
 // takes only the inputs that rule reads, at or before the issue's own end, since every span of
 // the issue ends there:
 //

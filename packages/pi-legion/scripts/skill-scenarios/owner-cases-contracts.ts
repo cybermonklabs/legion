@@ -55,6 +55,11 @@ const ownerCaseName = (key: string, set: OwnerCasesSet) =>
  * moment is before the first deploy record, which names none: no record shows what production
  * served then, so its parser and schema come from the case's own commit.
  *
+ * `moment` is the case's moment as the stage computes it (catch-up-capture.ts caseMoment): 1 µs
+ * before the earliest act it scores was written. `served` is the apply in force then, so its window
+ * `[appliedAt, until)` holds the moment. A case of twelve, B2 or B3 names it; a case of split names
+ * none, since its turn is not staged and its act is not chosen.
+ *
  * `links` are the `blocked_by` links between two children of the owner's work that the turn made
  * itself, each `{child, blocker}` as the case list document names it (`child ← blocker`): the
  * ends of each become tasks of one plan, the one fact a case of split changes (split-world.ts),
@@ -68,6 +73,7 @@ export const OwnerCase = z
     plans: z.array(issueKey).min(1),
     kind: z.enum(OWNER_WALK_KINDS),
     set: z.enum(OWNER_CASES_SETS),
+    moment: instant.optional(),
     fact: nonEmpty.optional(),
     served: z
       .strictObject({
@@ -126,7 +132,7 @@ export const OwnerCases = z
 /** The rule of B3's roles and fact, which three readers hold a case to, each refusing in words of
  * its own: the stage, which reads a world of no set (rebuild-case.ts CaseWorld), a run's launcher
  * (owner-cases-run.ts rolesRefusal) and a run's record (OwnerCasesRun). A case of B3 changes one
- * fact, that its deployment defines roles beyond Legion's own, so it gives those roles and the fact
+ * fact, that its repository defines roles beyond Legion's own, so it gives those roles and the fact
  * that names them; a case of another set gives no role; and a world whose set is not known gives
  * the fact wherever it gives roles. It answers what of the two a case lacks, in that order, and
  * whether it gives roles its set refuses. */
@@ -283,13 +289,13 @@ export const OwnerCasesRun = z
       context.addIssue({
         code: "custom",
         path: ["roles"],
-        message: "a run of a case of b3 names the deployment's roles and the fact the case changed",
+        message: "a run of a case of b3 names the repository roles and the fact the case changed",
       });
     if (faults.refusedRoles)
       context.addIssue({
         code: "custom",
         path: ["roles"],
-        message: `a run of a case of ${run.set} names no role of the deployment`,
+        message: `a run of a case of ${run.set} names no repository role`,
       });
     if (
       run.set === "split"

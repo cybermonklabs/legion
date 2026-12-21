@@ -160,7 +160,7 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 	{
 		// Two roles the issues' plans define come after Legion's six, by name, whatever order they
 		// started in; a session that holds no role comes after every one that does.
-		name:     "a role the issue's plan defines",
+		name:     "a role the deployment defines", // Key in the captured base responses.
 		listener: &collaboratorsListener{},
 		publications: []collaboratorsParityPublication{
 			{collaboratorsParityAt(0, 30), []issueRoleHolder{{Role: "code-checker", Session: "ses-code-checker"}}},

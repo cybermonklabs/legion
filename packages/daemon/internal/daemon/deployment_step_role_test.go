@@ -104,7 +104,7 @@ func TestTheReleaseOfAPodAtStepArmsTheBackstopOfARoleOfThePlan(t *testing.T) {
 				}
 			}
 			runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", trees: st,
-				backstop: time.Hour, log: quietLogger(), now: time.Now}
+				backstop: time.Hour, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 			issue, err := runner.issue(ctx, key)
 			if err != nil {

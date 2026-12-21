@@ -104,6 +104,7 @@
             },
             "pluginContract": 46,
             "updateState": "none",
+            "lastTurnStart": "2126-09-22T09:14:00Z",
             "wake": {
               "kind": "plugin-refresh",
               "dueAt": "2126-09-22T09:17:56Z"
@@ -111,7 +112,7 @@
           },
           "handoffCommit": "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40",
           "pass": 1,
-          "rounds": 1
+          "rounds": 0
         }
       },
       "pullRequest": {
@@ -242,11 +243,11 @@
             }
           },
           "pass": 3,
-          "rounds": 2,
           "backwardMoves": {
             "reviewing-implementing": 1,
             "testing-implementing": 1
-          }
+          },
+          "rounds": 0
         },
         "planner": {
           "claim": {
@@ -403,7 +404,7 @@
             "leakCheckCause": "the shared public leak check could not be installed: GitHub answered the read of example-org/deployment at leak-check-v3 with HTTP 404: Not Found"
           },
           "pass": 1,
-          "rounds": 1
+          "rounds": 0
         }
       },
       "designGate": {
@@ -464,7 +465,7 @@
             }
           },
           "pass": 0,
-          "rounds": 1
+          "rounds": 0
         }
       },
       "designGate": {
@@ -785,10 +786,10 @@
           },
           "handoffCommit": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
           "pass": 2,
-          "rounds": 1,
           "backwardMoves": {
             "reviewing-implementing": 1
-          }
+          },
+          "rounds": 0
         },
         "reviewer": {
           "claim": {
@@ -810,7 +811,7 @@
             "updateState": "none"
           },
           "pass": 2,
-          "rounds": 1
+          "rounds": 0
         }
       },
       "pullRequest": {
@@ -1012,11 +1013,11 @@
   "pendingStatusWrites": [],
   "heldOutboxRows": [
     {
-      "id": 3,
+      "id": 4,
       "kind": "supervise",
       "issue": "LEGION-208",
       "waitedSeconds": 150,
-      "waitsOn": 2
+      "waitsOn": 3
     }
   ],
   "strandedClaims": [
@@ -1451,10 +1452,10 @@
     "worker_background_hours": 6,
     "pod_update_max_open_rounds": 6,
     "pod_update_rounds_per_minute": 2,
-    "review_round_cap": 4,
     "controller": "daemon",
     "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
+    "consumer_names": "fresh",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"
@@ -1491,7 +1492,8 @@
         ],
         "prompt_file": "/etc/legion/hooks/back-to-implementing.md"
       }
-    ]
+    ],
+    "review_round_cap": 3
   },
   "consumers": [
     {

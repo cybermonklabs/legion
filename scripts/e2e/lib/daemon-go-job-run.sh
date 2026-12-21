@@ -5,7 +5,10 @@ set -euo pipefail
 
 daemon_go_results() {
   local log=$1 names=$2 module=$3
-  jq -nr --argjson names "$names" --arg module "$module" '
+  # A step's names can pass the 128 KiB cap on one argument once written as JSON, so jq reads them
+  # from a file.
+  jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" '
+    $names[0] as $names |
     def package_name:
       if . == $module then "."
       elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
@@ -59,12 +62,31 @@ daemon_go_main() {
   export DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
   export BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
+  # The leak guard's push tests record with LEGION_PREPUSH_STRACE: the install-strace build that the
+  # client copied into the Job's input. It is set only once the copy has the digest the client read
+  # beside that build.
+  local strace
+  strace=$(jq -c '.prepush_strace // empty' "$config")
+  if [ -n "$strace" ]; then
+    gcloud storage cp "$(jq -r '.object + "#" + .generation' <<<"$strace")" "$scratch/bin/prepush-strace"
+    if ! printf '%s  %s\n' "$(jq -r '.sha256' <<<"$strace")" "$scratch/bin/prepush-strace" | sha256sum --check --status; then
+      echo "the prepush strace recorder is not the build of sha256 $(jq -r '.sha256' <<<"$strace") that the client read" >&2
+      return 3
+    fi
+    chmod 0555 "$scratch/bin/prepush-strace"
+    export LEGION_PREPUSH_STRACE="$scratch/bin/prepush-strace"
+  fi
   legion-testpg ensure
   local pg_bin pg_user rolsuper max_connections max_prepared_transactions
   pg_bin=$(pg_config --bindir)
   pg_user=$(id -un)
   psql -Xq -v ON_ERROR_STOP=1 -h "$LEGION_TESTPG_DIR/sockets" -p 5433 -U "$pg_user" -d postgres \
     -c 'ALTER ROLE legion_test SUPERUSER'
+  # CI's servers hold no vector in template1, so the Dispatch migration that creates it runs as the
+  # test login, which then owns it, and the store's vector tests read that owner. legion-testpg puts
+  # vector in template1 as the cluster's superuser, so this server drops that copy to match CI's.
+  psql -Xq -v ON_ERROR_STOP=1 -h "$LEGION_TESTPG_DIR/sockets" -p 5433 -U "$pg_user" -d template1 \
+    -c 'DROP EXTENSION vector'
   legion-testpg stop
   "$pg_bin/pg_ctl" --pgdata "$LEGION_TESTPG_DIR/data" --log "$LEGION_TESTPG_DIR/server.log" --wait --timeout 120 \
     --options "-p 5433 -k $LEGION_TESTPG_DIR/sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0" start
@@ -118,7 +140,7 @@ daemon_go_main() {
     [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
     # A test can print a framing byte itself; the shared process identity remains trusted.
     set +e
-    env -u OUTPUT -u INPUT -u CONFIG go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
+    env -u OUTPUT -u INPUT go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
     local -a statuses=("${PIPESTATUS[@]}")
     set -e
     [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }

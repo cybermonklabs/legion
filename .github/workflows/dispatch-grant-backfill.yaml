@@ -6,7 +6,11 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # Someone runs it on main, naming the oldest release to fill: each published legion-envoy-v*
 # release from that one to the newest that lacks dispatch-grant.json gets it, rendered at its own
 # commit.
-# why: .github/ci-notes/dispatch-grant-backfill.md#what-this-workflow-fills-and-why-a-person-runs-it
+# A release-envoy-listener.yaml run that started before its dispatch_grant job existed, or a
+# re-run of one, published its release without the document. A person runs this, since which
+# releases can be filled is a choice: main's renderer compiles only against a release whose
+# natsgrant exports Dispatch and Permissions as main's does, and a release whose render fails
+# names itself and puts nothing on any release.
 on:
   workflow_dispatch:
     inputs:
@@ -20,22 +24,25 @@ on:
         required: false
         default: ""
 
-# why: .github/ci-notes/dispatch-grant-backfill.md#why-one-run-at-a-time
+# One run at a time, never cancelled: two runs at once would list the same releases, and each
+# would put its document on them.
 concurrency:
   group: dispatch-grant-backfill
   cancel-in-progress: false
 
 # Every job declares its own permissions: render holds no write scope and ends in the tripwire, and
-# upload, which holds contents: write, runs no dependency code.
-# why: .github/ci-notes/dispatch-grant-backfill.md#why-the-workflow-level-permissions-are-empty-and-the-two-kinds-of-job
+# upload, which holds contents: write, runs no dependency code. check-release-credentials.sh holds
+# this shape as it holds the release workflows'.
 permissions: {}
 
 env:
-  # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
+  # `|` falls through to direct after any error, where `,` does only after a 404 or a 410, and
+  # go.sum still checks what direct serves.
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # why: .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main
+  # Decides main for the jobs below: an expression compares strings ignoring case, so
+  # github.ref == 'refs/heads/main' also holds on a branch named Main.
   ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -48,9 +55,8 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
           echo "main=$main" >> "$GITHUB_OUTPUT"
 
-  # Renders the document of each release that lacks it, at the release's own commit, and hands the
-  # documents over.
-  # why: .github/ci-notes/dispatch-grant-backfill.md#what-render-renders-and-why-each-release-at-its-own-commit
+  # Renders the document of each release that lacks it, at the release's own commit, so it says
+  # what that release's code grants, and hands the documents over.
   render:
     needs: ref
     if: needs.ref.outputs.main == 'true'
@@ -66,7 +72,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # First, before setup-go: no dependency code has run when the releases are read.
-      # why: .github/ci-notes/dispatch-grant-backfill.md#which-releases-render-lists-and-its-bound
       - name: List the releases that lack the document
         id: list
         env:
@@ -148,8 +153,8 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   # Checks what render handed over, then puts each document on its release, never over another; it
-  # leaves each release's SHA256SUMS as it is.
-  # why: .github/ci-notes/dispatch-grant-backfill.md#what-upload-checks-and-writes
+  # leaves each release's SHA256SUMS as it is, since a consumer may have pinned the sums the
+  # release was published with.
   upload:
     needs: [ref, render]
     if: >-

@@ -38,16 +38,15 @@ type launcherCredentials struct {
 }
 
 // credentialRetry is how long after a launcher Secret's read, or a binding of a pod's launcher
-// Secrets at a hello, failed a hello needing it is refused without another (heldOffCalls). A
-// launcher says hello again a second after a refusal, so a Secret the API does not serve costs one
-// read in ten hellos.
+// Secrets at a hello, failed a hello needing it is refused without another (heldOffCalls).
+// Repeated hellos during that interval do not start another call.
 const credentialRetry = 10 * time.Second
 
 // heldOffCalls are calls a hello needs, single-flight, each outliving the hello that began it: the
 // reads of a Sandbox's launcher Secrets (launcherCredential) and the bindings of its pods at a hello
 // (bindAtHello). A hello waits for the call it began or joined until its context ends and is then
-// refused, so the launcher's next hello, a second later, joins the same call or finds what it
-// left, never starting another. Each call is held under a key, and a key whose last call failed is
+// refused, so the launcher's next hello joins the same call or finds what it left, never starting
+// another. Each call is held under a key, and a key whose last call failed is
 // refused without a call until credentialRetry has passed, so launchers whose calls fail cost one
 // call each credentialRetry however often they say hello. A call that declined to act
 // (errDeclined) failed at nothing, and changes no hold-off.
@@ -348,10 +347,9 @@ func bindable(s *sandbox, pod *corev1.Pod) bool {
 // launch turn: a launcher's hellos join the flight its first began, and each flight checks its own
 // hello's token against the role's Secret before it writes anything (bindCurrentPod), so no hello
 // joins a flight another role's or token's check began. Flights of one pod run one at a time under
-// its launch turn: the first writes every Secret of the pod not yet bound to it, one that overlaps
-// it finds the turn held and is declined, and that launcher's next hello, a second later, finds
-// the pod bound. A binding that failed holds the pod off for credentialRetry, whatever role or
-// token says hello next.
+// its launch turn: the first writes every Secret of the pod not yet bound to it; one that overlaps
+// finds the turn held and is declined, and a later hello can find the pod bound. A binding that
+// failed holds the pod off for credentialRetry, whatever role or token says hello next.
 func (r *Runtime) bindAtHello(ctx context.Context, s *sandbox, pod *corev1.Pod, role claim.Role, hash [sha256.Size]byte) error {
 	if !bindable(s, pod) {
 		return errNotBindable

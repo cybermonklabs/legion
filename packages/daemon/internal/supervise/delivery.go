@@ -164,9 +164,9 @@ type Delivery struct {
 	// transition raised on the role's phases row when that entry handed this role work, which
 	// stands on the row beside the task itself. It is what tells one phase entry from the next
 	// within a run, so a turn that outlived its phase cannot complete the phase's next entry
-	// (intake.EntryFence). Zero for a task of no entry, including a level-entry resume; its start
-	// row uses the existing entry as a fence. The promotion's resume of a mid-phase worker carries
-	// the entry it raised (workflow.Engine.StartPromotedWorker).
+	// (rule 8 of the workflow core's report). Zero for a task of no entry, including a
+	// level-entry resume; its start row uses the existing entry as a fence. The promotion's resume
+	// of a mid-phase worker carries the entry it raised (workflow.Engine.StartPromotedWorker).
 	Entry int64
 	// Role is the role of the step this task is of where that is a role other than the claim's own
 	// (Claim.Role), from the request that queued it (RequestDeliver.Role), and "" for a task of the
@@ -364,14 +364,14 @@ type Delivery struct {
 	// (dispatch://INFRA-956/artifact/cause-evidence-md), so no provider text reaches a prompt.
 	// Empty for a task no provider error has taken back.
 	ProviderErrorNote string
-	// RoundNamed is the typed fact that Task ends with the daemon's two sentences of a reviewer's
-	// review round (reviewround.Sentences), from the start that queued it (RequestDeliver.RoundNamed):
+	// RoundNamed is the typed fact that Task ends with the daemon's sentence of a reviewer's
+	// review round (reviewround.RoundSentence), from the start that queued it (RequestDeliver.RoundNamed):
 	// the start row's own mark (record.SuperviseRequest.RoundNamed), or the round the start
 	// executor names on a reviewer's start queued for news alone (the daemon's newsForStart). The
-	// send of a task that carries news keeps the two last, after the news (the daemon's
-	// renderNews). message reads it: a task of the reviewer without it, which a start row of the
-	// release before this one, an operator or a delivery the release before stored can be, is sent
-	// with the daemon's sentences naming no commit and no entry at its end.
+	// send of a task that carries news keeps it last, after the news (the daemon's renderNews).
+	// message reads it: a task of the reviewer without it, which a start row of the release before
+	// this one, an operator or a delivery the release before stored can be, is sent with the
+	// daemon's sentence naming no commit at its end.
 	RoundNamed bool
 	// Agent is the agent of the step the start that queued this task is a run of
 	// (RequestDeliver.Agent, record.SuperviseRequest.Agent): the identity a workflow start names its
@@ -611,24 +611,23 @@ type sentences struct{ abandoned, ended bool }
 // since there is no task to continue (abandonedTask); the record's sentence does not, because it
 // is the text.
 //
-// A task of the reviewer ends with the daemon's two sentences of its review round, the last two
-// of each task the reviewer is sent (reviewround.Sentences), and this is the one place each
-// prompt of a delivery is composed, so it is where the rule holds for every task, whatever queued
-// it. A task that says it ends with them (RoundNamed), as each task the workflow queues for the
-// reviewer does (workflow's queuedRow) and each the start executor names on a reviewer's start
-// queued for news alone (the daemon's newsForStart), is sent as it stands. A task of the reviewer
-// that does not say so is given them at its end, naming no commit and no entry: a start row or a
-// delivery the release before this one stored, whose text can end with words of the same shape
-// that no review recorded, or a task an operator wrote. Its reviewer reads the whole change and
-// keeps the entry of its round. It is the fact and never the task's text that tells the two
-// apart, since two such texts can be the same word for word. The relaunch's record is no task,
-// and gets no such sentences.
+// A task of the reviewer ends with the daemon's sentence of its review round, the last of each
+// task the reviewer is sent (reviewround.RoundSentence), and this is the one place each prompt of a
+// delivery is composed, so it is where the rule holds for every task, whatever queued it. A task
+// that says it ends with it (RoundNamed), as each task the workflow queues for the reviewer does
+// (workflow's queuedRow) and each the start executor names on a reviewer's start queued for news
+// alone (the daemon's newsForStart), is sent as it stands. A task of the reviewer that does not
+// say so is given it at its end, naming no commit: a start row or a delivery the release before
+// this one stored, whose text can end with words of the same shape that no review recorded, or a
+// task an operator wrote. Its reviewer reads the whole change. It is the fact and never the task's
+// text that tells the two apart, since two such texts can be the same word for word. The
+// relaunch's record is no task, and gets no such sentence.
 //
 // Each prompt to a review role — the reviewer, or a role of type review the claim's issue's plan
 // defines (Machine.reviewsRecordedHead), the roles whose launch records a
 // head — names the recorded head its process was launched at (Claim.ReviewLaunchHead, the commit
 // LEGION_REVIEW_HEAD names and the optional `legion review-read` helper reads), where that is a
-// full commit ID: a reviewer's task names it just before its two closing sentences, which
+// full commit ID: a reviewer's task names it just before its closing sentence, which
 // reviewround.Split finds, another task at its end, and the relaunch's record after its sentence,
 // so the process a head move started knows the head it reviews.
 //
@@ -642,15 +641,15 @@ func (d Delivery) message(c Claim) (string, sentences) {
 		text, carried.ended = RelaunchSentence(c.EndedWork), true
 	}
 	if c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
-		text += reviewround.Sentences("", 0)
+		text += reviewround.RoundSentence("")
 	}
 	if reviewround.IsHead(c.ReviewLaunchHead) {
 		recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
 		if relaunch {
 			text += recorded
 		} else {
-			body, footer, _ := reviewround.Split(text)
-			text = body + recorded + footer
+			body, round, _ := reviewround.Split(text)
+			text = body + recorded + round
 		}
 	}
 	again := !relaunch && c.sentAgain(d)
@@ -1517,9 +1516,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	// The roles of an issue can share a working copy, so a phase task that adopts its task's
 	// working copy waits while another claim of the issue is in a turn there, other than an
-	// architect's, or sending there, while a claim of the issue that may work there, or this claim
-	// in any copy, reports background work running, or while this claim's own agent says it is in a
-	// turn (adoptionHeld).
+	// architect's, or sending there, while another claim of the issue whose jobs may run there
+	// reports background work running, or while this claim's own agent says it is in a turn
+	// (adoptionHeld). This claim's own background work holds nothing of its own task. Beside these,
+	// one send at a time adopts or starts a working copy of one clone (startSend,
+	// Deps.TakeAdoption), whose lock jj holds through each walk of a tree.
 	//
 	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
 	// held the same way, whatever adopts answers: the start moves that working copy too, and
@@ -2549,6 +2550,23 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	d := *m.claim.Pending
 	token, generation, role, loc := m.claim.Token, m.claim.Generation, m.claim.Role, m.claim.Locator
 	adopting, starting := m.adopts(d, commits), d.StartAt.owed()
+	// One send at a time adopts a working copy of one clone or starts one at the branch
+	// (Deps.TakeAdoption): each walks a tree under one lock of that clone, which is the issue's on a
+	// pod runtime and the repository's on the tmux runtime. A send another claim's adoption holds is
+	// not started; the task waits, unsent and charged nothing, for that adoption's end, which wakes
+	// it (Deps.ReleaseAdoption), or for the next sweep.
+	adoption := AdoptionCopy{Issue: m.claim.Issue, Branch: d.BranchOf(m.claim.Issue), Claim: token}
+	if repo := m.claim.WorkingRepository; repo != nil {
+		adoption.Repository = repo.StringOrEmpty()
+	}
+	took := adopting || starting
+	if took {
+		if holder, taken := m.takeAdoption(adoption); !taken {
+			m.log.Info("supervise: another claim is adopting a working copy of the same clone; the task waits for that adoption's end rather than adopt beside it",
+				"delivery", d.ID, "issue", adoption.Issue, "branch", adoption.Branch, "adopting", holder)
+			return nil
+		}
+	}
 	// The claim the hooks of the issue's mark are asked with (Deps.BranchStarted), taken here under
 	// the lock as the rest is; only a task that starts the working copy asks them.
 	var holder Claim
@@ -2597,6 +2615,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 		}
 		if err == nil && adopting {
 			err = m.adopt(working, role, loc, &d)
+		}
+		if took {
+			m.releaseAdoption(adoption)
 		}
 		if err == nil && m.answeredBeforePrompt(send) {
 			err = errSendAnswered
@@ -2704,7 +2725,7 @@ func (m *Machine) roleEntry() int64 {
 
 // roleCommits is whether the claim's role commits to its issue's shared working copy in its phase
 // (Deps.RoleCommits, plan.RoleCommits.InPhase): by the definition of the role the issue's plan in
-// force gives it, else the deployment's or Legion's. It is read once for the launch the claim
+// force gives it, else Legion's. It is read once for the launch the claim
 // names (Claim.Generation) and the phase entry of its pending task (roleEntry), and kept for them
 // (Machine.committing): the launch that starts a process keeps the answer its spec carries
 // (runtime.SpawnSpec.PhaseCommits), or reads it as it builds the spec where the builder gave none
@@ -2766,6 +2787,25 @@ func (m *Machine) issueInTurn(adoption AdoptionCopy) (claim.Token, bool) {
 		return "", false
 	}
 	return m.deps.IssueInTurn(adoption)
+}
+
+// takeAdoption takes the issue's one running adoption for this claim's send, or names the other
+// claim whose send holds it (Deps.TakeAdoption). With no hook, or a claim of no issue, every
+// adoption is taken.
+func (m *Machine) takeAdoption(adoption AdoptionCopy) (claim.Token, bool) {
+	if m.deps.TakeAdoption == nil || adoption.Issue == "" {
+		return "", true
+	}
+	return m.deps.TakeAdoption(adoption)
+}
+
+// releaseAdoption gives back what takeAdoption took (Deps.ReleaseAdoption). The send's goroutine
+// calls it once its start and its adoption are over, whatever they answered, before its prompt.
+func (m *Machine) releaseAdoption(adoption AdoptionCopy) {
+	if m.deps.ReleaseAdoption == nil || adoption.Issue == "" {
+		return
+	}
+	m.deps.ReleaseAdoption(adoption)
 }
 
 // adopt hands the working copy the role's App identity before the phase task d reaches the agent,

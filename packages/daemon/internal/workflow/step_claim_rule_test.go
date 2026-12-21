@@ -122,21 +122,23 @@ func TestAStoredRunKeepsItsClaimWhenThePlanAndReportsNameOthers(t *testing.T) {
 	})
 }
 
-// A role's canonical name is reserved for Legion's roles, not the roles present in this plan. Both
-// tasks must start independently, and tester:k keeps its logical name without taking the
-// implementer's canonical claim. Control: dropping the reservations starts the tester on the
-// implementer's claim, while restoring the broad spelling rule breaks arbitrary-name cases above.
-func TestARetainedConfiguredRoleNameStartsOnItsStepsOwnClaim(t *testing.T) {
+func TestOnlyBuiltInRoleNamesAreReservedForAnIssue(t *testing.T) {
 	t.Parallel()
-	for _, reserved := range []claim.Role{claim.RoleImplementer} {
-		t.Run(string(reserved), func(t *testing.T) {
+	for _, tc := range []struct {
+		retained claim.Agent
+		want     claim.Agent
+	}{
+		{retained: "implementer", want: "tester"},
+		{retained: "checker", want: "checker"},
+	} {
+		t.Run(string(tc.retained), func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"tester:k"}, agents: []claim.Agent{claim.Agent(reserved)}, state: record.TaskWaiting},
+				planTask{id: "a", steps: []string{"tester:k"}, agents: []claim.Agent{tc.retained}, state: record.TaskWaiting},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskWaiting},
 				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 
@@ -149,9 +151,8 @@ func TestARetainedConfiguredRoleNameStartsOnItsStepsOwnClaim(t *testing.T) {
 			}
 			tester := startClaim(t, root.Key, testerStarts[0])
 			worker := startClaim(t, root.Key, workStarts[0])
-			if tester != agentClaim(t, root.Key, "tester") || tester == agentClaim(t, root.Key, claim.Agent(reserved)) || tester == worker {
-				t.Fatalf("tester/implementer claims = %s/%s; want the tester's own claim and distinct roles, never %s",
-					tester, worker, reserved)
+			if want := agentClaim(t, root.Key, tc.want); tester != want || tester == worker {
+				t.Fatalf("tester/implementer claims = %s/%s; want tester on %s and a separate implementer claim", tester, worker, want)
 			}
 			tasks := tasksOf(t, pool, engine, root.Key)
 			assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitNone)

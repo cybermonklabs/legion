@@ -104,6 +104,66 @@ func TestRigLaunch(t *testing.T) {
 		}
 	})
 
+	// An owner's launch gives the owner the card the head daemon's notice gives it: the launch's
+	// publish names the same source and source session as the same notice published by the
+	// daemon's own publisher (notify.HTTPPublisher), the row's control, none of either, so the
+	// two cards agree under any rule of envoy-client's that reads those two fields.
+	t.Run("the owner card's publish names the source and source session the daemon's does", func(t *testing.T) {
+		t.Parallel()
+		launchAt, daemonAt := newLaunchListener(t), newLaunchListener(t)
+		rigLaunch(t, rigOwnLaunch(t, launchAt.URL))
+		launched := launchAt.publishes()
+		if len(launched) != 1 {
+			t.Fatalf("the listener received %+v, want the one publish of the launch's notice", launched)
+		}
+		sent := launched[0]
+		// The default transport, which TestMain's testtransport.Install keeps open while the
+		// listeners of the parallel subtests close beside this publish.
+		if _, err := notify.New(daemonAt.URL, "").PublishKept(context.Background(), sent.Topic, sent.Message,
+			json.RawMessage(sent.Payload), sent.Key); err != nil {
+			t.Fatalf("publish the launch's notice with the daemon's publisher: %v", err)
+		}
+		daemons := daemonAt.publishes()
+		if len(daemons) != 1 {
+			t.Fatalf("the daemon's listener received %+v, want one publish", daemons)
+		}
+		if sent.Source != daemons[0].Source || sent.SourceSession != daemons[0].SourceSession || sent.Source != "" || sent.SourceSession != "" {
+			t.Errorf("the launch's publish names source %q and source session %q, want the daemon's, %q and %q, both empty",
+				sent.Source, sent.SourceSession, daemons[0].Source, daemons[0].SourceSession)
+		}
+	})
+
+	// A launch told to skip the publish (rigLaunchComposing's skipPublish, which the environment's
+	// RIG_TEXTS_SKIP_PUBLISH sets) composes and records the notice in the answer, as the default
+	// does, but sends the listener nothing: the rig publishes it later, once the owner's session
+	// holds its role, so the card reaches the owner live with no kept_at (rig.sh's
+	// owner_cases_session). The control: the same request with skipPublish false publishes it.
+	t.Run("a launch told to skip the publish records the notice but sends nothing", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name  string
+			skip  bool
+			sends int
+		}{{"skipPublish", true, 0}, {"control: it publishes", false, 1}} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				listener := newLaunchListener(t)
+				got := rigLaunchComposing(t, rigOwnLaunch(t, listener.URL), tc.skip)
+				token, err := claim.NewToken("rig", "RIG-1", claim.RoleArchitect)
+				if err != nil {
+					t.Fatal(err)
+				}
+				topic := notify.RoleTopicPrefix + string(token)
+				if len(got.Published) != 1 || got.Published[0].Topic != topic || got.Published[0].Key != record.OutboxKey(17) {
+					t.Errorf("the answer records %+v, want one publish on %s under row 17's key whether or not it was sent", got.Published, topic)
+				}
+				if published := listener.publishes(); len(published) != tc.sends {
+					t.Errorf("the listener received %+v, want %d publish(es)", published, tc.sends)
+				}
+			})
+		}
+	})
+
 	t.Run("a controller's launch", func(t *testing.T) {
 		t.Parallel()
 		listener := newLaunchListener(t)
@@ -489,14 +549,37 @@ func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 //   - the claim's gh files (ghconfig.WriteBundle, under runtime.GHConfigDir), its launch secret's
 //     file, and the pane's variables (tmux.PaneVariables), with the rig's boot token file and the
 //     PATH workerbin.Path makes;
-//   - each notice published to the claim's role topic as its outbox executor publishes it, using
-//     the row's role-specific payload and key: an architect's notice as the notice executor
-//     publishes it, under the rig's own source session (rigLaunchSession), and a controller's as
-//     outbox.controllerNotice publishes it, marked (markedNotice) and naming no source session,
-//     since a controller reads a daemon's notice back by its key only when the notice names no
-//     source session (pi-envoy's controllerInbound). The rig asks the listener to keep the notice
-//     because the launch comes after the publish.
+//   - each notice composed into the answer's Published and, unless the launch is told to skip the
+//     publish, published to the claim's role topic as its outbox executor publishes it, using the
+//     row's role-specific payload and key: an architect's notice as the notice executor publishes
+//     it, and a controller's as outbox.controllerNotice publishes it, marked (markedNotice).
+//     Neither names a source session, as the daemon's publish names none (notify.HTTPPublisher):
+//     the owner's card then names the sender `agent` and offers no reply hint, as the daemon's
+//     does, and a controller reads a daemon's notice back by its key only when the notice names no
+//     source session (pi-envoy's controllerInbound). The default publish asks the listener to keep
+//     the notice (keep: true), because the launch comes before the session holds its role: the
+//     listener keeps a role publish that names no source session (rig.sh's start_listener,
+//     ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1) and hands it to the role's next holder with a
+//     kept_at, where the daemon publishes only to a session that already holds the role
+//     (deliverNotice, controllerNotice) and its card carries none. So a launch told to skip the
+//     publish (RIG_TEXTS_SKIP_PUBLISH=1, rigSkipPublishVar) composes and records the notice but
+//     sends nothing, leaving the rig to publish it once the session holds its role, as an
+//     owner-cases run does (rig.sh's owner_cases_session), so the owner's card reaches it live with
+//     no kept_at, as a head daemon's catch-up does.
 func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
+	t.Helper()
+	return rigLaunchComposing(t, req, os.Getenv(rigSkipPublishVar) == "1")
+}
+
+// rigSkipPublishVar, set to "1", tells the label's launch to compose and record its notices
+// without publishing them, so the rig publishes them itself once the session holds its role
+// (rig.sh's owner_cases_session). Unset, the launch publishes each notice kept, as a controller's
+// and an owner-walk's launch needs.
+const rigSkipPublishVar = "RIG_TEXTS_SKIP_PUBLISH"
+
+// rigLaunchComposing is rigLaunch with skipPublish given rather than read from the environment, so
+// a test can set it without t.Setenv under this parallel test.
+func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) rigLaunchAnswer {
 	t.Helper()
 	ctx := context.Background()
 	project, err := claim.ProjectToken(req.Project)
@@ -611,11 +694,10 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 			t.Fatalf("notice row %d: %v", queued.Row, err)
 		}
 		var (
-			kind          record.NoticeKind
-			published     any
-			key           string
-			sourceSession = rigLaunchSession
-			retained      json.RawMessage
+			kind      record.NoticeKind
+			published any
+			key       string
+			retained  json.RawMessage
 		)
 		switch notice := decoded.(type) {
 		case record.Notice:
@@ -632,7 +714,7 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 			if err != nil {
 				t.Fatalf("encode notice row %d: %v", queued.Row, err)
 			}
-			kind, published, sourceSession, retained = notice.Kind, marked, "", encoded
+			kind, published, retained = notice.Kind, marked, encoded
 		default:
 			t.Fatalf("notice row %d holds an unexpected payload type %T", queued.Row, decoded)
 		}
@@ -640,8 +722,10 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 			t.Fatalf("notice row %d holds %+v, want a notice of kind %s", queued.Row, decoded, queued.Kind)
 		}
 		topic, message := notify.RoleTopicPrefix+string(token), noticeSummary(kind, queued.Issue)
-		if err := rigPublishKept(ctx, req.EnvoyURL, envoyToken, topic, message, published, key, sourceSession); err != nil {
-			t.Fatalf("publish notice row %d: %v", queued.Row, err)
+		if !skipPublish {
+			if err := rigPublishKept(ctx, req.EnvoyURL, envoyToken, topic, message, published, key, ""); err != nil {
+				t.Fatalf("publish notice row %d: %v", queued.Row, err)
+			}
 		}
 		publish := rigLaunchPublish{Topic: topic, Message: message, Key: key}
 		if retained != nil {
@@ -652,22 +736,19 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 	return answer
 }
 
-// rigLaunchSession is the session the rig's launch publishes an architect's notices as. The
-// listener keeps a copy for a role nobody holds yet only for a publish that names its source
-// session, since the dead letter of a copy that expires goes to that session alone (#5412,
-// packages/envoy/listenerwire PublishRequest). The daemon's own kept role messages name none and
-// wait for a holder instead (publishKeptToRole), which a rig whose notice must already be waiting
-// when the owner's session starts cannot do: the owner is launched after this publish. A
-// controller's notice names none, as the daemon's does, because a controller reads a notice back
-// as the daemon's only when it names no source session, and takes one that names a session as
-// that session's message: the rig's listener keeps it all the same (rig.sh's start_listener,
+// rigLaunchSession is the source session the e2e first-message proofs publish their kept role
+// messages as (first_message_*_live_test.go). Their listener keeps a copy for a role nobody holds
+// yet only for a publish that names its source session, since the dead letter of a copy that
+// expires goes to that session alone (#5412, packages/envoy/listenerwire PublishRequest). The
+// rig's launch names none (rigLaunch), as the daemon's publish does, and the rig's own listener
+// keeps such a publish all the same (rig.sh's start_listener,
 // ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1).
 const rigLaunchSession = "rig-launch"
 
-// rigPublishKept publishes one notice to a role's topic with keep and handoff: false, as
-// notify.HTTPPublisher does, under sourceSession (rigLaunchSession, or none for a controller's
-// notice). 200 and 202 are both taken: the first is a live holder's, the second the listener's
-// keep for the holder to come.
+// rigPublishKept publishes one notice to a role's topic with keep and handoff: false, under
+// sourceSession: "" for the rig's launch, which names none as notify.HTTPPublisher does, and
+// rigLaunchSession for an e2e proof's. 200 and 202 are both taken: the first is a live holder's,
+// the second the listener's keep for the holder to come.
 func rigPublishKept(ctx context.Context, envoyURL, envoyToken, topic, message string, payload any, key, sourceSession string) error {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -712,8 +793,8 @@ type launchListener struct {
 }
 
 // launchListenerPublish is one publish a launchListener was given: its topic, whether it asked to
-// be kept, whether its body carried "handoff": false (OptedOut), its Authorization header and the
-// source session it named.
+// be kept, whether its body carried "handoff": false (OptedOut), its Authorization header, and the
+// source and the source session it named.
 type launchListenerPublish struct {
 	Topic         string
 	Keep          bool
@@ -722,6 +803,7 @@ type launchListenerPublish struct {
 	Message       string
 	Key           string
 	Payload       string
+	Source        string
 	SourceSession string
 }
 
@@ -741,7 +823,7 @@ func newLaunchListener(t *testing.T) *launchListener {
 		l.mu.Lock()
 		l.seen = append(l.seen, launchListenerPublish{Topic: body.Topic, Keep: body.Keep != nil && *body.Keep,
 			OptedOut: body.Handoff != nil && !*body.Handoff, Bearer: r.Header.Get("Authorization"),
-			Message: body.Message, Key: body.DedupeKey, Payload: payload, SourceSession: body.SourceSession})
+			Message: body.Message, Key: body.DedupeKey, Payload: payload, Source: body.Source, SourceSession: body.SourceSession})
 		l.mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)
 	}))

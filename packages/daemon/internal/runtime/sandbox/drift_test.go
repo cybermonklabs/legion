@@ -31,10 +31,11 @@ import (
 // the wait, a test that reads a write from the tracker can ask PodDrift about the Sandbox before
 // that write (TestAKeptPodRecordsAndTellsTheManifestItsReconnectedLauncherWasServed). The wait
 // compares the two decoded objects and not their resourceVersions, because a write to the fake
-// does not move the resourceVersion: "the fake tracker keeps whatever version an object carries"
-// (controller_test.go, setResourceVersion), and "the fake's tracker leaves the version alone"
-// (lifecycle_test.go, versionedTracker). Stores that already hold the trackers' objects give the
-// answer they gave before this wait.
+// does not always move the resourceVersion: the rig moves a Sandbox's on a patch that changes it
+// (generationTracker), but "the fake tracker keeps whatever version an object carries"
+// (controller_test.go, setResourceVersion) for a pod and for an object a test writes to the
+// tracker itself. Stores that already hold the trackers' objects give the answer they gave before
+// this wait.
 func driftOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) []string {
 	t.Helper()
 	drifted := driftReasonsOf(t, g, r, loc)

@@ -220,8 +220,8 @@ func TestAFigureTheRowMissesFailsOnlyItsTimedTwin(t *testing.T) {
 // The generic plan's EXECUTE takes each argument as a literal of the type the statement is
 // prepared with, so the generic plan is read for the values the plan for its values binds: a quote
 // in a string is doubled, an array keeps its order and may be empty, a time keeps its
-// microseconds, in UTC, and a time that is nil is null of the type a time takes. A value of any
-// other type is refused rather than written as a guess.
+// microseconds, in UTC, a time that is nil is null of the type a time takes, and an int64 is a
+// bigint. A value of any other type, an int among them, is refused rather than written as a guess.
 func TestTheGenericPlanBindsTheArgumentsAsLiterals(t *testing.T) {
 	at := time.Date(2026, 12, 29, 1, 2, 3, 456789000, time.FixedZone("", 3600))
 	for _, want := range []struct {
@@ -238,6 +238,8 @@ func TestTheGenericPlanBindsTheArgumentsAsLiterals(t *testing.T) {
 		{false, "boolean", `false`},
 		{[]int16{0, 3}, "smallint[]", `array[0, 3]::smallint[]`},
 		{[]int16{}, "smallint[]", `array[]::smallint[]`},
+		{int64(-7), "bigint", `-7::bigint`},
+		{int64(6586), "bigint", `6586::bigint`},
 	} {
 		parameter, value, err := sqlLiteral(want.argument)
 		if err != nil || parameter != want.parameter || value != want.value {

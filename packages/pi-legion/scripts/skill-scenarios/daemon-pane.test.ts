@@ -308,13 +308,7 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
-// daemon-pane.go restates daemon functions it composes a prompt with: the sentence of the roles a
-// step of an owner's plan may name, the sentence of its models and the sentence of its production
-// check, its rule of an owner's launch, its read and its copy of the plan guidance file, and its
-// join of a prompt. daemon-pane_test.go holds each to the daemon's own in this checkout's module,
-// and holds the models sentence to architects' addressing alone, after the roles sentence,
-// compiled once with the program inside it. A test binary exits 0 on a -test.run that selects no
-// test, so the row reads each test's own PASS line.
+// A test binary exits 0 when -test.run selects nothing, so require each test's own PASS line.
 test.skipIf(skip)(
   "holds the rig's restatements of the daemon to the daemon's own functions in this checkout",
   () => {

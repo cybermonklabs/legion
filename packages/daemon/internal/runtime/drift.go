@@ -22,7 +22,9 @@ type DriftKind string
 // and launcher leave a workspace read's merged heads out where the issue's record names a merged
 // head (internal/daemon's repositoryDrift and mergedHeadsDrift). The exchange identity is two kinds:
 // the drift under which a launch into the pod is refused until a round replaces it, and every
-// other drift of it.
+// other drift of it. A GitHub owner a pod lacks is two kinds too: one the pod's slot's App reaches
+// although the pod was made under the narrowed-github-credentials window, whose gh volumes held
+// only the task's owners, and every other owner the daemon newly serves.
 const (
 	DriftImage                  DriftKind = "image"
 	DriftResources              DriftKind = "resources"
@@ -42,6 +44,7 @@ const (
 	DriftGhOwner                DriftKind = "gh_owner"
 	DriftGhRepositoryDir        DriftKind = "gh_repository_dir"
 	DriftGhNoPairs              DriftKind = "gh_no_pairs"
+	DriftGhNarrowedOwner        DriftKind = "gh_narrowed_owner"
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
 	DriftMergedHeads            DriftKind = "merged_heads"
@@ -118,12 +121,16 @@ var driftDeclarations = []DriftDeclaration{
 		"which the kubelet refreshes in place, and a directory the pod holds that the daemon no longer " +
 		"serves costs nothing."},
 	{Kind: DriftGhRepositoryDir, Reason: "A repository directory in the gh volume is the layout from before " +
-		"contract 152 (version.go's entry 152): its token reaches that one repository where an owner's " +
-		"directory reaches every repository of the installation, so the pod's pushes to the rest fail."},
+		"contract 152; the current layout uses installation-wide owner directories."},
 	{Kind: DriftGhNoPairs, Reason: "A gh Secret projection with no pairs file is the layout from before " +
 		"contract 152 (version.go's entry 152): its wrappers answer a moved repository with the old " +
 		"owner's token, a push GitHub refuses, and the deployment repository records pods with no " +
 		"renames file whose pushes failed with 403."},
+	{Kind: DriftGhNarrowedOwner, Reason: "A pod made from the narrowed-github-credentials entry up to the " +
+		"installation-wide-github-credentials entry projects a gh directory only for each owner of its task's " +
+		"repositories, and the projection is fixed for the pod's life: a role whose App now reaches another " +
+		"owner holds no token for it, so its reads and pushes of that owner's repositories fail until the " +
+		"pod is replaced."},
 	{Kind: DriftFloor, Reason: "A pod made by a daemon below the floor runs a launcher, a shim, a " +
 		"workspace-init, a gh wrapper or an Oh My Pi this daemon can no longer serve."},
 	{Kind: DriftRepository, Reason: "A pod clones the repository it was built from into the issue's " +

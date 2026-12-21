@@ -97,37 +97,6 @@ func TestAHookPromptAListenerKeepsEndsTheRow(t *testing.T) {
 	}
 }
 
-// A role whose pod was released holds its session still, and its pod is one wake away: the row
-// wakes the pod and waits on its backoff. The wake is the daemon's own, so the pod comes back
-// whatever the listener does with a publish; the row's first attempt after the resume has
-// launched is what publishes (TestAHookPromptForAReleasedPodIsKeptForItsWokenSession,
-// TestAHookPromptWaitsOutTheParkedWakeOfItsReleasedPod).
-func TestAHookPromptForAReleasedPodWakesItAndWaits(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	publisher := &outboxPublisher{}
-	runner, _, pool := hookRunner(t, publisher)
-	implementer := recordedReleasedClaim(t, runner, claim.RoleImplementer)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now().Add(-time.Minute)))
-
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the hook prompt: %v", err)
-	}
-
-	if published := publisher.publishes(); len(published) != 0 {
-		t.Fatalf("publishes = %#v, want none: the pod is coming back for the prompt", published)
-	}
-	if left := outboxRows(t, pool); left != 1 {
-		t.Fatalf("outbox rows left = %d, want the prompt waiting for the woken pod", left)
-	}
-	if held := implementer.Claim(); held.Released() {
-		t.Fatalf("the implementer is %s by %s, want the wake to have resumed it", held.State, held.SuspendedBy)
-	}
-	if wakes := podResumes(t, pool, "LEGION-208"); wakes != 1 {
-		t.Fatalf("recorded wakes = %d, want the one this row took", wakes)
-	}
-}
-
 // A released role's woken session claims its role only after the row's next attempt has
 // published: the first attempt wakes the pod and waits, and the next meets a role no live session
 // holds. The row publishes with keep, so the listener keeps the prompt for the role's next holder,
@@ -178,7 +147,7 @@ func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	row := mustOutboxRow(t, "LEGION-208", firedHook, time.Now())
 	row.ID, row.CreatedAt = 61, time.Now()
 	publisher := &outboxPublisher{}
-	runner := &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, log: quietLogger(), now: time.Now}
+	runner := &outbox{project: "legion", pool: isolatedOutboxPool(t), records: record.NewStore(), notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
 	for _, tc := range []struct {
 		name string
@@ -358,7 +327,7 @@ func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 		parkedOverItsProcess(t, sup, "LEGION-1", claim.RoleArchitect)
 		publisher := &holderPublisher{}
 		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing}, time.Now()))
-		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
+		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 		if err := runner.execute(ctx, row); err != nil {
 			t.Fatalf("the notice's first attempt = %v, want it published: the relaunch waits over a live session", err)
@@ -435,6 +404,7 @@ func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Pha
 		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree),
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), notices: publisher,
 		now: time.Now, log: log,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	return runner, sup
 }

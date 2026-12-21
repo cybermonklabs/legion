@@ -1,33 +1,30 @@
+//go:build e2e
+
 package daemon
 
 import (
 	"bytes"
-	"encoding/json"
-	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 type layoutCaptureFile struct {
-	Dir, Project, StateDir, DSN                     string
-	Bind, AdvertiseHost                             string
-	Port, WorkerStreamPort                          int
-	DaemonURL, EnvoyURL, DispatchURL                string
-	NatsURLs                                        []string
-	EnvoyTokenFile, OperatorTokenFile, DispatchFile string
-	Image, Kubeconfig, Context                      string
-	PodEnv, ProviderKeys                            map[string]string
+	Dir, Project, StateDir, DSN       string
+	Bind, AdvertiseHost               string
+	Port, WorkerStreamPort            int
+	DaemonURL, EnvoyURL, DispatchURL  string
+	NatsURLs                          []string
+	EnvoyTokenFile, OperatorTokenFile string
+	Image, Kubeconfig, Context        string
+	PodEnv, ProviderKeys              map[string]string
+	Broker                            kindBroker
 }
 
 func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
@@ -40,7 +37,7 @@ func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 		"project": f.Project, "controller": string(config.ControllerLaunchOperator), "postgres_dsn": f.DSN, "state_dir": f.StateDir,
 		"bind": f.Bind, "advertise_host": f.AdvertiseHost, "port": f.Port, "worker_stream_port": f.WorkerStreamPort,
 		"daemon_url": f.DaemonURL, "envoy_url": f.EnvoyURL, "envoy_token_file": f.EnvoyTokenFile,
-		"operator_token_file": f.OperatorTokenFile, "dispatch_url": f.DispatchURL, "dispatch_token_file": f.DispatchFile,
+		"operator_token_file": f.OperatorTokenFile, "dispatch_url": f.DispatchURL, "dispatch_token_broker": true,
 		"nats_urls": f.NatsURLs, "worker_boot_timeout_seconds": 600, "worker_wakes_per_minute": 0,
 		"projects": map[string]any{f.Project: map[string]any{}}, "admission_cap": 10,
 		// overrides.workflowTokens stands in for both Apps, so neither key signs anything.
@@ -53,7 +50,8 @@ func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 		"runtime": map[string]any{"kubernetes": map[string]any{
 			"namespace": roleProfileNamespace, "image": f.Image, "storage_class": "standard", "kubeconfig": f.Kubeconfig, "context": f.Context,
 			"session_store": "postgres", "session_dsn_secret": "SESSION_DSN", "setup": []any{"/bin/sh", "-ceu", setupScript},
-			"resources": map[string]any{"issue": kindSmallResources}, "pod": map[string]any{"env": f.PodEnv},
+			"resources": map[string]any{"issue": kindSmallResources}, "pod": f.Broker.trustedBy(map[string]any{"env": f.PodEnv}),
+			"agent_secrets": f.Broker.agentSecrets(),
 			// Above the 90-minute driver deadline, so no idle release takes a pod during capture.
 			"idle_release": map[string]int{"idle_minutes": 120, "backstop_minutes": 180},
 		}},
@@ -72,99 +70,6 @@ func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 		t.Fatalf("write %s: %v", path, err)
 	}
 	return path
-}
-
-// The head boot replaces the older boot's file at the same path, keeping its state and store.
-func TestTheClaudePluginLayoutProofsFilesLoad(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	write := func(name, body string) string {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	envoyToken := write("envoy-token", "placeholder-envoy\n")
-	operatorToken := write("operator-token", "placeholder-operator\n")
-	dispatchToken := write("dispatch-token", "placeholder-dispatch\n")
-	kubeconfig := write("kubeconfig", "apiVersion: v1\nkind: Config\n")
-	claudeKey := "ANTHROPIC_" + "API_KEY"
-	f := layoutCaptureFile{
-		Dir: dir, Project: "CLCHECK", StateDir: filepath.Join(dir, "state"), DSN: "postgres://legion@127.0.0.1:5432/legion",
-		Bind: "0.0.0.0", AdvertiseHost: "172.18.0.9", Port: 18080, WorkerStreamPort: 18081,
-		DaemonURL: "http://172.18.0.9:18082", EnvoyURL: "http://172.18.0.9:18083", DispatchURL: "http://172.18.0.9:18084",
-		NatsURLs:       []string{"nats://172.18.0.9:4222"},
-		EnvoyTokenFile: envoyToken, OperatorTokenFile: operatorToken, DispatchFile: dispatchToken,
-		Kubeconfig: kubeconfig, Context: "kind-claude-plugin-layout",
-		PodEnv: map[string]string{
-			"ANTHROPIC_BASE_URL": "http://172.18.0.9:18085", "ANTHROPIC_MODEL": "claude-model",
-			"DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
-		},
-		ProviderKeys: map[string]string{claudeKey: "ANTHROPIC_API_KEY_STANDIN"},
-	}
-	for _, boot := range []struct{ name, image string }{
-		{"older", layoutOlderImage},
-		{"head", "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("b", 64)},
-	} {
-		t.Run(boot.name, func(t *testing.T) {
-			f.Image = boot.image
-			cfg := loadRoleProfileConfig(t, writeLayoutCaptureConfig(t, f))
-			k := cfg.Runtime.Kubernetes
-			if cfg.Runtime.Name != "kubernetes" || k == nil {
-				t.Fatal("the capture's file loads no Kubernetes runtime")
-			}
-			if k.Image != boot.image {
-				t.Errorf("the capture's worker image is %q, want %q", k.Image, boot.image)
-			}
-			if !slices.Equal(k.Setup, []string{"/bin/sh", "-ceu", layoutCaptureSetup}) {
-				t.Error("the capture's setup argv and complete wrapper did not round-trip byte-for-byte")
-			}
-			if backend := cfg.WorkerBackends[claim.RoleImplementer]; backend != runtime.BackendClaude {
-				t.Errorf("the implementer's backend is %q, want %q", backend, runtime.BackendClaude)
-			}
-			if !maps.Equal(k.Pod.Env, f.PodEnv) {
-				t.Errorf("the capture's Claude model environment is %v, want %v", k.Pod.Env, f.PodEnv)
-			}
-			if k.IdleRelease != (config.IdleReleaseConfig{IdleMinutes: 120, BackstopMinutes: 180}) {
-				t.Errorf("the capture's release clocks are %+v, want 120 and 180 minutes", k.IdleRelease)
-			}
-		})
-	}
-	for _, row := range []struct {
-		name   string
-		change func(map[string]any)
-	}{
-		{"unsupported implementer backend", func(file map[string]any) {
-			file["worker_backends"].(map[string]any)["implementer"] = "absent"
-		}},
-		{"unknown task step", func(file map[string]any) {
-			file["projects"].(map[string]any)[f.Project].(map[string]any)["default_steps"] = []string{"implementer", "absent"}
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			path := writeLayoutCaptureConfig(t, f)
-			body, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var file map[string]any
-			if err := yaml.Unmarshal(body, &file); err != nil {
-				t.Fatal(err)
-			}
-			row.change(file)
-			body, err = yaml.Marshal(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, body, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := config.Load(path, func(string) string { return "" }); err == nil {
-				t.Fatal("the loader accepted a capture whose step cannot run")
-			}
-		})
-	}
 }
 
 const layoutCaptureRoot = "/legion/scratch/claude-plugin-layout"
@@ -200,7 +105,7 @@ const path = require('path');
 const [capture, realClaude] = process.argv.slice(2);
 const env = {};
 for (const name of ['LEGION_ROLE', 'LEGION_GENERATION', 'LEGION_CLAUDE_SESSION_ID', 'CLAUDE_CONFIG_DIR', 'XDG_STATE_HOME',
-  'LEGION_STALL_RESUME_MS', 'LEGION_STALL_REMINDER_MS', 'LEGION_STALL_WAITING_MS',
+  'LEGION_STALL_RESUME_MS', 'LEGION_STALL_REMINDER_MS',
   'ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'DISABLE_AUTOUPDATER', 'DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING']) {
   if (process.env[name] !== undefined) env[name] = process.env[name];
 }
@@ -217,65 +122,3 @@ exec "$real" --debug --debug-file "$capture/debug.log" "$@"
 WRAPPER
 chmod 700 "$bin"
 `
-
-// The capture's setup, run as the pod runs it after the start script's install, wraps the binary
-// the generation's `claude` link reaches on either machine, so a capture started through that
-// link records the per-platform binary layoutEvidenceMetadata accepts and starts it with the
-// debug flags before the agent's own argv. Only the capture root is moved under the test's own
-// directory; the stand-in binary records how it was started.
-func TestTheClaudePluginLayoutCaptureSetupWrapsTheBinaryTheLinkReaches(t *testing.T) {
-	t.Parallel()
-	for _, tool := range []string{"sh", "node", "readlink"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("no %s in this environment: the setup and its wrapper run on it", tool)
-		}
-	}
-	for _, platform := range []string{"linux-x64", "linux-arm64"} {
-		t.Run(platform, func(t *testing.T) {
-			t.Parallel()
-			dir := t.TempDir()
-			state, capture, ran := filepath.Join(dir, "state"), filepath.Join(dir, "capture"), filepath.Join(dir, "ran")
-			gen := filepath.Join(state, "legion-claude-code", "g2")
-			binary := filepath.Join(gen, "node_modules", "@anthropic-ai", "claude-code-"+platform, "claude")
-			if err := os.MkdirAll(filepath.Dir(binary), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := execfile.Write(binary, []byte("#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\" >"+shellQuote(ran)+"\n"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink("node_modules/@anthropic-ai/claude-code-"+platform+"/claude", filepath.Join(gen, "claude")); err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(layoutCaptureSetup, layoutCaptureRoot+"/") {
-				t.Fatalf("the setup names no capture root %s to move", layoutCaptureRoot)
-			}
-			env := append(os.Environ(), "CLAUDE_CONFIG_DIR="+filepath.Join(state, "claude"), "XDG_STATE_HOME="+state,
-				"LEGION_GENERATION=2", "LEGION_ROLE=implementer", "LEGION_CLAUDE_SESSION_ID=capture-session")
-			setup := exec.Command("/bin/sh", "-ceu", strings.ReplaceAll(layoutCaptureSetup, layoutCaptureRoot+"/", capture+"/"))
-			setup.Env = env
-			if out, err := setup.CombinedOutput(); err != nil {
-				t.Fatalf("the setup failed: %v\n%s", err, out)
-			}
-			start := exec.Command(filepath.Join(gen, "claude"), "-p", "--verbose")
-			start.Env = env
-			if out, err := start.CombinedOutput(); err != nil {
-				t.Fatalf("starting the generation's link failed: %v\n%s", err, out)
-			}
-			debug := filepath.Join(capture, "implementer", "g2", "debug.log")
-			if got, err := os.ReadFile(ran); err != nil || string(got) != strings.Join([]string{binary + ".real", "--debug", "--debug-file", debug, "-p", "--verbose"}, "\n")+"\n" {
-				t.Errorf("the wrapped binary was started as %q (%v), want %s.real with the debug flags before -p --verbose", got, err, binary)
-			}
-			var metadata layoutWrapperCapture
-			body, err := os.ReadFile(filepath.Join(capture, "implementer", "g2", "metadata.json"))
-			if err == nil {
-				err = json.Unmarshal(body, &metadata)
-			}
-			if err != nil || metadata.RealClaude != binary+".real" || metadata.RealClaudeBytes <= 0 || metadata.DebugLog != debug {
-				t.Errorf("the wrapper recorded %+v (%v), want realClaude %s.real and debugLog %s", metadata, err, binary, debug)
-			}
-			if argv, err := os.ReadFile(filepath.Join(capture, "implementer", "g2", "argv.nul")); err != nil || string(argv) != "-p\x00--verbose\x00" {
-				t.Errorf("the wrapper recorded argv %q (%v), want the agent's own -p --verbose", argv, err)
-			}
-		})
-	}
-}

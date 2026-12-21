@@ -64,9 +64,8 @@ var legionTypes = plan.BuiltinTypes()
 // App (AppRoleFor): a name of Legion's own is told as it is, whatever type anything gives that
 // name; a role the issue's plan defines (planned) is told by its type, which decides its
 // permission set: implementer for the type implementation, architect for each other of Legion's
-// five (plan.BuiltinTypes). A type that is none of the five — none at all, the word none, or a type
-// of the deployment's own role_types — names no permission set, and is ErrUnknownRoleType naming
-// the role, so its lease gets no token. A role nobody defines is ErrRoleNotDefined.
+// five (plan.BuiltinTypes). Any other type names no permission set, so its lease gets no token
+// (ErrUnknownRoleType). A role nobody defines is ErrRoleNotDefined.
 func LeaseRoleFor(role claim.Role, planned Planned) (string, error) {
 	var roleType plan.Type
 	switch plan.SourceOf(string(role), planned.Defines) {

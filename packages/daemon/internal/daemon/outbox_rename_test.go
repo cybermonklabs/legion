@@ -68,7 +68,7 @@ func renamedRepositories(served []string, renames ghrepo.Renames) *repositories 
 func renameOutbox(t *testing.T, pool *store.Pool, records record.Store, api string, served []string, renames ghrepo.Renames) *outbox {
 	t.Helper()
 	return &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, tokens: roleTokens{},
-		project: "legion", githubAPI: api, repositories: renamedRepositories(served, renames), now: time.Now}
+		project: "legion", githubAPI: api, repositories: renamedRepositories(served, renames), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // renameGitHub is GitHub as a transferred repository's calls reach it: every REST path and every
@@ -168,8 +168,8 @@ func (g *renameGitHub) assertAddressed(t *testing.T, app appauth.AppRole, repo s
 // the owner it was minted for.
 type identityTokens struct{ roleTokens }
 
-func (t identityTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
-	lease, err := t.roleTokens.Token(ctx, role, owner, []string{"legion"})
+func (t identityTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := t.roleTokens.Token(ctx, role, owner)
 	lease.Identity = runtime.GitIdentity{Name: "legion-" + string(role) + "[bot] of " + owner, Email: owner + "@users.noreply.github.com"}
 	return lease, err
 }

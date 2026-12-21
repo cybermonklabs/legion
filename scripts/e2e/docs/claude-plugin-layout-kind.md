@@ -23,19 +23,11 @@ The script saves that manifest and hooks file verbatim.
 The head image must name the checkout's commit.
 Neither image's plugins or other image files are replaced.
 
-## Configuration without a cluster
+## Configuration
 
-`TestTheClaudePluginLayoutProofsFilesLoad` in `packages/daemon/internal/daemon/claude_plugin_layout_config_test.go` writes the older boot's configuration, then replaces it at the same path with the head boot's, through the same untagged writer the live driver uses.
-It loads each file through the real configuration loader with an isolated environment lookup.
-It checks the implementer's Claude backend, the worker image, the complete setup argv and wrapper bytes, the model environment, and the release clocks.
+`writeLayoutCaptureConfig` in `packages/daemon/internal/daemon/claude_plugin_layout_config_test.go` writes the older boot's configuration, then replaces it at the same path with the head boot's; the live driver writes both through this writer.
 The YAML encoder uses two-space indentation and writes the opaque setup script as an explicitly double-quoted string to preserve every byte, including its initial newline.
 Two-space indentation alone does not preserve that newline in yaml.v3's literal form.
-
-```sh
-go -C packages/daemon test -count=1 -timeout=150s -run '^TestTheClaudePluginLayoutProofsFilesLoad$' ./internal/daemon
-```
-
-This check starts no daemon or cluster and gives no plugin, hook or argv verdict for a live launch.
 
 ## Runtime and launches
 
@@ -69,7 +61,7 @@ A and C each start from a suspended-implementer seed.
 The driver seeds while no daemon runs, because a daemon builds its claim machines at boot; no controller or architect takes a turn.
 A boot may start a seeded claim itself, so the driver sends the operator's resume only while that claim is suspended, and records every response status.
 The idle-release period is 120 minutes, above the driver's 90-minute deadline.
-Both boots and all launches use `LEGION_STALL_RESUME_MS=7200000`, `LEGION_STALL_REMINDER_MS=7200000` and `LEGION_STALL_WAITING_MS=7200000`.
+Both boots and all launches use `LEGION_STALL_RESUME_MS=7200000` and `LEGION_STALL_REMINDER_MS=7200000`.
 The daemon records those settings before each boot, forwards them through its normal launch path, and the wrapper records their effective values at execution.
 A different effective value fails capture.
 
@@ -122,6 +114,7 @@ The existing workflow uploads it as `e2e-claude-plugin-layout-kind-<run id>-<att
 | `images/{older,head}/` | Labels, version, contract, Claude Code pin and lockfile, plugin listing, and CRI `id`/`repoDigests`; the older directory also holds its actual Legion manifest and `hooks.json` |
 | `boot-{older,head}.json` | Boot time, configured image, daemon contract, daemon stall-timer values and default steps |
 | `daemon.log`, `listener.log`, `nats.log`, `proof.log`, `transcript.log` | Daemon, service, driver and script output |
+| `fake-broker.log` | The fake secrets broker's log, including pod session registrations |
 | `api-status.jsonl` | Sanitized API observations, persisted as requests complete |
 | `operator-status.json` | Operator action, claim, generation, response status and time, without request or response bodies |
 | `launches/<name>/capture.json` | Claim, role, generation, session, configured image, pod identity and imageID, marker and completed-turn facts, API observations, stored activity snapshot, log boundary, capture time and completeness |
@@ -153,10 +146,10 @@ A failed read of a roles container remains a capture failure.
 The script's failure dump saves metadata/status and events only, not PodSpec, Sandbox spec or `describe` output.
 It calls shared kind teardown without that helper's credential-bearing failure dump.
 
-## Shared reader and real fixtures
+## Shared reader
 
-`readLayoutEvidence` and `TestClaudePluginLayoutEvidence` live in the untagged `packages/daemon/internal/daemon/claude_plugin_layout_evidence_test.go`.
-The live driver reads its artifact directory through the same function that the unit test calls on embedded real excerpts.
+`readLayoutEvidence` lives in `packages/daemon/internal/daemon/claude_plugin_layout_evidence_test.go`.
+The live driver reads its artifact directory through it.
 It starts no cluster or daemon and imports no Kubernetes or supervision implementation.
 Every input is read through its 32 MiB bound to EOF, including any late read or close error, before a good prefix can count.
 
@@ -188,33 +181,13 @@ The reader requires a marker-turn activity 204 associated through the registrati
 An unread snapshot is not an absent report.
 An absent report is recorded but fails the proof.
 
-Fixtures under `packages/daemon/internal/daemon/testdata/claude-plugin-layout/` are the A and C launches of five-launch head capture `49130516497` at `8640a45fc1c85410c72eade6d2a5d51f678b0bd1` and control capture `49130516772` at `a95cc8f6d657f567a72a6c8cae9b34f525bd7d09`.
-Each arm's `provenance.json` records its job, artifact, head, image digests, source paths and lines, extraction rule, byte counts and SHA-256 values.
-The actual `.command.json` records stay beside their pod files.
-`extract.py` reproduces the projections from those downloaded captures.
-No retained source byte, timestamp, identity or argv word is rewritten.
-Resumed pod fixtures keep the original prefix verbatim and project only the suffix.
-The fixtures contain only the driver's own tasks and answers, with no credentials.
-These capture-only runs supply parser inputs, not final live-proof results.
-
-The test accepts all three head observations and the current-image control observation.
-It refuses both actual older control launches and isolates the missing-hook guard with a deliberate argv-only correction to the control input.
-Other explicit mutations cover duplicate or wrong-path hook loads, extra or reordered plugins, malformed argv, a log cut before the hook, another generation's log, a UserPromptSubmit-only log with Envoy Stop success, invalid metadata/readiness/activity associations, stale turns, corrupt prefix boundaries, and immediate or late failed reads.
-Mutations are test inputs, never presented as captured runs.
-
-```sh
-go -C packages/daemon test -count=1 -timeout=60s -run '^TestClaudePluginLayoutEvidence$' internal/daemon/claude_plugin_layout_evidence_test.go
-go -C packages/daemon test -count=1 -timeout=150s -run '^TestClaudePluginLayoutEvidence$' ./internal/daemon
-```
-
-The file-targeted command is the small reader gate; package CI and the hosted proof remain required.
-The reader recognizes the debug and roles-container formats in these actual captures, not every past or future Claude Code format.
+The reader recognizes the debug and roles-container formats of the captures it was written against, not every past or future Claude Code format.
 It validates the driver's captured associations, not a signature over an externally supplied artifact or the authenticity of fabricated capture JSON.
 
 ## Head proof and launch-only control
 
 Make a control branch from the final proof head and revert only `launch.claudeArgv` to call `claudelaunch.Argv` as main did.
-Keep this driver, wrapper, reader, fixtures, image pin, timers, deadline and assertions identical.
+Keep this driver, wrapper, reader, image pin, timers, deadline and assertions identical.
 The helper functions remain available so the control's e2e binary still builds.
 Record the full diff between that control and the head, then dispatch the same script on each branch.
 
@@ -232,8 +205,9 @@ Both runs keep every reached observation and every launch verdict on failure.
 
 ## Host and time bounds
 
-The host needs amd64 Linux, `docker`, `go`, `git`, `jq`, `kubectl`, `curl`, `zstd`, GNU `tar` with `--zstd`, `sha256sum`, `sha512sum` and `timeout`.
-No Bun install, host Oh My Pi, host jj or extra apt package is required.
+The host needs amd64 Linux, `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, GNU `tar` with `--zstd`, `sha256sum`, `sha512sum` and `timeout`.
+`bun` bundles [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, the daemon's `runtime.kubernetes.agent_secrets` under `dispatch_token_broker`, which the cluster serves over https under a CA `openssl` makes; the `broker-registrations` check fails a run in which the daemon registered no role's session there.
+No host Oh My Pi, host jj or extra apt package is required.
 The driver deadline is 90 minutes.
 The outer guard sends TERM at 135 minutes and allows five more minutes for termination, so the whole script, including teardown, has a 140-minute bound.
 If the driver spends its full 90-minute budget, 45 minutes remain for other work and five for termination.
