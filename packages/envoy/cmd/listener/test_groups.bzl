@@ -1383,7 +1383,7 @@ GROUPS = [
         "TestTheListenersKnownStoreTouchesTheSessionsOfItsMachine",
         "TestTheListenersStoredDurableNeedsNoCorrection",
         "TestTheListsMakeNoNATSReadWhileNATSStalls",
-        "TestTheMissingBucketRepairIsTheRunbooksBreakGlassCreate",
+        "TestTheMissingBucketRepairIsTheRunbooksCreate",
         "TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt",
         "TestTheMonitorOpensAKnownSessionStoreWhoseBucketCameBack",
         "TestTheNextWalkStartsAtTheOldestCopyAnyLaneHoldsItAt",
