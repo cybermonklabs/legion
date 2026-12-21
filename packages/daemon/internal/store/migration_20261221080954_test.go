@@ -120,21 +120,26 @@ func TestTheCloseRollbackKeepsAnUnmergedTaskCommitAsAnOpenDefect(t *testing.T) {
 	}
 	const commit = "1111111111111111111111111111111111111111"
 	const description = "task t passed at " + commit
-	if _, err := st.Pool().Exec(ctx, `insert into defects (issue, generation, kind, text, head, reported_at)
-		values ('LEGION-1', 2, 'unmerged_head', $1, $2, now())`, description, commit); err != nil {
+	const pending = "2222222222222222222222222222222222222222"
+	if _, err := st.Pool().Exec(ctx, `insert into defects (issue, generation, kind, text, head, reported_at, carried_by, merged_at)
+		values ('LEGION-1', 2, 'unmerged_head', $1, $2, now(), null, null),
+			('LEGION-1', 1, 'unmerged_head', $3, $4, now(), 2, now())`,
+		description, commit, "task pending passed at "+pending, pending); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Pool().Exec(ctx, wayBackOf(t, 20261221082430, "the release that records unmerged task commits")); err != nil {
 		t.Fatal(err)
 	}
-	var kind, head, text string
-	var open bool
-	if err := st.Pool().QueryRow(ctx, `select kind, head, text, merged_at is null and withdrawn_at is null
-		from defects where issue = 'LEGION-1'`).Scan(&kind, &head, &text, &open); err != nil {
-		t.Fatal(err)
-	}
-	if kind != "defect" || head != commit || text != description || !open {
-		t.Fatalf("rollback kept kind=%q head=%q text=%q open=%t; want an open reported defect for %s", kind, head, text, open, commit)
+	for _, want := range []struct{ head, text string }{{commit, description}, {pending, "task pending passed at " + pending}} {
+		var kind, text string
+		var open bool
+		if err := st.Pool().QueryRow(ctx, `select kind, text, merged_at is null and withdrawn_at is null
+			from defects where issue = 'LEGION-1' and head = $1`, want.head).Scan(&kind, &text, &open); err != nil {
+			t.Fatal(err)
+		}
+		if kind != "defect" || text != want.text || !open {
+			t.Errorf("rollback kept kind=%q text=%q open=%t; want an open reported defect for %s", kind, text, open, want.head)
+		}
 	}
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)

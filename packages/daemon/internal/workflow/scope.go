@@ -1085,27 +1085,23 @@ func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.
 // a move reason (arrive) passes it for the status write, even if the phase does not change.
 func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan, moveReason *string) (record.Issue, error) {
 	issue := s.issue
-	enterWait := false
+	enterWait, judgeChange := false, false
 	if at == phase.Done && InWorkflow(issue) && issue.Phase != phase.Verifying {
 		if worksOpenChange(issue) {
-			issue.OwnState = record.IssueStateNone
-			if err := e.judgeOpenChange(ctx, tx, issue, nil); err != nil {
+			issue.OwnState, issue.Running = record.IssueStateNone, nil
+			at, hold, judgeChange = issue.Phase, issue.Hold, true
+		} else {
+			merged, err := e.ownPullRequestMergedInRun(ctx, tx, issue)
+			if err != nil {
 				return record.Issue{}, err
 			}
-			fresh, err := e.scopeAgain(ctx, tx, *s)
-			*s = fresh
-			return fresh.issue, err
-		}
-		merged, err := e.ownPullRequestMergedInRun(ctx, tx, issue)
-		if err != nil {
-			return record.Issue{}, err
-		}
-		if merged {
-			issue.OwnState = record.IssueVerifying
-			at, enterWait = phase.Verifying, true
+			if merged {
+				issue.OwnState = record.IssueVerifying
+				at, enterWait = phase.Verifying, true
+			}
 		}
 	}
-	if at != issue.Phase || moveReason != nil {
+	if at != issue.Phase || moveReason != nil || judgeChange {
 		reason := ""
 		if moveReason != nil {
 			reason = *moveReason
@@ -1133,6 +1129,15 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 		return record.Issue{}, err
 	}
 	s.issue, s.plan = written, stored
+	if judgeChange {
+		finished := moveReason != nil || s.walk.State.StepsPassed()
+		if err := e.judgeOpenChange(ctx, tx, written, nil, finished); err != nil {
+			return record.Issue{}, err
+		}
+		fresh, err := e.scopeAgain(ctx, tx, *s)
+		*s = fresh
+		return fresh.issue, err
+	}
 	if enterWait {
 		old, err := storedWaitOf(written)
 		if err != nil {

@@ -578,17 +578,22 @@ func enteredAt(issue record.Issue, now time.Time) (record.StoredWait, error) {
 	return stored, err
 }
 
-// StampCarriedVerification keeps the wait but requires a new read after the hand-over.
-func (e *Engine) StampCarriedVerification(issue *record.Issue) error {
+// EnterCarriedVerification keeps the wait but requires a fresh read after hand-over.
+// It queues that read with the new entry so the child need not wait for a periodic read.
+func (e *Engine) EnterCarriedVerification(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {
 	if issue.Phase != phase.Verifying {
 		return nil
 	}
-	wait, err := enteredAt(*issue, e.now())
+	now := e.now()
+	wait, err := enteredAt(*issue, now)
 	if err != nil {
 		return err
 	}
 	wait.Failed = nil
-	return putStoredWait(issue, wait)
+	if err := putStoredWait(issue, wait); err != nil {
+		return err
+	}
+	return e.askCloseReadAt(ctx, tx, *issue, now)
 }
 
 // enterWait writes issue's stored wait as a merge's entry into verifying leaves it: the wait of
@@ -710,6 +715,17 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	if err != nil || !kept {
 		return intake.Result{}, err
 	}
+	if answer != nil && len(answer.HeldCarriedHeads) > 0 {
+		stored, err := storedWaitOf(*issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if readCounted(&read, stored, issue.Generation) {
+			if err := e.store.ProveCarriedUnmergedHeads(ctx, tx, issue.Key, issue.Generation, answer.HeldCarriedHeads, read.ReadAt); err != nil {
+				return intake.Result{}, err
+			}
+		}
+	}
 	if keepsFailure {
 		if err := e.keepFailedRead(ctx, tx, issue, replaced, read.ReadAt); err != nil {
 			return intake.Result{}, err
@@ -717,7 +733,7 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	}
 	if !judgesIssueClose(*issue) {
 		if record.OnNextChange(*issue) {
-			return intake.Result{}, e.judgeOpenChange(ctx, tx, *issue, nil)
+			return intake.Result{}, e.judgeOpenChange(ctx, tx, *issue, nil, false)
 		}
 		return intake.Result{}, nil
 	}
@@ -1638,7 +1654,7 @@ func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []reco
 			continue
 		}
 		if !judgesIssueClose(*issue) {
-			if err := e.judgeOpenChange(ctx, tx, *issue, nil); err != nil {
+			if err := e.judgeOpenChange(ctx, tx, *issue, nil, false); err != nil {
 				return err
 			}
 			continue
@@ -1931,7 +1947,9 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 
 // ownPullRequestMergedInRun reads the generation, not the merge snapshot alone: an issue run
 // again keeps the snapshot of an earlier generation's merge (Issue.Merge). Each clear of a
-// generation deletes every row that is not open (clearPullRequests). The row's merge counts
+// generation deletes every row that is not open (clearPullRequests) but a row whose end was
+// written while its issue worked elsewhere (record's notOpen), which is no row of the issue's own
+// repository, so a merged row is this generation's. The row's merge counts
 // by the rule of the issue's own merge at a leave (madeInRun): where GitHub made it in the
 // second of the run's start or later, where no merged_at is known, or where the record holds
 // no start of that run. Otherwise it counts only if the record still holds the merged row

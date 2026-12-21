@@ -280,7 +280,7 @@ func (e *Engine) waitNamesDefects(ctx context.Context, tx pgx.Tx, issue record.I
 	// reported defect by its withdrawal, so a report or a withdrawal judges the change it works
 	// (D7).
 	if worksOpenChange(issue) {
-		return e.judgeOpenChange(ctx, tx, issue, withdrawn)
+		return e.judgeOpenChange(ctx, tx, issue, withdrawn, false)
 	}
 	if !record.StandsIn(issue, phase.Retro, phase.Merging) && len(issue.CloseWait) == 0 {
 		return nil
