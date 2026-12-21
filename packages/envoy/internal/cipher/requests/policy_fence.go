@@ -38,11 +38,12 @@ const PolicyAgeLimit = 600 * time.Second
 // errPolicyBehind is a fenced operation's head read finding the committed head ahead of the set
 // the operation captured at its start, or, for an approval or a release, holding no full
 // validation of that head. The operation has rolled its transaction back and committed nothing;
-// fenced takes its one catch-up load and runs it again, except for the sweep's denial on a broker
-// with BROKER_SIGNIN=off (denyUndecidable), which does not run through fenced, takes no load and
-// denies nothing in that sweep. It never leaves this package: fenced turns it into
-// policy.ErrPolicyStale where the operation is still behind, and denyUndecidable answers no error
-// for it.
+// fenced runs it again, with no load where the answer is errRevisionBehind and this process
+// already publishes the head's revision, and otherwise after its one catch-up load, except for
+// the sweep's denial on a broker with BROKER_SIGNIN=off (denyUndecidable), which does not run
+// through fenced, takes no load and denies nothing in that sweep. It never leaves this package:
+// fenced turns it into policy.ErrPolicyStale where the operation is still behind, and
+// denyUndecidable answers no error for it.
 var errPolicyBehind = errors.New("the committed policy head is ahead of the set this operation captured")
 
 // errRevisionBehind is errPolicyBehind for an operation that needs no full validation of the
@@ -66,11 +67,10 @@ var errRevisionBehind = fmt.Errorf("%w, and this operation needs only its revisi
 // this process to the head (a newer revision of this process's own generation, file and
 // configuration, or no full validation of the head), errRevisionBehind in place of
 // errPolicyBehind when the operation is not aged and only the revision differs, and
-// policy.ErrPolicyStale when none can: a
-// set of no committed revision (an unbound Current), a head of a higher profile generation or of
-// this generation with another file or configuration digest, which this process's immutable
-// profile file and configuration never reach, and an observation PolicyAgeLimit old or older, which
-// refuses without a load.
+// policy.ErrPolicyStale when none can: a set of no committed revision (an unbound Current), a head
+// of a higher profile generation or of this generation with another file or configuration digest,
+// which this process's immutable profile file and configuration never reach, and an observation
+// PolicyAgeLimit old or older, which refuses without a load.
 func (m *Machine) fence(ctx context.Context, tx pgx.Tx, set *policy.Set, aged bool) error {
 	head, err := store.SharePolicyHead(ctx, tx)
 	if err != nil {

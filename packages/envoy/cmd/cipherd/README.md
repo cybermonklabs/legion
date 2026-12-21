@@ -270,9 +270,10 @@ operation captured, and holds the lock through its writes; a grant end the polic
 under it or not at all.
 The sweep's denial on a broker with `BROKER_SIGNIN=off` is such a decision too, recording its
 revision on each request it denies.
-A process that finds the head moved loads once and runs the operation again; one still behind, or
-whose generation or configuration cannot reach the head, answers `503 POLICY_STALE` and commits
-nothing.
+A process that finds the head moved runs the operation again: with no load where the operation is
+neither an approval nor a release and the process already serves the head's revision, and otherwise
+after it loads once; one still behind after that load, or whose generation or configuration cannot
+reach the head, answers `503 POLICY_STALE` and commits nothing.
 The sweep's denial takes no load: a process behind the head, or one that cannot reach it, denies
 nothing in that sweep and logs `broker sweeper: denied no pending request, since this pod is behind
 the committed policy head; they are left to the pods at the head` at INFO.

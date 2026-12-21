@@ -3130,8 +3130,10 @@ request waits for its person. A revision that changes none of these outcomes ref
 judge refusal of its own checks fences first, so a pod behind the head takes its catch-up load
 before it hands the request on.
 
-A pod that finds the head moved loads the policy once and runs the operation again under the new
-set. A pod still behind after that load, or whose profile generation or configuration cannot reach
+A pod that finds the head moved runs the operation again under the new set: with no load where the
+operation is neither an approval nor a release and the pod already serves the head's revision, as
+it does once a peer's reread has reached it, and otherwise after it loads the policy once. A pod
+still behind after that load, or whose profile generation or configuration cannot reach
 the head, answers `503 POLICY_STALE` and commits nothing: on the API, on the approval page (which
 names the records it decided and the ones it did not), at the airlock's proxy and on
 `POST /v1/secrets/{name}/reread`. The sweep's denial takes no load and answers no caller: a pod

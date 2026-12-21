@@ -2557,8 +2557,9 @@ func (m *Machine) judgeLifetime(set *policy.Set, names, requested []string, sign
 // applyDecision is the retry loop both entry points share: one attempt, made again when the
 // request moves to another enrollment under it (applyDecisionAttempt's moved), all of it one
 // fenced operation (fenced): an attempt whose fence finds the committed head ahead of the set it
-// captured rolls back, and the decision takes its one catch-up load and decides again under the
-// set that publishes, or answers policy.ErrPolicyStale.
+// captured rolls back. A denial whose process already publishes the head's revision decides again
+// under that set with no load (errRevisionBehind); otherwise the decision takes its one catch-up
+// load and decides again under the set that publishes, or answers policy.ErrPolicyStale.
 func (m *Machine) applyDecision(ctx context.Context, recordID string, approve bool, who decider) (Decision, error) {
 	return fenced(ctx, m, func(ctx context.Context) (Decision, error) {
 		const maxAttempts = 3
