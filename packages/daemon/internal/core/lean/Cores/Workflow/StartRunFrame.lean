@@ -713,9 +713,10 @@ theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept
   · exact runsKept_of (Rf.enterReady h0)
   · exact runsKept_of (Rf.waitAgent (Rf.forgetRunningAgent (Rf.mootOwed h0)))
 
-theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
-  runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
-    (Rf.settleAttestations (rf_init s t))))))
+theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) := by
+  have before := Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns (p := none)
+    (Rf.settleAttestations (rf_init s t)))))
+  exact runsKept_of (rejoinStaleFinishedAttesters_keeps _ before fun _ _ h _ _ _ => h.rejoinAttester)
 
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))

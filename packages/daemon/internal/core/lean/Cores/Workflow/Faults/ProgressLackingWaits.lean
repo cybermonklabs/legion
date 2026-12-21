@@ -35,10 +35,10 @@ open Workflow Workflow.Progress
 /-- The settle's last pass before LEGION's decision of 2026-12-16 22:36Z: none (`Faults/LackingWaits.lean:20`). -/
 def waitsPass (st : Stepping) : Stepping := st
 
-/-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
+/-- The settle with only its return pass replaced. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := rejoinStaleFinishedAttesters (pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none))))
   (st.s, st.effects)
 
 /-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/

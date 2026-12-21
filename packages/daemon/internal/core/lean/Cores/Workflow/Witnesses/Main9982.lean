@@ -259,13 +259,14 @@ theorem unread_start_says_no_run :
 
 /-! ## Row 7b -/
 
-/-- `o` implements and runs, so it keeps the merge's gate shut. -/
+/-- `o` runs. The mover reads it through its finished implementing input `a`. -/
 def oRunning : Task := { (default : Task) with id := "o", line := [implStep], «at» := 1, state := TaskRunning }
 
 /-- `m` at its merge's gate with no read of `h`, its own pull request in state `pull`, while `o` runs. -/
 def shutGate (pull : String) : State :=
   let s := atGate [] pull false (mPull pull false)
-  { s with tasks := s.tasks ++ [oRunning] }
+  let a := { s.tasks.getD 0 default with needs := ["o"] }
+  { s with tasks := s.tasks.set 0 a ++ [oRunning] }
 
 def mergedShutOut : State × List Effect := step (shutGate PullRequestMerged) (NewSettle 100)
 
@@ -279,6 +280,16 @@ theorem open_gate_asks_read :
     openShutOut.1.tasks.getD 1 default = mTask [] PullRequestOpen false ∧
     openShutOut.2.map (·.kind) = [EffectReadInputs] ∧
     (openShutOut.2.getD 0 default).inputs = { task := "m", attempt := 0, position := 1, entry := 1 } := by
+  decide +kernel
+
+/-- Running work outside M's read set does not hold an already-made merge. -/
+theorem unrelated_running_does_not_hold_merge :
+    let original := atGate [] PullRequestMerged false (mPull PullRequestMerged false)
+    let out := step { original with tasks := original.tasks ++ [oRunning] } (NewSettle 100)
+    (out.1.tasks.getD 1 default).state = TaskVerifying ∧
+      (out.1.tasks.getD 2 default).state = TaskRunning ∧
+      out.2.any (fun f => f.kind == EffectTakeMerge && f.step.task == "m") = true ∧
+      out.2.all (fun f => f.kind != EffectReadInputs) = true := by
   decide +kernel
 
 /-! ## Row 12 -/
@@ -376,12 +387,15 @@ info: 'Workflow.Witnesses.Main9982.no_run_transitive_input_done_returns' depends
 /-- info: 'Workflow.Witnesses.Main9982.unread_start_says_no_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unread_start_says_no_run
 /-- info: 'Workflow.Witnesses.Main9982.merged_gate_asks_no_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_gate_asks_no_read
+#guard_msgs (whitespace := lax) in #print axioms merged_gate_asks_no_read
 /-- info: 'Workflow.Witnesses.Main9982.open_gate_asks_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms open_gate_asks_read
 /-- info: 'Workflow.Witnesses.Main9982.merged_input_told_to_nobody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms merged_input_told_to_nobody
 /-- info: 'Workflow.Witnesses.Main9982.unmerged_input_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unmerged_input_told
+
+/-- info: 'Workflow.Witnesses.Main9982.unrelated_running_does_not_hold_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms unrelated_running_does_not_hold_merge
 
 end Workflow.Witnesses.Main9982

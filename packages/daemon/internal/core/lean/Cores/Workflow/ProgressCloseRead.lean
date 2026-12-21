@@ -197,11 +197,10 @@ theorem attestedInputs_view_agree {a b : State} (h : ViewsAgree a.tasks b.tasks)
 /-- Besides the views and evidence, the gate reads whether the input can supply its passed head. -/
 theorem gateInputCovered_agree {a b : State} (h : ViewsAgree a.tasks b.tasks)
     (he : b.evidence = a.evidence) (t : Task) {v u : Task} (hid : u.id = v.id) (p : Int64) (id : String)
-    (hr : (stepsPassed (taskOf b.tasks id).1 || gatedPassed (taskOf b.tasks id).1) =
-      (stepsPassed (taskOf a.tasks id).1 || gatedPassed (taskOf a.tasks id).1)) :
+    (hr : inputPassed (taskOf b.tasks id).1 = inputPassed (taskOf a.tasks id).1) :
     gateInputCovered b t u p id = gateInputCovered a t v p id := by
   have hh : (taskOf b.tasks id).1.passedHead = (taskOf a.tasks id).1.passedHead := (h.find id).2.2.2.2.1
-  simp only [gateInputCovered, reads_agree h, he, hid, hh, Bool.or_assoc, hr]
+  simp only [gateInputCovered, reads_agree h, he, hid, hh, hr]
 
 /-- `containsAttestationHeads` reads of the tasks only their views. -/
 theorem containsAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (he : b.evidence = a.evidence)
@@ -250,6 +249,7 @@ theorem forIn_congr_mem {α β : Type} (l : List α) (init : β) {f g : α → �
     | done b => rfl
     | yield b => exact ih b fun a ha => h a (List.mem_cons_of_mem _ ha)
 
+attribute [local irreducible] inputPassed in
 /-- `joinInputs` reads the task of each id it joins, and the implementation inputs. -/
 theorem joinInputs_congr {a b : List Task} {t : Task} (h1 : implementationInputs a t = implementationInputs b t)
     (h2 : ∀ id ∈ t.needs ++ implementationInputs b t, Workflow.taskOf a id = Workflow.taskOf b id) :

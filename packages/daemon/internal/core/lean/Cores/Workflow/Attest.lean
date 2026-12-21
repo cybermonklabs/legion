@@ -94,7 +94,7 @@ theorem onMain_of_own {t : Task} (h : onMainByOwnPullRequest t = true) : onMain 
 verifying or done) and its work is not on main (`onMain`, LEGION 2026-12-18 00:51Z; a merge into another issue's branch
 leaves it revocable, spec v105). -/
 def revocable (t : Task) : Bool :=
-  inputPassed t && !onMain t
+  stepsPassed t && !onMain t
 
 def taskOf (tasks : List Task) (id : String) : Task × Bool :=
   let (i, ok) := taskIndex tasks id

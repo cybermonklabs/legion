@@ -351,16 +351,20 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
       · exact calm_keeps (rejoin_calm q _) hq
       · exact hq
 
-/-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the
-release of held retros, the join of the carried joins and the return pass, in that order. -/
+/-- Each settle pass preserves the agent invariant. A stale attester's rejoin
+does not start a worker. -/
 theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
-  show AgentInv (returnLacking
-    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none)))).s
-  exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleAttestations_keeps_of hmove _ h))))
+  let before := returnLacking
+    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none)))
+  change AgentInv (rejoinStaleFinishedAttesters before).s
+  have framed : AgentInv before.s :=
+    returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
+      (settleAttestations_keeps_of hmove _ h))))
+  exact rejoinStaleFinishedAttesters_keeps before framed fun x ti hx _ _ _ =>
+    calm_keeps (rejoin_calm x ti) hx
 
 end StartAgentSettle
 

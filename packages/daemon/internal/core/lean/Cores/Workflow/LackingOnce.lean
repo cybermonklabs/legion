@@ -489,15 +489,18 @@ theorem _root_.Workflow.SettleKeeps.Kept.returnLacking {a st : Stepping} (h : Se
 
 /-! ## Lowered tasks -/
 
-/-- `Y` is `X` lowered: the same id, needs, line and passed head, and its steps not passed. -/
+/-- `Y` is `X` lowered: its id, inputs, line and head stand, but it cannot supply a passed head. -/
 def Lowered (X Y : Task) : Prop :=
-  Y.id = X.id ∧ Y.needs = X.needs ∧ Y.line = X.line ∧ Y.passedHead = X.passedHead ∧ stepsPassed Y = false
+  Y.id = X.id ∧ Y.needs = X.needs ∧ Y.line = X.line ∧ Y.passedHead = X.passedHead ∧ inputPassed Y = false
 
 theorem lowered_implements {X Y : Task} (h : Lowered X Y) : implements Y = implements X := by
   unfold implements; rw [h.2.2.1]
 
 theorem lowered_inputDone {X Y : Task} (h : Lowered X Y) : inputDone Y = false := by
-  have hs := h.2.2.2.2
+  have hs : stepsPassed Y = false := by
+    cases hp : stepsPassed Y
+    · rfl
+    · exact False.elim (Bool.false_ne_true (h.2.2.2.2.symm.trans (inputPassed_of_stepsPassed hp)))
   have hd : isDone Y = false := by
     unfold stepsPassed at hs
     unfold isDone
@@ -541,7 +544,7 @@ theorem LowerLe.taskOf {a b : List Task} (h : LowerLe a b) (id : String) :
   · exact ⟨rfl, h.2 i⟩
 
 theorem LowerLe.taskOf_passed {a b : List Task} (h : LowerLe a b) (id : String)
-    (hp : stepsPassed (Workflow.taskOf b id).1 = true) : Workflow.taskOf b id = Workflow.taskOf a id := by
+    (hp : inputPassed (Workflow.taskOf b id).1 = true) : Workflow.taskOf b id = Workflow.taskOf a id := by
   obtain ⟨hok, hv⟩ := h.taskOf id
   rcases hv with hv | hv
   · exact Prod.ext hv hok
@@ -587,6 +590,7 @@ theorem implementationInputs_low {a b : List Task} (h : LowerLe a b) (t : Task) 
   congr 1
   exact forIn_congr_ids h.ids _ _ fun u v r huv => by simp only [huv]
 
+attribute [local irreducible] inputPassed in
 /-- Where the join of `t` is ready on `b`, it is the same join on `a`. -/
 theorem joinInputs_low {a b : List Task} (h : LowerLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
     joinInputs b t = joinInputs a t := by
@@ -846,7 +850,10 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
       have hpass : Y.pass = X.pass + 1 := by
         have := congrArg (fun k : String × Int64 × Int64 × List LineStep => k.2.2.1) hret
         simpa [Rows.key] using this
-      refine Or.inr ⟨⟨hid, hneeds, hline, hpH, stepsPassed_of_state hst⟩, fun he => ?_, fun s => no_case ?_ ?_⟩
+      have hnoGate : Y.wait ≠ WaitAttestation := by
+        rcases hwt with h | h <;> rw [h] <;> decide
+      have hnotPassed := (inputPassed_eq_of_not_gate hnoGate).trans (stepsPassed_of_state hst)
+      refine Or.inr ⟨⟨hid, hneeds, hline, hpH, hnotPassed⟩, fun he => ?_, fun s => no_case ?_ ?_⟩
       · rw [he] at hpass; exact int64_succ_ne' _ hpass.symm
       · rcases hst with h | h <;> rw [h] <;> decide
       · intro hrun
@@ -855,7 +862,7 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
       · by_cases hok : (stepAt X (firstAttesting X)).2 = true
         · have hYr := hJ hq |>.1 hok
           subst hYr
-          refine Or.inr ⟨⟨rfl, rfl, rfl, rfl, rejoined_stepsPassed X⟩, fun he => ?_, fun s => no_case ?_ ?_⟩
+          refine Or.inr ⟨⟨rfl, rfl, rfl, rfl, rejoined_inputPassed X⟩, fun he => ?_, fun s => no_case ?_ ?_⟩
           · have := congrArg Task.pass he
             exact int64_succ_ne' _ this
           · show TaskRunning ≠ TaskPassed; decide
