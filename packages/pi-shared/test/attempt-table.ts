@@ -1805,6 +1805,12 @@ export interface RetryModel extends AttemptModel {
  * used only to count paths and check the complete finite graph without materializing
  * its potentially enormous path tree. Attempt 1's own facts are the state's own fields
  * (`AttemptModel`); the retry's are `retry`'s.
+ *
+ * The reference has no rule for Claude Code's pane whose released bridge names lines by their
+ * message (the unguarded pane), for a group of Sends of the same words, or for a second Stop's
+ * withdrawal of a Send whose first withdrawal's reply is owed (R19 of the record design). So the
+ * orders test none of rulings 357, 360-363, 369 and 370: the attempt table's cells and the
+ * router's and the pane's rows hold them.
  */
 export interface OrderModelState extends AttemptModel {
   generation: OrderGeneration;
@@ -3585,11 +3591,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
         title: `restore reads native rows before routing and fails closed only for candidates (\${mode})`,
       },
       {
-        file: claudeRestoreTests,
-        title:
-          "a restored Send whose tagged row the bridge writes after the restore's transcript read counts written at once, so a Stop leaves it and its frame hands nothing over again",
-      },
-      {
         file: claudeStateTests,
         title:
           "a live user row under a restored reservation's own row id counts it written at once, and leaves a withdrawal alone",
@@ -3638,7 +3639,7 @@ export const RECOVERY_ATTEMPT_CELLS = [
       "user-turn-router.ts prepare and inject (`nativeUnknown`, `nativeUnknownReason`)",
       "withdrawalCandidate (`nativeUnknown`)",
       "UserTurnState.nativeRow and readNativeWrites (a legacy row → `legacyUnknown`)",
-      "UserTurnState.legacyAnswer",
+      "ReceiptTurnState.legacyAnswer",
       "inject inbox branch: InboxLegacyConflictError → UserTurnState.legacyConflict",
       "createInboxNotifier (`InboxRows`)",
     ],
@@ -3705,10 +3706,10 @@ export const RECOVERY_ATTEMPT_CELLS = [
     event: "thread-read",
     hosts: claude,
     outcome:
-      "Dispatch's thread decides only message-scoped evidence (`legacyUnknown`): a row under the message's legacy UUID alone, or the answer `taken` of a bridge without the guard, becomes the attempt's write only where the thread holds this attempt and no other (`threadHoldsOnly`). Under the attempt's owner (`acceptThreadProof`), the session checks again that its id has not moved, that no Stop withdrew the attempt and that the legacy evidence still stands; only then does it count that evidence as the attempt's write, in memory (`acceptLegacyRow`). Recovery then confirms the write once Dispatch authorizes the attempt, or the live answer's write records and confirms it, and nothing is handed to Claude Code. A thread that holds another attempt or two attempts, or cannot be read, proves nothing, and an answer that arrives after the attempt settled under its owner, or after the session moved, confirms nothing. A guarded bridge's hold of the line proves no write even where the thread holds that one attempt: the thread can settle that attempt only after Claude Code appends a row of the message's legacy UUID. Neither does a Stop's unknown mark (`stopLeftUnknown`) with no row or answer under that UUID beside it: recovery's error is then the attempt's only answer.",
+      "Beside a bridge that takes receipts, and only there (367, 368), Dispatch's thread decides only message-scoped evidence (`legacyUnknown`): a row under the message's legacy UUID alone, or the answer `taken` of a bridge without the guard, becomes the attempt's write only where the thread holds this attempt and no other (`threadHoldsOnly`). Under the attempt's owner (`acceptThreadProof`), the session checks again that its id has not moved, that no Stop withdrew the attempt and that the legacy evidence still stands; only then does it count that evidence as the attempt's write, in memory (`acceptLegacyRow`). Recovery then confirms the write once Dispatch authorizes the attempt, or the live answer's write records and confirms it, and nothing is handed to Claude Code. A thread that holds another attempt or two attempts, or cannot be read, proves nothing, and an answer that arrives after the attempt settled under its owner, or after the session moved, confirms nothing. A guarded bridge's hold of the line proves no write even where the thread holds that one attempt: the thread can settle that attempt only after Claude Code appends a row of the message's legacy UUID. Neither does a Stop's unknown mark (`stopLeftUnknown`) with no row or answer under that UUID beside it: recovery's error is then the attempt's only answer.",
     codePaths: [
-      "recoverUnknownWrites → threadProves (`getMessageThread`, `threadHoldsOnly`) → acceptThreadProof (`actOnAttempt`) → UserTurnState.acceptLegacyRow",
-      "inject → messageTagWrite (a bridge without the guard: `UserTurnState.legacyAnswer`) → threadProves → acceptThreadProof → write",
+      "recoverUnknownWritesByReceipts, beside a bridge that takes receipts only (367, 368) → threadProves (`getMessageThread`, `threadHoldsOnly`) → acceptThreadProof (`actOnAttempt`) → ReceiptTurnState.acceptLegacyRow",
+      "inject → messageTagWrite (a bridge that takes receipts and names lines by the message's tag: `ReceiptTurnState.legacyAnswer`) → threadProves → acceptThreadProof → write",
       "UserTurnState.legacyConflict (no write proof)",
     ],
     tests: [
@@ -3735,7 +3736,7 @@ export const RECOVERY_ATTEMPT_CELLS = [
     event: "write",
     hosts: claude,
     outcome:
-      "In a Legion pane the awaited row carries the UUID the inbox line used (`AwaitedRow.uuid`): only that row tags the row as the Send's message and runs its write callback. On a guarded bridge it is the attempt's exact UUID and proves that attempt's write; on an older bridge it is the message's legacy tag, so the callback still requires Dispatch's singleton-thread proof before recording or confirming a write. A row of any other UUID, another attempt's or another message's with the same words, neither consumes the awaited entry nor proves the write, and the live view tags it by the session's own record (`messageOf`). A terminal session's mod prompt row carries no such UUID and is still matched by its words.",
+      "In a Legion pane the awaited row carries the UUID the inbox line used (`AwaitedRow.uuid`): only that row tags the row as the Send's message and runs its write callback. On a guarded bridge it is the attempt's exact UUID and proves that attempt's write; beside an older bridge that takes receipts it is the message's legacy tag, so the callback still requires Dispatch's singleton-thread proof before recording or confirming a write. A row of any other UUID, another attempt's or another message's with the same words, neither consumes the awaited entry nor proves the write, and the live view tags it by the session's own record (`messageOf`). Two Sends take a row by its words instead: in a terminal session, a mod prompt row, which carries no such UUID; and in a pane whose released bridge takes no receipts and names lines by their message (`paneWordsTake`), which writes each row under an id of its own (367, 368), a row of a Send the bridge answered taken.",
     codePaths: [
       "createUserTurnRouter observe (`AwaitedRow.uuid`)",
       "inject → expectRow (`inboxLineRows`)",

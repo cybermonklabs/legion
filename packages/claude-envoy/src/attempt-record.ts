@@ -13,7 +13,8 @@ import type { InboxDrop } from "./legion-inbox"
  *    Claude Code yet.
  *  - `handed`: the frame handed the Send over and the write's answer has not come.
  *  - `prompt-taken`: the mod took the Send as a prompt, which names no row.
- *  - `row-by-words`: a row of the Send's words came after the mod took it as a prompt.
+ *  - `row-by-words`: a row of the Send's words went to it, after the mod took it as a prompt or
+ *    a released bridge answered it taken, alone or as one of a group of Sends of those words.
  *  - `row-by-identity`: a row tied to the Send by identity: its own id or its writer's word.
  *  - `written`: a sync found the record's row durable; the receipt posts next.
  *  - `confirmed`: the receipt posted.
@@ -65,8 +66,7 @@ export const CANNOT_TELL_CAUSES = [
 ] as const
 export type CannotTellCause = (typeof CANNOT_TELL_CAUSES)[number]
 
-/** The causes whose frame waits for a recovery pass, which posts the reply a write the bridge's
- *  evidence cannot tie to its attempt gets. */
+/** The causes whose frame waits for a recovery pass, which posts the cannot-tell reply. */
 const WAIT_CAUSES: Readonly<Partial<Record<CannotTellCause, true>>> = {
   unsynced: true,
   conflict: true,
@@ -184,11 +184,11 @@ export interface Decision {
   readonly pass: PassAnswer
   readonly canWithdraw: boolean
   readonly answerGivenUp: boolean
-  /** On every answer whose frame or pass is `cannot-tell`: the cause its owed answer saves. */
+  /** On every answer whose frame or pass is `cannot-tell`: the cause its owed answer saves. Each
+   *  cause's reply is the same, with reason `transcript_unread` (decision 376). */
   readonly cannotTell?: CannotTellCause
-  /** On the same answers: the cannot-tell reply, or the reply a write the bridge's evidence cannot
-   *  tie to its attempt gets (`unknown-write`). */
-  readonly reply?: "cannot-tell" | "unknown-write"
+  /** On an owed give-up's answer: the lasting drop its reply names. */
+  readonly drop?: InboxDrop
 }
 
 type Extra = Partial<Omit<Decision, "frame" | "pass">>
@@ -199,11 +199,11 @@ const answer = (frame: FrameAnswer, pass: PassAnswer, more: Extra = {}): Decisio
   canWithdraw: more.canWithdraw ?? false,
   answerGivenUp: more.answerGivenUp ?? false,
   ...(more.cannotTell === undefined ? {} : { cannotTell: more.cannotTell }),
-  ...(more.reply === undefined ? {} : { reply: more.reply }),
+  ...(more.drop === undefined ? {} : { drop: more.drop }),
 })
 
-/** The states a restore's transcript read can still find a row of: the restore read pending
- *  leaves each to wait. */
+/** The states a restore's transcript read can find the attempt's own row over (`standing`),
+ *  besides an owed give-up and a Stop's owed unknown mark. */
 const READ_STATES: Readonly<Partial<Record<AttemptState, true>>> = {
   reserved: true,
   handed: true,
@@ -235,7 +235,28 @@ export function decide(input: DecideInput): Decision {
   }
   // An owed card reply is the attempt's one answer, which a Stop's withdrawal would contradict.
   if (card === "answer-owed") return answer("card", "nothing")
+  if (live.restoreReadPending && ownRowDecides(input)) return answer("wait", "nothing")
   return decideAttempt(input, standing(input))
+}
+
+/** Whether the attempt's own row, which the restore's pending read can still find, would decide
+ *  it: a record before its answer, an owed give-up or Stop's unknown mark (`standing`), and the
+ *  owed answer of cause `missing` on no row a file of receipt states alone restores
+ *  (`restoredRecords`), which rests on that row once a read finds it. A Stop's withdrawal stands
+ *  over every state, and any other answer is the attempt's whatever the read finds. */
+function ownRowDecides(input: DecideInput): boolean {
+  const { record } = input
+  if (input.withdrawal !== undefined || record === undefined) return false
+  if (READ_STATES[record.state] === true || owedUnknownMark(record)) return true
+  if (record.posted === true) return false
+  if (record.state === "given-up") return true
+  return record.state === "cannot-tell" && record.cause === "missing" && record.row === undefined
+}
+
+/** Whether the record is a Stop's unknown mark whose cannot-tell answer is still owed
+ *  (`UserTurnState.stopLeftUnknown`). */
+export function owedUnknownMark(record: AttemptRecord | undefined): boolean {
+  return record?.state === "cannot-tell" && record.cause === "unknown" && record.posted !== true
 }
 
 /** The record with the evidence beside it placed, in the order no two pieces of it can contradict:
@@ -257,8 +278,7 @@ function standing(input: DecideInput): AttemptRecord | undefined {
     if (!owed) return record
     return ownRow ? { state: "row-by-identity", named: "attempt" } : record
   }
-  const unknownMark = record.state === "cannot-tell" && record.cause === "unknown" && owed
-  if (READ_STATES[record.state] !== true && !unknownMark) return record
+  if (READ_STATES[record.state] !== true && !owedUnknownMark(record)) return record
   if (ownRow) return { state: "row-by-identity", named: "attempt" }
   if (input.conflict === true) {
     return { ...record, state: "cannot-tell", posted: false, cause: "conflict" }
@@ -288,12 +308,9 @@ function stopMayWithdraw(attempt: AttemptRecord | undefined, live: Live): boolea
   return attempt.state === "handed" && (attempt.links?.length ?? 0) === 0
 }
 
-/** The cannot-tell answer for `cause`, with the reply it gets. */
+/** The cannot-tell answer for `cause`. */
 function untold(cause: CannotTellCause): Decision {
-  return answer("cannot-tell", "cannot-tell", {
-    cannotTell: cause,
-    reply: WAIT_CAUSES[cause] === true ? "unknown-write" : "cannot-tell",
-  })
+  return answer("cannot-tell", "cannot-tell", { cannotTell: cause })
 }
 
 /** Settle the write on the record's row. */
@@ -304,23 +321,25 @@ function decideAttempt(input: DecideInput, attempt: AttemptRecord | undefined): 
   if (attempt === undefined) {
     return answer("hand-over", "nothing", { canWithdraw: stopMayWithdraw(undefined, live) })
   }
-  if (READ_STATES[attempt.state] === true && live.restoreReadPending)
-    return answer("wait", "nothing")
   switch (attempt.state) {
     case "withdrawn":
       return answer("refuse", "nothing", { canWithdraw: stopMayWithdraw(attempt, live) })
     case "given-up":
-      return answer("refuse", attempt.posted === true ? "nothing" : "give-up-reply")
+      if (attempt.posted === true) return answer("refuse", "nothing")
+      return answer(
+        "refuse",
+        "give-up-reply",
+        attempt.drop === undefined ? {} : { drop: attempt.drop },
+      )
     case "refused":
       return answer("refuse", attempt.posted === true ? "nothing" : "refusal-reply")
     case "confirmed":
       return answer("taken", "nothing")
     case "written":
+    case "row-by-identity":
       return take()
     case "cannot-tell":
       return cannotTell(attempt)
-    case "row-by-identity":
-      return attempt.named === "attempt" || live.syncing ? take() : untold("missing")
     case "row-by-words":
       return live.syncing || live.holds ? take() : untold("words")
     case "prompt-taken":
@@ -350,7 +369,18 @@ function cannotTell(attempt: AttemptRecord): Decision {
   if (attempt.posted === true) return answer("taken", "nothing")
   const cause = attempt.cause ?? "missing"
   if (WAIT_CAUSES[cause] !== true) return untold(cause)
-  return answer("wait", "cannot-tell", { cannotTell: cause, reply: "unknown-write" })
+  return answer("wait", "cannot-tell", { cannotTell: cause })
+}
+
+/** The cause the owed cannot-tell answer of `decision` saves, where its answer to `caller` is
+ *  cannot-tell; undefined for any other answer. */
+export function untoldCause(
+  decision: Decision,
+  caller: "frame" | "pass",
+): CannotTellCause | undefined {
+  return (caller === "frame" ? decision.frame : decision.pass) === "cannot-tell"
+    ? decision.cannotTell
+    : undefined
 }
 
 /** Whether a sync that found `row` durable for an attempt now `cannot-tell` supersedes that answer

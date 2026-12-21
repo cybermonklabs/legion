@@ -45,8 +45,8 @@ import {
 } from "../src/user-turn-router"
 import {
   NativeRowUnsyncedError,
+  type RecordTurnState,
   readUserTurnState,
-  type UserTurnState,
   userTurnStateFile,
 } from "../src/user-turn-state"
 import {
@@ -477,7 +477,7 @@ async function paneProcess(input: {
     lines.push(line)
     return "taken"
   }
-  let routing: { readonly state: UserTurnState; readonly router: UserTurnRouter } | undefined
+  let routing: { readonly state: RecordTurnState; readonly router: UserTurnRouter } | undefined
   const session = await startChannelSession(
     sessionOptions(identity, input.directory, {
       nativeUserRows: () => readClaudeNativeUserRows(config, SESSION),
@@ -485,14 +485,17 @@ async function paneProcess(input: {
         ? {}
         : { nativeRowSync: () => rowSync(transcriptOf(input.directory)) }),
       router: (state) => {
+        if (state.kind !== "record")
+          throw new Error("a pane whose bridge takes no receipts keeps records")
+        const records =
+          input.now === undefined
+            ? state
+            : Object.assign(Object.create(state) as RecordTurnState, { now: input.now })
         const router = createUserTurnRouter({
           taken: async (take) => {
             takes.push(take)
           },
-          state:
-            input.now === undefined
-              ? state
-              : Object.assign(Object.create(state) as UserTurnState, { now: input.now }),
+          state: records,
           reply: async (delivery, result) => {
             const key = `${delivery.id}#${delivery.attempt}`
             input.fake.replies.push({ key, ...result })
@@ -525,7 +528,9 @@ async function paneProcess(input: {
   const channel = createChannelDelivery({
     identity,
     routing: () => routing,
-    notifier: { notification },
+    // As the server's own channel gets it: the inbox's notifier queues each line behind the one
+    // before it (`ChannelNotifier.queuesLines`), so two Sends can write at once.
+    notifier: { notification, ...(notifier?.queuesLines === true ? { queuesLines: true } : {}) },
     bridgeQueue: true,
     reply: async () => {
       throw new Error("the channel posted a refusal of its own")
@@ -960,10 +965,9 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
 })
 
 /** Two Sends of the same words, Z/1 and then Y/1, handed to `pane`'s released bridge, which
- *  answers each taken at once and writes its row only when released (`early`). The channel hands
- *  Y/1 over only once Z/1's handoff ended, here when Z/1's sync gave up at its bound with no row
- *  (`ROW_SYNC_WAIT_MS`), which leaves Z/1 awaiting a row of its words. Answers both handoffs once
- *  both answers were taken. */
+ *  answers each taken at once and writes its row only when released (`early`). The inbox queues
+ *  each line behind the one before it, so the channel hands Y/1 over once Z/1's line is out, while
+ *  Z/1's sync still reads for its row. Answers both handoffs once both answers were taken. */
 async function twoTaken(pane: Awaited<ReturnType<typeof releasedPane>>) {
   pane.bridge.answer = () => "early"
   const sends = [Z, Y].map((id) => pane.pane.channel.enqueue(personSend(id, 1), openDelivery))
@@ -1008,6 +1012,84 @@ test("in a pane whose released bridge writes each row under an id of its own, tw
     await pane.pane.routing().router.recover()
     expect(fake.writes()).toHaveLength(2)
     expect(fake.replies).toEqual([])
+  } finally {
+    await pane.pane.close()
+    pane.bridge.close()
+  }
+})
+
+// Two Sends of the same words write at once in a pane whose released bridge writes each row under
+// an id of its own: the inbox hands the bridge Y/1's line while Z/1's answer is still to come, and
+// the bridge writes each row before it answers its line. Either row can be either Send's (369), so
+// both rows stay held and untagged, linked to both Sends, until both writes are answered taken;
+// then they go oldest first to the Sends, oldest first, and each receipt posts once. Control: the
+// first awaited Send takes each row at once (`same-words-first-match`).
+test("in a pane whose released bridge writes each row under an id of its own, two Sends of the same words writing at once hold both rows untagged until both are answered taken, then each gets its own row and receipt", async () => {
+  const fake = dispatchFake({ body: "ship it" })
+  const pane = await releasedPane(fake)
+  try {
+    pane.bridge.answer = () => "late"
+    const sends = [Z, Y].map((id) => pane.pane.channel.enqueue(personSend(id, 1), openDelivery))
+    for (const sent of sends) void sent.catch(() => undefined)
+    await waitFor(async () => pane.bridge.written.length === 2, "both rows")
+    const [first, second] = pane.bridge.written
+    if (first === undefined || second === undefined) throw new Error("the bridge wrote no row")
+    const { state, router } = pane.pane.routing()
+    for (const row of [first, second]) router.observe(liveRow(row, "ship it"))
+    await router.idle()
+    expect([pane.pane.messageOf(first), pane.pane.messageOf(second)]).toEqual([
+      undefined,
+      undefined,
+    ])
+    for (const key of [Z1, `${Y}#1`]) {
+      expect(state.record(key)).toMatchObject({ links: [first, second] })
+    }
+    expect(fake.writes()).toEqual([])
+    pane.bridge.release()
+    expect(await Promise.all(sends)).toEqual([true, true])
+    await waitFor(async () => fake.writes().length === 2, "both receipts")
+    expect([pane.pane.messageOf(first), pane.pane.messageOf(second)]).toEqual([Z, Y])
+    expect(fake.replies).toEqual([])
+  } finally {
+    pane.bridge.release()
+    await pane.pane.close()
+    pane.bridge.close()
+  }
+})
+
+// A lone Send the released bridge answered taken whose row never comes, as one Claude Code dropped
+// unrun: its wait ends `ROW_SYNC_WAIT_MS` after the bridge's answer (376). A pass before that posts
+// nothing; the first pass past it saves the Send's cannot-tell, cause `unguarded`, and posts it
+// once. Such a bridge writes no row under the attempt's own id, so the answer is final, and a row of
+// its words that comes after gives no receipt and hands nothing over. Control: a pass that ends
+// only groups of two or more Sends, so the lone Send's wait never ends (`lone-send-unbounded`).
+test("in a pane whose released bridge writes each row under an id of its own, a lone Send answered taken whose row never comes gets the cannot-tell reply once past its bound, and a later row gives no receipt", async () => {
+  const fake = dispatchFake({ body: "ship it" })
+  const clock = { at: 1_000_000 }
+  const pane = await releasedPane(fake, () => clock.at)
+  try {
+    pane.bridge.answer = () => "early"
+    const sent = pane.pane.channel.enqueue(personSend(Z, 1), openDelivery)
+    void sent.catch(() => undefined)
+    await waitFor(async () => pane.pane.takes.length === 1, "the taken answer")
+    await pane.pane.routing().router.recover()
+    expect(fake.replies).toEqual([])
+    clock.at += ROW_SYNC_WAIT_MS
+    await Promise.allSettled([sent])
+    await pane.pane.routing().router.recover()
+    expect(fake.replies).toEqual([
+      expect.objectContaining({ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY }),
+    ])
+    expect(pane.pane.routing().state.record(Z1)).toMatchObject({
+      state: "cannot-tell",
+      cause: "unguarded",
+      posted: true,
+    })
+    await landRow(pane, Z)
+    await pane.pane.routing().router.recover()
+    expect(fake.writes()).toEqual([])
+    expect(fake.replies).toHaveLength(1)
+    expect(pane.bridge.lines).toHaveLength(1)
   } finally {
     await pane.pane.close()
     pane.bridge.close()
@@ -1549,7 +1631,8 @@ test("after a failed directory fsync, a later Send of the same transcript is hel
 // A bridge answers `superseded` for a line of the message's tag that came after a line of an
 // attempt's own id. A server that gets it on any bridge treats it as a guarded bridge's hold: it
 // wrote nothing and proves no write, so the Send is unknown, its next frame hands nothing over,
-// and recovery answers it with an error.
+// and recovery answers it with the cannot-tell reply, whose reason, as every cannot-tell's,
+// names the unread transcript.
 test("a superseded answer to a Send's line holds the Send unknown on a bridge without the guard too: no write, no second handoff, and recovery's error reply", async () => {
   const fake = dispatchFake({ threads: [[Z, [1]]] })
   const pane = await restoredPane({
@@ -1569,7 +1652,9 @@ test("a superseded answer to a Send's line holds the Send unknown on a bridge wi
     await expect(pane.channel.enqueue(personSend(Z, 1), openDelivery)).rejects.toThrow()
     expect(bridge.lines).toHaveLength(1)
     await router.recover()
-    expect(fake.replies).toEqual([{ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, followUp: false }])
+    expect(fake.replies).toEqual([
+      { key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY, reason: "transcript_unread", followUp: false },
+    ])
     expect(fake.writes()).toEqual([])
   } finally {
     await pane.close()

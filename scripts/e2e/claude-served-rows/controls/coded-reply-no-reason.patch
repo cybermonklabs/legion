@@ -1,11 +1,13 @@
 diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
 --- a/packages/claude-envoy/src/user-turn-router.ts
 +++ b/packages/claude-envoy/src/user-turn-router.ts
-@@ -2990,7 +2990,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+@@ -3050,9 +3050,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
          delivery,
          NATIVE_WRITE_UNKNOWN_REPLY,
          recordReply,
--        cannotTell.has(key) || state.rowUnsynced(key) ? "transcript_unread" : undefined,
+-        cannotTell.has(key) || state.rowUnsynced(key) || state.leftUnknownByStop(key)
+-          ? "transcript_unread"
+-          : undefined,
 +        undefined,
        )
      } else {

@@ -5,7 +5,7 @@
 import { afterAll, afterEach, beforeAll, expect, jest, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { mkdir, rename, rm, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
 import {
@@ -52,6 +52,7 @@ import {
   type ModRequestsBody,
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
+import type { CannotTellCause } from "../src/attempt-record"
 import {
   claudeTranscriptRowSync,
   type NativeRowSync,
@@ -80,6 +81,7 @@ import {
   GIVEN_UP_REPLIES,
   modelNotSet,
   modelPicked,
+  NATIVE_WRITE_REFUSED_REPLY,
   NATIVE_WRITE_UNKNOWN_REPLY,
   recoverCommandReplies,
   recoveryEndedLine,
@@ -90,8 +92,8 @@ import {
   type UserTurnRouterOptions,
 } from "../src/user-turn-router"
 import {
+  type RecordTurnState,
   readUserTurnState,
-  type UserTurnState,
   userTurnState,
   userTurnStateFile,
 } from "../src/user-turn-state"
@@ -226,7 +228,7 @@ interface Harness {
   /** The Claude Code session under the router: the card path writes through it too, as this
    *  server's notifier does (`createChannelDelivery`, `../src/envoy-channel-server.ts`). */
   readonly session: ModSession
-  readonly state: UserTurnState
+  readonly state: RecordTurnState
   readonly stateFile: string
   readonly directory: string
   readonly replies: ({ readonly delivery: DeliveryReplyTarget } & DeliveryReplyArgs)[]
@@ -1129,7 +1131,7 @@ test("a body the mod took as a prompt is recorded as no row of its own", async (
 // view, and shows no delivery, only that whether it was delivered cannot be told: another input can
 // say the same words.
 test("a terminal session's row of a Send shows it delivered, after a restart too, where the mod named the row, and not where the words alone matched it", async () => {
-  const restarted = async (session: Harness): Promise<UserTurnState> =>
+  const restarted = async (session: Harness): Promise<RecordTurnState> =>
     userTurnState(session.stateFile, await readUserTurnState(session.stateFile))
   const answered = await harness({
     link: fakeMod({ "session.message": () => ({ as: "row", uuid: "row-answered" }) }).link,
@@ -1208,7 +1210,8 @@ interface SameWordsSession {
  *  user row of them. A session on the `directory` of an earlier one is that one restarted. Every
  *  reply ends in `repliesFail` where it is given, and `rowSync` is the sync of a Send's transcript
  *  row its turn state saves a write behind (`harness`). While `receiptFails` says so, each write
- *  receipt's post fails. `now` is the turn state's clock where it is given. */
+ *  receipt's post fails. `now` is the turn state's clock where it is given, and `taken` records
+ *  each take where it is given (`harness`). */
 async function sameWordsSession(
   answers: readonly Answer<"session.message">[],
   options: {
@@ -1217,9 +1220,10 @@ async function sameWordsSession(
     readonly rowSync?: NativeRowSync
     readonly receiptFails?: () => boolean
     readonly now?: () => number
+    readonly taken?: UserTurnRouterOptions["taken"]
   } = {},
 ): Promise<SameWordsSession> {
-  const { directory, repliesFail, rowSync, receiptFails, now } = options
+  const { directory, repliesFail, rowSync, receiptFails, now, taken } = options
   let writes = 0
   const receipts: string[] = []
   const mod = fakeMod({
@@ -1236,6 +1240,7 @@ async function sameWordsSession(
     ...(repliesFail === undefined ? {} : { repliesFail }),
     ...(rowSync === undefined ? {} : { rowSync }),
     ...(now === undefined ? {} : { now }),
+    ...(taken === undefined ? {} : { taken }),
     dispatch: async () =>
       ({
         acceptMessageDelivery: accepted,
@@ -2101,6 +2106,54 @@ test("in a terminal session, a turn file with receipt states and no records answ
   }
 })
 
+// A turn file a pane's process saved beside a bridge that takes receipts holds MESSAGE written,
+// its receipt waiting for that bridge's take (`take_pending`), and no records. The session
+// resumes in a terminal, where it keeps records: no bridge's take of the Send can come there, and
+// this plugin never synced its row, so its record rests on the Send's own row
+// (`inboxAttemptUUID`), which the take's sync reads before the receipt posts. A transcript that
+// holds that row gets the receipt once; one that holds none gets the cannot-tell reply once.
+// Nothing is handed over either way. Control: the record state restoring the take's wait, which
+// posts nothing (`take-pending-restored`).
+test.each([
+  ["holds its own row", true],
+  ["holds no row of it", false],
+] as const)(
+  "in a terminal session, a written Send a receipt bridge's file left awaiting the bridge's take, whose transcript %s, gets one answer and is handed over neither then nor after",
+  async (_name, found) => {
+    const directory = turnDirectory()
+    const key = `${MESSAGE}#1`
+    const file = userTurnStateFile(directory, SESSION)
+    await mkdir(join(file, ".."), { recursive: true })
+    await writeFile(
+      file,
+      `${JSON.stringify({
+        handled: [key],
+        handled_before_receipts: [],
+        commands: [],
+        rows: [],
+        receipt_states: [[key, "written"]],
+        take_pending: [key],
+      })}\n`,
+    )
+    const sync = found
+      ? await transcriptWithRow(directory, MESSAGE_ATTEMPT_1_ROW)
+      : await transcriptWithoutTheRow(directory)
+    const restarted = await sameWordsSession([], { directory, rowSync: sync })
+    try {
+      await restarted.session.recover()
+      expect(await restarted.send(MESSAGE)).toBe(true)
+      await restarted.session.recover()
+      await restarted.session.router.idle()
+      expect(handedOver(restarted)).toEqual([])
+      expect(restarted.receipts).toEqual(found ? [MESSAGE] : [])
+      expect(cannotTellOn(restarted, MESSAGE)).toBe(found ? 0 : 1)
+    } finally {
+      await restarted.session.close()
+      await sync.close()
+    }
+  },
+)
+
 // The machine crashed after the turn file recorded a Send's row by identity and before the
 // transcript's fsync, so the restarted session's row sync finds no row of the Send in the
 // transcript: the take of that row undoes the write it recorded in memory, the Send gets the
@@ -2170,6 +2223,55 @@ test("in a terminal session, a live write whose sync finds its row missing gets 
   }
 })
 
+// A live write's sync found its own row missing, so the Send got the cannot-tell reply, and the
+// session restarted. The row then lands, and a sync finds it durable: the cannot-tell answer is
+// superseded (344), which proves Claude Code has the Send, so its take is recorded once, as the
+// live path records it, and the next pass posts the write receipt once, with nothing handed over
+// and no other reply. Control: a supersession that records no take (`superseded-take-unrecorded`).
+test("in a terminal session, a Send's own row that lands after its cannot-tell reply and a restart supersedes that answer with one write receipt and records its take once", async () => {
+  const directory = turnDirectory()
+  const sync = await transcriptWithoutTheRow(directory)
+  const live = await sameWordsSession([() => ({ as: "row", uuid: "row-own" })], {
+    directory,
+    rowSync: sync,
+  })
+  try {
+    await expect(live.send(MESSAGE)).rejects.toThrow(TranscriptRowMissingError)
+    await live.session.recover()
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
+  } finally {
+    await live.session.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const takes: TakenMessage[] = []
+  const restarted = await sameWordsSession([], {
+    directory,
+    rowSync: sync,
+    taken: async (take) => {
+      takes.push(take)
+    },
+  })
+  try {
+    await appendFile(
+      join(directory, "transcript.jsonl"),
+      `${JSON.stringify({ type: "user", uuid: "row-own", message: { role: "user" } })}\n`,
+    )
+    restarted.append("row-own")
+    await restarted.session.router.idle()
+    expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+    await restarted.session.recover()
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(restarted.receipts).toEqual([MESSAGE])
+    expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+    expect(handedOver(restarted)).toEqual([])
+    expect(restarted.session.replies).toEqual([])
+  } finally {
+    await restarted.session.close()
+    await sync.close()
+  }
+})
+
 // The turn file holds both a Send's own row by identity and a row held while it wrote, linked to
 // it, as a restart between that row's record and the write's leaves it. A recovery pass and the
 // Send's frame decide it alike, whichever comes first: its own row first, so it is taken and its
@@ -2224,16 +2326,18 @@ test("in a terminal session, a retry after a card whose row the mod stamped by m
   }
 })
 
-// A give-up is saved before its reply posts. Where that save fails nothing posts, the owed give-up
-// stays in memory, and the next pass posts its reply once, which then saves. Control: a give-up
-// that posts its reply before its save (`giveup-posts-unsaved`).
-test("a give-up reply whose save fails posts nothing, and the next pass posts it once", async () => {
+// A give-up is saved before its reply posts. Where that save fails nothing posts and the record goes
+// back as it was, so no pass posts a reply the turn file does not hold; a later give-up that saves
+// posts it once. Control: a failed save that keeps the give-up in memory, which the next pass then
+// posts unsaved (`giveup-kept-unsaved`).
+test("a give-up whose save fails posts nothing and leaves the record as it was, so no pass posts its reply, and a later give-up that saves posts it once", async () => {
   const directory = turnDirectory()
   const first = await writingSession(directory)
   await first.session.close()
   resetUserTurnAcceptsForTests()
   const restarted = await sameWordsSession([], { directory })
   const file = restarted.session.stateFile
+  const key = `${MESSAGE}#1`
   const givenUp = () =>
     restarted.session.replies.filter((reply) => reply.error === GIVEN_UP_REPLIES.hook).length
   try {
@@ -2248,21 +2352,69 @@ test("a give-up reply whose save fails posts nothing, and the next pass posts it
       await rm(file, { recursive: true })
       await rename(`${file}.saved`, file)
     }
+    expect(restarted.session.state.record(key)?.state).toBe("handed")
     await restarted.session.recover()
+    await restarted.session.recover()
+    expect(givenUp()).toBe(0)
+    expect(restarted.session.state.record(key)?.state).toBe("handed")
+    expect(await restarted.session.nativeRouter.answerGivenUp?.(delivery, "hook")).toBe(true)
     await restarted.session.recover()
     expect(givenUp()).toBe(1)
-    expect(restarted.session.state.record(`${MESSAGE}#1`)).toMatchObject({
-      state: "given-up",
-      posted: true,
-    })
     expect(
-      (await readUserTurnState(file)).attempts?.find(({ key }) => key === `${MESSAGE}#1`),
+      (await readUserTurnState(file)).attempts?.find((attempt) => attempt.key === key),
     ).toMatchObject({ state: "given-up", posted: true })
     expect(handedOver(restarted)).toEqual([])
   } finally {
     await restarted.session.close()
   }
 })
+
+// An owed refusal or give-up whose reply did not post is saved owed again before a pass posts it,
+// as a cannot-tell answer is: while the turn file cannot be written the pass posts nothing, and once
+// it can, the reply posts once and its record saves. Control: a pass that posts the owed reply with
+// no save before it (`owed-reply-posted-unsaved`).
+const OWED_REPLIES: readonly (readonly [
+  string,
+  string,
+  (state: RecordTurnState, key: string) => Promise<void>,
+])[] = [
+  ["refusal", NATIVE_WRITE_REFUSED_REPLY, (state, key) => state.oweRefusal(key)],
+  ["give-up", GIVEN_UP_REPLIES.hook, (state, key) => state.oweGivenUpReply(key, "hook")],
+]
+test.each(OWED_REPLIES)(
+  "an owed %s reply posts nothing while its save fails, and once it saves posts once",
+  async (_name, words, owe) => {
+    const directory = turnDirectory()
+    const first = await writingSession(directory)
+    await first.session.close()
+    resetUserTurnAcceptsForTests()
+    const restarted = await sameWordsSession([], { directory })
+    const file = restarted.session.stateFile
+    const key = `${MESSAGE}#1`
+    const posted = () => restarted.session.replies.filter((reply) => reply.error === words).length
+    try {
+      await owe(restarted.session.state, key)
+      await rename(file, `${file}.saved`)
+      await mkdir(file)
+      try {
+        await restarted.session.recover()
+        expect(posted()).toBe(0)
+      } finally {
+        await rm(file, { recursive: true })
+        await rename(`${file}.saved`, file)
+      }
+      await restarted.session.recover()
+      await restarted.session.recover()
+      expect(posted()).toBe(1)
+      expect(
+        (await readUserTurnState(file)).attempts?.find((attempt) => attempt.key === key),
+      ).toMatchObject({ posted: true })
+      expect(handedOver(restarted)).toEqual([])
+    } finally {
+      await restarted.session.close()
+    }
+  },
+)
 
 // A give-up comes from a bridge's lasting drop of a Send's line. Where the turn file holds the
 // Send's own row by identity, recorded before a restart, Claude Code has the Send, so the give-up
@@ -2415,6 +2567,89 @@ test("in a terminal session, two Sends of the same words whose rows did not both
     await session.session.recover()
     expect(session.receipts).toEqual([])
     expect(session.session.replies).toHaveLength(2)
+  } finally {
+    await session.session.close()
+  }
+})
+
+// Of two Sends of the same words the mod took as prompts, neither row comes by the group's end. At
+// the pass past that end the older's cannot-tell fails to save and the newer's saves. The older's
+// wait has ended all the same, so it never reads as a lone Send of its words: a row of the words
+// that comes before the next pass goes to neither, the next pass saves and posts the older's
+// cannot-tell, and no receipt posts. Control: a Send whose wait ended left in flight as a lone
+// Send, which takes that row (`ended-group-forgotten`).
+test("in a terminal session, a Send of a group whose cannot-tell fails to save at the group's end gets it at the next pass, and a later row of its words gives it no receipt", async () => {
+  const clock = { at: 1_000_000 }
+  const session = await twoPrompted(clock)
+  const { state } = session.session
+  const owe = state.oweCannotTell
+  let failing = true
+  Object.assign(state, {
+    oweCannotTell: (key: string, cause: CannotTellCause) => {
+      if (key !== `${MESSAGE}#1` || !failing) return owe(key, cause)
+      failing = false
+      return Promise.reject(new Error("the turn file could not be saved"))
+    },
+  })
+  try {
+    clock.at += ROW_SYNC_WAIT_MS
+    await session.session.recover()
+    expect(cannotTellOn(session, MESSAGE)).toBe(0)
+    expect(cannotTellOn(session, SAME_WORDS_SECOND)).toBe(1)
+    await rowOfTheWords(session, "row-late")
+    await session.session.recover()
+    expect(cannotTellOn(session, MESSAGE)).toBe(1)
+    await session.session.recover()
+    expect(session.receipts).toEqual([])
+    expect(session.session.state.messageOf("row-late")).toBeUndefined()
+    expect(session.session.replies).toHaveLength(2)
+  } finally {
+    await session.session.close()
+  }
+})
+
+// A lone Send the mod took as a prompt whose row never comes, as one Claude Code dropped unrun:
+// its wait ends `ROW_SYNC_WAIT_MS` after the mod's answer (376). A pass before that posts nothing;
+// the first pass past it saves the Send's cannot-tell, cause `prompt`, and posts it once. No row of
+// the Send's own can come in a terminal session, so the answer is final, and a row of its words
+// that comes after gives no receipt and hands nothing over. Control: a pass that ends only groups
+// of two or more Sends, so the lone Send's wait never ends (`lone-send-unbounded`).
+test("in a terminal session, a lone Send the mod took as a prompt whose row never comes gets the cannot-tell reply once past its bound, and a later row of its words gives no receipt", async () => {
+  const clock = { at: 1_000_000 }
+  const session = await sameWordsSession([], { now: () => clock.at })
+  try {
+    expect(await session.send(MESSAGE)).toBe(true)
+    await session.session.recover()
+    expect(session.session.replies).toEqual([])
+    clock.at += ROW_SYNC_WAIT_MS
+    await session.session.recover()
+    expect(cannotTellOn(session, MESSAGE)).toBe(1)
+    expect(session.session.state.record(`${MESSAGE}#1`)).toMatchObject({
+      state: "cannot-tell",
+      cause: "prompt",
+      posted: true,
+    })
+    await rowOfTheWords(session, "row-late")
+    await session.session.recover()
+    expect(session.receipts).toEqual([])
+    expect(session.session.replies).toHaveLength(1)
+    expect(session.mod.madeOf("session.message")).toHaveLength(1)
+  } finally {
+    await session.session.close()
+  }
+})
+
+// A Send the mod took as a prompt that a Stop then withdrew takes no row of its words: no receipt
+// posts for a Send the person stopped. Control: a take of a row by its words that reads no
+// withdrawal (`prompted-take-ignores-withdrawal`).
+test("in a terminal session, a row of the words of a Send the mod took as a prompt and a Stop then withdrew gives it no receipt", async () => {
+  const session = await sameWordsSession([])
+  try {
+    expect(await session.send(MESSAGE)).toBe(true)
+    await session.session.state.withdraw(`${MESSAGE}#1`, "")
+    await rowOfTheWords(session, "row-first")
+    expect(session.receipts).toEqual([])
+    expect(session.session.state.messageOf("row-first")).toBeUndefined()
   } finally {
     await session.session.close()
   }
