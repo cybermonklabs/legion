@@ -217,10 +217,11 @@ const capturedResultsHost = "dispatch.ci-results.test"
 
 // TestResultGrantGivesGitTheRunsProxy: result-grant's command is a child of an airlock release as
 // the exec form's is, so git under it takes the run's proxy for the host the results name binds
-// (gitProxyPairs): one pair at index 0, whose value is the command's HTTPS_PROXY, a
-// GIT_CONFIG_COUNT of 1, and no credential pair, since the results name binds no GitHub host. The
-// stand-in token endpoint answers what a real broker answered the trade (result-grant-answer.json,
-// its placeholder one of the test's own, readCapture), and DISPATCH_URL names the host it binds.
+// (gitProxyPairs): at index 0 the proxy pair, whose value is the command's HTTPS_PROXY, and at 1
+// its auth-method pair, a GIT_CONFIG_COUNT of 2, and no credential pair, since the results name
+// binds no GitHub host. The stand-in token endpoint answers what a real broker answered the trade
+// (result-grant-answer.json, its placeholder one of the test's own, readCapture), and DISPATCH_URL
+// names the host it binds.
 func TestResultGrantGivesGitTheRunsProxy(t *testing.T) {
 	var answer map[string]any
 	if err := json.Unmarshal(readCapture(t, "result-grant-answer.json"), &answer); err != nil {
@@ -238,7 +239,7 @@ func TestResultGrantGivesGitTheRunsProxy(t *testing.T) {
 	if proxy == "" {
 		t.Fatal("the child has no HTTPS_PROXY")
 	}
-	requireGitPairs(t, envEntries(stdout), proxyPair(capturedResultsHost, proxy))
+	requireGitPairs(t, envEntries(stdout), proxyPairs(capturedResultsHost, proxy)...)
 }
 
 // TestResultGrantsCommandGetsNoOIDCRequest: result-grant asks GitHub for the run's token with the

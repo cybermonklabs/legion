@@ -2445,8 +2445,9 @@ forms it cannot carry out (exit 2).
 
 The client points `HTTPS_PROXY` at the broker's proxy port with that grant's proxy password.
 It appends `GIT_CONFIG_*` pairs after inherited pairs, giving git the run's proxy for bound hosts
-and, for a GitHub grant, a credential helper, without writing git config. The helper's own text
-holds no placeholder: it prints the one in `CIPHER_GIT_PLACEHOLDER`, a variable the run writes
+with `proxyAuthMethod` `basic`, so git sends the proxy password on its first `CONNECT` rather than
+probing without it, and, for a GitHub grant, a credential helper, without writing git config. The
+helper's own text holds no placeholder: it prints the one in `CIPHER_GIT_PLACEHOLDER`, a variable the run writes
 itself and no release or `NAME=VARIABLE` may name, so the placeholder is in none of git's helper
 settings, the helper's command line or git's traces. A nested run with no GitHub name keeps that
 variable, and one with a GitHub name of its own writes its own placeholder there. Three

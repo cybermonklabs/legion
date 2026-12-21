@@ -882,13 +882,14 @@ const gitPlaceholderVar = "CIPHER_GIT_PLACEHOLDER"
 
 // gitProxyPairs are the variables an airlock release adds to the command's environment for git:
 // from n, the inherited GIT_CONFIG_COUNT as git reads it (inherited), GIT_CONFIG_KEY_n and
-// GIT_CONFIG_VALUE_n for each pair of plan, in order, with proxy, the command's HTTPS_PROXY, as
-// the value of each proxy pair; then GIT_CONFIG_COUNT, the final n; and, for plan's GitHub name,
-// its placeholder in gitPlaceholderVar, which the name's helper prints. git reads these pairs after
-// every configuration file, so for a URL of the same length the run's proxy wins over a file's,
-// and the run's empty helper empties every helper a file or an inherited pair names before the
-// run's own helper answers. git reads GIT_CONFIG_PARAMETERS after the pairs, and the run leaves it
-// as it is. An inherited pair keeps its index and its value, and no file is written.
+// GIT_CONFIG_VALUE_n for each pair of plan, in order: for each host, its proxy pair, whose value is
+// proxy, the command's HTTPS_PROXY, and its auth-method pair, whose value is gitProxyAuthMethod;
+// then GIT_CONFIG_COUNT, the final n; and, for plan's GitHub name, its placeholder in
+// gitPlaceholderVar, which the name's helper prints. git reads these pairs after every
+// configuration file, so for a URL of the same length the run's proxy wins over a file's, and the
+// run's empty helper empties every helper a file or an inherited pair names before the run's own
+// helper answers. git reads GIT_CONFIG_PARAMETERS after the pairs, and the run leaves it as it is.
+// An inherited pair keeps its index and its value, and no file is written.
 //
 // releasedVariables read inherited from the inherited environment, as it was before the variable
 // rule's drop, so a drop never moves where the run's pairs start. Under an inherited count that git
@@ -912,6 +913,7 @@ func gitProxyPairs(plan gitPlan, inherited inheritedGitConfig, proxy string) map
 	}
 	for _, host := range plan.hosts {
 		add("http.https://"+host+"/.proxy", proxy)
+		add("http.https://"+host+"/.proxyAuthMethod", gitProxyAuthMethod)
 	}
 	for _, host := range plan.githubHosts {
 		key := "credential.https://" + host + ".helper"
@@ -926,7 +928,7 @@ func gitProxyPairs(plan gitPlan, inherited inheritedGitConfig, proxy string) map
 // proxy pair is known: the hosts of those pairs, and its GitHub name's hosts and placeholder, for
 // the credential pairs after them. releasedVariables makes it, and gitProxyPairs writes it.
 type gitPlan struct {
-	hosts       []string // every host the release binds, in lower case, once, sorted: a proxy pair each
+	hosts       []string // every host the release binds, in lower case, once, sorted: two proxy pairs each
 	githubHosts []string // the GitHub name's hosts, read so too: two credential pairs each
 	placeholder string   // the GitHub name's placeholder, which gitProxyPairs writes in gitPlaceholderVar
 }
@@ -936,9 +938,16 @@ func planGitPairs(hosts, githubHosts []string, placeholder string) gitPlan {
 	return gitPlan{hosts: foldedHosts(hosts), githubHosts: foldedHosts(githubHosts), placeholder: placeholder}
 }
 
-// pairs is how many pairs the run writes for git under p: one for each host, and two for each of
-// the GitHub name's.
-func (p gitPlan) pairs() int { return len(p.hosts) + 2*len(p.githubHosts) }
+// pairs is how many pairs the run writes for git under p: two for each host, its proxy and the
+// proxy's auth method, and two for each of the GitHub name's.
+func (p gitPlan) pairs() int { return 2*len(p.hosts) + 2*len(p.githubHosts) }
+
+// gitProxyAuthMethod is the value of each host's http.<url>.proxyAuthMethod pair. git's default,
+// anyauth, sends each CONNECT once without Proxy-Authorization to learn the proxy's schemes, so
+// every connection to a bound host would cost the airlock's proxy one refused tunnel before git
+// sends the run's credential. The airlock's proxy takes Basic, which git then sends on the first
+// CONNECT.
+const gitProxyAuthMethod = "basic"
 
 // foldedHosts is hosts, each in lower case (fold.ASCII), once, in sorted order.
 func foldedHosts(hosts []string) []string {
