@@ -30,6 +30,14 @@ const printed = [
   "DISPATCH_TEST_MODEL_URL",
   "DISPATCH_TEST_DEFINE_BOUND",
 ];
+const noCardModel = {
+  DISPATCH_COMMAND_BAR_MODEL_KIND: "unset",
+  DISPATCH_COMMAND_BAR_MODEL_ENDPOINT: "unset",
+  DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT: "unset",
+  DISPATCH_COMMAND_BAR_MODEL_KEY_FILE: "unset",
+  DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE: "unset",
+};
+
 beforeAll(() => {
   const lines = printed.map((name) => `echo "${name}=\${${name}-unset}"`);
   writeFileSync(binary, `#!/usr/bin/env bash\n${lines.join("\n")}\n`, { mode: 0o755 });
@@ -74,6 +82,7 @@ test("run-server.sh gives the server the stand-in's group where FAKE_MODEL_PORT 
     serverGroup({}),
   ]);
   expect(standIn).toEqual({
+    ...noCardModel,
     DISPATCH_REWRITE_DEFINE_MODEL_KIND: "anthropic",
     DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT: "unset",
     DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT: "stand-in-rewrite-define",
@@ -102,6 +111,7 @@ test("run-server.sh passes a caller's own group to the server in place of the st
     }),
   ]);
   expect(own).toEqual({
+    ...noCardModel,
     DISPATCH_REWRITE_DEFINE_MODEL_KIND: "anthropic",
     DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT: "http://model-gateway.example:4000",
     DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT: "claude-opus-5-5",
