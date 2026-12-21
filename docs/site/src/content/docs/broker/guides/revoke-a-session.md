@@ -169,12 +169,13 @@ sign as one person's sign-in, which share one broker enrollment: each cancels it
 none of the others'. The same session cancels its request from another box once it resumed there,
 and the next pod of a Legion role cancels a request it took over from the pod before it once that
 pod is gone. Another person, another role of the same issue and another machine of the same fleet
-are refused `NOT_YOURS`, as is every session but the one that asked when its broker enrollment
-records no owner, which is any enrollment made before the broker recorded owners
-([Concepts](/legion/broker/concepts/#requests-and-grants)). A request of a private Dispatch project
-is answered before either check: a session other than the one that holds it gets `no such request
-(NOT_FOUND)`, as for an unknown id, unless its own credential names the project for a person still
-on its list.
+are refused `NOT_YOURS`. If the request's enrollment records no owner, any other enrollment is
+also refused `NOT_YOURS`. A different session in that same enrollment gets `NOT_THIS_SESSION` if
+the request is still pending ([Concepts](/legion/broker/concepts/#requests-and-grants)).
+For a request of a private Dispatch project, the broker checks project visibility before ownership
+or session. A session on another enrollment gets `NOT_FOUND`, as for an unknown id, unless its
+credential names the project for a person still on its list. Passing that check does not give
+the caller permission to cancel.
 
 ## End a session
 
