@@ -811,7 +811,8 @@ theorem settleAnsweredRound_last (st : Stepping) (subject : String) (episode : C
     let done := settleAttestations st
     report.settleAnsweredRound st subject episode =
       ({ done.s with lastEffect := done.s.lastEffect + 1 },
-        done.effects ++ [{ (default : Effect) with id := done.s.lastEffect + 1, kind := EffectClose,
+        done.effects ++ [{ (default : Effect) with
+          id := done.s.lastEffect + 1, kind := EffectClose
           close := { kind := ObligationRound, subject, episode, outcome := Core.Answered } }]) := by
   simp [report.settleAnsweredRound, h, emit]
 
@@ -906,6 +907,12 @@ theorem finishes_answered {s : State} {t : Core.Time} {r : Report} {st : Steppin
     Finishes s t r (report.settleAnsweredRound st (roundSubject s.issue (Case.task s r).id)
       (Case.answeredRound s r)) := ⟨st, h, rfl⟩
 
+theorem finishes_answered_at {s : State} {t : Core.Time} {r : Report} {st : Stepping} {episode : Core.EffectID}
+    (he : Case.answeredRound s r = episode) (h : Reach s t r st) :
+    Finishes s t r (report.settleAnsweredRound st (roundSubject s.issue (Case.task s r).id) episode) := by
+  rw [← he]
+  exact finishes_answered h
+
 /-- The kinds of a quiet effect. -/
 def quietKind (k : EffectKind) : Bool :=
   k != EffectOpen && k != EffectClose && k != EffectMoot && k != EffectOweTask && k != EffectOweEntry &&
@@ -988,15 +995,17 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
     simp only [site, fc] at l2
-    simp only [Case.attestingRow, Case.attestingPlace, Case.reviewBasis, Case.decidesReview, Case.late, fc,
-      Bool.true_and, Bool.and_true] at l3 l4 l7 l8 rg rh
+    simp only [Case.attestingRow, Case.attestingPlace, Case.reviewGate, Case.reviewBasis, Case.decidesReview,
+      Case.late, fc, Bool.true_and, Bool.and_true] at l3 l4 l7 l8 rg rh
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
       Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, rg, rh]
     by_cases hLate : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = true
-    · have zero : Case.answeredRound s r = 0 := by simp [Case.answeredRound, Case.late, fc, hLate]
+    · have zero : Case.answeredRound s r = 0 := by
+        simp only [Case.answeredRound, Case.late, fc, hLate, Bool.true_and, Bool.not_true, Bool.false_and,
+          Bool.false_eq_true, ↓reduceIte]
       simp only [hLate, ↓reduceIte]
       repeat' (with_reducible apply finishes_ite)
       all_goals first | with_reducible apply finishes_settle zero | with_reducible apply finishes_settle' zero
@@ -1006,19 +1015,19 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
     · have lateFalse := Bool.eq_false_iff.mpr hLate
       have er : Case.answeredRound s r =
           (if Case.reportPhase s r == Reviewing then (Case.task s r).round else 0) := by
-        simp [Case.answeredRound, Case.late, fc, lateFalse]
+        simp only [Case.answeredRound, Case.late, fc, lateFalse, Bool.true_and, Bool.not_false]
       simp only [lateFalse, Bool.false_eq_true, ↓reduceIte]
-      rw [← (show Case.answeredRound s r = _ from er)]
       repeat' (with_reducible apply finishes_ite)
-      all_goals (with_reducible apply finishes_answered)
+      all_goals (with_reducible apply finishes_answered_at er)
       all_goals repeat' reach_step
       all_goals (apply Reach.base'; simp only [takenWith, Case.completedLinks, Case.attestingRow,
         Case.decidesReview, Case.late, fc, Bool.and_true, Bool.true_and] <;> rfl)
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
     simp only [site, fc] at l2
-    simp only [Case.attestingRow, Case.attestingPlace, Case.decidesReview, reviewRow, Case.late, fc,
-      Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.true_and] at l3 l4 l7 l8 rg
+    simp only [Case.attestingRow, Case.attestingPlace, Case.reviewGate, Case.decidesReview, reviewRow,
+      Case.late, fc, Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Bool.not_false,
+      Bool.true_and] at l3 l4 l7 l8 rg
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
@@ -1240,9 +1249,11 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     cases hg : Case.reviewGate s r with
     | some refusal =>
       rcases refusal with ⟨status, code, words⟩
+      simp only [Case.reviewGate, Case.decidesReview, Case.late, fc, Bool.and_true, Bool.true_and] at hg
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl', hg]
       exact Or.inr ⟨_, _, _, rfl⟩
     | none => skip
+    simp only [Case.reviewGate, Case.decidesReview, Case.late, fc, Bool.and_true, Bool.true_and] at hg
     by_cases hRet : ReturnRefused s r
     · obtain ⟨hp, hw⟩ := returnBool hRet
       simp only [site, fc] at hw
@@ -1306,9 +1317,11 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     cases hg : Case.reviewGate s r with
     | some refusal =>
       rcases refusal with ⟨status, code, words⟩
+      simp only [Case.reviewGate, Case.decidesReview, Case.late, fc, Bool.and_false, Bool.false_and] at hg
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl', hg]
       exact Or.inr ⟨_, _, _, rfl⟩
     | none => skip
+    simp only [Case.reviewGate, Case.decidesReview, Case.late, fc, Bool.and_false, Bool.false_and] at hg
     have hhead : Case.reviewBasis s r = none := by simp [fc, reviewBasisRefusal]
     by_cases hRet : ReturnRefused s r
     · obtain ⟨hp, hw⟩ := returnBool hRet
