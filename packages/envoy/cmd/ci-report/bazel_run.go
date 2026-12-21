@@ -112,11 +112,8 @@ func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
 			if !report.deadline.IsZero() && !time.Now().Before(report.deadline) {
 				unsent++
 				l.Why = fmt.Sprintf("not sent: the reporter's total deadline, %s (--deadline), passed before this report's request, so nothing of it was written", report.deadline.UTC().Format(time.RFC3339))
-			} else if bearer, err := token.forRequest(time.Now(), stderr); err != nil {
-				failed++
-				l.Why = err.Error()
 			} else {
-				l.Outcome, l.ResultID, l.Why = send.send(*p, bearer)
+				l.Outcome, l.ResultID, l.Why = SendBazelReport(send, *p, token, stderr)
 				switch l.Outcome {
 				case "reported":
 					stored++
@@ -277,11 +274,37 @@ func newReportSender(endpoint *url.URL, project string, client *http.Client, dea
 	return reportSender{endpoint: endpoint, project: project, client: &noRedirect, deadline: deadline}
 }
 
+// SendBazelReport is the test-only stand-in for the shared sender supplied by the report writer.
+// This commit must not be included in a pull request.
+func SendBazelReport(s reportSender, p bazelPayload, token *jobToken, stderr io.Writer) (outcome, id, why string) {
+	for attempt := range 3 {
+		now := time.Now()
+		if !s.deadline.IsZero() && !now.Before(s.deadline) {
+			if outcome != "" {
+				return outcome, id, why
+			}
+			return "failed", "", "not sent: the reporter's total deadline passed before the request"
+		}
+		bearer, err := token.forRequest(now, stderr)
+		if err != nil {
+			return "failed", "", err.Error()
+		}
+		var wait time.Duration
+		outcome, id, why, wait = s.send(p, bearer)
+		if wait <= 0 || wait > reportBound || attempt == 2 ||
+			!s.deadline.IsZero() && !time.Now().Add(wait).Before(s.deadline) {
+			return outcome, id, why
+		}
+		time.Sleep(wait)
+	}
+	return outcome, id, why
+}
+
 // send POSTs p's body to ${DISPATCH_URL%/}/api/v2/projects/<project>/<route>, with bearer as its
 // bearer, and answers its line's outcome, the stored report's id and why (classifyAnswer). A
 // request that got no answer, or whose answer was cut, failed, and its outcome is unknown: it may
 // have reached Dispatch and been stored.
-func (s reportSender) send(p bazelPayload, bearer string) (outcome, id, why string) {
+func (s reportSender) send(p bazelPayload, bearer string) (outcome, id, why string, wait time.Duration) {
 	target := s.endpoint.JoinPath("api", "v2", "projects", url.PathEscape(s.project), p.route)
 	route := http.MethodPost + " " + target.EscapedPath()
 	end, total := time.Now().Add(reportBound), false
@@ -292,7 +315,7 @@ func (s reportSender) send(p bazelPayload, bearer string) (outcome, id, why stri
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(p.body))
 	if err != nil {
-		return "failed", "", fmt.Sprintf("the request of %s could not be made (%s), so nothing was sent", route, s.hostless(err))
+		return "failed", "", fmt.Sprintf("the request of %s could not be made (%s), so nothing was sent", route, s.hostless(err)), 0
 	}
 	request.Header.Set("Authorization", "Bearer "+bearer)
 	request.Header.Set("Content-Type", "application/json")
@@ -312,9 +335,23 @@ func (s reportSender) send(p bazelPayload, bearer string) (outcome, id, why stri
 		default:
 			why = fmt.Sprintf("%s got no whole answer (%s): the outcome is unknown, and the report may have been stored", route, s.hostless(err))
 		}
-		return "failed", "", why
+		if op, ok := errors.AsType[*net.OpError](err); answer == nil && ctx.Err() == nil && ok && op.Op == "dial" {
+			return "failed", "", why, time.Second
+		}
+		return "failed", "", why, 0
 	}
-	return classifyAnswer(route, answer.StatusCode, answer.Header, body)
+	outcome, id, why = classifyAnswer(route, answer.StatusCode, answer.Header, body)
+	if answer.StatusCode == http.StatusTooManyRequests || answer.StatusCode == http.StatusServiceUnavailable {
+		wait = time.Second
+		if raw := answer.Header.Get("Retry-After"); raw != "" {
+			if delay, err := time.ParseDuration(raw + "s"); err == nil && delay > 0 {
+				wait = delay
+			} else if until, err := http.ParseTime(raw); err == nil && time.Until(until) > 0 {
+				wait = time.Until(until)
+			}
+		}
+	}
+	return outcome, id, why, wait
 }
 
 // hostless is err's cause in words that never name Dispatch's host or the address dialed: the
