@@ -63,9 +63,14 @@ A cache miss does not change the verdict.
 The list shows downloads outside the staged cache, not a measurement of network traffic.
 The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and, unless `--no-nats` is set, PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the nats-server row.
-Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against it.
-Many Jobs read the snapshot, the module cache and nats-server, so `lib/daemon-go-job-shared.sh` reads each from the bucket of the Job's own cluster's region, `gs://$BUILD_IO_BUCKET`, which the cluster sets in each build pod, at the object's name followed by `.sha256-<digest>`, so two contents of one name never compete for one copy.
-Where that copy is missing or holds other bytes, the Job reads the client's object and writes it there for the next Job.
+Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against the digest the client selected.
+The client sets Cloud Storage Custom-Time when it uploads or reuses a snapshot or Go module archive, so the bucket can expire objects by last use instead of creation.
+The cluster gives the build pod its regional bucket in `BUILD_IO_BUCKET`.
+The snapshot and module copies in that bucket use `daemon-go-cache/<project>/` and a `.sha256-<digest>` suffix; reads and uploads set Custom-Time there too.
+The NATS server copy still uses its source object name followed by `.sha256-<digest>`.
+On a regional miss, the pod reads the submitted generation.
+If that download fails, the current snapshot or module generation is usable only if its bytes match the digest in the Job.
+If neither copy works before tests start, the client resolves the inputs again and submits one replacement Job within the same wait limit.
 The run's own inputs (its pack, tools, configuration and patch) and its outputs stay in the settings' bucket.
 
 `--race` enables the Go race detector; it is off by default.

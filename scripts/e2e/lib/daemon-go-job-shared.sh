@@ -1,25 +1,40 @@
 #!/usr/bin/env bash
-# daemon-go-job-shared.sh <object> <generation> <sha256> <file>: puts at <file> the build Job's copy
-# of a shared input (the snapshot pack, the Go module cache, nats-server), which the client keeps at
-# <object> of generation <generation> in its bucket, held to <sha256>. Many Jobs read each of these,
-# so a Job reads it from the bucket of its own cluster's region, gs://$BUILD_IO_BUCKET (which the
-# cluster gives each build pod), at the object's name with its SHA-256 after it, and the bytes cross
-# no region. The SHA-256 in the name keeps two contents of one object name, such as a module cache
-# rebuilt with other file times, from competing for one create-only copy. Where that copy is missing
-# or holds other bytes, the Job reads the client's object and writes the copy for the next Job,
-# create-only. scripts/e2e/daemon-go-job.sh puts this file in the Job's tools.tar.
+# A regional copy is keyed by the pinned digest, so a rebuilt archive cannot replace bytes
+# a submitted Job already expects. Only snapshots and module archives use sliding expiry.
 set -euo pipefail
-object=$1 generation=$2 sha256=$3 file=$4
+object=$1 generation=$2 sha256=$3 file=$4 policy=${5:-fixed}
 check() { printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --status; }
 regional=''
-[ -z "${BUILD_IO_BUCKET:-}" ] || regional="gs://$BUILD_IO_BUCKET/${object#gs://*/}.sha256-$sha256"
+time_flags=()
+if [ -n "${BUILD_IO_BUCKET:-}" ]; then
+  name=${object#gs://*/}
+  if [ "$policy" = refresh ]; then
+    name=daemon-go-cache/${name#out/builds/}
+    time_flags=("--custom-time=$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+  fi
+  regional="gs://$BUILD_IO_BUCKET/$name.sha256-$sha256"
+fi
 if [ -n "$regional" ] && gcloud storage cp "$regional" "$file" 2>/dev/null && check; then
+  if [ "$policy" = refresh ]; then
+    gcloud storage objects update "$regional" "${time_flags[@]}" >&2 ||
+      echo "could not refresh regional cache: $regional" >&2
+  fi
   echo "shared input: $regional"
   exit 0
 fi
-gcloud storage cp "$object#$generation" "$file"
-check || { echo "$object#$generation is not the copy of sha256 $sha256 that the client read" >&2; exit 1; }
-echo "shared input: $object#$generation"
+source="$object#$generation"
+if gcloud storage cp "$source" "$file"; then
+  check || { echo "$source is not the copy of sha256 $sha256 that the client read" >&2; exit 1; }
+else
+  status=$?
+  [ "$policy" = refresh ] || exit "$status"
+  source=$object
+  if ! gcloud storage cp "$source" "$file" || ! check; then
+    echo "no copy of $object matches the submitted sha256 $sha256" >&2
+    exit 75
+  fi
+fi
+echo "shared input: $source"
 if [ -n "$regional" ]; then
-  gcloud storage cp --if-generation-match=0 --custom-metadata="sha256=$sha256" "$file" "$regional" 2>/dev/null || true
+  gcloud storage cp --if-generation-match=0 --custom-metadata="sha256=$sha256" "${time_flags[@]}" "$file" "$regional" 2>/dev/null || true
 fi

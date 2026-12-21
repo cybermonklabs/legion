@@ -128,12 +128,21 @@ spec:
               gcloud storage cp "$INPUT/tools.tar#$TOOLS_GENERATION" /scratch/tools.tar
               echo "$TOOLS_SHA256  /scratch/tools.tar" | sha256sum --check
               tar -xf /scratch/tools.tar -C /scratch/tools
-              bash /scratch/tools/daemon-go-job-shared.sh "$SNAPSHOT" "$SNAPSHOT_GENERATION" "$SNAPSHOT_SHA256" /scratch/snapshot.pack
+              read_cache() {
+                local status=0
+                bash /scratch/tools/daemon-go-job-shared.sh "$@" refresh || status=$?
+                if [ "$status" = 75 ]; then
+                  printf '%s\n' "$JOB_NAME" > /scratch/shared-cache-miss
+                  gcloud storage cp --if-generation-match=0 /scratch/shared-cache-miss "$OUTPUT/shared-cache-miss-$JOB_NAME" || true
+                fi
+                return "$status"
+              }
+              read_cache "$SNAPSHOT" "$SNAPSHOT_GENERATION" "$SNAPSHOT_SHA256" /scratch/snapshot.pack
               gcloud storage cp "$INPUT/legion.pack#$SOURCE_GENERATION" /scratch/legion.pack
               echo "$SOURCE_SHA256  /scratch/legion.pack" | sha256sum --check
               bash /scratch/tools/daemon-go-job-checkout.sh /scratch/src "$REF" "$MAIN" /scratch/snapshot.pack /scratch/legion.pack
               rm -f /scratch/snapshot.pack /scratch/legion.pack
-              bash /scratch/tools/daemon-go-job-shared.sh "$MODULES" "$MODULES_GENERATION" "$MODULES_SHA256" /scratch/gomodcache.tar
+              read_cache "$MODULES" "$MODULES_GENERATION" "$MODULES_SHA256" /scratch/gomodcache.tar
               mkdir -p "$GOMODCACHE/cache"
               tar --no-same-owner -xf /scratch/gomodcache.tar -C "$GOMODCACHE/cache"
               rm -f /scratch/gomodcache.tar

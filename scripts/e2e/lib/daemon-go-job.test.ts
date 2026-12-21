@@ -55,6 +55,7 @@ const maxConnections = Number(connectionSetting[1]);
  *  prepush strace recorder that the fixture bucket keeps under it. */
 const straceInputs = "a".repeat(64);
 const straceDigest = "b".repeat(64);
+const customTimeFlag = /--custom-time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/;
 
 /** The first lines of a fixture gcloud: they answer the client's read and copy of the recorder the
  *  bucket keeps under straceInputs, and leave every other call to the lines after them. */
@@ -516,6 +517,7 @@ function packClient(dir: string, repo: string, ref: string, run = "first") {
   const snapshot = join(dir, "snapshot.pack");
   const source = join(dir, `source-${run}.pack`);
   const calls = join(dir, "snapshot-uploads");
+  const updates = join(dir, `snapshot-updates-${run}`);
   const packCalls = join(dir, "pack-calls");
   const git = Bun.which("git");
   if (!git) throw new Error("git is required");
@@ -536,8 +538,12 @@ case "$*" in
     printf '7\\t%s\\n' "$(sha256sum "$SNAPSHOT_COPY" | cut -d ' ' -f1)"
     exit 0;;
   *"storage cp"*"/legion-snapshot/"*)
-    cp "$5" "$SNAPSHOT_COPY"
+    [[ $# -eq 6 || ( $# -eq 7 && $5 = --custom-time=* ) ]] || exit 2
+    cp "\${@: -2:1}" "$SNAPSHOT_COPY" || exit 2
     echo "$*" >> "$SNAPSHOT_CALLS"
+    exit 0;;
+  *"objects update"*"/legion-snapshot/"*)
+    echo "$*" >> "$SNAPSHOT_UPDATES"
     exit 0;;
   *"storage cp"*"/legion.pack"*)
     cp "$4" "$SOURCE_COPY"
@@ -566,6 +572,7 @@ ${straceAnswers}
       SNAPSHOT_COPY: snapshot,
       SOURCE_COPY: source,
       SNAPSHOT_CALLS: calls,
+      SNAPSHOT_UPDATES: updates,
       PACK_CALLS: packCalls,
       PATH: `${bin}:${process.env.PATH}`,
     }
@@ -573,7 +580,7 @@ ${straceAnswers}
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toMatchObject({ code: 3 });
   expect(existsSync(snapshot)).toBe(true);
   expect(existsSync(source)).toBe(true);
-  return { snapshot, source, calls, packCalls };
+  return { snapshot, source, calls, updates, packCalls };
 }
 
 /** Runs the staged checkout with an unreachable origin unless a fixture origin is supplied. */
@@ -732,11 +739,16 @@ test("the client builds an absent snapshot once and reuses the shared copy", () 
   const sha = new Bun.CryptoHasher("sha256").update(readFileSync(first.snapshot)).digest("hex");
   const uploads = readFileSync(first.calls, "utf8");
   expect(uploads.trim().split("\n")).toHaveLength(1);
-  expect(uploads).toContain(`--if-generation-match=0 --custom-metadata=sha256=${sha}`);
+  expect(uploads.replace(customTimeFlag, "--custom-time=<time>")).toContain(
+    `storage cp --if-generation-match=0 --custom-metadata=sha256=${sha} --custom-time=<time> `
+  );
   expect(uploads).toContain(`/legion-snapshot/${ref}.trees.pack`);
   expect(readFileSync(first.packCalls, "utf8").trim().split("\n")).toHaveLength(2);
   const second = packClient(dir, repo, ref, "second");
   expect(readFileSync(second.calls, "utf8")).toBe(uploads);
+  expect(readFileSync(second.updates, "utf8").replace(customTimeFlag, "--custom-time=<time>")).toBe(
+    `storage objects update gs://example/out/builds/infra/legion-snapshot/${ref}.trees.pack --custom-time=<time> --if-generation-match=7\n`
+  );
   expect(readFileSync(second.packCalls, "utf8").trim().split("\n")).toHaveLength(3);
   const { pod, config, ...ran } = podCheckout(dir, ref, ref, second);
   expect(ran).toMatchObject({ code: 0 });
@@ -940,12 +952,13 @@ ${straceAnswers}
     }
   );
   expect({ code: result.exitCode, stderr: result.stderr.toString() }).toMatchObject({ code: 3 });
-  const described = readFileSync(calls, "utf8")
+  const natsCalls = readFileSync(calls, "utf8")
     .split("\n")
     .filter((line) => line.includes("/nats-server/"));
-  expect(described).toHaveLength(1);
-  expect(described[0]).toContain(`objects describe gs://`);
-  expect(described[0]).toContain(`/nats-server/${digest}/nats-server `);
+  expect(natsCalls).toHaveLength(1);
+  expect(natsCalls[0]).toContain(`objects describe gs://`);
+  expect(natsCalls[0]).toContain(`/nats-server/${digest}/nats-server `);
+  expect(natsCalls[0]).not.toContain("--custom-time");
   const config = JSON.parse(readFileSync(join(dir, "out/config.json"), "utf8"));
   expect(config.nats_server).toMatchObject({ generation: "7", sha256: "c".repeat(64) });
   expect(config.nats_server.object).toEndWith(`/nats-server/${digest}/nats-server`);
@@ -1037,21 +1050,33 @@ test("the client refuses a NATS run before any bucket call where python3 has no 
   expect(existsSync(calls)).toBe(false);
 });
 
-function runSharedCopy(regionalContents: string, clientContents: string) {
+function runSharedCopy(
+  regionalContents: string | null,
+  clientContents: string | null,
+  managed?: { kind: "legion-snapshot" | "gomodcache"; liveContents: string | null }
+) {
   const dir = scratch();
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  const object = "gs://client-bucket/out/builds/infra/shared/object.tar";
+  const sharedName = managed
+    ? managed.kind === "legion-snapshot"
+      ? "legion-snapshot/fixture.trees.pack"
+      : "gomodcache/fixture.tar"
+    : "shared/object.tar";
+  const object = `gs://client-bucket/out/builds/infra/${sharedName}`;
   const good = "trusted shared bytes\n";
   const sha = new Bun.CryptoHasher("sha256").update(good).digest("hex");
-  const regional = `gs://regional-bucket/out/builds/infra/shared/object.tar.sha256-${sha}`;
+  const regionalPrefix = managed ? "daemon-go-cache/infra" : "out/builds/infra";
+  const regional = `gs://regional-bucket/${regionalPrefix}/${sharedName}.sha256-${sha}`;
   const clientFile = join(dir, "client");
+  const liveFile = join(dir, "live");
   const regionalFile = join(dir, "regional");
   const output = join(dir, "output");
   const uploaded = join(dir, "uploaded");
   const calls = join(dir, "calls");
-  writeFileSync(clientFile, clientContents);
-  writeFileSync(regionalFile, regionalContents);
+  if (clientContents !== null) writeFileSync(clientFile, clientContents);
+  if (regionalContents !== null) writeFileSync(regionalFile, regionalContents);
+  if (managed && managed.liveContents !== null) writeFileSync(liveFile, managed.liveContents);
   writeFileSync(
     join(bin, "gcloud"),
     `#!/bin/bash
@@ -1060,18 +1085,38 @@ printf '%s\\n' "$*" >> "$CALLS"
 shift 2
 case "$1" in
   "$REGIONAL") cp "$REGIONAL_FILE" "$2";;
-  "$CLIENT_OBJECT#7") cp "$CLIENT_FILE" "$2";;
+  "$CLIENT_OBJECT#7")
+    [ -f "$CLIENT_FILE" ] || exit 44
+    cp "$CLIENT_FILE" "$2";;
+  "$CLIENT_OBJECT")
+    [ -f "$LIVE_FILE" ] || exit 44
+    cp "$LIVE_FILE" "$2";;
   --if-generation-match=0)
-    [ "$2" = "--custom-metadata=sha256=$DIGEST" ] && [ "$4" = "$REGIONAL" ] || exit 2
-    cp "$3" "$UPLOADED"
-    exit 1;;
+    [ "$2" = "--custom-metadata=sha256=$DIGEST" ] || exit 2
+    shift 2
+    if [ "$MANAGED" = refresh ]; then
+      [[ $1 =~ ^${customTimeFlag.source}$ ]] || exit 2
+      shift
+    fi
+    [ "$#" -eq 2 ] && [ "$2" = "$REGIONAL" ] || exit 2
+    cp "$1" "$UPLOADED" || exit 2
+    [ "$MANAGED" = refresh ] || exit 1
+    ;;
   *) exit 2;;
 esac
 `,
     { mode: 0o755 }
   );
   const result = Bun.spawnSync(
-    ["bash", join(root, "scripts/e2e/lib/daemon-go-job-shared.sh"), object, "7", sha, output],
+    [
+      "bash",
+      join(root, "scripts/e2e/lib/daemon-go-job-shared.sh"),
+      object,
+      "7",
+      sha,
+      output,
+      ...(managed ? ["refresh"] : []),
+    ],
     {
       env: {
         ...process.env,
@@ -1082,6 +1127,8 @@ esac
         REGIONAL_FILE: regionalFile,
         CLIENT_OBJECT: object,
         CLIENT_FILE: clientFile,
+        LIVE_FILE: liveFile,
+        MANAGED: managed ? "refresh" : "",
         DIGEST: sha,
         UPLOADED: uploaded,
       },
@@ -1122,6 +1169,56 @@ test("a corrupt pinned client copy is refused without a regional upload", () => 
     `storage cp ${run.object}#7 ${run.output}`,
     "",
   ]);
+  expect(existsSync(run.uploaded)).toBe(false);
+});
+
+test.each([["legion-snapshot"], ["gomodcache"]] as const)(
+  "a managed %s copy uses matching live bytes when the regional copy and pinned generation are gone",
+  (kind) => {
+    const run = runSharedCopy(null, null, { kind, liveContents: "trusted shared bytes\n" });
+    expect({ code: run.result.exitCode, stderr: run.result.stderr.toString() }).toMatchObject({
+      code: 0,
+    });
+    expect(readFileSync(run.output, "utf8")).toBe(run.good);
+    expect(readFileSync(run.uploaded, "utf8")).toBe(run.good);
+    expect(readFileSync(run.calls, "utf8").replace(customTimeFlag, "--custom-time=<time>")).toBe(
+      `storage cp ${run.regional} ${run.output}\n` +
+        `storage cp ${run.object}#7 ${run.output}\n` +
+        `storage cp ${run.object} ${run.output}\n` +
+        `storage cp --if-generation-match=0 --custom-metadata=sha256=${run.sha} --custom-time=<time> ${run.output} ${run.regional}\n`
+    );
+  }
+);
+
+test.each([
+  ["missing", null],
+  ["of a different digest", "replacement bytes\n"],
+] as const)(
+  "a managed shared copy requests replay when the pinned generation is gone and the live copy is %s",
+  (_, liveContents) => {
+    const run = runSharedCopy(null, null, { kind: "gomodcache", liveContents });
+    expect({ code: run.result.exitCode, stderr: run.result.stderr.toString() }).toMatchObject({
+      code: 75,
+    });
+    expect(readFileSync(run.calls, "utf8")).toBe(
+      `storage cp ${run.regional} ${run.output}\n` +
+        `storage cp ${run.object}#7 ${run.output}\n` +
+        `storage cp ${run.object} ${run.output}\n`
+    );
+    expect(existsSync(run.uploaded)).toBe(false);
+  }
+);
+
+test("a managed shared copy refuses corrupt pinned bytes even when the live copy matches", () => {
+  const run = runSharedCopy(null, "bad client bytes\n", {
+    kind: "legion-snapshot",
+    liveContents: "trusted shared bytes\n",
+  });
+  expect(run.result.exitCode).toBe(1);
+  expect(run.result.stderr.toString()).toContain("is not the copy of sha256");
+  expect(readFileSync(run.calls, "utf8")).toBe(
+    `storage cp ${run.regional} ${run.output}\n` + `storage cp ${run.object}#7 ${run.output}\n`
+  );
   expect(existsSync(run.uploaded)).toBe(false);
 });
 
@@ -1262,7 +1359,8 @@ case "$*" in
     printf '7\\t%s\\n' "$(sha256sum "$MODULE_COPY" | cut -d ' ' -f1)"
     exit 0;;
   *"storage cp"*"/gomodcache/"*)
-    cp "$5" "$MODULE_COPY"
+    [[ $# -eq 6 || ( $# -eq 7 && $5 = --custom-time=* ) ]] || exit 2
+    cp "\${@: -2:1}" "$MODULE_COPY" || exit 2
     printf '%s\\n' "$*" > "$MODULE_UPLOAD"
     exit 0;;
   *"storage cp"*"/tools.tar"*) exit 1;;
@@ -1317,7 +1415,9 @@ case "$*" in *"objects describe"*) echo 1;; esac
     expect({ code: result.exitCode, stderr: result.stderr.toString() }).toMatchObject({ code: 3 });
     const sha = new Bun.CryptoHasher("sha256").update(readFileSync(copy)).digest("hex");
     const sent = readFileSync(upload, "utf8").trim();
-    expect(sent).toContain(`storage cp --if-generation-match=0 --custom-metadata=sha256=${sha} `);
+    expect(sent.replace(customTimeFlag, "--custom-time=<time>")).toContain(
+      `storage cp --if-generation-match=0 --custom-metadata=sha256=${sha} --custom-time=<time> `
+    );
     const object = sent.split(" ").at(-1) ?? "";
     expect(object).toMatch(/^gs:\/\/example\/out\/builds\/infra\/gomodcache\/[0-9a-f]{64}\.tar$/);
     objects.push(object);
@@ -1616,6 +1716,191 @@ test("the client retries a Job read and reports missing evidence", () => {
   expect(result.stdout.toString()).toContain("Job admission: suspended=false start=not-started");
   expect(result.stdout.toString()).not.toContain("VERDICT");
 });
+
+test.each([
+  ["replays a bootstrap failure once for a matching shared-cache marker", "fixture-job-1", true],
+  ["does not replay a bootstrap failure for another Job's shared-cache marker", "fixture-job-2", false],
+] as const)(
+  "the client %s",
+  (_, marker, replay) => {
+    const dir = scratch();
+    const repo = checkout(dir);
+    const bin = join(dir, "bin");
+    const out = join(dir, "out");
+    const initial = {
+      SNAPSHOT_GENERATION: "7",
+      SNAPSHOT_SHA256: "1".repeat(64),
+      MODULES_GENERATION: "8",
+      MODULES_SHA256: "2".repeat(64),
+    };
+    const refreshed = {
+      SNAPSHOT_GENERATION: "17",
+      SNAPSHOT_SHA256: "3".repeat(64),
+      MODULES_GENERATION: "18",
+      MODULES_SHA256: "4".repeat(64),
+    };
+    const failure = {
+      status: {
+        conditions: [{ type: "Failed", status: "True", reason: "BackoffLimitExceeded" }],
+      },
+    };
+    mkdirSync(bin);
+    for (const tool of ["go", "sleep"]) {
+      writeFileSync(join(bin, tool), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
+    }
+    writeFileSync(
+      join(bin, "kubectl"),
+      `#!/bin/bash
+set -eu
+case "$*" in
+  *--dry-run=server*) printf kueue.x-k8s.io/multikueue;;
+  *"create -f "*)
+    n=1
+    while [ -f "$TRACE/job-$n.yaml" ]; do n=$((n + 1)); done
+    printf 'create fixture-job-%s\\n' "$n" >> "$TRACE/lifecycle"
+    [ "$n" -le 2 ] || exit 2
+    while [ "$1" != -f ]; do shift; done
+    cp "$2" "$TRACE/job-$n.yaml"
+    printf 'fixture-job-%s' "$n";;
+  *"get job "*) printf '%s' '${JSON.stringify(failure)}';;
+  *"delete job "*)
+    while [ "$1" != job ]; do shift; done
+    printf 'delete %s\\n' "$2" >> "$TRACE/lifecycle"
+    touch "$TRACE/$2.deleted";;
+  *) exit 2;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      join(bin, "gcloud"),
+      `#!/bin/bash
+set -eu
+printf '%s\\n' "$*" >> "$TRACE/cloud"
+for arg; do last=$arg; done
+case "$*" in
+  *"objects describe"*"/legion-snapshot/"*)
+    if [ -f "$TRACE/fixture-job-1.deleted" ]; then
+      printf '%s\\t%s\\n' '${refreshed.SNAPSHOT_GENERATION}' '${refreshed.SNAPSHOT_SHA256}'
+    else
+      printf '%s\\t%s\\n' '${initial.SNAPSHOT_GENERATION}' '${initial.SNAPSHOT_SHA256}'
+    fi
+    exit 0;;
+  *"objects describe"*"/gomodcache/"*)
+    if [ -f "$TRACE/fixture-job-1.deleted" ]; then
+      printf '%s\\t%s\\n' '${refreshed.MODULES_GENERATION}' '${refreshed.MODULES_SHA256}'
+    else
+      printf '%s\\t%s\\n' '${initial.MODULES_GENERATION}' '${initial.MODULES_SHA256}'
+    fi
+    exit 0;;
+  *"objects update"*"/legion-snapshot/"*|*"objects update"*"/gomodcache/"*)
+    printf '%s\\n' "$*" >> "$TRACE/lifecycle"; exit 0;;
+  *"storage cp"*"/shared-cache-miss-fixture-job-1 "*) printf '%s\\n' "$MARKER" > "$last"; exit 0;;
+  *"storage cp"*"/shared-cache-miss-fixture-job-2 "*) printf 'fixture-job-2\\n' > "$last"; exit 0;;
+  *"storage cp"*"/bootstrap.log "*) printf 'fixture bootstrap failure\\n' > "$last"; exit 0;;
+  *"storage cp"*"/verdict.tsv "*|*"storage cp"*"/step-1.log "*) exit 1;;
+esac
+${straceAnswers}
+case "$*" in
+  "storage objects describe "*) printf '11\\n';;
+  "storage cp --if-generation-match=0 "*) exit 0;;
+  *) exit 2;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    const result = client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/intake:TestExample",
+        "--no-nats",
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--out",
+        out,
+      ],
+      {
+        LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+        MARKER: marker,
+        TRACE: dir,
+        PATH: `${bin}:${process.env.PATH}`,
+      }
+    );
+    expect(result.exitCode).toBe(3);
+    expect(result.stderr.toString()).toContain("fixture bootstrap failure");
+
+    const submittedEnv = (n: number): Record<string, string> => {
+      const yaml = Bun.YAML.parse(readFileSync(join(dir, `job-${n}.yaml`), "utf8")) as {
+        spec: { template: { spec: { containers: [{ env: { name: string; value?: string }[] }] } } };
+      };
+      const values: Record<string, string> = {};
+      for (const { name, value } of yaml.spec.template.spec.containers[0].env) {
+        if (value !== undefined) values[name] = value;
+      }
+      return values;
+    };
+    const first = submittedEnv(1);
+    expect(first).toMatchObject({
+      ...initial,
+      SOURCE_GENERATION: "11",
+      TOOLS_GENERATION: "11",
+      CONFIG_GENERATION: "11",
+    });
+    const lifecycle = readFileSync(join(dir, "lifecycle"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => line.replace(customTimeFlag, "--custom-time=<time>"));
+    const update = (object: string, gen: string) =>
+      `storage objects update ${object} --custom-time=<time> --if-generation-match=${gen}`;
+    expect(lifecycle).toEqual([
+      update(first.SNAPSHOT, initial.SNAPSHOT_GENERATION),
+      update(first.MODULES, initial.MODULES_GENERATION),
+      "create fixture-job-1",
+      "delete fixture-job-1",
+      ...(replay
+        ? [
+            update(first.SNAPSHOT, refreshed.SNAPSHOT_GENERATION),
+            update(first.MODULES, refreshed.MODULES_GENERATION),
+            "create fixture-job-2",
+            "delete fixture-job-2",
+          ]
+        : []),
+    ]);
+    const cloud = readFileSync(join(dir, "cloud"), "utf8").trim().split("\n");
+    expect(
+      cloud.some((line) =>
+        line.startsWith(`storage cp ${first.OUTPUT}/shared-cache-miss-fixture-job-1 `)
+      )
+    ).toBe(true);
+    expect(
+      cloud.filter(
+        (line) =>
+          line.startsWith("storage cp ") &&
+          (line.endsWith(` ${first.SNAPSHOT}`) || line.endsWith(` ${first.MODULES}`))
+      )
+    ).toEqual([]);
+    expect(
+      cloud
+        .filter((line) => line.startsWith("storage cp ") && line.includes(" gs://example/in/builds/"))
+        .map((line) => line.split(" ").at(-1))
+    ).toEqual(
+      ["prepush-strace", "legion.pack", "tools.tar", "config.json"].map(
+        (name) => `${first.INPUT}/${name}`
+      )
+    );
+    if (replay) {
+      expect(submittedEnv(2)).toEqual({ ...first, ...refreshed });
+      expect(readFileSync(join(out, "job.yaml"), "utf8")).toBe(
+        readFileSync(join(dir, "job-2.yaml"), "utf8")
+      );
+    }
+  }
+);
 
 test("the client refuses noncanonical wait slack before creating a Job", () => {
   const dir = scratch();
