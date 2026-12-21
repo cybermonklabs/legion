@@ -103,6 +103,36 @@ test("a machine name that needs encoding is encoded in its link", async () => {
   }
 });
 
+test("the sessions one machine label names are one row, named and linked by the label", async () => {
+  const inPod = (sessionId: string, host: string, place?: TmuxPlace): Agent => ({
+    ...session(sessionId, host, place),
+    machine_label: "example-devpods",
+  });
+  const agents = spyOn(api, "listAgents").mockResolvedValue([
+    inPod("a".repeat(16), "example-pod-a", PLACE),
+    inPod("b".repeat(16), "example-pod-b"),
+    session("c".repeat(16), "example-box"),
+  ]);
+  const view = renderMachines();
+  try {
+    const rows = await screen.findAllByTestId("machine-row");
+
+    expect(rows.map((row) => row.getAttribute("data-machine"))).toEqual([
+      "example-box",
+      "example-devpods",
+    ]);
+    const devpods = rows[1];
+    expect(within(devpods).getByText("example-devpods")).toBeDefined();
+    expect(within(devpods).getByText("2 sessions · 1 in a pane")).toBeDefined();
+    expect(within(devpods).getByRole("link").getAttribute("href")).toBe(
+      "/machines/example-devpods"
+    );
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
 test("a list with no agent in it says that nobody is connected", async () => {
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   const view = renderMachines();

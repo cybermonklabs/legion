@@ -241,8 +241,7 @@ test("a default repository written -owner/name is refused at its box with no wri
 // Here the server saves this page's acme/gadgets at once, another browser sets acme/widgets again
 // (which this page hears: it reads the project list again), and only then does the first answer
 // reach the page: the page reads the project list again rather than keep acme/gadgets.
-// @pr: A two-context race: a late answer to this page's save must not undo the default another browser set since.
-test("a late answer to a default repository save does not undo a default another browser set since @pr", async ({
+test("a late answer to a default repository save does not undo a default another browser set since", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

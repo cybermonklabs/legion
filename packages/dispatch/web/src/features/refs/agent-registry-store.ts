@@ -284,6 +284,7 @@ function sameStateRow(left: AgentStateRow | undefined, right: AgentStateRow | un
     left.dir === right.dir &&
     left.machine_id === right.machine_id &&
     left.host === right.host &&
+    left.machine_label === right.machine_label &&
     left.state === right.state &&
     left.last_seen === right.last_seen &&
     sameValues(left.roles ?? [], right.roles ?? []) &&

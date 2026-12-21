@@ -448,7 +448,24 @@ def bun_script_test(
         fail("bun_script_test %s: command replaces script and bun_args" % name)
     _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, **kwargs)
 
+# The memory a bun_build action reserves from Bazel's local resources, by its memory attribute:
+# Bazel reserves 250 MB for an action that names none, and a script such as a Vite build or a tsc
+# run holds gigabytes, which Bazel would not count. A resource_set callback must be a top-level
+# function, so each value has its own; bun_build's memory attribute takes only these values.
+def _bun_build_memory_2300(_os, _inputs_size):
+    return {"cpu": 1, "memory": 2300}
+
+def _bun_build_memory_5600(_os, _inputs_size):
+    return {"cpu": 1, "memory": 5600}
+
+_BUN_BUILD_MEMORY = {
+    2300: _bun_build_memory_2300,
+    5600: _bun_build_memory_5600,
+}
+
 def _bun_build_impl(ctx):
+    if bool(ctx.attr.script) == bool(ctx.attr.command):
+        fail("%s: give script (a package.json script) or command (a command and its arguments), exactly one" % ctx.label)
     directory = ctx.attr.directory or ctx.label.package
     sources = {}
     for file in ctx.files.srcs + ctx.files._install_inputs:
@@ -469,7 +486,7 @@ def _bun_build_impl(ctx):
             ctx.attr.out_dir,
             output.path,
             listing.path,
-        ],
+        ] + ctx.attr.command,
         inputs = depset(
             [listing, ctx.file._bun, ctx.file._publisher] + sources.values(),
             transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
@@ -479,7 +496,8 @@ def _bun_build_impl(ctx):
         # as bun, bunx and node.
         env = dict(ctx.attr.env, PATH = "/usr/bin:/bin"),
         mnemonic = "BunBuild",
-        progress_message = "Building %%{label} (bun run %s in %s)" % (ctx.attr.script, directory),
+        progress_message = "Building %%{label} (%s in %s)" % ("bun run " + ctx.attr.script if ctx.attr.script else " ".join(ctx.attr.command), directory),
+        resource_set = _BUN_BUILD_MEMORY.get(ctx.attr.memory),
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
 
@@ -491,17 +509,23 @@ bun_build = rule(
             mandatory = True,
             doc = "Every file the script reads, each a source file, copied under its path from the root.",
         ),
-        "script": attr.string(mandatory = True, doc = "The package.json script, run as `bun --bun run <script>`."),
+        "script": attr.string(doc = "The package.json script, run as `bun --bun run <script>`; or else command."),
+        "command": attr.string_list(doc = "A command and its arguments, run as it is with the pinned Bun first on PATH; or else script."),
         "out_dir": attr.string(mandatory = True, doc = "The directory, from directory, the script writes: the target's output."),
         "directory": attr.string(doc = "The directory, from the root, the script runs in; this package's when empty."),
         "env": attr.string_dict(doc = "The environment the script reads beyond build.sh's."),
+        "memory": attr.int(
+            default = 0,
+            values = [0] + sorted(_BUN_BUILD_MEMORY.keys()),
+            doc = "The MB of memory the build holds at its peak, reserved from Bazel's local resources; 0 for Bazel's 250 MB.",
+        ),
         "_build": attr.label(default = "//bazel/bun:build.sh", executable = True, cfg = "exec", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
         "_install_archive": attr.label(default = "@bun_checkout//:install", allow_single_file = True),
         "_install_inputs": attr.label(default = "//:bun_install_inputs"),
         "_publisher": attr.label(default = "//bazel/tools:bun-checkout.sh", allow_single_file = True),
     },
-    doc = "A package script's output directory, built with the pinned Bun and the workspace's install.",
+    doc = "A package script's or a command's output directory, built with the pinned Bun and the workspace's install.",
 )
 
 def _bun_output_impl(ctx):

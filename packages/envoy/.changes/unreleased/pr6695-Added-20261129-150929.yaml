@@ -24,7 +24,7 @@ body: |-
   release judges each repository once again and writes only
   the verdicts that change; a conflict answer of another method counts as unanswered, and before
   a repository's first complete read the worker is asked nothing. Writes share rolling limits
-  of 60 attempts a minute and 400 an hour per App installation, including refused attempts but
+  of 60 attempts a minute and 480 an hour per App installation, including refused attempts but
   excluding requests held locally before sending. Worker reads use a separate token restricted
   to one repository and Contents read, share a five-minute deadline, and reuse answered work.
   The evaluator requests Checks write for only the configured repository. If it cannot mint

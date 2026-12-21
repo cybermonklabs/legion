@@ -330,3 +330,15 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		t.Errorf("the spec's retired clients are %v, want the replaced history's client 7 among them", retired)
 	}
 }
+
+// heldBlockIDs is the id of every block tree holds, at any depth.
+func heldBlockIDs(tree *pmdoc.Node) map[string]struct{} {
+	ids := map[string]struct{}{}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" {
+			ids[id] = struct{}{}
+		}
+		return true
+	})
+	return ids
+}

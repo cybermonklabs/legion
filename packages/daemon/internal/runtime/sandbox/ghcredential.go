@@ -576,6 +576,9 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		}
 		served := servedLayout(pod, slot, repo, bundle)
 		written, ok := served[owner]
+		// A controller's launch replaces a pod whose default the bundle lacks before it gets here
+		// (controllerDefaultUnserved): only a bundle that changed between the two reads is refused
+		// here, and the next launch replaces the pod.
 		if !ok {
 			return slotCredential{}, role, fmt.Errorf("the credential holds no directory for the Secret's default owner %s", owner)
 		}
@@ -672,6 +675,41 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 		TokenDigest: shimwire.GitHubTokenDigest(wrote.token),
 		WaitMs:      int(max(deadline.Sub(r.clock.Now()), time.Millisecond).Milliseconds()),
 	}, release, nil
+}
+
+// controllerDefaultUnserved is whether a launch that would keep the controller's pod must replace
+// it: the controller's bundle no longer holds, in the layout the pod projects (servedLayout), the
+// directory of the default owner the pod's Secret records (l.gitHubDefault, which launcherBound
+// read). writeSlotCredential refuses a launch's start on such a default, since GH_CONFIG_DIR would
+// name a directory nothing refreshes, and only writeLauncherSecrets writes the default, before a
+// pod a launch makes. So a kept pod on such a default would refuse every launch until the launch
+// budget ran out: the review App left the default's owner, or every owner, while the pod lived, as
+// when Agent Sandbox makes the pod again from the same Secret after an eviction. A bundle refused
+// for such a default (appauth.ErrDefaultOwnerNotInstalled, which a named default also gets from an
+// App installed on no owner, or runtime.ErrNoGitHubOwner) is read the same way. Any other failure
+// to read the bundle is returned, as the launch's own write would return it. A pod that is no
+// controller's, or whose Secret records no default, is never replaced for this.
+//
+// The bundle is asked for again by the launch's write, under the slot's fence: the leases are the
+// token source's cached ones (appauth.Manager), so the second ask costs only its read of the
+// owners the review App is installed on.
+func (r *Runtime) controllerDefaultUnserved(ctx context.Context, pod *corev1.Pod, l launch) (bool, error) {
+	slot := l.slot()
+	if launcherOf(slot) != claim.RoleController || l.gitHubDefault == "" {
+		return false, nil
+	}
+	minting, cancel := call(ctx)
+	bundle, err := r.controllerCredential(minting, l.gitHubDefault)
+	cancel()
+	switch {
+	case errors.Is(err, runtime.ErrNoGitHubOwner), errors.Is(err, appauth.ErrDefaultOwnerNotInstalled):
+		return true, nil
+	case err != nil:
+		return false, err
+	}
+	repo, _ := fetchRepository(pod)
+	_, served := servedLayout(pod, slot, repo, bundle)[l.gitHubDefault]
+	return !served, nil
 }
 
 type slotKey struct {

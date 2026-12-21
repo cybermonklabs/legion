@@ -103,7 +103,7 @@ const test = stubbed(async () => {
 // SLOW(>=2s): 2.7 s on replay - seven cards are read behind one page load: a comment, a message
 // and an ask holding the unknown container directive, a message and an ask whose typed block
 // breaks its rule, a lone-carriage-return message and a byte-order-mark message.
-test("Conversation draws an unknown or broken block as formatted markdown with its fence lines as text, in a comment, a message and an ask, after a lone carriage return and after a byte-order mark @pr", async ({
+test("Conversation draws an unknown or broken block as formatted markdown with its fence lines as text, in a comment, a message and an ask, after a lone carriage return and after a byte-order mark", async ({
   page,
   scene,
 }) => {
