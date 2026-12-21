@@ -624,7 +624,7 @@ func writeCommand(argv []string) (string, string, bool) {
 			return "api", "", true
 		}
 		endpoint, method := apiPath(parsed.positionals[1]), apiMethod(parsed)
-		if method == "GET" || method == "HEAD" || method == "POST" && strings.EqualFold(endpoint, "graphql") && apiGraphQLQuery(parsed) {
+		if method == "GET" || method == "HEAD" || method == "POST" && endpoint == "graphql" && apiGraphQLQuery(parsed) {
 			return "", "", false
 		}
 		repository := ""
@@ -1028,5 +1028,9 @@ func apiPath(endpoint string) string {
 	if decoded, err := url.PathUnescape(served); err == nil {
 		served = decoded
 	}
-	return strings.Trim(path.Clean("/"+served), "/")
+	served = strings.Trim(path.Clean("/"+served), "/")
+	if strings.EqualFold(served, "graphql") {
+		return "graphql"
+	}
+	return served
 }
