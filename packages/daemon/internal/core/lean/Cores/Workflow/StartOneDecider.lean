@@ -208,43 +208,14 @@ theorem awaitAgent_main_ac (s : State) (at_ : Core.Time) (t : Task) (step : Line
 (`waitAgent`), or hands it to a group's members (`handGroup`). -/
 theorem await_agent_no_children (s : State) (at_ : Core.Time) (start : Owe) :
     (awaitAgent s at_ start).2.countP awaitsChildren = 0 := by
-  unfold awaitAgent
-  dsimp only [Id.run, pure, bind]
-  generalize hti : taskIndex s.tasks start.task = p
-  obtain ⟨ti, ok⟩ := p
-  dsimp only
-  split
-  · simp
-  generalize stepAt (s.tasks.getD ti default) start.place = q
-  obtain ⟨step', ok2⟩ := q
-  dsimp only
-  split
-  · simp
-  have key : ∀ (f : AgentWaiter → Option (State × List Effect) × Core.Time →
-        Id (ForInStep (Option (State × List Effect) × Core.Time))) (r : State × List Effect),
-      (∀ a b, (Id.run (f a b)).value.1 = none ∨ (Id.run (f a b)).value.1 = some (s, [])) →
-      (Id.run (forIn s.agentWaiters ((none : Option (State × List Effect)), at_) f)).1 = some r → r = (s, []) := by
-    intro f r hf hr
-    rcases forIn_none_or s.agentWaiters at_ (s, []) f hf with h0 | h0 <;> rw [hr] at h0 <;> cases h0 <;> rfl
-  split
-  · rename_i r hr
-    have hrs := key _ r (fun w b => by
-      dsimp only [Id.run, pure, bind]
-      repeat' split
-      all_goals dsimp only [ForInStep.value]
-      all_goals first | exact Or.inl rfl | exact Or.inr rfl) hr
-    subst hrs
-    simp
-  split
+  rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with h | ⟨ti, step', -, -, -, -, h⟩ |
+      ⟨ti, step', since, -, -, -, h⟩ | ⟨ti, step', -, -, h⟩ <;> rw [h]
+  · rfl
+  · unfold AwaitAgentRepeat.owes
+    exact Nat.le_zero.mp (count_ac_enterReady { s, effects := [], «at» := at_, carry := start.groupReports }
+      (s.tasks.getD ti default) step' start.claim start.movedBack start.report start.reason default true start.failed)
+  · exact awaitAgent_main_ac s at_ (s.tasks.getD ti default) step' start since _
   · exact Nat.le_zero.mp (count_ac_handGroup { s, effects := [], «at» := at_ } ti start)
-  split
-  · split
-    · simp
-    · have h := count_ac_enterReady { ({ s, effects := [], «at» := at_ } : Stepping) with
-        carry := start.groupReports } (s.tasks.getD ti default) step' start.claim start.movedBack start.report
-        start.reason default true start.failed
-      simpa [Rows.count] using h
-  · exact awaitAgent_main_ac s at_ _ step' start _ _
 
 /-- An `AwaitAgent` holds or owes at most one start (`Rows.isStart`) of each task at each place. -/
 theorem await_agent_starts_at (id : String) (p : Int64) (s : State) (at_ : Core.Time) (start : Owe) :
