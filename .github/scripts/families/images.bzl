@@ -360,7 +360,9 @@ def images_targets():
     # Check both the root workspace and the worker image's workspace for missing checksums.
     # Read the Dockerfile with workflow_paths.py and shell_commands.py to find the dropped
     # modules. Tidy and sync use workspace/module metadata, Go source (including test imports)
-    # and nested go.mod boundaries.
+    # and nested go.mod boundaries. It runs in the checkout, since tidy and sync read the module
+    # trees, and the host go downloads every module from the proxy into the job's module cache:
+    # no-sandbox, requires-network.
     tool_harness_test(
         name = "check_go_work_sum",
         src = "check-go-work-sum.sh",

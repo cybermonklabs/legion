@@ -50,10 +50,10 @@ go_test(
     ],
 )
 
-# The support census parses Go files across the repository and uses go.mod to detect modules
-# under Envoy. The declared Go tool reads workspace metadata and lists Envoy packages from
-# their Go sources: the ./... list resolves no embed, and cmd/cipher's closure embeds nothing. The
-# environment-read check also opens its exact inventory.
+# The support census parses Go files across the repository, uses go.mod to detect modules under
+# Envoy, and lists Envoy's packages with go list -json fields that need no embedded file. The
+# environment-read check runs go list -deps -f ./cmd/cipher in the checkout's copy, which resolves
+# the embeds of the command's closure (cmd/cipher's go_tree_srcs), and opens its exact inventory.
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
@@ -65,6 +65,7 @@ go_test_part(
     data = [
         "//:go_source_tree",
         "//packages:go_module_tree",
+        "//packages/envoy/cmd/cipher:go_tree_srcs",
         "//packages/pi-legion:scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt",
     ],
     deadline = 900,

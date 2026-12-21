@@ -16,7 +16,7 @@ KINDS = {
     "mise_config": struct(directories = [".config/mise", ".mise"]),
 
     # Envoy's text guards, temporary-directory check, caller census and module walks,
-    # the Dispatch operating-limits check, and the workspace checksum check.
+    # the Dispatch operating-limits check, the daemon API census and the workspace checksum check.
     "dispatch_guard_source": struct(name_suffixes = [".js", ".py", ".sh", ".sql", ".ts"]),
     "go_module": struct(names = ["go.mod", "go.work"]),
     "go_test_source": struct(name_suffixes = ["_test.go"]),
