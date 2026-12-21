@@ -655,8 +655,8 @@ func (s *server) humanWriteRecipients(ctx context.Context, event model.Event, pa
 		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(myAgentRootFilter("root"))
 		rows, err := s.deps.Store.Pool.Query(ctx, messageThreadCTE+`
 			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
-			where `+rootFilter+` and root.target = 'session:' || $2
-		`, id, event.Actor.ID)
+			where `+rootFilter+`
+		`, id)
 		if err != nil {
 			return items, err
 		}
