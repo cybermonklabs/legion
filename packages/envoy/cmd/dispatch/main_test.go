@@ -654,8 +654,8 @@ func TestResolveBootConfigRefusesACredentialInAgentSecretsURLByTheSettingAlone(t
 
 // Dispatch's shape refusals of a URL setting print the value through redact.URL, so a credential
 // in a value no credential refusal can read (one with no http scheme, written <name>:<secret>@<host>,
-// where net/url finds an opaque part and no user) prints in none: ENVOY_URL and the embeddings and
-// chat endpoints. Each still names its setting.
+// where net/url finds an opaque part and no user) prints in none: ENVOY_URL, the embeddings endpoint
+// and the command bar's model endpoint. Each still names its setting.
 func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 	t.Parallel()
 	const secret = "madeUpEndpointSecret0123"
@@ -668,8 +668,8 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 		"ENVOY_URL":                        "dispatch:" + secret + at + "envoy.invalid:9020",
 	}))
 	_, embedErr := resolveAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}))
-	_, chatErr := chatEndpoint(envGetter(map[string]string{"DISPATCH_CHAT_ENDPOINT": "chat:" + secret + at + "chat.example/v1"}), "DISPATCH_CHAT_ENDPOINT", "endpoint")
-	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, "DISPATCH_CHAT_ENDPOINT=": chatErr} {
+	_, chatErr := resolveWritingSettings(envGetter(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": "chat:" + secret + at + "chat.example/v1"})), false)
+	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, commandBarModel + "ENDPOINT=": chatErr} {
 		if err == nil || !strings.Contains(err.Error(), setting) {
 			t.Errorf("the refusal = %v, want one naming %s", err, setting)
 			continue
@@ -680,7 +680,7 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 	}
 }
 
-// ENVOY_URL, the three model endpoints and DISPATCH_GITHUB_API_BASE refuse a user name, a
+// ENVOY_URL, the embeddings and command bar model endpoints and DISPATCH_GITHUB_API_BASE refuse a user name, a
 // password, an "@" past the host, a query and a fragment, each by the setting alone, as
 // DISPATCH_AGENT_SECRETS_URL does (credentialURLRefusal): each URL booted with any of them, and
 // Dispatch's clients printed it in their errors, which reach the API's answers (the listener
@@ -704,11 +704,8 @@ func TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone(t *testing.T) {
 		"DISPATCH_AZURE_EMBED_ENDPOINT": func(value string) map[string]string {
 			return azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": value})
 		},
-		"DISPATCH_AZURE_CHAT_ENDPOINT": func(value string) map[string]string {
-			return azureChatEnvironment(map[string]string{"DISPATCH_AZURE_CHAT_ENDPOINT": value})
-		},
-		"DISPATCH_CHAT_ENDPOINT": func(value string) map[string]string {
-			return endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_ENDPOINT": value})
+		commandBarModel + "ENDPOINT": func(value string) map[string]string {
+			return signInEnvironment(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": value}))
 		},
 		"DISPATCH_GITHUB_API_BASE": func(value string) map[string]string {
 			return signInEnvironment(map[string]string{"DISPATCH_GITHUB_API_BASE": value})
