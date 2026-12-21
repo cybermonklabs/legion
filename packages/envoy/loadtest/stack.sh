@@ -239,6 +239,26 @@ psql_db() {
 # sql DB QUERY: one value per line, unaligned.
 sql() { psql_db "$1" -At -c "$2"; }
 
+# prewarm_dispatch reads every file of database dispatch's relations once (tables, their TOAST,
+# indexes and materialized views, each fork and segment), so the clone's pages are in the OS page
+# cache before its Dispatch starts, as a running production database's are. Postgres's own buffers
+# stay as a fresh start leaves them. reset runs it where LOADTEST_RESET_PREWARM is set. Prints one
+# note with the relations, bytes and seconds.
+prewarm_dispatch() {
+  local started=$SECONDS paths path f n=0 bytes=0
+  paths=$(sql dispatch "select pg_relation_filepath(c.oid) from pg_class c where c.relkind in ('r', 't', 'i', 'm') and c.relpersistence = 'p' and pg_relation_filepath(c.oid) is not null") || return 1
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    n=$((n + 1))
+    for f in "$PGDATA/$path" "$PGDATA/$path".* "$PGDATA/$path"_*; do
+      [ -f "$f" ] || continue
+      bytes=$((bytes + $(stat -c %s -- "$f")))
+      cat -- "$f" >/dev/null || return 1
+    done
+  done <<<"$paths"
+  note "prewarm: read the files of $n relations of database dispatch, $bytes bytes, in $((SECONDS - started)) s"
+}
+
 # ---- stack.json --------------------------------------------------------------------------------------
 
 need_stack() { [ -f "$STACK" ] || die "$STACK does not exist; run stack.sh setup first"; }
@@ -1195,6 +1215,7 @@ cmd_reset() {
   stop_one listener
   sql postgres 'drop database if exists dispatch' >/dev/null
   sql postgres 'create database dispatch template dispatch_seed' >/dev/null
+  [ -z "${LOADTEST_RESET_PREWARM:-}" ] || prewarm_dispatch || die "prewarm the clone dispatch before its Dispatch starts"
   stop_one nats
   start_nats
   start_listener
