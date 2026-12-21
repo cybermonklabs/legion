@@ -43,6 +43,10 @@ func TestEveryWayBackIsSQLThatPostgreSQLRuns(t *testing.T) {
 	runTheWaysBack(t, conn, 0, 0, "ACME")
 }
 
+// attestationBlockIdentityRelease names the release whose way back the header of
+// 20261221105704_attestation_block_identity carries, as a failure to read that block names it.
+const attestationBlockIdentityRelease = "the release that binds attestations to the registered plan"
+
 func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
 	t.Parallel()
 	const version = AttestationBlockIdentityVersion
@@ -73,7 +77,7 @@ func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
 		     verdict, report, task_block_id, attester_block_id, step_id)
 		 values ('LEGION-1', 1, 'a', 'c', 1, 1, 0, 'source', 'read', 'fail', '',
 		     'LEGION-1/plan-md#a@2', 'LEGION-1/plan-md#c@2', 'edd9409c-d488-4da1-a3d0-79f99bd689ae')`)
-	execAll(t, st, wayBackOf(t, version, "the release that binds attestations to the registered plan"))
+	execAll(t, st, wayBackOf(t, version, attestationBlockIdentityRelease))
 	if got := rowsAsText(t, st, `select verdict from task_attestations`); len(got) != 1 || got[0] != "fail" {
 		t.Fatalf("rollback read %v, want only the verdict of the current task incarnations", got)
 	}
