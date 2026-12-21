@@ -1814,11 +1814,15 @@ func claimRoles(t *testing.T, registry *store.Registry, sessionID string, roles 
 }
 
 // waitForRegistry runs over a test's registry the gate the listener's own start runs
-// (store.Registry.WaitForCacheReady): the interest cache is waited for as ready, and the role
-// claim view as complete, not merely ready. After it returns, Match sees every existing
-// subscription in the interest bucket and RolesHeldBy answers, so a route that reports a session's
-// roles - GET /v1/sessions and GET /v1/registry/<session_id> - is served rather than refused the
-// bus-unavailable 503 store.ErrRoleViewNotReady earns, and the sender a send or a publish stamps
+// (store.Registry.WaitForCacheReady), and then waits until the interest copy can be served
+// (store.Registry.Servable). The gate waits for the role claim view as complete, but for the
+// interest cache only as ready, which its watcher releases once a read has ended (kvwatch's
+// readEnded): a read that waits past its scan's end for a record stored after its create ends at
+// its idle wait with nothing completed, and the copy then answers kvwatch.ErrRefilling. After it
+// returns, Match sees every existing subscription in the interest bucket, the interest copy is
+// served and RolesHeldBy answers, so a route that reports a session's roles - GET /v1/sessions and
+// GET /v1/registry/<session_id> - is served rather than refused the bus-unavailable 503
+// store.ErrRoleViewNotReady earns or the refilling 503, and the sender a send or a publish stamps
 // carries its roles rather than leaving them out (senderStamp drops them on a view that refuses).
 // A test that drives one of those routes waits here once, after its registry is open and before
 // its first request; a test that puts the view where it cannot answer and asserts the refusal
@@ -1828,15 +1832,22 @@ func waitForRegistry(t *testing.T, registry *store.Registry) {
 	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
+	testwait.Until(t, "the interest copy to be served", func() (error, bool) {
+		err := registry.Servable()
+		return err, err == nil
+	})
 }
 
-// waitForSessions is waitForRegistry for the session registry: GET /v1/sessions answers the
-// refilling 503 until the session copy has completed a read of its bucket, so a test that seeds
-// rows with Put and then lists them waits here first. A test that asserts the refusal itself puts
-// the copy where it cannot answer after this wait, never before it.
+// waitForSessions waits until the session copy has completed a read of its bucket
+// (session.SessionRegistry.WaitForCompleteRead): GET /v1/sessions answers the refilling 503 until
+// then, so a test that seeds rows with Put and then lists them waits here first. The registry's
+// readiness (WaitForCacheReady) is not that: it is released once a read has ended, which a read
+// that waits past its scan's end for a record stored after its create does at its idle wait with
+// nothing completed. A test that asserts the refusal itself puts the copy where it cannot answer
+// after this wait, never before it.
 func waitForSessions(t *testing.T, sessions *session.SessionRegistry) {
 	t.Helper()
-	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
+	if err := sessions.WaitForCompleteRead(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the session registry's cache: %v", err)
 	}
 }
@@ -1919,12 +1930,11 @@ func TestSessionsHandler_IncludesTitle(t *testing.T) {
 	}
 	waitForRegistry(t, registry)
 	waitForSessions(t, sessions)
-	// The two waits above end once each copy's first read of its bucket has ended (kvwatch's
-	// readEnded), which here is its completion. A read completes only once its watcher has
-	// delivered the newest record the bucket held when the read's scan ended
-	// (kvwatch.Watcher.completeRead), so a row written before that end is in the copy by then, and
-	// one written after it reaches the copy with the watcher's next delivery. The list is read once
-	// both copies hold their row.
+	// The two waits above end once each copy has completed a read of its bucket. A read completes
+	// only once its watcher has delivered the newest record the bucket held when the read's scan
+	// ended (kvwatch.Watcher.completeRead), so a row written before that end is in the copy by
+	// then, and one written after it reaches the copy with the watcher's next delivery. The list is
+	// read once both copies hold their row.
 	testwait.Until(t, "the session copy to hold ses_titled and the interest copy its row", func() (string, bool) {
 		entry, sessionErr := sessions.Get("ses_titled")
 		interest, cached := registry.Cached("ses_titled")
@@ -4089,9 +4099,9 @@ func newListenerDeliveryHarnessAt(t *testing.T, client *bus.Client, now func() t
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
-	// Both caches are waited for here, as the listener's own start waits for them: until a cache's
-	// first read completes, the role claim view refuses RolesHeldBy and the session routes answer
-	// their refilling 503 (waitForRegistry, waitForSessions).
+	// Both caches are waited for here until each copy has completed a read of its bucket: until
+	// then, the role claim view refuses RolesHeldBy and the session routes answer their refilling
+	// 503 (waitForRegistry, waitForSessions).
 	waitForRegistry(t, registry)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{
 		session.WithSessionReplicas(1),
