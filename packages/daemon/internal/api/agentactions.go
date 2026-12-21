@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -182,17 +183,29 @@ func (s *server) resumeAgent(w http.ResponseWriter, r *http.Request) {
 // gives it. While the project is paused it is refused PROJECT_PAUSED before the read of the
 // claim's state, and nothing of the claim changes (refusedWhilePaused), as the operator's retry
 // is.
+// Only this authenticated retry can acknowledge a missing runner exit before an existing retry
+// path, including the phase restart that queues its own automatic start.
 func (s *server) retryAgent(w http.ResponseWriter, r *http.Request) {
 	target, ok := s.agentDoor(w, r, retryOp)
 	if !ok {
 		return
 	}
-	if s.refusedWhilePaused(w, r, "retry", target.machine.View().Claim) {
+	view := target.machine.View().Claim
+	if s.refusedWhilePaused(w, r, "retry", view) {
 		return
 	}
-	if target.machine.View().State == supervise.StateWorking {
+	if view.State == supervise.StateWorking {
 		s.refuseClaimInATurn(w, r, target.token, retryOp)
 		return
+	}
+	if supervise.FailedOrRetired(view.State) {
+		ctx, decided := s.decision(r, target.token)
+		err := target.machine.ClearRunnerExitForControllerRetry(pg.Worker(ctx, pg.ClassAPI))
+		decided()
+		if err != nil {
+			s.operationFailure(w, r, target.by, "retry", target.token, err)
+			return
+		}
 	}
 	status, notRestarted, _, ok := s.retryStart(w, r, target.machine, target.token, false, "", target.by)
 	if !ok {

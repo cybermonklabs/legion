@@ -651,6 +651,25 @@ func (m *Machine) ForgetLaunchFailures(ctx context.Context, by string) error {
 	return m.persist(ctx)
 }
 
+// ClearRunnerExitForControllerRetry acknowledges the missing exit for a failed or retired
+// claim. Only the authenticated controller retry route calls it. It changes no claim state
+// and passes no authority to the phase restart or to the automatic retry that may follow.
+func (m *Machine) ClearRunnerExitForControllerRetry(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "ClearRunnerExitForControllerRetry"
+	if err := m.ctx.Err(); err != nil {
+		return err
+	}
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if clear := m.deps.ClearRunnerExitFence; clear != nil && FailedOrRetired(m.claim.State) {
+		return clear(ctx, m.claim.Token)
+	}
+	return nil
+}
+
 func (m *Machine) launchBudgetSpent() bool {
 	return m.launchBudgetSpentAt(m.claim.Budgets.LaunchFailures)
 }

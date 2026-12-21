@@ -222,9 +222,9 @@ func (g *answerGate) Write(token claim.Token, session string, write func() error
 	return true, err
 }
 
-// ClearRunnerWriteForControllerResume is called only for an authorized explicit controller
-// resume. The resume that first encounters a live writer cannot clear the fence it may create.
-func (g *answerGate) ClearRunnerWriteForControllerResume(ctx context.Context, token claim.Token) error {
+// clearRunnerExitFence is called only by the authenticated controller's explicit resume or
+// retry. A request that encounters a live writer cannot clear the fence that writer may leave.
+func (g *answerGate) clearRunnerExitFence(ctx context.Context, token claim.Token) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.exits == nil || g.state(token).write != nil {

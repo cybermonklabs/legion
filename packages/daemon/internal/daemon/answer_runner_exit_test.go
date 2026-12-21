@@ -199,7 +199,7 @@ func TestRunnerCancellationPostgres(t *testing.T) {
 			if err := gate.CheckLaunch(ctx, other); err != nil {
 				t.Fatalf("the fence stopped an unrelated claim: %v", err)
 			}
-			if err := gate.ClearRunnerWriteForControllerResume(ctx, c.Token); err != nil {
+			if err := gate.clearRunnerExitFence(ctx, c.Token); err != nil {
 				t.Fatal(err)
 			}
 			if err := gate.CheckLaunch(ctx, c); err != nil {
