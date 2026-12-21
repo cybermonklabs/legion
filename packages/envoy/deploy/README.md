@@ -145,7 +145,7 @@ Supply `ENVOY_GITHUB_WEBHOOK_SECRET` and `ENVOY_SLACK_SIGNING_SECRET`, or their 
 Use one NATS credential: `NATS_NKEY_SEED` (or `NATS_NKEY_SEED_FILE`), `NATS_SERVICE_TOKEN_FILE`, or `NATS_SERVICE_GOOGLE_AUDIENCE`.
 The auth callout entry is `intake-receiver/-/*=<service account>`, answered with `natsgrant.IntakeReceiver()`.
 No GitHub App credential, CI store credential or other program's setting belongs in this container; startup refuses them by name.
-`ENVOY_INTAKE_LISTEN` defaults to `:8080`, `ENVOY_INTAKE_METRICS_LISTEN` to `:9090`, and `ENVOY_INTAKE_BODY_BUDGET` to `67108864` bytes.
+`ENVOY_INTAKE_LISTEN` defaults to the Cloud Run `PORT`, or `:8080` when `PORT` is absent. `ENVOY_INTAKE_METRICS_LISTEN` defaults to `:9090`, and `ENVOY_INTAKE_BODY_BUDGET` to `67108864` bytes.
 Listen ports must be 1 to 65535; the memory budget must be a positive decimal integer.
 
 Provision `ENVOY_INTAKE_DELIVERIES`, `envoy_intake_bodies` and the `envoy-intake-github` and `envoy-intake-slack` durables before starting it.
@@ -166,11 +166,11 @@ Refusal logs use the body token in `sender_id` for missing-ID objects and signed
 Before the receiver rollout starts or any receiver emits body-token receipts, every processor instance eligible to consume intake receipts must support this identity grammar and be ready.
 Remove incompatible processor instances from the eligible consumers first; starting both rollouts together or comparing image source age does not establish compatibility.
 
-Scrape `/metrics` and probe `/healthz` and `/readyz` on the metrics port.
+Configure Cloud Run's startup probe to use HTTP/1.1 `GET /readyz` on the public port. Liveness (`GET /healthz`) stays up while the receiver waits for its first NATS connection.
+Scrape `/metrics` only on the separate observation port, which also serves both probes.
 The receiver logs JSON lines `intake refused`, `intake stored`, `intake receiver started`, `intake receiver stopped`, and a heartbeat every five seconds.
 Its README gives each log field and the delivery, refusal, answer-time and store-difference metrics.
-On the first stop signal readiness becomes 503, public serving continues for five seconds, then HTTP and NATS drain within a total thirteen seconds.
-Give the process at least eighteen seconds of termination grace.
+On the first stop signal readiness becomes 503 and HTTP shutdown begins without a delay. HTTP and NATS drain within a total of eight seconds.
 The Slack app manifest is `packages/envoy/internal/intake/receiver/legion-app-manifest.yaml`; its steps point Slack at the listener, because a delivery the receiver stores reaches no session until the intake processor runs.
 
 ## Auto-deployer
