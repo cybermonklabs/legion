@@ -143,12 +143,13 @@ func TestLoadCardCorpusWritesEachVersionThroughTheAccessorInOneTransaction(t *te
 
 // load-card-corpus runs each statement of the plan as one insert, update or delete inside the
 // plan's transaction, once Postgres has explained it, and only its version steps write a version.
-// A step Postgres will not explain (COPY, transaction control, TRUNCATE, more than one command, a
-// relation it cannot find) is refused before it runs; a step of another kind, a statement that
-// writes a version table and a load whose session counts no writes are refused after; in each,
-// nothing of the plan is written. A commit whose answer is an error, and a step whose reply is
-// lost, exit 3, since the database may then hold part of the plan; and a statement that only names
-// a version table in a string literal, as a production document's text may, loads.
+// A step Postgres will not explain (COPY, transaction control, TRUNCATE, ANALYZE, more than one
+// command, a relation it cannot find) is refused before it runs, and a sequence it names keeps its
+// value; a step of another kind, a statement that writes a version table and a load whose session
+// counts no writes are refused after; in each, nothing of the plan is written. A commit whose
+// answer is an error, and a step whose reply is lost, exit 3, since the database may then hold
+// part of the plan; and a statement that only names a version table in a string literal, as a
+// production document's text may, loads.
 func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction(t *testing.T) {
 	// Not parallel: the command installs pmdoc's process-wide block schema from the store.
 	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
@@ -179,15 +180,17 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 		loseReplyTo string
 		// trackCountsOff turns track_counts off for the load's session.
 		trackCountsOff bool
-		code           int
-		says           []string
+		// sequence names a sequence whose value the load must leave as it found it.
+		sequence string
+		code     int
+		says     []string
 		// kept is how many of the plan's projects, documents and versions the database holds after it.
 		kept [3]int
 	}{
 		{
 			name: "a statement whose relation does not exist", project: "ERR", document: "2f4a6c8e-1b3d-4f5a-9c7e-0d2f4a6c8e1b",
 			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`insert into no_such_table values (1)`)) },
-			code:  1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: relation "no_such_table" does not exist`, "nothing of the plan is written"},
+			code:  1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: relation "no_such_table" does not exist`, "nothing of the plan is written"},
 		},
 		{
 			name: "two commands in one step", project: "TWO", document: "1a3e5c7d-0b2f-4d6a-8c1e-3f5a7b9d1e20",
@@ -195,7 +198,7 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 				return plan(p, d, sql(`insert into projects (key, name, default_assignee) values ('TWOB', 'Two', 'a@example.test'); `+
 					`insert into projects (key, name, default_assignee) values ('TWOC', 'Two', 'a@example.test')`))
 			},
-			code: 1, says: []string{"step 4, a statement: explain refuses it, so it does not run: ERROR: cannot insert multiple commands into a prepared statement"},
+			code: 1, says: []string{"step 4, a statement: its explain failed, so it did not run: ERROR: cannot insert multiple commands into a prepared statement"},
 		},
 		{
 			// Through the simple protocol, an EXPLAIN of this step would run its commit.
@@ -203,32 +206,32 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			steps: func(p, d string) []any {
 				return plan(p, d, version(d, 1), sql(`insert into projects (key, name, default_assignee) values ('ICMB', 'Two', 'a@example.test'); commit`))
 			},
-			code: 1, says: []string{"step 5, a statement: explain refuses it, so it does not run: ERROR: cannot insert multiple commands into a prepared statement"},
+			code: 1, says: []string{"step 5, a statement: its explain failed, so it did not run: ERROR: cannot insert multiple commands into a prepared statement"},
 		},
 		{
 			name: "a commit step", project: "CMT", document: "2b4f6d8e-1c3a-4e7b-9d2f-4a6b8c0e2f31",
 			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`commit`), version(d, 2)) },
-			code:  1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: syntax error at or near "commit"`, "nothing of the plan is written"},
+			code:  1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: syntax error at or near "commit"`, "nothing of the plan is written"},
 		},
 		{
 			name: "a commit and chain step", project: "CHN", document: "8b0f2d4e-7c9a-4e3b-9d8f-0a2b4c6e8f97",
 			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`commit and chain`), version(d, 2)) },
-			code:  1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: syntax error at or near "commit"`},
+			code:  1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: syntax error at or near "commit"`},
 		},
 		{
 			name: "a rollback and chain step", project: "RCH", document: "1e3c5a7b-0f2d-4b6e-9a1c-3d5e7f9b1c20",
 			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`rollback and chain`), version(d, 2)) },
-			code:  1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: syntax error at or near "rollback"`},
+			code:  1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: syntax error at or near "rollback"`},
 		},
 		{
 			name: "a rollback step", project: "RBK", document: "9c1a3e5f-8d0b-4f4c-8e9a-1b3c5d7f9a08",
 			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`rollback`)) },
-			code:  1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: syntax error at or near "rollback"`},
+			code:  1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: syntax error at or near "rollback"`},
 		},
 		{
 			name: "a savepoint step", project: "SVP", document: "3c5a7e9f-2d4b-4f8c-8e3a-5b7c9d1f3a42",
 			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`savepoint after_the_document`)) },
-			code:  1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: syntax error at or near "savepoint"`},
+			code:  1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: syntax error at or near "savepoint"`},
 		},
 		{
 			// The truncate would take the version's form row and reset the transaction's count of the
@@ -239,13 +242,23 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 					sql(`insert into artifact_version_forms (version_id, schema_version)
 						select id, 99 from artifact_versions where artifact_id = '`+d+`'`))
 			},
-			code: 1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: syntax error at or near "truncate"`},
+			code: 1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: syntax error at or near "truncate"`},
 		},
 		{
 			// A COPY from the client waits for copy data, which the loader never sends.
 			name: "a copy from stdin step", project: "CPY", document: "5c7e9a1b-4d6f-4b8c-8a0e-3c5e7a9b1d4f",
 			steps: func(p, d string) []any { return plan(p, d, version(d, 1), sql(`copy load_deferred from stdin`)) },
-			code:  1, says: []string{`step 5, a statement: explain refuses it, so it does not run: ERROR: syntax error at or near "copy"`},
+			code:  1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: syntax error at or near "copy"`},
+		},
+		{
+			// Prefixed with a bare `explain `, this step would be EXPLAIN ANALYZE, which runs the setval,
+			// and no rollback undoes a sequence's move.
+			name: "an analyze step", project: "ANL", document: "8e0a2c4d-7f9b-4d1e-9c3a-6e8f0a2c4d7b",
+			steps: func(p, d string) []any {
+				return plan(p, d, version(d, 1), sql(`analyze select setval('merge_window_queue_requests', 42)`))
+			},
+			sequence: "merge_window_queue_requests",
+			code:     1, says: []string{`step 5, a statement: its explain failed, so it did not run: ERROR: syntax error at or near "analyze"`},
 		},
 		{
 			name: "a select step", project: "SEL", document: "6d8f0b2c-5e7a-4c9d-9b1f-4d6f8b0c2e5a",
@@ -319,6 +332,17 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 				target.RawQuery = query.Encode()
 				loadURL = target.String()
 			}
+			sequenceValue := func() string {
+				var value string
+				if err := database.Pool.QueryRow(ctx, `select coalesce(pg_sequence_last_value($1::regclass)::text, 'never called')`, row.sequence).Scan(&value); err != nil {
+					t.Fatalf("read the sequence %s: %v", row.sequence, err)
+				}
+				return value
+			}
+			var sequenceBefore string
+			if row.sequence != "" {
+				sequenceBefore = sequenceValue()
+			}
 			// A step that hangs fails the row at this deadline rather than holding the test.
 			rowCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
@@ -342,6 +366,11 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			}
 			if kept != row.kept {
 				t.Errorf("the plan left %v of its projects, documents and versions, want %v", kept, row.kept)
+			}
+			if row.sequence != "" {
+				if after := sequenceValue(); after != sequenceBefore {
+					t.Errorf("the sequence %s moved from %s to %s", row.sequence, sequenceBefore, after)
+				}
 			}
 		})
 	}
