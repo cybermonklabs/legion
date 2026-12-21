@@ -1916,10 +1916,9 @@ func (got boundedAnswer[T]) raise(log func() *slog.Logger) {
 // sequence space it holds, how many messages are in it, when it was created and how long it keeps
 // a message (its MaxAge, the bucket's TTL; 0 keeps them for good). A KV revision is a stream
 // sequence, so a caller comparing revisions against the bucket's sequence space reads them from
-// here. FromLeader says the stream's leader gave the answer (answeredByLeader); another copy - a
-// member answering while the stream has no leader, or the preferred member of a scale-up while
-// another server leads - answers from its own store, whose sequence space can lack a write the
-// stream acknowledged.
+// here. FromLeader says the stream's leader gave the answer (answeredByLeader names the copies that
+// answer otherwise); any other copy answers from its own store, whose sequence space can lack a
+// write the stream acknowledged.
 type StreamState struct {
 	Name       string
 	FirstSeq   uint64
