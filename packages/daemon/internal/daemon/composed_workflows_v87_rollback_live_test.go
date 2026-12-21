@@ -115,6 +115,11 @@ func proveV87EarlyWayBack(t *testing.T, db earlyV87Databases, pausedBefore v87Sn
 		t.Fatalf("v87 way back left %d unexpected and %d missing schema definitions", len(added), len(missing))
 	}
 	schemaVersions := v87RecordedVersions(t, db.pausedDaemon)
+	for _, version := range v87NoWayBackShapes {
+		if !slices.Contains(schemaVersions, version) {
+			t.Fatalf("v87 way back dropped the recorded version of retained migration %d", version)
+		}
+	}
 	v87Archive(t, "UNATTESTED", "TestComposedWorkflowsSealV87", db.pausedDaemon, db.pausedDispatch, "", "rollback", "v87-rollback-boot.log")
 	var restored earlyV87Seal
 	readV87Receipt(t, filepath.Join(composedEvidence(t), "v87-early-rollback.json"), &restored)
