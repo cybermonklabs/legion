@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/dispatch/refs/issues.go
++++ b/packages/envoy/internal/dispatch/refs/issues.go
+@@ -688,7 +688,7 @@
+ // IssuePriorityTermsOnSeen are IssuePriorityTermsOn over a chain walked for one reader, keeping
+ // the rows of IssuePrioritySeenOpen.
+ func IssuePriorityTermsOnSeen(chain string) string {
+-	return issuePriorityTermsKeeping(chain, IssuePrioritySeenOpen)
++	return issuePriorityTermsKeeping(chain, IssuePrioritySeenOpen+" and (c.depth = 0 or not exists (select 1 from "+chain+" x where x.start = c.start and not x.seen_open))")
+ }
+ 
+ // issuePriorityTermsKeeping is the text of IssuePriorityTermsOn and IssuePriorityTermsOnSeen:
+--- a/packages/envoy/internal/dispatch/prioritystore/read.go
++++ b/packages/envoy/internal/dispatch/prioritystore/read.go
+@@ -100,7 +100,7 @@
+ // (refs.IssueChainTermByKey, refs.IssueChainTermOver), that its seen_open holds: an issue takes no
+ // entry from an issue its reader may not read, or from one above such an issue.
+ func AdvancesChainSeenOf(chain string) string {
+-	return advancesChainWhere(chain, "\n\t\twhere c.seen_open")
++	return advancesChainWhere(chain, "\n\t\twhere c.depth = 0 or not exists (select 1 from "+chain+" x where x.start = c.start and not x.seen_open)")
+ }
+ 
+ // advancesChainWhere is AdvancesChainOf's text with where, a clause over chain's rows c, after its

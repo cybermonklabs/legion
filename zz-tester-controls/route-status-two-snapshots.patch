@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/issue_list_v2.go
++++ b/packages/envoy/internal/dispatch/api/issue_list_v2.go
+@@ -1862,7 +1862,7 @@
+ 	if s.routeStatusBeforeSummaries != nil {
+ 		s.routeStatusBeforeSummaries()
+ 	}
+-	return readPageSummaries(ctx, tx, viewer, moved, keys, order)
++	return readPageSummaries(ctx, s.deps.Store.Pool, viewer, moved, keys, order)
+ }
+ 
+ // routedCandidate reports whether candidate has a route, which only a roster can judge.
