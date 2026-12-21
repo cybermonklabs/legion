@@ -114,3 +114,51 @@ func TestAJoinedAcceptanceIsNotNotifiedAgainOnARepeatedHandOff(t *testing.T) {
 		t.Fatalf("the repeated hand-off changed the state or emitted %s; want neither", encoded(effects))
 	}
 }
+
+func TestAGroupHandoffLetsAnotherTaskStartOnTheWaitingMembersOldAgent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		oldOccupant bool
+	}{
+		{name: "no prior occupant"},
+		{name: "old checker", oldOccupant: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lead := AgentOccupant{Task: "a", Place: 1, Agent: "x", ClaimAgent: "s"}
+			s := State{
+				Issue: "L-7", Generation: 3, RunningAgentsKnown: true, LastEffect: 7,
+				Tasks: []Task{
+					{ID: "a", At: 1, State: TaskRunning, Line: []LineStep{
+						{Phase: Testing, Role: Tester, Claim: "s", Agent: "x"},
+						{Phase: StepPhase, Role: "checker", Claim: "m", Agent: "x", Together: true},
+					}},
+					{ID: "b", At: 1, State: TaskRunning, Wait: WaitAgent,
+						Line: []LineStep{{Phase: Reviewing, Role: "critic", Claim: "m", Agent: "y"}}},
+				},
+				OpenRuns:      []OpenRun{{Task: "a", Place: 1, Role: Tester, Claim: "s", Entry: 1, Generation: 3}},
+				RunningAgents: []AgentOccupant{lead},
+				AgentWaiters: []AgentWaiter{{Generation: 3, Task: "b", Place: 1, Role: "critic", Claim: "m",
+					Agent: "y", ClaimAgent: "m", Since: 100, Episode: 7,
+					Start: Owe{Task: "b", Place: 1, Role: "critic", Claim: "m", Phase: Reviewing}}},
+			}
+			if tc.oldOccupant {
+				s.RunningAgents = append(s.RunningAgents, AgentOccupant{Task: "a", Place: 2, Agent: "x", ClaimAgent: "m"})
+			}
+			hand := NewAwaitAgent(300, Owe{Task: "a", Place: 1, Role: Tester, Claim: "s", Phase: Testing})
+			handed, _ := Step(s, hand)
+			if ws := handed.AgentWaiters; len(ws) != 2 || ws[0].Task != "b" || ws[0].Episode != 7 || ws[1].Task != "a" || ws[1].Place != 2 {
+				t.Fatalf("want b still queued, then a's checker waiting for the tester's agent, got %+v", ws)
+			}
+			if !slices.Equal(handed.RunningAgents, []AgentOccupant{lead}) {
+				t.Errorf("want only a's tester to keep its reservation, got %+v", handed.RunningAgents)
+			}
+			next, _ := Step(handed, NewAgentAvailable(310, 3))
+			if ws := next.AgentWaiters; len(ws) != 1 || ws[0].Task != "a" || ws[0].Place != 2 ||
+				len(next.Owed) != 1 || next.Owed[0].Task != "b" {
+				t.Errorf("want b to start and a's checker to keep waiting: waiters %+v, owed %+v", ws, next.Owed)
+			}
+		})
+	}
+}

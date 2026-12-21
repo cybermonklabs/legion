@@ -1191,6 +1191,7 @@ func (st *stepping) rejoinAttester(ti int) {
 	}
 	from := standing(t)
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
+	st.forgetRunningAgent(t.ID)
 	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.clearRejoinedRound(t, place, step)

@@ -228,6 +228,7 @@ func (st *stepping) enterMember(t Task, p int64, movedBack bool, carried Handoff
 // its other members' runs.
 func (st *stepping) waitMember(t Task, place int64, step LineStep, start Owe, since core.Time) {
 	st.mootAgentMember(t.ID, place, core.EntrySuperseded)
+	st.forgetMember(t.ID, place)
 	claim := start.Claim
 	o := Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: place, Phase: step.Phase,
 		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed, GroupReports: start.GroupReports}
@@ -465,14 +466,16 @@ func handoffOfRow(row Row, phase Phase) Handoff {
 		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
 }
 
-// forgetMember forgets that the member of task at place holds its agent: the group took its report.
+// forgetMember releases only the reservation at a member's own place.
 func (st *stepping) forgetMember(task string, place int64) {
 	if !st.s.RunningAgentsKnown {
 		return
 	}
-	st.s.RunningAgents = slices.DeleteFunc(slices.Clone(st.s.RunningAgents), func(o AgentOccupant) bool {
-		return o.Task == task && o.Place == place
-	})
+	match := func(o AgentOccupant) bool { return o.Task == task && o.Place == place }
+	if !slices.ContainsFunc(st.s.RunningAgents, match) {
+		return
+	}
+	st.s.RunningAgents = slices.DeleteFunc(slices.Clone(st.s.RunningAgents), match)
 	if len(st.s.RunningAgents) == 0 {
 		st.s.RunningAgents = nil
 	}

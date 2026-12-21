@@ -487,3 +487,69 @@ func TestAPullRequestDoesNotStartAFreshMemberWaitAheadOfAQueuedWait(t *testing.T
 		})
 	}
 }
+
+func TestAJoinedHeldCompletionReleasesItsReservationWhenReentryWaits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		oldOccupant bool
+	}{
+		{name: "no prior occupant"},
+		{name: "old implementer", oldOccupant: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const generation, at = 3, 200
+			impl := LineStep{Phase: Implementing, Role: Implementer, Claim: cImplementer, Agent: "build", Implements: true}
+			test := LineStep{Phase: Testing, Role: Tester, Claim: cTester, Agent: "test", Together: true}
+			peer := AgentOccupant{Task: "a", Place: 2, Agent: "test", ClaimAgent: cTester}
+			start := State{
+				Issue: issueKey, Generation: generation, LastEffect: 2, RunningAgentsKnown: true,
+				Tasks:         []Task{{ID: "a", At: 1, State: TaskRunning, Line: []LineStep{impl, test}}},
+				Rows:          []Row{{Task: "a", Place: 1, Role: Implementer, Claim: cImplementer, Completed: 10, Commit: "h"}},
+				Runs:          []Run{{Task: "a", Place: 1, Role: Implementer, Claim: cImplementer, Entry: 1, Given: true}},
+				RunningAgents: []AgentOccupant{peer},
+			}
+			if tc.oldOccupant {
+				start.RunningAgents = append([]AgentOccupant{{Task: "a", Place: 1, Agent: "build", ClaimAgent: "old-build"}}, peer)
+			}
+			for i, other := range []struct{ task, agent, claim string }{
+				{"y", "build", "next-build"},
+				{"z", "other", "old-build"},
+			} {
+				step := LineStep{Phase: Implementing, Role: Implementer, Claim: other.claim, Agent: other.agent, Implements: true}
+				start.Tasks = append(start.Tasks, Task{ID: other.task, At: 1, State: TaskRunning, Wait: WaitAgent, Line: []LineStep{step}})
+				start.AgentWaiters = append(start.AgentWaiters, AgentWaiter{
+					Generation: generation, Task: other.task, Place: 1, Role: Implementer, Claim: other.claim,
+					Agent: other.agent, ClaimAgent: other.claim, Since: 100, Episode: core.EffectID(i + 1),
+					Start: Owe{Task: other.task, Place: 1, Phase: Implementing, Role: Implementer, Claim: other.claim},
+				})
+			}
+			if agentWaitReady(start, 1) == tc.oldOccupant {
+				t.Fatal("z must be held by the old claim alone")
+			}
+
+			next, effects := Step(start, NewPullRequest(at, PullRequestEvent{
+				Own: true, Task: "a", PullRequest: PullRequest{State: PullRequestClosed},
+			}))
+			if !slices.ContainsFunc(effects, func(f Effect) bool {
+				return f.Kind == EffectEndStep && f.Step.Task == "a" && f.Step.Place == 1 &&
+					f.Step.Entry == 1 && f.Step.Result == ResultFailed
+			}) || !slices.ContainsFunc(effects, func(f Effect) bool {
+				return f.Kind == EffectAwaitAgent && f.Owe.Task == "a" && f.Owe.Place == 1
+			}) {
+				t.Fatalf("closing a's pull request did not end its run and queue a new start behind y: %s", encoded(effects))
+			}
+			// The pull request event settles only a's group. Check the scheduler's
+			// busy read on its output, before a reload can hide the stale reservation.
+			i := slices.IndexFunc(next.AgentWaiters, func(w AgentWaiter) bool { return w.Task == "z" })
+			if i < 0 || !agentWaitReady(next, i) {
+				t.Errorf("z cannot start on the departed implementer's old agent: occupants %+v, waiters %+v",
+					next.RunningAgents, next.AgentWaiters)
+			}
+			if !slices.Equal(next.RunningAgents, []AgentOccupant{peer}) {
+				t.Errorf("want only a's tester to keep its reservation, got %+v", next.RunningAgents)
+			}
+		})
+	}
+}

@@ -116,6 +116,89 @@ func msStaleJoin(iState TaskState, pull string) State {
 	return s
 }
 
+func TestARejoinFreesItsAgentBeforeTheSettleReturnsWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		occupants []AgentOccupant
+	}{
+		{name: "no prior occupant"},
+		{name: "old reviewer", occupants: []AgentOccupant{{Task: "i", Place: 2, Agent: "shared", ClaimAgent: "v"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			start := msStaleJoin(TaskRunning, PullRequestOpen)
+			review := msReviewStep
+			review.Agent = "shared"
+			start.Tasks[1].At = 2
+			start.Tasks[1].Line = []LineStep{msTestStep, review}
+			start.Runs[1] = Run{Task: "i", Place: 2, Role: Reviewer, Claim: "v", Entry: 1, Given: true}
+			impl := msImplStep("z-implementer")
+			impl.Agent = "shared"
+			// A new generation has no run to read z's passed head from.
+			start.Tasks = append(start.Tasks, Task{ID: "z", At: 1, State: TaskPassed, Line: []LineStep{impl},
+				PassedHead: "z1", JoinedHead: "z1"})
+			start.RunningAgentsKnown = true
+			start.RunningAgents = tc.occupants
+
+			next, effects := Step(start, NewSettle(300))
+			if got := next.Tasks[1]; got.At != 1 || got.Wait != WaitJoin || got.JoinAttempt != 2 {
+				t.Fatalf("the attester did not rejoin at its first step: %+v", got)
+			}
+			if !slices.ContainsFunc(effects, func(f Effect) bool {
+				return f.Kind == EffectOweTask && f.Owe.Task == "z" && f.Owe.Place == 1
+			}) {
+				t.Errorf("the same settle did not start z on the departed reviewer's agent: %s", encoded(effects))
+			}
+			if len(next.AgentWaiters) != 0 || !slices.Equal(next.RunningAgents,
+				[]AgentOccupant{{Task: "z", Place: 1, Agent: "shared", ClaimAgent: "z-implementer"}}) {
+				t.Errorf("want only z to reserve the agent, got occupants %+v and waiters %+v", next.RunningAgents, next.AgentWaiters)
+			}
+		})
+	}
+}
+
+func TestARejoinLetsAnAlreadyWaitingTaskStartWithoutReloading(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		occupants []AgentOccupant
+	}{
+		{name: "no prior occupant"},
+		{name: "old tester", occupants: []AgentOccupant{{Task: "a", Place: 1, Agent: "x", ClaimAgent: "c"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := State{
+				Issue: "L-7", Generation: 3, RunningAgentsKnown: true, Attests: true, LastEffect: 7,
+				Tasks: []Task{
+					{ID: "a", At: 1, State: TaskRunning, Needs: []string{"u"}, JoinedInputs: []Input{{Key: "u", Head: "h1"}},
+						Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "c", Agent: "x", Attests: true}}},
+					{ID: "b", At: 1, State: TaskRunning, Wait: WaitAgent,
+						Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "d", Agent: "x"}}},
+					{ID: "u", At: 1, State: TaskDone, PassedHead: "h2", Line: []LineStep{msImplStep("i")}},
+				},
+				RunningAgents: tc.occupants,
+				AgentWaiters: []AgentWaiter{{Generation: 3, Task: "b", Place: 1, Role: Tester, Claim: "d",
+					Agent: "x", ClaimAgent: "d", Since: 100, Episode: 7,
+					Start: Owe{Task: "b", Place: 1, Role: Tester, Claim: "d", Phase: Testing}}},
+			}
+			settled, _ := Step(s, NewSettle(300))
+			if settled.Tasks[0].Wait != WaitJoin || len(settled.AgentWaiters) != 1 || settled.AgentWaiters[0].Episode != 7 {
+				t.Fatalf("want a awaiting its join and b still queued after settle, got tasks %+v and waiters %+v",
+					settled.Tasks, settled.AgentWaiters)
+			}
+			if len(settled.RunningAgents) != 0 {
+				t.Errorf("a's old reservation survived the rejoin: %+v", settled.RunningAgents)
+			}
+			next, _ := Step(settled, NewAgentAvailable(310, 3))
+			if len(next.AgentWaiters) != 0 || len(next.Owed) != 1 || next.Owed[0].Task != "b" {
+				t.Errorf("the agent hand-on did not start b: waiters %+v, owed %+v", next.AgentWaiters, next.Owed)
+			}
+		})
+	}
+}
+
 func msDoneInput(id, claim, head, pull string) Task {
 	return Task{ID: id, Line: []LineStep{msImplStep(claim)}, At: 1, State: TaskDone, PassedHead: head, JoinedHead: head,
 		JoinedInputs: []Input{{Key: "head:" + id, Head: head}}, ReadComparedKnown: true, PullState: pull}

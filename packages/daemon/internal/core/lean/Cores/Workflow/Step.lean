@@ -198,6 +198,11 @@ def waiterOfAwait (f : Effect) : AgentWaiter :=
     claim := f.owe.claim, agent := f.agentWait.agent, claimAgent := f.agentWait.claimAgent, since := f.agentWait.since,
     episode := f.id, childrenHeld := false, start := f.owe }
 
+/-- Go's `forgetMember` (`group.go`): only the reservation of `task` at `place` is released. -/
+def forgetMember (st : Stepping) (task : String) (place : Int64) : Stepping :=
+  if !st.s.runningAgentsKnown then st
+  else { st with s.runningAgents := st.s.runningAgents.filter fun o => !(o.task == task && o.place == place) }
+
 /-- Go's `waitMember` (`group.go`): holds `start`, the start of the member of `t`'s group at `place`, on a wait for its
 busy agent from `since`, as `waitAgent` holds the start of a step of its own: an `await_agent` of the member's start at
 its place, its start obligation, and its place in the agent queue, which shows it. The waiter is the one the
@@ -216,8 +221,10 @@ def waitMember (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (sta
   let (id, next) := emit st { (default : Effect) with kind := EffectAwaitAgent, owe := o, agentWait := identity }
   st := next
   let w := waiterOfAwait { (default : Effect) with id, kind := EffectAwaitAgent, owe := o, agentWait := identity }
-  st := { st with s.agentWaiters := put st.s.agentWaiters w fun a b =>
-    (compare a.since b.since).then <| (compare a.task b.task).then (compare a.episode b.episode) }
+  st := { st with
+    s.runningAgents := (forgetMember st t.id place).s.runningAgents
+    s.agentWaiters := put st.s.agentWaiters w fun a b =>
+      (compare a.since b.since).then <| (compare a.task b.task).then (compare a.episode b.episode) }
   let opened : Core.Open := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := id,
                               owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
   return (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
@@ -498,11 +505,6 @@ def startWaitingMembers (st : Stepping) (ti : Nat) (inputWaiters : List AgentWai
     if invalidAgentWait st.s w != "" || !agentWaitReady st.s i then continue
     st := startMemberWait st ti i
   return st
-
-/-- Go's `forgetMember` (`group.go`): the member of `task` at `place` holds its agent no more: the group took its report. -/
-def forgetMember (st : Stepping) (task : String) (place : Int64) : Stepping :=
-  if !st.s.runningAgentsKnown then st
-  else { st with s.runningAgents := st.s.runningAgents.filter fun o => !(o.task == task && o.place == place) }
 
 def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
     Stepping := Id.run do
@@ -1166,7 +1168,9 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
   t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
-  st := { st with s.tasks := putTask st.s.tasks ti t }
+  st := { st with
+    s.tasks := putTask st.s.tasks ti t
+    s.runningAgents := (forgetRunningAgent st t.id).s.runningAgents }
   st := clearRejoinedRound st t place step
   st := (emit st { (default : Effect) with
     kind := EffectJoin
