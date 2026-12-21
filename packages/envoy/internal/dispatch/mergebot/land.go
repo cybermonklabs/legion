@@ -55,7 +55,7 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 
 // captureLandingGuard establishes the evidence the next unit may use. Every
 // write must still see it: the window lease does not stop Dispatch intake.
-func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest []Member, prs map[int]mergewindow.PullRequest, bases map[string]string) (func(context.Context, []landingTargetProof) error, error) {
+func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest []Member, prs map[int]mergewindow.PullRequest, bases map[string]string) (func(context.Context, []GroupTargetProof) error, error) {
 	repo := l.s.Repo
 	numbers := make([]int, len(rest))
 	var issues []string
@@ -98,7 +98,7 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 	if err := observed(ctx, false); err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context, targets []landingTargetProof) error {
+	return func(ctx context.Context, targets []GroupTargetProof) error {
 		if l.b.readinessRemaining(repo, seen) <= 0 {
 			return errLandingWaits
 		}
@@ -121,17 +121,13 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 		if err := observed(ctx, true); err != nil {
 			return err
 		}
-		if len(targets) != 0 {
-			_, run := stagingPushPosition(l.s.Pushes)
-			for _, target := range targets {
-				failed, complete, err := l.store.GroupTargetFailures(ctx, repo, l.s.SHA, run, *target.member, target.checks)
-				if err != nil {
-					return err
-				}
-				if !complete || len(failed) != 0 {
-					return errLandingWaits
-				}
-			}
+		_, run := stagingPushPosition(l.s.Pushes)
+		failures, current, err := l.store.GroupTargetFailures(ctx, repo, l.s.SHA, run, targets)
+		if err != nil {
+			return err
+		}
+		if !current || len(failures) != 0 {
+			return errLandingWaits
 		}
 		return ctx.Err()
 	}, nil

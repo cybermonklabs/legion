@@ -489,10 +489,11 @@ Incomplete selection evidence defers the exact group without excluding any addit
 The bot still names known failed checks in the affected members' notices.
 The other notices say the group evidence is incomplete, not that a specific member caused the stop.
 
-Before sending `merge-bot` success or requesting a merge, the bot reads the staged target and
-selection reports again for each remaining member with a target check. It waits if a new report
-refuses a check, the reached set adds a check without proof, or an overflow makes the proof
-incomplete. A success it already posted does not stand on an unmerged head after that stop.
+The bot reads the staged target reports, selection reports, and overflow markers for all
+remaining members in one database snapshot. It repeats that proof before sending `merge-bot`
+success or requesting a merge. If the evidence changes during the read, the bot waits. It
+also waits if any reached check lacks proof or overflow makes the proof incomplete. A success
+it already posted does not stand on an unmerged head after that stop.
 A member that GitHub refused for review leaves as `refused`.
 It stays excluded until GitHub reports a later review event on that head, or the pull request has a new head.
 

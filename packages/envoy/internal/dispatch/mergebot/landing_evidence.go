@@ -14,19 +14,13 @@ type landingRecheck struct {
 	readinessErr error
 	left         []StagingLeft
 	incomplete   bool
-	targets      []landingTargetProof
-}
-
-type landingTargetProof struct {
-	member *Member
-	checks []GroupTargetCheck
+	targets      []GroupTargetProof
 }
 
 // recheckMembers checks the remaining members and their staging evidence before
 // each merge. finishRecheck records departures after the base and window input
 // have been checked.
 func (l *landing) recheckMembers(ctx context.Context, seen evaluated, members []Member, prs map[int]mergewindow.PullRequest, bases map[string]string) (landingRecheck, error) {
-	_, run := stagingPushPosition(l.s.Pushes)
 	var checked landingRecheck
 	for i, m := range members {
 		pr := prs[m.Number]
@@ -35,27 +29,31 @@ func (l *landing) recheckMembers(ctx context.Context, seen evaluated, members []
 			checked.unready, checked.readinessErr = m, err
 			break
 		}
-		if len(results.GroupChecks) == 0 {
-			continue
+		if len(results.GroupChecks) != 0 {
+			checked.targets = append(checked.targets, GroupTargetProof{Member: &members[i], Checks: results.GroupChecks})
 		}
-		checks, complete, err := l.store.GroupTargetFailures(ctx, l.s.Repo, l.s.SHA, run, m, results.GroupChecks)
-		if err != nil {
-			return landingRecheck{}, err
-		}
-		if complete && len(checks) == 0 {
-			checked.targets = append(checked.targets, landingTargetProof{member: &members[i], checks: results.GroupChecks})
-			continue
-		}
+	}
+	_, run := stagingPushPosition(l.s.Pushes)
+	failures, current, err := l.store.GroupTargetFailures(ctx, l.s.Repo, l.s.SHA, run, checked.targets)
+	if err != nil {
+		return landingRecheck{}, err
+	}
+	if !current {
+		checked.readinessErr = errLandingWaits
+		return checked, nil
+	}
+	for _, failure := range failures {
+		m := failure.Member
 		if checked.left == nil {
-			checked.left = make([]StagingLeft, 0, len(members))
+			checked.left = make([]StagingLeft, 0, len(failures))
 		}
-		if !complete {
+		if failure.SelectionMissing {
 			checked.incomplete = true
 			l.b.log().ErrorContext(ctx, "dispatch: merge bot: the staging run sent no selection report for a member",
 				"repo", l.s.Repo, "staging", l.s.ID, "number", m.Number, "head", m.Head, "run", run)
 			continue
 		}
-		checked.left = append(checked.left, stagingLeft(l.s, m, LeftGroupCheckFailed, run, strings.Join(checks, ", ")))
+		checked.left = append(checked.left, stagingLeft(l.s, *m, LeftGroupCheckFailed, run, strings.Join(failure.Blocks, ", ")))
 	}
 	return checked, nil
 }

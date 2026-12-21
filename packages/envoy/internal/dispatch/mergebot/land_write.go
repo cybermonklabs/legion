@@ -184,6 +184,17 @@ type LandingObservation struct {
 	IssueKey, HeadRef string
 }
 
+type GroupTargetProof struct {
+	Member *Member
+	Checks []GroupTargetCheck
+}
+
+type GroupTargetFailure struct {
+	Member           *Member
+	Blocks           []string
+	SelectionMissing bool
+}
+
 // LandStore is the landing's records: its merge journal and its end.
 type LandStore interface {
 	// LandingObservations reads current GitHub evidence and issue claims together.
@@ -227,8 +238,8 @@ type LandStore interface {
 	FailLanding(context.Context, string, uuid.UUID, string, []StagingLeft) error
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
-	// GroupTargetFailures returns the reached check block IDs not proved by this member's
-	// exact staging run. Complete is false when the run's selection cannot be read.
-	GroupTargetFailures(ctx context.Context, repo, commit string, run int64, member Member, checks []GroupTargetCheck) (failed []string, complete bool, err error)
+	// GroupTargetFailures reads all members' evidence in one snapshot. Current is
+	// false when an intake commit made that snapshot stale during the proof.
+	GroupTargetFailures(ctx context.Context, repo, commit string, run int64, proofs []GroupTargetProof) (failures []GroupTargetFailure, current bool, err error)
 	RecordLandingDeparture(context.Context, StagingLeft) error
 }

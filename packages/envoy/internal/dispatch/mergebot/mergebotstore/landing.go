@@ -348,28 +348,65 @@ func insertLandingDeparture(ctx context.Context, q departureWriter, left mergebo
 	return err
 }
 
-func (s *Store) GroupTargetFailures(ctx context.Context, repo, commit string, runID int64, member mergebot.Member, checks []mergebot.GroupTargetCheck) ([]string, bool, error) {
+func (s *Store) GroupTargetFailures(ctx context.Context, repo, commit string, runID int64, proofs []mergebot.GroupTargetProof) ([]mergebot.GroupTargetFailure, bool, error) {
+	if len(proofs) == 0 {
+		return nil, true, nil
+	}
 	run := cireports.GroupRun{Repository: repo, Commit: commit, ID: runID, Attempt: 1}
-	key := citarget.GroupMember{Number: member.Number, Head: member.Head}
-	reached, found, err := cireports.GroupReachedTargets(ctx, s.pool, run, key)
-	if err != nil || !found {
+	var revision cireports.GroupRevision
+	var failures []mergebot.GroupTargetFailure
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		revision, err = cireports.ReadGroupRevision(ctx, tx, run)
+		if err != nil {
+			return err
+		}
+		for _, proof := range proofs {
+			failure, err := groupTargetFailure(ctx, tx, run, proof)
+			if err != nil {
+				return err
+			}
+			if failure.SelectionMissing || len(failure.Blocks) != 0 {
+				failures = append(failures, failure)
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, false, err
 	}
-	var failed []string
-	for _, check := range checks {
+	// A consistent old snapshot cannot authorize a write after a report
+	// changes during the read. Compare outside the transaction, at READ COMMITTED.
+	current, err := cireports.ReadGroupRevision(ctx, s.pool, run)
+	if err != nil || current != revision {
+		return nil, false, err
+	}
+	return failures, true, nil
+}
+
+func groupTargetFailure(ctx context.Context, q cireports.Querier, run cireports.GroupRun, proof mergebot.GroupTargetProof) (mergebot.GroupTargetFailure, error) {
+	member, commit := proof.Member, run.Commit
+	failure := mergebot.GroupTargetFailure{Member: member}
+	key := citarget.GroupMember{Number: member.Number, Head: member.Head}
+	reached, found, err := cireports.GroupReachedTargets(ctx, q, run, key)
+	if err != nil || !found {
+		failure.SelectionMissing = !found
+		return failure, err
+	}
+	for _, check := range proof.Checks {
 		label := citarget.NormalizeLabel(check.Target)
 		if !slices.Contains(reached, label) {
 			continue
 		}
-		evidence, _, err := cireports.GroupEvidenceAt(ctx, s.pool, run, key, label)
+		evidence, _, err := cireports.GroupEvidenceAt(ctx, q, run, key, label)
 		if err != nil {
-			return nil, false, err
+			return failure, err
 		}
 		if citarget.DeriveAt(evidence, commit, citarget.Selector{Target: label, Test: check.Test, Config: check.Config}).State != citarget.StatePass {
-			failed = append(failed, check.Block)
+			failure.Blocks = append(failure.Blocks, check.Block)
 		}
 	}
-	return failed, true, nil
+	return failure, nil
 }
 
 // FinishLanding ends a landing in flight as landed once its journal holds a confirmed unit for
