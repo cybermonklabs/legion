@@ -205,19 +205,20 @@ class Expressions(unittest.TestCase):
             with self.assertRaises(Refused):
                 evaluator.evaluate(expression)
 
-    def test_triggering_actor_is_read_and_compared(self):
-        allowed = "github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'"
-        for actor, expected in (("sjawhar", True), ("sjawhar-agent[bot]", True), ("SJAWHAR", True),
-                                ("someone-else", False), ("sjawhar-agent", False), ("", False)):
-            evaluator = Evaluator({"github": {"triggering_actor": actor}})
-            self.assertEqual(evaluator.evaluate("github.triggering_actor"), actor)
-            self.assertIs(evaluator.evaluate(allowed), expected, actor)
-        # The context is modelled: a fixture that leaves it out is unresolved, not empty.
+    def test_the_actors_are_read_and_compared(self):
+        for field in ("actor", "triggering_actor"):
+            allowed = f"github.{field} == 'sjawhar' || github.{field} == 'sjawhar-agent[bot]'"
+            for actor, expected in (("sjawhar", True), ("sjawhar-agent[bot]", True), ("SJAWHAR", True),
+                                    ("someone-else", False), ("sjawhar-agent", False), ("", False)):
+                evaluator = Evaluator({"github": {field: actor}})
+                self.assertEqual(evaluator.evaluate(f"github.{field}"), actor)
+                self.assertIs(evaluator.evaluate(allowed), expected, (field, actor))
+            # The context is modelled: a fixture that leaves it out is unresolved, not empty.
+            with self.assertRaises(Refused):
+                Evaluator({"github": {}}).evaluate(f"github.{field} == 'sjawhar'")
+        # Their neighbours stay outside the modelled contexts.
         with self.assertRaises(Refused):
-            Evaluator({"github": {}}).evaluate("github.triggering_actor == 'sjawhar'")
-        # Its neighbours stay outside the modelled contexts.
-        with self.assertRaises(Refused):
-            Evaluator({"github": {"actor": "sjawhar"}}).evaluate("github.actor == 'sjawhar'")
+            Evaluator({"github": {"actor_id": "1"}}).evaluate("github.actor_id == '1'")
 
     def test_the_pull_request_gate_contexts_are_read(self):
         context = {"github": {"event": {"action": "labeled", "label": {"name": HELD},
@@ -557,7 +558,7 @@ class StagingVerdictNames(unittest.TestCase):
     def named(cls, document):
         """Each verdict job ci.yaml runs on the bot's attempt-1 push, by its name there."""
         context = make_context(document, "push", ref=cls.REF)
-        context["github"]["triggering_actor"] = "merge-bot[bot]"
+        context["github"]["actor"] = context["github"]["triggering_actor"] = "merge-bot[bot]"
         # The gate runs on pull requests alone, so on the push ci-ok's name reads its skipped
         # outputs, each empty.
         context["needs"] = {"gate": {"result": "skipped", "outputs": {}}}
