@@ -311,8 +311,9 @@ func TestTheControllerCannotGetPastTheOperatorsSuspension(t *testing.T) {
 // The runtime and launch path still see the same fence before and after an authorized clearance.
 type runnerExitActionStore struct {
 	supervise.Store
-	db            *store.Store
-	denyClearance bool
+	db                   *store.Store
+	denyClearance        bool
+	clearOnLaunchControl bool
 }
 
 func (s *runnerExitActionStore) CheckLaunch(ctx context.Context, c supervise.Claim) error {
@@ -321,6 +322,12 @@ func (s *runnerExitActionStore) CheckLaunch(ctx context.Context, c supervise.Cla
 		return err
 	}
 	if pending {
+		if s.clearOnLaunchControl {
+			if err := s.db.FinishRunnerWrite(ctx, c.Token); err != nil {
+				return err
+			}
+			return s.Store.CheckLaunch(ctx, c)
+		}
 		return errors.New("the fixture's runner exit is unconfirmed")
 	}
 	return s.Store.CheckLaunch(ctx, c)
@@ -336,14 +343,18 @@ func (s *runnerExitActionStore) ClearRunnerWriteForControllerResume(ctx context.
 func runnerExitActionHarness(t *testing.T, denyClearance bool) *harness {
 	t.Helper()
 	h := freshSessionHarness(t, &phaseRestarter{})
+	setRunnerExitActionStore(h, denyClearance, false)
+	return h
+}
+
+func setRunnerExitActionStore(h *harness, denyClearance, clearOnLaunchControl bool) {
 	gate := &runnerExitActionStore{
-		Store: h.supervisor.deps.Store, db: h.store, denyClearance: denyClearance,
+		Store: h.supervisor.deps.Store, db: h.store, denyClearance: denyClearance, clearOnLaunchControl: clearOnLaunchControl,
 	}
 	// Like daemon.pruningStore, this wrapper exposes only supervise.Store's methods, not
 	// the reservation clearer. The actual supervisor callback must work through that shape.
 	h.supervisor.deps.Store = struct{ supervise.Store }{Store: gate}
 	h.supervisor.deps.ClearRunnerExitFence = gate.ClearRunnerWriteForControllerResume
-	return h
 }
 
 func reserveRunnerExitForAction(t *testing.T, h *harness, token claim.Token) {

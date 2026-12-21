@@ -362,7 +362,8 @@ github_apps:
 # The daemon waits up to 30 seconds for the runner to report its reaped child.
 # Without that report, the claim stays stopped across daemon restarts and the
 # controller receives the original question. Only the controller's explicit
-# resume of that claim can release the stop without the child's exit report.
+# resume, or retry of a failed or retired claim, can clear that fence without
+# the child's exit report. Neither action lifts an operator's suspension.
 # Set leak_check.repository and leak_check.manifest_sha256 for the shared leak check.
 # answers:
 #   runner_socket: /run/legion-answers/runner.sock

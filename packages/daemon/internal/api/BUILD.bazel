@@ -222,6 +222,7 @@ go_test(
         "acceptance_status_test.go",
         "accepted_parent_test.go",
         "agentactions_pause_test.go",
+        "agentactions_runner_retry_test.go",
         "agentactions_test.go",
         "agentdoor_order_test.go",
         "architect_handshake_test.go",
