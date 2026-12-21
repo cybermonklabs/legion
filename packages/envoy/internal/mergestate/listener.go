@@ -110,8 +110,8 @@ func parseTrigger(event string, body map[string]any) (webhookTrigger, bool) {
 }
 
 // Observe records a tracked delivery, by GitHub's delivery GUID, when the merge-state store is
-// ready. A delivery whose GUID a record already holds owes that record nothing again
-// (Record.trigger): GitHub sends a redelivery under the delivery's own GUID.
+// ready. A delivery whose GUID a record already holds owes that record nothing again, and renews
+// the GUID (Record.trigger): GitHub sends a redelivery under the delivery's own GUID.
 func (l *Listener) Observe(ctx context.Context, delivery, event string, body map[string]any) error {
 	trigger, ok := parseTrigger(event, body)
 	if !ok || l.Subscribers == nil {
@@ -143,8 +143,8 @@ func (l *Listener) headPushed(delivery string, p PullRequest, base string) error
 	interested := len(l.Subscribers.Sessions(p)) > 0
 	now := l.now()
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
-		if !r.trigger(delivery) {
-			return ErrUnchanged
+		if !r.trigger(delivery, now) {
+			return nil // a repeat owes no read; the write keeps its GUID's renewed time
 		}
 		r.Owe(base)
 		until := now
@@ -167,8 +167,8 @@ func (l *Listener) closePushed(delivery string, p PullRequest, base string, merg
 	interested := len(l.Subscribers.Sessions(p)) > 0
 	now := l.now()
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
-		if !r.trigger(delivery) {
-			return ErrUnchanged
+		if !r.trigger(delivery, now) {
+			return nil
 		}
 		r.Owe(base)
 		r.PullRequest = p
@@ -201,8 +201,8 @@ func (l *Listener) basePushed(ctx context.Context, delivery, owner, repo, branch
 		interested := len(l.Subscribers.Sessions(r.PullRequest)) > 0
 		now := l.now()
 		if _, _, err := update(l.Bucket, r.PullRequest, false, func(r *Record) error {
-			if !r.trigger(delivery) {
-				return ErrUnchanged
+			if !r.trigger(delivery, now) {
+				return nil
 			}
 			r.Owe("")
 			until := now
@@ -316,10 +316,12 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 			return err
 		}
 		if !r.TopicOnly && !r.Merged {
-			// A closed pull request can reopen. Retire transient read state, never its
-			// sent identities; clearing ClosedAt makes this compaction idempotent.
+			// A closed pull request can reopen. Retire transient read state, never its sent
+			// identities nor the GUIDs GitHub can still redeliver (Record.Triggers), which a later
+			// close's redelivery meets; clearing ClosedAt makes this compaction idempotent.
 			compact := Record{PullRequest: r.PullRequest, OwedSeq: r.OwedSeq, Closed: true,
-				Told: r.Told, Delivered: r.Delivered, Queued: r.Queued}
+				Told: r.Told, Delivered: r.Delivered, Queued: r.Queued, Triggers: r.Triggers}
+			compact.expireTriggers(now)
 			value, err = json.Marshal(compact)
 			if err != nil {
 				return err
