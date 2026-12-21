@@ -1951,11 +1951,15 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 	// (core/workflow/attest.go:1225-1227: requested, rejected, rejoinAttester), so the step waits for
 	// attestation here and the core's settle of this fact joins it again; the fresh review on main
 	// reports, and that report decides. Evidence beside no request is the report's own, and an
-	// explicit fail (the report's verdict fail) is the report's own fail whatever GitHub holds. Only a
-	// task that implements nothing joins again so: the core never puts an implementer in the
-	// attestation wait outside its merge gate (rejoinAttester returns for one,
-	// core/workflow/attest.go:1345), and an implementer's own report decides its own work.
-	if !s.plan.Implements(task.Task) && row.Verdict != "fail" && len(step.named) > 0 && row.Decision != nil && row.Decision.State == "changes_requested" {
+	// explicit fail (the report's verdict fail) is the report's own fail whatever GitHub holds. A task
+	// that implements is never put in the attestation wait outside its merge gate (rejoinAttester
+	// returns for one, core/workflow/attest.go:1345), and GitHub-only evidence is no fail of its own
+	// report either: its review step starts again at the step it stands at (requeueJoin), a fresh
+	// review on main whose report decides its own work.
+	if row.Verdict != "fail" && len(step.named) > 0 && row.Decision != nil && row.Decision.State == "changes_requested" {
+		if s.plan.Implements(task.Task) {
+			return true, e.requeueJoin(ctx, tx, s.issue, s.plan, task)
+		}
 		return true, e.waitAttestation(ctx, tx, s, TriggerReviewRejected, row)
 	}
 	var fails []joinedFailure

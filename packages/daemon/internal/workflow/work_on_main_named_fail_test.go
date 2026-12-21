@@ -190,35 +190,58 @@ func TestAReviewThatNamesAFailedInputOfWorkOnMainIsAFail(t *testing.T) {
 
 // C implements and then reviews, and its review attests its own work (AttestedInputs answers [c]
 // past its implementation). Its own pull request merged, so its work is on main and the report alone
-// decides its review step. Its reviewer completed with no verdict, with fail evidence of C itself at
-// the run's entry and join attempt, beside a request for changes on GitHub. An implementer is never
-// put in the attestation wait outside its merge gate (the core's rejoinAttester returns for one,
-// core/workflow/attest.go:1345; the copy's Progress.lean:396), so its own report decides its own
-// work: the fail of work on main stands, recording one defect of the issue for C, and C goes on, in
-// no attestation wait. The control is the attester's arm of
-// TestAReviewThatNamesAFailedInputOfWorkOnMainIsAFail, which joins again.
+// decides its review step. Its reviewer completed with fail evidence of C itself at the run's entry
+// and join attempt, beside a request for changes on GitHub. An implementer is never put in the
+// attestation wait outside its merge gate (the core's rejoinAttester returns for one,
+// core/workflow/attest.go:1345; the copy's Progress.lean:396).
 //
-// The fault it catches is the request-beside-evidence branch taken for a task that implements,
-// which puts an implementer in the attestation wait.
+//   - With no verdict the evidence may be GitHub's alone, so it is not counted as the report's
+//     fail: C's review step starts again at the step it stands at (requeueJoin), a fresh review on
+//     main whose report decides. No defect is recorded, and C waits for its new join, its attempt
+//     raised, at its review step, not for attestation.
+//   - With an explicit fail the report's own fail of work on main stands: one defect of the issue
+//     for C, and C goes on, in no attestation wait.
+//
+// The faults it catches are the request-beside-evidence branch taken for a task that implements,
+// which puts an implementer in the attestation wait, and GitHub-only evidence counted as an
+// implementer's report's fail.
 func TestAnImplementersReviewOfItsOwnWorkOnMainNeverWaitsForAttestation(t *testing.T) {
 	t.Parallel()
-	f, pr := attesterReported(t, attesterReport{steps: []string{"implementer", "reviewer"}, failed: []string{"c"}, ownMerged: true,
-		decision: &record.ReviewDecision{State: "changes_requested", Head: headOne, Body: "c is wrong", Person: true}})
-	before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-	run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer)
-	mustTake(t, "a maintainer's comment", applyFactsRaw(t, f.pool, f.engine)("note", aNoteOn(pr)))
-	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-	if c.StepWait == record.StepWaitAttestation {
-		t.Fatalf("after the comment C, which implements, waits for attestation (place %+v); want no attestation wait: its own report decides its own work", c.Place)
-	}
-	source := "record c-review"
-	if run.Entry.Entry == 0 {
-		source += ", no run of the step was open"
-	}
-	wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: headOne,
-		text: fmt.Sprintf("Step 2 (reviewer) of task c of %s failed task c, whose work is already on main, so no return can take it back. Its report (%s): a breaks",
-			f.issue.Key, source)})
-	if c.State == before.State && c.Place == before.Place && c.StepWait == before.StepWait {
-		t.Fatalf("after the comment C = state %s, place %+v, wait %q; want it gone on: the fail of its own work on main stands", c.State, c.Place, c.StepWait)
+	for _, verdict := range []string{"", "fail"} {
+		name := "no verdict: a fresh review"
+		if verdict != "" {
+			name = "an explicit fail: its defect"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, pr := attesterReported(t, attesterReport{steps: []string{"implementer", "reviewer"}, verdict: verdict, failed: []string{"c"}, ownMerged: true,
+				decision: &record.ReviewDecision{State: "changes_requested", Head: headOne, Body: "c is wrong", Person: true}})
+			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer)
+			mustTake(t, "a maintainer's comment", applyFactsRaw(t, f.pool, f.engine)("note", aNoteOn(pr)))
+			c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			if c.StepWait == record.StepWaitAttestation {
+				t.Fatalf("after the comment C, which implements, waits for attestation (place %+v); want no attestation wait", c.Place)
+			}
+			if verdict == "" {
+				wantDefects(t, f.pool, f.issue.Key)
+				if c.Place != before.Place || c.StepWait != record.StepWaitJoin || c.JoinAttempt != before.JoinAttempt+1 {
+					t.Fatalf("with no verdict, after the comment C = place %+v (was %+v), wait %q, attempt %d (was %d); want its review step "+
+						"in a new join at its place: GitHub-only evidence is no report's fail, so a fresh review on main decides",
+						c.Place, before.Place, c.StepWait, c.JoinAttempt, before.JoinAttempt)
+				}
+				return
+			}
+			source := "record c-review"
+			if run.Entry.Entry == 0 {
+				source += ", no run of the step was open"
+			}
+			wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: headOne,
+				text: fmt.Sprintf("Step 2 (reviewer) of task c of %s failed task c, whose work is already on main, so no return can take it back. Its report (%s): a breaks",
+					f.issue.Key, source)})
+			if c.State == before.State && c.Place == before.Place && c.StepWait == before.StepWait {
+				t.Fatalf("after the comment C = state %s, place %+v, wait %q; want it gone on: the fail of its own work on main stands", c.State, c.Place, c.StepWait)
+			}
+		})
 	}
 }
