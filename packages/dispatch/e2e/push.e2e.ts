@@ -31,6 +31,7 @@ async function signIn(context: BrowserContext, origin: string) {
   expect(response.status(), await response.text()).toBe(302);
 }
 
+// Push delivery addresses an active registration even when no document is controlled.
 async function registered(page: Page): Promise<Worker> {
   const active = await page.waitForFunction(
     async () => {
@@ -41,8 +42,18 @@ async function registered(page: Page): Promise<Worker> {
     { timeout: 10_000 }
   );
   await active.dispose();
+  const worker = page
+    .context()
+    .serviceWorkers()
+    .find((sw) => sw.url() === new URL("/sw.js", page.url()).href);
+  if (worker === undefined) throw new Error("Chromium reported no Dispatch service worker");
+  return worker;
+}
+
+async function controlledPage(page: Page): Promise<void> {
+  await registered(page);
   if (!(await page.evaluate(() => navigator.serviceWorker.controller !== null))) {
-    // An active worker without clients.claim() controls a normal navigation, not a forced reload.
+    // An active worker without clients.claim() needs a fresh document to control it.
     const url = page.url();
     await page.goto("about:blank");
     await page.goto(url);
@@ -50,12 +61,6 @@ async function registered(page: Page): Promise<Worker> {
   await expect
     .poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL))
     .toBe(new URL("/sw.js", page.url()).href);
-  const worker = page
-    .context()
-    .serviceWorkers()
-    .find((sw) => sw.url() === new URL("/sw.js", page.url()).href);
-  if (worker === undefined) throw new Error("Chromium reported no Dispatch service worker");
-  return worker;
 }
 
 async function deliver(page: Page, push: unknown) {
@@ -555,7 +560,7 @@ pushTest.describe("behind a cookie gate", () => {
       try {
         const page = await context.newPage();
         await page.goto(`${rig.origin}${settings}`);
-        await registered(page);
+        await controlledPage(page);
         const responses: { path: string; fromWorker: boolean }[] = [];
         page.on("response", (response) => {
           responses.push({
