@@ -5,9 +5,9 @@
 import { afterAll, afterEach, beforeAll, expect, jest, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { appendFile, mkdir, rename, rm, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
+import { IDEMPOTENCY_KEY_COMMITTED, type SessionAnswer } from "@legion/contracts"
 import {
   type DeliveryReplyArgs,
   type DeliveryReplyTarget,
@@ -24,6 +24,10 @@ import {
   stillRunningText,
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
+import {
+  renderSessionAnswers,
+  sessionAnswersAfterTakes,
+} from "@legion/envoy-client/session-answers"
 import {
   actOnAttempt,
   resetUserTurnAcceptsForTests,
@@ -71,7 +75,13 @@ import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TmuxPaneInput } from "../src/session-title"
-import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
+import {
+  readTakenMessages,
+  recordTakenMessage,
+  type TakenMessage,
+  takenMarkerName,
+  takenMessagesDirectory,
+} from "../src/taken-messages"
 import {
   AWAITED_ROWS_MAX,
   acceptLanded,
@@ -287,6 +297,9 @@ async function harness(input: {
   /** The sync of a Send's transcript row the turn state saves a native write behind
    *  (`NativeRowSync`); none where not given. */
   readonly rowSync?: NativeRowSync
+  /** The user rows the restore's read of Claude Code's transcript found (`userTurnState`'s
+   *  `nativeRows`); no read is made where not given, as in a terminal session. */
+  readonly nativeRows?: ReadonlySet<string>
 }): Promise<Harness> {
   const directory = input.directory ?? turnDirectory()
   const stateFile = userTurnStateFile(directory, SESSION)
@@ -294,7 +307,7 @@ async function harness(input: {
     stateFile,
     await readUserTurnState(stateFile),
     input.now,
-    undefined,
+    input.nativeRows,
     input.rowSync,
   )
   const replies: Harness["replies"] = []
@@ -1209,23 +1222,27 @@ interface SameWordsSession {
  *  in order. `send` routes a Send of those words as the message it names, and `append` reports a
  *  user row of them. A session on the `directory` of an earlier one is that one restarted. Every
  *  reply ends in `repliesFail` where it is given, and `rowSync` is the sync of a Send's transcript
- *  row its turn state saves a write behind (`harness`). While `receiptFails` says so, each write
- *  receipt's post fails. `now` is the turn state's clock where it is given, and `taken` records
- *  each take where it is given (`harness`). Where `settled` is given, Dispatch answers each
- *  recovery settled, as the agent's own reply leaves an attempt whose write receipt is pending. */
+ *  row its turn state saves a write behind, and `nativeRows` what the restore's read of the
+ *  transcript found (`harness`). While `receiptFails` says so, each write receipt's post fails,
+ *  and while `recoveryFails` says so, each recovery's ask of Dispatch fails. `now` is the turn
+ *  state's clock where it is given, and `taken` records each take where it is given (`harness`).
+ *  Where `settled` is given, Dispatch answers each accept and each recovery settled, as the
+ *  agent's own reply leaves an attempt whose write receipt is pending. */
 async function sameWordsSession(
   answers: readonly Answer<"session.message">[],
   options: {
     readonly directory?: string
     readonly repliesFail?: Error
     readonly rowSync?: NativeRowSync
+    readonly nativeRows?: ReadonlySet<string>
     readonly receiptFails?: () => boolean
+    readonly recoveryFails?: () => boolean
     readonly now?: () => number
     readonly taken?: UserTurnRouterOptions["taken"]
     readonly settled?: boolean
   } = {},
 ): Promise<SameWordsSession> {
-  const { directory, repliesFail, rowSync, receiptFails, now, taken, settled } = options
+  const { directory, repliesFail, rowSync, nativeRows, receiptFails, now, taken, settled } = options
   let writes = 0
   const receipts: string[] = []
   const mod = fakeMod({
@@ -1235,22 +1252,27 @@ async function sameWordsSession(
   const accepted = async (id: string): Promise<unknown> => ({
     ...stored(id),
     write_receipt: "pending",
+    ...(settled === true ? { answered: true } : {}),
   })
   const session = await harness({
     link: mod.link,
     ...(directory === undefined ? {} : { directory }),
     ...(repliesFail === undefined ? {} : { repliesFail }),
     ...(rowSync === undefined ? {} : { rowSync }),
+    ...(nativeRows === undefined ? {} : { nativeRows }),
     ...(now === undefined ? {} : { now }),
     ...(taken === undefined ? {} : { taken }),
     dispatch: async () =>
       ({
         acceptMessageDelivery: accepted,
-        recoverMessageDelivery: async (id: string) => ({
-          ...stored(id),
-          write_receipt: "pending",
-          ...(settled === true ? { answered: true } : {}),
-        }),
+        recoverMessageDelivery: async (id: string) => {
+          if (options.recoveryFails?.() === true) throw new Error("Dispatch is unreachable")
+          return {
+            ...stored(id),
+            write_receipt: "pending",
+            ...(settled === true ? { answered: true } : {}),
+          }
+        },
         confirmMessageDeliveryWritten: async (id: string) => {
           if (receiptFails?.() === true) throw new Error("Dispatch is unreachable")
           receipts.push(id)
@@ -2416,6 +2438,293 @@ test("in a terminal session, a Send's own row that lands after the sync supersed
     expect(handedOver(live)).toEqual([MESSAGE])
   } finally {
     await live.session.close()
+    await sync.close()
+  }
+})
+
+/** Writes the turn file of a session on `directory` as a pane beside a bridge that takes receipts
+ *  saves it, with receipt states and no records: MESSAGE's attempt 1 in the receipt state
+ *  `receipt`, its receipt awaiting that bridge's take (`take_pending`) where `awaitingTake` says
+ *  so. */
+async function receiptStatesFile(
+  directory: string,
+  receipt: "reserved" | "written",
+  awaitingTake: boolean,
+): Promise<void> {
+  const key = `${MESSAGE}#1`
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(join(file, ".."), { recursive: true })
+  await writeFile(
+    file,
+    `${JSON.stringify({
+      handled: [key],
+      handled_before_receipts: [],
+      commands: [],
+      rows: [],
+      receipt_states: [[key, receipt]],
+      ...(awaitingTake ? { take_pending: [key] } : {}),
+    })}\n`,
+  )
+}
+
+/** The takes a session records, in order, each also written as the server writes it: a take
+ *  marker under `directory` (`../src/envoy-channel-server`). */
+function markedTakes(directory: string): {
+  readonly takes: TakenMessage[]
+  readonly taken: NonNullable<UserTurnRouterOptions["taken"]>
+} {
+  const takes: TakenMessage[] = []
+  return {
+    takes,
+    taken: async (take) => {
+      takes.push(take)
+      await recordTakenMessage(directory, take)
+    },
+  }
+}
+
+/** Which of `messageIds`, each a person's targeted message, the answers list keeps, read with the
+ *  pieces the session hook's gate reads (`answersAfterTakes` in `../hooks/session-hook.ts`): the
+ *  take markers of the session on `directory`, and the rows of its turn file. */
+async function keptByTheGate(directory: string, messageIds: readonly string[]): Promise<string[]> {
+  const taken = await readTakenMessages(directory, SESSION, new Set(messageIds))
+  const { rows } = await readUserTurnState(userTurnStateFile(directory, SESSION))
+  for (const row of rows) taken.add(row.message_id)
+  const items = messageIds.map(
+    (id): SessionAnswer => ({
+      kind: "message",
+      relation: "sent_you_a_message",
+      id,
+      at: new Date().toISOString(),
+      author: { kind: "user", id: "person@example.com" },
+      text: "ship it",
+      owner: null,
+      ref: null,
+      href: `/agents/${SESSION}/live`,
+      targeted: true,
+    }),
+  )
+  const options = { now: Date.now() }
+  const rendered = renderSessionAnswers(items, options)
+  const listed = sessionAnswersAfterTakes(
+    { ...rendered, snapshot: { items, options, shown: rendered.shown } },
+    taken,
+  )
+  return listed.snapshot?.items.map(({ id }) => id) ?? []
+}
+
+// The written Send a receipt bridge's file left awaiting the bridge's take, whose transcript holds
+// no row of it (the rows above): the pass's take finds the row missing and posts the cannot-tell
+// reply, whose record step starts the sync superseding it. The Send's own row lands while that sync
+// waits, and its append asks for the same supersession, which the running sync answers. That sync
+// finds the row durable and moves the record to written, which proves the write, so the take is
+// recorded once, as one take marker, which the session hook's gate reads; the gate's pieces, read
+// here as the hook reads them, then list the message. Control: syncs that record no take
+// (`synced-write-drains-nothing`).
+test("in a terminal session, a Send's own row that lands while the sync its posted cannot-tell reply started waits records its take once, as the marker the session hook's gate reads", async () => {
+  const directory = turnDirectory()
+  const key = `${MESSAGE}#1`
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(join(file, ".."), { recursive: true })
+  await writeFile(
+    file,
+    `${JSON.stringify({
+      handled: [key],
+      handled_before_receipts: [],
+      commands: [],
+      rows: [],
+      receipt_states: [[key, "written"]],
+      take_pending: [key],
+    })}\n`,
+  )
+  const transcript = join(directory, "transcript.jsonl")
+  await writeFile(
+    transcript,
+    `${JSON.stringify({ type: "user", uuid: "row-other", message: { role: "user" } })}\n`,
+  )
+  // Each sync's wait passes at once (`transcriptWithoutTheRow`), but the one that runs once the
+  // cannot-tell reply is posted, which waits after its first read until the row has landed.
+  let answered = (): boolean => false
+  let waiting = false
+  const landed = Promise.withResolvers<void>()
+  let elapsed = 0
+  const sync = claudeTranscriptRowSync(async () => transcript, undefined, {
+    now: () => elapsed,
+    sleep: async (ms) => {
+      if (answered()) {
+        waiting = true
+        await landed.promise
+      }
+      elapsed += ms
+    },
+  })
+  const takes: TakenMessage[] = []
+  const restarted = await sameWordsSession([], {
+    directory,
+    rowSync: sync,
+    // As the server wires it (`../src/envoy-channel-server`): each take is a marker on disk.
+    taken: async (take) => {
+      takes.push(take)
+      await recordTakenMessage(directory, take)
+    },
+  })
+  answered = () => {
+    const record = restarted.session.state.record(key)
+    return record?.state === "cannot-tell" && record.posted === true
+  }
+  try {
+    const passing = restarted.session.recover()
+    await until("the sync the posted cannot-tell reply started, waiting for the row", () => waiting)
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    await appendFile(
+      transcript,
+      `${JSON.stringify({ type: "user", uuid: MESSAGE_ATTEMPT_1_ROW, message: { role: "user" } })}\n`,
+    )
+    restarted.append(MESSAGE_ATTEMPT_1_ROW)
+    landed.resolve()
+    await passing
+    await restarted.session.router.idle()
+    expect(restarted.session.state.record(key)).toMatchObject({
+      state: "written",
+      row: MESSAGE_ATTEMPT_1_ROW,
+    })
+    expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+    expect(await recordedTakes(directory, SESSION)).toEqual(new Set([MESSAGE]))
+    expect(await keptByTheGate(directory, [MESSAGE])).toEqual([MESSAGE])
+  } finally {
+    landed.resolve()
+    await restarted.session.close()
+    await sync.close()
+  }
+})
+
+// A restored reservation of a file with receipt states and no records, whose own row the restore's
+// read found, so it is counted written, and whose frame then settles it: the take's sync proves the
+// write and its receipt posts. No path saves a key written without its take, so that frame's settle
+// records the take itself, with no recovery pass, and after a restart the message has its take
+// marker and the gate's pieces list it. Control: the router and turn state whose syncs record no
+// take (`frame-settle-take-unrecorded`).
+test("a frame that settles a read-counted reservation records its take with no pass", async () => {
+  const directory = turnDirectory()
+  await receiptStatesFile(directory, "reserved", false)
+  const sync = await transcriptWithRow(directory, MESSAGE_ATTEMPT_1_ROW)
+  const { takes, taken } = markedTakes(directory)
+  const first = await sameWordsSession([], {
+    directory,
+    rowSync: sync,
+    nativeRows: new Set([MESSAGE_ATTEMPT_1_ROW]),
+    taken,
+  })
+  try {
+    expect(await first.send(MESSAGE)).toBe(true)
+    await first.session.router.idle()
+    expect(first.receipts).toEqual([MESSAGE])
+    expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+  } finally {
+    await first.session.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const restarted = await sameWordsSession([], { directory, rowSync: sync })
+  try {
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(restarted.receipts).toEqual([])
+    expect(await recordedTakes(directory, SESSION)).toEqual(new Set([MESSAGE]))
+    expect(await keptByTheGate(directory, [MESSAGE])).toEqual([MESSAGE])
+  } finally {
+    await restarted.session.close()
+    await sync.close()
+  }
+})
+
+// A written Send a receipt bridge's file left awaiting the bridge's take, whose transcript holds its
+// own row, in a terminal session, which makes no restore read, so nothing counts its write: its
+// frame's take syncs that row, which moves the record to written and proves the write, so the take
+// is recorded once beside the receipt, with no recovery pass. Control: syncs that record no take
+// (`synced-write-drains-nothing`).
+test("in a terminal session, the take's sync of a written Send a receipt bridge's file left awaiting the bridge's take records its take once", async () => {
+  const directory = turnDirectory()
+  await receiptStatesFile(directory, "written", true)
+  const sync = await transcriptWithRow(directory, MESSAGE_ATTEMPT_1_ROW)
+  const { takes, taken } = markedTakes(directory)
+  const session = await sameWordsSession([], { directory, rowSync: sync, taken })
+  try {
+    expect(await session.send(MESSAGE)).toBe(true)
+    await session.session.router.idle()
+    expect(session.receipts).toEqual([MESSAGE])
+    expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+    expect(handedOver(session)).toEqual([])
+  } finally {
+    await session.session.close()
+    await sync.close()
+  }
+})
+
+// The same Send, whose take marker is there already, as the receipt bridge's session that saved the
+// file wrote it: a recovery pass reads the transcript once for the Send (`readTakesPending`), which
+// counts its write, and the pass's walk settles it, which posts the receipt and records the take
+// once. That record writes nothing, so the marker stays as it was. Control: syncs that record no
+// take (`synced-write-drains-nothing`).
+test("in a terminal session, the recovery walk that settles a written Send a receipt bridge's file left awaiting the bridge's take records its take once, and the marker already there stays as it was", async () => {
+  const directory = turnDirectory()
+  await receiptStatesFile(directory, "written", true)
+  const sync = await transcriptWithRow(directory, MESSAGE_ATTEMPT_1_ROW)
+  const { takes, taken } = markedTakes(directory)
+  await recordTakenMessage(directory, { sessionId: SESSION, messageId: MESSAGE })
+  const markers = takenMessagesDirectory(directory, SESSION)
+  const marker = join(markers, takenMarkerName(MESSAGE))
+  const before = await stat(marker)
+  const session = await sameWordsSession([], { directory, rowSync: sync, taken })
+  try {
+    await session.session.recover()
+    await session.session.router.idle()
+    expect(session.receipts).toEqual([MESSAGE])
+    expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+    const after = await stat(marker)
+    expect([after.ino, after.mtimeMs, after.ctimeMs]).toEqual([
+      before.ino,
+      before.mtimeMs,
+      before.ctimeMs,
+    ])
+    expect(await readdir(markers)).toEqual([takenMarkerName(MESSAGE)])
+  } finally {
+    await session.session.close()
+    await sync.close()
+  }
+})
+
+// The same Send, where Dispatch was unreachable for the recovery pass that counted its write, so
+// the pass settled nothing, and Dispatch then answers the Send's frame settled, as the agent's own
+// reply leaves an attempt whose write receipt is pending: the frame's accept settles the
+// reservation, which posts the receipt and records the take once. Control: syncs that record no
+// take (`synced-write-drains-nothing`).
+test("in a terminal session, a frame's settle of a written Send a receipt bridge's file left awaiting the bridge's take, which a pass counted, records its take once", async () => {
+  const directory = turnDirectory()
+  await receiptStatesFile(directory, "written", true)
+  const sync = await transcriptWithRow(directory, MESSAGE_ATTEMPT_1_ROW)
+  const { takes, taken } = markedTakes(directory)
+  let unreachable = true
+  const session = await sameWordsSession([], {
+    directory,
+    rowSync: sync,
+    taken,
+    settled: true,
+    recoveryFails: () => unreachable,
+  })
+  try {
+    await session.session.recover()
+    await session.session.router.idle()
+    expect(session.session.state.nativeWritten(`${MESSAGE}#1`)).toBe(true)
+    expect(session.receipts).toEqual([])
+    expect(takes).toEqual([])
+    unreachable = false
+    await session.send(MESSAGE)
+    await session.session.router.idle()
+    expect(session.receipts).toEqual([MESSAGE])
+    expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+    expect(handedOver(session)).toEqual([])
+  } finally {
+    await session.session.close()
     await sync.close()
   }
 })

@@ -548,17 +548,19 @@ export interface TurnState {
    *  Reads that overlap share one. A failed read rejects and changes nothing. Undefined where
    *  neither a restored reservation nor a watched Send waits on a read. */
   readNativeWrites(): Promise<void> | undefined
-  /** The reservations counted written since the last call, each named once, that were still
-   *  reserved when counted and that no Stop withdrew, and whose take no answer of the bridge is
-   *  sure to have recorded: a restored plain reservation, by its own row, which the restore's read
-   *  of Claude Code's transcript, a later read (`readNativeWrites`) or a live row (`nativeRow`)
-   *  found, or by a row or answer under its message's tag that Dispatch's thread proved its own
-   *  (`acceptLegacyRow`); and a reservation whose line a guarded bridge held back
-   *  (`legacyConflict`), by such a proved row. Claude Code has each such Send, so the router
-   *  records its take. A bridge's answer can record it as well: a restored Send the restore's read
-   *  did not find is handed to the bridge again, and its row can come before the answer `taken`.
-   *  That second record costs nothing, since a take marker is written once
-   *  (`recordTakenMessage`). */
+  /** The attempts whose write was proved since the last call, each named once in this process,
+   *  that no Stop withdrew, and whose take no answer of the bridge is sure to have recorded. A
+   *  count proves the write of one still reserved: a restored plain reservation, by its own row,
+   *  which the restore's read of Claude Code's transcript, a later read (`readNativeWrites`) or a
+   *  live row (`nativeRow`) found, or by a row or answer under its message's tag that Dispatch's
+   *  thread proved its own (`acceptLegacyRow`); a reservation whose line a guarded bridge held back
+   *  (`legacyConflict`), by such a proved row; and, where records are kept, a Send a file of
+   *  receipt states alone holds written while its receipt waited for a bridge's take
+   *  (`take_pending`), by a read of its row. Where records are kept, a sync that moves such a
+   *  record, or a cannot-tell answer it supersedes, to `written` proves it too. Claude Code has
+   *  each such Send, so the router records its take. A bridge's answer, an earlier process or a
+   *  saved row can record it as well; that second record costs nothing, since a take marker is
+   *  written once (`recordTakenMessage`). */
   newWrittenEvidence(): readonly string[]
   /** Records positive native evidence of the attempt `key` names at once, in memory and then on
    *  disk, without posting its receipt. An attempt that holds no reservation, or whose outcome
@@ -738,8 +740,9 @@ export interface RecordTurnState extends TurnState {
   cannotTellRow(row: string): string | undefined
   /** The attempts whose posted cannot-tell answer rests on their own row (`supersedesCannotTell`)
    *  that no failed fsync may have dropped, which a sync that finds that row durable moves to
-   *  `written`. A recovery pass syncs each again, but one whose last sync in this process found
-   *  the row missing, until a read finds that row (`rowLanded`). */
+   *  `written`. It lists one whose last sync found the row missing too: the router keeps that
+   *  evidence, and leaves such an attempt out of a recovery pass until a read finds its row
+   *  (`rowLanded`). */
   supersedable(): readonly string[]
   /** Whether Claude Code's transcript now holds a row a sync of the write of attempt `key` reads
    *  (`syncRows`), read once with no wait and no fsync; false where this process syncs no rows. A
@@ -1407,18 +1410,34 @@ function recordTurnState(
     restoredRows.set(key, own)
     restoredByRow.set(own, key)
   }
-  /** The reservations counted written whose take the router has not been told of
-   *  (`newWrittenEvidence`). */
+  /** The Sends saved written while their receipt waited for a bridge's take (`take_pending`) that
+   *  a file of receipt states alone restores (`writtenAwaitingTake`). */
+  const takesAwaited = new Set(restored.attempts === undefined ? writtenAwaitingTake(restored) : [])
+  /** Whether no answer of a bridge in this process is sure to record the take of the attempt `key`
+   *  names once its write is proved: a restored plain reservation, one whose line a guarded
+   *  bridge held back (`legacyConflicts`), and a restored Send whose receipt waited for a bridge's
+   *  take (`takesAwaited`). */
+  const takeUnrecorded = (key: string): boolean =>
+    restoredRows.has(key) || legacyConflicts.has(key) || takesAwaited.has(key)
+  /** The proved writes whose take the router has not been told of (`newWrittenEvidence`). */
   const newlyWritten = new Set<string>()
+  /** Every attempt whose take was ever kept for the router (`takeProved`), so none is kept twice. */
+  const takesKept = new Set<string>()
+  /** Keeps for the router the take of the attempt `key` names, whose write is proved
+   *  (`newWrittenEvidence`), the first time only. */
+  const takeProved = (key: string): void => {
+    if (takesKept.has(key)) return
+    rememberBounded(takesKept, key, HANDLED_ATTEMPTS_MAX)
+    newlyWritten.add(key)
+  }
   /** Counts the reservation `key` written by evidence of its own (`recoverNative`). The first
-   *  count of one that is still reserved, and that is restored or whose line a guarded bridge
-   *  held back (`legacyConflicts`), so that no answer of the bridge is sure to have recorded its
-   *  take, is kept for the router (`newWrittenEvidence`), so this evidence records its take once. */
+   *  count of one that is still reserved and whose take no answer of a bridge is sure to record
+   *  (`takeUnrecorded`) keeps its take for the router (`takeProved`). */
   const countWritten = (key: string): void => {
     if (recoverNative.has(key)) return
     recoverNative.add(key)
     if (lifecycleOf(key) !== "reserved") return
-    if (restoredRows.has(key) || legacyConflicts.has(key)) newlyWritten.add(key)
+    if (takeUnrecorded(key)) takeProved(key)
   }
   /** The attempts a Stop left unknown in this process (`stopLeftUnknown`): a fact about the
    *  attempt, which outlives its record when the bounded history drops that record, so a
@@ -1489,6 +1508,33 @@ function recordTurnState(
   } else if (nativeRows !== undefined) {
     takeRows(nativeRows, restoredRows.keys())
   }
+  /** The row ids a sync of the write of attempt `key` reads, and no row of another attempt: the
+   *  row its record rests on where that row is its own write's (`row-by-identity`,
+   *  `row-by-words`, `written`, or a cannot-tell answer the row supersedes), its own id
+   *  (`inboxAttemptUUID`), and the row the bridge handed its line over again under
+   *  (`saveRowUuid`). A sync reads them as they stand at each step of its wait, so a row the
+   *  record comes to rest on meanwhile is read too, as a pane's row tied to its Send by its words
+   *  alone, which the Send takes after its write's answer starts the sync. */
+  const syncRows = (key: string): ReadonlySet<string> => {
+    const record = records.get(key)
+    const candidates = new Set<string>()
+    const row = record?.row
+    if (
+      record !== undefined &&
+      row !== undefined &&
+      (record.state === "row-by-identity" ||
+        record.state === "row-by-words" ||
+        record.state === "written" ||
+        supersedesCannotTell(record, row))
+    ) {
+      candidates.add(row)
+    }
+    const own = ownIdOf(key).ownId
+    if (own !== undefined) candidates.add(own)
+    const rehanded = rowUuids.get(key)
+    if (rehanded !== undefined) candidates.add(rehanded)
+    return candidates
+  }
   // A watch's take is its write's proof, since the bridge's settled line came only once a read
   // found that row and an fsync covered it. A Send saved written while its receipt waited for that
   // bridge's take was never synced by this plugin, so only a read of its own row, or of the row its
@@ -1506,16 +1552,8 @@ function recordTurnState(
     for (const key of takenWatchRows(restored).keys()) countWritten(key)
     const read = nativeRows !== undefined && !("read" in nativeRows) ? nativeRows : undefined
     for (const key of writtenAwaitingTake(restored)) {
-      const own = ownIdOf(key).ownId
-      const rehanded = rowUuids.get(key)
-      if (
-        read !== undefined &&
-        ((own !== undefined && read.has(own)) || (rehanded !== undefined && read.has(rehanded)))
-      ) {
-        countWritten(key)
-      } else {
-        takesUnread.add(key)
-      }
+      if (read !== undefined && [...syncRows(key)].some((row) => read.has(row))) countWritten(key)
+      else takesUnread.add(key)
     }
   }
   const hostQueued = new Set(restored.host_queued ?? [])
@@ -1967,33 +2005,6 @@ function recordTurnState(
       return write()
     },
   }
-  /** The row ids a sync of the write of attempt `key` reads, and no row of another attempt: the
-   *  row its record rests on where that row is its own write's (`row-by-identity`,
-   *  `row-by-words`, `written`, or a cannot-tell answer the row supersedes), its own id
-   *  (`inboxAttemptUUID`), and the row the bridge handed its line over again under
-   *  (`saveRowUuid`). A sync reads them as they stand at each step of its wait, so a row the
-   *  record comes to rest on meanwhile is read too, as a pane's row tied to its Send by its words
-   *  alone, which the Send takes after its write's answer starts the sync. */
-  const syncRows = (key: string): ReadonlySet<string> => {
-    const record = records.get(key)
-    const candidates = new Set<string>()
-    const row = record?.row
-    if (
-      record !== undefined &&
-      row !== undefined &&
-      (record.state === "row-by-identity" ||
-        record.state === "row-by-words" ||
-        record.state === "written" ||
-        supersedesCannotTell(record, row))
-    ) {
-      candidates.add(row)
-    }
-    const own = ownIdOf(key).ownId
-    if (own !== undefined) candidates.add(own)
-    const rehanded = rowUuids.get(key)
-    if (rehanded !== undefined) candidates.add(rehanded)
-    return candidates
-  }
   /** Holds the write of `key` unknown for good: a failed fsync may have dropped its row. A record
    *  before its answer becomes an owed cannot-tell answer, cause `unsynced`, keeping its links. */
   const holdUnsynced = (key: string): void => {
@@ -2011,7 +2022,9 @@ function recordTurnState(
    *  save is under way, as a second caller of the same sync does, gets that save and fails with
    *  it, since a save of its own would run after the record was put back. It answers with the save
    *  itself: a wrapper's extra turn would let the router's `idle` end before the receipt that waits
-   *  for this save queues its own. */
+   *  for this save queues its own. A save that moved a cannot-tell answer it supersedes, or a
+   *  record whose take no answer of a bridge is sure to record (`takeUnrecorded`), to `written`
+   *  keeps that take for the router (`takeProved`), before any caller sees the save end. */
   const saveMarkedWritten = (key: string): Promise<void> => {
     unsynced.delete(key)
     const marking = markingWritten.get(key)
@@ -2025,6 +2038,12 @@ function recordTurnState(
     void saving.then(
       () => {
         markingWritten.delete(key)
+        if (
+          marked?.state === "written" &&
+          (before.state === "cannot-tell" || takeUnrecorded(key))
+        ) {
+          takeProved(key)
+        }
       },
       () => {
         markingWritten.delete(key)
