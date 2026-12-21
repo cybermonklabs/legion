@@ -681,7 +681,7 @@ theorem completeAux_moots_stale {c : AuxCarrier} {r : Report} {e : AuxEntry}
     (answer : c.entries.find? (answers · r) = some e) (stale : auxInputsCurrent c.st.s e = false) :
     completeAux c r =
       (.mooted, { c with entries := replace c.entries e { e with stage := .mooted } }) := by
-  simp [completeAux, answer, stale]
+  simp only [completeAux, answer, stale, Bool.not_false, ↓reduceIte]
 
 /-! ## Witnesses -/
 
@@ -837,7 +837,10 @@ theorem stale_failure_owes_current_head :
       after.entries.all (fun e => !e.stage.active) = true ∧
       again.entries.any (fun e => e.run.entry == 3 && e.read.inputs == bAt "hb2" && e.stage.active) = true ∧
       again.st.effects.map (·.kind) = [EffectOweTask, EffectOpen] := by
-  decide +kernel
+  dsimp only
+  rw [completeAux_moots_stale (c := bMovedAfterGive) (r := reportU 2 "hu" (bAt "hb") VerdictFail)
+    (e := scheduled.entries.getD 0 default) (by decide +kernel) (by decide +kernel)]
+  exact ⟨rfl, rfl, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-- M merges at its gate with its work on main, so its core gate is open. N does the same. -/
 def onMainMerger (id head : String) : Task :=
@@ -892,6 +895,8 @@ end Witness
 #print axioms answers_exact
 #print axioms Witness.on_main_attester_scheduled
 #print axioms abstractCarrier_onMainMove
+#print axioms completeAux_moots_stale
+#print axioms Witness.stale_failure_owes_current_head
 
 end AuxiliaryAttestation
 

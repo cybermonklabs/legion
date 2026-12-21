@@ -122,6 +122,16 @@ theorem done_only_omits_the_repair :
       staleGateInputWith (fun t => t.state == TaskDone) mReadAnswered b 1 a.id = none := by
   decide +kernel
 
+/-- M does not repair stale evidence of a task that has its own merge gate. -/
+theorem input_with_own_merge_is_outside_repair :
+    let a := mReadAnswered.tasks.getD 0 default
+    let b := mReadAnswered.tasks.getD 1 default
+    let mergingA := { a with line := a.line ++ [{ (default : LineStep) with phase := Merging, role := Merger }] }
+    let s := { mReadAnswered with tasks := mReadAnswered.tasks.set 0 mergingA }
+    staleGateInput mReadAnswered b 1 a.id = some { key := "a", head := "h1" } ∧
+      staleGateInput s b 1 a.id = none := by
+  decide +kernel
+
 /-- Without the auxiliary carrier, repeated ordinary settles still cannot move M or B. -/
 theorem settle_repeats_the_wait :
     let out := step mReadAnswered (NewSettle 650)
