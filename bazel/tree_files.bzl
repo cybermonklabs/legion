@@ -15,6 +15,8 @@ A file is kept where any of these holds:
   name_prefixes, name_suffixes
                its own name starts or ends with one of them (`Dockerfile.`, `.go`);
   directories  its path is below one of them, a path from the repository's root (`.github`);
+  directory_names
+               its path is below a directory of one of these names, at any depth (`.changes`);
   paths        its path is one of them. Each must name a file of srcs, or the analysis fails, so a
                check never loses a file it opens by path in silence.
 An output that keeps no file fails the analysis too: a check run over nothing proves nothing.
@@ -25,6 +27,7 @@ def _tree_files_impl(ctx):
     prefixes = tuple(ctx.attr.name_prefixes)
     suffixes = tuple(ctx.attr.name_suffixes)
     directories = tuple([directory.rstrip("/") + "/" for directory in ctx.attr.directories])
+    directory_names = ["/%s/" % name for name in ctx.attr.directory_names]
     paths = {path: False for path in ctx.attr.paths}
     kept = []
     for file in ctx.files.srcs:
@@ -36,7 +39,8 @@ def _tree_files_impl(ctx):
             name in names or
             (prefixes and name.startswith(prefixes)) or
             (suffixes and name.endswith(suffixes)) or
-            (directories and path.startswith(directories))
+            (directories and path.startswith(directories)) or
+            any([marker in "/" + path for marker in directory_names])
         ):
             continue
         kept.append(file)
@@ -52,6 +56,7 @@ tree_files = rule(
     implementation = _tree_files_impl,
     attrs = {
         "directories": attr.string_list(doc = "Directories, as paths from the repository's root: every file below one is kept."),
+        "directory_names": attr.string_list(doc = "Directory names: every file below a directory of one of these names, at any depth, is kept."),
         "name_prefixes": attr.string_list(doc = "A file whose own name starts with one of these is kept."),
         "name_suffixes": attr.string_list(doc = "A file whose own name ends with one of these is kept."),
         "names": attr.string_list(doc = "A file whose own name is one of these is kept."),

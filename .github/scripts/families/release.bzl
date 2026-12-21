@@ -4,6 +4,8 @@ third-party notices and the version paths of the legion release.
 Each is a target of //.github/scripts: its BUILD.bazel calls release_targets()."""
 
 load("@rules_go//go:def.bzl", "go_binary", "go_cross_binary")
+load("//bazel:tracked_tree.bzl", "tracked_tree")
+load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
@@ -193,11 +195,42 @@ def release_targets():
         tags = ["no-sandbox"],
     )
 
+    # The changelog files the fold checks read at HEAD: every file of //:tree below a .changes
+    # directory, and every .changie.yaml (bazel/tree_files.bzl), so a fragment that a change adds
+    # to any package, listed or not, joins their data, and an edit to any other file leaves their
+    # results cached. @tracked_changes lists the same paths of the checkout's git index.
+    tree_files(
+        name = "release_push_changelog_files",
+        srcs = ["//:tree"],
+        directory_names = [".changes"],
+        names = [".changie.yaml"],
+    )
+
+    # Those files, with the script and the package list the checks run, made by one action a git
+    # repository whose index holds the paths of @tracked_changes with their modes and one commit of
+    # it (bazel/tracked_tree.bzl, commit), so HEAD there is what the checkout's index holds below
+    # each .changes directory and every .changie.yaml: a link among the fragments is a link to git,
+    # and a tracked fragment these files lack fails the action. The source_tree_tracked_changes tool
+    # gives it to the fold checks, which run there in place.
+    tracked_tree(
+        name = "release_push_changelog_tree",
+        srcs = [
+            "release-push.sh",
+            ":release_push_changelog_files",
+            "//:.github/changelog-packages",
+        ],
+        commit = True,
+        listing = "@tracked_changes//:tracked",
+    )
+
     # Job test-arm64: every changelog fragment renders (release-push.sh fold-check over the packages
-    # .github/changelog-packages lists). Not a harness: the check, over the fragments each listed
-    # package's HEAD holds (it lists them with git), so it runs in the checkout. It renders them
-    # with the changie on PATH (.github/actions/install-changie).
-    harness_test(
+    # .github/changelog-packages lists). Not a harness: the check, which lists each listed package's
+    # fragments at HEAD with git and renders them with changie. It runs in the sandbox, in
+    # :release_push_changelog_tree (the source_tree_tracked_changes tool), so a link or a
+    # subdirectory among unreleased fragments is refused as in the checkout, and the declared
+    # changie renders them. Its result is reused until a fragment, a .changie.yaml, the package
+    # list, the script or changie changes.
+    tool_harness_test(
         name = "release_push_fold_check",
         src = "release-push.sh",
         args = [
@@ -205,20 +238,10 @@ def release_targets():
             "@.github/changelog-packages",
         ],
         checkout = True,
-        data = [
-            "ci-tools.sh",
-            "//:.github/changelog-packages",
-            "//:.github/ci-tools.yaml",
-            "//.github/actions/install-changie:all_files",
-            "//packages/claude-envoy:changelog",
-            "//packages/contracts:changelog",
-            "//packages/daemon:changelog",
-            "//packages/envoy:changelog",
-            "//packages/envoy-client:changelog",
-            "//packages/pi-envoy:changelog",
-            "//packages/pi-legion:changelog",
+        tools = [
+            "changie",
+            "source_tree_tracked_changes",
         ],
-        tags = ["no-sandbox"],
     )
 
     # The release commands go-release-notices.sh writes the notices of: their go_srcs declare the Go

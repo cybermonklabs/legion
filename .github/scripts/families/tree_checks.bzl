@@ -176,18 +176,6 @@ _TRACKED_CHECKS = {
     "quality_class_census": ["quality-class-census.sh"],
 }
 
-# Checks that also ask git about the checkout (HEAD's tree), which a copy is not.
-# An argument @<path> stands for the words of that file, as $(<path>) would (bazel/sh/checkout.sh).
-_CHECKOUT_CHECKS = {
-    # "Check every changelog fragment belongs to a listed package", over HEAD's tree; the
-    # fold-check mode is release_push_fold_check (families/release.bzl).
-    "release_push_fold_orphans": [
-        "release-push.sh",
-        "fold-orphans",
-        "@.github/changelog-packages",
-    ],
-}
-
 def tree_checks_targets():
     """Declares the targets."""
     # Job test-arm64: the private-name check. Its merge-group case runs the pr-title step's script,
@@ -410,15 +398,26 @@ def tree_checks_targets():
             tools = ["source_tree_tracked"],
         )
 
-    for name, command in _CHECKOUT_CHECKS.items():
-        harness_test(
-            name = name,
-            src = command[0],
-            args = command[1:],
-            checkout = True,
-            data = ["//:tree"],
-            tags = ["no-sandbox"],
-        )
+    # Job test-arm64: "Check every changelog fragment belongs to a listed package", over HEAD's tree
+    # (release-push.sh fold-orphans over the packages .github/changelog-packages lists; the
+    # fold-check mode is release_push_fold_check, families/release.bzl). It lists HEAD's paths below
+    # packages/*/.changes/ and reads none of them, so it runs in the sandbox, in place in
+    # :release_push_changelog_tree (families/release.bzl; the source_tree_tracked_changes tool),
+    # whose HEAD is what the checkout's index holds below every .changes directory: a fragment of a
+    # package no line lists is a path there wherever a change adds it, and a tracked one the tree
+    # lacks fails before the test. Its result is reused until a changelog path, the package list or
+    # the script changes. The argument @.github/changelog-packages stands for that file's words
+    # (bazel/sh/checkout.sh).
+    tool_harness_test(
+        name = "release_push_fold_orphans",
+        src = "release-push.sh",
+        args = [
+            "fold-orphans",
+            "@.github/changelog-packages",
+        ],
+        checkout = True,
+        tools = ["source_tree_tracked_changes"],
+    )
 
     # Job test-arm64: "Check every image a CI job fetches names ghcr.io/cybermonklabs/legion/ci by
     # digest", the tree mode, which makes no network read and reads .github/ci-images.yaml with the
