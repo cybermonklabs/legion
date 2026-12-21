@@ -448,10 +448,12 @@ stack, `dispatch` for the Dispatch stack, `cipherd`, `dev-oidc-issuer`, `dev-pro
 `agent-secrets` for the CI results stack, `ci-report` and `spec-check` for the fixture CI job's
 suite, and `calloutd` for the broker credential suite. A start refuses a relative directory, or one
 that lacks what it starts or holds it as no regular file. Build them from this checkout in
-`packages/envoy` to run the commands above with `LEGION_ENVOY_STACK_BIN=<dir>`:
+`packages/envoy` to run the commands above with `LEGION_ENVOY_STACK_BIN=<dir>`. The first build has
+`-tags testhooks`, which the stacks' Dispatch server needs for the `DISPATCH_TEST_*` settings they
+start it with; that one `go build` gives the tag to every command it builds:
 
 ```bash
-go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener \
+go build -tags testhooks -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener \
   ./cmd/dispatch ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/ci-report \
   ./cmd/spec-check ./internal/testnats/cmd/calloutd
 go build -o <dir>/agent-secrets ./cmd/cipher
