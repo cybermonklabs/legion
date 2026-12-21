@@ -352,7 +352,7 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // version in force given again is taken. A later version is refused for it unless the plan in force
 // holds that task as the task that merges and its steps can no longer change
 // (finalAcceptanceRefusal). That reason comes before the reasons of attestation and names no task
-// another reason names.
+// that a reason of the comparison names.
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
