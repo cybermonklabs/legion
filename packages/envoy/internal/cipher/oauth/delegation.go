@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -106,9 +107,12 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	if !ok {
 		return oauth2.ErrServerError.WithDebug("The registered-session trade has no exchange session.")
 	}
+	// The library restored the actor token's row into prior, so prior's claims are the actor's, and
+	// built the actor token's claims map of it, of which only client_id and scope are read here.
 	actor := prior.GetActorToken()
-	entry, account, ok := delegationDaemon(h.registry, actor)
-	if !ok {
+	token, read := restoredActorToken(prior, actor)
+	entry, account, ok := delegationDaemon(h.registry, token)
+	if !read || !ok {
 		return delegationRefusal(oauthwire.DelegationActorNotADaemon, "The actor must be the current entry's own live ordinary Legion daemon token.")
 	}
 	name := request.GetRequestForm().Get("subject_token")
@@ -145,7 +149,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	session := oauthstore.NewExchangeSession()
 	session.SetDPoPJWKThumbprint(prior.GetDPoPJWKThumbprint())
 	session.SetActorToken(actor)
-	session.SetSubjectToken(map[string]any{"sub": name, "may_act": map[string]any{"sub": actor["sub"]}})
+	session.SetSubjectToken(map[string]any{"sub": name, "may_act": map[string]any{"sub": token.subject}})
 	session.Subject, session.Username = name, principal
 	session.Principal, session.Registrar = principal, account
 	session.VerifiedIssuer = evidence.Issuer
@@ -169,8 +173,64 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	return nil
 }
 
-func delegationDaemon(registry *identity.Registry, claims map[string]any) (entry exchange.Listing, account string, ok bool) {
-	principal, _ := claims["sub"].(string)
+// delegationActorToken is what the registered-session profile judges an actor token by: the
+// library's own fields of the token (its subject, its client and the scopes it was granted) and the
+// broker's claims on its session, read through the one reader (oauthstore.ExchangeSession.Claims).
+type delegationActorToken struct {
+	subject  string
+	clientID string
+	scopes   oauth2.Arguments
+	claims   oauthwire.Claims
+}
+
+// restoredActorToken reads the actor token the library restored into session, the trade's own
+// session, with actor the claims map the library built of it, which alone holds the token's client
+// and granted scopes. It is false where a claim on the session does not read in the form the broker
+// writes it in (*oauthwire.ClaimsError): such a token is no daemon's, rather than one whose
+// malformed claim reads as absent.
+func restoredActorToken(session *oauthstore.ExchangeSession, actor map[string]any) (delegationActorToken, bool) {
+	claims, err := session.Claims()
+	if err != nil {
+		return delegationActorToken{}, false
+	}
+	token := delegationActorToken{subject: session.GetSubject(), claims: claims}
+	token.clientID, _ = actor["client_id"].(string)
+	switch value := actor["scope"].(type) {
+	case oauth2.Arguments:
+		token.scopes = value
+	case []string:
+		token.scopes = value
+	}
+	return token, true
+}
+
+// delegationActorTokenOf reads an introspected actor token (delegationActor): false for none, for
+// one whose session is no exchange session, and for one whose claims do not read in the form the
+// broker writes them in.
+func delegationActorTokenOf(request oauth2.AccessRequester) (delegationActorToken, bool) {
+	if request == nil {
+		return delegationActorToken{}, false
+	}
+	session, ok := request.GetSession().(*oauthstore.ExchangeSession)
+	if !ok || session.DefaultSession == nil {
+		return delegationActorToken{}, false
+	}
+	claims, err := session.Claims()
+	if err != nil {
+		return delegationActorToken{}, false
+	}
+	return delegationActorToken{
+		subject: session.GetSubject(), clientID: request.GetClient().GetID(), scopes: request.GetGrantedScopes(), claims: claims,
+	}, true
+}
+
+// delegationDaemon reports whether token is the current entry's own ordinary Legion daemon token
+// (its callers have already found it live): its subject the daemon's pod account, listed for one
+// project under the daemon's session name; its claims the named token of that session for that one
+// project and that entry's person, with no service, act, cut, machine, run, launcher credential or
+// Dispatch scopes; and the exchange client's legion-status scope alone.
+func delegationDaemon(registry *identity.Registry, token delegationActorToken) (entry exchange.Listing, account string, ok bool) {
+	principal := token.subject
 	account, prefixed := strings.CutPrefix(principal, "account:")
 	if !prefixed || account == "" || registry.PodPrincipal(account) != principal {
 		return exchange.Listing{}, "", false
@@ -179,25 +239,16 @@ func delegationDaemon(registry *identity.Registry, claims map[string]any) (entry
 	if !listed || entry.Project == "" || entry.Session != oauthwire.LegionDaemonSessionPrefix+entry.Project || entry.Job.Listed() {
 		return exchange.Listing{}, "", false
 	}
-	if claims["client_id"] != oauthwire.ExchangeClientID || claims[oauthwire.ClaimSession] != entry.Session || claims[oauthwire.ClaimProjectScope] != oauthwire.ProjectScopeNamed || claims[oauthwire.ClaimProjects] != entry.Project || claims[oauthwire.ClaimPerson] != entry.Person {
+	claims := token.claims
+	if token.clientID != oauthwire.ExchangeClientID || claims.Session != entry.Session || claims.ProjectScope != oauthwire.ProjectScopeNamed ||
+		!slices.Equal(claims.Projects, []string{entry.Project}) || claims.Person != entry.Person {
 		return exchange.Listing{}, "", false
 	}
-	var scopes oauth2.Arguments
-	switch value := claims["scope"].(type) {
-	case oauth2.Arguments:
-		scopes = value
-	case []string:
-		scopes = value
-	}
-	if !scopes.ExactOne(oauthwire.ScopeLegionStatus) {
+	if !token.scopes.ExactOne(oauthwire.ScopeLegionStatus) {
 		return exchange.Listing{}, "", false
 	}
-	for _, name := range []string{oauthwire.ClaimActor, oauthwire.ClaimAsOf, oauthwire.ClaimMachine, oauthwire.ClaimCI, "sign_in", oauthwire.ExtraCredentialID, oauthwire.ExtraDispatchScopes} {
-		if _, present := claims[name]; present {
-			return exchange.Listing{}, "", false
-		}
-	}
-	if service, _ := claims[oauthwire.ClaimService].(string); service != "" {
+	if claims.Act != nil || claims.AsOf != "" || claims.Machine != "" || claims.CI != nil || claims.CredentialID != "" ||
+		claims.DispatchScopes != nil || claims.Service != "" {
 		return exchange.Listing{}, "", false
 	}
 	return entry, account, true
@@ -220,20 +271,6 @@ func (p *Provider) delegationActor(ctx context.Context, token string) (oauth2.Ac
 	return request, nil
 }
 
-func actorClaims(request oauth2.AccessRequester) map[string]any {
-	if request == nil {
-		return nil
-	}
-	session, ok := request.GetSession().(*oauthstore.ExchangeSession)
-	if !ok || session.DefaultSession == nil {
-		return nil
-	}
-	claims := session.AccessTokenClaimsMap()
-	claims["client_id"] = request.GetClient().GetID()
-	claims["scope"] = request.GetGrantedScopes()
-	return claims
-}
-
 func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	actor, err := p.delegationActor(ctx, r.PostForm.Get("actor_token"))
@@ -245,7 +282,8 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, nil, actor, false, invalid)
 		return
 	}
-	if _, _, ok := delegationDaemon(p.exchange.Registry, actorClaims(actor)); !ok {
+	token, read := delegationActorTokenOf(actor)
+	if _, _, ok := delegationDaemon(p.exchange.Registry, token); !read || !ok {
 		p.writeDelegationError(w, r, nil, actor, false,
 			delegationRefusal(oauthwire.DelegationActorNotADaemon, "The actor must be the current entry's own live ordinary Legion daemon token."))
 		return
@@ -346,14 +384,17 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 	p.oauth.WriteAccessResponse(ctx, w, request, response)
 }
 
+// delegationActorName is the name a delegation refusal's line gives its actor once the request's
+// proof is checked: the actor token's session, or "unverified" for a token whose claims do not read,
+// that names no session, or that names a daemon's session its listed entry does not hold.
 func (p *Provider) delegationActorName(actor oauth2.AccessRequester) string {
-	claims := actorClaims(actor)
-	name, _ := claims[oauthwire.ClaimSession].(string)
-	if name == "" {
+	token, read := delegationActorTokenOf(actor)
+	name := token.claims.Session
+	if !read || name == "" {
 		return "unverified"
 	}
 	if exchange.DaemonNamed(name) {
-		principal, _ := claims["sub"].(string)
+		principal := token.subject
 		entry, listed := p.exchange.Registry.Policy().Listed(principal)
 		if !listed || entry.Project == "" || entry.Session != name || name != oauthwire.LegionDaemonSessionPrefix+entry.Project {
 			return "unverified"
