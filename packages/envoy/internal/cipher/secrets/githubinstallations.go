@@ -398,7 +398,8 @@ type GitHubInstallations struct {
 // on, and none at all being refused (ErrMintNoInstallation). The release is GitHubApp.Mint's: for a
 // value-token profile, the one account's bare token; for every other, the JSON object of
 // installations, each the installation's id, token and expiry under the login as stored, with no
-// permissions and no repository selection, which no client of that release reads.
+// permissions and no repository selection, which no client of that release reads. Either form
+// names, by account, the stored installation_id of each token it hands over (Minted.Scopes).
 //
 // Each token is held to the profile's permissions before anything is handed over. One holding a
 // permission past the profile's, by name or by level, is refused (ErrMintStoredWider): no token
@@ -438,7 +439,7 @@ func (m GitHubInstallations) Mint(_ context.Context, req MintRequest) (Minted, e
 	}
 	installed := served.installations()
 	if req.GitHub.Value == githubname.ValueToken {
-		return Minted{Value: served.stored[0].Token, Expires: served.expires, Accounts: served.accounts, LeftOut: served.leftOut, Installations: installed}, nil
+		return Minted{Value: served.stored[0].Token, Expires: served.expires, Accounts: served.accounts, LeftOut: served.leftOut, Installations: installed, Scopes: served.scopes}, nil
 	}
 	release := GitHubInstallationsRelease{Installations: make(map[string]GitHubInstallationRelease, len(served.stored))}
 	for _, stored := range served.stored {
@@ -446,7 +447,7 @@ func (m GitHubInstallations) Mint(_ context.Context, req MintRequest) (Minted, e
 	}
 	// Marshalling a map of strings, numbers and times cannot fail.
 	encoded, _ := release.Encode()
-	return Minted{Value: encoded, Expires: served.expires, Accounts: served.accounts, LeftOut: served.leftOut, Installations: installed}, nil
+	return Minted{Value: encoded, Expires: served.expires, Accounts: served.accounts, LeftOut: served.leftOut, Installations: installed, Scopes: served.scopes}, nil
 }
 
 // Metadata is what Mint would hand over for req, without a token: the installations whose stored
@@ -464,12 +465,14 @@ func (m GitHubInstallations) Metadata(_ context.Context, req MintRequest) (Metad
 
 // servedInstallations is what one release of a github-installations secret serves: each stored
 // token it hands over, in the order the scope names their accounts, the accounts lowercased,
-// sorted and each once, what each cut leaves out, and the release's expiry, the earliest of the
-// tokens' expires_at less MintedTokenMargin.
+// sorted and each once, what each cut leaves out, the installation each account's token is of by
+// that account (Minted.Scopes), and the release's expiry, the earliest of the tokens' expires_at
+// less MintedTokenMargin.
 type servedInstallations struct {
 	stored   []StoredInstallation
 	accounts []string
 	leftOut  map[string][]string
+	scopes   map[string]TokenScope
 	expires  time.Time
 }
 
@@ -496,7 +499,7 @@ func (m GitHubInstallations) serve(req MintRequest) (servedInstallations, error)
 	if m.Now != nil {
 		now = m.Now
 	}
-	served := servedInstallations{stored: make([]StoredInstallation, 0, len(scope.Accounts))}
+	served := servedInstallations{stored: make([]StoredInstallation, 0, len(scope.Accounts)), scopes: make(map[string]TokenScope, len(scope.Accounts))}
 	for _, account := range scope.Accounts {
 		stored, held := parsed.GitHubInstallations.Installations[account]
 		if !held {
@@ -527,6 +530,7 @@ func (m GitHubInstallations) serve(req MintRequest) (servedInstallations, error)
 		}
 		served.stored = append(served.stored, stored)
 		served.accounts = append(served.accounts, account)
+		served.scopes[account] = TokenScope{Account: account, InstallationID: stored.InstallationID}
 	}
 	if len(served.stored) == 0 {
 		// ErrMintNoInstallation's words, "has no installation on", are the ones a released client

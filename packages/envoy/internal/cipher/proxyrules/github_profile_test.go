@@ -83,9 +83,10 @@ func githubOperation(method, path string) proxyrulestest.GitHubOperation {
 
 // githubNarrowingRows holds one row or more for every operation the stand-in serves
 // (TestEveryGitHubOperationHasAProfileNarrowingRow). The repository's own read is the one read the
-// profile and the deployment's kind both allow; its deploy keys are in the profile's list too.
-// Every other request is outside the list: the writes, the App's and the installation's routes, an
-// organization's, and the repositories of the same account and of another.
+// profile and the deployment's kind both allow; its deploy keys and its issue comments are in the
+// profile's list too. Every other request is outside the list: the writes, the App's and the
+// installation's routes, an organization's, a repository read by its id, GraphQL, the rate limit,
+// Event Streams, and the repositories of the same account and of another.
 var githubNarrowingRows = []githubNarrowingRow{
 	{"the App's own route", githubOperation(http.MethodGet, "/app"), "/app", outsideTheProfile, outsideTheProfile, 0},
 	{"the App's own route, as HEAD", githubOperation(http.MethodHead, "/app"), "/app", outsideTheProfile, outsideTheProfile, 0},
@@ -106,6 +107,17 @@ var githubNarrowingRows = []githubNarrowingRow{
 	{"an organization's installations", githubOperation(http.MethodGet, "/orgs/{org}/installations"), "/orgs/acme/installations", outsideTheProfile, outsideTheProfile, 0},
 	{"a commit status of the profile's repository, a write", githubOperation(http.MethodPost, "/repos/{owner}/{repo}/statuses/{sha}"), "/repos/acme/widgets/statuses/" + proxyrulestest.GitHubCommitSHA, outsideTheProfile, outsideTheProfile, 0},
 	{"a commit status of another repository, a write", githubOperation(http.MethodPost, "/repos/{owner}/{repo}/statuses/{sha}"), "/repos/acme/gadgets/statuses/" + proxyrulestest.GitHubCommitSHA, outsideTheProfile, outsideTheProfile, 0},
+	{"the profile's repository's issue comments, which GitHub refuses a token without issues", githubOperation(http.MethodGet, "/repos/{owner}/{repo}/issues/{issue_number}/comments"), "/repos/acme/widgets/issues/1/comments", carriedByBoth, outsideTheKind, http.StatusForbidden},
+	{"another repository's issue comments", githubOperation(http.MethodGet, "/repos/{owner}/{repo}/issues/{issue_number}/comments"), "/repos/acme/gadgets/issues/1/comments", outsideTheProfile, outsideTheKind, 0},
+	{"a comment on an issue of the profile's repository, a write", githubOperation(http.MethodPost, "/repos/{owner}/{repo}/issues/{issue_number}/comments"), "/repos/acme/widgets/issues/1/comments", outsideTheProfile, outsideTheProfile, 0},
+	{"the installation's Event Streams subscriptions", githubOperation(http.MethodGet, "/event-subscriptions"), "/event-subscriptions", outsideTheProfile, outsideTheKind, 0},
+	{"a new Event Streams subscription, a write", githubOperation(http.MethodPost, "/event-subscriptions"), "/event-subscriptions", outsideTheProfile, outsideTheKind, 0},
+	{"an Event Streams subscription", githubOperation(http.MethodGet, "/event-subscriptions/{subscription_id}"), "/event-subscriptions/7", outsideTheProfile, outsideTheKind, 0},
+	{"the delete of an Event Streams subscription, a write", githubOperation(http.MethodDelete, "/event-subscriptions/{subscription_id}"), "/event-subscriptions/7", outsideTheProfile, outsideTheKind, 0},
+	{"an Event Streams subscription's events", githubOperation(http.MethodGet, "/event-subscriptions/{subscription_id}/events"), "/event-subscriptions/7/events", outsideTheProfile, outsideTheKind, 0},
+	{"a repository read by its id", githubOperation(http.MethodGet, "/repositories/{repository_id}"), "/repositories/41", outsideTheProfile, outsideTheKind, 0},
+	{"a GraphQL document", githubOperation(http.MethodPost, "/graphql"), "/graphql", outsideTheProfile, outsideTheKind, 0},
+	{"the token's rate limits", githubOperation(http.MethodGet, "/rate_limit"), "/rate_limit", outsideTheProfile, outsideTheKind, 0},
 }
 
 // These boundaries extend the stand-in's routed operations with GitHub's other request classes

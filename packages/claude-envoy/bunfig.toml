@@ -2,4 +2,10 @@
 # Each test starts with no secret held (`@legion/contracts/held-secrets`).
 # Bun's transpiler cache off for every child that inherits this process's environment
 # (`tests/no-transpiler-cache-preload.ts`).
-preload = ["../contracts/src/held-secrets-test-preload.ts", "./tests/no-transpiler-cache-preload.ts"]
+# No variable that names a secrets broker, Dispatch, Envoy or NATS, or a credential for one, which
+# a Legion pod sets for its own session (`tests/no-outside-services-preload.ts`).
+preload = [
+  "../contracts/src/held-secrets-test-preload.ts",
+  "./tests/no-transpiler-cache-preload.ts",
+  "./tests/no-outside-services-preload.ts",
+]
