@@ -97,12 +97,16 @@ private theorem mem_put' {id : ID} {e x : Entry} : ∀ {es}, x ∈ put id e es �
   | [], hx => by simp [put] at hx
   | y :: ys, hx => by
     by_cases key : y.id = id
-    · simp [put, key] at hx
-      exact hx.imp_right (List.mem_cons_of_mem _)
-    · simp [put, key] at hx
-      rcases hx with eq | hx
-      · exact Or.inr (List.mem_cons.mpr (.inl eq))
-      · exact (mem_put' hx).imp_right (List.mem_cons_of_mem _)
+    · simp only [put, if_pos key, List.mem_cons] at hx
+      rcases hx with rfl | hx
+      · exact .inl rfl
+      · exact .inr (List.mem_cons_of_mem _ hx)
+    · simp only [put, if_neg key, List.mem_cons] at hx
+      rcases hx with rfl | hx
+      · exact .inr (List.mem_cons_self)
+      · rcases mem_put' hx with rfl | hx
+        · exact .inl rfl
+        · exact .inr (List.mem_cons_of_mem _ hx)
 
 private theorem normalRetryPoints_put {t : Table} {e : Entry} {id : ID}
     (h : NormalRetryPoints t) (he : e.id.kind ≠ TechnicalReadBound → e.retryPoint = 0) :
@@ -126,8 +130,10 @@ private theorem removeAll_mem' (id : ID) {e : Entry} :
   | x :: xs, hx => by
     by_cases key : x.id = id
     · exact List.mem_cons_of_mem _ (removeAll_mem' id (by simpa [removeAll, key] using hx))
-    · simp [removeAll, key] at hx
-      exact List.mem_cons.mpr (hx.imp_right (removeAll_mem' id))
+    · simp only [removeAll, if_neg key, List.mem_cons] at hx
+      rcases hx with rfl | hx
+      · exact List.mem_cons_self
+      · exact List.mem_cons_of_mem _ (removeAll_mem' id hx)
 
 private theorem normalRetryPoints_prune (t : Table) (id : ID) (h : NormalRetryPoints t) :
     NormalRetryPoints (prune t id).1 := by

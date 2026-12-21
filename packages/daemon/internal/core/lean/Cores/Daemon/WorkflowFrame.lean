@@ -13,9 +13,10 @@ state becomes that core's next state:
 - an event of the workflow core of issue `i` goes to `i`'s core (`workflow.go`, `StepWorkflow`: "An
   event of the workflow core goes to workflow.Step of its issue; an issue s does not hold changes
   nothing");
-- a runner's point event that reaches the work point of a step or a held start goes to the core of
-  the entry's issue as its work point (`workflow.go`: "At the work point of a step or held start the
-  workflow core opened, the core of that issue gets workflow.NewWorkPoint first"; R7's work point);
+- a runner's point event that reaches a step, held-start, or technical-read work point goes to
+  the entry's issue as `Workflow.NewWorkPoint`. For a technical read, delivery uses the retry
+  point instead of the original work point once set; the table handles `retry_work` after the issue's step
+  (`workflow.go`, `workPoint`);
 - every other event changes no issue's state.
 
 The table and the effects of the step are the other statements' (`WorkflowProofs.lean`,
@@ -229,9 +230,10 @@ def framedIssues (s : WorkflowState) (e : WorkflowEvent) : List Workflow.State :
 applies each request of one core to another in the same commit"; `workflow.go`, `StepWorkflow`):
 from issues sorted as `workflow.go:12-13` keeps them, the routed step's issues are `framedIssues`.
 An event of issue `i`'s workflow core sets `i`'s state to the core's next state, and an issue the
-state does not hold changes nothing. A runner's point event that reaches the work point of a step
-or a held start of issue `k` sets `k`'s state to the core's next state at that work point. Every
-other issue keeps its state, and every other event keeps every issue's state. Its one hypothesis is
+state does not hold changes nothing. A runner's point event that reaches a step, held-start, or
+technical-read work point of issue `k` sets `k`'s state to the core's next state at that work point.
+For a technical read, delivery waits for the retry point when set. Every other issue keeps its
+state, and every other event keeps every issue's state. Its one hypothesis is
 that order (`IssuesSorted`); tests `TestStepWorkflow` (`workflow_test.go`) and
 `TestWorkflowStepAgreesWithLean` (`workflow_lean_test.go`) compare the whole state after each event. -/
 def WorkflowStateFrame (R : RouteFn) : Prop :=
@@ -249,9 +251,7 @@ theorem coreEffect_issues (l : Limits) (issue owner : String) (at_ : Time) (st :
   · rfl
   · split
     · rfl
-    · split
-      · rfl
-      · split <;> rfl
+    · split <;> rfl
 
 theorem fold_coreEffect_issues (l : Limits) (issue owner : String) (at_ : Time) :
     ∀ (fs : List Workflow.Effect) (st : WorkflowRouting),
@@ -259,16 +259,6 @@ theorem fold_coreEffect_issues (l : Limits) (issue owner : String) (at_ : Time) 
   | [], _ => rfl
   | f :: fs, st => by
     rw [List.foldl_cons, fold_coreEffect_issues l issue owner at_ fs, coreEffect_issues]
-
-/-- The round closes of a report write no issue's state. -/
-theorem fold_answerRound_issues (l : Limits) (issue : String) (at_ : Time) (next : Workflow.State) :
-    ∀ (ts : List Workflow.Task) (st : WorkflowRouting),
-      (ts.foldl (answerRound l issue at_ next) st).s.issues = st.s.issues
-  | [], _ => rfl
-  | t :: ts, st => by
-    rw [List.foldl_cons, fold_answerRound_issues l issue at_ next ts]
-    unfold answerRound
-    split <;> rfl
 
 theorem coreTakes_absent (issues : List Workflow.State) (k : String) (ev : Workflow.Event)
     (h : ∀ x ∈ issues, x.issue ≠ k) : coreTakes issues k ev = issues := by
@@ -305,13 +295,9 @@ theorem core_issues (l : Limits) (st : WorkflowRouting) (k : String) (ev : Workf
     simp at this
   · obtain ⟨hp, hk⟩ := hplace rfl
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    split
-    · rw [fold_answerRound_issues, fold_coreEffect_issues]
-      dsimp only
-      rw [coreTakes_at _ k ev hs i hp hk, getD_eq hp]
-    · rw [fold_coreEffect_issues]
-      dsimp only
-      rw [coreTakes_at _ k ev hs i hp hk, getD_eq hp]
+    rw [fold_coreEffect_issues]
+    dsimp only
+    rw [coreTakes_at _ k ev hs i hp hk, getD_eq hp]
 
 theorem workflow_state_frame : WorkflowStateFrame stepWorkflow := by
   intro l s e hs
@@ -340,6 +326,7 @@ theorem workflow_state_frame : WorkflowStateFrame stepWorkflow := by
       · have hr : reachesWork s.table e.table = true :=
           (reachesWork_iff _ _).2 ⟨hk, hpw, x, hx, hat, hdue⟩
         simp only [hr, ↓reduceIte]
+        -- The follow-up (`retry_work` or `owner_check`) changes only the table.
         rw [heq, give_issues]
         unfold pointRoute
         cases pointIssue e.table.ref with
@@ -393,6 +380,30 @@ info: 'Daemon.WorkflowWitness.workflow_state_frame_other_issue_coverage' depends
 info: 'Daemon.WorkflowWitness.workflow_state_frame_point_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms workflow_state_frame_point_coverage
+
+/-- A stale technical-read episode loaded without its row is cleared by the owning issue at the
+retry point, not by a repeated delivery at the original work point. -/
+theorem workflow_state_frame_technical_retry_coverage :
+    let ref : ID := ⟨TechnicalReadBound, "L-7/a/3/technical-read", 1⟩
+    let original : Time := 1800200
+    let retry := original + 60000
+    let oldPoint := workflowTableEvent (pointEvent original ref pointWork)
+    let retryPoint := workflowTableEvent (pointEvent retry ref pointWork)
+    let target : Workflow.State := { issueAt 1 with
+      technicalReads := [⟨ref.kind, ref.subject, ref.episode⟩] }
+    let opened := (stepTable defaultLimits Table.empty
+      (openEvent 200 ⟨ref.kind, ref.subject, ref.episode, target.owner, TechnicalReadBound, 0⟩)).1
+    let due := (stepTable defaultLimits opened oldPoint.table).1
+    let rearmed := (stepTable defaultLimits due (retryWorkEvent original ref)).1
+    let s : WorkflowState := ⟨rearmed, [target]⟩
+    IssuesSorted s.issues ∧
+      reachesWork s.table oldPoint.table = false ∧
+      (stepWorkflow defaultLimits s oldPoint).1.issues = s.issues ∧
+      reachesWork s.table retryPoint.table = true ∧
+      pointIssue ref = some target.issue ∧
+      framedIssues s retryPoint ≠ s.issues ∧
+      ((stepWorkflow defaultLimits s retryPoint).1.issues.head?).map (·.technicalReads) = some [] := by
+  decide +kernel
 
 end WorkflowWitness
 

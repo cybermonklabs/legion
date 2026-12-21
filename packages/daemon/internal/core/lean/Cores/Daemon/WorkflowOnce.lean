@@ -139,7 +139,7 @@ theorem emit_chain0 (t : Table) (a : TableEffect) :
 theorem stepTable_chain (l : Limits) (t : Table) (e : TableEvent) :
     nextIds t.lastEffect ((stepTable l t e).2.map (·.id)) = some (stepTable l t e).1.lastEffect := by
   rcases step_cases l t e with h | ⟨-, h⟩ | ⟨id, -, -, -, h⟩ | ⟨id, -, -, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ |
-      ⟨-, -, h⟩ | ⟨-, -, h⟩ <;> rw [h]
+      ⟨-, -, h⟩ | ⟨-, -, h⟩ | ⟨-, h⟩ <;> rw [h]
   · rfl
   · unfold stepOpen
     by_cases ha : above t.highest (openID e.open_) = true
@@ -147,7 +147,7 @@ theorem stepTable_chain (l : Limits) (t : Table) (e : TableEvent) :
       · simp only [ha, hc, ↓reduceIte, and_self]
         simp [emit, nextIds]
       · simp only [ha, hc, ↓reduceIte]
-        simp [emit, nextIds]
+        split <;> simp [emit, nextIds]
     · simp only [ha, Bool.false_eq_true, ↓reduceIte]
       rfl
   · unfold prune
@@ -166,12 +166,17 @@ theorem stepTable_chain (l : Limits) (t : Table) (e : TableEvent) :
     · rfl
   · unfold stepOwnerCheck
     split
-    · split
-      · exact emit_chain0 _ _
-      · rfl
     · rfl
+    · split
+      · split
+        · exact emit_chain0 _ _
+        · rfl
+      · rfl
   · exact emit_chain0 _ _
   · exact emit_chain0 _ _
+  · rcases stepRetryWork_cases t e.at_ e.ref with h' | ⟨_, _, _, _, h'⟩ <;> rw [h']
+    · rfl
+    · exact emit_chain0 _ _
 
 theorem tableIds_append (xs ys : List WorkflowEffect) :
     tableIds (xs ++ ys) = tableIds xs ++ tableIds ys := by
@@ -197,15 +202,15 @@ theorem give_chain (l : Limits) (L : EffectID) (st : WorkflowRouting) (e : Table
 
 theorem coreEffect_chain (l : Limits) (L : EffectID) (issue owner : String) (at_ : Time) (st : WorkflowRouting)
     (f : Workflow.Effect) (h : RChain L st) : RChain L (coreEffect l issue owner at_ st f) := by
-  rw [coreEffect_eq]
-  cases c5Event at_ (takeEffect issue owner f) with
-  | some ev => exact give_chain l L st ev h
-  | none =>
-    unfold RChain at h ⊢
-    simp only [tableIds_append]
-    rw [show tableIds [forwarded issue f] = [] by simp [tableIds, forwarded, partWorkflow, partTable],
-      List.append_nil]
-    exact h
+  unfold coreEffect
+  split
+  · exact give_chain l L st _ h
+  · split
+    · exact give_chain l L st _ h
+    · split
+      · exact give_chain l L st _ h
+      · unfold RChain at h ⊢
+        simpa [tableIds_append, tableIds, partWorkflow, partTable] using h
 
 theorem fold_chain (l : Limits) (L : EffectID) (issue owner : String) (at_ : Time) :
     ∀ (fs : List Workflow.Effect) (st : WorkflowRouting), RChain L st →
@@ -224,11 +229,7 @@ theorem core_chain (l : Limits) (L : EffectID) (st : WorkflowRouting) (issue : S
   split
   split
   · exact h
-  · dsimp only
-    split
-    · rw [fold_answerRound]
-      exact fold_give_chain l L _ _ (fold_chain l L issue _ _ _ _ h)
-    · exact fold_chain l L issue _ _ _ _ h
+  · exact fold_chain l L issue _ _ _ _ h
 
 theorem pointRoute_chain (l : Limits) (L : EffectID) (st : WorkflowRouting) (at_ : Time) (ref : ID)
     (h : RChain L st) : RChain L (pointRoute l st at_ ref) := by
@@ -435,11 +436,13 @@ def ActOrGone (k : String) (r : ID) (t : Table) : Prop :=
   Gone t r ∨ ∃ x, find? r t.entries = some x ∧ ActDone k x
 
 theorem step_actOrGone (l : Limits) (t : Table) (e : TableEvent) (k : String) (r : ID) (hinv : Inv t)
-    (h : ActOrGone k r t) : ActOrGone k r (stepTable l t e).1 := by
+    (hk : OnceAct k) (h : ActOrGone k r t) : ActOrGone k r (stepTable l t e).1 := by
   rcases h with hg | ⟨x, hx, hd⟩
   · exact Or.inl (gone_step l t e r hg)
   · cases hy : find? r (stepTable l t e).1.entries with
-    | some y => exact Or.inr ⟨y, hy, actDone_step l t e r k x y hx hy hd⟩
+    | some y =>
+      have noWork : k ≠ "work_point" := by rcases hk with rfl | rfl | rfl <;> decide
+      exact Or.inr ⟨y, hy, actDone_step l t e r k x y hx hy (fun h => (noWork h).elim) hd⟩
     | none =>
       left
       refine ⟨hy, ?_⟩
@@ -448,24 +451,24 @@ theorem step_actOrGone (l : Limits) (t : Table) (e : TableEvent) (k : String) (r
       obtain ⟨h', hh', hle'⟩ := step_highestKept l t e _ _ h hh
       exact ⟨h', hh', Int64.le_trans hle hle'⟩
 
-theorem run_actOrGone (l : Limits) (k : String) (r : ID) : ∀ (evs : List TableEvent) (t : Table),
+theorem run_actOrGone (l : Limits) (k : String) (r : ID) (hk : OnceAct k) : ∀ (evs : List TableEvent) (t : Table),
     Inv t → ActOrGone k r t → ActOrGone k r (runOf stepTable l t evs)
   | [], _, _, h => h
   | e :: es, t, hinv, h =>
-    run_actOrGone l k r es _ (inv_step l t e hinv) (step_actOrGone l t e k r hinv h)
+    run_actOrGone l k r hk es _ (inv_step l t e hinv) (step_actOrGone l t e k r hinv hk h)
 
 theorem route_actOrGone (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (k : String) (r : ID)
-    (hinv : Inv s.table) (h : ActOrGone k r s.table) : ActOrGone k r (stepWorkflow l s e).1.table := by
+    (hinv : Inv s.table) (hk : OnceAct k) (h : ActOrGone k r s.table) : ActOrGone k r (stepWorkflow l s e).1.table := by
   obtain ⟨evs, hF, -⟩ := route_follows l s e
   have ht := hF.1
   simp only at ht
   rw [ht]
-  exact run_actOrGone l k r evs _ hinv h
+  exact run_actOrGone l k r hk evs _ hinv h
 
 /-- An act a routed step answers marks its entry, which it was not before the step. -/
 theorem route_act_marks (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (f : WorkflowEffect)
     (hinv : Inv s.table) (hf : f ∈ (stepWorkflow l s e).2) (hp : f.part = partTable)
-    (hk : ActKind f.table.kind) :
+    (hk : OnceAct f.table.kind) :
     ActOrGone f.table.kind f.table.ref (stepWorkflow l s e).1.table ∧
       ¬ ActOrGone f.table.kind f.table.ref s.table := by
   obtain ⟨pre, post, hT, -, -, -⟩ := route_traced l s e
@@ -473,30 +476,30 @@ theorem route_act_marks (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (f 
   · simp at h
   · rw [h] at hp; exact absurd hp.symm partTable_ne
   · have hinvk := run_inv l ((pre ++ (taken s e).filterMap (c5Event (answerAt e)) ++ post).take k) _ hinv
-    obtain ⟨x, x', hx, hx', hnd, hd⟩ := act_step l _ ev f.table ha hk
+    obtain ⟨x, x', hx, hx', hnd, hd⟩ := act_step l _ ev f.table ha (onceAct_actKind hk)
     refine ⟨?_, fun hbefore => ?_⟩
     · have ht := hT.1
       simp only at ht
       rw [ht, runOf_split l s.table _ k ev hk']
-      exact run_actOrGone l _ _ _ _ (inv_step l _ ev hinvk) (Or.inr ⟨x', hx', hd⟩)
-    · rcases run_actOrGone l _ _ _ _ hinv hbefore with ⟨hn, -⟩ | ⟨y, hy, hyd⟩
+      exact run_actOrGone l _ _ hk _ _ (inv_step l _ ev hinvk) (Or.inr ⟨x', hx', hd⟩)
+    · rcases run_actOrGone l _ _ hk _ _ hinv hbefore with ⟨hn, -⟩ | ⟨y, hy, hyd⟩
       · rw [hn] at hx; cases hx
       · rw [hy] at hx
         cases hx
         exact hnd hyd
 
 theorem wf_actOrGone (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
-    (evs : List WorkflowEvent) (k : String) (r : ID) (m : Nat)
+    (evs : List WorkflowEvent) (k : String) (r : ID) (m : Nat) (ha : OnceAct k)
     (h : ActOrGone k r (wfStateAt stepWorkflow l s0 evs m).table) :
     ∀ n, ActOrGone k r (wfStateAt stepWorkflow l s0 evs (m + n)).table
   | 0 => h
   | n + 1 => by
     rw [← Nat.add_assoc]
     cases hk : evs[m + n]? with
-    | none => rw [wfStateAt_none _ _ _ _ _ hk]; exact wf_actOrGone l s0 h0 evs k r m h n
+    | none => rw [wfStateAt_none _ _ _ _ _ hk]; exact wf_actOrGone l s0 h0 evs k r m ha h n
     | some e =>
       rw [wfStateAt_succ _ _ _ _ _ e hk]
-      exact route_actOrGone l _ e k r (wf_inv l s0 h0 evs (m + n)) (wf_actOrGone l s0 h0 evs k r m h n)
+      exact route_actOrGone l _ e k r (wf_inv l s0 h0 evs (m + n)) ha (wf_actOrGone l s0 h0 evs k r m ha h n)
 
 /-- From the empty table, no two steps of a run answer the same act of the same entry. -/
 theorem acts_once_run (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent) (i j : Nat)
@@ -505,17 +508,16 @@ theorem acts_once_run (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEven
     (hfp : f.part = partTable) (hgp : g.part = partTable) (hk : OnceAct f.table.kind)
     (hkg : g.table.kind = f.table.kind) : g.table.ref ≠ f.table.ref := by
   intro href
-  have hka := onceAct_actKind hk
   unfold wfEffectsAt at hf hg
   split at hf
   · rename_i ei hei
     split at hg
     · rename_i ej hej
-      have hafter := (route_act_marks l _ ei f (wf_inv l s0 h0 evs i) hf hfp hka).1
+      have hafter := (route_act_marks l _ ei f (wf_inv l s0 h0 evs i) hf hfp hk).1
       rw [← wfStateAt_succ _ _ _ _ _ ei hei] at hafter
-      have hj := wf_actOrGone l s0 h0 evs _ _ (i + 1) hafter (j - (i + 1))
+      have hj := wf_actOrGone l s0 h0 evs _ _ (i + 1) hk hafter (j - (i + 1))
       rw [show i + 1 + (j - (i + 1)) = j by omega] at hj
-      have hnot := (route_act_marks l _ ej g (wf_inv l s0 h0 evs j) hg hgp (by rw [hkg]; exact hka)).2
+      have hnot := (route_act_marks l _ ej g (wf_inv l s0 h0 evs j) hg hgp (by rw [hkg]; exact hk)).2
       rw [hkg, href] at hnot
       exact hnot hj
     · simp at hg

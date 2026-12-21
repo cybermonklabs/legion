@@ -305,9 +305,13 @@ theorem stepOpen_cases (l : Limits) (t : Table) (at_ : Time) (o : Core.Open) :
     · rename_i hinv
       exact Or.inr (Or.inl ⟨habove, fun h => h hinv, rfl⟩)
     · rename_i hvalid
-      by_cases ho : o.kind = TechnicalReadBound <;>
-        exact Or.inr (Or.inr ⟨habove, hvalid, by simp [workOf, ho], by simp [emit, ho],
-          by simp [emit, ho], by simp [emit, workOf, WorkOnlyKind, ← TechnicalReadBound, ho]⟩)
+      by_cases ho : WorkOnlyKind o.kind
+      · have ht : o.kind = TechnicalReadBound := ho
+        exact Or.inr (Or.inr ⟨habove, hvalid, by simp [workOf, ht], by simp [emit, ht],
+          by simp [emit, ht], by simp [emit, workOf, ht, ho]⟩)
+      · have ht : o.kind ≠ TechnicalReadBound := ho
+        exact Or.inr (Or.inr ⟨habove, hvalid, by simp [workOf, ht], by simp [emit, ht],
+          by simp [emit, ht], by simp [emit, workOf, ht, ho]⟩)
   · rename_i hna
     exact Or.inl ⟨by simpa using hna, rfl⟩
 
@@ -459,7 +463,7 @@ theorem stepOwnerCheck_fst (t : Table) (id : ID) :
   rcases stepOwnerCheck_shape t id with h | ⟨x, _, _, h⟩ <;> rw [h] <;> exact ⟨rfl, rfl⟩
 
 /-- Which rule `stepTable` applies: none, the Open, a permitted end of an entry, a Close or Moot of
-an identity with no entry, a point, or an owner check. -/
+an identity with no entry, a point, an owner check, or a work-only retry. -/
 theorem step_cases (l : Limits) (t : Table) (e : TableEvent) :
     stepTable l t e = (t, []) ∨
     (e.kind = "open" ∧ stepTable l t e = stepOpen l t e.at_ e.open_) ∨
@@ -482,7 +486,7 @@ theorem step_cases (l : Limits) (t : Table) (e : TableEvent) :
     unfold stepClose at hs
     by_cases hn : validOutcome e.close.kind e.close.outcome = false
     · simp only [hn, ↓reduceIte] at hs
-      exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hclose, hn, hs⟩))))))
+      exact .inr <| .inr <| .inr <| .inr <| .inr <| .inr <| .inr <| .inl ⟨hclose, hn, hs⟩
     · have hv : validOutcome e.close.kind e.close.outcome = true := by
         cases h : validOutcome e.close.kind e.close.outcome <;> simp_all
       simp only [hv, Bool.true_eq_false, ↓reduceIte] at hs
@@ -512,7 +516,7 @@ theorem step_cases (l : Limits) (t : Table) (e : TableEvent) :
       by simp [stepTable, hcheck]⟩)))))
   by_cases hre : e.kind = "retry_work"
   · exact .inr <| .inr <| .inr <| .inr <| .inr <| .inr <| .inr <| .inr
-      ⟨hre, by simp [stepTable, hre]⟩
+      ⟨hre, by simp [stepTable, hopen, hclose, hmoot, hpoint, hcheck, hre]⟩
   exact Or.inl (by simp [stepTable, hopen, hclose, hmoot, hpoint, hcheck, hre])
 
 theorem stepRetryWork_cases (t : Table) (at_ : Time) (id : ID) :
@@ -1448,8 +1452,7 @@ theorem track (l : Limits) (evs : List TableEvent) (id : ID) (x : Entry) (m : Na
 
 /-! ## deadline_met -/
 
-/-- Only a valid Open above its Highest asks for a point; its outage point is r before its
-deadline. -/
+/-- Only a valid normal Open above its Highest asks for an outage point, r before its deadline. -/
 theorem ask_outage (l : Limits) (t : Table) (e : TableEvent) (a : TableEffect) (hinv : Inv t)
     (ha : a ∈ (stepTable l t e).2) (hk : a.kind = "ask_point") (hp : a.point = pointOutage) :
     ∃ x, find? a.ref (stepTable l t e).1.entries = some x ∧ x.outagePoint = a.at_ ∧
@@ -1533,7 +1536,8 @@ theorem deadline_met : DeadlineMet stepTable := by
             have hop : y.outagePoint = x0.outagePoint := congrArg (fun f => f.2.2.2.2.2.1) hfix
             rw [hop, hpt]; exact hlo
           rw [← hevref] at hy ⊢
-          obtain ⟨y', hy', hfix', hout⟩ := outage_point_lands l _ ev y hevk hevp hy (hevref ▸ hn) hat
+          have hnormal : ¬ WorkOnlyKind ev.ref.kind := by simpa only [hevref] using hn
+          obtain ⟨y', hy', hfix', hout⟩ := outage_point_lands l _ ev y hevk hevp hy hnormal hat
           exact Or.inr ⟨y', hy', hfix'.trans hfix, hout⟩
       intro k hk'
       have htok := track l evs a.ref x0 (j + 1) (fun y => y.outage ≠ 0)
@@ -1632,7 +1636,7 @@ theorem owner_notice_from_check (l : Limits) (t : Table) (e : TableEvent) (a : T
       · simp at ha
       · simp only [emit, List.nil_append, List.mem_singleton] at ha
         have href : a.ref = e.ref := by rw [ha]
-        exact ⟨hc, href.symm, href ▸ hn, x, by rw [href]; exact hx, hdue⟩
+        exact ⟨hc, href.symm, by simpa only [href] using hn, x, by rw [href]; exact hx, hdue⟩
   · simp only [emit, List.nil_append, List.mem_singleton] at ha
     rw [ha] at hk; simp at hk
   · simp only [emit, List.nil_append, List.mem_singleton] at ha
@@ -1675,6 +1679,13 @@ theorem normal_retry_points_run (l : Limits) :
     ∀ evs t, NormalRetryPoints t → NormalRetryPoints (runOf stepTable l t evs)
   | [], _, h => h
   | e :: es, t, h => normal_retry_points_run l es _ (normal_retry_points_step l t e h)
+
+/-- A held normal entry in any prefix of a run from the empty table has no retry point. -/
+theorem normal_retry_point_at (l : Limits) (evs : List TableEvent) (k : Nat) (id : ID)
+    (x : Entry) (hx : find? id (stateAt stepTable l evs k).entries = some x)
+    (hn : ¬ WorkOnlyKind id.kind) : x.retryPoint = 0 := by
+  have h := normal_retry_points_run l (evs.take k) Table.empty (by simp [NormalRetryPoints, Table.empty])
+  exact h x (find?_mem hx) (by simpa only [find?_id hx] using hn)
 
 /-- An entry whose work point came had a point event of its work point at or after that point. -/
 theorem workDue_from_point (l : Limits) (evs : List TableEvent) (id : ID) (hn : ¬ WorkOnlyKind id.kind) :
@@ -2151,6 +2162,30 @@ theorem effects_emitted : EffectsEmitted stepTable := by
     rw [stepTable_point l t e hk, hp, stepPoint_join t e.at_ e.ref x hx hn hat h0]
     exact ⟨_, nextOutage_ne_zero t, rfl, by simp [emit]⟩
 
+/-- In a run from the empty table, a normal entry acts at its original work point. -/
+theorem normal_work_point_effect_at (l : Limits) (evs : List TableEvent) (k : Nat)
+    (e : TableEvent) (x : Entry) (hk : e.kind = "point") (hp : e.point = pointWork)
+    (hx : find? e.ref (stateAt stepTable l evs k).entries = some x)
+    (hn : ¬ WorkOnlyKind e.ref.kind) (hdue : x.workDue = false) (hat : x.workPoint ≤ e.at_) :
+    (stepTable l (stateAt stepTable l evs k) e).2 =
+      [{ id := (stateAt stepTable l evs k).lastEffect + 1, kind := "work_point", ref := e.ref }] :=
+  effects_emitted.1 l _ e x hk hp hx hn (normal_retry_point_at l evs k e.ref x hx hn) hdue hat
+
+/-- In a run from the empty table, a normal work effect cannot precede its original point. -/
+theorem normal_work_point_effect_from_point_at (l : Limits) (evs : List TableEvent) (k : Nat)
+    (e : TableEvent) (a : TableEffect) (ha : a ∈ (stepTable l (stateAt stepTable l evs k) e).2)
+    (hak : a.kind = "work_point") (hn : ¬ WorkOnlyKind a.ref.kind) :
+    e.kind = "point" ∧ e.point = pointWork ∧ a.ref = e.ref ∧
+    ∃ x, find? e.ref (stateAt stepTable l evs k).entries = some x ∧
+      x.workDue = false ∧ x.workPoint ≤ e.at_ := by
+  have hj := effect_justified l _ e a ha
+  unfold EffectJustified at hj
+  rcases hj with ⟨h, -⟩ | ⟨-, hek, hep, href, x, hx, hdue, hat⟩ | ⟨h, -⟩ | ⟨h, -⟩ |
+      ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩
+  all_goals try (rw [hak] at h; exact absurd h (by decide))
+  have hretry := normal_retry_point_at l evs k e.ref x hx (by simpa only [href] using hn)
+  exact ⟨hek, hep, href, x, hx, hdue, by simpa [Entry.deliveryPoint, hretry] using hat⟩
+
 /-! ## alert_once -/
 
 /-- What a point event does to the alert marks: nothing, a change of one entry that keeps its
@@ -2331,7 +2366,7 @@ theorem notice_discharge : NoticeDischarge stepTable := by
   · have hid := find?_id hx
     rcases hp with ⟨_, _, hvalid⟩ | ⟨hk, hm, hw⟩
     · rw [hid, hn] at hvalid
-      simp [validOutcome] at hvalid
+      simp [validOutcome, TechnicalReadBound] at hvalid
     · exact ⟨hk, by simpa [hid] using hm, (withdrawing_iff_leaf _).mp hw⟩
 
 /-- info: 'Daemon.notice_discharge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
