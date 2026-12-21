@@ -3,29 +3,34 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
 const ghQuotaGapMsg = "legion_gh_quota_gap"
+const ghQuotaHost = "api.github.com"
 
 type ghRelayQuota struct {
 	token, installation string
-	proxied             bool
+	viaAirlock          bool
 }
 
-func ghRoutedQuota(environ []string, routed, bundleRoot string) ghRelayQuota {
-	// The airlock can replace the outgoing credential; its upstream response belongs to its
-	// own producer, not this relay. A caller-supplied token outranks hosts.yml, even if identical.
-	if leakguard.NamesAirlock(environ) {
-		return ghRelayQuota{proxied: true}
+func ghRoutedQuota(environ []string, routed, bundleRoot string, transport *http.Transport) ghRelayQuota {
+	// The relay only observes this HTTPS authority. Ask its proxy selector once so proxy
+	// precedence and NO_PROXY stay identical to the wire route.
+	proxy, _ := transport.Proxy(&http.Request{URL: &url.URL{Scheme: "https", Host: ghQuotaHost}})
+	// The airlock can replace the outgoing credential and owns those upstream observations.
+	if proxy != nil && proxy.User.Username() == cipheraddr.AirlockProxyUser {
+		return ghRelayQuota{viaAirlock: true}
 	}
+	// A caller-supplied token outranks hosts.yml, even if identical.
 	if envValue(environ, "GH_TOKEN") != "" || envValue(environ, "GITHUB_TOKEN") != "" {
 		return ghRelayQuota{}
 	}
@@ -59,8 +64,8 @@ func (q ghRelayQuota) installationOf(header http.Header) string {
 
 func (r *ghRelay) roundTrip(request *http.Request) (*http.Response, error) {
 	response, err := r.transport.RoundTrip(request)
-	if err == nil && response != nil && response.StatusCode != http.StatusNotModified && !r.quota.proxied &&
-		strings.EqualFold(request.URL.Hostname(), "api.github.com") && (request.URL.Port() == "" || request.URL.Port() == "443") {
+	if err == nil && response != nil && response.StatusCode != http.StatusNotModified && !r.quota.viaAirlock &&
+		strings.EqualFold(request.URL.Hostname(), ghQuotaHost) && (request.URL.Port() == "" || request.URL.Port() == "443") {
 		at := time.Now()
 		if call := r.owner.call; call.logSink() != nil {
 			installation := r.quota.installationOf(request.Header)
@@ -84,6 +89,7 @@ type ghQuotaReceipt struct {
 	At           int64  `json:"observed_timestamp_seconds"`
 	Class        string `json:"class,omitempty"`
 	RequestID    string `json:"request_id,omitempty"`
+	Uninspected  int    `json:"uninspected,omitempty"`
 	*ghQuotaBudget
 }
 
@@ -94,28 +100,33 @@ type ghQuotaBudget struct {
 	Reset     int64 `json:"reset_timestamp_seconds"`
 }
 
-func (c *ghCallRecord) writeQuota(answer githubrate.QuotaResponse) {
-	if answer.Reset.IsZero() && answer.Kind == githubrate.NoLimit {
+func (c *ghCallRecord) writeObservedQuota(answer githubrate.QuotaResponse, inspected bool) {
+	hasQuota := !answer.Reset.IsZero() || answer.Kind != githubrate.NoLimit
+	if !hasQuota && inspected {
 		return
 	}
-	line := ghQuotaReceipt{Msg: "legion_gh_quota_response", Source: "response", Installation: answer.Installation,
-		Resource: answer.Resource, Status: answer.Status, At: answer.At.Unix(), RequestID: answer.RequestID}
-	if !answer.Reset.IsZero() {
-		line.ghQuotaBudget = &ghQuotaBudget{answer.Used, answer.Remaining, answer.Limit, answer.Reset.Unix()}
+	base := ghQuotaReceipt{Source: "response", Installation: answer.Installation,
+		Resource: answer.Resource, Status: answer.Status, At: answer.At.Unix()}
+	if hasQuota {
+		line := base
+		line.Msg, line.RequestID = "legion_gh_quota_response", answer.RequestID
+		if !answer.Reset.IsZero() {
+			line.ghQuotaBudget = &ghQuotaBudget{answer.Used, answer.Remaining, answer.Limit, answer.Reset.Unix()}
+		}
+		if class := answer.Kind.RefusalClass(); class != "" {
+			line.Msg, line.Class = githubrate.QuotaRefusalMsg, class
+		}
+		c.writeQuotaReceipt(line)
 	}
-	if class := answer.Kind.RefusalClass(); class != "" {
-		line.Msg, line.Class = githubrate.QuotaRefusalMsg, class
-	}
-	data, err := json.Marshal(line)
-	if err != nil || len(data) >= ghLineMax || !c.tryQuotaLine(append(data, '\n')) {
-		c.quotaUnwritten.Add(1)
+	if !inspected {
+		base.Msg, base.Uninspected = ghQuotaGapMsg, 1
+		c.writeQuotaReceipt(base)
 	}
 }
 
-func (c *ghCallRecord) writeObservedQuota(answer githubrate.QuotaResponse, inspected bool) {
-	c.writeQuota(answer)
-	const gap = `{"msg":"` + ghQuotaGapMsg + `","source":"response","uninspected":1}` + "\n"
-	if !inspected && !c.tryQuotaLine([]byte(gap)) {
+func (c *ghCallRecord) writeQuotaReceipt(line ghQuotaReceipt) {
+	data, err := json.Marshal(line)
+	if err != nil || len(data) >= ghLineMax || !c.tryQuotaLine(append(data, '\n')) {
 		c.quotaUnwritten.Add(1)
 	}
 }

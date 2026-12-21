@@ -27,7 +27,7 @@ import (
 )
 
 func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
-	// The daemon owns the process-wide REST transport; this test must not run in parallel.
+	// Not parallel: run sets the process-wide GitHub REST transport.
 	allowSecondary := make(chan struct{})
 	var startupReads atomic.Int32
 	github := rateStandInWithAnswer(t, quotaFixtureInstallations(), func(w http.ResponseWriter, r *http.Request, installation rateInstallation, reset time.Time) bool {
@@ -167,6 +167,7 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 }
 
 func TestGitHubQuotaMetricsDoesNotListenUnlessConfigured(t *testing.T) {
+	// Not parallel: run sets the process-wide GitHub REST transport.
 	github := rateStandInFor(t, quotaFixtureInstallations())
 	cfg, o, _ := quotaWorkflowFixture(t, github)
 	var logs testlog.Buffer
@@ -180,6 +181,7 @@ func TestGitHubQuotaMetricsDoesNotListenUnlessConfigured(t *testing.T) {
 }
 
 func TestGitHubQuotaMetricsRefusesStartupOnOccupiedPort(t *testing.T) {
+	// Not parallel: a run past the bind error could set the process-wide GitHub REST transport.
 	holding, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +196,35 @@ func TestGitHubQuotaMetricsRefusesStartupOnOccupiedPort(t *testing.T) {
 	}
 }
 
+func TestGitHubQuotaMetricsReleasesItsPortAfterAPIBindFails(t *testing.T) {
+	// Not parallel: run sets the process-wide GitHub REST transport.
+	holding, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := holding.Addr().String()
+	if err := holding.Close(); err != nil {
+		t.Fatal(err)
+	}
+	github := rateStandInFor(t, quotaFixtureInstallations())
+	cfg, o, _ := quotaWorkflowFixture(t, github, gitHubQuotaListenAddrVariable+"="+address)
+	var apiBindAttempted bool
+	o.listen = func(network, _ string) (net.Listener, error) {
+		apiBindAttempted = true
+		return net.Listen(network, address)
+	}
+	if err := quotaBootUntilServing(t, cfg, o); !apiBindAttempted || !errors.Is(err, syscall.EADDRINUSE) {
+		t.Fatalf("API bind attempted=%t, err=%v; want the already-bound quota port to refuse it", apiBindAttempted, err)
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		t.Fatalf("quota port not released after the API bind failed: %v", err)
+	}
+	listener.Close()
+}
+
 func TestGitHubQuotaMetricsRefusesWithoutOwnedCountingTransport(t *testing.T) {
+	// Not parallel: a run past the configuration error could set the process-wide GitHub REST transport.
 	t.Run("no workflow", func(t *testing.T) {
 		cfg := testConfig(t)
 		o := fakeRuntime(fake.NewRuntime(), &built{})

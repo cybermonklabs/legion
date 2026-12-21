@@ -445,8 +445,10 @@ the kind of the checks a released token is held to, shows on no line today.
 The own-call ledger keeps the largest used count in its established window. An idle
 answer with zero use opens no window. The ledger accepts non-idle resets within five
 minutes of the first reset. The accepted reset schedules the next last-minute read.
-The daemon logs other non-idle resets as `github_rate_conflict`. That diagnostic names
-the counter, GitHub's used count, limit and reset, and the installation identity.
+The daemon logs other non-idle resets as `github_rate_conflict`. That line includes the
+raw used count, limit and reset for `counter`, along with `program`, `process`, `app_id`,
+`installation_id` and the reason in `conflict`. Include these raw readings when finding
+an installation's peak use. Keep resets separate and do not add readings across processes.
 A paid core reply with a later reset also supplies the core tuple on the regular
 `github_rate_reading` line. That line omits `core_own`, because those calls belong to
 another window. The conflict does not move the own-call ledger or its schedule.
@@ -502,6 +504,7 @@ installations with, so it is not read, and the daemon says so once as the readin
 Set `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR` to a TCP `host:port` in the environment of
 `legion start`. An unset or empty value opens no quota port. The daemon refuses to start if it
 cannot bind the address or if it runs without its own workflow GitHub counting transport.
+The daemon reserves the port before booting the workflow and releases it if startup fails.
 Scrape `GET /metrics` on that separate listener. It serves quota metrics only, without
 authentication, so use an address reachable only from the scraper. Do not expose it through
 the daemon API, the worker stream, or a public service.
@@ -512,6 +515,12 @@ utilization with the used, limit, and remaining values from the same reply. An a
 means no measurement for that installation and resource, not zero use or zero refusals.
 Scraping sends no GitHub requests and does not change the periodic reading above. It does not
 measure the short-lived `legion gh` child or a separate proxy's upstream calls.
+
+`legion gh` logs usable direct GitHub budgets as `legion_gh_quota_response` and
+confirmed refusals as `github_quota_refusal`. A `legion_gh_quota_gap` with
+`uninspected` retains the response time, status, resource and known installation
+without claiming a refusal. An `unwritten` gap counts receipts lost before logging;
+it does not identify which replies were lost. The relay does not count cache replays.
 
 **Native GitHub costs.**
 The daemon's owned GitHub clients also emit `github-native-cost-receipt/v1` records through the

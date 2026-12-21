@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -212,10 +213,13 @@ func TestLegionGhGraphQLQuotaReceiptsFromChildRelay(t *testing.T) {
 				receipts = receipts[1:]
 			}
 			if row.unknown {
-				want := []map[string]any{{"msg": "legion_gh_quota_gap", "source": "response", "uninspected": float64(1)}}
-				if !reflect.DeepEqual(receipts, want) {
-					t.Errorf("GraphQL inspection gap = %v, want %v", receipts, want)
+				if len(receipts) != 1 {
+					t.Fatalf("want one GraphQL inspection gap, got %v", receipts)
 				}
+				wantQuotaReceipt(t, receipts[0], map[string]any{
+					"msg": "legion_gh_quota_gap", "source": "response", "installation": "101",
+					"resource": "graphql", "status": float64(200), "uninspected": float64(1),
+				})
 			} else if len(receipts) != 0 {
 				t.Errorf("unexpected extra GraphQL receipt: %v", receipts)
 			}
@@ -396,12 +400,16 @@ func TestLegionGhQuotaInspectsConcatenatedGzipRefusal(t *testing.T) {
 			if row.class != "" {
 				want["msg"], want["class"] = "github_quota_refusal", row.class
 			}
+			at := receipts[0]["observed_timestamp_seconds"]
 			wantQuotaReceipt(t, receipts[0], want)
 			if row.truncated {
-				gap := map[string]any{"msg": "legion_gh_quota_gap", "source": "response", "uninspected": float64(1)}
-				if !reflect.DeepEqual(receipts[1], gap) {
-					t.Errorf("uninspected HTTP refusal gap = %v, want %v", receipts[1], gap)
+				if receipts[1]["observed_timestamp_seconds"] != at {
+					t.Error("inspection gap did not retain the response's observation time")
 				}
+				wantQuotaReceipt(t, receipts[1], map[string]any{
+					"msg": "legion_gh_quota_gap", "source": "response", "installation": "101",
+					"resource": "core", "status": float64(403), "uninspected": float64(1),
+				})
 			}
 		})
 	}
@@ -414,10 +422,13 @@ func TestLegionGhQuotaRejectsUnboundInstallation(t *testing.T) {
 	for _, row := range []struct {
 		name, metadataToken, header, host string
 		callerToken                       bool
+		unusedAirlock, activeAirlock      bool
 		outsideBundle                     bool
 		replacedBundle                    bool
 	}{
 		{name: "caller environment wins even for matching bytes", metadataToken: token, callerToken: true},
+		{name: "caller token with unused lower-case airlock", metadataToken: token, callerToken: true, unusedAirlock: true},
+		{name: "caller token through the airlock", metadataToken: token, callerToken: true, activeAirlock: true},
 		{name: "outgoing bearer differs from bundle", metadataToken: token, header: "Bearer " + foreign},
 		{name: "bundle token differs from the lease metadata", metadataToken: foreign},
 		{name: "no installation metadata"},
@@ -452,6 +463,13 @@ func TestLegionGhQuotaRejectsUnboundInstallation(t *testing.T) {
 				env[leakguard.VisibilityReadVar] = "acme/widgets"
 				args = leakguard.VisibilityReadWithHeadersArgs("acme/widgets")
 			}
+			if row.unusedAirlock || row.activeAirlock {
+				airlock := strings.Replace(proxy.url, "://", "://"+cipheraddr.AirlockProxyUser+":placeholder@", 1)
+				env["https_proxy"] = airlock
+				if row.activeAirlock {
+					env["HTTPS_PROXY"], env["https_proxy"] = airlock, proxy.url
+				}
+			}
 			host := row.host
 			if host == "" {
 				host = "api.github.com"
@@ -472,10 +490,16 @@ func TestLegionGhQuotaRejectsUnboundInstallation(t *testing.T) {
 			if run.code != 0 || len(requests) != 1 || requests[0].headers.Get("Authorization") != wantAuth {
 				t.Fatalf("control did not send one request with its intended credential: exit=%d requests=%d stderr=%q", run.code, len(requests), run.stderr)
 			}
+			if row.unusedAirlock || row.activeAirlock {
+				connects := proxy.takeConnects()
+				if len(connects) != 1 || (connects[0].auth != "") != row.activeAirlock {
+					t.Fatalf("control selected the wrong proxy: %+v", connects)
+				}
+			}
 			receipts := ghQuotaFixtureLines(t, run)
-			if row.host != "" {
+			if row.host != "" || row.activeAirlock {
 				if len(receipts) != 0 {
-					t.Fatal("another host produced a GitHub quota receipt")
+					t.Fatalf("request outside the direct quota source produced receipts: %v", receipts)
 				}
 				return
 			}
@@ -555,8 +579,8 @@ func TestLegionGhQuotaReportsAFullPipe(t *testing.T) {
 		t.Fatalf("fixture pipe still takes a byte: control=%v write=%v", err, full)
 	}
 	now := time.Now()
-	record.writeQuota(githubrate.QuotaResponse{QuotaSource: githubrate.QuotaSource{Installation: "101", Resource: "core"},
-		At: now, Status: 200, Used: 82, Remaining: 18, Limit: 100, Reset: now.Add(time.Hour)})
+	record.writeObservedQuota(githubrate.QuotaResponse{QuotaSource: githubrate.QuotaSource{Installation: "101", Resource: "core"},
+		At: now, Status: 200, Used: 82, Remaining: 18, Limit: 100, Reset: now.Add(time.Hour)}, true)
 	if _, err := io.CopyN(io.Discard, read, int64(filled)); err != nil {
 		t.Fatal(err)
 	}

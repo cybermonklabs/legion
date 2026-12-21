@@ -1005,12 +1005,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if workflow != nil {
 				log.Info("legion workflow boot stage", "stage", "api")
 			}
-			if quota == nil {
-				err = serve(ctx, cfg, st, startedAt, bootID, listener, s, plan, workflow)
-			} else {
-				err = quota.serveWith(ctx, s, func(ctx context.Context) error {
-					return serve(ctx, cfg, st, startedAt, bootID, listener, s, plan, workflow)
-				})
+			err = serve(ctx, cfg, st, startedAt, bootID, listener, s, plan, workflow, quota)
+			if err != nil {
+				s.halt(err)
 			}
 		default:
 			failed <- err

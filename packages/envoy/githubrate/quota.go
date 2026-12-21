@@ -1,7 +1,6 @@
 package githubrate
 
 import (
-	"bytes"
 	"compress/gzip"
 	"context"
 	"io"
@@ -355,24 +354,12 @@ func refusalNeedsBody(response *http.Response) bool {
 
 func classifyRefusal(response *http.Response) LimitKind {
 	var body []byte
-	if refusalNeedsBody(response) {
+	// An explicitly encoded body is still on the wire. The legacy hold inspects only text
+	// the HTTP transport already decoded; even gzip can contain the literal refusal wording.
+	if compressed, supported := quotaBodyEncoding(response.Header); !compressed && supported && refusalNeedsBody(response) {
 		body = peekBody(response)
-		if strings.EqualFold(response.Header.Get("Content-Encoding"), "gzip") {
-			body, _ = decodedRefusalPrefix(body)
-		}
 	}
 	return limitWithRefusalWording(response.StatusCode, limitFromHeaders(response.StatusCode, response.Header), body)
-}
-
-func decodedRefusalPrefix(encoded []byte) ([]byte, bool) {
-	reader, err := gzip.NewReader(bytes.NewReader(encoded))
-	if err != nil {
-		return nil, false
-	}
-	defer reader.Close()
-	reader.Multistream(false)
-	decoded, err := io.ReadAll(io.LimitReader(reader, limitPeek))
-	return decoded, err == nil || len(encoded) == limitPeek && err == io.ErrUnexpectedEOF
 }
 
 func quotaRequestID(header http.Header) string {

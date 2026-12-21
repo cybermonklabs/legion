@@ -127,7 +127,7 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	r.call.logSink()
 	child := &ghRelay{owner: r, environ: slices.Clone(environ), kind: kind,
-		configDir: dir, socket: socket, transport: transport, quota: ghRoutedQuota(environ, routed, r.call.sinkRoot), cancel: cancel, done: make(chan struct{})}
+		configDir: dir, socket: socket, transport: transport, quota: ghRoutedQuota(environ, routed, r.call.sinkRoot, transport), cancel: cancel, done: make(chan struct{})}
 	child.server = &http.Server{
 		Handler:     child,
 		BaseContext: func(net.Listener) context.Context { return ctx },
