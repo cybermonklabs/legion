@@ -1,0 +1,18 @@
+--- a/packages/dispatch/scripts/inbox-open-causes.ts	2026-12-17 13:46:11.579821490 +0000
++++ b/packages/dispatch/scripts/inbox-open-causes.ts	2026-12-17 13:46:11.631821443 +0000
+@@ -720,7 +720,6 @@
+         "DB calls",
+         "DB wait",
+         "Network",
+-        "Transfer",
+         "Body read",
+         "Parse",
+         "Draw",
+@@ -744,7 +743,6 @@
+             shown(stats.dbCalls),
+             shown(stats.dbWait),
+             shown(stats.network),
+-            shown(stats.transfer),
+             shown(stats.bodyRead),
+             shown(stats.parse),
+             shown(stats.draw),

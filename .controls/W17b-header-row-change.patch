@@ -1,0 +1,45 @@
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts
+@@ -2703,6 +2703,42 @@
+   }
+ });
+ 
++// SLOW(>=2s): a retired and a live decision seeded, both readiness reads refused, the retired
++// document's present read held across the move to the live one.
++test("a retired decision's present read let go after the reader moved to a live decision, both readiness reads refused, draws nothing there: the live one takes the base's path and shows no notice", async ({
++  browser,
++}) => {
++  const alice = await asUser(browser, "alice");
++  try {
++    const page = await alice.newPage();
++    const retiredOne = await seedRetiredDecision(page, "header-retired");
++    const live = await seedDecision("header-live");
++    const landing = await seedLanding();
++    await failReadiness(page);
++    // The read a failed readiness read asks whether the retired document is retired.
++    const releaseRetired = await holdGets(page, `**/api/v1/artifacts/${retiredOne.artifactId}`);
++    const asked = page.waitForRequest(`**/api/v1/artifacts/${retiredOne.artifactId}`);
++    await holdReadMarks(page);
++    await page.goto(`/?item=${encodeURIComponent(landing)}`);
++    await selectInboxRow(page, retiredOne.row);
++    await asked;
++    await selectInboxRow(page, live.row);
++    const pane = inboxPane(page);
++    const liveCard = pane
++      .locator(`[data-dispatch-ask-block="${live.blockId}"]`)
++      .getByRole("radio", { exact: true, name: "Ledger first" });
++    await expect(liveCard).toBeVisible();
++
++    releaseRetired();
++    // The retired document's answer, taken for the live one's, would draw within this.
++    await pause(500);
++    await expectNotRetired(pane);
++    await expect(liveCard).toBeVisible();
++  } finally {
++    await alice.close();
++  }
++});
++
+ /** Whether the page has drawn decision `askId`'s early form live and writable - its radios with no
+  *  retired notice - since it loaded or since the last `reset`. */
+ async function watchLiveDecision(page: Page, askId: string) {

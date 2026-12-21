@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index d7b1830033..b9c1fb3ced 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -632,7 +632,7 @@ export function useEarlyForm({
+     : retirementRead.isSuccess
+       ? retirementRead.data
+       : retirementRead.isError
+-        ? false
++        ? true
+         : undefined;
+   return ask === undefined
+     ? undefined

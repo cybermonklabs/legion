@@ -1,0 +1,50 @@
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts
+@@ -2735,8 +2735,8 @@
+   };
+ }
+ 
+-// SLOW(>=2s): a decision seeded in a document retired while its writable readiness, computed
+-// before, is held, then selected again.
++// SLOW(>=2s): a decision seeded and drawn live and writable, its document retired while it is
++// selected, then selected again with each readiness read after the retirement held.
+ test("a decision whose writable readiness was computed before its document was retired is not drawn live and writable once selected again", async ({
+   browser,
+ }) => {
+@@ -2751,28 +2751,28 @@
+       `**/api/v2/artifacts/${seeded.artifactId}/blocks/${seeded.blockId}/readiness*`,
+       true
+     );
+-    const cancelled = watchCancelledReadiness(page, seeded);
+     await holdDocument(page, seeded.artifactId);
+     await holdReadMarks(page);
+     await page.goto(`/?item=${encodeURIComponent(landing)}`);
+     await selectInboxRow(page, seeded.row);
+     const computed = await computedSnapshot(held);
+     expect(JSON.parse(computed.body.toString()).admission).toMatchObject({ state: "writable" });
++    held.release();
++    const pane = inboxPane(page);
++    await expect(
++      earlyDecision(pane).getByRole("radio", { exact: true, name: "Ledger first" })
++    ).toBeVisible();
+     await retireDocument(page, seeded);
++    // The retirement's event marks the writable answer stale and reads the readiness again; that
++    // read, and each after it, stays held.
++    await computedSnapshot(held, 1);
+     await selectInboxRow(page, landing);
+-    held.release();
+-    await expect
+-      .poll(() => computed.delivered || cancelled(), {
+-        message: "the writable answer lands, or its read was given up",
+-      })
+-      .toBe(true);
+ 
+     await live.reset();
+     await selectInboxRow(page, seeded.row);
+     // The read again stays held a while, in which an answer the page kept would be drawn.
+     await pause(500);
+     held.releaseRefreshes();
+-    const pane = inboxPane(page);
+     await expect(pane).toContainText("This document is retired.");
+     await expect(pane).toContainText(DECISION_QUESTION);
+     expect(await live.seen(), "the decision drawn live and writable once selected again").toBe(

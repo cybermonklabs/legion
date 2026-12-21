@@ -1,0 +1,58 @@
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts
+@@ -2195,7 +2195,10 @@
+ /** The column's answer to a decision in a retired document whose facts could not be read: the
+  *  question alone, with the retirement and the failure said, nothing to answer, and no room. */
+ async function expectUnreadableDecision(pane: Locator, rooms: () => string[]): Promise<void> {
+-  const fallback = pane.locator("[data-inbox-pane-fallback]");
++  // A Reply row's own fall-back, the thread alone, stands inside this one.
++  const fallback = pane
++    .locator("[data-inbox-pane-fallback]")
++    .filter({ hasText: "This question's facts could not be read." });
+   await expect(fallback.getByText("This question's facts could not be read.")).toBeVisible();
+   await expect(fallback).toContainText("This document is retired.");
+   await expect(fallback).toContainText(DECISION_QUESTION);
+@@ -2506,23 +2509,32 @@
+   );
+ }
+ 
+-// SLOW(>=2s): a decision seeded and its document retired, its readiness refused, its press watched
+-// past its fall-back's draw.
++// SLOW(>=2s): a decision of each row seeded and its document retired, its readiness refused, each
++// press watched past its fall-back's draw.
+ test("a decision in a retired document whose readiness read fails sends no measured mark for its press", async ({
+   browser,
+ }) => {
+   const alice = await asUser(browser, "alice");
+   try {
+-    const page = await alice.newPage();
+-    const seeded = await seedRetiredDecision(page, "unmarked-order");
++    const setup = await alice.newPage();
++    const question = await seedRetiredDecision(setup, "unmarked-order");
++    const reply = await seedRetiredDecision(setup, "unmarked-reply", { answered: true });
+     const landing = await seedLanding();
+-    const rooms = watchRooms(page);
+-    await failReadiness(page);
+-    const marks = await pressWithMarks(page, landing, seeded.row);
+-    await expectUnreadableDecision(inboxPane(page), rooms);
+-    // A mark of the fall-back's draw would come within frames of that draw.
+-    await pause(1_000);
+-    expect(await marks()).toEqual([]);
++    // A Reply row's column holds the press's open, which the fall-back's thread would complete.
++    for (const seeded of [question, reply]) {
++      const page = await alice.newPage();
++      const rooms = watchRooms(page);
++      await failReadiness(page);
++      const marks = await pressWithMarks(page, landing, seeded.row);
++      await expectUnreadableDecision(inboxPane(page), rooms);
++      // A mark of the fall-back's draw would come within frames of that draw.
++      await pause(1_000);
++      expect(
++        await marks(),
++        `a mark sent from the ${seeded === reply ? "Reply" : "question"} row`
++      ).toEqual([]);
++      await page.close();
++    }
+   } finally {
+     await alice.close();
+   }
