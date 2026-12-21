@@ -9,10 +9,15 @@ cache, and so does the test's, unless a result changed. ShellCheck reads the fil
 so no .shellcheckrc counts, and no --external-sources, so it opens no file a script sources.
 
 An action writes ShellCheck's output, then one last line, `exit <status>`, and succeeds whatever
-the status, so a file with an error is a cached result that fails the test, which names the file,
-rather than a failed build. Each ShellCheck process may map 4 GiB (ulimit -v): ShellCheck's runtime
-fits its heap in that and exits 251, "out of memory", for a file that needs more. The largest
-peak over the whole tree was 1.4 GiB resident (/usr/bin/time over each file, 2026-12-15).
+status ShellCheck exits with, so a file with an error is a cached result that fails the test, which
+names the file, rather than a failed build. A ShellCheck that a signal ended (status 129 to 192:
+the kernel's OOM killer, say) has no result: the action fails, so Bazel neither caches nor uploads
+it, since a cached `exit 137` would fail the test on every later run until the file changed. Each
+ShellCheck process may map 4 GiB (ulimit -v): ShellCheck's runtime fits its heap in that and exits
+251, "out of memory", for a file that needs more, a result like any other. The largest peak over
+the whole tree was 1.4 GiB resident (/usr/bin/time over each file, 2026-12-15), so each action
+asks Bazel for 1500 MB of the memory it hands out: on a cold run, which ShellChecks every file,
+Bazel then starts no more of them, beside the other actions it runs, than that memory holds.
 
 The result of the file at <path> is <name>/<path> in this package's output. <name>.paths lists the
 path of every file of tree, one a line: the test asks git which of them are of the shell class, and
@@ -25,8 +30,18 @@ fails on one that has no result, so srcs must keep at least each file of that cl
 _COMMAND = """\
 ulimit -v 4194304
 "$1" --norc --severity=error --format=gcc -- "$2" > "$3" 2>&1
-echo "exit $?" >> "$3"
+status=$?
+if [ "$status" -gt 128 ] && [ "$status" -le 192 ]; then
+  cat "$3" >&2
+  echo "ShellCheck ended on signal $((status - 128)) over $2, a fact of the machine and not of the file: no result" >&2
+  exit "$status"
+fi
+echo "exit $status" >> "$3"
 """
+
+# The local resources of one ShellCheck action: one CPU, and the largest peak measured above.
+def _shellcheck_resources(_os, _inputs):
+    return {"cpu": 1, "memory": 1500}
 
 def _path(file):
     return file.short_path
@@ -46,6 +61,7 @@ def _shellcheck_results_impl(ctx):
             arguments = [shellcheck.path, src.path, result.path],
             mnemonic = "ShellCheck",
             progress_message = "ShellCheck %s" % src.short_path,
+            resource_set = _shellcheck_resources,
         )
         results.append(result)
     paths = ctx.actions.declare_file(ctx.label.name + ".paths")

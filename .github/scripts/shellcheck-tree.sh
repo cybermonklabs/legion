@@ -30,8 +30,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # git reads the attributes as a repository's own root .gitattributes; a path need not exist for
-# check-attr to answer for it. No system or global configuration counts.
-export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+# check-attr to answer for it. No system or global configuration or attributes file counts.
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1
 git -c init.defaultBranch=main init -q "$work/repo"
 cp "$attributes" "$work/repo/.gitattributes"
 tr '\n' '\0' < "$paths" > "$work/asked"
