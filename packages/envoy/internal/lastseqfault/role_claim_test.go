@@ -36,7 +36,7 @@ const faultRole = "lastseq-fault-role"
 // could still reach the first session. A session's client takes the claim's answer as holding the
 // role until its next registration refresh, whose renewal (store.Registry.RenewRoleClaims, the Gate)
 // renews nothing for a claim another write replaced.
-func TestForcedOrderTheRoleClaimUnderTheLastSeqFault(t *testing.T) {
+func TestLastSeqFaultTheRoleClaim(t *testing.T) {
 	var registries map[string]*store.Registry
 	lastseqfault.Run(t, lastseqfault.Case{
 		Row:     "A4",

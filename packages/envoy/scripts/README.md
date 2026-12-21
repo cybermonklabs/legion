@@ -1127,11 +1127,14 @@ that version reports is refused before anything is built, so a mistyped point ca
 on a compile error. It fails, naming the package, when a package declares no `TestForcedOrder`
 test, or runs none because every one skipped. The script reads each package's verdict from its own
 events and replaces a skip-only package's `ok` with `FAIL`.
+`-tests <prefix>` runs the tests whose names begin with that prefix in place of `TestForcedOrder…`,
+with the same checks; the prefix is `Test` and letters, digits or underscores, and any other value
+is refused.
 
 `-timeout <duration>` sets go test's timeout and takes precedence over `GO_TEST_TIMEOUT`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
-`forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
+`forced-order.test.sh` checks thirteen cases: eight refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a `-tests` value that is no prefix, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, a `-tests` run that runs its prefix's tests alone and refuses a package with none, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
 The refusal harness and the two server targets can run concurrently; none is exclusive.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
@@ -1139,11 +1142,12 @@ They run on the linked server alone and need the job's Postgres service and `DIS
 The topology row runs `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` and `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` on the linked server alone; both hold `meta.apply`.
 It needs no Postgres service.
 The linked target's listener row holds `dedupe.reset`.
-`./internal/lastseqfault/` is in no target: its rows run Envoy's own writes through nats-server
-2.15.4's `LoadLastSeq` fault (nats-io/nats-server#9072), skip as root, and fail where Envoy shows
-harm, which is the finding they exist to report.
+The rows of nats-server 2.15.4's `LoadLastSeq` fault (nats-io/nats-server#9072), which run Envoy's
+own writes through `internal/lastseqfault`'s `Run`, are named `TestLastSeqFault…`, so no target's
+`TestForcedOrder` run selects them: they skip as root and without a report file, and fail where
+Envoy shows harm, which is the finding they exist to report.
 Run them as a user that is not root, with the report's file and the commit named:
-`LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -timeout 60m ./internal/lastseqfault/`.
+`LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -timeout 60m -tests TestLastSeqFault ./internal/lastseqfault/ ./cmd/listener/`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 The `consumernames` row whose held candidate reads absent holds `vote.request` on each copy of the
 candidate's group but the candidate's, so the candidate answers its info with no leader, and it

@@ -35,16 +35,18 @@
 // must then report that the faulted call was not the check.
 //
 // A case lives in a test file of the package whose code it runs, or of this one, built only under
-// the odatrace build tag, in a test named TestForcedOrder… that calls Run once with its Case. Its
+// the odatrace build tag, in a test named TestLastSeqFault… that calls Run once with its Case. Its
 // writers are that package's own code, each on a connection of its own, and its stores are made
 // by that code too. Every run starts its own three servers on the hooked nats-server that
 // packages/envoy/scripts/forced-order.sh builds (-tags odatrace), so the tests run one at a time,
 // and they skip as root, which reads a file whatever its mode:
 //
-//	LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -timeout 60m ./<package>/
+//	LASTSEQFAULT_REPORT=<file> LASTSEQFAULT_HEAD=<commit> packages/envoy/scripts/forced-order.sh -timeout 60m -tests TestLastSeqFault ./<package>/
 //
 // Each run's outcome is logged, and appended as one JSON line (Outcome) to the file
-// LASTSEQFAULT_REPORT names, with the commit LASTSEQFAULT_HEAD names.
+// LASTSEQFAULT_REPORT names, with the commit LASTSEQFAULT_HEAD names. The cases fail where Envoy
+// shows harm, which is the finding they exist to record, so the run of a package's
+// TestForcedOrder rows, as CI makes, never selects them, and with no LASTSEQFAULT_REPORT they skip.
 package lastseqfault
 
 import (
@@ -166,6 +168,11 @@ type Case struct {
 	// Envoy's own readers, beside the three questions: a cursor that went back, copies a pass will
 	// forward again.
 	Effects func(ctx context.Context, t *testing.T, rig *Rig, trial Trial, first, second *Contender) []string
+	// FollowsFirst is set for a record whose second write only ever goes out after the first
+	// record stands, such as a resend or a re-claim: a guard's reads before that write find the
+	// first record whatever the place of a lasting fault, so the order the AfterReads placement
+	// forces is one the record cannot have, and the outcome marks every lasting fault closed.
+	FollowsFirst bool
 }
 
 // A Reading is one read a Watch made.
@@ -236,9 +243,11 @@ type Outcome struct {
 	Bound              string   `json:"bound,omitempty"`
 	// Effects are the case's own effects of the run (Case.Effects).
 	Effects []string `json:"effects,omitempty"`
-	// Guard says whether section 9's guard closes this run's harm: a writer that reads the
-	// subject's index and its last message from the leader before it writes finds a fault that is
-	// in place before its reads, and writes nothing, and finds no fault that lands after them.
+	// GuardClosed says whether section 9's guard closes this run's harm, and Guard why: a writer
+	// that reads the subject's index and its last message from the leader before it writes finds a
+	// fault that is in place before its reads, and writes nothing, and finds no fault that lands
+	// after them. envoy-infra release-clearance reads GuardClosed (infra/clearance).
+	GuardClosed bool   `json:"guard_closed"`
 	Guard       string `json:"guard"`
 	TwoHolders  bool   `json:"two_holders"`
 	Skipped     bool   `json:"skipped"`
@@ -252,9 +261,13 @@ type Outcome struct {
 // Run runs c in every trial (Trials), each in a subtest of its own on servers of its own. A
 // subtest of Envoy's code fails when its run shows harm, and a subtest of a control fails when its
 // run shows none; the transient fault's subtest also fails unless the faulted call was the check,
-// and its FaultedRead control fails unless it was not.
+// and its FaultedRead control fails unless it was not. It skips t unless LASTSEQFAULT_REPORT names
+// the report, since the trials run only to record their outcomes.
 func Run(t *testing.T, c Case) {
 	t.Helper()
+	if os.Getenv(reportEnv) == "" {
+		t.Skipf("%s names no report: the trials run only where their outcomes are recorded", reportEnv)
+	}
 	for _, run := range Trials() {
 		t.Run(string(run.Fault)+"/"+string(run.Placement)+"/"+string(run.Variant), func(t *testing.T) {
 			out := runOnce(t, c, run)
@@ -431,7 +444,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	out.Acting, out.Gates = acting(ctx, run, first, second)
 	out.Window, out.ActedAfterReplaced = window(readings, sent, first, second)
 	out.Bound = c.Bound
-	out.Guard = guardCloses(run)
+	out.GuardClosed, out.Guard = guardCloses(run, c)
 	if c.Effects != nil {
 		out.Effects = c.Effects(ctx, t, rig, run, first, second)
 	}
@@ -704,13 +717,27 @@ func window(readings []Reading, sent time.Time, first, second *Contender) ([]str
 
 // guardCloses says whether the guard of a writer that reads before it writes closes run's harm:
 // a lasting fault in place before the second writer's reads is one it finds, and a fault that lands
-// after them, lasting or transient, is the race it leaves open. The rows of main's writers run
-// without the guard, so this is what their harm would be once their writers call it.
-func guardCloses(run Trial) string {
-	if run.Fault != Transient && run.Placement == BeforeReads {
-		return "closed by the guard: the fault is in place before the writer's reads, so the guard finds the subject listed and unreadable and writes nothing"
+// after them, lasting or transient, is the race it leaves open, but for a record whose second write
+// follows the first (Case.FollowsFirst), whose guard reads the first record before any fault. The
+// guard is ReadSubject and CreateIfAbsent (packages/envoy/internal/bus/subject_guard.go at
+// 040dbc861eb8f98f35c28c873ed454ad2210e9dc, cybermonklabs/legion#11308): its filtered STREAM.INFO
+// (line 156) lists the subject from the store's subject index, a subject listed with no message it
+// can read answers unreadable (127), and CreateIfAbsent returns a read error before any write (228)
+// and answers ErrSubjectExists over a listed value (231). Neither fault point touches that index:
+// MeasureBlockFault drops one block's file, cache and per-subject state, and the transient fault
+// fails one block's load inside lastSeqLocked (testdata/hooked/v2.15.4/zz_measure_write.go). The
+// rows of main's writers run without the guard, so this is what their harm would be once their
+// writers call it.
+func guardCloses(run Trial, c Case) (bool, string) {
+	switch {
+	case c.FollowsFirst:
+		return true, "closed by the guard: the second write only follows the first record, which stands before any fault, so the guard's read lists the subject from the subject index, which neither fault point touches, and writes nothing; the race the guard leaves open needs the first write to land after its read"
+	case run.Fault == Transient:
+		return false, "not closed by the guard: the check fails after the writer's last read, the race the guard leaves open"
+	case run.Placement == BeforeReads:
+		return true, "closed by the guard: the fault is in place before the writer's reads, so the guard finds the subject listed and unreadable and writes nothing"
 	}
-	return "not closed by the guard: the fault lands after the writer's last read, the race the guard leaves open"
+	return false, "not closed by the guard: the fault lands after the writer's last read, the race the guard leaves open"
 }
 
 // interpret is the outcome in one line.
