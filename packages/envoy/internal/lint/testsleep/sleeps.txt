@@ -34,6 +34,7 @@ packages/daemon/internal/claudebridge/bridge_test.go 2 pending
 packages/daemon/internal/daemon/admission_liveness_test.go 1 pending
 packages/daemon/internal/daemon/admission_load_live_test.go 12 pending
 packages/daemon/internal/daemon/admission_load_rig_live_test.go 3 pending
+packages/daemon/internal/daemon/adoption_one_at_a_time_test.go 2 convertible INFRA-7828: 2 waits: settledAdoptions (window): once the wanted adoptions were asked for it sleeps one second to see that no retry follows, and the rig runs on stillClock, so no retry timer fires and only a wake queued in a claim's inbox could start one; put a supervisor.drained fence behind each claim's inbox, receive each, then require that neither machine's View().SendInFlight is set and count rig.adoptions(); TestAnAdoptingSendPromptsWhileAnAdmissionHoldsTheSupervisorsLock (until): the loop polls conn.Prompts() every 10 ms for up to 3 s while the test holds the supervisor's lock, so ask the same in-process fact with testwait.Holds under that bound, which answers rather than fails, and keep the test's own failure text after it unlocks.
 packages/daemon/internal/daemon/approved_version_news_live_test.go 1 pending
 packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go 4 pending
 packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go 1 pending
@@ -252,7 +253,6 @@ packages/envoy/cmd/dispatch/graph_cost_test.go 1 pending
 packages/envoy/cmd/dispatch/keyed_kill_multiprocess_test.go 2 pending
 packages/envoy/cmd/dispatch/main_test.go 3 pending
 packages/envoy/cmd/dispatch/memory_harness_test.go 1 pending
-packages/envoy/cmd/dispatch/memory_profile_test.go 5 pending
 packages/envoy/cmd/dispatch/multiprocess_test.go 41 pending
 packages/envoy/cmd/dispatch/nats_unreachable_test.go 3 pending
 packages/envoy/cmd/dispatch/one_answer_test.go 6 pending
@@ -283,15 +283,10 @@ packages/envoy/cmd/listener/missing_buckets_process_test.go 4 pending
 packages/envoy/cmd/listener/missing_buckets_split_test.go 1 pending
 packages/envoy/cmd/listener/missing_ci_state_test.go 1 pending
 packages/envoy/cmd/listener/missing_known_sessions_test.go 2 pending
-packages/envoy/cmd/listener/recipients_followable_test.go 2 pending
 packages/envoy/cmd/listener/relay_socket_live_test.go 1 pending
-packages/envoy/cmd/listener/role_claim_race_test.go 2 pending
 packages/envoy/cmd/listener/role_claim_sweep_route_test.go 2 pending
 packages/envoy/cmd/listener/server_change_test.go 4 pending
-packages/envoy/cmd/listener/session_delivery_test.go 1 pending
-packages/envoy/cmd/listener/session_relay_resume_test.go 1 pending
 packages/envoy/cmd/listener/starting_health_test.go 2 pending
-packages/envoy/cmd/listener/wake_test.go 2 pending
 packages/envoy/cmd/natstail/main_test.go 1 pending
 packages/envoy/consumernames/forced_order_test.go 1 pending
 packages/envoy/consumernames/kv_decode_test.go 1 pending
@@ -425,9 +420,7 @@ packages/envoy/internal/dispatch/store/ownerlock_fleet_test.go 1 pending
 packages/envoy/internal/dispatch/store/rank_revisions_test.go 1 pending
 packages/envoy/internal/dispatch/store/request_time_test.go 1 pending
 packages/envoy/internal/dispatch/store/search_indexes_test.go 1 pending
-packages/envoy/internal/dispatch/store/storetest/admin_late_test.go 1 pending
-packages/envoy/internal/dispatch/store/storetest/past_end_test.go 1 pending
-packages/envoy/internal/dispatch/store/storetest/storetest.go 2 pending
+packages/envoy/internal/dispatch/store/storetest/storetest.go 1 pending
 packages/envoy/internal/dispatch/store/storetest/traced.go 2 pending
 packages/envoy/internal/dispatch/xidwindowtest/xidwindow_measure.go 1 outside-process-or-server XidTracer.Measure polls PostgreSQL on a separate connection at xidPollInterval; time.Sleep waits for the next sampling instant after the previous server read.
 packages/envoy/internal/dispatch/xidwindowtest/xidwindow_tracepages_linux_test.go 1 timing-as-subject xidStallTheCalibration inserts a real 50 ms stall after the calibration's first time.Now read; the tests require the trace's mapped moments and measured gaps to remain correct despite that stall.
