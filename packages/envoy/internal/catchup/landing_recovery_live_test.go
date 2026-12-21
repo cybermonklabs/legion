@@ -1047,6 +1047,48 @@ func TestAHeadLandsThroughTheEpochANotificationsRestoreStarts(t *testing.T) {
 	}
 }
 
+// A stream restored twice holds both records in its configuration metadata (case 21): two
+// test-written restores of ENVOY_NOTIFICATIONS, the second from the identity the first gave, leave
+// both recovery records in the stream's metadata, and the chain read from one status answer of the
+// stream links its identity now through both records to the first identity, and maps a sequence of
+// the first identity at the first restore's restored_through across both restores.
+func TestAStreamRestoredTwiceHoldsBothRecordsInItsConfigurationMetadata(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	original := r.writer.NotificationsIdentity()
+	kept := r.writer.Notification(alphaTopic, []byte(`{"source":"kept"}`))
+	through := r.writer.Notification(alphaTopic, []byte(`{"source":"restored"}`))
+	first := listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-first-restore", PreviousStreamID: original, StreamID: "notifications-after-the-first-restore", RestoredThrough: through}
+	r.writer.RestoreNotifications(first)
+	second := listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-second-restore", PreviousStreamID: first.StreamID, StreamID: "notifications-after-the-second-restore", RestoredThrough: kept}
+	r.writer.RestoreNotifications(second)
+	status, err := (&bus.Client{Conn: r.operator}).StreamStatus(testnats.Context(t), bus.Stream, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain, err := listenerwire.DecodeRecoveryChain(bus.Stream, status.ID, status.Metadata)
+	if err != nil {
+		t.Fatalf("decode the recovery records of %s restored twice: %v", bus.Stream, err)
+	}
+	want := []listenerwire.RecoveryLink{
+		{RecoveryID: first.RecoveryID, From: original, To: first.StreamID, RestoredThrough: through},
+		{RecoveryID: second.RecoveryID, From: first.StreamID, To: second.StreamID, RestoredThrough: kept},
+	}
+	if links := chain.Links(); !slices.Equal(links, want) {
+		t.Errorf("%s restored twice holds the records %+v, want both %+v", bus.Stream, links, want)
+	}
+	path, ok := chain.Path(original)
+	ids := make([]string, len(path))
+	for i, link := range path {
+		ids[i] = link.RecoveryID
+	}
+	if !ok || chain.Identity != second.StreamID || !slices.Equal(ids, []string{second.RecoveryID, first.RecoveryID}) {
+		t.Errorf("the chain at %s walks back to %s through %v (%t), want the second restore and then the first", chain.Identity, original, ids, ok)
+	}
+	if mapped, ok := chain.Map(original, through); !ok || mapped != kept {
+		t.Errorf("the first identity's sequence %d maps to %d (%t), want %d, the second restore's restored_through", through, mapped, ok, kept)
+	}
+}
+
 func writeBucketRecovery(t *testing.T, r *rig, previous string, boundary, epoch uint64) {
 	t.Helper()
 	config := r.streamInfo(catchuptest.ContextRecordsStream).Config

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The context of the longest session id (case 20): N's session id is NativeSessionIDMaxBytes long,
@@ -89,6 +90,13 @@ func TestTheLongestSessionsContextRegistersInPartsFollowsUnfollowsAndRetires(t *
 	if err != nil {
 		t.Fatalf("read the confirmation at N's head key, revision %d: %v", largest.Revision, err)
 	}
+	subject, err := native.ContextSubject(c.sid, c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(key.Subject) != len(subject) || !strings.Contains(key.Subject, longest) {
+		t.Fatalf("N's head key %s is %d bytes and its head subject %s %d, want both as long, the key naming the session", key.Subject, len(key.Subject), subject, len(subject))
+	}
 	landed := r.writer.Landed(c.sid, c.ctx, largest.Revision)
 	sourced, err := client.MessageAt(testnats.Context(t), bus.Stream, landed)
 	if err != nil {
@@ -97,9 +105,6 @@ func TestTheLongestSessionsContextRegistersInPartsFollowsUnfollowsAndRetires(t *
 	t.Logf("N's largest head, its registration's confirmation, holds %d bytes at a head key of %d bytes", len(key.Data), len(key.Subject))
 	if !slices.Equal(sourced.Data, key.Data) {
 		t.Errorf("the confirmation's record at N's head subject holds %d bytes and its head key %d, want the same head", len(sourced.Data), len(key.Data))
-	}
-	if len(key.Subject) != len(sourced.Subject) || !strings.Contains(key.Subject, longest) {
-		t.Errorf("N's head key %s is %d bytes and its head subject %s %d, want both as long, each naming the session", key.Subject, len(key.Subject), sourced.Subject, len(sourced.Subject))
 	}
 
 	newcomer := "notifications.256" + strings.Repeat(`"`, native.SubjectMaxBytes-len("notifications.256"))
@@ -115,12 +120,25 @@ func TestTheLongestSessionsContextRegistersInPartsFollowsUnfollowsAndRetires(t *
 	if stored, err := client.MessageAt(testnats.Context(t), bus.Stream, seq); err != nil || !slices.Equal(stored.Data, body) {
 		t.Fatalf("the owner's retirement request of %d bytes is stored as %d bytes at %d (%v), want its body", len(body), len(stored.Data), seq, err)
 	}
-	retired := testwait.Until(t, "the owner's retirement request to retire N", func() (uint64, bool) {
-		h := r.writer.Head(c.sid, c.ctx)
-		v := h.Value
-		return h.Revision, v != nil && v.Status == listenerwire.CatchupStatusRetired && v.Retirement != nil && v.Retirement.Term == request.Term && v.Retirement.Revision == request.Revision
+	consumer, err := r.js.Consumer(testnats.Context(t), bus.Stream, topology.CatchupRetirementsDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the owner's retirement request to be acknowledged", func() (uint64, bool) {
+		info, err := consumer.Info(testnats.Context(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.AckFloor.Stream, info.AckFloor.Stream >= seq
 	})
-	retiredTail(t, r, c, "the tail check of N after its owner's retirement", r.writer.Landed(c.sid, c.ctx, retired))
+	retired := r.writer.Head(c.sid, c.ctx)
+	if retired.Value == nil {
+		t.Fatalf("the owner's retirement request at %d, once acknowledged, left N's head at %d with no value, want its retirement of term %d on revision %d", seq, retired.Revision, request.Term, request.Revision)
+	}
+	if v := retired.Value; v.Status != listenerwire.CatchupStatusRetired || v.Retirement == nil || v.Retirement.Term != request.Term || v.Retirement.Revision != request.Revision {
+		t.Fatalf("the owner's retirement request at %d, once acknowledged, left N's head at %d %s with retirement %+v, want its retirement of term %d on revision %d", seq, retired.Revision, v.Status, v.Retirement, request.Term, request.Revision)
+	}
+	retiredTail(t, r, c, "the tail check of N after its owner's retirement", r.writer.Landed(c.sid, c.ctx, retired.Revision))
 
 	stream, err := r.js.Stream(testnats.Context(t), catchuptest.ContextRecordsStream)
 	if err != nil {

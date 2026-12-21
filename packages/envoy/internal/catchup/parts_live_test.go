@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -103,24 +104,42 @@ func wideContext(t *testing.T, r *rig) (*contextClient, [][]byte) {
 // sent again under a new change id, with acknowledges set to that binding, stores its parts under
 // the same creation record, and its manifest commits on that record's revision: the commit is the
 // head key's next write after it, and the registration takes effect with its three authority parts
-// and both topics. Held just before its write, the commit finds each authority part stored with its
-// staged part's bytes at the bucket stream's leader: step 2 copied each part, and each copy was
-// stored, before the commit.
+// and both topics. With the publish of each authority part's copy held back from the stream in turn,
+// step 2 sends that copy again and goes no further, nor answers, until the stream has stored it:
+// step 2 has each copy acknowledged before the commit. Held just before its write, the commit finds
+// each authority part stored with its staged part's bytes at the bucket stream's leader: step 2
+// copied each part, and each copy was stored, before the commit.
 func TestAPartRequestWritesTheCreationRecordAndItsManifestTakesTheChallenge(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	var commit atomic.Pointer[string]
-	held, release := make(chan struct{}, 1), make(chan struct{})
+	release := make(chan struct{})
 	releaseCommit := sync.OnceFunc(func() { close(release) })
-	r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}, hooks: catchup.Hooks{RecordWriting: func(ctx context.Context, subject string) {
-		if armed := commit.Load(); armed == nil || *armed != subject || !commit.CompareAndSwap(armed, nil) {
-			return
-		}
-		held <- struct{}{}
-		select {
-		case <-release:
-		case <-ctx.Done():
-		}
-	}}})
+	steps := make(chan string, 8)
+	var copying sync.Mutex
+	copies, sends := map[string]int{}, map[string]int{}
+	a := r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}, hooks: catchup.Hooks{
+		BucketWriting: func(_ context.Context, subject string) {
+			copying.Lock()
+			defer copying.Unlock()
+			n, armed := copies[subject]
+			if !armed {
+				return
+			}
+			if sends[subject]++; sends[subject] == 2 {
+				steps <- fmt.Sprintf("authority part %d's copy sent again", n)
+			}
+		},
+		RecordWriting: func(ctx context.Context, subject string) {
+			if armed := commit.Load(); armed == nil || *armed != subject || !commit.CompareAndSwap(armed, nil) {
+				return
+			}
+			steps <- "its commit"
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		},
+	}})
 	t.Cleanup(releaseCommit)
 	c, parts := wideContext(t, r)
 	change := newChangeID()
@@ -144,9 +163,42 @@ func TestAPartRequestWritesTheCreationRecordAndItsManifestTakesTheChallenge(t *t
 	}
 	subject := c.contextSubject()
 	commit.Store(&subject)
+	withheld := make([]*testnats.Withheld, len(parts))
+	copying.Lock()
+	for n := range parts {
+		key, err := native.ContextAuthorityKeySubject(c.sid, c.ctx, uint64(n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		copies[key] = n
+		withheld[n] = a.pinned.Withhold(key, "")
+		t.Cleanup(withheld[n].Release)
+	}
+	copying.Unlock()
 	answer := askContextAsync[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister,
 		acknowledgingManifest(t, acknowledged, native.ContextChangeRegistration, uint64(len(parts)), &challenge.Challenge, alphaTopic, betaTopic))
-	testwait.Receive(t, "the acknowledged manifest's commit to reach its write", held)
+	next := func() string {
+		t.Helper()
+		return testwait.Until(t, "the acknowledged manifest's next step", func() (string, bool) {
+			select {
+			case step := <-steps:
+				return step, true
+			case got := <-answer:
+				return fmt.Sprintf("its answer %+v (%v)", got.answer, got.err), true
+			default:
+				return "", false
+			}
+		})
+	}
+	for n := range parts {
+		if step, want := next(), fmt.Sprintf("authority part %d's copy sent again", n); step != want {
+			t.Fatalf("with the copy of authority part %d held back from the stream, the acknowledged manifest reached %s, want %s", n, step, want)
+		}
+		withheld[n].Release()
+	}
+	if step := next(); step != "its commit" {
+		t.Fatalf("with each authority part's copy stored, the acknowledged manifest reached %s, want its commit", step)
+	}
 	if h := r.writer.Head(c.sid, c.ctx); h.Revision != created.Revision {
 		t.Errorf("the head key moved from the creation record at %d to %d before the held commit", created.Revision, h.Revision)
 	}
@@ -333,5 +385,36 @@ func TestTheLargestRegistrationInPartsCommitsAllTopicsAndAuthorityParts(t *testi
 	tail := c.tailCheck()
 	if tail.Result == nil || tail.Result.Registration.Change != acknowledged || tail.Result.Registration.Seq != result.Commit.RegistrationSeq {
 		t.Fatalf("the tail check answered %+v, want the largest committed registration %+v", tail, result.Commit)
+	}
+	client := &bus.Client{Conn: r.operator}
+	head := catchuptest.HeadKey(t, c.sid, c.ctx)
+	keys := map[uint64]string{}
+	for from := uint64(1); ; {
+		msg, err := client.NextBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, ">", from)
+		if errors.Is(err, bus.ErrNoMessage) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read %s from %d: %v", catchuptest.ContextRecordsStream, from, err)
+		}
+		from = msg.Sequence + 1
+		if msg.Subject != head && msg.Subject != native.ContextSyncKeySubject {
+			keys[msg.Sequence] = msg.Subject
+		}
+	}
+	for from := uint64(1); ; {
+		msg, err := client.NextBySubject(testnats.Context(t), bus.Stream, ">", from)
+		if errors.Is(err, bus.ErrNoMessage) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read %s from %d: %v", bus.Stream, from, err)
+		}
+		from = msg.Sequence + 1
+		for _, source := range msg.Header["Nats-Stream-Source"] {
+			if origin, ok := contextstate.ReadSourceOrigin(source, catchuptest.ContextRecordsStream, ""); ok && keys[origin.Revision] != "" {
+				t.Errorf("%s holds at %d, on %s, the key %s, want no topic, authority or staged-part key among the sourced messages", bus.Stream, msg.Sequence, msg.Subject, keys[origin.Revision])
+			}
+		}
 	}
 }
