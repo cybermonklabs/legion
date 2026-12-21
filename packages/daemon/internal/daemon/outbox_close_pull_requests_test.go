@@ -274,6 +274,9 @@ func TestASiblingCloseSettlesBeforeTheIssueCanFinish(t *testing.T) {
 	t.Run("a PATCH 5xx whose masked close shares the second of the last update is not retried", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{maskedClose: true, maskedInLastSecond: true})
 	})
+	t.Run("a PATCH 5xx is not retried after a person's close and reopen newer than the read", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{rejectOnce: true, serverError: true, personPairAfterRead: true})
+	})
 	t.Run("a person's close that arrives while Legion reads who closed it is not undone", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, recloseDuringEvents: true})
 	})
@@ -330,6 +333,9 @@ type siblingCloseScenario struct {
 	reopenBeforeEvents, noticedUnproved           bool
 	reopenedBeforeClose, reopenTimesOut           bool
 	laggingEvents, closerLookalike                bool
+	// personPairAfterRead lists a person's close and reopen a second after the clock every read of
+	// #1 shows: the events are newer than the read that followed the 5xx.
+	personPairAfterRead bool
 }
 
 // siblingTimeline is what GitHub shows of a close attempt: #1's issue events, the bounded read
@@ -543,6 +549,10 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	} else {
 		logEvent("closed", siblingPerson, at.Add(-time.Hour))
 		logEvent("reopened", siblingPerson, at.Add(-time.Hour))
+	}
+	if scenario.personPairAfterRead {
+		logEvent("closed", siblingPerson, at.Add(time.Second))
+		logEvent("reopened", siblingPerson, at.Add(time.Second))
 	}
 	if scenario.timeline == timelineTruncated {
 		// A busy pull request: a hundred mentions before the cleanup fill the first page.
@@ -1004,6 +1014,34 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		}
 		if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "done" {
 			t.Fatalf("issue after the settled close = %s, want done", got.Phase)
+		}
+		return
+	}
+	if scenario.personPairAfterRead {
+		// Drive each retry the executor schedules: none may send the close again.
+		for retries := 0; runErr != nil && retries < 2; retries++ {
+			var due time.Time
+			if err := rig.pool.QueryRow(t.Context(), `select next_at from outbox where id = $1`, id).Scan(&due); err != nil {
+				t.Fatalf("read the queued reconciliation: %v", err)
+			}
+			runErr = rig.executeAt(id, due.Add(time.Second))
+		}
+		mu.Lock()
+		gotWrites, gotState, gotExchanges := slices.Clone(writes), state, slices.Clone(exchanges)
+		mu.Unlock()
+		if want := []string{"GET pull", "PATCH closed", "GET pull", "GET events"}; gotState != "open" || len(gotWrites) != 0 ||
+			!slices.Equal(gotExchanges, want) || len(closing.calls()) != 0 {
+			t.Fatalf("after a 5xx and a person's close and reopen newer than the read, GitHub has state %q, writes %q, exchanges %q "+
+				"and comments %q; want #1 left open after %q", gotState, gotWrites, gotExchanges, closing.calls(), want)
+		}
+		applyFact(t, rig.pool, "test", "repeat-proof-after-newer-pair", intake.CloseChecksRead{Issue: issue.Key, Generation: issue.Generation,
+			ReadAt: now.Add(time.Minute), Answer: &record.CheckReadAnswer{TaskHeadProofs: []record.CloseTaskHeadProof{currentProof(t, rig, proof, mainTip)}}}, rig.runner.handlers...)
+		if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "verifying" {
+			t.Fatalf("after a person's close and reopen newer than the read, issue = %s, want verifying", got.Phase)
+		}
+		if notices := pullRequestNotices(t, rig, issue.Key); len(notices) != 1 || !strings.Contains(notices[0], proved) ||
+			!strings.Contains(notices[0], "could not confirm") {
+			t.Fatalf("architect notices naming #1 = %q, want one saying that Legion could not confirm its close at %s", notices, proved)
 		}
 		return
 	}

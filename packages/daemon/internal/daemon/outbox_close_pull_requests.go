@@ -353,13 +353,14 @@ type pullLifecycleEvent struct {
 // siblingCloseNotWritten says whether the pull request's issue events show that Legion's close
 // after a server error never happened, from one bounded request: the first page of its events, a
 // hundred, oldest first. The pull request's clock, updated, is the second of its last close or
-// reopen, and the events carry that clock, not the Date of a response. A close or reopen in or
-// after that second is either a person's change before the attempt or part of the attempt, and
-// only its actor tells which: Legion's App bot, compared by user id, marks the attempt. The
-// events before that second give the state the pull request entered it in; replaying the later
-// ones must reach open by actors other than Legion's App, each a close of an open pull request or
-// a reopen of a closed one, or a close is missing from the list. A failed read, a list past that
-// page, or an event without its actor, id or clock shows nothing.
+// reopen as the read after the write showed it, and the events carry that clock, not the Date of
+// a response. A close or reopen in a later second is newer than that read, so the read no longer
+// describes the pull request. One in that second is either a person's change before the attempt
+// or part of the attempt, and only its actor tells which: Legion's App bot, compared by user id,
+// marks the attempt. The events before that second give the state the pull request entered it
+// in; replaying the ones in it must reach open by actors other than Legion's App, each a close of
+// an open pull request or a reopen of a closed one, or a close is missing from the list. A failed
+// read, a list past that page, or an event without its actor, id or clock shows nothing.
 func (r *outbox) siblingCloseNotWritten(ctx context.Context, github githubrest.Client, repo ghrepo.Repository,
 	head record.CloseTaskHead, updated time.Time) bool {
 	since := updated.Truncate(time.Second)
@@ -402,6 +403,9 @@ func (r *outbox) siblingCloseNotWritten(ctx context.Context, github githubrest.C
 		switch {
 		case id == 0 || event.ID == 0 || at.IsZero():
 			err = fmt.Errorf("event %d does not show who acted or when", event.ID)
+			return notWritten
+		case at.After(since):
+			err = fmt.Errorf("event %d is newer than the read after the write", event.ID)
 			return notWritten
 		case id == bot:
 			err = fmt.Errorf("event %d is the implement App's %s", event.ID, event.Event)
