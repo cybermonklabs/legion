@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A production look runs no `after_merge` or `default_branch` check that names a Bazel target in
+  `ci_target`, as it runs none that names `ci_check`: CI proves such a check, and no role records
+  its result.
+time: 2026-12-20T16:56:16Z
+custom:
+  Issue: pr11212

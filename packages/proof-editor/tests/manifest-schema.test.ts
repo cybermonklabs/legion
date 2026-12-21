@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
@@ -7,16 +6,9 @@ import * as Y from "yjs";
 import minutesAttributeValues from "../../contracts/fixtures/minutes-attribute-values.json";
 import type { BlockSchema, TypedBlockAttributes } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { serverBlockSchema as manifest } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "./paste";
-
-/** The document schema manifest the document service embeds and serves. */
-const manifest = JSON.parse(
-  readFileSync(
-    new URL("../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url),
-    "utf8"
-  )
-) as BlockSchema;
 
 function names(entries: readonly { name: string }[] | undefined): string[] {
   return (entries ?? []).map(({ name }) => name).sort();
@@ -254,11 +246,12 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
 });
 
 /** The version from which an editor creates a task's size, which also creates plan_role, a task's
- *  issue and a check's ci_repo and branches: this manifest's. */
+ *  issue and a check's ci_repo and branches: the version before this manifest's, which reads a
+ *  check's target selectors and creates nothing more. */
 const sizeCreatableSince = 19;
 
-/** This manifest as the version before it declares it: its editor reads each element created
- *  from `sizeCreatableSince` and creates none of them. */
+/** This manifest as the version before `sizeCreatableSince` declares it: its editor reads each
+ *  element created from `sizeCreatableSince` and creates none of them. */
 const beforeSizeManifest = { ...manifest, version: sizeCreatableSince - 1 } as BlockSchema;
 
 test("task skills and docs are created at 16, size is read from 16 and created from 19, and a version-15 editor knows none of them", async () => {
@@ -272,7 +265,7 @@ test("task skills and docs are created at 16, size is read from 16 and created f
     since: 16,
     creatable_since: sizeCreatableSince,
   });
-  expect(manifest.version).toBe(sizeCreatableSince);
+  expect(manifest.version).toBe(sizeCreatableSince + 1);
   const reader = await createHeadlessProof({ blockSchema: manifest });
   for (const { written, minutes } of minutesAttributeValues.valid) {
     const doc = reader.parseMarkdown(
@@ -346,8 +339,8 @@ test("task skills and docs are created at 16, size is read from 16 and created f
     },
     { blockSchema: older }
   );
-  // The editor of the version before this manifest writes skills and docs and refuses a size it
-  // cannot create yet.
+  // The editor of the version before `sizeCreatableSince` writes skills and docs and refuses a
+  // size it cannot create yet.
   await withMarksEditor(
     ":::plan_task{#task}\nBody.\n:::",
     ({ handle, view }) => {
@@ -393,7 +386,7 @@ test("this manifest's editor creates a task's size, as the plain integer, and ke
   );
 });
 
-test("this manifest's editor creates plan_role, a task's issue and a check's ci_repo and branches, which the editor of the version before it cannot", async () => {
+test("this manifest's editor creates plan_role, a task's issue and a check's ci_repo and branches, which the editor of the version before 19 cannot", async () => {
   const markdown = ":::plan_task{#task}\nBody.\n:::\n\n:::check{#check}\nCheck it.\n:::";
   const attributes: [string, string, TypedBlockAttributes][] = [
     ["task", "plan_task", { issue: "dispatch://ACME-1" }],
@@ -433,7 +426,7 @@ test("this manifest's editor creates plan_role, a task's issue and a check's ci_
   );
 });
 
-test("a size a task holds as a build of 16 stored it is kept, which the editor of the version before this manifest cannot change and this manifest's editor changes", async () => {
+test("a size a task holds as a build of 16 stored it is kept, which the editor of the version before 19 cannot change and this manifest's editor changes", async () => {
   await withMarksEditor(
     ':::plan_task{#task size="90m"}\nBody.\n:::',
     ({ handle, view }) => {
@@ -565,4 +558,66 @@ test("this manifest's editor loads a stored size as its count, in the `<n>m` for
       { blockSchema: manifest, access }
     );
   }
+});
+
+test("this manifest's editor reads a check's stored target selectors and creates none of them, which an editor of 21 creates", async () => {
+  const selectors = {
+    ci_target: "@@//example:checks_test",
+    ci_test: "TestA/sub",
+    ci_config: "natslive race",
+  };
+  const check = manifest.types.find((type) => type.name === "check");
+  if (check === undefined) throw new Error("the manifest declares no check");
+  for (const name of Object.keys(selectors)) {
+    expect(check.attributes[name]).toEqual({ kind: "string", since: 20, creatable_since: 21 });
+  }
+  expect(manifest.version).toBe(20);
+  const markdown =
+    ':::check{#target ci_target="@@//example:checks_test" ci_test="TestA/sub" ci_config="natslive race"}\nThe exact case passes.\n:::\n';
+  const attrs = (doc: ProseMirrorNode) => {
+    const block = blockOfType(doc, "check");
+    return Object.fromEntries(Object.keys(selectors).map((name) => [name, block.attrs[name]]));
+  };
+  const reader = await createHeadlessProof({ blockSchema: manifest, readOnly: true });
+  const stored = reader.parseMarkdown(markdown);
+  expect(attrs(stored)).toEqual(selectors);
+  expect(attrs(reader.parseMarkdown(reader.serializeMarkdown(stored)))).toEqual(selectors);
+
+  await withMarksEditor(
+    markdown,
+    ({ handle, view }) => {
+      expect(attrs(view.state.doc)).toEqual(selectors);
+      expect(attrs(reader.parseMarkdown(handle.getMarkdown()))).toEqual(selectors);
+      expect(() => handle.setMarkdown(markdown)).toThrow(
+        'this editor cannot write "@@//example:checks_test" into typed block "check" attribute "ci_target" yet'
+      );
+      expect(handle.insertTypedBlock("check")).toBe(true);
+      const inserted: string[] = [];
+      view.state.doc.descendants((node) => {
+        if (node.type.name === "check" && node.attrs.blockId !== "target") {
+          inserted.push(node.attrs.blockId);
+        }
+      });
+      expect(inserted).toHaveLength(1);
+      const before = handle.getMarkdown();
+      for (const [name, value] of Object.entries(selectors)) {
+        expect(() => handle.setBlockAttributes(inserted[0], { [name]: value })).toThrow(
+          `this editor cannot write ${JSON.stringify(value)} into typed block "check" attribute ${JSON.stringify(name)} yet`
+        );
+      }
+      expect(handle.getMarkdown()).toBe(before);
+    },
+    { blockSchema: manifest }
+  );
+  await withMarksEditor(
+    ":::check{#check}\nCheck it.\n:::",
+    ({ handle }) => {
+      expect(handle.setBlockAttributes("check", selectors)).toBe(true);
+      const written = handle.getMarkdown();
+      for (const [name, value] of Object.entries(selectors)) {
+        expect(written).toContain(`${name}="${value}"`);
+      }
+    },
+    { blockSchema: { ...manifest, version: 21 } }
+  );
 });

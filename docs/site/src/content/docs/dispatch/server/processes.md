@@ -535,7 +535,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
     This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-    This build serves manifest version 19.
+    This build serves manifest version 20.
 
   - Task attributes.
     Block schema version 16 reads three optional `plan_task` values: `skills` and `docs`, each a list of strings, which it creates, and `size`, the task's estimate, a whole number of minutes from 1 to 10000.
@@ -549,7 +549,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
     The room of a build before this raise takes a browser's Yjs update of a size unchecked: a page built at `6cece6d2` or `legion-envoy-v37.0.0` sets and changes sizes until it reloads, and such a build stores each such size in that stored form too.
     This build's room refuses a page's update that sets or changes a size to a count outside 1 to 10000, and closes the page as it closes one whose update the schema refuses.
     It takes a count outside that range on a task that held it when the room loaded, where the update writes it again on that task, as a move does, until a write changes or removes that task's count.
-    This build reads `size` from version 16 and creates it from version 19, its own, so every write uses the plain integer.
+    This build reads `size` from version 16 and creates it from version 19, so every write uses the plain integer.
     This build serves only once every Legion daemon that reads plans from this Dispatch runs a release that holds the daemon pull request's numeric attribute decode (cybermonklabs/legion#9125) or a later one: this build gives a stored `size="90m"` as the JSON number 90 on every read that lists a block's attributes, and an older daemon decodes the value as a string, so that number fails its plan read.
     An omitted `size` stays absent; an empty list records no extra skills or documents.
 
@@ -558,8 +558,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
     A later roll between builds of 16 adds no such freeze.
     After a rollback to 15, a page loaded at 16 stays read-only until it is reloaded, and a reload does not lift the refusal of a document that holds content 15 does not read (`409 DOC_NEWER_CONTENT`).
 
-  - The elements this release activates.
-    This build, at version 19, creates the five elements the release before it staged, so a write may add each of them to a document that holds none, and this manifest stages nothing for the next version.
+  - The elements version 19 activates.
+    A build at version 19 or later creates the five elements version 18 staged, so a write may add each of them to a document that holds none.
     They are the typed block `plan_role`, read from version 13; `check`'s `ci_repo`, read from 14, and `branches`, read from 18; and `plan_task`'s `size`, read from 16, and `issue`, read from 17, one issue written as `dispatch://<KEY>`.
     A markdown write gives a task's `size` only as the count (`size="90"`), and the document holds the count (Task attributes, above).
     A build at version 18 reads all five.
@@ -575,10 +575,17 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - The migrations, the rollback and the roll.
     Migration `20261212000635` moved `size` from being creatable at 16 to 19, because no build before this raise writes it in the integer form: such a build writes a size as the release before does, its count followed by `m` (Task attributes, above).
-    [Migration `20261220103500`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261220103500_graph_supertags_version_19.up.sql) moves every block type from 18 to 19, so this release creates all five.
-    A rollback is the image alone: the nodes, their tuples and the migration record stay, a build of 18 reads every document this build writes, since it reads all five, refuses again a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue`, and writes a size as the release before does.
+    [Migration `20261220103500`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261220103500_graph_supertags_version_19.up.sql) moves every block type from 18 to 19, so a build at 19 creates all five.
+    A rollback to 18 is the image alone: the nodes, their tuples and the migration record stay, a build of 18 reads every document this build writes, since it reads all five, refuses again a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue`, and writes a size as the release before does.
     This build serves only once production serves `legion-envoy-v40.3.0` or a later release, so a rollback reaches a build of 18 that writes and reads sizes as F0 does: `legion-envoy-v37.0.0` reads a size only in its hours-and-minutes grammar, which the plain count this build writes (`size="90"`) does not match, so a task this build sized would fail its read there.
-    The roll from 18 to 19 makes no page read-only: this build registers 19/18, a process of 18 registers 18/16, and each page's R is at most every live process's V and at most the highest R among them, and each page's V at least every live process's R (Stored documents: the document socket, below).
+    The roll from 18 to 19 makes no page read-only: a process of 19 registers 19/18, a process of 18 registers 18/16, and each page's R is at most every live process's V and at most the highest R among them, and each page's V at least every live process's R (Stored documents: the document socket, below).
+
+  - The elements version 20 stages.
+    Version 20 reads three `check` attributes and creates none of them, each read from 20 and created from 21: `ci_target`, the Bazel test target whose CI reports prove the check; `ci_test`, one test case of it; and `ci_config`, the set of Bazel `--config` names whose result counts ([Checks a Bazel target proves](/legion/dispatch/server/bazel-target-checks/)).
+    Every write path of this build refuses a write that first puts one of them into a document, so no document holds one before a build of 21 writes it.
+    [Migration `20261221021154`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261221021154_graph_supertags_check_ci_target.up.sql) moves every block type from 19 to 20 and stages no other element, so every other element keeps its numbers.
+    A build of 19 installs the store's schema at its own version, drops the three attributes and answers `409 DOC_NEWER_CONTENT` for a document that holds one, so it serves beside this build on one database, and a rollback to it is the image alone.
+    The roll from 19 to 20 makes no page read-only: this build registers 20/18, since no element it creates has a `since` above 18, and a process of 19 registers 19/18.
 
   - An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
     A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (`contracts.DocumentNewerContentCloseCode`; `DocNewerContent` in the [API error codes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go)).

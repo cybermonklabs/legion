@@ -160,6 +160,7 @@ go_test(
         "carried_attributes_test.go",
         "carried_shadow_test.go",
         "carry_block_ids_test.go",
+        "ci_target_test.go",
         "code_held_lines_test.go",
         "core_attrs_inventory_test.go",
         "core_attrs_test.go",
@@ -269,6 +270,7 @@ go_test(
         "tasks_test.go",
         "timed_row_test.go",
         "token_test.go",
+        "type_migrations_test.go",
         "typed_block_parity_test.go",
         "typed_blocks_test.go",
         "typed_nesting_test.go",
@@ -305,6 +307,8 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
         # search_origins_test.go reads the api package's pinned search sources and records.
         "//packages/envoy/internal/dispatch/api:search_origin_baselines",  # keep
+        # type_migrations_test.go reads the store's type migrations.
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],

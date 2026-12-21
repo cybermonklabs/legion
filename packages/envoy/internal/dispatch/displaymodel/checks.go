@@ -134,13 +134,16 @@ type CheckResult struct {
 
 // CheckBlock is one `check` block of a Verification document as a result read shows it: where it
 // lives, its attributes, the version its words last changed in and their digest, and every
-// result recorded against it from any issue, newest first. CICheck is the block's `ci_check` as
-// stored, spaces included. A blank value is served as stored, not as "", so CICheck is "" only
-// where the block stores no `ci_check` or an empty one. CIRepo is the block's `ci_repo` as
-// written: the repository, owner/repo, whose heads and branches the check applies to, and ""
-// where the block names none. CI is what Dispatch read of the run that `ci_check` names, set only for a
-// check CI proves, and CI.Run is that run's name. Such a check's one result is the one derived
-// from that run. Text is the block's words with each link's text
+// result recorded against it from any issue, newest first. CICheck, CITarget and CITest are the
+// block's `ci_check`, `ci_target` and `ci_test` as stored, spaces included, so each is "" only
+// where the block stores no such attribute or an empty one. CIConfig is `ci_config` as stored,
+// except that a blank or space-only value is "" and omitted. CITarget names one absolute Bazel
+// test target, CITest one exact reported case of it, and CIConfig an exact set of declared --config
+// names other than ci. CIRepo is the block's `ci_repo` as written: the repository, owner/repo,
+// whose heads and branches the check applies to, and "" where the block names none. CI is what
+// Dispatch read of the run that `ci_check` names or of the stored reports of the target
+// `ci_target` names, set only for a check CI proves, and CI.Run is that run's name or the target's
+// label. A pass or a fail there derives the check's one result. Text is the block's words with each link's text
 // and no link target: every word that writes a URL with a scheme is dropped, and each dispatch://
 // address stays as written; TextTree is the block's own
 // content whole, links and references kept, as the reader is shown it, present only for a
@@ -167,6 +170,9 @@ type CheckBlock struct {
 	CIRepo   string         `json:"ci_repo,omitempty"`
 	Subject  string         `json:"subject,omitempty" enum:"code,production,graph"`
 	Program  string         `json:"program,omitempty"`
+	CITarget string         `json:"ci_target,omitempty"`
+	CITest   string         `json:"ci_test,omitempty"`
+	CIConfig string         `json:"ci_config,omitempty"`
 	CI       *model.CheckCI `json:"ci,omitempty"`
 	Version  int            `json:"version"`
 	SHA256   string         `json:"sha256"`

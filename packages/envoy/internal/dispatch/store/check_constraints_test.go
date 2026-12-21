@@ -229,6 +229,8 @@ var checkKinds = map[string]checkClass{
 	"check_states.check_states_head_sha_check":                                        onlySQL("the check states settler stores the head of a pull_request_heads or pull_request_former_heads row it read (subjectsOf, upsertCheckState); no Go predicate checks the stored commit"),
 	"check_states_owed.check_states_owed_failures_check":                              numericInvariant,
 	"ci_reconcile_passes.ci_reconcile_passes_ended_with_an_outcome":                   rowInvariant,
+	"ci_report_overflow.ci_report_overflow_check":                                     rowInvariant,
+	"ci_report_overflow.ci_report_overflow_kind_check":                                onlySQL("cireports.AppendTarget and AppendSelection each write their own kind literal, the one their BoundError names; no Go set holds the stored kinds"),
 	"comment_blocks.comment_blocks_check":                                             rowInvariant,
 	"comment_fallback_copies.comment_fallback_copies_check":                           rowInvariant,
 	"comment_list_marks.comment_list_marks_one_owner":                                 rowInvariant,

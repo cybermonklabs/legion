@@ -9,6 +9,7 @@ import type {
   PassStandsSubject,
 } from "@legion/contracts";
 import {
+  ciTargetSource,
   derivedResult,
   mergedPullRequestsWords,
   passFromWords,
@@ -412,17 +413,21 @@ function resultLines(
  *  derived from the read `ci` names (`derivedResult`) reads as one line with the check: its
  *  verdict, its commit, the producer `ci`, the run and the conclusion that decided it, and where
  *  that commit stands, as a recorded result's line says it; a check the run did not decide says
- *  why, in the sentence Dispatch wrote. The check's words end the line. Whether a pass stands
- *  follows, from the same `pass_stands` and in the same words as a recorded check's head line, so
- *  the gate reads both kinds alike, then the line of each head (`subjectLines`), each with the
- *  pull-request body line Dispatch wrote for that head, which the implementer copies into that
- *  pull request's body. A server that names no read at each head gets the one body line of `ci`
- *  under the pass line instead, and so does no issue with no pull request head (`no_head`), which
- *  has no body to write it in. Then the run's reading: its conclusion, output and URL. The
- *  results derived at the other heads follow, in the order the API serves them, as a recorded
- *  result prints (`resultLines`). In a read at a commit (`at`), `ci` is the read at that commit,
- *  and the line is the result that read derived (`ci.result`), or that read's reason for none: a
- *  result derived at another head is never the line's answer at that commit. */
+ *  why, in the sentence Dispatch wrote. A check a Bazel target proves names the target and its
+ *  evidence (`ciTargetSource`) in place of the run and the conclusion, and before that
+ *  sentence; a target the pull request's run did not select is not due at that head, so its line
+ *  says only that, and is neither a result nor the lack of one. The check's words end each other
+ *  line. Whether a pass stands follows, from the same `pass_stands` and in the same words as a
+ *  recorded check's head line, so the gate reads both kinds alike, then the line of each head
+ *  (`subjectLines`), each with the pull-request body line Dispatch wrote for that head, which the
+ *  implementer copies into that pull request's body. A server that names no read at each head
+ *  gets the one body line of `ci` under the pass line instead, and so does no issue with no pull
+ *  request head (`no_head`), which has no body to write it in. Then the run's reading: its
+ *  conclusion, output and URL. The results derived at the other heads follow, in the order the API
+ *  serves them, as a recorded result prints (`resultLines`). In a read at a commit (`at`), `ci` is
+ *  the read at that commit, and the line is the result that read derived (`ci.result`), or that
+ *  read's reason for none: a result derived at another head is never the line's answer at that
+ *  commit. */
 function ciCheckLines(
   check: CheckBlock,
   ci: CheckCI,
@@ -445,9 +450,23 @@ function ciCheckLines(
   const pullRequestLine =
     perHead || ci.case === "no_head" ? [] : [`  Pull request line: ${ci.line}`];
   const heads = subjectLines(check);
+  if (ci.case === "target_not_selected") {
+    return [
+      `${checkHeading(check)}: not due at ${ci.commit}: the pull request's run did not select Bazel target ${ci.target}; the merge group's run decides it.`,
+      passStandsLine,
+      ...heads,
+      ...pullRequestLine,
+      ...recorded,
+    ];
+  }
+  const targetSource = ciTargetSource(check);
+  const target =
+    targetSource === undefined
+      ? undefined
+      : `Bazel target ${targetSource.words}${targetSource.jobUrl === undefined ? "" : `; ${targetSource.jobUrl}`}`;
   if (derived === undefined) {
     return [
-      `${checkHeading(check)}: no result: ${ci.detail} ${check.text}`,
+      `${checkHeading(check)}: no result: ${target === undefined ? "" : `${target}; `}${ci.detail} ${check.text}`,
       passStandsLine,
       ...heads,
       ...pullRequestLine,
@@ -455,8 +474,9 @@ function ciCheckLines(
     ];
   }
   const stands = commitStandsText(derived.commit_stands, undefined);
+  const source = target ?? `CI run ${ci.run}, ${ci.case}`;
   return [
-    `${checkHeading(check)}: ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (CI run ${ci.run}, ${ci.case}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
+    `${checkHeading(check)}: ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (${source}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
     passStandsLine,
     ...heads,
     ...pullRequestLine,

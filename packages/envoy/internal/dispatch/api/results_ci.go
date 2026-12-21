@@ -149,12 +149,14 @@ type ciRun struct {
 // at the heads of the issue's pull requests in that repository alone, compared without case
 // (R3): a head of another repository is no head of the check, and no check run is read there for
 // it. Its comparison reads the same scope from the check's `ci_repo` (ciRepoScope), so the heads
-// a check is read at are the heads its comparison names. Checks share one GitHub read
-// per repository and commit, and all those reads share one deadline. A failed GitHub read makes
-// that head unread, while a failed Dispatch database read returns an error. With snapshot, the
-// gate's evidence of the asked pull request, it reads no check run: it selects the same heads,
-// and answers each from the snapshot (ciSnapshotReads). The count it answers is the number of
-// heads it selected, each of which a read without snapshot lists once.
+// a check is read at are the heads its comparison names. Checks that name a CI job share one
+// GitHub read per repository and commit, and all those reads share one deadline. A failed GitHub
+// read makes that head unread, while a failed Dispatch database read returns an error. With
+// snapshot, the gate's evidence of the asked pull request, it reads no check run: it selects the
+// same heads, and answers each from the snapshot (ciSnapshotReads). A check that names a Bazel
+// target reads no check run, with or without a snapshot: it is derived at each of its heads from
+// the reports CI stored there (targetCheckCI). The count it answers is the number of heads it
+// selected for the checks that name a CI job, each of which a read without snapshot lists once.
 //
 // ciAt selects the top-level CI answer. Where Dispatch cannot order the merged heads in
 // scope, the check has no CI head and answers unread for read_failed. Where its scope holds no
@@ -170,7 +172,11 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	for index := range checks {
 		if validCICheck(checks[index], len(checks[index].Results) > 0) {
 			attributes := docs.CheckAttributesOfBlock(checks[index])
-			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: ciRepoScopeOf(attributes.CIRepo)})
+			name, target := attributes.CICheck, attributes.CITarget != ""
+			if target {
+				name = attributes.CITarget
+			}
+			proved = append(proved, provedCI{check: &checks[index], name: name, target: target, repo: attributes.CIRepo, scope: ciRepoScopeOf(attributes.CIRepo)})
 		}
 	}
 	if len(proved) == 0 {
@@ -212,6 +218,9 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		return nil, 0, nil
 	}
 	for _, p := range active {
+		if p.target {
+			continue
+		}
 		names[p.name] = struct{}{}
 		for _, head := range p.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
@@ -257,6 +266,17 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		atHead := make(map[ciHeadKey]*model.CheckCI, len(p.heads))
 		for _, head := range p.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+			if p.target {
+				answer, result, err := targetCheckCI(ctx, s.deps.Store.Pool, *p.check, head, words)
+				if err != nil {
+					return nil, 0, err
+				}
+				atHead[key] = answer
+				if result != nil {
+					p.check.Results = append(p.check.Results, *result)
+				}
+				continue
+			}
 			read := reads[headIndex[key]]
 			switch detail, unread := read.unread[p.name]; {
 			case read.skipped:
@@ -590,9 +610,10 @@ func newerResultFirst(a, b displaymodel.CheckResult) int {
 	return strings.Compare(b.ID, a.ID)
 }
 
-// provedCI is a check CI proves, name, the run its `ci_check` names, and repo, the repository its
-// `ci_repo` names or "" where it names none, each as the rules read it, trimmed
-// (docs.CheckAttributesOfBlock): the block as served keeps `ci_check` and `ci_repo` as written.
+// provedCI is a check CI proves, name, the run its `ci_check` names or the Bazel target its
+// `ci_target` names (target says which), and repo, the repository its `ci_repo` names or "" where
+// it names none, each as the rules read it (docs.CheckAttributesOfBlock): the block as served
+// keeps its selectors and `ci_repo` as written.
 // scope is repo's scope (ciRepoScopeOf), the key of the heads it is read at; repo, as the check
 // writes it, is what its `ci` names. heads are the heads the read selected for it, reason the
 // reason its comparison gave where its comparison selected them, and unordered whether Dispatch
@@ -600,6 +621,7 @@ func newerResultFirst(a, b displaymodel.CheckResult) int {
 type provedCI struct {
 	check     *displaymodel.CheckBlock
 	name      string
+	target    bool
 	repo      string
 	scope     string
 	heads     []delivery.NewestHead
@@ -866,12 +888,16 @@ func ciOKProvesNothingDetail(run *ciRun, at string) string {
 }
 
 // ciUnconcluded is the `ci` member of a check its run, the one named name, did not decide, for
-// the case given, at head, nil where Dispatch read no head.
+// the case given, at head, nil where Dispatch read no head. For a check that names a Bazel target,
+// name is the target, and the `ci` names it as Target and the line as that Bazel target.
 func ciUnconcluded(check displaymodel.CheckBlock, name string, head *delivery.NewestHead, state, ciCase, detail string, words lineWords) *model.CheckCI {
-	ci := &model.CheckCI{
-		Run: name, State: state, Case: ciCase, Detail: detail,
-		Line: fmt.Sprintf("- Check %s (%s): %s has no result (%s)", check.BlockID, check.When, ciRunOfLine(name, words), ciCase),
+	ci := &model.CheckCI{Run: name, State: state, Case: ciCase, Detail: detail}
+	subject := ciRunOfLine(name, words)
+	if attributes := docs.CheckAttributesOfBlock(check); attributes.CITarget != "" {
+		ci.Target, ci.Test = attributes.CITarget, attributes.CITest
+		subject = ciTargetOfLine("Bazel target "+attributes.CITarget, words)
 	}
+	ci.Line = fmt.Sprintf("- Check %s (%s): %s has no result (%s)", check.BlockID, check.When, subject, ciCase)
 	if head != nil {
 		ci.Commit, ci.Repo = head.HeadSHA, head.Repo
 	}

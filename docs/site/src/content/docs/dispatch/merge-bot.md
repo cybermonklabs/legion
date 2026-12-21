@@ -209,10 +209,18 @@ a head commit that also heads a pull request of the issue in another repository,
 snapshot holds no view; and a snapshot read at another head. Each leaves the pull request out with
 `issue_results_not_passed`, unless the ordinary read below decides the check.
 
+A `before_merge` check that names a Bazel target (`ci_target`) reads no check run and no snapshot:
+the read derives it at the head from the target and selection reports CI stored for that commit
+([Checks a Bazel target proves](/legion/dispatch/server/bazel-target-checks/)).
+A target the pull request's run did not select is not due at the head, so it holds nothing back
+there; a target it selected with no report, and one no selection report names, fail the check.
+Such a check adds no head to `ci_heads` below.
+
 Where a check of the issue names branches, the bot also makes the ordinary read, which names no
-commit and reads check runs from GitHub as the results routes do. Where that read holds the asked
-pull request as a subject of a check CI proves, the answer it read from GitHub decides that check,
-not the snapshot. The routes, `?at=` included, read check runs from GitHub.
+commit and reads a CI job's check runs from GitHub, and a Bazel target's stored reports, as the
+results routes do. Where that read holds the asked pull request as a subject of a check CI proves,
+the answer it read decides that check, not the snapshot. The routes, `?at=` included, read a CI
+job's check runs from GitHub.
 
 Each step that read results for the window's judgements logs
 `dispatch: merge bot: read the issues' results` with `reads`, `failed`, `ci_reads`, `ci_heads` and

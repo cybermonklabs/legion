@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks` and the merge bot's gate
+  derive a check that names `ci_target` at each pull request head from the target and selection
+  reports CI stored at that commit, and read no check run for it. Its `ci` names the target, the
+  case and the deciding job, and its case is `target_pass`, `target_fail`, `target_no_result` or
+  `target_not_selected`. A target the pull request's run did not select reads `not_selected`: not
+  due at that head, so its `pass_stands` is yes there, and the merge group's run decides it.
+time: 2026-12-20T16:56:16Z
+custom:
+  Issue: pr11212

@@ -342,9 +342,10 @@ func isVersionedSeed(ctx context.Context) bool {
 // that writes reads it: a block lacking an id, or repeating one, which the stamp gives a new one
 // (pmdoc.BlockIDRepairCount, applyStamp; the parse gives every block of a written tree an id, so
 // none should); any ask block, with an id or without, which the reconciliation indexes, repairs
-// or flags (reconcileAskBlocks); and any check block carrying `ci_check`, which it holds to the
-// four rules (reconcileCICheckBlocks), though the seed's own refusal has held it to them already
-// (refuseCICheckBlocks). Valid ordinary repository scope has already passed the seed's
+// or flags (reconcileAskBlocks); and any check block CI proves, by `ci_check` or `ci_target`,
+// which it holds to the rules of a check CI proves (reconcileCICheckBlocks), though the seed's own
+// refusal has held it to them already (refuseCICheckBlocks). Valid ordinary repository scope has
+// already passed the seed's
 // validation (refuseCICheckText) and owes no extra repair. The rest of a settlement writes
 // nothing for such a seed: the version is the caller's, at the seed's head, so no content follows
 // it (contentChangedSinceVersion); the parse took out every anchor mark (asUploaded), so the sweep

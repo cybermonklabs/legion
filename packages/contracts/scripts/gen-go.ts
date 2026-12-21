@@ -14,6 +14,8 @@ import {
   BROKER_REQUEST_REASON_MAX,
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
+  CHECK_CI_CASES_TARGET_ENDED,
+  CHECK_CI_CASES_TARGET_NOT_ENDED,
   CHECK_STATES_UNSETTLED,
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DEFAULT_ISSUE_PAGE_LIMIT,
@@ -845,6 +847,20 @@ const CheckCICaseJobRecorded = ${JSON.stringify(checkCICaseJobRecorded)}
 
 var CheckCICasesNotEnded = []string{
 ${CHECK_CI_CASES_NOT_ENDED.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
+}
+
+// CheckCICasesTargetEnded are the cases a check.state_changed of a check CI proves through a Bazel
+// target may name in ci_case where its job ended at the head: CI's reports of the target there
+// passed or failed. CheckCICasesTargetNotEnded are the cases where it has not: CI has reported no
+// result of the target there, or the pull request's run did not select it. Generated from
+// CHECK_CI_CASES_TARGET_ENDED and CHECK_CI_CASES_TARGET_NOT_ENDED in packages/contracts;
+// github.com/sjawhar/envoy/cicase says which list a case is of.
+var CheckCICasesTargetEnded = []string{
+${CHECK_CI_CASES_TARGET_ENDED.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
+}
+
+var CheckCICasesTargetNotEnded = []string{
+${CHECK_CI_CASES_TARGET_NOT_ENDED.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
 }
 
 // DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the

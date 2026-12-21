@@ -10,7 +10,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Read: declaredRead("GET /api/v1/issues/{key}/results"),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
-			"where the block names none), serves (the references of the statements its " +
+			"where the block names none; ci_target, the Bazel test target whose CI reports prove the check, ci_test, one " +
+			"reported case of it, and ci_config, the set of --config names whose result counts, each served as written and " +
+			"absent where the block names none, a blank ci_config absent too), serves (the references of the statements its " +
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
 			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
@@ -108,7 +110,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"an issue with no Verification document answers no checks. A caller that sent " +
 			"Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, " +
 			"links and references kept, and each result's observed_tree, the tree its observed text is shown as. " +
-			"404 ISSUE_NOT_FOUND.",
+			"404 ISSUE_NOT_FOUND.\n\n" +
+			ciTargetResultsDescription,
 		Handler:  s.listIssueChecksV2,
 		Resource: "checks", Kind: kindCollection,
 		Query:    issueChecksV2Query{},

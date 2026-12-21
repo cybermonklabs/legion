@@ -335,6 +335,13 @@ or of a check added at a head that already holds states is not quiet, and neithe
 state that changes after that start. The stream keeps every one, so a reader that follows each
 issue's check states, such as the Legion daemon, reads them there.
 
+The event's `ci_case` is the case of a check CI proves, and empty for any other check. For a check
+that names a Bazel target (`ci_target`), it is `target_pass` or `target_fail` where CI's reports of
+the target at the head passed or failed, `target_no_result` where they give no result, and
+`target_not_selected` where the pull request's run did not select the target: that state is `yes`
+with no result, since the target is not due at that head
+([Checks a Bazel target proves](/legion/dispatch/server/bazel-target-checks/)).
+
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,
 `ask.follower_removed`, `ask.rewriting` and `ask.rewrite_failed`) carries `scope_artifact_id`: the

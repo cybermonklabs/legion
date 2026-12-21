@@ -859,8 +859,8 @@ const PLAN_TASK_WRITE_RULES =
 /** Which check CI proves, written once for the two tools that record and read results, each
  *  ending it with its own punctuation. */
 const CHECK_PROVED_BY_CI =
-  "A check whose ci_check names a CI check run other than merge-bot or merge-window, and that holds " +
-  "no recorded result, is proved by CI";
+  "A check whose ci_check names a CI check run other than merge-bot or merge-window, or whose " +
+  "ci_target names a Bazel test target, and that holds no recorded result, is proved by CI";
 
 /**
  * The `images` argument of the three tools that write text a person reads: local picture files,
@@ -2982,8 +2982,9 @@ export const dispatchToolSpecs = [
       "409 CHECK_AMBIGUOUS names both documents. An id no Verification document of the issue " +
       "or of an issue above it holds is 400 UNKNOWN_CHECK. " +
       `${CHECK_PROVED_BY_CI}. ` +
-      "Dispatch reads its result from that run, so a record for it is 409 " +
-      "CHECK_PROVED_BY_CI from every role, which names the check and the run. " +
+      "Dispatch reads its result from that run, or from CI's reports of that target, so a record " +
+      "for it is 409 CHECK_PROVED_BY_CI from every role, which names the check and the run or " +
+      "the target. " +
       "A pass that counts a failed, a skipped or an excluded case contradicts itself, and is " +
       "400 RESULT_CONTRADICTS. " +
       "Dispatch asks GitHub whether the repository of the check's issue holds the commit. If " +
@@ -3284,7 +3285,12 @@ export const dispatchToolSpecs = [
       "no role records its result. Dispatch reads GitHub at the heads where the check's pass " +
       "must stand, each in that pull request's own repository, and derives one result from the " +
       "run that its ci_check names at each head it reads. It reads none for a check that is not " +
-      "yet due. Where the issue has no open or merged pull request in a check's ci_repo, that " +
+      "yet due. A check that names ci_target reads the reports CI stored of that Bazel target at " +
+      "each head in place of a run, and names `Bazel target <label>` and its evidence where a job " +
+      "check names `CI run <name>, <conclusion>`; a target the pull request's run did not select " +
+      "is not due at that head, so its line and that head's line print `not due` and name the " +
+      "target, and the merge group's run decides it. Where the issue has no open or merged pull " +
+      "request in a check's ci_repo, that " +
       "check reads no_head. The derived result at the open pull request of the highest " +
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +

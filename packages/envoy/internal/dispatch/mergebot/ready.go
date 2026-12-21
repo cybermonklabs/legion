@@ -32,10 +32,12 @@ const LegionVerificationCheck = "Legion verification"
 // out for them (Ready). The gate's answer still fails them, as the results route does.
 // A pull request with no Dispatch issue has Read true, AcceptanceRequired false and no failing
 // check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
-// CIHeads is the number of heads the read selected for the issue's checks CI proves, 0 where it
-// has none: a read that listed GitHub's check runs listed each of them once, and the gate's read
-// at a head lists none, so the bot's log line counts the listing the snapshot spared. A read that
-// fails after its read at the head answers them alone with its error. No readiness rule reads it.
+// CIHeads is the number of heads the read selected for the issue's checks that name a CI job, 0
+// where it has none: a check that names a Bazel target reads the reports CI stored at a head and
+// adds no head. A read that listed GitHub's check runs listed each of those heads once, and the
+// gate's read at a head lists none, so the bot's log line counts the listing the snapshot spared.
+// A read that fails after its read at the head answers them alone with its error. No readiness
+// rule reads it.
 // DesignGateNotOpen is the stage- and land-mode design gate read before those results
 // (Bot.readIssue): set, it leaves the results unread. A gate read that fails does not set it:
 // readIssue answers the read's error instead.

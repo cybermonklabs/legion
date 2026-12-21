@@ -1,4 +1,6 @@
 import {
+  type CITargetSource,
+  ciTargetSource,
   derivedResult,
   mergedPullRequestsWords,
   passFromWords,
@@ -12,10 +14,13 @@ import { issueResultsQuery } from "../../api/queries";
 import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
+import { safeExternalHref } from "../../lib/external-href";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   card,
   dangerText,
+  linkHoverText,
+  linkText,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -24,8 +29,10 @@ import {
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import {
   NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  NOT_DUE_LABEL,
   NOT_YET_DUE_LABEL,
   NOT_YET_DUE_REASON,
+  notDueAtEveryHead,
   resultRoleWords,
 } from "../issue-page/check-facts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
@@ -127,6 +134,37 @@ function Fact({
  *  issue that recorded it; one that names nothing shows as the text it is. */
 function Screenshot({ reference }: { reference: string }): ReactNode {
   return <ReferenceLink reference={reference} testId="verification-result-screenshot" />;
+}
+
+/** A CI fact's words: a job check's run, or a target check's words (`ciTargetSource`), then the
+ *  deciding job's page. CI's report names that page, so it is a link only where it is an http or
+ *  https address (`safeExternalHref`), and its text otherwise. */
+function CIFactWords({
+  target,
+  run,
+}: {
+  target: CITargetSource | undefined;
+  run: string;
+}): ReactNode {
+  if (target === undefined) return run;
+  if (target.jobUrl === undefined) return target.words;
+  const href = safeExternalHref(target.jobUrl);
+  return (
+    <>
+      {target.words}
+      {"; "}
+      {href === null ? (
+        target.jobUrl
+      ) : (
+        <a
+          className={`underline [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+          href={href}
+        >
+          {target.jobUrl}
+        </a>
+      )}
+    </>
+  );
 }
 
 /** What one basis is, in words: the commit a reader named in the request, the head of a pull
@@ -361,15 +399,20 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
  *  results` name them from: each role, then a session with no role of the issue where the server
  *  says the pass of one stands, `passFromWords`), then its words; when the line is too narrow
  *  the words move under the standing whole and wrap inside themselves. Its facts follow as a list
- *  of names and values, then its results. */
+ *  of names and values, then its results. A Bazel target the pull request's run did not select is
+ *  not due at that head: where the server answers yes only for that reason at each head it read,
+ *  the standing says so in the muted tone and never that a pass stands (`notDueAtEveryHead`). */
 function Check({ check }: { check: CheckBlock }): ReactNode {
   const stands = check.pass_stands.answer;
   const [label, tone] =
     check.pass_stands.reason === "not_yet_due"
       ? [NOT_YET_DUE_LABEL, textMutedOnSurfaceMuted]
-      : [PASS_STANDS_LABELS[stands], PASS_STANDS_TEXT[stands]];
+      : notDueAtEveryHead(check)
+        ? [NOT_DUE_LABEL, textMutedOnSurfaceMuted]
+        : [PASS_STANDS_LABELS[stands], PASS_STANDS_TEXT[stands]];
   const from = passFromWords(check.pass_stands);
   const results = check.results ?? [];
+  const target = ciTargetSource(check);
   return (
     <li
       className={`space-y-3 rounded-lg p-3 ${card}`}
@@ -415,8 +458,11 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
           {check.run}
         </Fact>
         {check.ci === undefined ? null : (
-          <Fact label="CI check" testId="verification-check-ci">
-            {check.ci.run}
+          <Fact
+            label={target === undefined ? "CI check" : "Bazel target"}
+            testId="verification-check-ci"
+          >
+            <CIFactWords target={target} run={check.ci.run} />
           </Fact>
         )}
         <Fact label="Negative control" testId="verification-check-negative-control">
@@ -450,7 +496,10 @@ function CheckResults({
 }): ReactNode {
   const unproved =
     check.ci === undefined || derivedResult(check.ci, results) !== undefined ? null : (
-      <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-ci-unproved">
+      <p
+        className={`text-sm [overflow-wrap:anywhere] ${textMutedOnSurface}`}
+        data-testid="verification-check-ci-unproved"
+      >
         {check.ci.detail}
       </p>
     );

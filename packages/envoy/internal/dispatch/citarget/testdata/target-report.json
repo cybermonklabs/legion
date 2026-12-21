@@ -1,0 +1,33 @@
+{
+  "commit": "fec63b02f49734b0fcf9d820b8faf4bacf0c2cd3",
+  "unit": "envoy-client",
+  "configuration": "ci",
+  "invocation": "recorded-envoy-client",
+  "records": [
+    {
+      "id": {
+        "label": "//.github/ci/jobs:envoy-client_steps",
+        "run": 1,
+        "shard": 1,
+        "attempt": 1,
+        "configuration": {
+          "id": "4eaa73f6e7b318fc98bbb6ca2bd74335b9f884e90d344cc29372f776aef348c1"
+        }
+      },
+      "status": "PASSED",
+      "execution": "executed",
+      "tags": [],
+      "cases": []
+    }
+  ],
+  "summaries": [
+    {
+      "label": "//.github/ci/jobs:envoy-client_steps",
+      "configuration": "4eaa73f6e7b318fc98bbb6ca2bd74335b9f884e90d344cc29372f776aef348c1",
+      "status": "PASSED",
+      "runs": 1,
+      "shards": 1,
+      "total": 1
+    }
+  ]
+}

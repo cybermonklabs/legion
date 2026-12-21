@@ -1,4 +1,4 @@
-import { derivedResult } from "@legion/contracts";
+import { ciTargetSource, derivedResult } from "@legion/contracts";
 
 import type { CheckBlock, CheckResult } from "../../api/types";
 import { resultRoleWords } from "./check-facts";
@@ -21,9 +21,10 @@ import { speaksForTheCheckNow } from "./statement-rules";
  *
  * - **A check draws all four of its attributes, blank or not.** That a check names no negative
  *   control is itself what a reader came to see, so the fact keeps its name with no value. A
- *   check CI proves also names the CI run that proves it, and, where the read of that run the
- *   check's `ci` names derived no result, the server's sentence saying why (`ci`, which the
- *   server gives no other check).
+ *   check CI proves also names the CI run that proves it, or, for a Bazel target, the target with
+ *   its selectors and the job that reported it, and, where the read the check's `ci` names
+ *   derived no result, the server's sentence saying why (`ci`, which the server gives no other
+ *   check).
  * - **A result draws only what it recorded.** `Failed 0`, `Skipped 0` and `Excluded 0` took
  *   three rows under every pass on the old tab, so a count is drawn when it counts something,
  *   and a commit Dispatch could not place is drawn not at all.
@@ -38,12 +39,13 @@ import { speaksForTheCheckNow } from "./statement-rules";
  */
 
 /** The four attributes of a check, in the order its body draws them, with the CI run that proves
- *  it after its own `run` where the server reads one. The check's `ci` is the read of that run at
- *  one head, and the result that read derived is the one `ci.result` names (`derivedResult`),
- *  drawn as a recorded one is, under the check. Where that read derived none, the body says why in
- *  the server's own words (`ci.detail`), whatever other result the check holds, such as one
- *  derived at another head. A block that carries `ci_check` and holds a recorded result is no
- *  check CI proves, and the server gives it no `ci`: it reads as the ordinary check it is. */
+ *  it, or its Bazel target (`ciTargetSource`), after its own `run` where the server reads one.
+ *  The check's `ci` is the read of that run or target at one head, and the result that read
+ *  derived is the one `ci.result` names (`derivedResult`), drawn as a recorded one is, under the
+ *  check. Where that read derived none, the body says why in the server's own words
+ *  (`ci.detail`), whatever other result the check holds, such as one derived at another head. A
+ *  block that carries `ci_check` and holds a recorded result is no check CI proves, and the server
+ *  gives it no `ci`: it reads as the ordinary check it is. */
 export function checkFacts(check: CheckBlock): NodeFact[] {
   const when: Readonly<Record<string, string>> = CHECK_WHEN_WORDS;
   const facts: NodeFact[] = [
@@ -59,7 +61,16 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
     facts.push({ draw: "word", name: "compared_nothing", value: STATE_LINES[reason] });
   }
   if (check.ci !== undefined) {
-    facts.push({ draw: "text", name: "ci_check", value: check.ci.run });
+    const target = ciTargetSource(check);
+    facts.push(
+      target === undefined
+        ? { draw: "text", name: "ci_check", value: check.ci.run }
+        : {
+            draw: "text",
+            name: "ci_target",
+            value: target.jobUrl === undefined ? target.words : `${target.words}; ${target.jobUrl}`,
+          }
+    );
     if (derivedResult(check.ci, check.results ?? []) === undefined) {
       facts.push({ draw: "text", name: "ci_unproved", value: check.ci.detail });
     }

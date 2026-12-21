@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `dispatch results --issue` names a check a Bazel target proves by its target: its derived result
+  reads `(Bazel target <label>[ case "<test>"][; configuration <config>][; <execution
+  kinds>][; job <name>][; <job URL>])` where it read `(CI run <run>, <case>)`, and a check with no
+  result names `Bazel target <words>; ` before the reason. A target the pull request's run did not
+  select prints `- <id> (<when>): not due at <commit>: the pull request's run did not select Bazel
+  target <label>; the merge group's run decides it.`, and its head's line says `not due` in the
+  same words, where the check read as a check with no result and the head as `yes.`.
+time: 2026-12-20T19:37:40Z
+custom:
+  Issue: pr11212

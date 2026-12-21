@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cireports",
+    srcs = [
+        "appends.go",
+        "cireports.go",
+        "reads.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/cireports",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/citarget",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "cireports_test",
+    srcs = [
+        "appends_test.go",
+        "helpers_test.go",
+        "main_test.go",
+        "reads_test.go",
+    ],
+    embed = [":cireports"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/citarget",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
