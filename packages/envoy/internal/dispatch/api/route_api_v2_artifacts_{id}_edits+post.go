@@ -23,11 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, " +
 			"or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block " +
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
-			routeDescriptionNumbers.Sprintf("A live document keeps the items its earlier versions deleted, so an edit can leave a "+
-				"live state past the %d items ygo decodes in one update even with small text. When no process may hold the "+
-				"document's room, Dispatch then replaces the stored history with a single update, keeps saved versions, block "+
-				"IDs, anchors and margin records, and applies the edit. When a process may hold it, the edit is 413 "+
-				"REQUEST_TOO_LARGE with the cause and the next step, and writes nothing.", docs.MaxUpdateItems()),
+			editDecodeCapDescription + ": 413 REQUEST_TOO_LARGE, and it writes nothing.",
 		Handler:  s.editArtifactV2,
 		Resource: "edits", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: editArtifactInput{}},
@@ -59,3 +55,11 @@ var _ = declareRow(func(s *server) routeRow {
 		),
 	}
 })
+
+// editDecodeCapDescription is what both versions of the edits route say of an edit past the decode
+// cap, up to the code each version refuses it with.
+var editDecodeCapDescription = routeDescriptionNumbers.Sprintf("A live document keeps the items its earlier versions "+
+	"deleted, so an edit can leave a live state past the %d items ygo decodes in one update even with small text. When "+
+	"no process may hold the document's room, Dispatch then replaces the stored history with a single update, keeps "+
+	"saved versions, block IDs, anchors and margin records, and applies the edit. When a process may hold the room, or "+
+	"another rebuild of the document runs, the edit is refused with the cause and the next step", docs.MaxUpdateItems())
