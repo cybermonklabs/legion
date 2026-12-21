@@ -2341,7 +2341,7 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 	state := onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now()))
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -2364,6 +2364,7 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 
 	var first store.Interest
 	var interestRevision, sessionRevision uint64
+	seenAdmissions := make(map[string]bool)
 	for call := range calls {
 		recorder := httptest.NewRecorder()
 		subscribeHandler(state, "test-machine", logging.NewWithWriter("test", io.Discard)).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(`{
@@ -2380,6 +2381,23 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 		if err := json.Unmarshal(recorder.Body.Bytes(), &got); err != nil {
 			t.Fatalf("decode subscribe %d: %v", call, err)
 		}
+		stored, err := sessionRows.Get("ses_steady")
+		if err != nil {
+			t.Fatalf("read the admitted registration: %v", err)
+		}
+		var admitted struct {
+			Token string `json:"admission_token"`
+		}
+		if err := json.Unmarshal(stored.Value(), &admitted); err != nil {
+			t.Fatalf("decode the admitted registration: %v", err)
+		}
+		if len(admitted.Token) != 32 || strings.Trim(admitted.Token, "0123456789abcdef") != "" {
+			t.Fatal("an admitted registration must store a random 128-bit lower-hex activity token")
+		}
+		if seenAdmissions[admitted.Token] {
+			t.Fatal("a heartbeat reused an earlier admission's activity token")
+		}
+		seenAdmissions[admitted.Token] = true
 		if call == 0 {
 			first, interestRevision, sessionRevision = got, revision(interests), revision(sessionRows)
 			continue
@@ -2857,6 +2875,44 @@ func TestSessionsHandlerReportsHostWithFallbackToMachineID(t *testing.T) {
 	}
 	if byID["ses_legacy"] != "example-listener" {
 		t.Fatalf("host for ses_legacy = %q, want the machine_id fallback", byID["ses_legacy"])
+	}
+}
+
+// GET /v1/sessions answers the machine label a session's registration named, beside its host and
+// the listener that routes it, and leaves the key out for a session that named none, so a reader
+// takes an absent label for "list it under its host".
+func TestSessionsHandlerReportsTheMachineLabelWhereARegistrationNamedOne(t *testing.T) {
+	t.Parallel()
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	if err := sessions.Put("ses_pod", session.SessionEntry{SelfSubscribed: true, MachineID: "example-listener", Host: "example-pod-a", MachineLabel: "example-devpods"}); err != nil {
+		t.Fatalf("put labelled session: %v", err)
+	}
+	if err := sessions.Put("ses_box", session.SessionEntry{SelfSubscribed: true, MachineID: "example-hub", Host: "example-box"}); err != nil {
+		t.Fatalf("put unlabelled session: %v", err)
+	}
+
+	recorder := httptest.NewRecorder()
+	sessionsHandler(registry, sessions, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
+	}
+	var response []map[string]any
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
+		t.Fatalf("decode sessions response: %v", err)
+	}
+	byID := make(map[string]map[string]any, len(response))
+	for _, row := range response {
+		byID[row["session_id"].(string)] = row
+	}
+	if pod := byID["ses_pod"]; pod["machine_label"] != "example-devpods" || pod["host"] != "example-pod-a" || pod["machine_id"] != "example-listener" {
+		t.Fatalf("labelled row = %v, want machine_label example-devpods beside host example-pod-a and machine_id example-listener", pod)
+	}
+	box, listed := byID["ses_box"]
+	if !listed {
+		t.Fatalf("rows = %v, want the unlabelled session ses_box listed", response)
+	}
+	if label, named := box["machine_label"]; named {
+		t.Fatalf("unlabelled row carries machine_label %v, want the key left out", label)
 	}
 }
 
@@ -3922,9 +3978,9 @@ func TestRegisterV1Routes_UnknownRouteReturnsJSONError(t *testing.T) {
 // cannot tell whether the message landed. Its retry under the same idempotency key is a
 // JetStream duplicate, which the stream stores no second time; the answer has to say so, or
 // Dispatch records the retry as an ordinary send and the attempt history claims a delivery that
-// never happened. A send under a key its caller chose is stored under its own event_id and topic
-// (bus.envelopeMsgID), and each send gets a new event_id, so its repeat is a new copy and never a
-// duplicate; a key minted once for its message names the MsgId itself, so its repeat can be one.
+// never happened. A send that names its idempotency_key is stored under the message id of its
+// dedupe key whatever the key's form (bus.PublishAckByKeyWithinKeptFor), so its repeat is a
+// duplicate: a key its caller chose, and a key minted once for its message alike.
 // Each send names the key-taken answer as one it reads, as Dispatch's client does: a Dispatch copy
 // names no session, so its repeat is answered with the copy's ids alone (requestSender.answer),
 // whose event_id is the first send's. Dispatch's sends are made from its own verified principal,
@@ -3984,12 +4040,15 @@ func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 		t.Fatalf("a different idempotency key must not answer duplicate: %+v", fresh)
 	}
 
-	// An agent-sourced send under a key its caller chose is stored under its own event_id and
-	// topic, and each send gets a new event_id, so the stream cannot recognise a repeat.
+	// An agent-sourced send under a key its caller chose is stored under the message id of its
+	// dedupe key, so the stream recognises a repeat as it does a minted key's.
 	const agentSend = `{"target_session":"ses_target","source":"agent","message":"ship it","idempotency_key":"agent-dup:steer"}`
-	send(t, agentSend)
-	if repeated := send(t, agentSend); repeated.Duplicate {
-		t.Fatalf("an agent-sourced send under its caller's own key cannot be a duplicate: %+v", repeated)
+	agentFirst := send(t, agentSend)
+	if agentFirst.Duplicate {
+		t.Fatalf("the first agent-sourced send under its caller's own key reported a duplicate; the stream held nothing")
+	}
+	if repeated := send(t, agentSend); !repeated.Duplicate || repeated.EventID != agentFirst.EventID {
+		t.Fatalf("a repeat of an agent-sourced send under its caller's own key must answer duplicate with the first send's event %s: %+v", agentFirst.EventID, repeated)
 	}
 
 	// The shared transport mints a UUID idempotency key once per message and re-sends under it only

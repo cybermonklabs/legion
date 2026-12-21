@@ -52,6 +52,7 @@ import {
 } from "./issues";
 import { mergeBotShadowCommand } from "./merge-bot-shadow";
 import { mergeBotStagingCommand } from "./merge-bot-staging";
+import { nextIssueCommand } from "./next-issue";
 import { plansCommand } from "./plans";
 import { prioritiesCommand } from "./priorities";
 import {
@@ -191,7 +192,8 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_claim: acting(claimCommand),
   dispatch_issues: acting(issuesCommand),
   dispatch_related: acting(relatedCommand),
-  dispatch_delivery_rank: acting(deliveryRankCommand),
+  dispatch_next_issue: acting(nextIssueCommand),
+  dispatch_delivery_rank: onSession(deliveryRankCommand),
   dispatch_search: { ...reading(searchCommand), hostless: "any session" },
   dispatch_project: acting(projectCommand),
   dispatch_projects: acting(projectsCommand),

@@ -15,9 +15,10 @@
 --                                    stored before this migration.
 --
 -- No stored row can fail a statement here: both columns are nullable with no default, so each
--- statement writes the catalog alone, and the census answers 0. The release before this migration
+-- statement writes the catalog alone. The release before this migration
 -- names pull_request_texts in none of its statements. Rolling back past this migration is an image
 -- rollback alone.
+-- replaces: 20261130131134_pull_request_texts_repository_ids.up.sql sha256:e55e621af83795095241382e571cce513d2f66c80de66bbb8702db842ac9897a
 alter table pull_request_texts
   add column head_repo_id bigint,
   add column base_repo_id bigint;

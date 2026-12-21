@@ -12,8 +12,7 @@ const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
 // SLOW(>=2s): one document editor, a comment anchored to a block, a reword and a deletion -
 // every one a real live write.
-// @pr: The live document: a block-anchored comment stays with its block through a reword and a deletion.
-test("a block-anchored comment remains with its block through a reword and quote deletion @pr", async ({
+test("a block-anchored comment remains with its block through a reword and quote deletion", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

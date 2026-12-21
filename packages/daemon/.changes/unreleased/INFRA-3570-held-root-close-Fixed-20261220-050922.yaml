@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+    A root architect can close a root held before any of its work ran. `close_root` refused every
+    held root `409 CLOSE_AFTER_PHASE_STARTED`, and the daemon sets back a session's `done` on a
+    running root, so a root held from implementing for a task its owner stopped before its
+    implementer's first turn, whose person decided to end it, could be ended only by a person's own
+    status write. It now closes such a root as it closes one that started no phase, posting "Closed by
+    its architect before its work ran" with the reason, writing `done` and lingering the tree, where
+    no claim of the root but its architect's ever began a turn, the record holds no open pull request
+    of it, and GitHub shows no branch of its plan holding a commit its default branch lacks and no
+    open pull request on one. Every other held root is refused as before, with words naming the
+    worker that began a turn, the commits or the open pull request, and so is one with a branch
+    GitHub holds but cannot compare with the default branch (a missing base, or no common ancestor).
+    The route judges what the record alone refuses first, then reads the branches before it writes
+    anything; where GitHub does not answer it answers `502 CLOSE_BRANCHES_UNREAD`, and where the
+    root came to be held, or its plan gained a branch, after that read `409 CLOSE_BRANCHES_UNREAD`,
+    each changing nothing (daemon API contract entry `20261220050634`).
+time: 2026-12-20T05:09:22Z
+custom:
+    Issue: INFRA-3570

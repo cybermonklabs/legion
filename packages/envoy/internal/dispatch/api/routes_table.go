@@ -85,6 +85,8 @@ const (
 	// ask access.CredentialCovers once they have read that project. Each answers a private project
 	// that the credential does not name, and a project that does not exist, with one answer at that
 	// one step: createIssueFrom 404 NOT_FOUND, and createGoingRequestFrom 404 PROJECT_NOT_FOUND.
+	// The delivery rank of issues of any projects (POST /api/v1/delivery-rank) is a read whose
+	// body names those issues, so there is no path object to resolve.
 	// withinProjectScope passes the row through by this class rather than by a name it compares.
 	scopeProjectInBody writeScope = "project-in-body"
 	// scopeNoWrite is a row that writes nothing and reads no row: its answer is computed from
@@ -210,7 +212,7 @@ var (
 
 // routeDecl is one route as the file that declares it states it. Every route of this package is a
 // file of its own, route_<path>+<method>.go (internal/dispatch/routefile says how a pattern is
-// written into the name, and TestEachRouteIsDeclaredInTheFileItsNameNames holds each file to it),
+// written into the name, and the code-rule analyzer routefiles holds each file to it),
 // and that file holds one declaration, `var _ = declareRoute(routeDecl{...})` for /api/v1 or
 // `var _ = declareRow(func(s *server) routeRow { ... })` for /api/v2 (for both, in the row
 // files of the INFRA-979 tree, OfINFRA979), whose fields are every fact Dispatch knows of the
@@ -372,6 +374,13 @@ type routeDecl struct {
 	// ApproveApprovalAsks is, on the answer of an ask, that an approve-only token may answer an
 	// approval request alone, on both versions (gateApproveOnlyAskAnswer).
 	ApproveApprovalAsks bool
+
+	// Delegation admits one text answer operation on this route and its Successor.
+	// DelegationState holds a successor with several states to the one this operation names.
+	Delegation      delegationWrite
+	DelegationState string
+	// DelegationRead admits a pure computation read, not a command or credential lookup.
+	DelegationRead bool
 
 	// Shape is what the route takes and answers, in the Go types the OpenAPI document is
 	// reflected out of (routeShape, routes_shapes.go). Every route states one, which
@@ -738,6 +747,9 @@ func (s *server) routes() []apiRoute {
 	// (approve_policy.go).
 	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
 		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
+	}
+	if faults := applyDelegationPolicy(routes, declared); len(faults) > 0 {
+		panic("api: the route table's delegation list is an invalid mapping: " + strings.Join(faults, "; "))
 	}
 	return routes
 }
