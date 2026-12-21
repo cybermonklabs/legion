@@ -2,6 +2,7 @@ package mergestate
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -72,5 +73,33 @@ func TestARepeatedBaseOrClosingDeliveryOwesNoSecondRead(t *testing.T) {
 	after, _ := readRecord(t, b, testPR)
 	if !after.Closed || after.OwedSeq != before.OwedSeq {
 		t.Fatalf("the closing delivery told again left the record closed %t owing %d reads, want closed owing %d", after.Closed, after.OwedSeq, before.OwedSeq)
+	}
+}
+
+// A record keeps the GUIDs of its last triggerMemory deliveries: past that, it forgets the oldest,
+// whose repeat owes one read again, while a repeat of a later one owes none.
+func TestARecordKeepsTheGUIDsOfItsLastTriggers(t *testing.T) {
+	l, b, _ := newTestListener(staticSubscribers{testPR: {"s1"}})
+	body := pullRequestBody("synchronize", "open", "main")
+	observe := func(delivery string) Record {
+		t.Helper()
+		if err := l.Observe(context.Background(), delivery, "pull_request", body); err != nil {
+			t.Fatalf("delivery %s: %v", delivery, err)
+		}
+		r, _ := readRecord(t, b, testPR)
+		return r
+	}
+	var r Record
+	for i := range triggerMemory + 1 {
+		r = observe(fmt.Sprintf("guid-%03d", i))
+	}
+	if len(r.Triggers) != triggerMemory || r.Triggers[0] != "guid-001" {
+		t.Fatalf("the record holds %d GUIDs from %v, want the last %d from guid-001", len(r.Triggers), r.Triggers[:min(1, len(r.Triggers))], triggerMemory)
+	}
+	if again := observe("guid-001"); again.OwedSeq != r.OwedSeq {
+		t.Fatalf("a repeat of a kept GUID owes %d reads, want %d", again.OwedSeq, r.OwedSeq)
+	}
+	if again := observe("guid-000"); again.OwedSeq != r.OwedSeq+1 {
+		t.Fatalf("a repeat of the forgotten GUID owes %d reads, want one more than %d", again.OwedSeq, r.OwedSeq)
 	}
 }

@@ -41,6 +41,7 @@ go_test(
         "canonical_replay_test.go",
         "claim_clock_replay_test.go",
         "closed_identity_review_test.go",
+        "delivery_repeat_test.go",
         "delivery_review_test.go",
         "interest_review_test.go",
         "mergestate_test.go",

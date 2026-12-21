@@ -133,6 +133,35 @@ type Record struct {
 	Closed   bool  `json:"closed,omitempty"`
 	ClosedAt int64 `json:"closed_at,omitempty"`
 	Merged   bool  `json:"merged,omitempty"`
+	// Triggers are GitHub's delivery GUIDs of the last triggerMemory deliveries that owed the record
+	// a read, oldest first (Record.trigger): GitHub sends a redelivery under the delivery's own GUID,
+	// and the webhook listener tells the merge state of it as of the first, so a repeat owes no
+	// second read. They outlive a read's reset of a closed record (Apply).
+	Triggers []string `json:"triggers,omitempty"`
+}
+
+// triggerMemory is how many delivery GUIDs a record keeps (Record.Triggers). The repeat the
+// redelivery sweep sends, of a delivery a person redelivered before a sweep decided its failure,
+// comes about one sweep interval after the delivery it repeats, and a record takes far fewer
+// pushes, closes and base pushes than this in that time. A repeat of an older one owes one read
+// again: one GitHub `mergeable` read, which tells nobody twice (Apply tells a head once).
+const triggerMemory = 64
+
+// trigger notes delivery, GitHub's GUID of the delivery that owes the record a read, and reports
+// whether it is new: false for a GUID the record already holds, which owes nothing again. An empty
+// GUID names no delivery and is always new.
+func (r *Record) trigger(delivery string) bool {
+	if delivery == "" {
+		return true
+	}
+	if slices.Contains(r.Triggers, delivery) {
+		return false
+	}
+	r.Triggers = append(r.Triggers, delivery)
+	if over := len(r.Triggers) - triggerMemory; over > 0 {
+		r.Triggers = slices.Clone(r.Triggers[over:])
+	}
+	return true
 }
 
 // Answer is GitHub's answer for one pull request.
@@ -242,7 +271,7 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 	if a.State != "OPEN" {
 		*r = Record{PullRequest: r.PullRequest, Told: r.Told, Delivered: r.Delivered,
 			Observed: r.Observed, Queued: r.Queued, OwedSeq: r.OwedSeq, Closed: true, ClosedAt: r.ClosedAt,
-			Merged: r.Merged || a.State == "MERGED"}
+			Merged: r.Merged || a.State == "MERGED", Triggers: r.Triggers}
 		if r.ClosedAt == 0 {
 			r.ClosedAt = t
 		}

@@ -187,6 +187,35 @@ var lifeRows = []traceCase{
 		}
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}},
+	{"repeat-past-the-purge-cancels-nothing-again", func(t *testing.T, r *rig) {
+		// A repeat stored past the notifications stream's 72-hour duplicate window reaches the
+		// intake as a new delivery, recorded here as the intake records it, after the purge
+		// (cancel.Retention) forgot the GUID's event and calls: it records a new event, and the
+		// worker decides it against the runs as they stand. The older group it cancelled has
+		// completed since, so it asks GitHub for no force-cancel again.
+		a, b := r.olderAndAsking(3011, 3012)
+		w := r.worker("a", r.db.Pool)
+		first := r.record(startedOf("guid-b", b))
+		r.drain(w)
+		r.requirePosts(a.ID)
+		r.requireOutcome(first, "guid-b", cancel.OutcomeCancelled)
+		r.gh.change(func(*fakeGitHub) { a.Status = "completed" })
+		r.clock.Advance(cancel.Retention + time.Hour)
+		if events, _, _, err := cancel.Purge(t.Context(), r.db.Pool, r.clock.Now()); err != nil || events != 1 {
+			t.Fatalf("the purge deleted %d events (%v), want guid-b's", events, err)
+		}
+		if recorded := record(t, r.db.Pool, startedOf("guid-b", b), r.clock.Now()); recorded != cancel.EventInserted {
+			t.Fatalf("the repeat past the purge was %s, want inserted", recorded)
+		}
+		again := r.recordAt(startedOf("guid-b", b), r.clock.Now())
+		r.drain(w)
+		r.requirePosts(a.ID)
+		r.requireVerdicts("guid-b", map[int64]string{a.ID: "keep", b.ID: "keep"})
+		if why := r.why("guid-b", a.ID); why != "the run has completed" {
+			t.Fatalf("run %d, cancelled by the first decision, is kept by the repeat's because %q, want because it has completed", a.ID, why)
+		}
+		r.requireOutcome(again, "guid-b", cancel.OutcomeKept)
+	}},
 	{"two-live-workers-one-event", func(t *testing.T, r *rig) {
 		// The started event of pull request 7's group, beside a group of it queued after the
 		// asking group, then the destroyed event of pull request 9's, whose first and second

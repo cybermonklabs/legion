@@ -104,26 +104,31 @@ func parseTrigger(event string, body map[string]any) (webhookTrigger, bool) {
 	return webhookTrigger{}, false
 }
 
-// Observe records a tracked delivery, GitHub's delivery GUID, when the merge-state store is ready.
+// Observe records a tracked delivery, by GitHub's delivery GUID, when the merge-state store is
+// ready. A delivery whose GUID a record already holds owes that record nothing again
+// (Record.trigger): GitHub sends a redelivery under the delivery's own GUID.
 func (l *Listener) Observe(ctx context.Context, delivery, event string, body map[string]any) error {
 	trigger, ok := parseTrigger(event, body)
 	if !ok || l.Subscribers == nil {
 		return nil
 	}
 	if trigger.pull.Number == "" {
-		return l.basePushed(ctx, trigger.pull.Owner, trigger.pull.Repo, trigger.base)
+		return l.basePushed(ctx, delivery, trigger.pull.Owner, trigger.pull.Repo, trigger.base)
 	}
 	if trigger.closed {
-		return l.closePushed(trigger.pull, trigger.base, trigger.merged)
+		return l.closePushed(delivery, trigger.pull, trigger.base, trigger.merged)
 	}
-	return l.headPushed(trigger.pull, trigger.base)
+	return l.headPushed(delivery, trigger.pull, trigger.base)
 }
 
 // headPushed retains a known trigger, and enables its read only while a session subscribes.
-func (l *Listener) headPushed(p PullRequest, base string) error {
+func (l *Listener) headPushed(delivery string, p PullRequest, base string) error {
 	interested := len(l.Subscribers.Sessions(p)) > 0
 	now := l.now()
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
+		if !r.trigger(delivery) {
+			return ErrUnchanged
+		}
 		r.Owe(base)
 		until := now
 		if interested {
@@ -138,10 +143,13 @@ func (l *Listener) headPushed(p PullRequest, base string) error {
 }
 
 // closePushed blocks stale standing copies, without reading GitHub for an unsubscribed pull request.
-func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
+func (l *Listener) closePushed(delivery string, p PullRequest, base string, merged bool) error {
 	interested := len(l.Subscribers.Sessions(p)) > 0
 	now := l.now()
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
+		if !r.trigger(delivery) {
+			return ErrUnchanged
+		}
 		r.Owe(base)
 		r.PullRequest = p
 		r.Merged = r.Merged || merged
@@ -160,7 +168,7 @@ func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 
 // basePushed retains a trigger for each known, open pull request on this base. Without a
 // subscriber the interest lease expires immediately: its next session must refresh before copying.
-func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) error {
+func (l *Listener) basePushed(ctx context.Context, delivery, owner, repo, branch string) error {
 	recs, err := records(ctx, l.Bucket, RepositoryKeys(owner, repo), l.log())
 	if err != nil {
 		return err
@@ -173,6 +181,9 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 		interested := len(l.Subscribers.Sessions(r.PullRequest)) > 0
 		now := l.now()
 		if _, _, err := update(l.Bucket, r.PullRequest, false, func(r *Record) error {
+			if !r.trigger(delivery) {
+				return ErrUnchanged
+			}
 			r.Owe("")
 			until := now
 			if interested {

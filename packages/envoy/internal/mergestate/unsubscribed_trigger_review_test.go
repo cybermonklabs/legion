@@ -36,10 +36,10 @@ func TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession(t *testing.T) 
 			github := &afterInactiveTriggerGitHub{head: "h", mergeable: Mergeable}
 			if kind == "head" {
 				github.head, github.mergeable = "new-head", Conflicting
-				if err := listener.headPushed(testPR, "main"); err != nil {
+				if err := listener.headPushed("", testPR, "main"); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := listener.basePushed(context.Background(), testPR.Owner, testPR.Repo, "main"); err != nil {
+			} else if err := listener.basePushed(context.Background(), "", testPR.Owner, testPR.Repo, "main"); err != nil {
 				t.Fatal(err)
 			}
 			reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now}
