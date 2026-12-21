@@ -705,13 +705,11 @@ def decideTesting (st : Stepping) (ti : Nat) (cause : String) : Bool × Stepping
   return (true, returnWork st ti (namedReturn st.s.issue (st.s.tasks.getD ti default) row) carried move.sentence ended
     worked)
 
-/-- Go's `testingEvent` (`testing.go`): a wait's bound first drops that wait from the pending bounds, whatever it then
-decides; the end of a read and a wait's bound act only on the task their wait names, while that wait's report still
-stands; attestations settle only where a decision moved a task. -/
+/-- Go's `testingEvent` (`testing.go`): the end of a read and a wait's bound act only on the task their wait names,
+while that wait's report still stands; attestations settle only where a decision moved a task; a wait's bound also
+drops that wait from the pending bounds, last. -/
 def testingEvent (s : State) («at» : Core.Time) (e : TestingEvent) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
-  if e.cause == CauseWaitBound then
-    st := { st with s.waitBounds := st.s.waitBounds.filter (· != e.wait) }
   let mut moved := false
   for ti in [0:st.s.tasks.length] do
     let t := st.s.tasks.getD ti default
@@ -729,6 +727,8 @@ def testingEvent (s : State) («at» : Core.Time) (e : TestingEvent) : State × 
       moved := true
   if moved then
     st := settleAttestations st
+  if e.cause == CauseWaitBound then
+    st := { st with s.waitBounds := st.s.waitBounds.filter (· != e.wait) }
   return (st.s, st.effects)
 
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
