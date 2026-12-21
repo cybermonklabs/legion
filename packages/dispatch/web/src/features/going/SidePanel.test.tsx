@@ -50,8 +50,15 @@ function Here() {
 
 /** Only the response at the network boundary is replaced: W2 parses and folds the saved events. */
 function panel(run: GoingRun = RUN) {
-  const stream = new TransformStream<Uint8Array>();
-  const writer = stream.writable.getWriter();
+  let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      body = controller;
+    },
+    cancel() {
+      body = undefined;
+    },
+  });
   const requests: string[] = [];
   const fetch = spyOn(globalThis, "fetch").mockImplementation((async (
     input: RequestInfo | URL,
@@ -61,7 +68,7 @@ function panel(run: GoingRun = RUN) {
     requests.push(`${init?.method ?? "GET"} ${path}`);
     if (path === `${RUNS}/${run.id}/events`) {
       expect(new Headers(init?.headers).get("Last-Event-ID")).toBe("0");
-      return new Response(stream.readable, { headers: { "Content-Type": "text/event-stream" } });
+      return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
     }
     throw new Error(`Unexpected request ${path}`);
   }) as typeof globalThis.fetch);
@@ -92,13 +99,14 @@ function panel(run: GoingRun = RUN) {
           id += 1;
           return `id: ${id}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
         });
-        await writer.write(encoder.encode(events.join("")));
+        if (!body) throw new Error("The panel event stream is closed");
+        body.enqueue(encoder.encode(events.join("")));
       });
     },
     restore: async () => {
       cleanup();
       resetGoingStore();
-      await writer.close().catch(() => {});
+      body?.close();
       fetch.mockRestore();
     },
   };
