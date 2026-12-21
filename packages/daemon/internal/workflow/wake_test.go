@@ -1691,6 +1691,41 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 	})
 }
 
+func TestA28RoleMessageIndependentOperatorAndControllerBypassesQueueAStart(t *testing.T) {
+	for _, source := range []supervise.SuspendSource{supervise.SuspendedByOperator, supervise.SuspendedByController} {
+		t.Run(string(source), func(t *testing.T) {
+			rig := newWakeRig(t)
+			claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(source))
+			token := wakeToken(t, claim.RoleArchitect)
+			report := intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt,
+				Report: "a28-held-message-" + string(source), Kept: true}
+			rig.apply(report.Report, report)
+			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+				t.Fatalf("held input %s unexpectedly queued %v", report.Report, starts)
+			}
+			// Bypass only the classification that protects the still-held claim. The
+			// real exit-route writer receives the same role and publishes its normal start.
+			ctx := t.Context()
+			tx, err := rig.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			held, found, err := rig.engine.cfg.Pods.ClaimByToken(ctx, tx, string(token))
+			if err != nil || !found || held.SuspendedBy != source {
+				t.Fatalf("read original held claim: %+v, %t, %v", held, found, err)
+			}
+			if err := rig.engine.listenerWakeExited(ctx, tx, held, pods.WakeRoleMessage, report.Role, report.Kind); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			exitWakeStart(t, rig.pool, pods.WakeRoleMessage)
+		})
+	}
+}
+
 // The task of a wake of a role its own exit stopped says the exit stopped the session and that
 // this wake starts it again, for each wake kind, and says nothing of a pod a release took.
 func TestTheWakeTaskOfARoleItsOwnExitStoppedSaysTheExit(t *testing.T) {
