@@ -157,6 +157,10 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
   const [lineHeld, setLineHeld] = useState(false);
   const [drawn, setDrawn] = useState<DrawnBody | null>(null);
   const [readerIn, setReaderIn] = useState(false);
+  // Whether the body was last drawn formatted while its turn was far: kept for the reader, so its
+  // turn coming near swaps nothing, and a hold taken then would have no paint to let it go.
+  const keptForReader = useRef(false);
+  keptForReader.current = readerIn;
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
   const letGo = useCallback(() => {
@@ -170,7 +174,7 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
     turn,
     newest || running,
     () => {
-      if (holding.current !== undefined || holdLine === null) return;
+      if (holding.current !== undefined || holdLine === null || keptForReader.current) return;
       holding.current = holdLine();
       setLineHeld(true);
     },

@@ -233,6 +233,55 @@ test("a part folded before its body paints lets go of the line once", async () =
   }
 });
 
+test("a part the reader is in, its turn gone far and brought back near, leaves no hold on the line out", async () => {
+  const worker = installFakeParseWorker();
+  const { cards, comeNear, goFar } = nearCards();
+  let out = 0;
+  const holdLine = () => {
+    out++;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      out--;
+    };
+  };
+  const selection = document.getSelection();
+  if (selection === null) throw new Error("the document has no selection");
+  const view = render(<Thread cards={cards} holdLine={holdLine} />);
+
+  try {
+    await act(() => worker.waitForRequests(1));
+    act(() => comeNear("held"));
+    await act(() => worker.answer(0));
+    await act(() => worker.waitForRequests(2));
+    await act(() => worker.answer(1));
+    await waitFor(() => expect(out).toBe(0));
+
+    // The reader selects words of the held part's formatted body, so its turn going far keeps
+    // the body drawn, and coming near again swaps nothing.
+    const words = [...view.container.querySelectorAll("p")].find((each) =>
+      each.textContent?.startsWith("Held. Its first line")
+    );
+    if (words === undefined) throw new Error("the held part's body is not formatted");
+    const range = document.createRange();
+    range.selectNodeContents(words);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    act(() => goFar("held"));
+    expect(view.container.querySelectorAll("[data-markdown-held]")).toHaveLength(0);
+
+    act(() => comeNear("held"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(out).toBe(0);
+  } finally {
+    selection.removeAllRanges();
+    view.unmount();
+  }
+});
+
 test("a held part shows its words in the commit that mounts it, as a near one does", async () => {
   const worker = installFakeParseWorker();
   const { cards } = nearCards();
