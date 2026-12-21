@@ -47,7 +47,7 @@ func safeDeleteHookRequests(document, issue string) []safeDeleteHookRequest {
 		{http.MethodPut, "/api/v1/artifacts/" + document + "/_test/socket-pauses/before-token", nil},
 		{http.MethodGet, "/api/v1/artifacts/" + document + "/_test/socket-pauses/before-token?wait=10ms", nil},
 		{http.MethodDelete, "/api/v1/artifacts/" + document + "/_test/socket-pauses/before-token", nil},
-		{http.MethodPost, "/api/v1/issues/" + issue + "/_test/events", map[string]any{"type": "test.unknown_type", "payload": map[string]any{}}},
+		{http.MethodPost, "/api/v1/issues/" + issue + "/_test/events", map[string]any{"type": "artifact.removed", "payload": map[string]any{}}},
 	} {
 		path, query, _ := strings.Cut(hook.path, "?")
 		v2 := testHookV2Pattern(path)
@@ -85,12 +85,13 @@ func readDeleteMark(t *testing.T, database *store.Store, document string) stored
 	return mark
 }
 
-// testEventCount is how many events of the type the events hook's requests append the issue holds.
-func testEventCount(t *testing.T, database *store.Store, issue string) int {
+// safeDeleteHookEventCount counts all events on the issue, including any unexpected event a hook
+// wrongly appended.
+func safeDeleteHookEventCount(t *testing.T, database *store.Store, issue string) int {
 	t.Helper()
 	var count int
 	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from events where issue_key = $1 and type = 'test.unknown_type'`, issue).Scan(&count); err != nil {
+		`select count(*) from events where issue_key = $1`, issue).Scan(&count); err != nil {
 		t.Fatalf("count the test events of %s: %v", issue, err)
 	}
 	return count
@@ -107,6 +108,7 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 		handler, database, deps := newTestServer(t, testServerOptions{testHooks: hooks})
 		issue := createArtifactIssue(t, handler)
 		document := createIssueDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nA line.\n")
+		before := safeDeleteHookEventCount(t, database, issue.Key)
 		for _, request := range safeDeleteHookRequests(document.ID, issue.Key) {
 			name := request.method + " " + request.path
 			if !hooks {
@@ -122,8 +124,8 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 		if mark := readDeleteMark(t, database, document.ID); mark.held {
 			t.Fatalf("test hooks %v: artifact_deletions holds %+v for the document, want no row", hooks, mark)
 		}
-		if count := testEventCount(t, database, issue.Key); count != 0 {
-			t.Fatalf("test hooks %v: the issue holds %d test events, want none", hooks, count)
+		if count := safeDeleteHookEventCount(t, database, issue.Key); count != before {
+			t.Fatalf("test hooks %v: the issue holds %d events after refused requests, want the original %d", hooks, count, before)
 		}
 		if !deps.SafeDeleteHooks.CapabilityCheckOn() {
 			t.Fatalf("test hooks %v: the capability check reads off before any person set it", hooks)
@@ -329,49 +331,65 @@ func TestTheDeleteMarkHookRaisesTheCount(t *testing.T) {
 	}
 }
 
-// The events hook appends an event of any type to the issue, as the person who called it, and
-// the issue's events read it with its payload; an issue that does not exist is 404 and a body
-// with no type 400, each appending nothing.
-func TestTheEventsHookAppendsAnyType(t *testing.T) {
+// The events hook appends a removal and a restore as the caller and the issue's events read their
+// payloads back. A missing issue or a missing or unknown type is refused without appending.
+func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
 	issue := createArtifactIssue(t, handler)
-	appended := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/_test/events",
-		map[string]any{"type": "test.unknown_type", "payload": map[string]any{"n": 1}}, "alice")
-	if appended.Code != http.StatusCreated {
-		t.Fatalf("append answered %d %s, want 201", appended.Code, appended.Body.String())
-	}
-	event := decodeBody[model.Event](t, appended)
-	if event.Type != "test.unknown_type" || event.IssueKey == nil || *event.IssueKey != issue.Key || event.Actor.ID != "alice" || event.ID == 0 {
-		t.Fatalf("append answered %+v, want a test.unknown_type event of %s by alice with its id", event, issue.Key)
-	}
-	var found []json.RawMessage
-	for _, read := range issueEvents(t, handler, issue.Key) {
-		if read.Type == "test.unknown_type" {
-			found = append(found, read.Payload)
+	before := safeDeleteHookEventCount(t, database, issue.Key)
+	v1 := "/api/v1/issues/" + issue.Key + "/_test/events"
+	v2 := strings.Replace(testHookV2Pattern("/api/v1/issues/{key}/_test/events"), "{key}", issue.Key, 1)
+	for _, call := range []struct {
+		path, eventType string
+	}{
+		{v1, "artifact.removed"},
+		{v2, "artifact.restored"},
+	} {
+		appended := dispatchRequest(t, handler, http.MethodPost, call.path,
+			map[string]any{"type": call.eventType, "payload": map[string]any{"n": 1}}, "alice")
+		if appended.Code != http.StatusCreated {
+			t.Fatalf("append %s at %s answered %d %s, want 201", call.eventType, call.path, appended.Code, appended.Body.String())
+		}
+		event := decodeBody[model.Event](t, appended)
+		if event.Type != call.eventType || event.IssueKey == nil || *event.IssueKey != issue.Key || event.Actor.ID != "alice" || event.ID == 0 {
+			t.Fatalf("append answered %+v, want a %s event of %s by alice with its id", event, call.eventType, issue.Key)
 		}
 	}
-	if len(found) != 1 || string(found[0]) != `{"n":1}` && string(found[0]) != `{"n": 1}` {
-		t.Fatalf("the issue's events hold test.unknown_type payloads %s, want one {\"n\":1}", found)
+	seen := make(map[string]int)
+	for _, read := range issueEvents(t, handler, issue.Key) {
+		if read.Type != "artifact.removed" && read.Type != "artifact.restored" {
+			continue
+		}
+		var payload struct{ N int }
+		if err := json.Unmarshal(read.Payload, &payload); err != nil || payload.N != 1 {
+			t.Fatalf("the issue's event %s holds %s, want {\"n\":1}", read.Type, read.Payload)
+		}
+		seen[read.Type]++
 	}
-	v2 := strings.Replace(testHookV2Pattern("/api/v1/issues/{key}/_test/events"), "{key}", issue.Key, 1)
-	if second := dispatchRequest(t, handler, http.MethodPost, v2, map[string]any{"type": "test.unknown_type"}, "alice"); second.Code != http.StatusCreated {
-		t.Fatalf("append at %s answered %d %s, want 201", v2, second.Code, second.Body.String())
+	if seen["artifact.removed"] != 1 || seen["artifact.restored"] != 1 {
+		t.Fatalf("the issue's events hold %v, want one removal and one restore", seen)
 	}
 	for _, refused := range []struct {
-		what, path string
-		body       any
-		status     int
+		what, path, eventType, code string
+		status                      int
 	}{
-		{"an issue that does not exist", "/api/v1/issues/TEST-9999/_test/events", map[string]any{"type": "test.unknown_type"}, http.StatusNotFound},
-		{"a body with no type", "/api/v1/issues/" + issue.Key + "/_test/events", map[string]any{"payload": map[string]any{}}, http.StatusBadRequest},
+		{"an issue that does not exist", "/api/v1/issues/TEST-9999/_test/events", "artifact.removed", "ISSUE_NOT_FOUND", http.StatusNotFound},
+		{"a body with no type", v1, "", "INVALID_BODY", http.StatusBadRequest},
+		{"an unknown type", v2, "test.unknown_type", "INVALID_BODY", http.StatusBadRequest},
 	} {
-		if answer := dispatchRequest(t, handler, http.MethodPost, refused.path, refused.body, "alice"); answer.Code != refused.status {
-			t.Fatalf("%s answered %d %s, want %d", refused.what, answer.Code, answer.Body.String(), refused.status)
+		body := map[string]any{}
+		if refused.eventType != "" {
+			body["type"] = refused.eventType
+		}
+		answer := dispatchRequest(t, handler, http.MethodPost, refused.path, body, "alice")
+		code, _ := refusalOf(t, answer)
+		if answer.Code != refused.status || code != refused.code {
+			t.Fatalf("%s answered %d %s, want %d %s", refused.what, answer.Code, answer.Body.String(), refused.status, refused.code)
 		}
 	}
-	if count := testEventCount(t, database, issue.Key); count != 2 {
-		t.Fatalf("the issue holds %d test events, want the 2 appended", count)
+	if count := safeDeleteHookEventCount(t, database, issue.Key); count != before+2 {
+		t.Fatalf("the issue holds %d events, want the original %d plus 2 appended", count, before)
 	}
 }
 
