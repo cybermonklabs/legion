@@ -248,10 +248,10 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 			if refusal != nil && refusal.Status >= 500 && refusal.Status < 600 &&
 				live.Head.SHA == head.Head && revision == 0 && before == prior &&
 				!updatedAt.IsZero() && live.UpdatedAt.Equal(updatedAt) {
-				// The attempt began at GitHub's clock of the read before the write, less the
-				// skew GitHub's servers may have between them. An event in that second may be older
-				// than the attempt when the pull request's own clock is in that second too.
-				since := attemptAt.Add(-githubClockSkew).Truncate(time.Second)
+				// The attempt began at GitHub's clock of the read before the write. An event in
+				// that second may be older than the attempt when the pull request's own clock is
+				// in that second too.
+				since := attemptAt.Truncate(time.Second)
 				if since.Before(updatedAt) {
 					since = updatedAt
 				}
@@ -349,10 +349,6 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 	}
 	return settle(&live)
 }
-
-// githubClockSkew is how far apart the clocks of two GitHub servers may be: a response's Date and
-// an event's created_at come from different servers.
-const githubClockSkew = 5 * time.Second
 
 // pullLifecycleEvent is one entry of GitHub's list of a pull request's issue events.
 type pullLifecycleEvent struct {

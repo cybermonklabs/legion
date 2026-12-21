@@ -308,7 +308,9 @@ webhook or a separate read:
   they show no close or reopen since the attempt began, which GitHub's clock at the read before
   the write marks. Otherwise it keeps the issue open and tells the architect once.
   Before it reopens or closes again on either read, Legion checks that no close webhook arrived
-  and the recorded pull request did not change while it read; if either did, it reads GitHub again.
+  and the recorded pull request did not change since it read the pull request; if either did, it
+  reads GitHub again. That check reads only Legion's records, so a person's reopen and close after
+  GitHub answered the read can still be undone by the reopen when both webhooks arrive late.
   A write that answers 404 does not settle the pull request unless a new read confirms its absence.
   Legion attempts the `Merged in #<n>.` comment once after confirming the closure, even if the
   settlement must read GitHub again. The comment does not hold the issue open.

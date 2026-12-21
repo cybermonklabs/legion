@@ -264,6 +264,9 @@ func TestASiblingCloseSettlesBeforeTheIssueCanFinish(t *testing.T) {
 	t.Run("a PATCH 5xx retries when the only events are a person's reopen before the attempt", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{rejectOnce: true, serverError: true, lastUpdateWasReopen: true})
 	})
+	t.Run("a PATCH 5xx retries after a person's reopen two seconds before the attempt", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{rejectOnce: true, serverError: true, lastUpdateWasReopen: true, recentReopen: true})
+	})
 	t.Run("a person's close that arrives while Legion reads who closed it is not undone", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, recloseDuringEvents: true})
 	})
@@ -287,15 +290,16 @@ func TestASiblingCloseSettlesBeforeTheIssueCanFinish(t *testing.T) {
 // answers the close 404 while #1 stays open; closeOnComment delivers the webhook of the close
 // during the merge comment, which commentRefused refuses; timeline is what #1's events and its
 // issue read show of who closed it. lastUpdateWasReopen makes a person's close and reopen #1's
-// last update, an hour before GitHub's clock at the cleanup. recloseDuringEvents has a person
-// reopen and close #1 in the second of the close while Legion reads #1 as an issue, and delivers
-// the close's webhook then. reopenBeforeEvents has a person reopen #1 after the read that found it
-// closed, with no webhook. noticedUnproved has the architect told that #1's head lacked proof
-// before a read proved it. reopenedBeforeClose has a person close and reopen #1 in the second of
-// the close, before it. reopenTimesOut has the gateway time out Legion's reopen, which GitHub
-// applies only while a later issue read of #1 is in flight. laggingEvents has a person reopen and
-// close #1 after Legion's close in the same second, which #1's events list does not yet show.
-// closerLookalike has #1's issue read name its closer with the bot's login and another user id.
+// last update, an hour before GitHub's clock at the cleanup, or two seconds with recentReopen.
+// recloseDuringEvents has a person reopen and close #1 in the second of the close while Legion
+// reads #1 as an issue, and delivers the close's webhook then. reopenBeforeEvents has a person
+// reopen #1 after the read that found it closed, with no webhook. noticedUnproved has the
+// architect told that #1's head lacked proof before a read proved it. reopenedBeforeClose has a
+// person close and reopen #1 in the second of the close, before it. reopenTimesOut has the gateway
+// time out Legion's reopen, which GitHub applies only while a later issue read of #1 is in
+// flight. laggingEvents has a person reopen and close #1 after Legion's close in the same second,
+// which #1's events list does not yet show. closerLookalike has #1's issue read name its closer
+// with the bot's login and another user id.
 type siblingCloseScenario struct {
 	pushBefore, pushDuring, rejectOnce       bool
 	recloseDuringRecovery, reopenOnComment   bool
@@ -311,6 +315,7 @@ type siblingCloseScenario struct {
 	timeline                       siblingTimeline
 
 	lastUpdateWasReopen, recloseDuringEvents bool
+	recentReopen                             bool
 	reopenBeforeEvents, noticedUnproved      bool
 	reopenedBeforeClose, reopenTimesOut      bool
 	laggingEvents, closerLookalike           bool
@@ -516,7 +521,7 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		events = append(events, siblingPullEvent{id: 15000000001 + int64(len(events)), event: event, actor: actor, at: when})
 	}
 	// A person closed and reopened #1 an hour before the cleanup, or, with lastUpdateWasReopen, at
-	// #1's last update, which GitHub's clock at the cleanup places an hour before it.
+	// #1's last update, which GitHub's clock at the cleanup places an hour, or two seconds, before it.
 	if scenario.lastUpdateWasReopen {
 		logEvent("closed", siblingPerson, at)
 		logEvent("reopened", siblingPerson, at)
@@ -807,7 +812,11 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		}
 		repository := map[string]string{"full_name": "acme/widgets"}
 		if scenario.lastUpdateWasReopen {
-			w.Header().Set("Date", at.Add(time.Hour).UTC().Format(http.TimeFormat))
+			lead := time.Hour
+			if scenario.recentReopen {
+				lead = 2 * time.Second
+			}
+			w.Header().Set("Date", at.Add(lead).UTC().Format(http.TimeFormat))
 		}
 		var closed *time.Time
 		if replyState == "closed" {
