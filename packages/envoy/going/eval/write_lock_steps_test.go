@@ -26,21 +26,11 @@ const (
 	lockSeedMarkdown = "# The seed's lock order\n\nThe first paragraph.\n\nThe second paragraph.\n"
 )
 
-// TestTheSeedsStoreWritesTakeTheStoreLockOrder holds the seed's two writers of the node and tuple
-// store, the write of one comment (writeComment) and of one document's version
-// (writeDocumentVersion), whose call sites graphstore's TestEveryStoreWriteCallSiteIsListed
-// lists, to the lock order written on api/inbox_read.go's markInboxReadThreads, against a real
-// Postgres. Each takes a subset of the order's steps, in the order, as cmd/dispatch-seed's
-// writers of the same rows do.
+// TestTheSeedsStoreWritesTakeTheStoreLockOrder drives the two evaluation seed sites registered
+// in graphstoretest.StoreWriteCallSites.
 //
-// Neither takes an owner row, and neither appends an event before the tuples it states: WriteSeed
-// writes a Dispatch nobody is serving, in one transaction, and what each writer states carries the
-// sentinel, the cause of a write no event recorded. Nor does either take the owner's lock before
-// its store rows: the eval's seed writers are one of the six exceptions the item index's own
-// census names (refs' LockItemOwner), because they "write only items on issues and documents their
-// own transaction inserts into a database holding no project, so no other writer sees those owners
-// until it commits". So the owner held here is the issue's row, as cmd/dispatch-seed's writers'
-// tests hold it, and neither writer may queue behind it.
+// The seed inserts the owners in its own transaction, so no other writer can see them yet.
+// Holding the issue row here proves neither writer waits for an existing owner's lock.
 //
 // Each writer runs the real code on a connection of its own, in a transaction of its own, over a
 // database holding the seed's person, project, issue and document, while a transaction of the

@@ -1,15 +1,6 @@
-/** The eval's seed, which a stack with the real models (`DISPATCH_E2E_MODELS=real`,
- *  e2e/harness-models.ts) serves: the seeded Dispatch of the command bar's eval
- *  (`packages/envoy/going/eval/seed.json`), so a person tries the agent on the items the eval's
- *  tasks name. e2e/harness-start.ts calls it once the fakes serve and before the Dispatch server
- *  starts, so the server boots on the seeded database.
- *
- *  The database is written by `go run ./cmd/going-eval seed` (eval.WriteSeed in
- *  packages/envoy/going/eval), which migrates it and writes each item with the times the seed
- *  fixes, or writes nothing where the database already holds the seed, so a stack started again on
- *  its own data keeps every write made since. The seed's agent sessions are Envoy's, not
- *  Dispatch's: the command writes them to a file, and this module hands them to the stack's fake
- *  Envoy, each live, unresponsive since the time the seed gives, or gone. */
+/** Prepares the command bar evaluation fixture: the Dispatch seed for `going-eval seed`
+ *  and the session roster for the fake Envoy. Call it after the fake Envoy starts and before
+ *  Dispatch starts. */
 
 import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
