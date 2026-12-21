@@ -268,6 +268,7 @@ const selectEarlierRankLockOrder = `
 	select exists (
 		select from server_processes
 		where heartbeat_at > now() - make_interval(secs => $1)
+			and started_at > (select min(o.started_at) from server_processes o where o.heartbeat_at > now() - make_interval(secs => $1))
 			and coalesce((select r.rank_lock_order from server_process_rank_lock_order r where r.instance = server_processes.instance), 0) = 0)`
 
 // EarlierRankLockOrder reports whether a live process of a build before RankLockOrder serves: a
