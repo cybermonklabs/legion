@@ -318,20 +318,19 @@ func (inputs *provisionInput) cacheInputs(ws workspaceProcess, virtual bool) err
 }
 
 // gitCacheInputs reads the git cache's address (workspace.GitCacheURLVariable) and the file of its
-// CA (workspace.GitCacheCAFileVariable) (cacheInputs). The address is
-// https://HOST[:PORT][/PATH]/<owner>/<name>, the repository exactly as --repo names it, with no user
-// information, query or fragment; the host is left free, so a test's git cache on a loopback
-// address serves the same check. The CA file is an absolute path holding one PEM CA certificate
-// (workspace.CheckGitCacheCA). The git cache checks the provisioning token, so no bearer is read.
+// CA (workspace.GitCacheCAFileVariable) (cacheInputs). The address is held to the rule the loader
+// holds the virtual block's git_cache to (config.GitCacheAddress), and its path must end with the
+// repository exactly as --repo names it: https://HOST[:PORT][/PATH]/<owner>/<name>. The host is
+// left free, so a test's git cache on a loopback address serves the same check. The CA file is an
+// absolute path holding one PEM CA certificate (workspace.CheckGitCacheCA). The git cache checks
+// the provisioning token, so no bearer is read.
 func (inputs *provisionInput) gitCacheInputs(ws workspaceProcess) error {
 	address := ws.getenv(workspace.GitCacheURLVariable)
 	if address == "" {
 		return errors.New(workspace.GitCacheURLVariable + " is not set: a virtual workspace reads the git cache")
 	}
-	parsed, err := url.Parse(address)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || !strings.HasSuffix(parsed.Path, "/"+inputs.repository.String()) ||
-		parsed.RawPath != "" || parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return fmt.Errorf("%s %q is not the address of %s on a git cache: https://HOST[/PATH]/%s, with no user information, query or fragment",
+	if parsed, ok := config.GitCacheAddress(address); !ok || !strings.HasSuffix(parsed.Path, "/"+inputs.repository.String()) {
+		return fmt.Errorf("%s %q is not the address of %s on a git cache: https://HOST[/PATH]/%s, with no escape in its path and no user information, query or fragment",
 			workspace.GitCacheURLVariable, redact.URLCredentials(address), inputs.repository, inputs.repository)
 	}
 	caFile, set := ws.lookup(workspace.GitCacheCAFileVariable)

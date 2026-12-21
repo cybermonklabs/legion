@@ -99,13 +99,15 @@ func TestTheVirtualBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 			"runtime.kubernetes.sandbox.virtual.listing must be 'whole' or 'lazy'"},
 		{"store, which the git cache replaced", "      virtual: {store: git-cache}\n", "unknown key runtime.kubernetes.sandbox.virtual.store"},
 		{"a git cache that is not https", "      virtual: {git_cache: http://git-cache.example}\n",
-			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host and no user information, query, fragment or trailing /"},
+			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host, a path with no escape, and no user information, query, fragment or trailing /"},
 		{"a git cache with user information", "      virtual: {git_cache: 'https://x-access-token:" + fakeTokens()[0].text + "@git-cache.example'}\n",
-			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host and no user information, query, fragment or trailing /"},
+			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host, a path with no escape, and no user information, query, fragment or trailing /"},
 		{"a git cache with a trailing /", "      virtual: {git_cache: https://git-cache.example/}\n",
-			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host and no user information, query, fragment or trailing /"},
+			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host, a path with no escape, and no user information, query, fragment or trailing /"},
 		{"a git cache with a query", "      virtual: {git_cache: 'https://git-cache.example?x=1'}\n",
-			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host and no user information, query, fragment or trailing /"},
+			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host, a path with no escape, and no user information, query, fragment or trailing /"},
+		{"a git cache whose path holds an escape", "      virtual: {git_cache: 'https://git-cache.example/%6dirror'}\n",
+			"runtime.kubernetes.sandbox.virtual.git_cache must be an https:// URL with a host, a path with no escape, and no user information, query, fragment or trailing /"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+tc.block), noEnv)

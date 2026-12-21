@@ -19,12 +19,17 @@ body: |-
   20261219182905 (`virtual-workspace-pod`). A virtual pod reads its repository from the cluster's
   git cache, stock git over HTTPS (INFRA-4651), and from no repository cache: none is made or
   waited for, and the pod is told none. The block's `git_cache` is the git cache's base URL
-  (default `https://git-cache-serving.git-cache.svc.cluster.local`; an `https://` URL with a host
-  and no user information, query, fragment or trailing `/`), and the pod reads
+  (default `https://git-cache-serving.git-cache.svc.cluster.local`; an `https://` URL with a host,
+  a path with no escape, and no user information, query, fragment or trailing `/`, the rule
+  workspace-init holds the pod's address to as well), and the pod reads
   `<git_cache>/<owner>/<repo>`. The `vws` sidecar runs `vwsd pod` with `--git-cache <git_cache>`,
   `--git-cache-ca-file /etc/git-cache/ca.crt`, `--git-token-file` the pod's provisioning token
-  `LEGION_PROVISION_TOKEN` (the GitHub token provisioning reads the repository with, which the
-  git cache checks by HTTP Basic) and `--repo <owner>/<repo>`, from which vwsd builds the address.
+  `LEGION_PROVISION_TOKEN` and `--repo <owner>/<repo>`, from which vwsd builds the address. That
+  token is the read-only token of the implement App's installation on the repository's owner,
+  which workspace-init already uses for a checkout and the git cache checks by HTTP Basic; it
+  reaches every repository of that installation, not `--repo` alone. Only workspace-init and the
+  `vws` sidecar mount it, read-only; the `roles` container mounts no part of the provisioning
+  Secret.
   `workspace-init provision --virtual` reads it from `LEGION_GIT_CACHE_URL` and the CA's file
   from `LEGION_GIT_CACHE_CA_FILE`, through the new public Go module
   `github.com/cybermonklabs/legion/packages/stockgit`: it sends the provisioning token as HTTP
