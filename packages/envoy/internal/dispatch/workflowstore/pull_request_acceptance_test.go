@@ -99,7 +99,7 @@ func requirePRAcceptanceAt(t *testing.T, pool *store.Pool, number int, headBranc
 	}
 }
 
-func TestLegionHeadBranchRequiresDaemonAcceptanceBeforeAnyRunEnds(t *testing.T) {
+func TestIsLegionPRIsTrueOnTheIssuesLegionBranch(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	t.Run("no step records", func(t *testing.T) {
 		requireLegionPRAt(t, pool, acceptanceRepo, 12, "legion/LEG-1", true)
@@ -111,26 +111,37 @@ func TestLegionHeadBranchRequiresDaemonAcceptanceBeforeAnyRunEnds(t *testing.T) 
 	})
 }
 
-func TestLegionTaskHeadBranchClassifiesThePR(t *testing.T) {
+func TestIsLegionPRIsTrueOnATaskBranch(t *testing.T) {
 	pool := storetest.Open(t).Pool
-	requireLegionPRAt(t, pool, acceptanceRepo, 12, "legion/LEG-1.fix-x", true)
-	requirePRAcceptanceAt(t, pool, 12, "legion/LEG-1.fix-x", Step{})
+	for _, branch := range []string{"legion/LEG-1.fix-x", "legion/LEG-1.fix-parser", "legion/LEG-1.2", "legion/LEG-1.join"} {
+		requireLegionPRAt(t, pool, acceptanceRepo, 12, branch, true)
+		requirePRAcceptanceAt(t, pool, 12, branch, Step{})
+	}
 }
 
-func TestLegionHeadBranchMatchesTheExactIssueKey(t *testing.T) {
+func TestIsLegionPRIsFalseOnAnotherIssuesBranch(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	want := assigneeAcceptance(t, pool, 12, 1, commitOf("a"))
-	for _, branch := range []string{"legion/LEG-10", "legion/LEG-10.fix-x", "legion/LEG-1."} {
+	for _, branch := range []string{"legion/LEG-2", "legion/LEG-12", "legion/LEG-1x", "legion/LEG-1.", "legion/LEG-10", "legion/LEG-10.fix-x"} {
 		requireLegionPRAt(t, pool, acceptanceRepo, 12, branch, false)
 		requirePRAcceptanceAt(t, pool, 12, branch, want)
 	}
 }
 
-func TestFeatureHeadBranchKeepsAssigneesAcceptanceOffLegion(t *testing.T) {
+func TestIsLegionPRIsFalseForAPersonsPullRequestOnAnotherBranch(t *testing.T) {
 	pool := storetest.Open(t).Pool
-	requireLegionPRAt(t, pool, acceptanceRepo, 12, "feature/x", false)
-	want := assigneeAcceptance(t, pool, 12, 1, commitOf("a"))
-	requirePRAcceptanceAt(t, pool, 12, "feature/x", want)
+	daemonAcceptance(t, pool, "LEG-1", "default", 13, 1, 1, commitOf("b"))
+	want := assigneeAcceptance(t, pool, 12, 2, commitOf("a"))
+	for _, branch := range []string{"feature/x", "sami/fix-parser"} {
+		requireLegionPRAt(t, pool, acceptanceRepo, 12, branch, false)
+		requirePRAcceptanceAt(t, pool, 12, branch, want)
+	}
+}
+
+func TestIsLegionPRKeepsADaemonRunsPullRequestOnAnyBranch(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 1, commitOf("a"))
+	requireLegionPRAt(t, pool, acceptanceRepo, 12, "sami/fix-parser", true)
 }
 
 func TestIsLegionPRIsTrueOnceADaemonRunNamesThePullRequest(t *testing.T) {

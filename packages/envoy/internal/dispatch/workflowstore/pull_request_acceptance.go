@@ -20,7 +20,7 @@ func (s Step) madeByDaemonSession() bool {
 
 // IsLegionPR reports whether the head is on the issue's Legion branch or a proven daemon run names it.
 func IsLegionPR(ctx context.Context, q store.Queryer, issueKey, repo string, number int, headBranch string) (bool, error) {
-	if isLegionHeadBranch(issueKey, headBranch) {
+	if IsLegionBranch(issueKey, headBranch) {
 		return true, nil
 	}
 	runs, err := IssueSteps(ctx, q, issueKey)
@@ -30,7 +30,8 @@ func IsLegionPR(ctx context.Context, q store.Queryer, issueKey, repo string, num
 	return hasProvenDaemonRun(runs, repo, number), nil
 }
 
-func isLegionHeadBranch(issueKey, headBranch string) bool {
+// IsLegionBranch reports whether headBranch is the issue's default or task branch.
+func IsLegionBranch(issueKey, headBranch string) bool {
 	branch, ok := strings.CutPrefix(headBranch, "legion/")
 	if !ok || issueKey == "" {
 		return false
@@ -60,7 +61,7 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 	if err != nil {
 		return Step{}, false, err
 	}
-	legion := isLegionHeadBranch(issueKey, headBranch) || hasProvenDaemonRun(runs, repo, number)
+	legion := IsLegionBranch(issueKey, headBranch) || hasProvenDaemonRun(runs, repo, number)
 	var plan *Plan
 	if legion {
 		plan, err = NewestPlan(ctx, q, issueKey)
