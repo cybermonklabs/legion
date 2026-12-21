@@ -3,6 +3,7 @@ package record
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,4 +126,61 @@ func TestParseCloseWaitDocumentReadsBackWhatTheRendererWrites(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The published fixture is also checked against the renderer. Run the reader
+// test unchanged on legion-v30.35.0 to exercise the released parser and its
+// own heading list, not a copy. It skips Pull requests items but rejects any
+// new heading before it can return the next change.
+const (
+	taskHeadWaitOpenItems = "- acme/widgets#44, task `revise`, head `abc123` not proved on `main`, since 2026-12-05 09:00:00 UTC\n" +
+		"- acme/widgets#45, task `export`, open at `bcd234` after an unconfirmed close, since 2026-12-05 09:00:00 UTC\n"
+	taskHeadWaitCleanupItem      = "- acme/widgets#46, task `assemble`, head `cde345` awaiting pull request cleanup, since 2026-12-05 09:00:00 UTC\n"
+	taskHeadWaitDraftCleanupItem = "- acme/widgets#46, task `assemble`, head `cde345`, since 2026-12-05 09:00:00 UTC\n"
+	taskHeadWaitPRSection        = "\n## Pull requests\n\n"
+	taskHeadWaitDraftOpen        = "\n## Open task pull requests that hold the close\n\n"
+	taskHeadWaitDraftCleanup     = "\n## Confirmed task heads awaiting pull request cleanup\n\n"
+	taskHeadWaitNextChange       = "\n## Next change\n\n" +
+		"Change 4 is open since 2026-12-05 09:00:00 UTC. It carries these reasons:\n\n" +
+		"- request 17, since 2026-12-05 09:00:00 UTC:\n\n" +
+		"      The export dropped a column.\n\n"
+	taskHeadWaitPublished = taskHeadWaitPRSection + taskHeadWaitOpenItems + taskHeadWaitCleanupItem + taskHeadWaitNextChange
+)
+
+func TestParseCloseWaitDocumentReadsNextChangeWithTaskHeadHolds(t *testing.T) {
+	t.Parallel()
+	const preamble = "# What the close of ACME-1 waits for\n\nIt entered verifying at 2026-12-05 09:00:00 UTC.\n"
+	want := CloseWaitVersion{NextChange: &WaitChange{
+		Generation: 4,
+		Since:      time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC),
+		Reasons:    []WaitReason{{ID: 17, Kind: DefectKindRequest}},
+	}}
+	for _, tc := range []struct {
+		name     string
+		sections string
+	}{
+		{"published", taskHeadWaitPublished},
+		{"draft_open_heading", taskHeadWaitDraftOpen + taskHeadWaitOpenItems + taskHeadWaitPRSection + taskHeadWaitCleanupItem + taskHeadWaitNextChange},
+		{"draft_cleanup_heading", taskHeadWaitPRSection + taskHeadWaitOpenItems + taskHeadWaitDraftCleanup + taskHeadWaitDraftCleanupItem + taskHeadWaitNextChange},
+		{"draft_both_headings", taskHeadWaitDraftOpen + taskHeadWaitOpenItems + taskHeadWaitDraftCleanup + taskHeadWaitDraftCleanupItem + taskHeadWaitNextChange},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseCloseWaitDocument(preamble + tc.sections)
+			if err != nil {
+				t.Errorf("read next change: %v", err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("next change = %+v, want %+v", got.NextChange, want.NextChange)
+			}
+		})
+	}
+	t.Run("unknown_heading", func(t *testing.T) {
+		got, err := ParseCloseWaitDocument(preamble + taskHeadWaitPublished + "\n## Unrecognized wait\n")
+		if err == nil || !strings.Contains(err.Error(), `section "Unrecognized wait"`) {
+			t.Errorf("parse error = %v, want refusal of the unknown heading", err)
+		}
+		if got.NextChange != nil {
+			t.Errorf("next change = %+v, want no data from an unread version", got.NextChange)
+		}
+	})
 }

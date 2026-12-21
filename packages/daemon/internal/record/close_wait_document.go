@@ -205,16 +205,9 @@ const (
 	beneathHeading           = "Issues beneath"
 	openChildrenHeading      = "Open children"
 	pullRequestsHeading      = "Pull requests"
-	unmergedTaskHeadsHeading = "Open task pull requests that hold the close"
-	cleaningTaskHeadsHeading = "Confirmed task heads awaiting pull request cleanup"
 	reportedDefectsHeading   = "Reported defects"
 	nextChangeHeading        = "Next change"
 )
-
-// closeWaitHeadings is every heading CloseWaitDocument writes, in the order it writes them.
-var closeWaitHeadings = []string{endedHeading, withdrawnDefectsHeading, withdrawnRequestsHeading, closedHeading,
-	unreadHeading, unapprovedHeading, checksHeading, productionHeading, beneathHeading, openChildrenHeading,
-	pullRequestsHeading, unmergedTaskHeadsHeading, cleaningTaskHeadsHeading, reportedDefectsHeading, nextChangeHeading}
 
 // withdrawnSection is the kind and the heading of one of the two sections of withdrawals: the
 // requests for new work, under "Withdrawn requests", where requests is set, and the reported
@@ -347,14 +340,11 @@ func CloseWaitDocument(issue Issue) (string, error) {
 	}
 	waitIssues(beneathHeading, wait.Beneath)
 	waitIssues(openChildrenHeading, wait.OpenChildren)
-	if len(wait.PullRequests) > 0 {
+	if len(wait.PullRequests)+len(wait.UnmergedTaskHeads)+len(wait.CleaningTaskHeads) > 0 {
 		section(pullRequestsHeading)
 		for _, held := range wait.PullRequests {
 			fmt.Fprintf(&doc, itemMark+"%s#%d (%s), since %s\n", held.Repo, held.Number, held.Hold, waitTime(held.Since))
 		}
-	}
-	if len(wait.UnmergedTaskHeads) > 0 {
-		section(unmergedTaskHeadsHeading)
 		for _, held := range wait.UnmergedTaskHeads {
 			if held.UnconfirmedClose {
 				fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, open at %s after an unconfirmed close, since %s\n",
@@ -364,11 +354,8 @@ func CloseWaitDocument(issue Issue) (string, error) {
 			fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, head %s not proved on %s, since %s\n",
 				held.Repo, held.Number, codeSpan(held.Task), codeSpan(held.Head), codeSpan(held.DefaultBranch), waitTime(held.Since))
 		}
-	}
-	if len(wait.CleaningTaskHeads) > 0 {
-		section(cleaningTaskHeadsHeading)
 		for _, held := range wait.CleaningTaskHeads {
-			fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, head %s, since %s\n",
+			fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, head %s awaiting pull request cleanup, since %s\n",
 				held.Repo, held.Number, codeSpan(held.Task), codeSpan(held.Head), waitTime(held.Since))
 		}
 	}

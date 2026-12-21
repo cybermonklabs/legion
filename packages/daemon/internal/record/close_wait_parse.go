@@ -66,14 +66,20 @@ func linePattern(form string, groups ...string) string {
 	return pattern.String()
 }
 
+// closeWaitHeadings lists the headings CloseWaitDocument writes plus the two draft pull request
+// headings. The parser skips the contents of all three pull request sections.
+var closeWaitHeadings = []string{endedHeading, withdrawnDefectsHeading, withdrawnRequestsHeading, closedHeading,
+	unreadHeading, unapprovedHeading, checksHeading, productionHeading, beneathHeading, openChildrenHeading,
+	pullRequestsHeading, reportedDefectsHeading, nextChangeHeading,
+	"Open task pull requests that hold the close", "Confirmed task heads awaiting pull request cleanup"}
+
 // ParseCloseWaitDocument reads one version of close-wait.md as CloseWaitDocument renders it: the
 // sections "The change that ended", "Next change" and the two of withdrawals (CloseWaitVersion).
 // Every text a role or Dispatch wrote stands under its item as an indented code block
-// (writeAgentText), so a line that starts with headingMark or itemMark is the renderer's own. A
-// heading the renderer does not write is an error: a section it gained may say what a reader must
-// read, so it is never passed over in silence. So is a section of the ones it reads that holds no
-// line of its form, or an item of one in another form: the renderer changed, and the parser does
-// not guess at its words.
+// (writeAgentText), so a line that starts with headingMark or itemMark is the renderer's own.
+// An unknown heading is an error: it may say what a reader must read. So is a section of the ones
+// it reads that holds no line of its form, or an item of one in another form: the parser does not
+// guess at the renderer's words.
 func ParseCloseWaitDocument(markdown string) (CloseWaitVersion, error) {
 	var version CloseWaitVersion
 	lines := strings.Split(markdown, "\n")

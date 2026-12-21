@@ -1309,10 +1309,8 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 	if err := e.tellHolds(ctx, tx, issue, view.holds); err != nil {
 		return err
 	}
-	if !view.wait.Unread {
-		if err := e.tellUnmergedTaskHeads(ctx, tx, issue, view.wait.UnmergedTaskHeads, view.unconfirmedOpen); err != nil {
-			return err
-		}
+	if err := e.tellUnmergedTaskHeads(ctx, tx, issue, view.wait.UnmergedTaskHeads, view.unconfirmedOpen); err != nil {
+		return err
 	}
 	if err := e.storeWait(ctx, tx, issue, view, withdrawn); err != nil {
 		return err
