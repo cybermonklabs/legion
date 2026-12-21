@@ -615,3 +615,41 @@ func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 		t.Errorf("the reopen read project_controllers %d times, want 2: the gate's decision and its recheck under the row lock", sent)
 	}
 }
+
+// TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes: each code a v2 route answers an
+// unrelated agent's status write or legion label removal with is listed, at the status it
+// answered, in that operation's x-refusal-codes.
+func TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes(t *testing.T) {
+	t.Parallel()
+	operations := map[string]apiRoute{}
+	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
+		operations[route.Method+" "+route.Pattern] = route
+	}
+	rig := childStatusRig(t)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	stranger := rig.provenSession(t, "ses-unrelated-agent")
+	for _, refused := range []struct {
+		name, operation string
+		send            func() *httptest.ResponseRecorder
+	}{
+		{"a status write", "PATCH /api/v2/issues/{key}", func() *httptest.ResponseRecorder {
+			return childStatusRoutes[1].write(t, rig, stranger, rig.issue(t, nil, root, "triage"), "backlog", false)
+		}},
+		{"a marked status write", "POST /api/v2/issues/{key}/status-writes", func() *httptest.ResponseRecorder {
+			return childStatusRoutes[5].write(t, rig, stranger, rig.issue(t, nil, root, "triage"), "backlog", false)
+		}},
+		{"a legion label removal", "PATCH /api/v2/issues/{key}", func() *httptest.ResponseRecorder {
+			return stranger.send(t, http.MethodPatch, "/api/v2/issues/"+root, map[string]any{"labels": []string{}})
+		}},
+	} {
+		response := refused.send()
+		code := decodeBody[refusalAnswer](t, response).Code
+		if response.Code != http.StatusForbidden {
+			t.Errorf("%s answered %d %s, want a 403 refusal", refused.name, response.Code, response.Body.String())
+			continue
+		}
+		if listed := openAPIOperationCodes(operations[refused.operation])[code]; listed != any(response.Code) {
+			t.Errorf("%s: %s answered %d %s, which its x-refusal-codes lists at %v", refused.name, refused.operation, response.Code, code, listed)
+		}
+	}
+}
