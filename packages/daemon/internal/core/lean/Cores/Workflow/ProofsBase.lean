@@ -772,6 +772,17 @@ def takenWith (s : State) (t : Core.Time) (r : Report) (row : Row) : Stepping :=
                             rows := putRow s.rows row, movedAt := t }, effects := [], «at» := t }
     (runMatch s r) Core.Advanced
 
+/-- Closing the run's owed task does not observe the reported row. Either write order has the same
+state and effects, so the report can close before it records which technical read is due. -/
+theorem takenWith_close_first (s : State) (t : Core.Time) (r : Report) (row : Row) :
+    takenWith s t r row =
+      let st := closeOwed { s := { s with
+        applied := putApplied s.applied { key := r.key, report := r.body }, movedAt := t },
+        effects := [], «at» := t } (runMatch s r) Core.Advanced
+      { st with s.rows := putRow s.rows row } := by
+  simp only [takenWith, closeOwed_eq]
+
+
 /-- An effect that is no trigger, no `Open`, no `Close` and no `Moot`. -/
 def Quiet (f : Effect) : Prop :=
   f.kind ≠ EffectOpen ∧ f.kind ≠ EffectClose ∧ f.kind ≠ EffectMoot ∧ f.kind ≠ EffectOweTask ∧
@@ -948,7 +959,7 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
     all_goals first | with_reducible apply finishes_settle | with_reducible apply finishes_settle' |
       with_reducible apply finishes_main
     all_goals repeat' reach_step
-    all_goals (apply Reach.base'; rfl)
+    all_goals (apply Reach.base'; first | rfl | rw [takenWith_close_first] <;> rfl)
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
     have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
@@ -963,7 +974,7 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
     all_goals first | with_reducible apply finishes_settle | with_reducible apply finishes_settle' |
       with_reducible apply finishes_main
     all_goals repeat' reach_step
-    all_goals (apply Reach.base'; rfl)
+    all_goals (apply Reach.base'; first | rfl | rw [takenWith_close_first] <;> rfl)
 
 
 

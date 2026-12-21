@@ -260,7 +260,8 @@ theorem report_takenAt_current {s : State} {t : Core.Time} {r : Report} (h : Tak
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle' |
     with_reducible apply finishesAt_main
   all_goals repeat' reach_at_step
-  all_goals first | (apply Pre.base'; rfl) | assumption | exact rerun_of_and ‹_›
+  all_goals first | (apply Pre.base'; first | rfl | rw [takenWith_close_first] <;> rfl) |
+    assumption | exact rerun_of_and ‹_›
 
 set_option maxHeartbeats 4000000 in
 /-- `report_takenAt` where the report is not of the task's current run. -/
@@ -286,7 +287,8 @@ theorem report_takenAt_left {s : State} {t : Core.Time} {r : Report} (h : Taken 
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle' |
     with_reducible apply finishesAt_main
   all_goals repeat' reach_at_step
-  all_goals first | (apply Pre.base'; rfl) | assumption | exact rerun_of_and ‹_›
+  all_goals first | (apply Pre.base'; first | rfl | rw [takenWith_close_first] <;> rfl) |
+    assumption | exact rerun_of_and ‹_›
 
 /-- `report_taken`, with the task each move moves: a taken report's output is a `ReachAt` stepping,
 settled. Its two cases are separate lemmas, so they elaborate in parallel. -/
