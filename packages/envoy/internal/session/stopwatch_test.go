@@ -155,7 +155,7 @@ func TestStopWatchIsFinal(t *testing.T) {
 		t.Fatalf("open the rebuilt watcher's bucket handle: %v", err)
 	}
 	rebuilt := kvwatch.New(finalStopWatcher, bus.NewKeyValue(base.Legacy(), consumeNoting{KeyValue: watch, ids: consumes}, streams),
-		sessionCache{registry}, kvwatch.WithAfterFunc(after), kvwatch.WithScanIdleAfterFunc(after), kvwatch.WithRequestWait(previous.RequestWait()))
+		sessionCache{registry}, kvwatch.WithAfterFunc(after), kvwatch.WithScanIdleAfterFunc(after))
 	registry.mu.Lock()
 	registry.watcher = rebuilt
 	registry.mu.Unlock()
