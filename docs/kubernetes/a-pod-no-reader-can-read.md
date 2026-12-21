@@ -112,6 +112,8 @@ Where no shim was asked, start one role of the issue in the pod before anyone as
 Choose a role other than the reviewer.
 The architect that owns the issue, or the controller, uses `resume_agent`.
 The daemon refuses an architect's resume of an agent of an issue that another architect owns with 403 `ISSUE_NOT_OWNED`, by the owner rule of `confirm_pod_release` below.
+The daemon checks ownership again when it admits the request, including after a wait for a claim write.
+If ownership changed before admission, the former architect's request starts no agent.
 The architect's resume lifts only a suspension the daemon placed: a suspension the controller or the operator placed refuses it, 409 `SUSPENDED_BY_CONTROLLER` or `SUSPENDED_BY_OPERATOR`, naming the placer, who resumes it.
 An operator uses `legion claims resume --claim <token>`.
 Once that role's turn ends and the pod is idle, read the pod's observation again.
@@ -151,7 +153,7 @@ Before recording a confirmation, read `legion issue pod-release-records <KEY>` (
 Take the pod's uid from those records.
 
 The daemon refuses a confirmation with no reason (400 `MISSING_FIELD`).
-The controller's route also requires `confirmed_by` and `source`.
+The architect and controller routes also require `confirmed_by` and `source`.
 It refuses a key that is no issue key (400 `INVALID_ISSUE`).
 It refuses an issue of another project (403 `ISSUE_OF_ANOTHER_PROJECT`).
 It refuses a pod that is not the issue's pod in the runtime now (409 `POD_UID_MISMATCH`).
@@ -166,9 +168,8 @@ A 409 `POD_NOT_NO_READER` refuses these cases:
 - The no-reader decline keeps work that an earlier read of the same pod found.
   A role must push that work, and a read must find it gone.
 
-A confirmation while a role in the pod is in a turn is refused with 409 `POD_IN_TURN`.
-That turn's work can write to the disk.
-Confirm once the pod is idle.
+A confirmation while a role of the issue is in a turn is refused with 409 `POD_IN_TURN`, except when the owning architect records consent from its own current turn and no other role is in a turn.
+Recording the confirmation does not end that turn or authorize a release while a role is still in a turn. The daemon can act on it once those turns end without a new start or turn.
 A claim counts as in a turn by the rule that holds an idle pod as `in_turn` (a live claim in a turn, starting or stopping, or whose launch is not yet known), and only where its row records a process, so a dead or retired claim blocks no confirmation, whatever its turn stamps say.
 A role that has no process in the pod, such as a launch that waits for the pod's update round, does not block a confirmation, and a start of that role after the confirmation ends the confirmation.
 A refusal records nothing.

@@ -55,7 +55,6 @@ func heldControllerRole(roles []string) string {
 	return ""
 }
 
-// heldRoles reads the roles a session holds (store.Registry.RolesHeldBy).
 type heldRoles interface {
 	RolesHeldBy(sessionID string) ([]string, error)
 }
@@ -75,10 +74,11 @@ type controllerRunsHeld struct {
 // withholdControllerRuns is plan without its default-branch run topics (defaultBranchRunTopic) that
 // the session follows only for its role, when sessionID holds a Legion controller role, and what it
 // decided. roleTopics is the registration's role_topics (listenerwire.SubscribeRequest.RoleTopics):
-// where the client names them, a default-branch run topic goes only if they name it, in any form of
-// its name (contracts.TopicForms), and every other one is the session's own and stays; nil, from a
+// where the client names them, only a listed default-branch run topic goes. A nil list, from a
 // client that names none, says nothing of which topics the session subscribed to itself, so every
-// default-branch run topic goes. The topics leave the session consumer's filter and the row the
+// default-branch run topic goes.
+//
+// The topics leave the session consumer's filter and the row the
 // write stores (store.InterestPlan.Withheld), the stored row's own included, and the answer names
 // each (controllerRunWarning). The roles are read only for a plan that holds such a topic, from the
 // role claim copy, which a claim this listener wrote is in at once.
@@ -89,8 +89,11 @@ type controllerRunsHeld struct {
 // a topic this way follows it until its next registration whose read answers, which withholds it
 // and takes it out of the row.
 func withholdControllerRuns(roles heldRoles, sessionID string, plan store.InterestPlan, roleTopics []string) (store.InterestPlan, controllerRunsHeld) {
+	if roleTopics != nil && len(roleTopics) == 0 {
+		return plan, controllerRunsHeld{}
+	}
 	held := func(topic string) bool {
-		return defaultBranchRunTopic(topic) && (roleTopics == nil || namesTopic(roleTopics, topic))
+		return defaultBranchRunTopic(topic) && (roleTopics == nil || slices.Contains(roleTopics, topic))
 	}
 	runs := slices.DeleteFunc(slices.Clone(plan.Topics), func(topic string) bool { return !held(topic) })
 	if len(runs) == 0 {
@@ -109,15 +112,6 @@ func withholdControllerRuns(roles heldRoles, sessionID string, plan store.Intere
 	return plan, controllerRunsHeld{topics: runs, role: role}
 }
 
-// namesTopic reports whether topics name topic in any form of its name (contracts.TopicForms).
-func namesTopic(topics []string, topic string) bool {
-	forms := contracts.TopicForms(topic)
-	return slices.ContainsFunc(topics, func(named string) bool {
-		return slices.ContainsFunc(contracts.TopicForms(named), func(form string) bool { return slices.Contains(forms, form) })
-	})
-}
-
-// withheld is the default-branch run topics the plan took out, none where the role read failed.
 func (h controllerRunsHeld) withheld() []string {
 	if h.unread != nil {
 		return nil
@@ -125,8 +119,6 @@ func (h controllerRunsHeld) withheld() []string {
 	return h.topics
 }
 
-// controllerRunWarning is the answer's warning for topic, a default-branch run topic withheld from
-// sessionID, which holds the Legion controller role role.
 func controllerRunWarning(topic, sessionID, role string) string {
 	return fmt.Sprintf("%s was removed from the session's interests: %s holds the Legion controller role %s, and a controller follows a workflow run's default-branch subject only where it subscribed to the subject itself and its registration's role_topics leaves the subject out (the Legion daemon sends each failed run of a watched workflow to its alert route); each such run is published on its workflow's own subject too, %s<owner>.<repo>.workflow.<file>.<action>, which a controller follows",
 		topic, sessionID, role, contracts.GithubTopicPrefix)

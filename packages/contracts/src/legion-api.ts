@@ -2919,8 +2919,8 @@ const legionDeliveryView = z.object({
  * before migration 0038; `released` is one whose idle issue pod the daemon released, which keeps
  * the claim's phase and its pending task until the next wake for its role; an `operator` and a
  * `controller` one hold against the daemon's rules, ranked in that order: the controller's
- * `resume_agent`, and that of the architect that owns the issue, lifts the controller's and never
- * the operator's (the agent-actions and architect-pod-acts contracts). */
+ * `resume_agent` lifts the controller's and never the operator's. The owning architect's
+ * `resume_agent` lifts only suspensions the daemon placed (the architect-pod-acts contract). */
 const legionSuspendedBy = z.enum([
   "unknown",
   "operator",
@@ -2940,8 +2940,8 @@ const legionSuspendedBy = z.enum([
  * a retry the claim's machine ran; and still `failed` or `retired` after a retry of a phase worker
  * whose start its issue's phase queued. `suspendedBy` (while the claim is suspended) and
  * `suspensionHeldBy` (while one is held) say who holds the suspension: `controller` for the
- * controller's own, which its `resume_agent`, the owning architect's and the operator's resume
- * lift; and `operator` for the operator's, which only the operator lifts. These
+ * controller's own, which the controller's `resume_agent` and the operator's resume lift;
+ * and `operator` for the operator's, which only the operator lifts. These
  * routes are the one session-facing surface that names a suspender, since no plugin below
  * the agent-actions contract calls them; the state does not ("no session-facing response carries suspendedBy"
  * in legion-api.test.ts). The `legion` tool hands the answer to its agent whole, which is no

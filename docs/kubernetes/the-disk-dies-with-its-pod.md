@@ -401,7 +401,7 @@ What the last sweep decided under the two limits is one line of `legion claims l
 A round that outlives its bound is told to the issue's architect once, as an `update-stalled` notice, when the bound has passed and something still holds the round (`tellLateRound`, `tellUpdateStalled`).
 The project's controller is told nothing: it is no relay of a round to its architect, and a row of that kind an earlier release queued for it is still delivered.
 What holds it is a suspension that holds over an agent the round asks — the operator's or the controller's, each named with its holder, with who can resume it and with what the architect does to have it lifted (`holdSentences`) — a pod replacement the cluster refuses (`ReplacePod`, or `ReplaceIssuePod` below), a role's machine that is deciding something when the replacement tries to hold its process a sweep interval or more after the bound (`holdRoundMembers`, `busyMemberReason`; at the bound itself the replacement waits one sweep for such a machine), a pod the runtime cannot read (`tellUnreadPod`), no claim recording a process in the round's pod or in any pod (`roundWithNoProcessInItsPod`, `tellPodlessRound`), or claims recording two pods at once.
-Its `reason` names that hold and who lifts it: a person, on an ask the architect opens; the architect itself, which resumes an agent the controller's suspension holds with `resume_agent`; the architect's own tree, whose next step starts a role of the issue; or the daemon itself.
+Its `reason` names that hold and who lifts it: a person, on an ask the architect opens; the controller, on an escalation from the architect; the architect's own tree, whose next step starts a role of the issue; or the daemon itself.
 The notice names the issue, the round, the pod, the drift and every claim of the issue with a session that has not failed, a claim the round passed over included, with that claim's state and whether it answered (`noticeClaims`).
 Where the architect will not hold its role again, or its own launch waits on the pod this round kept, the daemon writes the notice's words on the issue in Dispatch instead, once.
 No process in the round's pod holds a round past its bound only where a suspension that holds is over an agent of the round, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement by issue below is refused or not offered.
@@ -409,7 +409,9 @@ A pod the runtime cannot read decides nothing, so the round waits for a read tha
 One round is told once, however many sweeps find it open.
 A round that waits for its roles before its bound is told to nobody, since the bound ends that wait by itself.
 A suspension that holds is the one hold the bound never steps over: the daemon replaces the pod only after a resume lifts each such suspension.
-Only the operator's needs the operator, who alone resumes it; the controller's own is lifted by the resume of the controller or of the architect that owns the issue.
+Only the operator can lift the operator's suspension.
+The controller or the operator can lift the controller's suspension.
+The architect can lift only suspensions the daemon placed on agents of its own issue.
 A pod that goes before its round is over, replaced where it stood for a failure of its own, has the daemon write on the issue which roles had not answered and that the work they did not push went with the disk.
 Where that disk is a kept volume that is still there, the message says that this work is still on the volume, and the issue's next pod mounts it ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 Where the issue's record has left the repository the round's pod was built from, that work is in the old repository's workspace, and the next pod makes a new workspace of the new repository beside it, where every role works.

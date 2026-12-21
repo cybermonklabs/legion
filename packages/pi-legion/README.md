@@ -90,6 +90,9 @@ declares no contract and the boot gate refuses it.
 
 `superpowers` and `compound-engineering` install from tarballs committed beside `package.json`, each named by the commit it was packed from (`superpowers-<commit>.tgz`, `compound-engineering-<commit>.tgz`): this package's `dependencies` name them as `file:./…`, claude-envoy's `devDependencies` as `file:../pi-legion/…`, and `bun.lock` holds each one's digest, so a frozen install fetches neither from GitHub.
 `packages/pi-shared/test/community-packages.test.ts` holds both specs, the commit in each name and each digest in `bun.lock`.
+The prepack changes those specs only in the staged manifest to `file:./node_modules/<package>`:
+the released tarball already carries the installed copies there, so neither Bun nor npm needs
+the checkout's archives or a network fetch to install them.
 
 `superpowers` is packed whole, as its own manifest's packing decides, from a checkout of its release tag's commit:
 

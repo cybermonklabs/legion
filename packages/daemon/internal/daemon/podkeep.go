@@ -117,12 +117,15 @@ func (s *supervision) podKeepStands(ctx context.Context, issue, pod string, grou
 }
 
 // declineView is the view of issue's pod the decline rule reads (pods.IdleDecline.Stands): the pod,
-// and of each claim of group what can end a decline, its role, state, newest start row and newest
-// turn.
+// and of each claim of group its role, state, whether it has a process, and its start and turn
+// fences. A confirmation does not end the decline while a process is in a turn.
 func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 	view := pods.IdleView{Issue: issue, PodUID: pod, Claims: make([]pods.IdleClaim, 0, len(group))}
 	for _, c := range group {
-		view.Claims = append(view.Claims, pods.IdleClaim{Role: c.Role, State: c.State, LastStartRow: c.LastStartRow, LastTurnStart: c.LastTurnStart})
+		view.Claims = append(view.Claims, pods.IdleClaim{
+			Role: c.Role, State: c.State, HasProcess: c.Locator != nil,
+			LastStartRow: c.LastStartRow, LastTurnStart: c.LastTurnStart,
+		})
 	}
 	return view
 }
@@ -465,8 +468,8 @@ func (s *supervision) tellLimitHeldWait(ctx context.Context, issue, pod string, 
 //
 // A read that found no path of the pod that can read the workspace (noReaderOf) records the
 // decline of a pod no path can read (noReaderDecline) for the update round, in place of every
-// message above: the record of that read and its notice to the issue's architect, queued once for
-// the pod (store's recordNoReader), which says what the round was opened for, that a project's
+// message above: the record of that read and its notice to the issue's architect (recordNoReader),
+// which says what the round was opened for, that a project's
 // pause held the pod where the read covered every head of an unused disk, which launches wait on
 // the round (roundNoReaderFacts), and the work the decline on record keeps for the pod
 // (store.Store.DeclinedWorkOf). No role is told: it can push nothing on the word of a read that
@@ -700,9 +703,7 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 			"You can also ask for a round yourself, with the `legion` tool's `replace_pod`. "+
 			"Each round, the daemon's or yours, keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
 			"After a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases the idle pod.",
-		fmt.Sprintf("To keep the work, tell a role of %s in this pod to push each commit to the branch of the working copy that holds it. "+
-			"If no role of %s runs in this pod, resume one yourself with the `legion` tool's `resume_agent`. Give it issue %s and that role. "+
-			"You are told this once for this pod.", issue, issue, issue))
+		keptWorkSteps(issue))
 }
 
 // keptEnded is what a keep's message says of the round after stays, the sentence that says the pod

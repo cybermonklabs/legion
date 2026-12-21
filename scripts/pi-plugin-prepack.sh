@@ -18,6 +18,8 @@
 # ["extensions/<entry>.ts"], would publish a package whose extension file is absent from the
 # tarball (`files` ships dist/ only), so the script refuses any other list, naming the one it found
 # and the one it requires.
+# In that staged manifest, pi-legion's bundled dependency specs are also pointed at their
+# directories in the tarball. The checkout still installs from its locked local archives.
 #
 # The partition is keyed by package name here, rather than in a manifest field the daemon's
 # boot gate would then have to know: the Envoy plugin ships what every session uses, the reviewer's
@@ -106,6 +108,16 @@ if [ "$name" = "@sjawhar/pi-envoy" ]; then
   "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" dist "$metafiles/dispatch.json"
   bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/envoy.json" "$metafiles/dispatch.json" dist/THIRD_PARTY_NOTICES
 else
+  # Bun re-reads package.json after prepack and packs bundled dependencies by their installed
+  # names. Point each local archive spec at the directory we actually ship: a consumer sees
+  # a bundled folder, not a missing .tgz to extract or a GitHub package to fetch.
+  jq '
+    reduce .bundledDependencies[] as $dep (.;
+      if (.dependencies[$dep] // "" | startswith("file:") and endswith(".tgz"))
+      then .dependencies[$dep] = "file:./node_modules/\($dep)"
+      else . end)
+  ' package.json > "$metafiles/package.json"
+  cat "$metafiles/package.json" > package.json
   bun run build --metafile="$metafiles/extension.json"
   bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/extension.json" dist/THIRD_PARTY_NOTICES
 fi

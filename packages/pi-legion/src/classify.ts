@@ -44,7 +44,6 @@ export function classifySession(env: NodeJS.ProcessEnv): LegionSessionKind {
   if (env.LEGION_ROLE === "architect" && issue === tree) {
     return { kind: "root-architect", tree };
   }
-  // The daemon tells a role of the deployment or of its issue's plan the type of its step.
   const type = env.LEGION_ROLE_TYPE;
   return { kind: "phase-worker", role: env.LEGION_ROLE, tree, issue, ...(type ? { type } : {}) };
 }

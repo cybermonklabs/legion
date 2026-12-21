@@ -189,8 +189,12 @@ func (s *server) issuePodUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer, err := s.requestPodUpdate(r.Context(), req.Issue, actor.architect)
+	var ownerRefused *record.ArchitectActRefused
 	var refused *PodUpdateRefused
 	switch {
+	case errors.As(err, &ownerRefused):
+		s.refusePodOwner(w, r, actor.architect, req.Issue, "asks for the replacement of the pod", " Nothing was opened.", ownerRefused)
+		return
 	case errors.As(err, &refused):
 		status, code := podUpdateRefusal(refused.Refusal)
 		if refused.RetryAfter > 0 {
@@ -222,18 +226,13 @@ type podActor struct {
 	architect claim.Token
 }
 
-// The codes of the refusals of the caller of the pod routes and of the resume. Each records
-// nothing.
 const (
 	// controllerOrArchitectRequired is a grant that is neither a controller's nor an architect's:
 	// a phase worker's.
 	controllerOrArchitectRequired = "CONTROLLER_OR_ARCHITECT_REQUIRED"
-	// issueNotOwned is an architect that does not own the issue now (podOwner).
-	issueNotOwned = "ISSUE_NOT_OWNED"
+	issueNotOwned                 = "ISSUE_NOT_OWNED"
 )
 
-// podActorOf redeems grantID for an act on an issue's pod and answers who acts through it
-// (actorOfGrant).
 func (s *server) podActorOf(w http.ResponseWriter, r *http.Request, grantID, refusal string) (podActor, bool) {
 	grant, ok := s.redeem(w, r, grantID)
 	if !ok {
@@ -279,21 +278,26 @@ func (s *server) podOwner(w http.ResponseWriter, r *http.Request, actor podActor
 		return true
 	}
 	recorded, owner, err := s.issueOwner(r.Context(), issue)
-	switch {
-	case err != nil:
-		s.logRequestFailure(r, err, "api: read the architect that owns an issue", "issue", issue, "architect", actor.architect)
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "The daemon could not read the architect that owns "+issue+"."+nothing)
-	case !recorded:
-		s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", "The daemon has no record of "+issue+"."+nothing)
-	case owner != actor.architect:
-		s.writeFailure(w, r, http.StatusForbidden, issueNotOwned, fmt.Sprintf(
-			"You do not own %s now: the architect that owns it is %s. An architect %s of its own issue only.%s", issue, owner, act, nothing))
-	default:
+	if err == nil && recorded && owner == actor.architect {
 		return true
 	}
-	s.log.Info("api: refused an architect's act on an issue it does not own", "issue", issue, "architect", actor.architect,
-		"owner", owner, "recorded", recorded)
+	s.refusePodOwner(w, r, actor.architect, issue, act, nothing, &record.ArchitectActRefused{Recorded: recorded, Owner: owner, Cause: err})
 	return false
+}
+
+func (s *server) refusePodOwner(w http.ResponseWriter, r *http.Request, architect claim.Token, issue, act, nothing string, refused *record.ArchitectActRefused) {
+	switch {
+	case refused.Cause != nil:
+		s.logRequestFailure(r, refused.Cause, "api: read the architect that owns an issue", "issue", issue, "architect", architect)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "The daemon could not read the architect that owns "+issue+"."+nothing)
+	case !refused.Recorded:
+		s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", "The daemon has no record of "+issue+"."+nothing)
+	default:
+		s.writeFailure(w, r, http.StatusForbidden, issueNotOwned, fmt.Sprintf(
+			"You do not own %s now: the architect that owns it is %s. An architect %s of its own issue only.%s", issue, refused.Owner, act, nothing))
+	}
+	s.log.Info("api: refused an architect's act on an issue it does not own", "issue", issue, "architect", architect,
+		"owner", refused.Owner, "recorded", refused.Recorded)
 }
 
 // issueOwner reads issue's record and the architect claim that owns it now, the end of the owner
@@ -305,16 +309,7 @@ func (s *server) issueOwner(ctx context.Context, issue string) (recorded bool, o
 		return false, "", errors.New("record dependencies are unavailable")
 	}
 	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		read, err := s.records.Issue(ctx, tx, issue)
-		if err != nil || read == nil {
-			return err
-		}
-		recorded = true
-		walk, err := record.ReadOwnerWalk(ctx, s.records, tx, s.project, read.Tree)
-		if err != nil {
-			return err
-		}
-		owner, err = walk.Architect(*read, false)
+		recorded, owner, err = record.IssueArchitect(ctx, s.records, tx, s.project, issue)
 		return err
 	})
 	return recorded, owner, err

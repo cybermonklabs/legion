@@ -46,8 +46,8 @@ import (
 //
 // A read that finds no path of the pod that can read the workspace (runtime.ErrNoWorkspaceReader,
 // noReaderOf) declines the release too, under hold workspace_no_reader, and tells the architect
-// that owns the issue once for the pod (noReaderDecline); no timer reads such a
-// pod again (pods.DeclineUnreadRetry is for an ordinary failed read alone). Its decline keeps the
+// that owns the issue (noReaderDecline); no timer reads such a pod again
+// (pods.DeclineUnreadRetry is for an ordinary failed read alone). Its decline keeps the
 // work an earlier read of the same pod found, which holds the pod for that work, and its notices
 // name it. Where a person's confirmation that the workspace of that very pod can go holds
 // (store.Store.ConfirmPodRelease, store.Store.PodReleaseConfirmationNow), the release goes on as
@@ -546,8 +546,7 @@ func quotedEvidence(evidence []string) string {
 // pod the error names, no work and no message of its own, and the record of that read with its
 // notice (store.WorkspaceNoReader) to the issue's owning architect, of kind
 // record.WorkspaceNoReaderNotice: the facts of the read, followed by the architect's steps
-// (noReaderNotice). The project's controller gets no copy: the architect's steps ask it for the
-// resume of a role and tell it of a person's answer, which are what only the controller does.
+// (noReaderNotice). The project's controller gets no copy.
 // kept is the work the decline on record holds for that pod (store.Store.DeclinedWorkOf), which
 // the store keeps on the row (store's recordDecline) and the notice names. It is read before the
 // decline's own transaction, so a decline written or deleted between the two can make the notice's
@@ -555,10 +554,9 @@ func quotedEvidence(evidence []string) string {
 // act's decision store.Store.PodReleaseConfirmationNow) reads the row itself. The record keeps
 // each line of the evidence as the store keeps a far side's text (storetext.FarSideErrorEnds), the
 // bound the notice quotes it under (quotedEvidence), so neither the observation nor a read of the
-// records carries more of the pod's words than that. The store writes the record and queues the
-// notice once for each pod (store's recordNoReader), so a second read of the same pod tells
-// nobody and stands as that observation's last read. role is the role the decline row names: the
-// role read through, else the issue's architect.
+// records carries more of the pod's words than that. A later read updates the same observation
+// and queues a notice only when its evidence differs from the last notice (recordNoReader).
+// The decline row names the role read through, or the issue's architect if no role was used.
 func noReaderDecline(issue string, role claim.Role, act store.PodReleaseAct, readAt time.Time, noReader *runtime.NoWorkspaceReaderError,
 	kept store.DeclinedWork, facts ...string) (store.IdleReleaseDecline, error) {
 	architect, err := record.NewOutboxRow(issue, record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect,
@@ -1001,9 +999,13 @@ func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.Works
 		"The launcher could not read the workspace",
 		"The daemon does not push this work and does not save it. The pod stays until a later read finds nothing that origin does not hold, the runtime makes another pod for the issue, or the issue closes, or its tree closes or lingers. "+
 			"The daemon reads the workspace again after a role of the issue starts or runs a turn.",
-		fmt.Sprintf("To keep the work, tell a role of %s in this pod to push each commit to the branch of the working copy that holds it. "+
-			"If no role of %s runs in this pod, resume one yourself with the `legion` tool's `resume_agent`. Give it issue %s and that role. "+
-			"You are told this once for this pod.", issue, issue, issue))
+		keptWorkSteps(issue))
+}
+
+func keptWorkSteps(issue string) string {
+	return fmt.Sprintf("To keep the work, tell a role of %s in this pod to push each commit to the branch of the working copy that holds it. "+
+		"If no role of %s runs in this pod, resume one yourself with the `legion` tool's `resume_agent`. Give it issue %s and that role. "+
+		"You are told this once for this pod.", issue, issue, issue)
 }
 
 // keptNotice is the issue's architect's workspace-kept notice (record.WorkspaceKeptNotice) in the

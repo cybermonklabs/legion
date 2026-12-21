@@ -56,9 +56,8 @@ const workspaceNoReaderKind = "workspace-no-reader"
 // line for each path the read tried and why it could not read (Evidence, runtime's
 // NoWorkspaceReaderError), and the notice that tells of it, encoded by the caller
 // (record.NewOutboxRow): the owning architect's notice (Architect, a `notice` row of kind
-// workspace-no-reader). The store writes it with the observation, in the decline's own
-// transaction, only for a pod of the issue that no observation names yet (recordNoReader). The
-// project's controller gets no copy: the architect asks it for what only the controller does.
+// workspace-no-reader). The store queues it in the decline's transaction for the first read
+// and again when a later read finds different evidence (recordNoReader).
 type WorkspaceNoReader struct {
 	Operation PodReleaseAct
 	Evidence  []string
@@ -258,10 +257,9 @@ var (
 	// ErrPodReleasePodMismatch is a request for a pod other than the one the decline on record
 	// names.
 	ErrPodReleasePodMismatch = errors.New("the decline on record names another pod of the issue")
-	// ErrPodReleaseInTurn is a request while a claim of the issue that records a process is in a
-	// turn (claimInTurn): that turn can write to the disk after the person's word, and a
-	// confirmation's fence ends its authority only at a turn that starts after it
-	// (pods.ReleaseConfirmation.Holds).
+	// ErrPodReleaseInTurn is a request blocked by a claim with a process in a turn (claimInTurn).
+	// Only the authorized architect's own current turn is allowed at recording; no such turn is
+	// allowed when using the confirmation.
 	ErrPodReleaseInTurn = errors.New("a role of the issue is in a turn")
 )
 
@@ -284,6 +282,10 @@ type PodReleaseRequest struct {
 	ConfirmedBy string
 	Source      string
 	Reason      string
+	// Architect is the claim from the architect's redeemed grant, never from the request body.
+	Architect claim.Token
+	// CheckOwner authorizes an architect in the transaction that records the confirmation.
+	CheckOwner func(context.Context, pgx.Tx) error
 }
 
 // PodReleaseConfirmation is one confirmation on record (workspace_release_confirmations): what the
@@ -330,6 +332,9 @@ func (r PodReleaseRequest) checked() (PodReleaseRequest, error) {
 			r.ConfirmedBy = string(PauseByOperator)
 		}
 	case PauseByController, PodReleaseByArchitect:
+		if r.By.Kind == PodReleaseByArchitect && (r.Architect == "" || r.CheckOwner == nil) {
+			return r, errors.New("an architect's pod release confirmation needs its claim and an ownership check")
+		}
 		if r.ConfirmedBy == "" || r.Source == "" {
 			return r, fmt.Errorf("%w: the %s's confirmation of %s's pod %q names the person %q and the reference %q",
 				ErrPodReleaseConsentMissing, r.By.Kind, r.Issue, r.PodUID, r.ConfirmedBy, r.Source)
@@ -372,14 +377,15 @@ func scanConfirmation(row pgx.Row) (PodReleaseConfirmation, error) {
 // work, or an ordinary failed read, is never overridden by a person's word: its decline refuses
 // the confirmation, and so does a decline of a pod no path can read that keeps the work an earlier
 // read of the same pod found (recordDecline, declinedWorkTx), until a later read finds that work
-// gone. It also refuses a request while a claim of the issue that records a process is in a turn
-// (ErrPodReleaseInTurn, claimInTurn), since that turn can write to the disk after the person's
-// word, so a person confirms once the pod is idle.
+// gone. A claim of the issue that records a process and is in a turn blocks the request
+// (ErrPodReleaseInTurn, claimInTurn), except for the authorized architect's own open turn.
+// Recording in that turn does not let any act use the confirmation until the turn ends.
 //
 // The record carries the fence it is taken at: the newest start row of the issue's claims and
 // their newest turn start. The claims in a turn and the fence come from one read of the issue's
-// claims (confirmationClaims), so both are of one snapshot: a turn that read finds running refuses
-// the request, and a turn that starts after it is a turn after the fence. No claim's turn start
+// claims (confirmationClaims), so both are of one snapshot: a running turn the read finds blocks
+// the request unless it is the caller's allowed turn, and a turn that starts after it is a turn
+// after the fence. The allowed turn is still included in the fence. No claim's turn start
 // takes the serializer, so with two reads a turn that started between them would be the fence
 // itself, and the confirmation would hold over that turn's work. A claim that starts, or starts a
 // turn, after the fence ends its authority (pods.ReleaseConfirmation.Holds) and keeps the record.
@@ -401,6 +407,13 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 	err = Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
+		}
+		var ownTurn claim.Token
+		if request.By.Kind == PodReleaseByArchitect {
+			if err := request.CheckOwner(ctx, tx); err != nil {
+				return err
+			}
+			ownTurn = request.Architect
 		}
 		observed, _, err := observedPod(ctx, tx, project, request.Issue, request.PodUID)
 		if err != nil {
@@ -433,7 +446,7 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 		var inTurn string
 		var started int64
 		var turn *time.Time
-		if err := tx.QueryRow(ctx, confirmationClaims, project, request.Issue).Scan(&inTurn, &started, &turn); err != nil {
+		if err := tx.QueryRow(ctx, confirmationClaims, project, request.Issue, string(ownTurn), request.By.Session).Scan(&inTurn, &started, &turn); err != nil {
 			return err
 		}
 		if s.afterConfirmationClaims != nil {
@@ -463,28 +476,31 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 	return confirmed, recorded, nil
 }
 
-// confirmationClaims is ConfirmPodRelease's one read of the claims of issue $2 of project $1: each
-// claim in a turn (claimInTurn) that records a process (locator), as `<token> (<state>)`, "" for
-// none, and the fence, the newest start row (0 for none) and turn start (null for none) of every
-// claim of the issue, whatever its state. A claim in a turn counts only where its row records a
-// process: a claim with none, such as a launch that waits for the update round over this pod,
-// cannot write to the disk now, and a launch that starts a process moves the claim's
-// last_start_row past the fence, which ends the confirmation's authority
-// (pods.ReleaseConfirmation.Holds), read again at the act's decision (PodReleaseConfirmationNow,
+// confirmationClaims is ConfirmPodRelease's one read of the claims of issue $2 of project $1. It
+// lists each blocking turn (claimInTurn) with a process (locator), as `<token> (<state>)`, "" for
+// none. Only the working architect claim $3 in caller session $4 with a recorded open turn is
+// omitted. It also reads the fence, the newest start row (0 for none) and turn start (null for
+// none) of every claim of the issue, whatever its state, including the caller. A turn counts only
+// where its claim records a process. A claim with none, such as a launch waiting for the update
+// round over this pod, cannot write to the disk now. Launching a process advances the start row
+// past the fence, which ends the confirmation's authority (pods.ReleaseConfirmation.Holds).
+// An act reads that fence again at its decision (PodReleaseConfirmationNow,
 // UsePodReleaseConfirmation).
 const confirmationClaims = `select coalesce(string_agg(token || ' (' || state || ')', ', ' order by token)
-		filter (where locator is not null and ` + claimInTurn + `), ''),
+		filter (where locator is not null and ` + claimInTurn + `
+			and not (token = $3 and role = 'architect' and session = $4 and state = 'working'
+				and last_turn_start is not null and (last_turn_end is null or last_turn_start > last_turn_end))), ''),
 	coalesce(max(last_start_row), 0), max(last_turn_start)
 	from claims where project = $1 and issue = $2`
 
 // PodReleaseConfirmationNow is the confirmation an act over issue's pod pod may go on under now,
 // and whether one does: the newest confirmation of that pod, where it holds against the issue's
-// claims and decline as they stand (confirmationHolds): no claim was started or started a turn
-// since it was given, and the decline on record keeps no work of the pod. It is read under the
-// lifecycle serializer, in the caller's transaction where one is open, so an act that reads it at
-// its decision reads the claims its own fences read. A confirmation that no longer holds is not
-// answered, and its record stays. The act's own fences still apply beside it, and the act records
-// that it went on under it with UsePodReleaseConfirmation.
+// claims and decline as they stand (confirmationHolds): no claim with a process is in a turn, no
+// claim was started or started a turn since it was given, and the decline on record keeps no work
+// of the pod. The read takes the lifecycle serializer and joins the caller's transaction where
+// one is open, so an act that reads it at its decision reads the claims its own fences read.
+// A confirmation that no longer holds is not answered, and its record stays. The act's own fences
+// still apply, and the act records its use with UsePodReleaseConfirmation.
 func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, pod string) (PodReleaseConfirmation, bool, error) {
 	var found PodReleaseConfirmation
 	var holds bool
@@ -553,20 +569,19 @@ func (s *Store) UsePodReleaseConfirmation(ctx context.Context, project, issue, p
 }
 
 // confirmationHolds is whether confirmed holds over pod against the claims and the decline of
-// issue as tx reads them: the fence (pods.ReleaseConfirmation.Holds) against the newest start rows
-// and turn starts of every claim of the issue's, whatever its state, since a start or a turn of
-// any of them can change the workspace; and no work of pod that the decline on record names
-// (declinedWorkTx), which a person's word never deletes, as pods.IdleDecline.Confirmed reads it
-// too.
+// issue as tx reads them: no process is in a turn, and the fence (pods.ReleaseConfirmation.Holds)
+// has not been overtaken by a start row or turn start of any claim of the issue, whatever its
+// state, since a start or a turn can change the workspace. The decline must name no work of pod
+// (declinedWorkTx), as pods.IdleDecline.Confirmed also requires.
 func confirmationHolds(ctx context.Context, tx pgx.Tx, project, issue, pod string, confirmed PodReleaseConfirmation) (bool, error) {
-	rows, err := tx.Query(ctx, `select last_start_row, last_turn_start from claims where project = $1 and issue = $2`, project, issue)
+	rows, err := tx.Query(ctx, `select last_start_row, last_turn_start, state, locator is not null from claims where project = $1 and issue = $2`, project, issue)
 	if err != nil {
 		return false, err
 	}
 	claims, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pods.IdleClaim, error) {
 		var c pods.IdleClaim
 		var turn *time.Time
-		err := row.Scan(&c.LastStartRow, &turn)
+		err := row.Scan(&c.LastStartRow, &turn, &c.State, &c.HasProcess)
 		c.LastTurnStart = orZero(turn)
 		return c, err
 	})

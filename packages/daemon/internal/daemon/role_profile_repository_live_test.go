@@ -106,8 +106,57 @@ func (r *roleProfileRun) repoRole(role claim.Role) (string, bool) {
 	if !slices.Contains(roleProfileRepoRoles, role) {
 		return "", false
 	}
-	return "# The " + string(role) + " in this repository\n\n" + r.repoRoleMarker(role) +
-		": this repository's own guidance for its " + string(role) + ".\n", true
+	body := "# The " + string(role) + " in this repository\n\n" + r.repoRoleMarker(role) +
+		": this repository's own guidance for its " + string(role) + ".\n"
+	if role == claim.RoleArchitect {
+		body += repositoryLayerMarker + "\n"
+	}
+	return body, true
+}
+
+const repositoryLayerMarker = "REPO_ONLY_11402_Q36K5Y8V"
+
+func (r *roleProfileRun) checkRepositoryLayerIsolation(onBoot, onOverlay *roleProfileClaim) {
+	r.t.Helper()
+	plain, with := onBoot.first(), onOverlay.first()
+	if plain == nil || with == nil {
+		r.t.Fatal("both actual architect model requests are required")
+	}
+	fixture, supplied := r.repoRole(onOverlay.role)
+	if !supplied || strings.Count(fixture, repositoryLayerMarker) != 1 {
+		r.t.Fatal("the scratch repository did not supply exactly one independent marker")
+	}
+	// Separate the complete body sent by GitHub's stand-in from the prompt around it.
+	prefix, rest, hasFixture := strings.Cut(with.req.systemText(), strings.TrimSpace(onOverlay.sent(fixture)))
+	r.check("repository-layer-overlay-keeps-fixture", func(c *roleProfileCheck) {
+		if !hasFixture {
+			c.failFor(onOverlay, "overlay request did not carry the supplied repository fixture body")
+			return
+		}
+		c.note("the actual overlay request includes the complete supplied repository fixture: %s", with.file)
+	})
+	plainCopies := strings.Count(plain.req.systemText(), repositoryLayerMarker)
+	outsideCopies := strings.Count(prefix, repositoryLayerMarker) + strings.Count(rest, repositoryLayerMarker)
+	r.check("repository-layer-generic-has-no-fixture-guidance", func(c *roleProfileCheck) {
+		if !hasFixture {
+			c.fail("cannot separate the layers without the overlay fixture body")
+			return
+		}
+		proof, err := json.MarshalIndent(map[string]any{
+			"marker": repositoryLayerMarker, "noFilesRequest": plain.file, "overlayRequest": with.file,
+			"overlayFixturePresent": hasFixture, "noFilesOccurrences": plainCopies, "overlayOutsideFixtureOccurrences": outsideCopies,
+		}, "", "  ")
+		if err != nil {
+			c.fail("encode repository layer evidence: %v", err)
+			return
+		}
+		writeProofFile(r.t, filepath.Join(r.evidence, "repository-layer.json"), string(proof))
+		if plainCopies != 0 || outsideCopies != 0 {
+			c.fail("repository fixture marker outside the repository layer: no-files=%d overlay-outside-fixture=%d", plainCopies, outsideCopies)
+			return
+		}
+		c.note("the marker appears only in the overlay's repository body")
+	})
 }
 
 // repoRoleMarker is the line that tells role's file from every other text a request carries.

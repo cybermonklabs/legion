@@ -433,8 +433,8 @@ func (h podHolds) lacked(issue string, rt any) podHolds {
 // has not passed since (pods.IdleDecline.RetryDue); and the architect was told: the row is the
 // keep a waiting launch needs, whose update-stalled notice of the pod was queued in the
 // transaction that wrote it (store.PausePodHold.LaunchWaitTold, recordPodKept), or the decline is
-// of a pod no path can read, whose notice the observation of that pod queued once (store's
-// recordNoReader). A person's confirmation that the workspace of such a pod can go, holding
+// of a pod no path can read, whose notice belongs to the observation (recordNoReader).
+// A person's confirmation that the workspace of such a pod can go, holding
 // against the issue's claims (view.Claims, pods.IdleDecline.Confirmed), ends that hold: the next
 // round's read finds the confirmation (roundConfirmed). A round over such a pod keeps it again
 // (roundKeeps), and the launch still waits, so the sweep opens no round over it while this holds
@@ -2291,12 +2291,8 @@ const boundPastReason = "The bound of the update round is past. "
 // no controller relays it.
 const askAPersonSteps = "To have this lifted, ask a person. " + askOnRootIssue
 
-// daemonLiftsIt ends a reason whose hold the daemon lifts by itself (twoPodsReason,
-// busyMemberReason): the architect does nothing for it.
 const daemonLiftsIt = " The daemon lifts this hold itself. Do nothing for it."
 
-// treeEndsIt ends a reason whose round a role of the issue that runs again ends (noProcessReason,
-// podlessReason): the architect's own tree ends it.
 const treeEndsIt = " Your tree ends this hold when its next step starts a role of the issue."
 
 // The reasons the late-round notice gives for the three readings that hold a round past its bound
@@ -2327,8 +2323,8 @@ func holdReason(held []supervise.Claim) string {
 // the operator lifts: the architect asks a person for it on Dispatch. The operator's resume lifts
 // the controller's hold as well, but a notice that named the operator there would send the
 // architect to a person for a resume the controller makes: the controller's hold stands against
-// the resume of the architect that owns the issue (the API's resumeAgent, refusedPastThePlacer,
-// SUSPENDED_BY_CONTROLLER), so for that hold the architect asks the controller through `escalate`.
+// the resume of the architect that owns the issue (supervise.RequestResume.Architect),
+// so for that hold the architect asks the controller through `escalate`.
 var holdWords = []struct {
 	by                               supervise.SuspendSource
 	suspended, resumes, suspensionOf string
