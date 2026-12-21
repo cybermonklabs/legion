@@ -1941,22 +1941,24 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 		return false, err
 	}
 	step := joinedStep{place: reviewPosition(s), row: row, run: run, byReport: true}
-	if step.named, err = e.reportNamed(ctx, tx, s, task, step.place, run); err != nil {
+	if step.named, err = e.reportNamed(ctx, tx, s, task, step.place, run, row); err != nil {
 		return false, err
 	}
-	// Fail evidence of this attempt beside a request for changes on GitHub, with no explicit fail of
-	// the report, may be GitHub's alone: the core wrote it at the completion where GitHub's request
-	// made the report fail (core/workflow/attest.go:757-794), and the report's own names are not
-	// kept. The workflow core's settle reads that state as a rejection that joins the task again
-	// (core/workflow/attest.go:1225-1227: requested, rejected, rejoinAttester), so the step waits for
-	// attestation here and the core's settle of this fact joins it again; the fresh review on main
-	// reports, and that report decides. Evidence beside no request is the report's own, and an
-	// explicit fail (the report's verdict fail) is the report's own fail whatever GitHub holds. A task
-	// that implements is never put in the attestation wait outside its merge gate (rejoinAttester
-	// returns for one, core/workflow/attest.go:1345), and GitHub-only evidence is no fail of its own
-	// report either: its review step starts again at the step it stands at (requeueJoin), a fresh
-	// review on main whose report decides its own work.
-	if row.Verdict != "fail" && len(step.named) > 0 && row.Decision != nil && row.Decision.State == "changes_requested" {
+	// A row that keeps its report's failed tasks (row.FailedTasks) is read by them, and fail
+	// evidence the report did not name is GitHub's (reportNamed). A row that keeps no record of them
+	// (a row the release before 20261220120907 wrote) is read as that release read it: fail evidence
+	// of this attempt beside a request for changes on GitHub, with no explicit fail of the report,
+	// may be GitHub's alone, since the core wrote it at the completion where GitHub's request made the
+	// report fail (core/workflow/attest.go:757-794). The workflow core's settle reads that state as a
+	// rejection that joins the task again (core/workflow/attest.go:1225-1227: requested, rejected,
+	// rejoinAttester), so the step waits for attestation here and the core's settle of this fact
+	// joins it again; the fresh review on main reports, and that report decides. Evidence beside no
+	// request is the report's own, and an explicit fail (the report's verdict fail) is the report's
+	// own fail whatever GitHub holds. A task that implements is never put in the attestation wait
+	// outside its merge gate (rejoinAttester returns for one, core/workflow/attest.go:1345), and
+	// GitHub-only evidence is no fail of its own report either: its review step starts again at the
+	// step it stands at (requeueJoin), a fresh review on main whose report decides its own work.
+	if row.FailedTasks == nil && row.Verdict != "fail" && len(step.named) > 0 && row.Decision != nil && row.Decision.State == "changes_requested" {
 		if s.plan.Implements(task.Task) {
 			return true, e.requeueJoin(ctx, tx, s.issue, s.plan, task)
 		}
@@ -2049,7 +2051,7 @@ func (e *Engine) reportedMoveOf(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	}
 	task, _ := s.plan.TaskOf(s.walk.Task)
 	report := joinedStep{row: handoff, byReport: true}
-	if report.named, err = e.reportNamed(ctx, tx, s, task, reviewPosition(s), run); err != nil {
+	if report.named, err = e.reportNamed(ctx, tx, s, task, reviewPosition(s), run, handoff); err != nil {
 		return nil, err
 	}
 	return &reportedMove{head: reportedReviewHead(s, pr, task, handoff, ""), passed: report.passed()}, nil

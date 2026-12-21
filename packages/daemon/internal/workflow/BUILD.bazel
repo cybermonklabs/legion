@@ -594,6 +594,7 @@ go_test(
         "work_on_main_mixed_fail_test.go",
         "work_on_main_named_fail_test.go",
         "work_on_main_passed_head_test.go",
+        "work_on_main_provenance_test.go",
         "work_on_main_rejected_end_test.go",
         "work_on_main_report_decides_test.go",
         "work_on_main_report_failed_tasks_test.go",
