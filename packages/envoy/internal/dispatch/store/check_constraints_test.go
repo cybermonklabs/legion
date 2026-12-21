@@ -251,6 +251,7 @@ var checkKinds = map[string]checkClass{
 	"doc_conditional_edit_queue.doc_conditional_edit_queue_queued_check":              numericInvariant,
 	"document_edit_notices.document_edit_notices_named_when_due":                      rowInvariant,
 	"document_search_backfill.document_search_backfill_singleton_check":               singleton,
+	"document_search_cutover.document_search_cutover_one_check":                       singleton,
 	"embeddings.embeddings_kind_check":                                                onlySQL("no Go list holds all nine kinds; embedqueue's windowCoverageKinds covers four"),
 	"embeddings_project_key_backfill.embeddings_project_key_backfill_singleton_check": singleton,
 	"embeddings_rate_limit.embeddings_rate_limit_id_check":                            singleton,
