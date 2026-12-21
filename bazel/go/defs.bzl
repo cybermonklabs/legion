@@ -91,7 +91,7 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel:controls.bzl", "control_sources")
+load("//bazel/control:defs.bzl", "control_sources")
 load("//bazel/go:services.bzl", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_urls", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
@@ -251,6 +251,7 @@ def go_library(name, srcs = [], embedsrcs = [], **kwargs):
         name = mutant,
         srcs = srcs,
         embedsrcs = embedsrcs,
+        tags = ["manual"],
         visibility = ["//visibility:private"],
     )
     original = {"srcs": srcs, "embedsrcs": embedsrcs}
@@ -261,6 +262,7 @@ def go_library(name, srcs = [], embedsrcs = [], **kwargs):
             name = patched,
             srcs = [":" + mutant],
             output_group = attr_name,
+            tags = ["manual"],
             visibility = ["//visibility:private"],
         )
         if type(sources) == "select":

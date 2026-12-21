@@ -28,6 +28,7 @@ control rule gives as ControlPatchInfo, not for a patch its runfiles merely hold
 
 load("@rules_go//go:def.bzl", "GoInfo", "go_context", "go_rule")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
+load("//bazel/control:defs.bzl", "apply_control")
 load("//bazel/go:services.bzl", "SERVICES", "job_service_urls", "service_env", "service_test_tags", "with_job_urls")
 load("//bazel/sh:defs.bzl", "deadline_timeout", "job_url_inherit", "test_tags")
 
@@ -36,93 +37,10 @@ ControlPatchInfo = provider(
     fields = {"patch": "The patch File."},
 )
 
-_APPLY = """\
-set -euo pipefail
-control=$1
-patch=$2
-out=$3
-shift 3
-work=$(mktemp -d "${TMPDIR:-/tmp}/control.XXXXXX")
-trap 'rm -rf "$work"' EXIT
-mkdir "$work/tree"
-held=()
-sources=()
-for pair in "$@"; do
-  src=${pair%%=*}
-  rel=${pair#*=}
-  held+=("$rel")
-  if [ "$src" = "$rel" ]; then
-    sources+=("$rel")
-  else
-    mkdir -p "$work/tree/${rel%/*}"
-    cp "$src" "$work/tree/$rel"
-  fi
-done
-# The files of the source tree in one copy, which keeps each at its path from the repository root.
-if [ "${#sources[@]}" -gt 0 ]; then
-  cp --parents -t "$work/tree" "${sources[@]}"
-fi
-if ! answer=$(patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1 -d "$work/tree" < "$patch" 2>&1); then
-  printf 'control %s: %s does not apply to the package it mutates:\\n%s\\n' "$control" "$patch" "$answer" >&2
-  exit 1
-fi
-(cd "$work/tree" && find . -type f | sed 's|^\\./||' | LC_ALL=C sort) > "$work/after"
-printf '%s\\n' "${held[@]}" | LC_ALL=C sort > "$work/before"
-changed=$(LC_ALL=C comm -3 "$work/before" "$work/after")
-if [ -n "$changed" ]; then
-  printf 'control %s: %s adds or removes files, which this test does not compile:\\n%s\\n' "$control" "$patch" "$changed" >&2
-  exit 1
-fi
-mkdir -p "$out"
-cp -R "$work/tree/." "$out/"
-"""
-
-def _apply_control(ctx, patch, files):
-    if not files:
-        fail("%s: no source files to patch" % ctx.label)
-    control = patch.basename.removesuffix(".patch")
-    patched = {}
-    args = ctx.actions.args()
-    args.add(control)
-    args.add(patch)
-    for f in files:
-        if f.short_path.startswith("../"):
-            fail("%s: %s is a file of another repository, which no control patch applies to" % (ctx.label, f.short_path))
-        patched[f] = ctx.actions.declare_file("%s.patched/%s" % (ctx.label.name, f.short_path))
-
-    args.add(patched[files[0]].path.removesuffix(files[0].short_path))
-    args.add_all(["%s=%s" % (f.path, f.short_path) for f in patched])
-    ctx.actions.run_shell(
-        command = _APPLY,
-        arguments = [args],
-        inputs = patched.keys() + [patch],
-        outputs = patched.values(),
-        env = {"PATH": "/usr/bin:/bin"},
-        mnemonic = "ControlPatch",
-        progress_message = "Applying control %s for %s" % (control, ctx.label),
-    )
-    return patched
-
-def _control_sources_impl(ctx):
-    patched = _apply_control(ctx, ctx.file._patch, ctx.files.srcs + ctx.files.embedsrcs)
-    return OutputGroupInfo(
-        srcs = depset([patched[f] for f in ctx.files.srcs]),
-        embedsrcs = depset([patched[f] for f in ctx.files.embedsrcs]),
-    )
-
-control_sources = rule(
-    implementation = _control_sources_impl,
-    attrs = {
-        "srcs": attr.label_list(allow_files = True),
-        "embedsrcs": attr.label_list(allow_files = True),
-        "_patch": attr.label(default = "//bazel/control:patch", allow_single_file = [".patch"]),
-    },
-)
-
 def _go_control_test_impl(ctx):
     info = ctx.attr.library[GoInfo]
     control = ctx.file.patch.basename.removesuffix(".patch")
-    patched = _apply_control(ctx, ctx.file.patch, info.srcs + info.embedsrcs)
+    patched = apply_control(ctx, ctx.file.patch, info.srcs + info.embedsrcs)
     fields = {name: getattr(info, name) for name in dir(info) if name not in ("to_json", "to_proto")}
     fields.update(
         label = ctx.label,
@@ -297,7 +215,7 @@ _mutant_transition = transition(
     outputs = [_LIBRARY_SETTING, _PATCH_SETTING],
 )
 
-_TestInvocationInfo = provider(fields = ["prefix", "env", "services", "tags"])
+_TestInvocationInfo = provider(fields = ["args", "env", "services", "tags"])
 _ControlRunInfo = provider(fields = ["name", "test"])
 
 def _test_invocation_impl(_target, ctx):
@@ -308,16 +226,26 @@ def _test_invocation_impl(_target, ctx):
         service = attr.service
         inner = service[_TestInvocationInfo]
         return [_TestInvocationInfo(
-            prefix = [attr.args[0], service[DefaultInfo].files_to_run.executable.short_path],
+            args = [attr.args[0], service[DefaultInfo].files_to_run.executable.short_path] + inner.args,
             env = inner.env,
             services = inner.services,
             tags = tags,
         )]
-    prefix = []
-    if kind == "sh_test" and any([src.label == Label("//bazel/sh:deadline.sh") for src in attr.srcs]):
-        prefix = [attr.args[0], ctx.expand_location(attr.args[1], targets = attr.data)]
+    if kind not in ("go_test", "sh_test", "service_test"):
+        fail("%s: control runner cannot invoke a %s" % (ctx.label, kind))
+    args = [
+        ctx.expand_location(arg, targets = attr.data).replace("$$", "$")
+        for arg in attr.args
+    ]
+    if kind == "sh_test":
+        wrapped = ["bazel/go/wrapper.sh", "bazel/tools/with-tools.sh"]
+        paths = [file.short_path for src in attr.srcs for file in src[DefaultInfo].files.to_list()]
+        if "bazel/sh/deadline.sh" in paths and len(args) >= 2:
+            paths.append(args[1])
+        if any([path in wrapped for path in paths]):
+            fail("%s: control runner cannot invoke a tagged, checked or tools wrapper" % ctx.label)
     return [_TestInvocationInfo(
-        prefix = prefix,
+        args = args,
         env = getattr(attr, "env", {}),
         services = sorted([str(service.label) for service in getattr(attr, "services", [])]),
         tags = tags,
@@ -355,10 +283,10 @@ def _control_run_impl(ctx):
     body = "#!/usr/bin/env bash\nset -euo pipefail\ncd \"$TEST_SRCDIR/$TEST_WORKSPACE\"\nunset GO_TEST_WRAP_TESTV XML_OUTPUT_FILE TESTBRIDGE_TEST_ONLY\nexport GO_TEST_RUN_FROM_BAZEL=1\n"
     if ctx.file.data_override:
         src = ctx.file.data_override
-        patched = _apply_control(ctx, patch, [src])[src]
+        patched = apply_control(ctx, patch, [src])[src]
         runfiles.append(patched)
         body += "export %s=\"$PWD/\"%s\n" % (ctx.attr.data_override_env, _quote(patched.short_path))
-    args = [ctx.file._runner.short_path, control, ctx.attr.run_line, ctx.attr.message, exe.short_path] + invocation.prefix + ctx.attr.test_args
+    args = [ctx.file._runner.short_path, control, ctx.attr.run_line, ctx.attr.message, exe.short_path] + invocation.args + ctx.attr.test_args
     body += "exec bash %s\n" % " ".join([_quote(arg) for arg in args])
     ctx.actions.write(script, body, is_executable = True)
     return [
@@ -403,7 +331,7 @@ def go_control_run_test(name, library, patch, test, filter, message, test_args =
         for part in parts:
             if not part or any([not c.isalnum() and c not in "_-" for c in part.elems()]):
                 fail("%s: give exact test_args for a filter with non-identifier characters" % name)
-        test_args = ["-test.run=" + "/".join(["^" + part + "$" for part in parts]), "-test.v", "-test.count=1", "-test.paniconexit0"]
+        test_args = ["-test.run=" + "/".join(["^" + part + "$" for part in parts]), "-test.v", "-test.count=1"]
     if run_line == None:
         run_line = "=== RUN   " + filter
     test = native.package_relative_label(test)
@@ -464,8 +392,22 @@ printf '%%s\\n' "$log"
         inner[RunEnvironmentInfo],
     ]
 
-control_must_fail_test = rule(
+_control_must_fail_test = rule(
     implementation = _control_must_fail_impl,
     attrs = {"control": attr.label(mandatory = True, providers = [_ControlRunInfo])},
     test = True,
 )
+
+def control_must_fail_test(name, control):
+    """Expect refusal of a same-package control, with its original test budget and routing."""
+    label = native.package_relative_label(control)
+    inner = native.existing_rule(label.name)
+    if label.package != native.package_name() or not inner:
+        fail("%s: declare the wrapped control in this package first" % name)
+    _control_must_fail_test(
+        name = name,
+        control = label,
+        tags = [tag for tag in inner["tags"] if tag != "manual"],
+        size = inner.get("size"),
+        timeout = inner.get("timeout"),
+    )

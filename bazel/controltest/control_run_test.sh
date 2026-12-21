@@ -14,6 +14,7 @@ case "$1" in
   hit) printf '%s\n' '=== RUN   TestTarget' 'fixture fault'; exit 1 ;;
   empty) exit 0 ;;
   timeout) printf '%s\n' '=== RUN   TestTarget' 'fixture fault'; exit 124 ;;
+  name_only) printf '%s\n' '=== RUN   TestTarget' '    --- FAIL: TestTarget/fixture fault (0.00s)' 'different failure'; exit 1 ;;
 esac
 EOF
 chmod +x "$work/fixture"
@@ -35,3 +36,4 @@ check other 1 'the test failed with another message'
 check hit 0 'caught the expected failure'
 check empty 1 'UNKNOWN: the run executed no test'
 check timeout 1 'the test failed with another message'
+check name_only 1 'the test failed with another message'
