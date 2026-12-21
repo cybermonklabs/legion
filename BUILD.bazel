@@ -227,12 +227,8 @@ filegroup(
     name = "reads_scripts_guides",
     srcs = [
         # scripts/semantic-line-breaks.guides.test.ts reads the historical headings of the
-        # Kubernetes guide and the pages under docs/rollbacks they point to,
-        # scripts/kubernetes-guide-index-frozen.test.ts that guide and its ways-back page, and
-        # scripts/frozen-indexes.test.ts the testing index.
+        # Kubernetes guide and the pages under docs/rollbacks they point to.
         "docs/kubernetes.md",
-        "docs/kubernetes/the-ways-back-a-rollback-runs.md",
-        "docs/testing.md",
     ] + glob([
         "docs/rollbacks/*.md",
         "docs/rollbacks/sections/*.md",
@@ -1069,6 +1065,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:all_files",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:all_files",
         "//packages/envoy/internal/dispatch/model:all_files",
+        "//packages/envoy/internal/dispatch/model/answercases:all_files",
         "//packages/envoy/internal/dispatch/modelpace:all_files",
         "//packages/envoy/internal/dispatch/modelrun:all_files",
         "//packages/envoy/internal/dispatch/modeltest:all_files",
