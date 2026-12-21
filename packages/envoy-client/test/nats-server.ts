@@ -383,7 +383,7 @@ export function natsServerWithConfig(directory: string, configuration: string): 
         "the start's",
         "create",
         // A container that dies on its own is gone with it, so the readiness loop's `docker logs`
-        // fails at once instead of spinning to its deadline (docs/testing.md).
+        // fails at once instead of spinning to its deadline (docs/testing/bun-tests.md).
         "--rm",
         "--name",
         name,
