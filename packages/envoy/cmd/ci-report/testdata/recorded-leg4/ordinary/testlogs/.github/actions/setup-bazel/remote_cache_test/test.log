@@ -1,0 +1,133 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //.github/actions/setup-bazel:remote_cache_test
+-----------------------------------------------------------------------------
+=== RUN   TestDecideForkAndEveryMissingSetting
+=== RUN   TestDecideForkAndEveryMissingSetting/every_r2_setting
+=== RUN   TestDecideForkAndEveryMissingSetting/every_r2_setting_and_s3_settings
+=== RUN   TestDecideForkAndEveryMissingSetting/no_r2_setting
+=== RUN   TestDecideForkAndEveryMissingSetting/s3_settings_and_no_r2_setting
+=== RUN   TestDecideForkAndEveryMissingSetting/fork
+=== RUN   TestDecideForkAndEveryMissingSetting/no-build
+=== RUN   TestDecideForkAndEveryMissingSetting/unknown-build
+--- PASS: TestDecideForkAndEveryMissingSetting (0.02s)
+    --- PASS: TestDecideForkAndEveryMissingSetting/every_r2_setting (0.00s)
+    --- PASS: TestDecideForkAndEveryMissingSetting/every_r2_setting_and_s3_settings (0.00s)
+    --- PASS: TestDecideForkAndEveryMissingSetting/no_r2_setting (0.00s)
+    --- PASS: TestDecideForkAndEveryMissingSetting/s3_settings_and_no_r2_setting (0.00s)
+    --- PASS: TestDecideForkAndEveryMissingSetting/fork (0.00s)
+    --- PASS: TestDecideForkAndEveryMissingSetting/no-build (0.00s)
+    --- PASS: TestDecideForkAndEveryMissingSetting/unknown-build (0.00s)
+=== RUN   TestDecideNeedsEveryR2Setting
+=== RUN   TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_ENDPOINT_empty,_s3_settings_false
+=== RUN   TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_ENDPOINT_empty,_s3_settings_true
+=== RUN   TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_BUCKET_empty,_s3_settings_false
+=== RUN   TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_BUCKET_empty,_s3_settings_true
+=== RUN   TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_ACCESS_KEY_ID_empty,_s3_settings_false
+=== RUN   TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_ACCESS_KEY_ID_empty,_s3_settings_true
+=== RUN   TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_SECRET_ACCESS_KEY_empty,_s3_settings_false
+=== RUN   TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_SECRET_ACCESS_KEY_empty,_s3_settings_true
+--- PASS: TestDecideNeedsEveryR2Setting (0.02s)
+    --- PASS: TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_ENDPOINT_empty,_s3_settings_false (0.00s)
+    --- PASS: TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_ENDPOINT_empty,_s3_settings_true (0.00s)
+    --- PASS: TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_BUCKET_empty,_s3_settings_false (0.00s)
+    --- PASS: TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_BUCKET_empty,_s3_settings_true (0.00s)
+    --- PASS: TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_ACCESS_KEY_ID_empty,_s3_settings_false (0.00s)
+    --- PASS: TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_ACCESS_KEY_ID_empty,_s3_settings_true (0.00s)
+    --- PASS: TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_SECRET_ACCESS_KEY_empty,_s3_settings_false (0.00s)
+    --- PASS: TestDecideNeedsEveryR2Setting/LEGION_CACHE_R2_SECRET_ACCESS_KEY_empty,_s3_settings_true (0.00s)
+=== RUN   TestDecideAdmitsEveryRunOfThisRepository
+=== RUN   TestDecideAdmitsEveryRunOfThisRepository/pull_request/refs/pull/7/merge
+=== RUN   TestDecideAdmitsEveryRunOfThisRepository/merge_group/refs/heads/gh-readonly-queue/main/pr-7-0123456789abcdef
+=== RUN   TestDecideAdmitsEveryRunOfThisRepository/schedule/refs/heads/main
+=== RUN   TestDecideAdmitsEveryRunOfThisRepository/workflow_dispatch/refs/heads/main
+=== RUN   TestDecideAdmitsEveryRunOfThisRepository/workflow_dispatch/refs/heads/force-march/gM8
+=== RUN   TestDecideAdmitsEveryRunOfThisRepository/workflow_dispatch/refs/heads/automation/merge-bot/x
+=== RUN   TestDecideAdmitsEveryRunOfThisRepository/workflow_dispatch/refs/heads/scratch/probe
+=== RUN   TestDecideAdmitsEveryRunOfThisRepository/workflow_dispatch/refs/heads/legion/INFRA-0000
+--- PASS: TestDecideAdmitsEveryRunOfThisRepository (0.02s)
+    --- PASS: TestDecideAdmitsEveryRunOfThisRepository/pull_request/refs/pull/7/merge (0.00s)
+    --- PASS: TestDecideAdmitsEveryRunOfThisRepository/merge_group/refs/heads/gh-readonly-queue/main/pr-7-0123456789abcdef (0.00s)
+    --- PASS: TestDecideAdmitsEveryRunOfThisRepository/schedule/refs/heads/main (0.00s)
+    --- PASS: TestDecideAdmitsEveryRunOfThisRepository/workflow_dispatch/refs/heads/main (0.00s)
+    --- PASS: TestDecideAdmitsEveryRunOfThisRepository/workflow_dispatch/refs/heads/force-march/gM8 (0.00s)
+    --- PASS: TestDecideAdmitsEveryRunOfThisRepository/workflow_dispatch/refs/heads/automation/merge-bot/x (0.00s)
+    --- PASS: TestDecideAdmitsEveryRunOfThisRepository/workflow_dispatch/refs/heads/scratch/probe (0.00s)
+    --- PASS: TestDecideAdmitsEveryRunOfThisRepository/workflow_dispatch/refs/heads/legion/INFRA-0000 (0.00s)
+=== RUN   TestStartReachesItsBucketOverHTTPSWithNoProxy
+=== RUN   TestStartReachesItsBucketOverHTTPSWithNoProxy/pull_requestrefs/pull/7/merge/s3_settings_false/inherited_token_false
+=== RUN   TestStartReachesItsBucketOverHTTPSWithNoProxy/pull_requestrefs/pull/7/merge/s3_settings_true/inherited_token_false
+=== RUN   TestStartReachesItsBucketOverHTTPSWithNoProxy/pull_requestrefs/pull/7/merge/s3_settings_false/inherited_token_true
+=== RUN   TestStartReachesItsBucketOverHTTPSWithNoProxy/workflow_dispatchrefs/heads/scratch/probe/s3_settings_false/inherited_token_false
+=== RUN   TestStartReachesItsBucketOverHTTPSWithNoProxy/workflow_dispatchrefs/tags/scratch/probe/s3_settings_false/inherited_token_false
+=== RUN   TestStartReachesItsBucketOverHTTPSWithNoProxy/merge_grouprefs/heads/gh-readonly-queue/main/probe/s3_settings_false/inherited_token_false
+=== RUN   TestStartReachesItsBucketOverHTTPSWithNoProxy/workflow_dispatchrefs/heads/legion/INFRA-0000/s3_settings_false/inherited_token_false
+--- PASS: TestStartReachesItsBucketOverHTTPSWithNoProxy (2.60s)
+    --- PASS: TestStartReachesItsBucketOverHTTPSWithNoProxy/pull_requestrefs/pull/7/merge/s3_settings_false/inherited_token_false (0.42s)
+    --- PASS: TestStartReachesItsBucketOverHTTPSWithNoProxy/pull_requestrefs/pull/7/merge/s3_settings_true/inherited_token_false (0.42s)
+    --- PASS: TestStartReachesItsBucketOverHTTPSWithNoProxy/pull_requestrefs/pull/7/merge/s3_settings_false/inherited_token_true (0.22s)
+    --- PASS: TestStartReachesItsBucketOverHTTPSWithNoProxy/workflow_dispatchrefs/heads/scratch/probe/s3_settings_false/inherited_token_false (0.42s)
+    --- PASS: TestStartReachesItsBucketOverHTTPSWithNoProxy/workflow_dispatchrefs/tags/scratch/probe/s3_settings_false/inherited_token_false (0.42s)
+    --- PASS: TestStartReachesItsBucketOverHTTPSWithNoProxy/merge_grouprefs/heads/gh-readonly-queue/main/probe/s3_settings_false/inherited_token_false (0.22s)
+    --- PASS: TestStartReachesItsBucketOverHTTPSWithNoProxy/workflow_dispatchrefs/heads/legion/INFRA-0000/s3_settings_false/inherited_token_false (0.49s)
+=== RUN   TestStartupFailuresKeepNoRemoteConfiguration
+=== RUN   TestStartupFailuresKeepNoRemoteConfiguration/exit
+=== RUN   TestStartupFailuresKeepNoRemoteConfiguration/silent
+=== RUN   TestStartupFailuresKeepNoRemoteConfiguration/occupied
+=== RUN   TestStartupFailuresKeepNoRemoteConfiguration/missing_LEGION_CACHE_R2_ENDPOINT
+=== RUN   TestStartupFailuresKeepNoRemoteConfiguration/missing_LEGION_CACHE_R2_BUCKET
+=== RUN   TestStartupFailuresKeepNoRemoteConfiguration/missing_LEGION_CACHE_R2_ACCESS_KEY_ID
+=== RUN   TestStartupFailuresKeepNoRemoteConfiguration/missing_LEGION_CACHE_R2_SECRET_ACCESS_KEY
+--- PASS: TestStartupFailuresKeepNoRemoteConfiguration (0.48s)
+    --- PASS: TestStartupFailuresKeepNoRemoteConfiguration/exit (0.22s)
+    --- PASS: TestStartupFailuresKeepNoRemoteConfiguration/silent (0.23s)
+    --- PASS: TestStartupFailuresKeepNoRemoteConfiguration/occupied (0.01s)
+    --- PASS: TestStartupFailuresKeepNoRemoteConfiguration/missing_LEGION_CACHE_R2_ENDPOINT (0.01s)
+    --- PASS: TestStartupFailuresKeepNoRemoteConfiguration/missing_LEGION_CACHE_R2_BUCKET (0.01s)
+    --- PASS: TestStartupFailuresKeepNoRemoteConfiguration/missing_LEGION_CACHE_R2_ACCESS_KEY_ID (0.01s)
+    --- PASS: TestStartupFailuresKeepNoRemoteConfiguration/missing_LEGION_CACHE_R2_SECRET_ACCESS_KEY (0.01s)
+=== RUN   TestStopNeverSignalsAReusedPID
+--- PASS: TestStopNeverSignalsAReusedPID (0.01s)
+=== RUN   TestForcedShutdownFailsStopAndStillEndsTheCache
+--- PASS: TestForcedShutdownFailsStopAndStillEndsTheCache (4.88s)
+=== RUN   TestEveryOverlapOfAReapWithTheStatReadReadsAsEnded
+=== RUN   TestEveryOverlapOfAReapWithTheStatReadReadsAsEnded/the_open
+=== RUN   TestEveryOverlapOfAReapWithTheStatReadReadsAsEnded/the_read
+=== RUN   TestEveryOverlapOfAReapWithTheStatReadReadsAsEnded/state_X
+=== RUN   TestEveryOverlapOfAReapWithTheStatReadReadsAsEnded/a_live_process
+--- PASS: TestEveryOverlapOfAReapWithTheStatReadReadsAsEnded (0.00s)
+    --- PASS: TestEveryOverlapOfAReapWithTheStatReadReadsAsEnded/the_open (0.00s)
+    --- PASS: TestEveryOverlapOfAReapWithTheStatReadReadsAsEnded/the_read (0.00s)
+    --- PASS: TestEveryOverlapOfAReapWithTheStatReadReadsAsEnded/state_X (0.00s)
+    --- PASS: TestEveryOverlapOfAReapWithTheStatReadReadsAsEnded/a_live_process (0.00s)
+=== RUN   TestDrainReturnsAtOnceWhenEveryAcceptedUploadIsShownComplete
+--- PASS: TestDrainReturnsAtOnceWhenEveryAcceptedUploadIsShownComplete (0.01s)
+=== RUN   TestDrainWaitsForTheLastUploadWhileBazelRemoteRuns
+--- PASS: TestDrainWaitsForTheLastUploadWhileBazelRemoteRuns (0.42s)
+=== RUN   TestDrainCountsDroppedUploadsWithoutWaitingForThem
+--- PASS: TestDrainCountsDroppedUploadsWithoutWaitingForThem (0.01s)
+=== RUN   TestDrainCountsFailedUploads
+--- PASS: TestDrainCountsFailedUploads (0.01s)
+=== RUN   TestDrainWarnsAtItsBoundAndNeverFails
+=== RUN   TestDrainWarnsAtItsBoundAndNeverFails/the_bound
+=== RUN   TestDrainWarnsAtItsBoundAndNeverFails/a_bound_of_zero
+=== RUN   TestDrainWarnsAtItsBoundAndNeverFails/bazel-remote_gone
+--- PASS: TestDrainWarnsAtItsBoundAndNeverFails (1.46s)
+    --- PASS: TestDrainWarnsAtItsBoundAndNeverFails/the_bound (1.44s)
+    --- PASS: TestDrainWarnsAtItsBoundAndNeverFails/a_bound_of_zero (0.01s)
+    --- PASS: TestDrainWarnsAtItsBoundAndNeverFails/bazel-remote_gone (0.01s)
+=== RUN   TestDrainRefusesABoundThatIsNoNumber
+--- PASS: TestDrainRefusesABoundThatIsNoNumber (0.00s)
+=== RUN   TestDrainWithNoBazelRemoteReturnsAtOnce
+=== RUN   TestDrainWithNoBazelRemoteReturnsAtOnce/neither_file
+=== RUN   TestDrainWithNoBazelRemoteReturnsAtOnce/no_log
+=== RUN   TestDrainWithNoBazelRemoteReturnsAtOnce/no_process_state
+--- PASS: TestDrainWithNoBazelRemoteReturnsAtOnce (0.01s)
+    --- PASS: TestDrainWithNoBazelRemoteReturnsAtOnce/neither_file (0.00s)
+    --- PASS: TestDrainWithNoBazelRemoteReturnsAtOnce/no_log (0.00s)
+    --- PASS: TestDrainWithNoBazelRemoteReturnsAtOnce/no_process_state (0.00s)
+=== RUN   TestDrainCountsTheJobsRemoteHits
+--- PASS: TestDrainCountsTheJobsRemoteHits (0.01s)
+=== RUN   TestDrainCountsTheBytesTheJobDownloaded
+--- PASS: TestDrainCountsTheBytesTheJobDownloaded (0.01s)
+PASS
+ok  	command-line-arguments	10.005s

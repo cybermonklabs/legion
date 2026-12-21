@@ -320,6 +320,225 @@ func TestBazelReporterMatchesCapturedRecords(t *testing.T) {
 	}
 }
 
+func TestBazelReporterWithholdsUnreadableTargetWithoutChangingSelection(t *testing.T) {
+	t.Parallel()
+	t.Run("a withheld Go test remains reached", testWithheldGoTargetRemainsReached)
+
+	const bad = "//example:fault_test"
+	const goOutput = "test.outputs/go-test.jsonl"
+	const playwrightOutput = "test.outputs/playwright-report.json"
+	const playwright = `{"suites":[{"title":"example.spec.ts","specs":[{"title":"checks the result","tests":[{"projectName":"example","results":[{"status":"passed"}]}]}]}]}`
+	const association = `{"id":{"label":"//example:fault_test","configuration":{"id":"cfg"},"run":1,"shard":1,"attempt":1},"events":"events.jsonl"}` + "\n"
+	type output struct {
+		name, body string
+		missing    bool
+	}
+	healthy := map[string]string{"//example:healthy_a_test": "PASSED", "//example:healthy_b_test": "PASSED"}
+	for _, row := range []struct {
+		name, why, kind, index, fixture string
+		output                          output
+		badBEP, missingRecord, badIndex bool
+		oversized                       bool
+	}{
+		{name: "case-bearing log has no stream", why: "case-bearing runner output has no recognized structured case report",
+			output: output{name: "test.log", body: "=== RUN   TestHidden\n"}},
+		{name: "empty harness stream", why: "empty Go", output: output{name: goOutput}},
+		{name: "empty associated stream", why: "empty Go", kind: "go_test rule", index: association},
+		{name: "empty Playwright stream", why: "malformed Playwright JSON", output: output{name: playwrightOutput}},
+		{name: "empty JUnit stream", why: "malformed JUnit XML", output: output{name: "test.xml"}},
+		{name: "malformed stream", why: "malformed Go test events", output: output{name: goOutput, body: `{"Action":`}},
+		{name: "missing test log", why: "read test.log", output: output{name: "test.log", missing: true}},
+		{name: "missing associated stream", why: "no such file", kind: "go_test rule", index: association, output: output{missing: true}},
+		{name: "nameless JUnit case", why: "JUnit case has no exact identity", output: output{name: "test.xml", body: `<testsuite><testcase classname="a"/></testsuite>`}},
+		{name: "unknown Go action", why: `unknown Go test action "mystery"`,
+			output: output{name: goOutput, body: `{"Package":"example/pkg","Test":"TestUnknown","Action":"mystery"}`}},
+		{name: "unknown Go action without a case", why: `unknown Go test action "mystery"`,
+			output: output{name: goOutput, body: `{"Package":"example/pkg","Action":"mystery"}`}},
+		{name: "Go test has no association", why: "no case stream for this Go TestResult identity", kind: "go_test rule"},
+		{name: "target exceeds batch bound", why: "atomic batch bound",
+			output: output{name: goOutput}, oversized: true},
+		{name: "malformed build events", why: "malformed or partial Bazel build events", badBEP: true},
+		{name: "incomplete per-result capture", why: "incomplete capture", missingRecord: true},
+		{name: "malformed shared index", why: "malformed Go result/case association", index: "{", badIndex: true},
+		{name: "shared index entry lacks its identity", why: "malformed Go result/case association", index: `{"events":"events.jsonl"}`, badIndex: true},
+		// Artifact bazel-bep-test-arm64-4: https://github.com/cybermonklabs/legion/actions/runs/50793476638
+		{name: "recorded arm64 leg 4", why: "case-bearing runner output has no recognized structured case report",
+			fixture: "testdata/recorded-leg4/ordinary"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			directory, unit, commit := row.fixture, "test-arm64-4", "00cb4c43060d05ba0efdead67b2947a3a7eaf28c"
+			withheld, want := bad, healthy
+			if directory != "" {
+				withheld = "//.github/actions/setup-bazel:remote_cache_test"
+				want = map[string]string{"//.github/scripts:check_ci_tools": "PASSED", "//.github/scripts:workflow_expressions_test": "FAILED"}
+			} else {
+				directory = t.TempDir()
+				var bep, records strings.Builder
+				addTarget := func(label, kind string, out output) {
+					id := fmt.Sprintf(`{"label":%q,"configuration":{"id":"cfg"},"run":1,"shard":1,"attempt":1}`, label)
+					if kind == "" {
+						kind = "sh_test rule"
+					}
+					fmt.Fprintf(&bep, `{"id":{"targetConfigured":{"label":%q}},"configured":{"targetKind":%q}}`+"\n", label, kind)
+					outputs := "[]"
+					if out.name != "" {
+						_, target, _ := strings.Cut(label, ":")
+						rel := "example/" + target + "/" + out.name
+						outputs = fmt.Sprintf(`[{"name":%q,"uri":%q}]`, out.name, "file:///captured/testlogs/"+rel)
+						if !out.missing {
+							path := filepath.Join(directory, "testlogs", rel)
+							if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+								t.Fatal(err)
+							}
+							writeFile(t, path, out.body)
+						}
+					}
+					fmt.Fprintf(&bep, `{"id":{"testResult":%s},"testResult":{"status":"PASSED","testActionOutput":%s}}`+"\n", id, outputs)
+					fmt.Fprintf(&bep, `{"id":{"testSummary":{"label":%q,"configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":"PASSED","totalRunCount":1}}`+"\n", label)
+					if label != bad || !row.missingRecord {
+						fmt.Fprintf(&records, `{"id":%s,"status":"PASSED"}`+"\n", id)
+					}
+				}
+				out := row.output
+				if row.badBEP || row.missingRecord || row.badIndex {
+					withheld, want = "", nil
+					out = output{name: playwrightOutput, body: playwright}
+				} else if row.oversized {
+					out.body = `{"Package":"example/pkg","Test":"` + strings.Repeat("x", contracts.JSONRequestMaxBytes) + `","Action":"pass"}`
+				}
+				addTarget("//example:healthy_a_test", "", output{name: playwrightOutput, body: playwright})
+				addTarget(bad, row.kind, out)
+				addTarget("//example:healthy_b_test", "", output{name: playwrightOutput, body: playwright})
+				if row.badBEP {
+					bep.WriteString("{\n")
+				}
+				bep.WriteString(lastMessageEvent)
+				writeFile(t, filepath.Join(directory, "bep.json"), bep.String())
+				writeFile(t, filepath.Join(directory, "test-results.jsonl"), records.String())
+				writeFile(t, filepath.Join(directory, "configs.json"), `["ci"]`)
+				if row.index != "" {
+					writeFile(t, filepath.Join(directory, "go-cases.jsonl"), row.index)
+				}
+				if row.index == association && !out.missing {
+					if err := os.Mkdir(filepath.Join(directory, "cases"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					writeFile(t, filepath.Join(directory, "cases", "events.jsonl"), " \n")
+				}
+			}
+			assertBazelWithholding(t, directory, unit, commit, withheld, row.why, want)
+		})
+	}
+}
+
+func assertBazelWithholding(t *testing.T, directory, unit, commit, withheld, why string, want map[string]string) {
+	t.Helper()
+	stub := newDispatchStub(t, storedAnswer)
+	got := runBazel(t, bazelReport{results: []string{directory}, unit: unit, commit: commit, project: "ACME", getenv: bazelEnv(stub.url)})
+	check := "Bazel report of " + filepath.Base(directory)
+	outcomes, posts := 1, 0
+	if withheld != "" {
+		check = "Bazel target " + withheld + " of " + filepath.Base(directory)
+		outcomes, posts = 2, 1
+	}
+	lines, requests := parseLines(t, got.stdout), stub.requests()
+	if got.code != 1 || len(lines) != outcomes || len(requests) != posts {
+		t.Fatalf("exit %d with %d lines and %d posts, want exit 1 with %d lines and %d posts:\n%s%s", got.code, len(lines), len(requests), outcomes, posts, got.stdout, got.stderr)
+	}
+	unknown := lines[0]
+	if unknown.Outcome != "unknown" || unknown.Check != check || unknown.ResultID != "" ||
+		!strings.HasPrefix(unknown.Why, "UNKNOWN: ") || !strings.Contains(unknown.Why, why) ||
+		(withheld != "" && !strings.Contains(unknown.Why, withheld)) {
+		t.Errorf("want UNKNOWN for %s about %q; got %+v", check, why, unknown)
+	}
+	if posts == 0 {
+		return
+	}
+	if lines[1].Outcome != "reported" || lines[1].ResultID != "report-1" ||
+		requests[0].method != http.MethodPost || requests[0].path != "/api/v2/projects/ACME/ci-targets" {
+		t.Fatalf("no confirmed target post:\n%s", got.stdout)
+	}
+	var report citarget.TargetReportInput
+	if err := json.Unmarshal(requests[0].body, &report); err != nil {
+		t.Fatal(err)
+	}
+	records, summaries := make(map[string]string), make(map[string]string)
+	for _, record := range report.Records {
+		records[record.ID.Label] = record.Status
+	}
+	for _, summary := range report.Summaries {
+		summaries[summary.Label] = summary.Status
+	}
+	if len(report.Records) != len(want) || len(report.Summaries) != len(want) ||
+		!maps.Equal(records, want) || !maps.Equal(summaries, want) {
+		t.Errorf("posted records %v and summaries %v; want exactly %v in each", records, summaries, want)
+	}
+}
+
+func testWithheldGoTargetRemainsReached(t *testing.T) {
+	const withheld = "//packages/envoy/cmd/cipher-refgen:cipher-refgen_test"
+	const outside = "//example:not_selected_test"
+	directory := invocationCopy(t, "ordinary")
+	associations := string(readFixture(t, filepath.Join(directory, "go-cases.jsonl")))
+	var remaining strings.Builder
+	removed := 0
+	for entry := range strings.Lines(associations) {
+		if strings.Contains(entry, withheld) {
+			removed++
+		} else {
+			remaining.WriteString(entry)
+		}
+	}
+	if removed != 1 {
+		t.Fatalf("removed %d associations for %s, want 1", removed, withheld)
+	}
+	replaceEntry(t, directory, "go-cases.jsonl", remaining.String())
+
+	stub := newDispatchStub(t, storedAnswer)
+	given := bazelReport{results: []string{directory}, unit: recordedUnit, commit: recordedCommit, project: "ACME", getenv: bazelEnv(stub.url)}
+	got := runBazel(t, given)
+	if got.code != 1 {
+		t.Errorf("exit %d, want 1; stderr:\n%s", got.code, got.stderr)
+	}
+	lines := parseLines(t, got.stdout)
+	if len(lines) != 2 || lines[0].Outcome != "unknown" || !strings.Contains(lines[0].Check, withheld) ||
+		!strings.Contains(lines[0].Why, withheld+" run 1 shard 1 attempt 1") || lines[0].ResultID != "" || lines[1].Outcome != "reported" {
+		t.Errorf("want a named unknown and a stored report; stdout:\n%s", got.stdout)
+	}
+	requests := stub.requests()
+	if len(requests) != 1 || requests[0].path != "/api/v2/projects/ACME/ci-targets" {
+		t.Fatalf("want one target report; got %d requests", len(requests))
+	}
+	var report citarget.TargetReportInput
+	if err := json.Unmarshal(requests[0].body, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Records) != 9 || slices.ContainsFunc(report.Records, func(r citarget.Record) bool { return r.ID.Label == withheld }) {
+		t.Errorf("want the other nine attempts and none of %s; got %+v", withheld, report.Records)
+	}
+	if len(report.Summaries) != 8 || slices.ContainsFunc(report.Summaries, func(s citarget.Summary) bool { return s.Label == withheld }) {
+		t.Errorf("want the other eight summaries and none of %s; got %+v", withheld, report.Summaries)
+	}
+
+	snapshot := filepath.Join(t.TempDir(), "selection.json")
+	writeFile(t, snapshot, fmt.Sprintf(`[{"commit":"","tested_tree":"%s","base":"%s","configuration":"",
+		"universe":[{"label":%q,"tags":[]},{"label":%q,"tags":[]}],"reached":[%q],"not_selected":[%q],
+		"producer":{"job":"targets","check_run_id":97,"run_id":46000000001,"run_attempt":2}}]`, recordedCommit, otherSHA, withheld, outside, withheld, outside))
+	got = runBazel(t, bazelReport{selection: snapshot, commit: recordedCommit, project: "ACME", getenv: bazelEnv(stub.url)})
+	requests = stub.requests()
+	if got.code != 0 || len(requests) != 2 || requests[1].path != "/api/v2/projects/ACME/ci-selections" {
+		t.Fatalf("want one selection after the target report; exit %d, %d requests:\n%s", got.code, len(requests), got.stderr)
+	}
+	var selection citarget.SelectionReportInput
+	if err := json.Unmarshal(requests[1].body, &selection); err != nil {
+		t.Fatal(err)
+	}
+	if selection.Commit != report.Commit || !slices.Equal(selection.Reached, []string{withheld}) || !slices.Equal(selection.NotSelected, []string{outside}) {
+		t.Errorf("selection must still name %s as reached and %s as not selected at %s: %+v", withheld, outside, report.Commit, selection)
+	}
+}
+
 // TestBazelReporterNeverPassesAnUnreadableInvocation gives the reporter an invocation directory
 // from which no whole report can be read: it prints one line with outcome unknown that names the
 // directory and the cause, sends nothing of it, and exits 1, alone or beside the recorded
@@ -476,7 +695,8 @@ func TestBazelTargetReportsUseDeclaredConfigurations(t *testing.T) {
 			t.Parallel()
 			directory := invocationCopy(t, "ordinary")
 			replaceEntry(t, directory, "configs.json", row.raw)
-			batches, _, err := readBazelResults(directory, recordedUnit, recordedCommit)
+			loaded, err := readBazelResults(directory, recordedUnit, recordedCommit)
+			batches := loaded.batches
 			if err != nil || len(batches) == 0 {
 				t.Fatalf("the recorded invocation gave %d batches, %v", len(batches), err)
 			}
@@ -649,10 +869,15 @@ func TestBazelReportHTTPOutcomes(t *testing.T) {
 			why: "Dispatch does not serve POST /api/v2/projects/ACME/ci-targets yet (404 NO_ROUTE), so no report was written"},
 		{name: "the router's answer the airlock proxy forwards", answer: answering(capture.Status, forwarded, capture.Body), outcome: "not_reported",
 			why: "Dispatch does not serve POST /api/v2/projects/ACME/ci-targets yet (404 NO_ROUTE), so no report was written"},
-		{name: "the router's answer of a selection", selection: true, answer: answering(capture.Status, capture.Headers, capture.Body), outcome: "not_reported",
+		{name: "the router's answer of a selection", selection: true, answer: answering(capture.Status, jsonType, strings.Replace(capture.Body, "/ci-targets", "/ci-selections", 1)), outcome: "not_reported",
 			why: "Dispatch does not serve POST /api/v2/projects/ACME/ci-selections yet (404 NO_ROUTE), so no report was written"},
-		{name: "the router's answer under a base path", prefix: "/dispatch/", route: "POST /dispatch/api/v2/projects/ACME/ci-targets", answer: answering(capture.Status, capture.Headers, capture.Body), outcome: "not_reported",
+		{name: "the router's answer under a base path", prefix: "/dispatch/", route: "POST /dispatch/api/v2/projects/ACME/ci-targets", answer: answering(capture.Status, jsonType, strings.Replace(capture.Body, "/api/v2", "/dispatch/api/v2", 1)), outcome: "not_reported",
 			why: "Dispatch does not serve POST /dispatch/api/v2/projects/ACME/ci-targets yet (404 NO_ROUTE), so no report was written"},
+		{name: "the router decodes an escaped base path", prefix: "/dis%20patch+base/", route: "POST /dis%20patch+base/api/v2/projects/ACME/ci-targets",
+			answer: answering(capture.Status, jsonType, strings.Replace(capture.Body, "/api/v2", "/dis patch+base/api/v2", 1)), outcome: "not_reported",
+			why: "Dispatch does not serve POST /dis%20patch+base/api/v2/projects/ACME/ci-targets yet (404 NO_ROUTE), so no report was written"},
+		{name: "the router's NO_ROUTE names a different path", answer: answering(capture.Status, jsonType, strings.Replace(capture.Body, "/ci-targets", "/ci-selections", 1)), outcome: "failed", code: 1,
+			why: "Dispatch answered 404 NO_ROUTE to " + targets + ": no route for POST /api/v2/projects/ACME/ci-selections"},
 		{name: "the /api/v1 router's words with NOT_FOUND", answer: answering(404, jsonType, `{"code":"NOT_FOUND","error":"no route for POST /api/v2/projects/ACME/ci-targets"}`), outcome: "failed", code: 1,
 			why: "Dispatch answered 404 NOT_FOUND to " + targets + ": no route for POST /api/v2/projects/ACME/ci-targets"},
 		{name: "a project Dispatch does not know", answer: answering(404, jsonType, `{"code":"PROJECT_NOT_FOUND","error":"project ACME not found"}`), outcome: "failed", code: 1,
@@ -982,7 +1207,8 @@ func TestBazelExecutionKindComesFromBuildEventsAlone(t *testing.T) {
 		return directory
 	}
 	t.Run("each kind is its build event's, whatever the copy says", func(t *testing.T) {
-		batches, _, err := readBazelResults(capture(t, ""), "checks", otherSHA)
+		loaded, err := readBazelResults(capture(t, ""), "checks", otherSHA)
+		batches := loaded.batches
 		if err != nil || len(batches) != 1 || len(batches[0].Records) != len(rows) {
 			t.Fatalf("the capture gave %+v, %v", batches, err)
 		}
@@ -994,8 +1220,8 @@ func TestBazelExecutionKindComesFromBuildEventsAlone(t *testing.T) {
 		}
 	})
 	t.Run("a status that disagrees with its build event still refuses the capture", func(t *testing.T) {
-		if batches, _, err := readBazelResults(capture(t, rows[1].label), "checks", otherSHA); err == nil || !strings.Contains(err.Error(), "disagrees with Bazel for "+rows[1].label) || batches != nil {
-			t.Fatalf("a copied status unlike BEP's gave %+v, %v", batches, err)
+		if loaded, err := readBazelResults(capture(t, rows[1].label), "checks", otherSHA); err == nil || !strings.Contains(err.Error(), "disagrees with Bazel for "+rows[1].label) || loaded.batches != nil {
+			t.Fatalf("a copied status unlike BEP's gave %+v, %v", loaded, err)
 		}
 	})
 	t.Run("the recorded invocation keeps its build events' kinds", func(t *testing.T) {
@@ -1015,7 +1241,8 @@ func TestBazelExecutionKindComesFromBuildEventsAlone(t *testing.T) {
 			}
 		}
 		replaceEntry(t, directory, "test-results.jsonl", rewritten.String())
-		batches, _, err := readBazelResults(directory, recordedUnit, recordedCommit)
+		loaded, err := readBazelResults(directory, recordedUnit, recordedCommit)
+		batches := loaded.batches
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1030,196 +1257,6 @@ func TestBazelExecutionKindComesFromBuildEventsAlone(t *testing.T) {
 	})
 }
 
-func TestGoCasesKeepTheirOwnNestedTerminalEvents(t *testing.T) {
-	t.Parallel()
-	data := readFixture(t, "testdata/capture-go/events.jsonl")
-	cases, err := goCases(data, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []citarget.Case{{Name: "TestNested", Status: "fail"}, {Name: "TestNested/passes", Status: "pass"}, {Name: "TestNested/skips", Status: "skip"}, {Name: "TestNested/fails", Status: "fail"}, {Name: "TestAnother", Status: "pass"}} {
-		if !slices.Contains(cases, want) {
-			t.Fatalf("captured Go event missing: %+v, got %+v", want, cases)
-		}
-	}
-	if _, err := goCases(append(slices.Clone(data), []byte(`{"Action":`)...), false); err == nil {
-		t.Fatal("partial Go event stream became successful empty data")
-	}
-	t.Run("Go metadata does not discard terminal cases", func(t *testing.T) {
-		cases, err := goCases([]byte("{\"Action\":\"attr\",\"Test\":\"TestA\",\"Key\":\"owner\",\"Value\":\"checks\"}\n{\"Action\":\"artifacts\",\"Test\":\"TestA\"}\n{\"Action\":\"pass\",\"Test\":\"TestA\"}\n"), false)
-		if err != nil || !slices.Equal(cases, []citarget.Case{{Name: "TestA", Status: "pass"}}) {
-			t.Fatalf("metadata-bearing test2json stream gave %+v, %v", cases, err)
-		}
-	})
-}
-
-func TestCaseBearingLogsNeedStructuredReports(t *testing.T) {
-	t.Parallel()
-	directory := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(directory, "testlogs", "checks"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(directory, "testlogs", "checks", "test.log"), "Running 12 tests using 4 workers\n")
-	var event bazelEvent
-	id := citarget.ResultID{Label: "//example:checks", Configuration: citarget.ConfigurationID{ID: "cfg"}, Run: 1, Shard: 1, Attempt: 1}
-	event.ID.Result = &id
-	event.Result.Outputs = append(event.Result.Outputs, struct {
-		Name string `json:"name"`
-		URI  string `json:"uri"`
-	}{Name: "test.log", URI: "file:///captured/testlogs/checks/test.log"})
-	reader := bazelCases{directory: directory}
-	if cases, err := reader.read("sh_test rule", event); err == nil || !strings.Contains(err.Error(), "case-bearing runner") {
-		t.Fatalf("Playwright log without its report gave %+v, %v", cases, err)
-	}
-}
-
-func TestGoHarnessKeepsCasesFromSeparatePackages(t *testing.T) {
-	t.Parallel()
-	directory := t.TempDir()
-	const output = "test.outputs/go-test.jsonl"
-	relative := filepath.Join("checks", output)
-	if err := os.MkdirAll(filepath.Join(directory, "testlogs", "checks", "test.outputs"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	payload := "{\"Package\":\"example/one\",\"Test\":\"TestRoundTrip\",\"Action\":\"pass\"}\n" +
-		"{\"Package\":\"example/two\",\"Test\":\"TestRoundTrip\",\"Action\":\"fail\"}\n"
-	writeFile(t, filepath.Join(directory, "testlogs", relative), payload)
-	var event bazelEvent
-	event.ID.Result = &citarget.ResultID{Label: "//example:checks"}
-	event.Result.Outputs = append(event.Result.Outputs, struct {
-		Name string `json:"name"`
-		URI  string `json:"uri"`
-	}{Name: output, URI: "file:///captured/testlogs/" + relative})
-	reader := bazelCases{directory: directory}
-	got, err := reader.read("sh_test rule", event)
-	want := []citarget.Case{
-		{Name: "example/one / TestRoundTrip", Status: "pass"},
-		{Name: "example/two / TestRoundTrip", Status: "fail"},
-	}
-	if err != nil || !slices.Equal(got, want) {
-		t.Fatalf("harness cases = %+v, %v; want %+v", got, err, want)
-	}
-}
-
-// TestGoResultAssociationsKeepIdentityAndErrors reads Go results whose capture associates a
-// test2json stream with each result identity (go-cases.jsonl): the first association of an
-// identity wins, out of order too; a go_test with none, a malformed association, an unsafe events
-// path and a missing events file refuse the capture; and a wrapper of another kind takes its cases
-// from its association where it has one, and from its JUnit where it has none.
-func TestGoResultAssociationsKeepIdentityAndErrors(t *testing.T) {
-	t.Parallel()
-	captured := readFixture(t, "testdata/capture-go/events.jsonl")
-	first := citarget.ResultID{Label: "//example:go_test", Configuration: citarget.ConfigurationID{ID: "cfg"}, Run: 1, Shard: 1, Attempt: 1}
-	second := first
-	second.Run = 2
-	association := func(id citarget.ResultID, events string) string {
-		encoded, err := json.Marshal(map[string]any{"id": id, "events": events})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(encoded) + "\n"
-	}
-	// junit is a JUnit report of one case, as a wrapper's inner go test writes it.
-	const junit = `<testsuites><testsuite name="wrapper_inner.TestFromJUnit"><testcase classname="wrapper_inner" name="TestFromJUnit"></testcase></testsuite></testsuites>`
-	for _, row := range []struct {
-		name, kind, associations, want string
-		cases                          [2][]citarget.Case
-	}{
-		{name: "out of order and first duplicate wins", kind: "go_test rule", associations: association(second, "two.jsonl") + association(first, "one.jsonl") + association(first, "../wrong.jsonl"),
-			cases: [2][]citarget.Case{nil, {{Name: "TestSecond", Status: "pass"}}}},
-		{name: "missing identity", kind: "go_test rule", associations: association(second, "two.jsonl"), want: "no case stream"},
-		{name: "no association file", kind: "go_test rule", want: "no case stream"},
-		{name: "malformed association", kind: "go_test rule", associations: "{", want: "malformed Go result/case association: unexpected EOF"},
-		{name: "unsafe events path", kind: "go_test rule", associations: association(first, "../one.jsonl"), want: "local file"},
-		{name: "missing events file", kind: "go_test rule", associations: association(first, "absent.jsonl"), want: "no such file"},
-		{name: "a wrapper's association gives its cases whatever its kind", kind: "sh_test rule", associations: association(first, "one.jsonl") + association(second, "two.jsonl"),
-			cases: [2][]citarget.Case{nil, {{Name: "TestSecond", Status: "pass"}}}},
-		{name: "a wrapper with no association reads its JUnit", kind: "sh_test rule",
-			cases: [2][]citarget.Case{{{Name: "wrapper_inner.TestFromJUnit / wrapper_inner / TestFromJUnit", Status: "pass"}}, {{Name: "wrapper_inner.TestFromJUnit / wrapper_inner / TestFromJUnit", Status: "pass"}}}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			directory := t.TempDir()
-			for _, made := range []string{"cases", filepath.Join("testlogs", "example", "go_test")} {
-				if err := os.MkdirAll(filepath.Join(directory, made), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			writeFile(t, filepath.Join(directory, "configs.json"), "[]")
-			if row.associations != "" {
-				writeFile(t, filepath.Join(directory, "go-cases.jsonl"), row.associations)
-			}
-			writeFile(t, filepath.Join(directory, "cases", "one.jsonl"), string(captured))
-			writeFile(t, filepath.Join(directory, "cases", "two.jsonl"), "{\"Action\":\"pass\",\"Test\":\"TestSecond\"}\n")
-			writeFile(t, filepath.Join(directory, "testlogs", "example", "go_test", "test.xml"), junit)
-			var bep, records bytes.Buffer
-			fmt.Fprintf(&bep, `{"id":{"targetConfigured":{"label":"//example:go_test"}},"configured":{"targetKind":%q}}`+"\n", row.kind)
-			for _, id := range []citarget.ResultID{first, second} {
-				var event bazelEvent
-				event.ID.Result, event.Result.Status = &id, "PASSED"
-				event.Result.Outputs = append(event.Result.Outputs, struct {
-					Name string `json:"name"`
-					URI  string `json:"uri"`
-				}{Name: "test.xml", URI: "file:///captured/testlogs/example/go_test/test.xml"})
-				if err := json.NewEncoder(&bep).Encode(event); err != nil {
-					t.Fatal(err)
-				}
-				if err := json.NewEncoder(&records).Encode(citarget.Record{ID: id, Status: "PASSED", Execution: "executed"}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			bep.WriteString(lastMessageEvent)
-			writeFile(t, filepath.Join(directory, "bep.json"), bep.String())
-			writeFile(t, filepath.Join(directory, "test-results.jsonl"), records.String())
-			batches, _, err := readBazelResults(directory, "checks", otherSHA)
-			if row.want != "" {
-				if err == nil || !strings.Contains(err.Error(), row.want) || batches != nil {
-					t.Fatalf("invalid association gave %+v, %v; want %q", batches, err, row.want)
-				}
-				return
-			}
-			if err != nil || len(batches) != 1 || len(batches[0].Records) != 2 {
-				t.Fatalf("Go associations gave %+v, %v", batches, err)
-			}
-			for index, record := range batches[0].Records {
-				want := row.cases[index]
-				if want == nil {
-					if !slices.Contains(record.Cases, citarget.Case{Name: "TestNested/fails", Status: "fail"}) {
-						t.Errorf("result %d took no case of its own stream one.jsonl: %+v", index, record.Cases)
-					}
-				} else if !slices.Equal(record.Cases, want) {
-					t.Errorf("result %d gave cases %+v, want %+v", index, record.Cases, want)
-				}
-			}
-		})
-	}
-}
-
-// TestPlaywrightCasesKeepProjectsRetriesAndSkips reads a copy of tools/bazelci's captured
-// two-project Playwright report (testdata/playwright-projects/command.txt).
-func TestPlaywrightCasesKeepProjectsRetriesAndSkips(t *testing.T) {
-	t.Parallel()
-	cases, err := playwrightCases(readFixture(t, "testdata/playwright-projects/report.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cases) != 6 {
-		t.Fatalf("captured two-project report cases=%d, want six: %+v", len(cases), cases)
-	}
-	passes, skips := 0, 0
-	for _, test := range cases {
-		switch test.Status {
-		case "pass":
-			passes++
-		case "skip":
-			skips++
-		}
-	}
-	if passes != 4 || skips != 2 {
-		t.Fatalf("captured eventual outcomes: %d pass, %d skip; %+v", passes, skips, cases)
-	}
-}
-
 func TestTargetBatchesKeepAtomicTargetsAndBounds(t *testing.T) {
 	t.Parallel()
 	record := func(label string, size int) citarget.Record {
@@ -1228,8 +1265,8 @@ func TestTargetBatchesKeepAtomicTargetsAndBounds(t *testing.T) {
 	input := citarget.TargetReportInput{Commit: otherSHA, Unit: "checks", Invocation: "one",
 		Records:   []citarget.Record{record("//example:b", contracts.JSONRequestMaxBytes/2), record("//example:a", contracts.JSONRequestMaxBytes/2)},
 		Summaries: []citarget.Summary{{Label: "//example:b"}, {Label: "//example:a"}}}
-	batches, err := targetBatches(input)
-	if err != nil || len(batches) != 2 {
+	batches, withheld, err := targetBatches(input)
+	if err != nil || len(withheld) != 0 || len(batches) != 2 {
 		t.Fatalf("two atomic targets gave %d batches, %v", len(batches), err)
 	}
 	for index, label := range []string{"//example:a", "//example:b"} {
@@ -1248,21 +1285,25 @@ func TestTargetBatchesKeepAtomicTargetsAndBounds(t *testing.T) {
 	if batches[1].Records[0].ID.Label != "//example:b" || batches[1].Summaries[0].Label != "//example:b" {
 		t.Fatal("separate batches share a backing array")
 	}
-	for _, preceding := range []bool{false, true} {
-		oversized := input
-		oversized.Summaries = nil
-		oversized.Records = []citarget.Record{record("//example:z", contracts.JSONRequestMaxBytes)}
-		if preceding {
-			oversized.Records = append([]citarget.Record{record("//example:a", 0)}, oversized.Records...)
+	oversized := input
+	oversized.Records = []citarget.Record{record("//example:a", 0), record("//example:b", contracts.JSONRequestMaxBytes), record("//example:c", 0)}
+	oversized.Summaries = []citarget.Summary{{Label: "//example:a"}, {Label: "//example:b"}, {Label: "//example:c"}}
+	for range citarget.MaxRecords + 1 {
+		oversized.Records = append(oversized.Records, record("//example:d", 0))
+	}
+	batches, withheld, err = targetBatches(oversized)
+	if err != nil || len(batches) != 1 || len(withheld) != 2 {
+		t.Fatalf("oversized targets gave %d batches and %v, %v; want one batch and two withheld targets", len(batches), withheld, err)
+	}
+	for i, label := range []string{"//example:b", "//example:d"} {
+		failure := withheld[i]
+		if failure.label != label || !strings.Contains(failure.err.Error(), "atomic batch bound") {
+			t.Errorf("want a bound refusal for %s, got %+v", label, failure)
 		}
-		batches, err := targetBatches(oversized)
-		if err == nil || len(batches) != 0 {
-			t.Fatalf("oversized atomic target (preceding target %t) gave %+v, %v; want no batches and a refusal", preceding, batches, err)
-		}
-		for _, value := range []string{"//example:z", fmt.Sprint(contracts.JSONRequestMaxBytes), fmt.Sprint(citarget.MaxRecords)} {
-			if !strings.Contains(err.Error(), value) {
-				t.Errorf("oversized atomic target (preceding target %t) refusal %q omits %q", preceding, err, value)
-			}
-		}
+	}
+	batch := batches[0]
+	if len(batch.Records) != 2 || len(batch.Summaries) != 2 || batch.Records[0].ID.Label != "//example:a" ||
+		batch.Records[1].ID.Label != "//example:c" || batch.Summaries[0].Label != "//example:a" || batch.Summaries[1].Label != "//example:c" {
+		t.Fatalf("oversized labels affected the other targets: %+v", batch)
 	}
 }

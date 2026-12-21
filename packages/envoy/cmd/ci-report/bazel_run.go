@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,7 +19,9 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
 // bazelReport is one Bazel-mode run: the invocation directories of --bazel-results, each
@@ -40,20 +43,21 @@ type bazelReport struct {
 // reads it (packages/envoy-client/src/dispatch-config.ts).
 const dispatchURL = "DISPATCH_URL"
 
-// reportBound is how long one report request may take: the one bound of a CI job's result write
-// (contracts.SpecCheckResultBound, the dispatch command's own), after which a request still out
-// is ended and its outcome is unknown. It is under callBound, so a token jobToken.forRequest kept
-// or renewed outlasts the request.
+// reportBound is the total time for one report, including retries and any token refresh. It is
+// the same bound as the dispatch command's own CI result write.
 const reportBound = contracts.SpecCheckResultBound
+const reportAttempts = 3
+
+var reportBackoff = retry.Backoff{
+	Base:   100 * time.Millisecond,
+	Cap:    200 * time.Millisecond,
+	Jitter: retry.AddUpToCeilingOver(2, rand.Int64N),
+}
 
 // reportAnswerLimit is the most of an answer to a report the reporter reads: an id, or a code and
 // its words.
 const reportAnswerLimit = 64 << 10
 
-// noRoute starts the error words of Dispatch's router for a method and /api/v2 path it serves no
-// route for: "no route for <method> <path>" with 404 noRouteCode (routes/router.go, writeNoRoute),
-// the answer of a Dispatch older than the report routes. A 404 with another code is a resource not
-// found, and fails.
 const (
 	noRoute     = "no route for "
 	noRouteCode = "NO_ROUTE"
@@ -75,16 +79,16 @@ type bazelPayload struct {
 	body               []byte
 }
 
-// bazelEntry is one line of the run, in order: a report to send, or a line already decided, the
-// unknown line of an invocation whose capture gives no report.
+// A missing payload is an UNKNOWN line for the invocation, or just one target.
 type bazelEntry struct {
-	payload *bazelPayload
-	line    checkLine
+	payload       *bazelPayload
+	line          checkLine
+	unknownTarget bool
 }
 
 // runBazelReports runs report and answers its exit status: 0 when each report was stored or its
-// route is not served yet, 1 when a report failed or was not sent, an invocation gave no report
-// (unknown) or a line could not be written, and 2, with no request and no line, for a
+// route is not served yet, 1 when a report failed or was not sent, a target or
+// invocation was unknown, or a line could not be written, and 2, with no request and no line, for a
 // DISPATCH_URL or DISPATCH_RESULTS_TOKEN it cannot use or a selection file it refuses.
 func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
 	endpoint, problem := dispatchEndpoint(report.getenv(dispatchURL))
@@ -102,21 +106,23 @@ func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
 	}
 	token := newJobToken(report.getenv, report.client)
 	send := newReportSender(endpoint, report.project, report.client, report.deadline)
-	stored, skipped, failed, unsent, unknown := 0, 0, 0, 0, 0
+	stored, skipped, failed, unsent, unknownInvocations, unknownTargets := 0, 0, 0, 0, 0, 0
 	for _, entry := range entries {
 		l := entry.line
 		if p := entry.payload; p == nil {
-			unknown++
+			if entry.unknownTarget {
+				unknownTargets++
+			} else {
+				unknownInvocations++
+			}
+			l.Why = token.redact(l.Why)
 		} else {
 			l = checkLine{Check: p.check, Test: p.test, Outcome: "failed"}
 			if !report.deadline.IsZero() && !time.Now().Before(report.deadline) {
 				unsent++
 				l.Why = fmt.Sprintf("not sent: the reporter's total deadline, %s (--deadline), passed before this report's request, so nothing of it was written", report.deadline.UTC().Format(time.RFC3339))
-			} else if bearer, err := token.forRequest(time.Now(), stderr); err != nil {
-				failed++
-				l.Why = err.Error()
 			} else {
-				l.Outcome, l.ResultID, l.Why = send.send(*p, bearer)
+				l.Outcome, l.ResultID, l.Why = SendBazelReport(send, *p, token, stderr)
 				switch l.Outcome {
 				case "reported":
 					stored++
@@ -128,7 +134,6 @@ func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
 				}
 			}
 		}
-		l.Why = token.redact(l.Why)
 		if err := writeLine(stdout, l); err != nil {
 			say(stderr, "%s: the line cannot be written: %s; no later report is sent", l.Check, err)
 			return 1
@@ -139,8 +144,8 @@ func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
 	}
 	// An aborted test holds no row at the head, so it has no result there and is not green; the
 	// line counts them so the run says it reported no result of them (bazelEntries names each).
-	say(stderr, "%d Bazel reports stored, %d not reported as Dispatch does not serve their route yet, %d failed, %d not sent, %d invocations unknown, %d aborted tests not reported", stored, skipped, failed, unsent, unknown, aborted)
-	if failed > 0 || unsent > 0 || unknown > 0 {
+	say(stderr, "%d Bazel reports stored, %d not reported as Dispatch does not serve their route yet, %d failed, %d not sent, %d targets unknown, %d invocations unknown, %d aborted tests not reported", stored, skipped, failed, unsent, unknownTargets, unknownInvocations, aborted)
+	if failed > 0 || unsent > 0 || unknownTargets > 0 || unknownInvocations > 0 {
 		return 1
 	}
 	return 0
@@ -150,8 +155,8 @@ func runBazelReports(report bazelReport, stdout, stderr io.Writer) int {
 // across the run's invocations, which no report holds: for --bazel-selection, one report of each
 // snapshot of the file (readSelectionFile), and false, after the line that says why, for a file
 // it refuses; for --bazel-results, each directory in the order given, as its report batches
-// (readBazelResults), or as one unknown line, which no request follows, where it holds no build
-// events, its capture cannot be read whole or agree with itself, or it holds no test result.
+// (readBazelResults), or as one unknown line if the invocation itself cannot be read whole.
+// Each target with unreadable cases has one unknown line and no observations or summary.
 func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, int, bool) {
 	var entries []bazelEntry
 	if report.selection != "" {
@@ -173,25 +178,32 @@ func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, int, bool
 	abortedTests := 0
 	for _, directory := range report.results {
 		invocation := filepath.Base(filepath.Clean(directory))
-		batches, aborted, err := readBazelResults(directory, report.unit, report.commit)
+		result, err := readBazelResults(directory, report.unit, report.commit)
 		var why string
 		switch {
 		case errors.Is(err, errNoBuildEvents):
 			why = fmt.Sprintf("UNKNOWN: %s holds no build events, so no target of this invocation is reported", directory)
 		case err != nil:
 			why = fmt.Sprintf("UNKNOWN: %s: %v, so no target of this invocation is reported", directory, err)
-		case len(batches) == 0:
+		case len(result.batches) == 0 && len(result.withheld) == 0:
 			why = fmt.Sprintf("UNKNOWN: %s: the invocation reported no test result, so no target of this invocation is reported", directory)
 		}
-		if err == nil && len(aborted) > 0 {
-			abortedTests += len(aborted)
-			say(stderr, "%s: Bazel posted no result of each test it aborted, so none of them is reported: %s", directory, strings.Join(aborted, ", "))
+		if len(result.aborted) > 0 {
+			abortedTests += len(result.aborted)
+			say(stderr, "%s: Bazel posted no result of each test it aborted, so none of them is reported: %s", directory, strings.Join(result.aborted, ", "))
 		}
 		if why != "" {
 			entries = append(entries, bazelEntry{line: checkLine{Check: "Bazel report of " + invocation, Test: report.unit, Outcome: "unknown", Why: why}})
 			continue
 		}
-		for index, batch := range batches {
+		for _, failure := range result.withheld {
+			entries = append(entries, bazelEntry{
+				line: checkLine{Check: "Bazel target " + failure.label + " of " + invocation, Test: report.unit, Outcome: "unknown",
+					Why: fmt.Sprintf("UNKNOWN: %s: %v, so this target is not reported", directory, failure.err)},
+				unknownTarget: true,
+			})
+		}
+		for index, batch := range result.batches {
 			body, err := json.Marshal(batch)
 			if err != nil {
 				entries = append(entries, bazelEntry{line: checkLine{Check: "Bazel report of " + invocation, Test: report.unit, Outcome: "unknown", Why: fmt.Sprintf("UNKNOWN: %s: %v, so no target of this invocation is reported", directory, err)}})
@@ -222,9 +234,8 @@ func dispatchEndpoint(raw string) (*url.URL, string) {
 	return endpoint, ""
 }
 
-// reportSender sends each report of one run to Dispatch at endpoint for project over client,
-// which follows no redirect, ending each request at reportBound or at deadline, where that comes
-// first (zero is none).
+// reportSender sends reports for project to endpoint without following redirects. The run's
+// deadline (zero if unset) can end a report sooner than reportBound.
 type reportSender struct {
 	endpoint *url.URL
 	project  string
@@ -236,11 +247,9 @@ func newReportSender(endpoint *url.URL, project string, client *http.Client, dea
 	return reportSender{endpoint: endpoint, project: project, client: redirects.Refused(client), deadline: deadline}
 }
 
-// send POSTs p's body to ${DISPATCH_URL%/}/api/v2/projects/<project>/<route>, with bearer as its
-// bearer, and answers its line's outcome, the stored report's id and why (classifyAnswer). A
-// request that got no answer, or whose answer was cut, failed, and its outcome is unknown: it may
-// have reached Dispatch and been stored.
-func (s reportSender) send(p bazelPayload, bearer string) (outcome, id, why string) {
+// SendBazelReport sends p to Dispatch and returns the line's outcome, stored id, and redacted
+// reason. Only a failed dial or a refusal that proves no write took place permits another POST.
+func SendBazelReport(s reportSender, p bazelPayload, token *jobToken, stderr io.Writer) (outcome, id, why string) {
 	target := s.endpoint.JoinPath("api", "v2", "projects", url.PathEscape(s.project), p.route)
 	route := http.MethodPost + " " + target.EscapedPath()
 	end, total := time.Now().Add(reportBound), false
@@ -249,31 +258,102 @@ func (s reportSender) send(p bazelPayload, bearer string) (outcome, id, why stri
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(p.body))
-	if err != nil {
-		return "failed", "", fmt.Sprintf("the request of %s could not be made (%s), so nothing was sent", route, s.hostless(err))
+	defer func() { why = token.redact(why) }()
+	targetURL := target.String()
+	for attempt := 1; ; attempt++ {
+		if !time.Now().Before(end) {
+			if attempt > 1 {
+				return
+			}
+			return "failed", "", fmt.Sprintf("the report deadline passed before %s could start, so nothing was sent", route)
+		}
+		bearer, err := token.forRequest(ctx, time.Now(), stderr)
+		if err != nil {
+			return "failed", "", err.Error()
+		}
+		if !time.Now().Before(end) {
+			return "failed", "", fmt.Sprintf("the report deadline passed while preparing %s, so no further request was sent", route)
+		}
+		var retryable bool
+		var retryAfter time.Duration
+		outcome, id, why, retryable, retryAfter = s.sendOnce(ctx, targetURL, route, p.body, bearer, total)
+		if !retryable || attempt == reportAttempts {
+			return
+		}
+		wait := max(reportBackoff.Wait(attempt), retryAfter)
+		if wait >= time.Until(end) {
+			return
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 	}
+}
+
+func (s reportSender) sendOnce(ctx context.Context, target, route string, payload []byte, bearer string, total bool) (outcome, id, why string, retryable bool, retryAfter time.Duration) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
+	if err != nil {
+		return "failed", "", fmt.Sprintf("the request of %s could not be made (%s), so nothing was sent", route, s.hostless(err)), false, 0
+	}
+	// Only this loop may replay the body. In particular, do not let the HTTP/2 transport replay
+	// a partially written request after losing its connection.
+	request.GetBody = nil
 	request.Header.Set("Authorization", "Bearer "+bearer)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	answer, err := s.client.Do(request)
-	var body []byte
 	if err == nil {
+		var body []byte
 		body, err = io.ReadAll(io.LimitReader(answer.Body, reportAnswerLimit))
 		answer.Body.Close()
-	}
-	if err != nil {
-		switch {
-		case ctx.Err() != nil && total:
-			why = fmt.Sprintf("the reporter's total deadline, %s (--deadline), passed while %s was out, so the reporter ended it: the outcome is unknown, and the report may have been stored", s.deadline.UTC().Format(time.RFC3339), route)
-		case ctx.Err() != nil:
-			why = fmt.Sprintf("%s got no whole answer within %s, so the reporter ended it: the outcome is unknown, and the report may have been stored", route, reportBound)
-		default:
-			why = fmt.Sprintf("%s got no whole answer (%s): the outcome is unknown, and the report may have been stored", route, s.hostless(err))
+		if err == nil {
+			outcome, id, why = classifyAnswer(route, answer.StatusCode, answer.Header, body)
+			if len(body) < reportAnswerLimit && retryableReportRefusal(answer, body) {
+				retryable = true
+				retryAfter, _ = serverwait.Read(answer.Header, time.Now())
+			}
+			return
 		}
-		return "failed", "", why
+	} else if op, ok := errors.AsType[*net.OpError](err); answer == nil && ok && op.Op == "dial" {
+		retryable = true
 	}
-	return classifyAnswer(route, answer.StatusCode, answer.Header, body)
+	switch {
+	case ctx.Err() != nil && total:
+		why = fmt.Sprintf("the reporter's total deadline, %s (--deadline), passed while %s was out, so the reporter ended it: the outcome is unknown, and the report may have been stored", s.deadline.UTC().Format(time.RFC3339), route)
+	case ctx.Err() != nil:
+		why = fmt.Sprintf("%s got no whole answer within %s, so the reporter ended it: the outcome is unknown, and the report may have been stored", route, reportBound)
+	default:
+		why = fmt.Sprintf("%s got no whole answer (%s): the outcome is unknown, and the report may have been stored", route, s.hostless(err))
+	}
+	return "failed", "", why, retryable, 0
+}
+
+// Status alone is not proof: an intermediary can answer 503 after a write reached Dispatch.
+// These codes are emitted before Dispatch can store the report, when it cannot check a token.
+func retryableReportRefusal(answer *http.Response, body []byte) bool {
+	if answer.StatusCode != http.StatusTooManyRequests && answer.StatusCode != http.StatusServiceUnavailable {
+		return false
+	}
+	if forwarded := answer.Header.Get(proxyForwardedHeader); answer.Header.Get(proxyCodeHeader) != "" || (forwarded != "" && forwarded != "true") {
+		return false
+	}
+	var refusal struct {
+		Code string `json:"code"`
+		ID   string `json:"id"`
+	}
+	if json.Unmarshal(body, &refusal) != nil || refusal.ID != "" {
+		return false
+	}
+	switch answer.StatusCode {
+	case http.StatusTooManyRequests:
+		return refusal.Code == "BROKER_TOKEN_RATE_LIMITED"
+	default: // 503
+		return refusal.Code == "BROKER_UNAVAILABLE" || refusal.Code == "ACTIONS_ISSUER_UNAVAILABLE"
+	}
 }
 
 // hostless is err's cause in words that never name Dispatch's host or the address dialed: the
@@ -301,11 +381,6 @@ func (s reportSender) hostless(err error) string {
 	return text
 }
 
-// classifyAnswer reads Dispatch's answer to a report sent to route: 201 with a nonempty id is
-// stored (reported); Dispatch's own router's 404 NO_ROUTE "no route for POST …", with no mark
-// of the airlock proxy's own answer, is a route Dispatch does not serve yet (not_reported), which
-// stored nothing; every other answer failed, a 2xx with no id among them, whose outcome is
-// unknown. A failed answer's why names its status, code and words.
 func classifyAnswer(route string, status int, header http.Header, body []byte) (outcome, id, why string) {
 	var answer struct {
 		ID    string `json:"id"`
@@ -318,8 +393,11 @@ func classifyAnswer(route string, status int, header http.Header, body []byte) (
 	switch {
 	case status == http.StatusCreated && decoded && answer.ID != "":
 		return "reported", answer.ID, ""
-	case status == http.StatusNotFound && fromDispatch && decoded && answer.Code == noRouteCode && strings.HasPrefix(answer.Error, noRoute+http.MethodPost+" "):
-		return "not_reported", "", fmt.Sprintf("Dispatch does not serve %s yet (404 %s), so no report was written", route, noRouteCode)
+	case status == http.StatusNotFound && fromDispatch && decoded && answer.Code == noRouteCode:
+		// The router uses req.URL.Path, not its escaped form.
+		if decodedRoute, err := url.PathUnescape(route); err == nil && answer.Error == noRoute+decodedRoute {
+			return "not_reported", "", fmt.Sprintf("Dispatch does not serve %s yet (404 %s), so no report was written", route, noRouteCode)
+		}
 	case status >= 200 && status < 300:
 		return "failed", "", fmt.Sprintf("Dispatch answered %d to %s with no report id: the outcome is unknown, and the report may have been stored", status, route)
 	}
