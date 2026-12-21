@@ -34,9 +34,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats/cmd/natsimage/helper"
 )
 
-// images is the image of each release a request may name, as .github/ci-images.yaml copies them
-// and CI pulls them before the tests run (testnats.Image's doc): 2.15.4 is the clustered hub's
-// image, HubImage.
+// images is the image of each release a request may name, as .github/ci-images.yaml pins them and
+// CI pulls them before the tests run (testnats.Image's doc): 2.15.4 is the image built for the
+// clustered hub, HubImage.
 var images = map[string]string{
 	"2.10.29": testnats.LegacyImage,
 	"2.15.4":  testnats.HubImage,

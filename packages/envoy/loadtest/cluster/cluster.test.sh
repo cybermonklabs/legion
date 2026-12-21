@@ -2238,7 +2238,7 @@ pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbd
 jq -e --arg image "$pg_image" '.pg_major == "18" and .images.postgres == $image' "$run_dir/state.json" >/dev/null ||
   fail "up did not record PostgreSQL 18 and its pinned pgvector-textsearch image"
 grep -qxF "          image: $pg_image" "$fake/applied.yaml" || fail "up did not apply the pinned Postgres image"
-! grep -qF '/v2/cybermonklabs/legion/ci/manifests/' "$fake/curl.log" || fail "up tried to resolve the pinned Postgres image"
+! grep -qF "/v2/cybermonklabs/legion/ci/manifests/${pg_image#*@}" "$fake/curl.log" || fail "up tried to resolve the pinned Postgres image"
 pass "up applies and records the pinned PostgreSQL 18 image without resolving it"
 grep -q 'requests .*limits' "$tmp/out" || fail "up did not print the containers' requests and limits"
 # The checker: built from the dispatch commit's own tree (no overlay), in a scratch directory of

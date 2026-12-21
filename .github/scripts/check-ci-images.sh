@@ -644,8 +644,8 @@ NO_CI_JOB = "no CI job runs it"
 FETCHES_NOTHING = "a CI job runs it, and it fetches nothing"
 
 # Every file outside the reach that may name mirror.gcr.io, and the one ground that admits it.
-# `no CI job runs it`: the devbox live proofs and their libraries, single-node Compose,
-# the walkthrough recorder, and documentation.
+# `no CI job runs it`: the devbox live proofs and their libraries, the walkthrough recorder, and
+# documentation.
 # `a CI job runs it, and it fetches nothing`: a script a CI job runs whose mirror.gcr.io text no
 # job ever hands to a registry — dev-postgres.test.sh, which a test-x86_64 leg runs
 # (//packages/envoy/scripts:dev_postgres_test), installs a fake `docker` on PATH; the load test's
@@ -665,7 +665,6 @@ EXCEPTIONS = {
     "docs/solutions/github/an-image-pull-that-fails-in-ci-is-this-repositorys-own-package-read-the-failure-do-not-re-run-pr2512.md": NO_CI_JOB,
     "docs/site/media/walkthroughs/legion-operator/record-casts.sh": NO_CI_JOB,
     "docs/solutions/testing/a-docker-run-line-is-proven-from-a-pod-with-no-container-runtime-as-a-two-container-job-whose-client-ships-in-the-image-pr2498.md": NO_CI_JOB,
-    "packages/envoy/deploy/compose/single-node.compose.yml": NO_CI_JOB,
     "scripts/e2e/burstable-kind.sh": NO_CI_JOB,
     "scripts/e2e/controller-sweep-kind.sh": NO_CI_JOB,
     "scripts/e2e/share-volumes-kind.sh": NO_CI_JOB,

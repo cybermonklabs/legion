@@ -36,6 +36,18 @@
 #   digest    the manifest digest. `crane copy` keeps it, so a copied row's digest and its
 #             upstream's are one string, and a built row's digest is the one its build pushed.
 #
+# The row built from .github/nats-hub/nats-hub.Dockerfile, the NATS server built for the clustered
+# hub, holds two keys besides, because a built row names no upstream release that says which
+# server its image runs:
+#
+#   version     the version its image's server announces: that Dockerfile's ARG NATS_VERSION.
+#   git_commit  the short commit its image's server announces: the first 7 hex characters of that
+#               Dockerfile's ARG NATS_COMMIT, written in double quotes, since YAML reads a run of
+#               digits as a number.
+#
+# packages/envoy's testnats tests hold the image's server and the nats-server the tests link to
+# that pair, and rule 14 of .github/scripts/check-ci-images.sh holds it to the two ARGs.
+#
 # To add an image: add its row, then dispatch .github/workflows/image-publish.yaml on that branch.
 # Its ci-images job copies the rows the package does not hold yet; pushes to main run the same
 # copy. CI's package-mode gate reads the package.
@@ -135,18 +147,26 @@ images:
     digest: sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
 
   # NATS 2.15.4, the upstream release of the version packages/envoy/go.mod requires, as the scratch
-  # image: packages/envoy's testnats.Image.
+  # image: packages/envoy's testnats.Image, the stock half of the natslive tests' two-image matrix
+  # (testnats.Images).
   - upstream: docker.io/library/nats:2.15.4@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
     tag: nats-2.15.4-a1289766
     digest: sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
 
-  # The NATS the clustered hub runs, nats-server 2.15.4: testnats.HubImage, which the natslive
-  # tests run Envoy on, the `services:` NATS of ci.yaml's test-x86_64 legs, and the NATS server of
-  # the event store's container tests (the telemetry_containers_*_test parts of
-  # //packages/envoy/internal/dispatch/telemetry), which load it.
-  - upstream: docker.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
-    tag: nats-2.15.4-alpine-fa092d22
-    digest: sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
+  # The NATS server built for the clustered hub, an index for linux/amd64 and linux/arm64:
+  # nats-server 2.15.4 built from the release of the nats-server fork that the go.mod files'
+  # replace names, laid out as the official nats:2.15.4-alpine image. image-publish.yaml's
+  # nats-hub-image job builds it on main through .github/workflows/ci-image-build.yaml; nothing
+  # copies it. testnats.HubImage, which the natslive tests run Envoy on, the `services:` NATS of
+  # ci.yaml's test-x86_64 legs, the NATS server of the event store's container tests (the
+  # telemetry_containers_*_test parts of //packages/envoy/internal/dispatch/telemetry), which load
+  # it, the single-node Compose file's NATS, and the load test's cluster copy (NATS_SERVER_IMAGE of
+  # packages/envoy/loadtest/cluster/cluster.sh).
+  - built: .github/nats-hub/nats-hub.Dockerfile
+    tag: nats-hub-f8b781d5
+    digest: sha256:f8b781d5a751ac3b1e357576508aee4aa4f245b6a036439c2ad4f7a78bf5c138
+    version: 2.15.4
+    git_commit: "9e6ca93"
 
   # ClickHouse 26.8.34.13, the release the transcript store runs, an index for linux/amd64 and
   # linux/arm64: the Image of the event store's image helper (packages/envoy/internal/eventstoreimage),

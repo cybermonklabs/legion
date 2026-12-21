@@ -99,11 +99,11 @@ oci.pull(
 # The row of testnats.HubImage, the NATS server the event store's container tests start.
 oci.pull(
     name = "ci_nats_hub",
-    digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
+    digest = "sha256:f8b781d5a751ac3b1e357576508aee4aa4f245b6a036439c2ad4f7a78bf5c138",
     image = "ghcr.io/cybermonklabs/legion/ci",
     platforms = [
         "linux/amd64",
-        "linux/arm64/v8",
+        "linux/arm64",
     ],
 )
 
@@ -131,7 +131,7 @@ use_repo(
     "ci_nats_2_10_linux_arm64_v8",
     "ci_nats_hub",
     "ci_nats_hub_linux_amd64",
-    "ci_nats_hub_linux_arm64_v8",
+    "ci_nats_hub_linux_arm64",
     "ci_pgvector_textsearch",
     "ci_pgvector_textsearch_linux_amd64",
     "ci_pgvector_textsearch_linux_arm64",
