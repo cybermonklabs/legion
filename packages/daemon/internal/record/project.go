@@ -66,7 +66,6 @@ func OutOfWorkflow(status string) bool {
 	return slices.Contains(OutOfWorkflowStatuses, status)
 }
 
-// EndChildRule is shared by the daemon's child refusals and the architect's tool description.
 const EndChildRule = "An architect cannot end, park or fold a child. Legion closes the child when its work is done and its checks pass. " +
 	"To fold it into another issue, park it, restart it or drop work that is no longer needed, ask a person or the project controller with dispatch ask. " +
 	"Name the child, the issue that will carry its work if it is a fold, and the reason. " +
@@ -74,7 +73,6 @@ const EndChildRule = "An architect cannot end, park or fold a child. Legion clos
 	"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
 	"Close any of the child's open pull requests that should not land with gh pr close. If a pull request is in the merge queue, remove it from the queue first."
 
-// StatusNotTakenYet distinguishes a Dispatch write from the workflow act that consumes it.
 const StatusNotTakenYet = "A Dispatch status change does not count until read_record shows it."
 
 // InWorkflow says whether an issue is in the workflow: its Dispatch status is one the workflow
@@ -1212,11 +1210,11 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 			if _, ok := taken[issue.Key]; !ok {
 				continue
 			}
-			selected, err := OwnersNewestPlan(ctx, store, tx, issue)
+			version, err := ownersNewestVersion(ctx, store, tx, issue)
 			if err != nil {
 				return LineFacts{}, err
 			}
-			facts.takenInPlans[issue.Key] = selected != nil
+			facts.takenInPlans[issue.Key] = version != nil
 		}
 	}
 	// The children are read after the rest, since the gates say which issues are children-first

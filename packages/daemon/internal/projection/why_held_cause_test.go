@@ -178,7 +178,7 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 	taken := projectionStore{issues: []record.Issue{treeRoot("LEGION-100", "in_progress", phase.Implementing),
 		treeMember("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted)},
 		lifecycles: []string{"LEGION-100"}, gates: map[string]map[record.DesignStep]record.DesignGate{"LEGION-100": openGate("LEGION-100", opened)},
-		takenIn: map[string]uint64{"LEGION-101": 1}}
+		takenIn: map[string]struct{}{"LEGION-101": {}}}
 	fixtures := map[heldEntry]heldFixture{
 		{record.HeldTakingIn, api.WhyBlocked}: {linked(taking),
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldTakingIn, HeldBy: byRoot},

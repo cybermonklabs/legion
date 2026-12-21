@@ -67,7 +67,7 @@ func (s *Postgres) SettleTakeIn(ctx context.Context, tx pgx.Tx, t TakeIn, moved 
 	return err
 }
 
-func (s *Postgres) TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (pending map[string]string, taken map[string]uint64, err error) {
+func (s *Postgres) TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (pending map[string]string, taken map[string]struct{}, err error) {
 	if len(issues) == 0 {
 		return nil, nil, nil
 	}
@@ -75,7 +75,7 @@ func (s *Postgres) TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (
 	for i, issue := range issues {
 		keys[i] = issue.Key
 	}
-	rows, err := tx.Query(ctx, `select i.key, t.tree, t.state, i.generation from take_ins t
+	rows, err := tx.Query(ctx, `select i.key, t.tree, t.state from take_ins t
 		cross join unnest(t.issues) k(key) join issues i using (key)
 		where t.issues && $1::text[] and i.key = any($1::text[]) and t.state in ('pending','taken')
 		and (t.state = 'pending' or (i.tree = t.tree and t.moved->>i.key = i.generation::text and i.phase = 'admitted'))`, keys)
@@ -86,8 +86,7 @@ func (s *Postgres) TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (
 	for rows.Next() {
 		var key, tree string
 		var state TakeInState
-		var generation uint64
-		if err := rows.Scan(&key, &tree, &state, &generation); err != nil {
+		if err := rows.Scan(&key, &tree, &state); err != nil {
 			return nil, nil, err
 		}
 		if state == TakeInPending {
@@ -97,9 +96,9 @@ func (s *Postgres) TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (
 			pending[key] = tree
 		} else {
 			if taken == nil {
-				taken = make(map[string]uint64)
+				taken = make(map[string]struct{})
 			}
-			taken[key] = generation
+			taken[key] = struct{}{}
 		}
 	}
 	return pending, taken, rows.Err()

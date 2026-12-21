@@ -88,7 +88,6 @@ func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {
 	}
 }
 
-// The refusal distinguishes a Dispatch move awaiting intake from one that needs an authorized actor.
 func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 	wait := func(status string) string {
 		return "Dispatch shows " + status + " for LEGION-209, but the daemon has not taken that move yet. The record still shows LEGION-209 in phase planning. " +

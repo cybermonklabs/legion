@@ -18,10 +18,6 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 	if fact.Status != "todo" || fact.Parent == "" {
 		return intake.Result{}, nil
 	}
-	taking, err := treelifecycle.TakingIn(ctx, tx, []string{fact.Key})
-	if err != nil || taking != "" {
-		return intake.Result{}, err
-	}
 	parent, err := e.store.Issue(ctx, tx, fact.Parent)
 	if err != nil || parent == nil {
 		return intake.Result{}, err
@@ -34,38 +30,53 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 	if err != nil || !live {
 		return intake.Result{}, err
 	}
+	taking, err := treelifecycle.TakingIn(ctx, tx, []string{fact.Key})
+	if err != nil || taking != "" {
+		return intake.Result{}, err
+	}
 	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
 }
 
-// recordChild records an unrecorded todo child under root's live tree on the repository its event
-// resolves to, or, when that is none or one GitHub does not answer for as a repository a role App
-// reaches, records nothing and says why on the child and to the architect that owns its parent
-// (refuseChild). A child recorded on a repository nothing named before has that repository heard
-// and cached from here (Config.HearRepository).
-//
-// The daemon holds no record of this child, so this entry is the one moment the issue-unit
-// experiments the project declares are drawn for it (drawExperiments), in the transaction that
-// records it: a draw covers a unit from the moment the daemon records that unit, so a re-entry, a
-// rerun and an adoption, each of a record the daemon already holds, draw nothing, and an
-// experiment declared after a child was recorded never reaches it.
+// recordChild records an unrecorded todo child under root's live tree (enterUnrecordedChild), or,
+// when the repository its event resolves to is none or one GitHub does not answer for as a
+// repository a role App reaches, records nothing and says why on the child and to the architect
+// that owns its parent (refuseChild).
 func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue) error {
-	resolution, err := e.ResolveIssueRepository(fact)
+	resolution, err := e.enterUnrecordedChild(ctx, tx, root, fact)
 	if err != nil {
 		return err
 	}
 	if resolution.Refusal != "" {
 		return e.refuseChild(ctx, tx, root, fact.Key, fact.Parent, fact.ResolvedRepo, resolution)
 	}
-	if err := e.enterChild(ctx, tx, root, fact, root.TreeRun(), false, resolution); err != nil {
-		return err
-	}
 	runs, err := factRunsOf(ctx)
 	if err != nil {
 		return err
 	}
 	runs.parentChanged = true
+	return nil
+}
+
+// enterUnrecordedChild enters a child the daemon holds no record of into root's live tree on the
+// repository fact resolves to, and answers that resolution; a resolution that refuses enters
+// nothing. A child recorded on a repository nothing named before has that repository heard and
+// cached from here (Config.HearRepository).
+//
+// The daemon holds no record of this child, so this entry is the one moment the issue-unit
+// experiments the project declares are drawn for it (drawExperiments), in the transaction that
+// records it: a draw covers a unit from the moment the daemon records that unit, so a re-entry, a
+// rerun and an adoption, each of a record the daemon already holds, draw nothing, and an
+// experiment declared after a child was recorded never reaches it.
+func (e *Engine) enterUnrecordedChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue) (Resolution, error) {
+	resolution, err := e.ResolveIssueRepository(fact)
+	if err != nil || resolution.Refusal != "" {
+		return resolution, err
+	}
+	if err := e.enterChild(ctx, tx, root, fact, root.TreeRun(), false, resolution); err != nil {
+		return resolution, err
+	}
 	e.HearRepository(ctx, resolution.GitHubRepo)
-	return e.drawExperiments(ctx, tx, fact.Key)
+	return resolution, e.drawExperiments(ctx, tx, fact.Key)
 }
 
 // RecordedFact is the todo fact an issue's own record already says, for a run no live event
@@ -195,8 +206,8 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 // notice says what the daemon will and will not do with it.
 //
 // It draws nothing: the one entry the daemon holds no record of the child before is
-// recordChild's, which draws that child's issue-unit experiments in this same transaction once
-// this has recorded it.
+// enterUnrecordedChild's, which draws that child's issue-unit experiments in this same transaction
+// once this has recorded it.
 func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, generation uint64,
 	readmitted bool, at Resolution) error {
 	parentKey := fact.Parent

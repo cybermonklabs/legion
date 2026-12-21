@@ -19,7 +19,7 @@ type Store interface {
 	TakeIn(ctx context.Context, tx pgx.Tx, operation string) (*TakeIn, error)
 	PutTakeIn(ctx context.Context, tx pgx.Tx, take TakeIn) error
 	SettleTakeIn(ctx context.Context, tx pgx.Tx, take TakeIn, moved map[string]uint64) error
-	TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (pending map[string]string, taken map[string]uint64, err error)
+	TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (pending map[string]string, taken map[string]struct{}, err error)
 	TakenIn(ctx context.Context, tx pgx.Tx, issue Issue) (bool, error)
 	TakeInStarts(ctx context.Context, tx pgx.Tx, issue string) ([]TakeInStart, error)
 	// Processed reports whether source's event eventID is already marked (MarkProcessed), for a

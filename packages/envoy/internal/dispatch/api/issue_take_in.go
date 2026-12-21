@@ -47,7 +47,6 @@ func (s *server) gateIssueTakeIn(route apiRoute, handler http.HandlerFunc) http.
 	if !isIssueTakeInRoute(route) {
 		return handler
 	}
-	// A key belongs to the caller's login, not the daemon's session. Prove the daemon even on replay.
 	return func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("key")
 		caller, _, err := s.optionalActor(r)
@@ -126,7 +125,7 @@ func (take issueTakeInWrite) decide(ctx context.Context, q queryer, writer issue
 	if err != nil {
 		return nil, err
 	}
-	if !scope.managed || scope.root == issue.Key {
+	if !scope.managed() || scope.root == issue.Key {
 		return nil, errorf(apicode.TakeInNotPermitted, "%s cannot join %s: the parent is not in a Legion tree", issue.Key, *parent)
 	}
 	if scope.root != take.tree {
@@ -150,22 +149,22 @@ func (take issueTakeInWrite) decide(ctx context.Context, q queryer, writer issue
 	if closed {
 		return nil, errorf(apicode.IssueClosed, "the receiving Legion tree %s is closed", scope.root)
 	}
-	if err := refuseTakeInHolder(ctx, q, issue, descendants, oldChain); err != nil {
+	if err := refuseTakeInHolder(ctx, q, writer.callerProject, issue, descendants, oldChain); err != nil {
 		return nil, err
 	}
 	if !take.includeChildren && len(descendants) > 0 {
-		if err := refuseTakeInChildren(ctx, q, issue, descendants); err != nil {
+		if err := refuseTakeInChildren(ctx, q, writer.callerProject, issue, descendants); err != nil {
 			return nil, err
 		}
 	}
 	return receipt, nil
 }
 
-func refuseTakeInHolder(ctx context.Context, q queryer, issue model.Issue, descendants, ancestors []string) error {
-	var key, role, session string
-	var visible bool
+func refuseTakeInHolder(ctx context.Context, q queryer, caller string, issue model.Issue, descendants, ancestors []string) error {
+	var key, role, session, project string
+	var private bool
 	err := q.QueryRow(ctx, `
-		select h.issue_key, h.role, h.session, i.project_key = $5 or p.visibility <> 'private'
+		select h.issue_key, h.role, h.session, i.project_key, p.visibility = 'private'
 		from issue_role_session_holders h
 		join issues i on i.key = h.issue_key
 		join projects p on p.key = i.project_key
@@ -174,35 +173,52 @@ func refuseTakeInHolder(ctx context.Context, q queryer, issue model.Issue, desce
 		   or (h.issue_key = any($3) and h.role = $4)
 		order by h.issue_key, h.role, h.session
 		limit 1
-	`, issue.Key, descendants, ancestors, specWriterArchitectRole, issue.Project).Scan(&key, &role, &session, &visible)
+	`, issue.Key, descendants, ancestors, specWriterArchitectRole).Scan(&key, &role, &session, &project, &private)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("read the take-in holders of %s: %w", issue.Key, err)
 	}
-	if !visible {
+	if !seesAnswerProject(caller, project, private) {
 		return errorf(apicode.TakeInHeld, "%s stays where it is because an issue not visible to this credential has a role holder", issue.Key)
 	}
 	return errorf(apicode.TakeInHeld, "%s stays where it is: %s on %s is held by session %s", issue.Key, role, key, session)
 }
 
-func refuseTakeInChildren(ctx context.Context, q queryer, issue model.Issue, descendants []string) error {
-	var open bool
-	var visible []string
-	err := q.QueryRow(ctx, `
-		select count(*) > 0, array_agg(i.key order by i.key) filter (where i.project_key = $2 or p.visibility <> 'private')
+type takeInChild struct {
+	key, project string
+	private      bool
+}
+
+func refuseTakeInChildren(ctx context.Context, q queryer, caller string, issue model.Issue, descendants []string) error {
+	rows, err := q.Query(ctx, `
+		select i.key, i.project_key, p.visibility = 'private'
 		from issues i join projects p on p.key = i.project_key
 		where i.key = any($1) and i.status <> 'done'
-	`, descendants, issue.Project).Scan(&open, &visible)
+		order by i.key
+	`, descendants)
 	if err != nil {
 		return fmt.Errorf("read the open descendants of %s: %w", issue.Key, err)
 	}
-	if !open {
+	open, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (takeInChild, error) {
+		var child takeInChild
+		err := row.Scan(&child.key, &child.project, &child.private)
+		return child, err
+	})
+	if err != nil {
+		return fmt.Errorf("read the open descendants of %s: %w", issue.Key, err)
+	}
+	if len(open) == 0 {
 		return nil
 	}
-	if len(visible) == 0 {
+	seen := seenBy(caller, open, func(child takeInChild) (string, bool) { return child.project, child.private })
+	if len(seen) == 0 {
 		return errorf(apicode.TakeInChildren, "%s has open descendants not visible to this credential. Send include_children to take them with it.", issue.Key)
 	}
-	return errorf(apicode.TakeInChildren, "%s has open descendants: %s. Send include_children to take them with it.", issue.Key, strings.Join(visible, ", "))
+	keys := make([]string, len(seen))
+	for i, child := range seen {
+		keys[i] = child.key
+	}
+	return errorf(apicode.TakeInChildren, "%s has open descendants: %s. Send include_children to take them with it.", issue.Key, strings.Join(keys, ", "))
 }

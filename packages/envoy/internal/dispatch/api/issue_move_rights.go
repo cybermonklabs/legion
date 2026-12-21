@@ -30,7 +30,7 @@ func authorizeIssueMove(ctx context.Context, q queryer, writer issueWriter, step
 	if err != nil {
 		return false, err
 	}
-	if (!before.managed && !after.managed) || (before.root == after.root && before.architect && after.architect) {
+	if (!before.managed() && !after.managed()) || (before.root == after.root && before.architect && after.architect) {
 		return false, nil
 	}
 	if knownController {
@@ -40,9 +40,9 @@ func authorizeIssueMove(ctx context.Context, q queryer, writer issueWriter, step
 		return controller, err
 	}
 	switch {
-	case before.managed && before.root != step.key && before.root != after.root:
+	case before.managed() && before.root != step.key && before.root != after.root:
 		return false, errorf(apicode.TreeMoveNotPermitted, "%s keeps its parent: an architect cannot detach work or give it away; a person or the project's controller can.", step.key)
-	case after.managed && after.root != step.key && before.root != after.root:
+	case after.managed() && after.root != step.key && before.root != after.root:
 		return false, errorf(apicode.TreeMoveNotPermitted, "%s keeps its parent: use Legion's take_in to attach work to your tree.", step.key)
 	default:
 		return false, errorf(apicode.TreeMoveNotPermitted, "%s keeps its parent: a move within a Legion tree needs the proven current architect of both parent chains.", step.key)
@@ -65,26 +65,26 @@ func needsUnlistedStatusCheck(writer issueWriter, status string) bool {
 	}
 }
 
+func unlistedStatusChecked(writer issueWriter, project, status string) bool {
+	return needsUnlistedStatusCheck(writer, status) && !writer.provesProjectDaemon(project)
+}
+
 func authorizeUnlistedLegionStatus(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string) (statusAuthorization, error) {
 	status := *step.statusAfter
-	if !needsUnlistedStatusCheck(writer, status) || writer.provesProjectDaemon(step.project) {
+	if !unlistedStatusChecked(writer, step.project, status) {
 		return statusAuthorization{}, nil
 	}
 	before, err := readChildStatusScope(ctx, q, step.key, step.parentBefore, nil, "")
 	if err != nil {
 		return statusAuthorization{}, err
 	}
-	if !before.managed && (step.changesParent() || labels != nil) {
-		parent := step.parentBefore
-		if step.reparent {
-			parent = step.parentAfter
-		}
-		before, err = readChildStatusScope(ctx, q, step.key, parent, labels, "")
+	if !before.managed() && (step.changesParent() || labels != nil) {
+		before, err = readChildStatusScope(ctx, q, step.key, step.writtenParent(), labels, "")
 		if err != nil {
 			return statusAuthorization{}, err
 		}
 	}
-	if !before.managed {
+	if !before.managed() {
 		return statusAuthorization{}, nil
 	}
 	controller, err := readStatusController(ctx, q, writer, step.project)

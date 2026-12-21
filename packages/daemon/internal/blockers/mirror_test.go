@@ -72,10 +72,10 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 	mirror := NewMirror(records, testProject)
 	const takeInID = "22373555-4ee0-40dc-8870-9a55a8c657ae"
 	type row struct {
-		name         string
-		fact         intake.Fact
-		rows, claims []string
-		pending      bool
+		name             string
+		fact             intake.Fact
+		rows, claims     []string
+		pending, settled bool
 	}
 	rows := []row{
 		{fact: intake.DispatchIssue{Key: "LEGION-900", Seq: 4, Status: "todo"}, rows: []string{"LEGION-900"}},
@@ -89,8 +89,11 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 			Readings: []intake.DispatchIssue{{Key: "LEGION-905", Seq: 8, Parent: "LEGION-800", Status: "todo"}}},
 			rows: []string{"LEGION-905"}, pending: true},
 		{name: "take-in receipt after settlement", fact: intake.TakeInSettled{Operation: takeInID, Taken: true,
+			Readings: []intake.DispatchIssue{{Key: "LEGION-905", Seq: 8, Parent: "LEGION-800", Status: "todo"}}}, pending: true, settled: true},
+		{name: "take-in receipt with no reservation", fact: intake.TakeInSettled{Operation: takeInID, Taken: true,
 			Readings: []intake.DispatchIssue{{Key: "LEGION-905", Seq: 8, Parent: "LEGION-800", Status: "todo"}}}},
-		{name: "Dispatch refused the take-in", fact: intake.TakeInSettled{Operation: takeInID}, pending: true},
+		{name: "Dispatch refused the take-in", fact: intake.TakeInSettled{Operation: takeInID,
+			Readings: []intake.DispatchIssue{{Key: "LEGION-905", Seq: 8, Parent: "LEGION-800", Status: "todo"}}}, pending: true},
 		{fact: intake.DispatchClaim{Key: "LEGION-903", Seq: 3, ClaimedBy: "user:alice"}, claims: []string{"LEGION-903"}},
 		// A check's state is a reading of Dispatch that carries no value of the copy.
 		{fact: intake.DispatchCheckState{Key: "LEGION-904", Mark: record.EventMark{Seq: 8}, Repo: "acme/widgets",
@@ -154,6 +157,12 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 				if err := records.PutTakeIn(ctx, tx, record.TakeIn{Operation: takeInID, Issue: "LEGION-905", Tree: "LEGION-800",
 					Parent: "LEGION-800", Session: "architect", Issues: []string{"LEGION-905"}}); err != nil {
 					t.Fatal(err)
+				}
+				if tc.settled {
+					if err := records.SettleTakeIn(ctx, tx, record.TakeIn{Operation: takeInID, Issue: "LEGION-905", State: record.TakeInTaken},
+						map[string]uint64{"LEGION-905": 1}); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			result, err := mirror.Apply(ctx, tx, tc.fact)

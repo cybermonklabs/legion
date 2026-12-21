@@ -161,7 +161,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		},
 		lifecycles: []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-197"},
 		takingIn:   map[string]string{taking.Key: openRoot.Key},
-		takenIn:    map[string]uint64{taken.Key: taken.Generation},
+		takenIn:    map[string]struct{}{taken.Key: {}},
 		gates: map[string]map[record.DesignStep]record.DesignGate{
 			"LEGION-150": openGate("LEGION-150", opened),
 			"LEGION-160": shutGate("LEGION-160"),

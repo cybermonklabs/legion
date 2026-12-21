@@ -144,13 +144,7 @@ func assertEchoChangesNothing(t *testing.T, h *harness, handlers []intake.Handle
 	}
 }
 
-// An older plugin still offers its agents an operation that called a child route this daemon no
-// longer serves. The route stays registered only to refuse that call: 410 ROUTE_REMOVED, with a
-// reason that tells the architect who can act on the child.
-// The refusal reads no body, so a call with no body or with a body that does not decode gets the same
-// answer. It changes nothing: no Dispatch write, no change to the child's record, no outbox row
-// and no fact applied.
-func TestTheRemovedChildRouteAnswersWithTheStatusWrite(t *testing.T) {
+func TestTheRemovedChildRouteAnswersWithTheEndChildRule(t *testing.T) {
 	h, _, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	grant := architect.grant(t)
@@ -203,13 +197,13 @@ func TestTheEndChildRuleGolden(t *testing.T) {
 	golden(t, "end-child-rule.json", map[string]string{"rule": record.EndChildRule, "notTakenYet": record.StatusNotTakenYet})
 }
 
-// The restart of a running child is its owning architect's backlog, then rerun_child
-// (dispatch://INFRA-3178/spec R5). The root architect writes backlog on the child in Dispatch, and
-// the daemon takes that write from its event as it takes a person's move: the child leaves the
-// workflow at the write's own sequence. rerun_child then starts the child's next run in the record
-// within its own request, as the todo move's event would, without waiting for that event: the
-// rerun writes todo to Dispatch, and the child's entry into planning writes in_progress, the
-// status of that phase, over it. The write's echo, once it arrives, changes nothing.
+// The restart of a running child is a backlog of the child, then rerun_child. Dispatch refuses
+// that backlog from an architect's proven session, but the daemon still takes its owning
+// architect's backlog event as it takes a person's move: the child leaves the workflow at the
+// event's own sequence. rerun_child then starts the child's next run in the record within its own
+// request, as the todo move's event would, without waiting for that event: the rerun writes todo
+// to Dispatch, and the child's entry into planning writes in_progress, the status of that phase,
+// over it. The write's echo, once it arrives, changes nothing.
 func TestTheOwningArchitectsBacklogThenRerunChildRestartsTheChild(t *testing.T) {
 	h, handlers, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)

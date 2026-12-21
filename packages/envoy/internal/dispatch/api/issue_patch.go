@@ -629,8 +629,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	wholeChain := parentProvided || checkStatusRights ||
-		(needsUnlistedStatusCheck(call.writer, status) && !call.writer.provesProjectDaemon(legionProjectOf(key)))
+	wholeChain := parentProvided || checkStatusRights || unlistedStatusChecked(call.writer, legionProjectOf(key), status)
 	var chain []string
 	if input.Status != nil || parentProvided {
 		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, wholeChain, named...)
@@ -662,7 +661,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		// Check explicit P0 first against the issue's own priority, then moves and clears
 		// against the effective priority held still by the dependency lock. These are the
 		// first refusals that read the issue. Recheck a controller grant in the write phase.
-		// A take-in decides its authority first and checks P0 after it.
 		p0Decision, err = decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -1437,7 +1435,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	if takenIn != nil {
-		// The daemon must be able to recover this receipt if Dispatch stops after the commit.
 		if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 			answered := after
 			answered.LastSeq = appendedIssueLastSeq(key, appended)

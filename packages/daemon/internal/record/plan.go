@@ -1530,6 +1530,16 @@ func (s *Postgres) PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([
 // nil where no owner gave a plan that is in force. The versions are read, and their rows closed,
 // before each giver is judged, since a transaction runs one statement at a time.
 func OwnersNewestPlan(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (*StoredPlan, error) {
+	version, err := ownersNewestVersion(ctx, store, tx, issue)
+	if err != nil || version == nil {
+		return nil, err
+	}
+	return store.Plan(ctx, tx, issue.Key, version.Generation)
+}
+
+// ownersNewestVersion is the version whose plan OwnersNewestPlan reads, nil where no owner gave a
+// plan that is in force.
+func ownersNewestVersion(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (*PlanVersion, error) {
 	given, err := store.PlansInForce(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, err
@@ -1540,7 +1550,7 @@ func OwnersNewestPlan(ctx context.Context, store Store, tx pgx.Tx, issue Issue) 
 			return nil, fmt.Errorf("read the newest plan an owner gave for %s: %w", issue.Key, err)
 		}
 		if owner {
-			return store.Plan(ctx, tx, issue.Key, version.Generation)
+			return &version, nil
 		}
 	}
 	return nil, nil

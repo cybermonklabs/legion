@@ -1205,6 +1205,16 @@ func TestAMessagePostDispatchRefusesIsFinishedAndItsArchitectTold(t *testing.T) 
 	}
 }
 
+// A take-in row's run settles every refusal it can settle and returns the rest to be retried:
+// finishing such a row refused would leave its issue reserved against admission for ever.
+func TestARefusedTakeInWriteIsNeverFinishedRefused(t *testing.T) {
+	t.Parallel()
+	row := mustOutboxRow(t, "LEGION-208", record.TakeInWrite{Operation: "6f1c2b8e-3d4a-4e5f-9a6b-7c8d9e0f1a2b"}, time.Now())
+	if permanentRefusal(row, &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound}) {
+		t.Fatal("a take-in row refused 404 ISSUE_NOT_FOUND is finished refused, want it retried")
+	}
+}
+
 // A done write posts its reason as a message before it writes the status, and Dispatch refuses a
 // body past its own bounds on every attempt. The row finishes, and the status is written all the
 // same: it is what the issue's lifecycle stands on, and the daemon's own record already reads

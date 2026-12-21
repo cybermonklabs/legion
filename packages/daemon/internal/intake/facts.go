@@ -3714,7 +3714,7 @@ func ChildInOtherTree(key, tree, want string) *Refusal {
 // asked to join the tree of tree and cannot, for reason. The workflow's adoption and a release of
 // children both answer it.
 func ChildNotAdoptable(key, tree, reason string) *Refusal {
-	return &Refusal{Status: 409, Code: "CHILD_NOT_ADOPTABLE", Message: fmt.Sprintf("%s cannot join the tree of %s: %s", key, tree, reason)}
+	return TakeInRefused(key, tree, "CHILD_NOT_ADOPTABLE", reason)
 }
 
 // StepWorkerFence is the 409 HANDOFF_NOT_THE_STEPS_WORKER refusal of a completion from token, a

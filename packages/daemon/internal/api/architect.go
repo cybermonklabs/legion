@@ -2833,7 +2833,7 @@ func (s *server) openStep(w http.ResponseWriter, r *http.Request, issue string, 
 }
 
 // removedChildRoute answers an older plugin's call of a child route that this daemon no longer
-// serves. The route cannot identify a child because it does not decode the body.
+// serves.
 func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. "+record.EndChildRule)
 }
@@ -2928,7 +2928,6 @@ func rerunUntaken(child record.Issue, reading dispatch.Issue) string {
 		child.Key, reading.Status, child.DispatchStatus)
 }
 
-// Dispatch can show the authorized backlog move before the daemon applies its event.
 func (s *server) childRunning(ctx context.Context, child record.Issue) string {
 	if s.dispatch != nil {
 		shown, err := s.dispatch.IssueRow(ctx, child.Key)

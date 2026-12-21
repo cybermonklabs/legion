@@ -45,13 +45,13 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.issueOfOwnProject(w, r, req.Issue) || !s.issueOfOwnProject(w, r, req.Parent) {
 		return
 	}
-	machine, supervised := s.supervisor.Machine(grant.Claim)
-	if !supervised {
+	machine, holds := s.claimHolds(grant)
+	if !holds {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return
 	}
 	architect := machine.Claim()
-	if architect.Session == "" || !s.grants.StillMatches(grant, architect) {
+	if architect.Session == "" {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return
 	}
@@ -91,7 +91,7 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 	fact := intake.TakeIn{Issue: issue, Operation: req.Operation, Tree: grant.Tree, Parent: req.Parent,
 		Session: architect.Session, Architect: grant.Claim, Task: req.Task, IncludeChildren: req.IncludeChildren}
 	if issue.Status != record.DoneStatus {
-		for key := intake.ParentKey(issue.Parent); key != "" && claim.ProjectOfKey(key) == claim.ProjectOfKey(req.Issue); {
+		for key := intake.ParentKey(issue.Parent); key != "" && claim.KeyOfProject(claim.ProjectOfKey(req.Issue), key); {
 			if key == req.Issue || slices.Contains(fact.Chain, key) {
 				s.writeFailure(w, r, http.StatusConflict, "ISSUE_CHANGED", "Dispatch returned a cycle above "+req.Issue)
 				return
@@ -137,7 +137,7 @@ func (s *server) takeInDescendants(w http.ResponseWriter, r *http.Request, key s
 				continue
 			}
 			issue := dispatch.Issue{Key: child.Key, Parent: new(parent), Status: child.Status}
-			if include && claim.ProjectOfKey(child.Key) == claim.ProjectOfKey(key) {
+			if include && claim.KeyOfProject(claim.ProjectOfKey(key), child.Key) {
 				var ok bool
 				if issue, ok = read(w, r, child.Key); !ok {
 					return nil, false
@@ -150,11 +150,8 @@ func (s *server) takeInDescendants(w http.ResponseWriter, r *http.Request, key s
 }
 
 func (s *server) answerTakeIn(w http.ResponseWriter, r *http.Request, req TakeInRequest, grant credential.Grant, session string, applied bool) bool {
-	var take *record.TakeIn
-	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		take, err = s.records.TakeIn(ctx, tx, req.Operation)
-		return err
+	take, err := store.ReadOnly(r.Context(), s.pool, "read take-in "+req.Operation, func(ctx context.Context, tx pgx.Tx) (*record.TakeIn, error) {
+		return s.records.TakeIn(ctx, tx, req.Operation)
 	})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read take-in", "operation", req.Operation)

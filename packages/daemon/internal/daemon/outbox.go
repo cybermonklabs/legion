@@ -1303,9 +1303,6 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent
-	case record.OutboxKindTakeIn:
-		// Dropping a refused write before its settlement would leave admission reserved indefinitely.
-		return false
 	case record.OutboxKindIssueBranch:
 		// Permanent where GitHub, or the deployment's rules, refused the write in a way a retry
 		// meets again (ghbranch.PermanentRefusal).

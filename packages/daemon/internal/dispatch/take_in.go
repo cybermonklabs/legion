@@ -26,17 +26,15 @@ type TakeInReceipt struct {
 type TakeInAnswer struct {
 	Issue   Issue
 	TakenIn TakeInReceipt
-	Changed bool
 }
 
 func (c *HTTPClient) TakeIn(ctx context.Context, key string, req TakeInRequest) (TakeInAnswer, error) {
 	var answer struct {
 		Issue   issueResponse `json:"issue"`
 		TakenIn TakeInReceipt `json:"taken_in"`
-		Changed bool          `json:"changed"`
 	}
 	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/take-in", req.Operation, req, &answer); err != nil {
 		return TakeInAnswer{}, err
 	}
-	return TakeInAnswer{Issue: answer.Issue.issue(), TakenIn: answer.TakenIn, Changed: answer.Changed}, nil
+	return TakeInAnswer{Issue: answer.Issue.issue(), TakenIn: answer.TakenIn}, nil
 }

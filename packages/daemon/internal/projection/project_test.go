@@ -51,7 +51,7 @@ type projectionStore struct {
 	gates      map[string]map[record.DesignStep]record.DesignGate
 	owed       []record.OwedStart
 	takingIn   map[string]string
-	takenIn    map[string]uint64
+	takenIn    map[string]struct{}
 	rank       record.RankState
 	// assignments is every experiment answer the store holds, by the key of the unit it covers,
 	// in experiment order, as record.Store.Assignments answers them.
@@ -111,7 +111,7 @@ func (s projectionStore) OwedStarts(context.Context, pgx.Tx, string) ([]record.O
 	return s.owed, nil
 }
 
-func (s projectionStore) TakeInHolds(context.Context, pgx.Tx, []record.Issue) (map[string]string, map[string]uint64, error) {
+func (s projectionStore) TakeInHolds(context.Context, pgx.Tx, []record.Issue) (map[string]string, map[string]struct{}, error) {
 	return s.takingIn, s.takenIn, nil
 }
 

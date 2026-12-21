@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// endChildrenFirst tells the architect why a Dispatch change may not have ended the wait yet.
 func endChildrenFirst(hold string) string {
 	return endChildWords + " When a child can neither finish nor take one of these moves, ask the person. Hold the " + hold + " until they answer."
 }
@@ -31,7 +30,6 @@ const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 // (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase).
 const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
 
-// childrenLeave is the guidance shared by the notices that name open children.
 const childrenLeave = otherProjectChild + " A child you released and a child you did not release leave the same way. " + record.EndChildRule
 
 // otherProjectChild is what each text that tells a parent's architect to release and run each

@@ -207,6 +207,13 @@ func (step issueWriteStep) changesParent() bool {
 	return step.reparent && !stringPointersEqual(step.parentBefore, step.parentAfter)
 }
 
+func (step issueWriteStep) writtenParent() *string {
+	if step.reparent {
+		return step.parentAfter
+	}
+	return step.parentBefore
+}
+
 // issueWritePlanOfPatch is the plan of a PATCH: one step, from the status and the parent of its
 // body, over the issue as the PATCH read it under its owner locks. status is nil when the body
 // names no status.

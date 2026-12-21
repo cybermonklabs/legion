@@ -42,8 +42,6 @@ func CheckTakeIn(ctx context.Context, tx pgx.Tx, issue, claimedTree string) erro
 	return wait.Errorf("%s has joined the tree of %s; its start in %s is superseded", issue, tree, claimedTree)
 }
 
-// A promotion that never launched has no runtime resources to clean up. Confirm its lifecycle
-// without running a cleanup, so a delayed close cannot reserve deletion of the child's pod.
 func SupersedeUnstarted(ctx context.Context, tx pgx.Tx, project, tree string) error {
 	_, err := tx.Exec(ctx, `update tree_lifecycles set cleanup_started = true, cleanup_confirmed_at = now(), updated_at = now()
 		where project = $1 and tree = $2 and authority = $3 and not cleanup_started`, project, tree, AuthorityWorkflow)

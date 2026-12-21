@@ -78,7 +78,6 @@ evidence=$(cd "$evidence" && pwd -P)
   refuse_input "evidence directory already holds a run: $evidence"
 export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
-# Each mutant must fail its behavioral assertion, not compilation or setup.
 if [[ -n "$control" ]]; then
   case "$control" in
     remove-issue)

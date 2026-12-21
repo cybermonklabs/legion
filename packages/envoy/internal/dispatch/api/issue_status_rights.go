@@ -91,8 +91,12 @@ var childStatusScopeSQL = `with recursive ` + issueChainSQL(statusScopeStart) + 
 var moveScopeSQL = `with recursive ` + issueChainScopeSQL(statusScopeStart, false) + statusScopeResult
 
 type childStatusScope struct {
-	root               string
-	managed, architect bool
+	root      string
+	architect bool
+}
+
+func (s childStatusScope) managed() bool {
+	return s.root != ""
 }
 
 func readChildStatusScope(ctx context.Context, q queryer, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
@@ -104,7 +108,6 @@ func readIssueTreeScope(ctx context.Context, q queryer, statement, key string, p
 	if err := q.QueryRow(ctx, statement, key, parent, labels, session, specWriterArchitectRole).Scan(&scope.root, &scope.architect); err != nil {
 		return childStatusScope{}, fmt.Errorf("read the Legion tree authority on %s: %w", key, err)
 	}
-	scope.managed = scope.root != ""
 	return scope, nil
 }
 
@@ -119,10 +122,7 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 	}
 	var authorization statusAuthorization
 	status := *step.statusAfter
-	parent := step.parentBefore
-	if step.reparent {
-		parent = step.parentAfter
-	}
+	parent := step.writtenParent()
 	var before, after childStatusScope
 	var err error
 	if step.parentBefore != nil || parent != nil || status == "backlog" {
@@ -142,8 +142,8 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 			}
 		}
 	}
-	child := (step.parentBefore != nil && before.managed) || (parent != nil && after.managed)
-	protected := child || (status == "backlog" && (before.managed || after.managed))
+	child := (step.parentBefore != nil && before.managed()) || (parent != nil && after.managed())
+	protected := child || (status == "backlog" && (before.managed() || after.managed()))
 	if !protected {
 		// A controller's unprotected transition still names the owner of the requested work.
 		if attribute {
@@ -215,7 +215,7 @@ func childTriageHold(ctx context.Context, q queryer, key, project string) (strin
 func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, call issueWriteCall, parentProvided bool, parent *string, replacement *[]string, added []string) error {
 	if personOrStatusRepair(call.writer) ||
 		(!s.deps.ParentStatusRule.On() && replacement == nil && !parentProvided &&
-			(!needsUnlistedStatusCheck(call.writer, "done") || call.writer.provesProjectDaemon(legionProjectOf(call.key)))) {
+			!unlistedStatusChecked(call.writer, legionProjectOf(call.key), "done")) {
 		return nil
 	}
 	status := "done"
