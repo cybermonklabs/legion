@@ -939,20 +939,29 @@ func r4KeepWindowLogs(probes *identifierExternalProbes, calls map[string][]map[s
 // long the window lay open to one (r4RecordReadyExposure), and the zero time where it read none.
 func r4AwaitListenerReady(t *testing.T, s *identifierRoleStack, label string, lead time.Duration) time.Time {
 	t.Helper()
-	if !s.runsListener() || lead <= 0 {
+	if !s.runsListener() {
 		return time.Time{}
 	}
-	count, at := latestListenerReadyLog(s.Listener.Output.String())
-	read := time.Now()
-	if count == 0 {
-		return read
+	return r4AwaitListenerReport(t, label, lead, s.Listener.Output.String)
+}
+
+// r4AwaitListenerReport is r4AwaitListenerReady over the listener log that read reads whole.
+func r4AwaitListenerReport(t *testing.T, label string, lead time.Duration, read func() string) time.Time {
+	t.Helper()
+	if lead <= 0 {
+		return time.Time{}
 	}
-	due, owed := identifierListenerReadyOwed(at, read, lead)
+	count, at := latestListenerReadyLog(read())
+	readAt := time.Now()
+	if count == 0 {
+		return readAt
+	}
+	due, owed := identifierListenerReadyOwed(at, readAt, lead)
 	if !owed {
-		return read
+		return readAt
 	}
 	r4PreparedPoll(t, label+" listener_ready report due before the R4 window", max(due, 0)+15*time.Second, func() (string, bool) {
-		logged, _ := latestListenerReadyLog(s.Listener.Output.String())
+		logged, _ := latestListenerReadyLog(read())
 		return fmt.Sprintf("listener_ready reports=%d", logged), logged > count
 	})
 	return time.Now()
@@ -6414,12 +6423,14 @@ func TestIdentifierR4WindowHoldsEveryRowAndReadsItsFrontsAlone(t *testing.T) {
 
 // TestIdentifierR4ListenerReadyLeadFollowsTheStacksOwnLastWindow holds the settle that readies an R4
 // window to its stack's own previous window (r4ListenerReadyLead). A stack's first window has the
-// lead of its bound plus the margin, and does not wait for a report due past it. Once one of its
-// windows lay open longer (r4RecordReadyExposure), its next waits out a report due within that time
-// plus the margin, here one the bound alone leaves to land inside the window, while another
-// stack's lead stays its bound plus the margin. A shorter measured time keeps the bound's lead, and
-// a settle inside another window has none. A report that still lands inside a window fails it by
-// name (identifierListenerReadyInWindow).
+// lead of its bound plus the margin, and reads its listener's log once: it does not wait for a
+// report due past that lead. Once one of its windows lay open longer (r4RecordReadyExposure), its
+// next waits out a report due within that time plus the margin, here one the bound alone leaves to
+// land inside the window: the report lands only once the settle has read the log again, having
+// found it owed, and the settle answers after it. Another stack's lead stays its bound plus the
+// margin, a shorter measured time keeps the bound's lead, and a settle inside another window has
+// none. A report that still lands inside a window fails it by name
+// (identifierListenerReadyInWindow).
 func TestIdentifierR4ListenerReadyLeadFollowsTheStacksOwnLastWindow(t *testing.T) {
 	t.Parallel()
 	bound := identifierWindowSpanBound
@@ -6454,9 +6465,21 @@ func TestIdentifierR4ListenerReadyLeadFollowsTheStacksOwnLastWindow(t *testing.T
 	if lead != base {
 		t.Fatalf("a stack's first window has the lead %s, want its bound plus the margin, %s", lead, base)
 	}
-	began := time.Now()
-	if read := r4AwaitListenerReady(t, w, "first", lead); read.IsZero() || time.Since(began) > 5*time.Second {
-		t.Fatalf("the first window's settle waited %s for a report due past its lead (read %s)", time.Since(began), read)
+	// counted reads W's log as the settle does, counting the reads, and closes its channel at the
+	// second: the settle reads again only where it found the next report owed.
+	counted := func() (func() string, *atomic.Int32, chan struct{}) {
+		reads := &atomic.Int32{}
+		again := make(chan struct{})
+		return func() string {
+			if reads.Add(1) == 2 {
+				close(again)
+			}
+			return wOutput.String()
+		}, reads, again
+	}
+	read, reads, _ := counted()
+	if readAt := r4AwaitListenerReport(t, "first", lead, read); readAt.IsZero() || reads.Load() != 1 {
+		t.Fatalf("the first window's settle read W's log %d times (answered %s), want once: a report due past its lead is not owed", reads.Load(), readAt)
 	}
 	r4RecordReadyExposure(t, w, "first", measured)
 	if got := r4ListenerReadyLead(t, other, "other", false, bound); got != base {
@@ -6465,16 +6488,26 @@ func TestIdentifierR4ListenerReadyLeadFollowsTheStacksOwnLastWindow(t *testing.T
 	if lead = r4ListenerReadyLead(t, w, "second", false, bound); lead != measured+identifierReadyLeadMargin {
 		t.Fatalf("the stack's next window has the lead %s, want the measured %s plus the margin", lead, measured)
 	}
+	read, reads, again := counted()
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
 	landed := make(chan time.Time, 1)
 	go func() {
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-again:
+		case <-done:
+			return
+		}
 		at := time.Now()
 		report(wOutput, at)
 		landed <- at
 	}()
-	read := r4AwaitListenerReady(t, w, "second", lead)
-	if at := <-landed; read.Before(at) {
-		t.Fatalf("the second window's settle read at %s, before the report due within its lead landed at %s", read, at)
+	readAt := r4AwaitListenerReport(t, "second", lead, read)
+	if n := reads.Load(); n < 2 {
+		t.Fatalf("the second window's settle read W's log %d times and did not wait for the report due within its lead", n)
+	}
+	if at := <-landed; readAt.Before(at) {
+		t.Fatalf("the second window's settle answered at %s, before the report due within its lead landed at %s", readAt, at)
 	}
 
 	opened := w.listenerReadyReports()
