@@ -75,7 +75,7 @@ const (
 	fixUnclassified      = "pgmigrate's statement reader classifies the statement first, with its test; until then it is refused at any size"
 	fixPartitioned       = "PostgreSQL builds no index of a partitioned table concurrently, so a background task of the store that builds the index on each partition, as api.RunMeaningVectorIndexBuild builds each partition's HNSW index; no task builds any other index of a partitioned table today, so such a task is new work"
 	fixRename            = "define the function under its new name with create function, so every call names a body the guard and CI read"
-	fixDynamic           = "write the SQL an execute runs as a string literal, or as format's literal template whose %I or %L stands only for a table's or an index's name, so the guard can read it"
+	fixDynamic           = "write the SQL an execute runs as a string literal, or as format's literal template whose %I or %L stands only for a table's or an index's name and whose %s stands only for a variable the enclosing block declares as an integer type, so the guard can read it"
 	fixPlaceholder       = "name the table or the index in the text rather than through the execute template's placeholder, so the guard can read its size"
 	fixUnresolved        = "name a table that exists, or that an earlier statement of the run creates or renames to, so the guard can read its size"
 	fixTypeAttribute     = "a new type, and a column of it by the new-column route (store/README.md, \"Rolling releases\")"
@@ -293,10 +293,11 @@ type migrationRead struct {
 	pieces    []pieceRead
 }
 
-// pieceRead is one piece of a migration's text (guardPieces): its own statements, those of each
-// do body and of each function body it defines among them, and the statements of each body its
-// calls reach (pgmigrate.FollowCalls).
+// pieceRead is one piece of a migration's text (guardPieces): the text, its own statements, those
+// of each do body and of each function body it defines among them, and the statements of each body
+// its calls reach (pgmigrate.FollowCalls).
 type pieceRead struct {
+	text     string
 	own      []pgmigrate.Statement
 	followed []pgmigrate.FollowedStatement
 }
@@ -317,9 +318,10 @@ func guardPieces(sql string) []string {
 	return pieces
 }
 
-// pieceText is a piece of a migration's text (guardPieces) as the reader reads it alone: its own
-// statements and the names it calls, or why the reader cannot read it.
+// pieceText is a piece of a migration's text (guardPieces) as the reader reads it alone: the text,
+// its own statements and the names it calls, or why the reader cannot read it.
 type pieceText struct {
+	text  string
 	own   []pgmigrate.Statement
 	calls []pgmigrate.RelationName
 	err   error
@@ -332,7 +334,7 @@ func readPieces(pending []pgmigrate.Migration) [][]pieceText {
 	onProcessors(len(pending), func(i int) {
 		for _, piece := range guardPieces(pending[i].SQL) {
 			own, calls, err := pgmigrate.ReadStatementsAndCalls(piece)
-			texts[i] = append(texts[i], pieceText{own: own, calls: calls, err: err})
+			texts[i] = append(texts[i], pieceText{text: piece, own: own, calls: calls, err: err})
 		}
 	})
 	return texts
@@ -387,7 +389,7 @@ func readPending(pending []pgmigrate.Migration, overloads *overloads, bound int6
 			if err != nil {
 				refusals = append(refusals, &LargeTableRefusal{Migration: migration.Name, Statement: "a call the guard cannot follow", Limit: bound, Fix: fixDynamic, why: err.Error()})
 			}
-			read.pieces = append(read.pieces, pieceRead{own: piece.own, followed: followed})
+			read.pieces = append(read.pieces, pieceRead{text: piece.text, own: piece.own, followed: followed})
 			for _, statement := range piece.own {
 				if f, ok := statement.(pgmigrate.CreateFunction); ok && f.Name.Known() {
 					defined = append(defined, f)
@@ -722,6 +724,10 @@ type runRelation struct {
 	children     []*runRelation // a table's partitions and inheritance children the run's map holds
 	indexes      []catalogIndex
 	indexesBuilt bool // an earlier statement of the run builds an index on it
+	// definitions is, for a partitioned table the run creates, each index the run gives it, and
+	// unread why the guard cannot read one, empty where it reads each (apply).
+	definitions []runIndex
+	unread      string
 }
 
 func (r *runRelation) isTable() bool     { return r.kind == "r" || r.kind == "p" }
@@ -730,13 +736,19 @@ func (r *runRelation) partitioned() bool { return r.kind == "p" }
 
 // runTouch is a pgmigrate.Touch as the guard places it: on the relation of the run's map it
 // touches, or by the last name of a type or a function. any matches every object of its kind: a
-// placeholder stood for the name, or the guard cannot place an index the touch names.
+// placeholder stood for the name, or the guard cannot place an index the touch names. tracked says
+// the run's map follows what it changes (apply): the creation of a table, a rename, or a build on a
+// partitioned table the run creates. keepsIndexes says it is a constraint subcommand that builds and
+// drops no index (add check, add foreign key, validate constraint, rename constraint, add unique or
+// primary key using index).
 type runTouch struct {
-	kind   pgmigrate.TouchKind
-	rel    *runRelation
-	object string
-	last   string
-	any    bool
+	kind         pgmigrate.TouchKind
+	rel          *runRelation
+	object       string
+	last         string
+	any          bool
+	tracked      bool
+	keepsIndexes bool
 }
 
 // columnKey is a column a type change names, by its table as written, and the change's target.
@@ -802,11 +814,15 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 		for _, followed := range piece.followed {
 			g.provisional = append(g.provisional, g.touchesOf(followed.Statement)...)
 		}
+		text := ""
+		if len(piece.own) == 1 {
+			text = piece.text
+		}
 		for _, statement := range piece.own {
 			if refusal := g.judge(read.migration, statement, nil); refusal != nil {
 				refusals = append(refusals, refusal)
 			}
-			g.apply(statement)
+			g.apply(statement, text)
 		}
 		g.provisional = nil
 		for _, followed := range piece.followed {
@@ -814,7 +830,7 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 			if refusal := g.judge(read.migration, followed.Statement, &function); refusal != nil {
 				refusals = append(refusals, refusal)
 			}
-			g.apply(followed.Statement)
+			g.apply(followed.Statement, "")
 		}
 	}
 	return refusals
@@ -1198,10 +1214,14 @@ func (g *runGuard) alterColumnTypeRefusal(m pgmigrate.Migration, s pgmigrate.Alt
 }
 
 // attachRefusal is AttachPartition's condition on a partition above the bound: nil only where the
-// partition holds, for each index of the parent, a different valid index of its definition that
-// is not attached already and, where the parent's index backs a constraint, backs one of the same
-// kind, so PostgreSQL attaches each and builds none, and no earlier statement of the run created
-// the parent or touched either table's indexes, constraints or partitions.
+// partition holds, for each index of the parent (parentIndexes), a different valid index of its
+// definition that is not attached already and, where the parent's index backs a constraint, backs
+// one of the same kind, so PostgreSQL attaches each and builds none, and where no earlier statement
+// of the run changed the partition (changed) but by a rename of it or of one of its indexes, which
+// changes no definition, or by a constraint subcommand that keeps every index, which at most adds a
+// constraint to an index the catalog read as backing none, so the catalog's facts can only make the
+// guard refuse more, since PostgreSQL asks a partition's index for a constraint only where the
+// parent's index backs one.
 func (g *runGuard) attachRefusal(m pgmigrate.Migration, s pgmigrate.AttachPartition, function *pgmigrate.RelationName, ref tableRef) *LargeTableRefusal {
 	refuse := func(why string) *LargeTableRefusal { return g.refusal(m, s, function, ref, why, fixAttach) }
 	if ref.rel == nil {
@@ -1212,41 +1232,83 @@ func (g *runGuard) attachRefusal(m pgmigrate.Migration, s pgmigrate.AttachPartit
 	switch {
 	case parent == nil:
 		return refuse("the guard finds the parent " + keyOf(s.Table).String() + " neither in the catalog nor among the run's tables, so it cannot read its indexes")
-	case parent.created:
-		return refuse("an earlier statement of the run creates the parent, whose indexes the guard cannot read")
-	case g.touched(pgmigrate.TouchRelation, parent, ""):
-		return refuse("an earlier statement of the run created, dropped or renamed the parent")
-	case g.touchedAny(partition):
-		return refuse("an earlier statement of the run changed the partition (the table, a column, an index or a constraint of it), or an index or a constraint the guard cannot place")
-	case g.touched(pgmigrate.TouchIndexes, parent, "") || g.touched(pgmigrate.TouchPartitions, parent, "") || parent.indexesBuilt:
-		return refuse("an earlier statement of the run built, dropped or renamed an index of the parent, which the partition lacks, or attached a partition to it")
+	case g.changed(partition, true):
+		return refuse("an earlier statement of the run changed the partition (a column, an index or a constraint of it) otherwise than by a rename of it or of one of its indexes or a constraint subcommand that keeps every index, or changed an index or a constraint the guard cannot place")
 	}
-	for i, index := range parent.indexes {
-		for _, other := range parent.indexes[i+1:] {
-			if other.Definition == index.Definition {
-				return refuse("the parent's indexes " + index.Name + " and " + other.Name + " have one definition, so the guard cannot tell which a partition's index attaches to")
+	indexes, why := g.parentIndexes(parent)
+	if why != "" {
+		return refuse(why)
+	}
+	for i, index := range indexes {
+		for _, other := range indexes[i+1:] {
+			if other.definition == index.definition {
+				return refuse("the parent's indexes " + index.name + " and " + other.name + " have one definition, so the guard cannot tell which a partition's index attaches to")
 			}
 		}
 	}
 	used := map[string]bool{}
-	for _, index := range parent.indexes {
+	for _, index := range indexes {
 		match := slices.IndexFunc(partition.indexes, func(candidate catalogIndex) bool {
-			return !used[candidate.Name] && candidate.Valid && !candidate.Attached && candidate.Definition == index.Definition &&
-				(index.Constraint == "" || candidate.Constraint == index.Constraint)
+			return !used[candidate.Name] && candidate.Valid && !candidate.Attached && index.heldBy(candidate) &&
+				(index.constraint == "" || candidate.Constraint == index.constraint)
 		})
 		if match < 0 {
-			return refuse("the partition holds no valid index of the definition of the parent's " + index.Name + " that is not attached already and backs a constraint of the kind it backs, so PostgreSQL would build one")
+			return refuse("the partition holds no valid index of the definition of the parent's " + index.name + " that is not attached already and backs a constraint of the kind it backs, so PostgreSQL would build one")
 		}
 		used[partition.indexes[match].Name] = true
 	}
 	return nil
 }
 
+// parentIndex is an index of an attach's parent as the guard compares it with the partition's: its
+// name, for a refusal, the kind of constraint it backs (pg_constraint.contype), empty for none, its
+// definition as two indexes of one definition share it, and whether a partition's index is of it.
+type parentIndex struct {
+	name, constraint, definition string
+	heldBy                       func(catalogIndex) bool
+}
+
+// parentIndexes is each index of parent, or why the guard cannot read them. A parent the catalog
+// holds gives the catalog's, where no earlier statement of the run created, dropped or renamed it,
+// built, dropped or renamed an index of it or attached a partition to it. A partitioned parent the
+// run creates gives those the run gives it (runRelation.definitions), where the guard read each and
+// no earlier statement changed the parent but by its creation, a build the guard read or a rename of
+// it or of one of its indexes.
+func (g *runGuard) parentIndexes(parent *runRelation) ([]parentIndex, string) {
+	var indexes []parentIndex
+	if parent.created {
+		switch {
+		case parent.unread != "":
+			return nil, "the guard cannot read an index the run gives the parent: " + parent.unread
+		case g.changed(parent, false):
+			return nil, "an earlier statement of the run changed the parent, which it creates, otherwise than by a build whose definition the guard reads or a rename of it or of one of its indexes, or changed an index or a constraint the guard cannot place"
+		}
+		for _, index := range parent.definitions {
+			definition := index.definition
+			indexes = append(indexes, parentIndex{name: index.String(), constraint: definition.constraint, definition: definition.key(),
+				heldBy: func(candidate catalogIndex) bool { return definition.heldBy(candidate.Definition) }})
+		}
+		return indexes, ""
+	}
+	switch {
+	case g.touched(pgmigrate.TouchRelation, parent, ""):
+		return nil, "an earlier statement of the run created, dropped or renamed the parent"
+	case g.touched(pgmigrate.TouchIndexes, parent, "") || g.touched(pgmigrate.TouchPartitions, parent, "") || parent.indexesBuilt:
+		return nil, "an earlier statement of the run built, dropped or renamed an index of the parent, which the partition lacks, or attached a partition to it"
+	}
+	for _, index := range parent.indexes {
+		indexes = append(indexes, parentIndex{name: index.Name, constraint: index.Constraint, definition: index.Definition,
+			heldBy: func(candidate catalogIndex) bool { return candidate.Definition == index.Definition }})
+	}
+	return indexes, ""
+}
+
 // touchesOf is what st touches, placed on the run's map as it stands before st (pgmigrate.Touches):
 // a RenameRelation is re-typed by what it renames, a table's staying a touch of the table, an
 // index's becoming a touch of its table's indexes, another relation's giving none, and one the
 // guard cannot resolve giving a touch of indexes it cannot place; a touch of indexes by an index's
-// name is placed on that index's table, or nowhere it cannot place.
+// name is placed on that index's table, or nowhere it cannot place. A TableStatement's touch of a
+// constraint keeps every index (runTouch.keepsIndexes).
 func (g *runGuard) touchesOf(st pgmigrate.Statement) []runTouch {
 	if s, ok := st.(pgmigrate.RenameRelation); ok {
 		rel := g.ref(s.Relation).rel
@@ -1262,9 +1324,10 @@ func (g *runGuard) touchesOf(st pgmigrate.Statement) []runTouch {
 		}
 		return nil
 	}
+	_, constraintSubcommand := st.(pgmigrate.TableStatement)
 	var touches []runTouch
 	for _, t := range pgmigrate.Touches(st) {
-		touch := runTouch{kind: t.Kind, object: t.Object, any: t.Any}
+		touch := runTouch{kind: t.Kind, object: t.Object, any: t.Any, keepsIndexes: constraintSubcommand && t.Kind == pgmigrate.TouchConstraint}
 		switch {
 		case t.Kind == pgmigrate.TouchType || t.Kind == pgmigrate.TouchFunction:
 			touch.last = t.Relation.Name
@@ -1287,8 +1350,11 @@ func (g *runGuard) touchesOf(st pgmigrate.Statement) []runTouch {
 // relation leaves it; a rename moves the relation with its identity; a build joins the map as an
 // index of its table, which counts as holding an index the run builds, as an index constraint or a
 // column's inline unique or primary key makes it; an attach adds the partition's size and tree to
-// its parent's; a type the run creates is noted.
-func (g *runGuard) apply(st pgmigrate.Statement) {
+// its parent's; a type the run creates is noted. A partitioned table st creates, and a build on
+// one, gives it the indexes the guard reads from text (runRelation.definitions): st's piece where st
+// is the whole of it, else empty, as for a statement of a body. The touches of a table's creation,
+// of a rename and of a build on a partitioned table the run creates are tracked.
+func (g *runGuard) apply(st pgmigrate.Statement, text string) {
 	touches := g.touchesOf(st)
 	switch s := st.(type) {
 	case pgmigrate.CreateTable:
@@ -1300,7 +1366,10 @@ func (g *runGuard) apply(st pgmigrate.Statement) {
 			}
 			rel := &runRelation{name: key, kind: kind, created: true}
 			g.names[key] = rel
-			touches = []runTouch{{kind: pgmigrate.TouchRelation, rel: rel}}
+			touches = []runTouch{{kind: pgmigrate.TouchRelation, rel: rel, tracked: true}}
+			if s.Partitioned {
+				g.defineCreated(rel, s.Table, text)
+			}
 		}
 	case pgmigrate.NoTable:
 		switch s.DropKind {
@@ -1315,14 +1384,31 @@ func (g *runGuard) apply(st pgmigrate.Statement) {
 			rel.name = keyOf(s.To)
 			g.names[rel.name] = rel
 		}
+		for i := range touches {
+			touches[i].tracked = touches[i].rel != nil && !touches[i].any
+		}
 	case pgmigrate.IndexBuildStatement:
 		table := g.ref(s.Table).rel
 		if table != nil {
 			table.indexesBuilt = true
 		}
+		var index *runRelation
 		if s.Index.Known() {
 			key := relKey{s.Table.Schema, s.Index.Name}
-			g.names[key] = &runRelation{name: key, kind: "i", created: true, table: table}
+			index = &runRelation{name: key, kind: "i", created: true, table: table}
+			g.names[key] = index
+		}
+		if table != nil && table.created && table.partitioned() {
+			definition, why := buildDefinition(text, s)
+			switch {
+			case why == "":
+				table.definitions = append(table.definitions, runIndex{rel: index, definition: definition})
+			case table.unread == "":
+				table.unread = why
+			}
+			for i := range touches {
+				touches[i].tracked = touches[i].rel == table && !touches[i].any
+			}
 		}
 	case pgmigrate.AddIndexConstraint:
 		if table := g.ref(s.Table).rel; table != nil {
@@ -1361,15 +1447,36 @@ func (g *runGuard) touched(kind pgmigrate.TouchKind, rel *runRelation, column st
 	return false
 }
 
-// touchedAny reports whether an earlier statement of the run gave any touch of rel, or a touch of a
-// relation's part whose name it could not read or place.
-func (g *runGuard) touchedAny(rel *runRelation) bool {
+// changed reports whether an earlier statement of the run gave a touch of rel, or of a relation's
+// part whose name it could not read or place, that the run's map does not track (runTouch.tracked)
+// and, for partition, the partition of an attach, that is no constraint subcommand keeping every
+// index (runTouch.keepsIndexes).
+func (g *runGuard) changed(rel *runRelation, partition bool) bool {
 	for _, t := range slices.Concat(g.touches, g.provisional) {
-		if t.rel == rel || t.any && t.kind != pgmigrate.TouchType && t.kind != pgmigrate.TouchFunction {
+		if !t.tracked && !(partition && t.keepsIndexes) &&
+			(t.rel == rel || t.any && t.kind != pgmigrate.TouchType && t.kind != pgmigrate.TouchFunction) {
 			return true
 		}
 	}
 	return false
+}
+
+// defineCreated gives table, a partitioned table the run creates under the name written, the index
+// of each primary-key and unique constraint its create table, of text, writes (tableIndexes), each
+// in the map under the name its constraint writes, or else under the one PostgreSQL gives it where
+// the map holds no relation of that name, which would make PostgreSQL choose another.
+func (g *runGuard) defineCreated(table *runRelation, written pgmigrate.RelationName, text string) {
+	indexes, why := tableIndexes(text, written)
+	table.unread = why
+	for _, index := range indexes {
+		key := relKey{table.name.schema, cmp.Or(index.name, implicitIndexName(table.name.name, index.definition))}
+		var rel *runRelation
+		if _, taken := g.names[key]; key.name != "" && (index.name != "" || !taken) {
+			rel = &runRelation{name: key, kind: "i", created: true, table: table}
+			g.names[key] = rel
+		}
+		table.definitions = append(table.definitions, runIndex{rel: rel, definition: index.definition})
+	}
 }
 
 // touchedName is the name of a touch of kind, a type's or a function's, that an earlier statement
@@ -1386,4 +1493,422 @@ func (g *runGuard) touchedName(kind pgmigrate.TouchKind, names ...string) (strin
 		}
 	}
 	return "", false
+}
+
+// indexDefinition is an index the run gives a partitioned table it creates, as the guard reads it
+// from the statement that defines it (tableIndexes, buildDefinition): a btree index of columns alone,
+// unique or not, and the kind of constraint it backs (pg_constraint.contype, p or u), empty for none.
+type indexDefinition struct {
+	unique     bool
+	constraint string
+	columns    []string
+}
+
+// String names the definition as a refusal does.
+func (d indexDefinition) String() string {
+	kind := "index"
+	switch {
+	case d.constraint == "p":
+		kind = "primary key"
+	case d.constraint == "u":
+		kind = "unique constraint"
+	case d.unique:
+		kind = "unique index"
+	}
+	return kind + " (" + strings.Join(d.columns, ", ") + ")"
+}
+
+// key is the definition as two indexes of it share it, whatever constraint each backs.
+func (d indexDefinition) key() string {
+	return fmt.Sprintf("%t %q", d.unique, d.columns)
+}
+
+// heldBy says whether written, a catalog definition (catalogIndex.Definition), is d's: a btree index
+// of d's columns alone, in d's order, unique where d is (plainDefinition).
+func (d indexDefinition) heldBy(written string) bool {
+	other, ok := plainDefinition(written)
+	return ok && other.unique == d.unique && slices.Equal(other.columns, d.columns)
+}
+
+// runIndex is an index the run gives a partitioned table it creates: its relation in the run's map,
+// which follows its renames, nil where the guard cannot tell the name PostgreSQL gives it, and its
+// definition.
+type runIndex struct {
+	rel        *runRelation
+	definition indexDefinition
+}
+
+// String names the index as a refusal does: by its name in the run's map, or else by its definition.
+func (i runIndex) String() string {
+	if i.rel != nil {
+		return i.rel.name.String()
+	}
+	return "unnamed " + i.definition.String()
+}
+
+// writtenIndex is an index a create table gives the table it creates: the name its constraint
+// writes, empty for none, and its definition.
+type writtenIndex struct {
+	name       string
+	definition indexDefinition
+}
+
+// implicitIndexName is the name PostgreSQL gives the index of d, an unnamed primary-key or unique
+// constraint of table (ChooseIndexName): table_pkey, or table, d's columns and key joined by _; empty
+// where that name passes the 63 bytes PostgreSQL keeps of a name, since it would cut it.
+func implicitIndexName(table string, d indexDefinition) string {
+	name := table + "_pkey"
+	if d.constraint == "u" {
+		name = table + "_" + strings.Join(d.columns, "_") + "_key"
+	}
+	if len(name) > 63 {
+		return ""
+	}
+	return name
+}
+
+// Why the guard cannot read an index the run gives a partitioned table it creates
+// (runRelation.unread), where more than one reading gives it.
+const (
+	unreadBody    = "the run creates it or builds an index of it inside a do block, a function body or an execute, whose statement the guard does not read for an index's definition"
+	unreadForm    = "the statement that defines one has a form the guard does not read for an index's definition"
+	unreadKey     = "the key of one is not columns alone: it holds an expression, or a column with an operator class, a collation, a sort order or a nulls order"
+	unreadOptions = "an index option comes with one of its constraints (include, nulls distinct or not distinct, with, using index tablespace, deferrable or initially)"
+)
+
+// tableIndexes reads text, the statement of a create table of table (apply), for the index of each
+// primary-key and unique constraint it gives the table, table-level and column-level, the primary
+// key first and then each unique constraint as written, the order in which PostgreSQL builds and
+// names them; why says why it cannot read them where it cannot.
+func tableIndexes(text string, table pgmigrate.RelationName) (indexes []writtenIndex, why string) {
+	t, why := statementTokens(text)
+	if why != "" {
+		return nil, why
+	}
+	i := 1
+	if t.word(i, "global") || t.word(i, "local") {
+		i++
+	}
+	if t.word(i, "temp") || t.word(i, "temporary") || t.word(i, "unlogged") {
+		i++
+	}
+	if !t.word(i, "table") {
+		return nil, unreadForm
+	}
+	if i++; t.word(i, "if") && t.word(i+1, "not") && t.word(i+2, "exists") {
+		i += 3
+	}
+	name, i, ok := t.relation(i)
+	switch {
+	case !ok || name != table:
+		return nil, unreadForm
+	case t.word(i, "as"):
+		return nil, ""
+	case !t.mark(i, "("):
+		return nil, "its create table makes a typed table or a partition, whose indexes it does not write"
+	}
+	end := t.closing(i)
+	if end == len(t) {
+		return nil, unreadForm
+	}
+	var primary, unique []writtenIndex
+	for _, element := range t.items(i+1, end) {
+		written, why := element.elementIndexes()
+		if why != "" {
+			return nil, why
+		}
+		for _, index := range written {
+			if index.definition.constraint == "p" {
+				primary = append(primary, index)
+			} else {
+				unique = append(unique, index)
+			}
+		}
+	}
+	return append(primary, unique...), ""
+}
+
+// elementIndexes reads t, one element of a create table's list, for the index of each primary-key
+// and unique constraint it writes: a table constraint's, or a column's own.
+func (t defTokens) elementIndexes() ([]writtenIndex, string) {
+	if len(t) == 0 {
+		return nil, ""
+	}
+	i, name := 0, ""
+	if t.word(0, "constraint") {
+		constraint, ok := t.name(1)
+		if !ok {
+			return nil, unreadForm
+		}
+		i, name = 2, constraint
+	}
+	var definition indexDefinition
+	switch {
+	case t.word(i, "primary") && t.word(i+1, "key"):
+		definition, i = indexDefinition{unique: true, constraint: "p"}, i+2
+	case t.word(i, "unique"):
+		definition, i = indexDefinition{unique: true, constraint: "u"}, i+1
+	case t.word(i, "like"):
+		return nil, "its create table holds a like clause, which can copy another table's indexes"
+	case t.word(i, "exclude"):
+		return nil, "its create table holds an element that begins with exclude, an exclusion constraint's word"
+	case t.word(i, "check") || t.word(i, "foreign") || t.word(i, "not"):
+		return nil, ""
+	case i > 0:
+		return nil, unreadForm
+	default:
+		column, ok := t.name(0)
+		if !ok {
+			return nil, unreadForm
+		}
+		return t.columnIndexes(column)
+	}
+	if t.word(i, "nulls") {
+		return nil, unreadOptions
+	}
+	columns, next, ok := t.columns(i)
+	switch {
+	case !ok:
+		return nil, unreadKey
+	case next != len(t):
+		return nil, unreadOptions
+	}
+	definition.columns = columns
+	return []writtenIndex{{name, definition}}, ""
+}
+
+// columnConstraintWords are the words that begin a column's constraint, so end the one before it.
+var columnConstraintWords = map[string]bool{"constraint": true, "not": true, "null": true, "unique": true, "primary": true,
+	"check": true, "default": true, "generated": true, "references": true, "collate": true}
+
+// columnIndexes reads t, the definition of the column named column, for the index of its own
+// primary key and unique, each of that column alone. PostgreSQL reserves primary and unique, so
+// neither stands outside parentheses in a type or a default.
+func (t defTokens) columnIndexes(column string) ([]writtenIndex, string) {
+	var written []writtenIndex
+	deferral, depth := false, 0
+	for k := 1; k < len(t); k++ {
+		constraint, next := "", k+1
+		switch {
+		case t.mark(k, "(") || t.mark(k, "["):
+			depth++
+			continue
+		case t.mark(k, ")") || t.mark(k, "]"):
+			depth--
+			continue
+		case depth > 0:
+			continue
+		case t.word(k, "deferrable") || t.word(k, "initially"):
+			deferral = true
+			continue
+		case t.word(k, "primary") && t.word(k+1, "key"):
+			constraint, next = "p", k+2
+		case t.word(k, "unique"):
+			constraint = "u"
+		default:
+			continue
+		}
+		if next < len(t) && !(t[next].Kind == pgmigrate.TokenWord && columnConstraintWords[t[next].Value]) {
+			return nil, unreadOptions
+		}
+		name := ""
+		if t.word(k-2, "constraint") {
+			name, _ = t.name(k - 1)
+		}
+		written = append(written, writtenIndex{name, indexDefinition{unique: true, constraint: constraint, columns: []string{column}}})
+	}
+	if deferral && len(written) > 0 {
+		return nil, unreadOptions
+	}
+	return written, ""
+}
+
+// buildDefinition reads text, the statement of s, a build on a partitioned table the run creates
+// (apply), for the definition of the index it builds; why says why it cannot read it where it
+// cannot.
+func buildDefinition(text string, s pgmigrate.IndexBuildStatement) (indexDefinition, string) {
+	t, why := statementTokens(text)
+	if why != "" {
+		return indexDefinition{}, why
+	}
+	i := 1
+	unique := t.word(i, "unique")
+	if unique {
+		i++
+	}
+	if !t.word(i, "index") {
+		return indexDefinition{}, unreadForm
+	}
+	if i++; t.word(i, "concurrently") {
+		i++
+	}
+	if t.word(i, "if") && t.word(i+1, "not") && t.word(i+2, "exists") {
+		i += 3
+	}
+	if _, named := t.name(i); named && !t.word(i, "on") {
+		i++
+	}
+	if !t.word(i, "on") {
+		return indexDefinition{}, unreadForm
+	}
+	if i++; t.word(i, "only") {
+		i++
+	}
+	table, i, ok := t.relation(i)
+	if !ok || table != s.Table {
+		return indexDefinition{}, unreadForm
+	}
+	if t.word(i, "using") {
+		method, ok := t.name(i + 1)
+		switch {
+		case !ok:
+			return indexDefinition{}, unreadForm
+		case method != "btree":
+			return indexDefinition{}, "a build on it uses the method " + method + ", and the guard compares btree indexes alone"
+		}
+		i += 2
+	}
+	columns, next, ok := t.columns(i)
+	switch {
+	case !ok:
+		return indexDefinition{}, unreadKey
+	case next != len(t):
+		return indexDefinition{}, "a clause follows the key of a build on it (include, nulls, with, tablespace or where)"
+	}
+	return indexDefinition{unique: unique, columns: columns}, ""
+}
+
+// plainDefinition reads written, a catalog definition (catalogIndex.Definition), as an index the run
+// gives a table: false for any but a btree index of columns alone with no clause after them.
+// PostgreSQL writes an operator class, a collation, a sort order and a nulls order only where it is
+// not the column's default, so a column written alone has the defaults a run's key reads.
+func plainDefinition(written string) (indexDefinition, bool) {
+	tokens, err := pgmigrate.SignificantTokens(written)
+	t := defTokens(tokens)
+	i := 1
+	unique := t.word(i, "unique")
+	if unique {
+		i++
+	}
+	if err != nil || !t.word(0, "create") || !t.word(i, "index") || !t.word(i+1, "using") || !t.word(i+2, "btree") {
+		return indexDefinition{}, false
+	}
+	columns, next, ok := t.columns(i + 3)
+	return indexDefinition{unique: unique, columns: columns}, ok && next == len(t)
+}
+
+// statementTokens is text's tokens (pgmigrate.SignificantTokens) less the semicolons that end it,
+// or why the guard cannot read an index's definition from them: PostgreSQL's lexer refuses text, or
+// it does not begin with create, as a do block does and as the empty text of a statement in a body
+// does.
+func statementTokens(text string) (defTokens, string) {
+	tokens, err := pgmigrate.SignificantTokens(text)
+	if err != nil {
+		return nil, "the statement that defines one does not lex: " + err.Error()
+	}
+	t := defTokens(tokens)
+	for len(t) > 0 && t.mark(len(t)-1, ";") {
+		t = t[:len(t)-1]
+	}
+	if !t.word(0, "create") {
+		return nil, unreadBody
+	}
+	return t, ""
+}
+
+// defTokens is a statement's tokens as the guard reads an index's definition from them.
+type defTokens []pgmigrate.Token
+
+// word says whether t[i] is the word w, unquoted.
+func (t defTokens) word(i int, w string) bool {
+	return i >= 0 && i < len(t) && t[i].Kind == pgmigrate.TokenWord && t[i].Value == w
+}
+
+// mark says whether t[i] is the punctuation m.
+func (t defTokens) mark(i int, m string) bool {
+	return i >= 0 && i < len(t) && t[i].Kind == pgmigrate.TokenOther && t[i].Text == m
+}
+
+// name is t[i] as a name, a word or a quoted name, and whether it is one.
+func (t defTokens) name(i int) (string, bool) {
+	if i >= 0 && i < len(t) && (t[i].Kind == pgmigrate.TokenWord || t[i].Kind == pgmigrate.TokenQuotedIdentifier) {
+		return t[i].Value, true
+	}
+	return "", false
+}
+
+// relation reads the qualified name at t[i] as the reader keeps one (pgmigrate.RelationName): its
+// last two parts, a schema written public read as empty; next is the index past it.
+func (t defTokens) relation(i int) (n pgmigrate.RelationName, next int, ok bool) {
+	var parts []string
+	for {
+		part, ok := t.name(i)
+		if !ok {
+			return n, i, false
+		}
+		parts = append(parts, part)
+		if i++; !t.mark(i, ".") {
+			break
+		}
+		i++
+	}
+	if len(parts) > 3 {
+		return n, i, false
+	}
+	n.Name = parts[len(parts)-1]
+	if len(parts) > 1 && parts[len(parts)-2] != "public" {
+		n.Schema = parts[len(parts)-2]
+	}
+	return n, i, true
+}
+
+// closing is the index of the ) or ] that closes the ( or [ at t[i], or len(t).
+func (t defTokens) closing(i int) int {
+	depth := 0
+	for k := i; k < len(t); k++ {
+		switch {
+		case t.mark(k, "(") || t.mark(k, "["):
+			depth++
+		case t.mark(k, ")") || t.mark(k, "]"):
+			if depth--; depth == 0 {
+				return k
+			}
+		}
+	}
+	return len(t)
+}
+
+// items splits t[from:to] at each comma outside parentheses and brackets.
+func (t defTokens) items(from, to int) []defTokens {
+	var items []defTokens
+	depth, start := 0, from
+	for k := from; k < to; k++ {
+		switch {
+		case t.mark(k, "(") || t.mark(k, "["):
+			depth++
+		case t.mark(k, ")") || t.mark(k, "]"):
+			depth--
+		case depth == 0 && t.mark(k, ","):
+			items = append(items, t[start:k])
+			start = k + 1
+		}
+	}
+	return append(items, t[start:to])
+}
+
+// columns reads the column names in the parentheses that open at t[i], each a name alone; next is
+// the index past the closing one.
+func (t defTokens) columns(i int) (columns []string, next int, ok bool) {
+	end := t.closing(i)
+	if !t.mark(i, "(") || end == len(t) {
+		return nil, i, false
+	}
+	for _, item := range t.items(i+1, end) {
+		column, ok := item.name(0)
+		if !ok || len(item) != 1 {
+			return nil, i, false
+		}
+		columns = append(columns, column)
+	}
+	return columns, end + 1, true
 }

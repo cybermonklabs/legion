@@ -570,7 +570,10 @@ func TestTheGuardAdmitsOnlyTheAllowListOnALargeTable(t *testing.T) {
 }
 
 // A conditional entry is refused on a large table wherever an earlier statement of the run gave a
-// touch of what its condition reads, and passes where the run touched something else of the table.
+// touch of what its condition reads, and passes where the run touched something else of the table:
+// a rename of a partition or of one of its indexes, however spelled, changes no definition an
+// attach compares, and a constraint subcommand that builds and drops no index changes none of the
+// partition's indexes but to make one back a constraint, which only a parent's constraint asks for.
 func TestAConditionalEntryRefusesWhereTheRunTouchedWhatItReads(t *testing.T) {
 	t.Parallel()
 	attach := "alter table p attach partition p1 for values in (1)"
@@ -586,14 +589,20 @@ func TestAConditionalEntryRefusesWhereTheRunTouchedWhatItReads(t *testing.T) {
 		refused("add column of a domain the run dropped and created", []string{"create domain d as integer"}, "things", "drop type d; create domain d as integer", "alter table things add column z d"),
 		refused("add column after an earlier migration renamed things away and back", nil, "things", "alter table things rename to t2; alter table t2 rename to things", "alter table things add column z integer"),
 		refused("type text of a column the same migration dropped and added", []string{"alter table things add column c2 integer"}, "things", "alter table things drop column c2; alter table things add column c2 varchar(10); alter table things alter column c2 type text"),
-		refused("attach after a rename of the partition's index", []string{guardPartitions}, "p1", "alter index p1_k rename to p1_k2", attach),
+		applied("attach after a rename of the partition's index", []string{guardPartitions}, "alter index p1_k rename to p1_k2", attach),
+		applied("attach after a rename of the partition", []string{guardPartitions}, "alter table p1 rename to p1b", "alter table p attach partition p1b for values in (1)"),
 		refused("attach after a drop of the partition's constraint", []string{`create table p (id integer not null, k varchar(40), constraint p_k unique (id, k)) partition by list (id);
 create table p0 partition of p for values in (0);
 create table p1 (id integer not null, k varchar(40), constraint p1_k unique (id, k));
 insert into p1 select 1, 'k ' || g from generate_series(1, 50) g;`}, "p1", "alter table p1 drop constraint p1_k", attach),
-		refused("attach after an index's rename spelled as a table's", []string{guardPartitions}, "p1", "alter table p1_k rename to p1_k2", attach),
+		applied("attach after an index's rename spelled as a table's", []string{guardPartitions}, "alter table p1_k rename to p1_k2", attach),
 		refused("type text of an unindexed varchar after a rename of an index of things spelled as a table's", nil, "things", "alter table things_note rename to things_k2", "alter table things alter column v type text"),
 		refused("attach after a drop of an index the guard cannot place", []string{guardPartitions}, "p1", "drop index if exists ib_nowhere", attach),
+		applied("attach after a check added to the partition not valid, then validated", []string{guardPartitions},
+			"alter table p1 add constraint p1_id check (id = 1) not valid", "alter table p1 validate constraint p1_id", attach),
+		applied("attach after a unique constraint added to the partition using its index", []string{guardPartitions, "create unique index p1_idk on p1 (id, k)"},
+			"alter table p1 add constraint p1_idk unique using index p1_idk", attach),
+		refused("attach after a column change of the partition", []string{guardPartitions}, "p1", "alter table p1 alter column c set not null", attach),
 		applied("two migrations that each add a nullable column", nil, "alter table things add column z1 integer", "alter table things add column z2 integer"),
 		applied("add column after an update", nil, "update things set note = note", "alter table things add column z integer"),
 		applied("a check dropped and added back not valid, then a column added", nil, "alter table things drop constraint things_kind_check; alter table things add constraint things_kind_check check (kind <> '') not valid; alter table things add column covers text[]"),
@@ -995,6 +1004,261 @@ insert into pq select g % 2, g from generate_series(1, 2000) g;`}}
 	set["migrations/"+pendingName(0)] = &fstest.MapFile{Data: []byte("create table marker_pq (x integer)")}
 	set["migrations/"+pendingName(1)] = &fstest.MapFile{Data: []byte("create index pq_c on pq (c)")}
 	guardOutcome{store: store, err: store.migrate(ctx, set), before: before}.requireRefused(t, "pq", "create index", "each partition", "new work")
+}
+
+// guardTextTrees is text_trees as 20261105121325 creates it, with its primary key on (sum, mode,
+// version) and text_trees_version on version, and rows of display-tree version 10, then each of
+// more.
+func guardTextTrees(more ...string) string {
+	return strings.Join(append([]string{`create table text_trees (
+	sum bytea not null,
+	mode smallint not null,
+	version integer not null,
+	tree bytea not null,
+	created_at timestamptz not null default now(),
+	primary key (sum, mode, version)
+)`,
+		"create index text_trees_version on text_trees (version)",
+		"insert into text_trees (sum, mode, version, tree) select decode(md5(g::text), 'hex'), (g % 2)::smallint, 10, '' from generate_series(1, 50) g",
+	}, more...), ";\n")
+}
+
+// textTreesByVersion is 20261221081302's build on the parent it creates.
+const textTreesByVersion = "create index text_trees_by_version on public.text_trees_partitioned (version)"
+
+// textTreesPartitioned is 20261221081302 with its attach written as a plain statement: it creates
+// text_trees_partitioned, partitioned by range of version, with text_trees' columns and primary key
+// and the table elements of more, runs builds, renames text_trees and its primary key to
+// text_trees_legacy and the parent and its primary key to text_trees, and attaches
+// text_trees_legacy for every version below 11.
+func textTreesPartitioned(more string, builds ...string) string {
+	return `set local lock_timeout = '1s';
+set local statement_timeout = '2s';
+create table public.text_trees_partitioned (
+    sum bytea not null,
+    -- ATTACH needs the parent's columns to match the legacy table's types exactly.
+    mode smallint not null,
+    version integer not null,
+    tree bytea not null,
+    created_at timestamptz not null default now(),
+    primary key (sum, mode, version)` + more + `
+) partition by range (version);
+` + strings.Join(builds, ";\n") + `;
+alter table public.text_trees rename to text_trees_legacy;
+alter index public.text_trees_pkey rename to text_trees_legacy_pkey;
+alter table public.text_trees_partitioned rename to text_trees;
+alter index public.text_trees_partitioned_pkey rename to text_trees_pkey;
+alter table public.text_trees attach partition public.text_trees_legacy for values from (minvalue) to (11)`
+}
+
+// An attach of a partition above the bound under a parent the same run creates, 20261221081302's
+// shape, compares the partition's indexes with those the run gives the parent: its create table's
+// primary key and unique constraints and its builds, followed through the renames of the parent and
+// of its primary key. It applies where the partition holds each, also as the landed 20261221081300,
+// 20261221081301 and 20261221081302 run in one run, which add and validate a check of the partition
+// first and attach in a do block's execute, and PostgreSQL then attaches the partition's own
+// indexes and builds none. It is refused, with nothing applied, where the partition lacks one,
+// holds it only as a plain index or backs no constraint of its kind with it, wherever the guard
+// cannot compare a definition, and where an earlier statement changed the parent otherwise.
+func TestAnAttachUnderAParentTheRunCreatesComparesTheIndexesTheRunGivesIt(t *testing.T) {
+	t.Parallel()
+	const marker = "create table marker_attach (x integer)"
+	const sumConstraint = ",\n    constraint text_trees_partitioned_sum unique (sum, version)"
+	var landed []string
+	for _, name := range []string{"20261221081300_text_trees_legacy_check", "20261221081301_text_trees_legacy_validate", "20261221081302_text_trees_partitioned"} {
+		text, err := migrationFiles.ReadFile("migrations/" + name + ".up.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		landed = append(landed, string(text))
+	}
+	admitted := []struct {
+		row      guardRow
+		attached []string
+	}{
+		{guardRow{name: "20261221081302's shape", before: []string{guardTextTrees()},
+			pending: []string{textTreesPartitioned("", textTreesByVersion)}},
+			[]string{"text_trees_legacy_pkey", "text_trees_version"}},
+		{guardRow{name: "a named unique constraint the partition holds as one", before: []string{guardTextTrees("alter table text_trees add constraint text_trees_sum unique (sum, version)")},
+			pending: []string{textTreesPartitioned(sumConstraint, textTreesByVersion)}},
+			[]string{"text_trees_legacy_pkey", "text_trees_sum", "text_trees_version"}},
+		{guardRow{name: "20261221081300, 20261221081301 and 20261221081302 in one run", before: []string{guardTextTrees("create table text_tree_builds (version integer)")},
+			pending: landed}, []string{"text_trees_legacy_pkey", "text_trees_version"}},
+	}
+	refused := func(name, before, pending string, why ...string) guardRow {
+		return guardRow{name: name, before: []string{before}, pending: []string{marker, pending}, bound: guardEveryTable,
+			refused: append([]string{"alter table text_trees attach partition text_trees_legacy", fixAttach}, why...)}
+	}
+	refusals := []guardRow{
+		refused("the partition's version index dropped first", guardTextTrees("drop index text_trees_version"),
+			textTreesPartitioned("", textTreesByVersion), "text_trees_by_version", "PostgreSQL would build one"),
+		refused("a parent index of an expression the partition holds too", guardTextTrees("create index text_trees_version_next on text_trees ((version + 1))"),
+			textTreesPartitioned("", textTreesByVersion, "create index text_trees_by_version_next on public.text_trees_partitioned ((version + 1))"), "expression"),
+		refused("a parent unique index the partition holds only as a plain index", guardTextTrees("create index text_trees_sum on text_trees (sum, version)"),
+			textTreesPartitioned("", textTreesByVersion, "create unique index text_trees_by_sum on public.text_trees_partitioned (sum, version)"), "text_trees_by_sum"),
+		refused("a unique constraint the partition holds only as a unique index", guardTextTrees("create unique index text_trees_sum on text_trees (sum, version)"),
+			textTreesPartitioned(sumConstraint, textTreesByVersion), "text_trees_partitioned_sum"),
+		refused("a parent index with include the partition holds too", guardTextTrees("create index text_trees_version_mode on text_trees (version) include (mode)"),
+			textTreesPartitioned("", textTreesByVersion, "create index text_trees_by_version_mode on public.text_trees_partitioned (version) include (mode)"), "include"),
+		refused("a parent index of a sort order the partition holds too", guardTextTrees("create index text_trees_version_desc on text_trees (version desc)"),
+			textTreesPartitioned("", textTreesByVersion, "create index text_trees_by_version_desc on public.text_trees_partitioned (version desc)"), "sort order"),
+		refused("the parent's version index built in a do block", guardTextTrees(),
+			textTreesPartitioned("", "do $$ begin "+textTreesByVersion+"; end $$"), "do block"),
+		refused("two parent indexes of one definition the partition holds twice", guardTextTrees("create index text_trees_version_again on text_trees (version)"),
+			textTreesPartitioned("", textTreesByVersion, "create index text_trees_by_version_again on public.text_trees_partitioned (version)"), "one definition"),
+		refused("a unique constraint added to the parent after its create table", guardTextTrees(),
+			textTreesPartitioned("", textTreesByVersion, "alter table public.text_trees_partitioned add constraint text_trees_partitioned_sum unique (sum, version)"), "changed the parent"),
+	}
+	rig := newGuardRig(t)
+	for _, a := range admitted {
+		t.Run(a.row.name, func(t *testing.T) {
+			t.Parallel()
+			a.row.bound = guardEveryTable
+			outcome := rig.run(t, a.row)
+			outcome.check(t, a.row)
+			rows, err := outcome.store.Pool.Query(context.Background(), `select c.relname::text, c.relispartition from pg_index i
+				join pg_class c on c.oid = i.indexrelid where i.indrelid = 'text_trees_legacy'::regclass order by 1`)
+			if err != nil {
+				t.Fatalf("read the indexes of text_trees_legacy: %v", err)
+			}
+			var indexes []string
+			var name string
+			var attached bool
+			if _, err := pgx.ForEachRow(rows, []any{&name, &attached}, func() error {
+				indexes = append(indexes, name)
+				if !attached {
+					t.Errorf("text_trees_legacy's index %s is attached to no index of text_trees", name)
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("read the indexes of text_trees_legacy: %v", err)
+			}
+			if !slices.Equal(indexes, a.attached) {
+				t.Errorf("text_trees_legacy holds the indexes %q after the attach, want %q: PostgreSQL built what the partition lacked", indexes, a.attached)
+			}
+		})
+	}
+	for _, row := range refusals {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig.run(t, row).check(t, row)
+		})
+	}
+}
+
+// The guard reads, from a create table's text, the index of each primary-key and unique constraint
+// it gives a table, column-level and table-level, the primary key first, and from a build's text the
+// index it builds, each only as a btree index of columns alone, and names why it reads no other form
+// or no text of a body; it reads a catalog definition as such an index only where PostgreSQL writes
+// btree and the columns and nothing more. It reads 20261221081302's own create table as its primary
+// key, under the name the file's rename names, and its build as its index on version.
+func TestTheGuardReadsTheIndexesTheRunGivesATableItCreates(t *testing.T) {
+	t.Parallel()
+	index := func(name, constraint string, columns ...string) writtenIndex {
+		return writtenIndex{name, indexDefinition{unique: true, constraint: constraint, columns: columns}}
+	}
+	for _, row := range []struct {
+		text string
+		want []writtenIndex
+		why  string
+	}{
+		{text: "create table t (a int, b int, primary key (a, b)) partition by range (a)", want: []writtenIndex{index("", "p", "a", "b")}},
+		{text: "create table public.t (a int unique, b int constraint t_b primary key not null) partition by list (b);",
+			want: []writtenIndex{index("t_b", "p", "b"), index("", "u", "a")}},
+		{text: "create unlogged table if not exists t (\n  a int, -- primary key (z)\n  b text default 'unique (a)' /* unique (b) */,\n" +
+			"  c int[] default array[1, 2] check (c <> '{}') unique,\n  d text default $d$ primary key $d$,\n  constraint t_k unique (a, \"B\")\n) partition by range (a)",
+			want: []writtenIndex{index("", "u", "c"), index("t_k", "u", "a", "B")}},
+		{text: "create table t (a int not null, check (a > 0), foreign key (a) references r (id)) partition by range (a)"},
+		{text: "create table t (a int references r deferrable, b int unique) partition by range (a)", want: []writtenIndex{index("", "u", "b")}},
+		{text: "create table t (like s including all) partition by range (a)", why: "like"},
+		{text: "create table t (a int, exclude using gist (a with =)) partition by range (a)", why: "exclusion"},
+		{text: "create table t (a int, unique nulls not distinct (a)) partition by range (a)", why: "nulls distinct"},
+		{text: "create table t (a int, b int, primary key (a) include (b)) partition by range (a)", why: "include"},
+		{text: "create table t (a int unique with (fillfactor = 70)) partition by range (a)", why: "with"},
+		{text: "create table t (a int unique references r deferrable) partition by range (a)", why: "deferrable"},
+		{text: "create table t partition of p for values in (1) partition by range (a)", why: "typed table or a partition"},
+		{text: "create table t (a int default U&'\\0061' primary key) partition by range (a)", want: []writtenIndex{index("", "p", "a")}},
+		{text: "create table t (U&\"\\0061\" int primary key) partition by range (a)", why: "form"},
+		{text: "create table t (a text default 'x primary key) partition by range (a)", why: "does not lex"},
+		{text: "do $$ begin create table t (a int primary key) partition by range (a); end $$", why: "do block"},
+		{text: "", why: "do block"},
+	} {
+		got, why := tableIndexes(row.text, pgmigrate.RelationName{Name: "t"})
+		if !reflect.DeepEqual(got, row.want) || (row.why == "") != (why == "") || !strings.Contains(why, row.why) {
+			t.Errorf("tableIndexes(%q) = %v, %q; want %v and a reason naming %q", row.text, got, why, row.want, row.why)
+		}
+	}
+	build := pgmigrate.IndexBuildStatement{Table: pgmigrate.RelationName{Name: "t"}}
+	for _, row := range []struct {
+		text string
+		want indexDefinition
+		why  string
+	}{
+		{text: "create index i on t (a)", want: indexDefinition{columns: []string{"a"}}},
+		{text: "create unique index concurrently if not exists i on only public.t using btree (a, \"B\");", want: indexDefinition{unique: true, columns: []string{"a", "B"}}},
+		{text: "create index on t (a)", want: indexDefinition{columns: []string{"a"}}},
+		{text: "create index i on t using hash (a)", why: "hash"},
+		{text: "create index i on t ((a + 1))", why: "expression"},
+		{text: "create index i on t (a desc)", why: "sort order"},
+		{text: "create index i on t (a nulls first)", why: "nulls order"},
+		{text: "create index i on t (a text_pattern_ops)", why: "operator class"},
+		{text: "create index i on t (a collate \"C\")", why: "collation"},
+		{text: "create index i on t (a) where a > 0", why: "where"},
+		{text: "create index i on t (a) include (b)", why: "include"},
+		{text: "create unique index i on t (a) nulls not distinct", why: "nulls"},
+		{text: "create index i on other (a)", why: "form"},
+		{text: "", why: "do block"},
+	} {
+		got, why := buildDefinition(row.text, build)
+		if !reflect.DeepEqual(got, row.want) || (row.why == "") != (why == "") || !strings.Contains(why, row.why) {
+			t.Errorf("buildDefinition(%q) = %v, %q; want %v and a reason naming %q", row.text, got, why, row.want, row.why)
+		}
+	}
+	for written, want := range map[string]bool{
+		"CREATE UNIQUE INDEX USING btree (sum, mode, version)":                       true,
+		`CREATE INDEX USING btree ("Mode", version)`:                                 true,
+		"CREATE INDEX USING btree (lower(note))":                                     false,
+		"CREATE INDEX USING btree (version) WHERE (version > 1)":                     false,
+		"CREATE INDEX USING btree (version DESC)":                                    false,
+		"CREATE INDEX USING btree (version) INCLUDE (mode)":                          false,
+		"CREATE INDEX USING hash (version)":                                          false,
+		"CREATE INDEX text_trees_version ON public.text_trees USING btree (version)": false,
+	} {
+		if _, ok := plainDefinition(written); ok != want {
+			t.Errorf("plainDefinition(%q) reads it as a btree index of columns alone: %t, want %t", written, ok, want)
+		}
+	}
+	text, err := migrationFiles.ReadFile("migrations/20261221081302_text_trees_partitioned.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := map[string]bool{}
+	for _, piece := range guardPieces(string(text)) {
+		statements, err := pgmigrate.ReadStatements(piece)
+		if err != nil || len(statements) != 1 {
+			continue
+		}
+		switch s := statements[0].(type) {
+		case pgmigrate.CreateTable:
+			got, why := tableIndexes(piece, s.Table)
+			want := []writtenIndex{index("", "p", "sum", "mode", "version")}
+			if !reflect.DeepEqual(got, want) || why != "" {
+				t.Errorf("20261221081302's create table reads as %v, %q; want %v", got, why, want)
+			} else if name := implicitIndexName(s.Table.Name, got[0].definition); name != "text_trees_partitioned_pkey" || !strings.Contains(string(text), "alter index public."+name+" rename") {
+				t.Errorf("the guard names 20261221081302's primary key %q, which the file's rename does not name", name)
+			}
+			read["create table"] = true
+		case pgmigrate.IndexBuildStatement:
+			got, why := buildDefinition(piece, s)
+			if want := (indexDefinition{columns: []string{"version"}}); !reflect.DeepEqual(got, want) || why != "" {
+				t.Errorf("20261221081302's build reads as %v, %q; want %v", got, why, want)
+			}
+			read["build"] = true
+		}
+	}
+	if !read["create table"] || !read["build"] {
+		t.Errorf("20261221081302 holds no create table or no build of its own, as a piece alone: read %v", read)
+	}
 }
 
 // A migration recorded before the run is not judged again, whatever it built, and the run's own

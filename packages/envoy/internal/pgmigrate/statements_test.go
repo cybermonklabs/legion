@@ -1005,3 +1005,30 @@ func TestTouchesNamesWhatEachKindChanges(t *testing.T) {
 		}
 	}
 }
+
+// SignificantTokens gives the reader's tokens of a text, space and comments left out, each with its
+// kind, its text as written and, for a word or a quoted name, the name PostgreSQL reads: a word
+// downcased, a quoted name with each doubled quote one, each cut to 63 bytes. A text the lexer
+// refuses is an error.
+func TestSignificantTokensGivesEachTokenAsTheReaderReadsIt(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("a", 70)
+	got, err := SignificantTokens("create TABLE \"My \"\"t\"\" \" ( -- a comment\n" + long + " int default E'it''s\\'' || $d$x$d$ || U&'\\0061', /* c */ b numeric(10, 2) default 1.5 check (b <> $1));")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Token{
+		{TokenWord, "create", "create"}, {TokenWord, "TABLE", "table"}, {TokenQuotedIdentifier, `"My ""t"" "`, `My "t" `}, {TokenOther, "(", ""},
+		{TokenWord, long, long[:63]}, {TokenWord, "int", "int"}, {TokenWord, "default", "default"}, {TokenLiteral, `E'it''s\''`, ""},
+		{TokenOther, "||", ""}, {TokenLiteral, "$d$x$d$", ""}, {TokenOther, "||", ""}, {TokenUnicodeEscape, `U&'\0061'`, ""}, {TokenOther, ",", ""},
+		{TokenWord, "b", "b"}, {TokenWord, "numeric", "numeric"}, {TokenOther, "(", ""}, {TokenNumber, "10", ""}, {TokenOther, ",", ""}, {TokenNumber, "2", ""},
+		{TokenOther, ")", ""}, {TokenWord, "default", "default"}, {TokenNumber, "1.5", ""}, {TokenWord, "check", "check"}, {TokenOther, "(", ""},
+		{TokenWord, "b", "b"}, {TokenOther, "<>", ""}, {TokenParam, "$1", ""}, {TokenOther, ")", ""}, {TokenOther, ")", ""}, {TokenOther, ";", ""},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("SignificantTokens read\n%#v\nwant\n%#v", got, want)
+	}
+	if _, err := SignificantTokens("create table t (a text default 'unterminated)"); err == nil {
+		t.Error("SignificantTokens read an unterminated literal, which PostgreSQL's lexer refuses")
+	}
+}

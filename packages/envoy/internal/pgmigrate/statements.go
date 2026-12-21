@@ -791,6 +791,59 @@ func significantTokens(text string) ([]sqlToken, error) {
 	return tokens, nil
 }
 
+// TokenKind is the kind of a Token.
+type TokenKind int
+
+const (
+	TokenWord             TokenKind = iota + 1 // a keyword or an unquoted identifier
+	TokenQuotedIdentifier                      // "…"
+	TokenLiteral                               // '…', E'…', B'…', X'…', N'…', $$…$$ or $tag$…$tag$
+	TokenUnicodeEscape                         // U&'…' or U&"…", whose escapes the lexer does not decode
+	TokenNumber
+	TokenParam // $1
+	TokenOther // punctuation, an operator, or any other byte
+)
+
+// Token is one token of a text as PostgreSQL's lexer reads it (SignificantTokens): its kind, its
+// text as written and, for a word or a quoted identifier, the name PostgreSQL reads, as the reader
+// reads a name's part: a word downcased, a quoted name with each doubled quote one, each cut to 63
+// bytes.
+type Token struct {
+	Kind  TokenKind
+	Text  string
+	Value string
+}
+
+// SignificantTokens is sql's tokens but space and comments, as the lexer the statement reader runs
+// on reads them (significantTokens): PostgreSQL 18's scan.l with standard_conforming_strings on. A
+// text the lexer refuses is an error.
+func SignificantTokens(sql string) ([]Token, error) {
+	read, err := significantTokens(sql)
+	if err != nil {
+		return nil, err
+	}
+	tokens := make([]Token, len(read))
+	for i, t := range read {
+		token := Token{Kind: TokenOther, Text: sql[t.start:t.end]}
+		switch t.kind {
+		case sqlWord:
+			token.Kind, token.Value = TokenWord, truncateIdentifier(downcaseIdentifier(token.Text))
+		case sqlQuotedIdentifier:
+			token.Kind, token.Value = TokenQuotedIdentifier, truncateIdentifier(t.identifier)
+		case sqlString, sqlDollarString:
+			token.Kind = TokenLiteral
+		case sqlUnicodeEscape:
+			token.Kind = TokenUnicodeEscape
+		case sqlNumber:
+			token.Kind = TokenNumber
+		case sqlParam:
+			token.Kind = TokenParam
+		}
+		tokens[i] = token
+	}
+	return tokens, nil
+}
+
 func (r *statementReader) readSQL(text string) error {
 	tokens, err := significantTokens(text)
 	if err != nil {
